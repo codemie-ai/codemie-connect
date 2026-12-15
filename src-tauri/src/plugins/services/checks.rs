@@ -36,6 +36,55 @@ pub struct CheckDef {
     pub pattern: Option<regex::Regex>,
 }
 
+/// What a check answered (DESIGN item 6): every failure is `Error` with its reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckResultKind {
+    Yes,
+    No,
+    Error,
+}
+
+/// One check call's answer, as core keeps it: the plugin's own note trimmed, sanitised and
+/// capped, or Connect's reason for an `Error`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckAnswer {
+    pub result: CheckResultKind,
+    pub note: String,
+}
+
+/// The longest note a check answer keeps.
+const NOTE_CAP: usize = 200;
+
+impl CheckAnswer {
+    /// An `Error` with Connect's reason.
+    pub fn error(reason: impl Into<String>) -> CheckAnswer {
+        CheckAnswer {
+            result: CheckResultKind::Error,
+            note: reason.into(),
+        }
+    }
+
+    /// A plugin's answer `{result: "yes"|"no"|"error", note?: string}`; any other shape is an
+    /// `Error`.
+    pub fn of_plugin(answer: &Value) -> CheckAnswer {
+        let result = match answer.get("result").and_then(Value::as_str) {
+            Some("yes") => CheckResultKind::Yes,
+            Some("no") => CheckResultKind::No,
+            Some("error") => CheckResultKind::Error,
+            _ => return CheckAnswer::error(UNEXPECTED_SHAPE),
+        };
+        let note = match answer.get("note") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(note)) => sanitize_line(note, NOTE_CAP),
+            Some(_) => return CheckAnswer::error(UNEXPECTED_SHAPE),
+        };
+        CheckAnswer { result, note }
+    }
+}
+
+const UNEXPECTED_SHAPE: &str = "the plugin answered in an unexpected shape";
+
 /// `pattern`, anchored so a partial match doesn't count, within Connect's compiled-size limit.
 fn compile(pattern: &str) -> Result<regex::Regex, regex::Error> {
     regex::RegexBuilder::new(&format!("^(?:{pattern})$"))

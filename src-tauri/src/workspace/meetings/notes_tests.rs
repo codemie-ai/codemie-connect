@@ -2229,23 +2229,60 @@ async fn plugins_hear_transcribed_then_minutes_written() {
 #[tokio::test]
 async fn notes_job_syncs_to_knowledge_for_make_notes_rule_and_default_setting() {
     use crate::workspace::plugin_data::tests::Heard;
-    use crate::workspace::plugin_data::PluginCaller;
+    use crate::workspace::plugin_data::{CheckAnswer, CheckDef, PluginCaller};
     use futures_util::future::BoxFuture;
     use std::sync::Mutex;
 
+    /// Records plugin calls. Checks: `check_defs` answers from `checks`, and each `ask_check`
+    /// is recorded as `(plugin, id, value)` and answered from `check_answers` (else an `Error`).
     struct RecordedPluginCalls {
         calls: Mutex<Vec<(String, String, Value)>>,
         next_state: Mutex<&'static str>,
+        checks: Mutex<std::collections::HashMap<(String, String), CheckDef>>,
+        check_answers: Mutex<std::collections::HashMap<(String, String), CheckAnswer>>,
+        check_calls: Mutex<Vec<(String, String, String)>>,
     }
     impl Default for RecordedPluginCalls {
         fn default() -> Self {
             Self {
                 calls: Mutex::new(Vec::new()),
                 next_state: Mutex::new("saved"),
+                checks: Mutex::default(),
+                check_answers: Mutex::default(),
+                check_calls: Mutex::default(),
             }
         }
     }
     impl PluginCaller for RecordedPluginCalls {
+        fn ask_check(
+            &self,
+            plugin: &str,
+            id: &str,
+            value: &str,
+            _cancel: tokio_util::sync::CancellationToken,
+        ) -> BoxFuture<'static, Option<CheckAnswer>> {
+            self.check_calls
+                .lock()
+                .unwrap()
+                .push((plugin.into(), id.into(), value.into()));
+            let answer = self
+                .check_answers
+                .lock()
+                .unwrap()
+                .get(&(plugin.to_string(), id.to_string()))
+                .cloned()
+                .unwrap_or_else(|| CheckAnswer::error("the plugin is not available"));
+            Box::pin(async move { Some(answer) })
+        }
+
+        fn check_defs(&self, plugin: &str, id: &str) -> Option<CheckDef> {
+            self.checks
+                .lock()
+                .unwrap()
+                .get(&(plugin.to_string(), id.to_string()))
+                .cloned()
+        }
+
         fn call_plugin(
             &self,
             plugin: &str,

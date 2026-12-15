@@ -7,6 +7,7 @@
 use super::host::{ErrorCode, Grants, HostError, Limits, PluginHost};
 use super::manifest::WidgetDef;
 use super::registry::{Installed, PluginPaths, Registry};
+use super::services::checks::{CheckAnswer, CheckDef};
 use super::services::events::HostEvents;
 use super::services::signin::{self, GhCli};
 use super::services::today::{validate_widget_data, widget_record, work_record};
@@ -21,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +86,13 @@ const WORK_REFRESH: Duration = Duration::from_secs(60);
 const PROFILES_REFRESH: Duration = Duration::from_secs(60);
 /// The longest a call for a plugin not loaded yet waits for the reloads asked for to finish.
 const LOAD_WAIT: Duration = Duration::from_secs(30);
+/// A check answers within this, counted from when it is reached: the wait for the plugin's
+/// check guard and the answer both count (spec Design 5).
+const CHECK_BUDGET: Duration = Duration::from_secs(30);
+/// A check's plugin isn't loaded (off, removed, or Connect's plugins stopped).
+const NOT_AVAILABLE: &str = "the plugin is not available";
+/// A check didn't answer within `CHECK_BUDGET`.
+const NO_ANSWER_IN_TIME: &str = "the plugin didn't answer within 30 s";
 /// What the window hears when a reload finished: it reads the installed list again.
 const RELOADED_EVENT: &str = "plugins:reloaded";
 
@@ -109,6 +118,29 @@ impl crate::workspace::plugin_data::PluginCaller for ManagerCaller {
                 .await
                 .map_err(|e| format!("{}: {}", e.code.as_str(), e.message))
         })
+    }
+
+    fn ask_check(
+        &self,
+        plugin: &str,
+        id: &str,
+        value: &str,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'static, Option<CheckAnswer>> {
+        let deadline = Instant::now() + CHECK_BUDGET;
+        let Some(manager) = self.0.upgrade() else {
+            return Box::pin(async { Some(CheckAnswer::error(NOT_AVAILABLE)) });
+        };
+        let (plugin, id, value) = (plugin.to_string(), id.to_string(), value.to_string());
+        Box::pin(async move {
+            manager
+                .ask_check(&plugin, &id, &value, deadline, cancel)
+                .await
+        })
+    }
+
+    fn check_defs(&self, plugin: &str, id: &str) -> Option<CheckDef> {
+        self.0.upgrade()?.check_def(plugin, id).ok()
     }
 
     fn stop_scripts(&self) {
@@ -238,6 +270,9 @@ pub struct PluginManager {
     /// Reloads asked for that haven't finished, counted from the moment they are asked for (before
     /// their task starts): a call for a plugin not loaded yet waits for them.
     reloads: tokio::sync::watch::Sender<usize>,
+    /// One check call per plugin at a time: held until the plugin really answers (or stops), not
+    /// until its caller stops waiting.
+    check_guards: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl PluginManager {
@@ -259,6 +294,7 @@ impl PluginManager {
             profiles_refreshing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             reloading: tokio::sync::Mutex::new(()),
             reloads: tokio::sync::watch::Sender::new(0),
+            check_guards: Mutex::default(),
         });
         core.set_plugin_caller(Arc::new(ManagerCaller(Arc::downgrade(&manager))));
         manager
@@ -641,6 +677,84 @@ impl PluginManager {
         }
         out.sort_by(|a, b| (&a.plugin, &a.id).cmp(&(&b.plugin, &b.id)));
         out
+    }
+
+    /// The check `id` of plugin `plugin` a workflow may call, or why not, in order: the plugin is
+    /// loaded, it is approved for checks (`uses.checks`), its sheet named `id`, and it provided
+    /// it. Never waits for a reload.
+    pub fn check_def(&self, plugin: &str, id: &str) -> Result<CheckDef, &'static str> {
+        if !lock(&self.loaded).contains_key(plugin) {
+            return Err(NOT_AVAILABLE);
+        }
+        let p = self.services.granted(plugin).map_err(|_| NOT_AVAILABLE)?;
+        if !p.uses.contains_key("checks") {
+            return Err("the plugin is not approved for checks");
+        }
+        if !p.words("checks", "ids").iter().any(|i| i == id) {
+            return Err("the plugin was not approved for this check");
+        }
+        self.services
+            .check(plugin, id)
+            .ok_or("this check is not offered by the plugin")
+    }
+
+    /// Asks plugin `plugin`'s check `id` about `value` by `deadline` (spec Design 5): the only
+    /// way workspace code calls a check. One call per plugin at a time: the guard is held by a
+    /// task of its own until the plugin answers or stops, so a call its caller gave up on still
+    /// keeps the next one waiting while its script runs. `deadline` covers the wait for the
+    /// guard and the answer. Every failure is an `Error` answer with its reason; `None` only when
+    /// `cancel` fired.
+    pub async fn ask_check(
+        &self,
+        plugin: &str,
+        id: &str,
+        value: &str,
+        deadline: Instant,
+        cancel: CancellationToken,
+    ) -> Option<CheckAnswer> {
+        if let Err(why) = self.check_def(plugin, id) {
+            return Some(CheckAnswer::error(why));
+        }
+        let deadline = tokio::time::Instant::from_std(deadline);
+        let guard = lock(&self.check_guards)
+            .entry(plugin.to_string())
+            .or_default()
+            .clone();
+        let held = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return None,
+            held = tokio::time::timeout_at(deadline, guard.lock_owned()) => match held {
+                Ok(held) => held,
+                Err(_) => return Some(CheckAnswer::error(NO_ANSWER_IN_TIME)),
+            },
+        };
+        let (tell, answer) = tokio::sync::oneshot::channel();
+        let host = self.host.clone();
+        let (plugin, target) = (plugin.to_string(), format!("check:{id}"));
+        let value = Value::String(value.to_string());
+        // Not tied to this caller: dropped only once the plugin answered or stopped.
+        tokio::spawn(async move {
+            let answered = host.ask(&plugin, &target, value).await;
+            drop(held);
+            let _ = tell.send(answered);
+        });
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => None,
+            answered = tokio::time::timeout_at(deadline, answer) => Some(match answered {
+                Err(_) => CheckAnswer::error(NO_ANSWER_IN_TIME),
+                Ok(Err(_)) => CheckAnswer::error(NOT_AVAILABLE),
+                Ok(Ok(Ok(answer))) => CheckAnswer::of_plugin(&answer),
+                Ok(Ok(Err(e))) => {
+                    let why = crate::workspace::prompts::sanitize_line(&e.message, 200);
+                    CheckAnswer::error(if why.is_empty() {
+                        "the plugin failed without a reason".to_string()
+                    } else {
+                        why
+                    })
+                }
+            }),
+        }
     }
 
     /// Evaluates a batch of dashboard or parameterized widgets on demand without writing Today's
@@ -2184,6 +2298,212 @@ mod tests {
             "plugins-list-checks.json",
             &json!({"checks": serde_json::to_value(&checks).unwrap()}),
         );
+    }
+
+    /// Installs `id` as this check plugin, with its `uses`, `main.js` and check script.
+    fn install_check(s: &Setup, id: &str, uses: Value, main: &str, enabled: bool) {
+        let check = crate::plugins::testkit::CheckPlugin::new("project_exists");
+        s.install(id, "1.0.0", json!({ "uses": uses }), main, enabled);
+        check.write_script(&s.manager.paths.installed().join(id).join("1.0.0"));
+    }
+
+    fn ask(
+        s: &Setup,
+        plugin: &str,
+        value: &str,
+    ) -> impl std::future::Future<Output = Option<CheckAnswer>> {
+        let (m, plugin, value) = (s.manager.clone(), plugin.to_string(), value.to_string());
+        async move {
+            m.ask_check(
+                &plugin,
+                "project_exists",
+                &value,
+                Instant::now() + CHECK_BUDGET,
+                CancellationToken::new(),
+            )
+            .await
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ask_check_errors_for_not_loaded_not_granted_not_agreed_not_provided() {
+        use crate::plugins::services::checks::CheckResultKind;
+        use crate::plugins::testkit::CheckPlugin;
+        use crate::workspace::plugin_data::PluginCaller;
+
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let check = CheckPlugin::new("project_exists");
+        install_check(&s, "ready", check.uses(), &check.main_js(), true);
+        install_check(&s, "off", check.uses(), &check.main_js(), false);
+        let mut no_checks = check.uses();
+        no_checks.as_object_mut().unwrap().remove("checks");
+        install_check(&s, "unapproved", no_checks, &check.main_js(), true);
+        let other_id = CheckPlugin::new("other_check").uses();
+        install_check(&s, "other", other_id, &check.main_js(), true);
+        install_check(
+            &s,
+            "silent",
+            check.uses(),
+            "export function apply(ctx) {}",
+            true,
+        );
+        s.manager.reload().await;
+        assert_eq!(
+            s.manager.loaded(),
+            ["other", "ready", "silent", "unapproved"]
+        );
+
+        // A reload under way doesn't hold a check back (no `LOAD_WAIT`).
+        let pending = s.manager.ask_reload();
+        let caller = ManagerCaller(Arc::downgrade(&s.manager));
+        let mut notes = Vec::new();
+        for plugin in ["off", "unapproved", "other", "silent"] {
+            let started = Instant::now();
+            let answer = ask(&s, plugin, "yes").await.unwrap();
+            assert!(started.elapsed() < Duration::from_secs(1), "{plugin}");
+            assert_eq!(
+                answer.result,
+                CheckResultKind::Error,
+                "{plugin}: {answer:?}"
+            );
+            assert!(
+                caller.check_defs(plugin, "project_exists").is_none(),
+                "{plugin}"
+            );
+            notes.push(answer.note);
+        }
+        assert!(notes[0].contains("not available"), "{notes:?}");
+        let mut distinct = notes.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 4, "{notes:?}");
+        drop(pending);
+
+        let def = caller.check_defs("ready", "project_exists").unwrap();
+        assert_eq!(
+            (def.plugin.as_str(), def.id.as_str()),
+            ("ready", "project_exists")
+        );
+        // Through workspace's caller, which counts its 30 s from here.
+        assert_eq!(
+            caller
+                .ask_check("ready", "project_exists", "yes", CancellationToken::new())
+                .await,
+            Some(CheckAnswer {
+                result: CheckResultKind::Yes,
+                note: "found it".into()
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ask_check_validates_answer_shape() {
+        use crate::plugins::services::checks::CheckResultKind;
+        use crate::plugins::testkit::CheckPlugin;
+
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let check = CheckPlugin::new("project_exists");
+        install_check(&s, "ready", check.uses(), &check.main_js(), true);
+        s.manager.reload().await;
+
+        let maybe = ask(&s, "ready", "maybe").await.unwrap();
+        assert_eq!(maybe.result, CheckResultKind::Error, "{maybe:?}");
+        assert!(maybe.note.contains("unexpected shape"), "{maybe:?}");
+
+        let long = ask(&s, "ready", "long").await.unwrap();
+        assert_eq!(long.result, CheckResultKind::Yes, "{long:?}");
+        assert_eq!(long.note.chars().count(), 200);
+
+        let no = ask(&s, "ready", "no").await.unwrap();
+        assert_eq!(no.result, CheckResultKind::No, "{no:?}");
+        let error = ask(&s, "ready", "anything").await.unwrap();
+        assert_eq!(error.result, CheckResultKind::Error, "{error:?}");
+        assert_eq!(error.note, "cannot tell");
+    }
+
+    /// Takes about 40 s: the first call's script keeps running past its caller's 30 s.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn abandoned_script_holds_the_plugin_guard() {
+        use crate::plugins::services::checks::CheckResultKind;
+        use crate::plugins::testkit::CheckPlugin;
+
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let check = CheckPlugin::new("project_exists").timeout(45);
+        install_check(&s, "slowpoke", check.uses(), &check.main_js(), true);
+        s.manager.reload().await;
+
+        let started = Instant::now();
+        let first = ask(&s, "slowpoke", "slow").await.unwrap();
+        let took = started.elapsed();
+        assert_eq!(first.result, CheckResultKind::Error, "{first:?}");
+        assert!(
+            first.note.contains("didn't answer within 30 s"),
+            "{first:?}"
+        );
+        assert!(
+            took >= Duration::from_secs(30) && took < Duration::from_secs(32),
+            "{took:?}"
+        );
+
+        // The script still runs: the next call waits for the guard inside its own 30 s instead
+        // of meeting "already running".
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let second_at = Instant::now();
+        let second = ask(&s, "slowpoke", "yes").await.unwrap();
+        assert_eq!(
+            second,
+            CheckAnswer {
+                result: CheckResultKind::Yes,
+                note: "found it".into()
+            }
+        );
+        assert!(
+            second_at.elapsed() >= Duration::from_secs(6),
+            "answered before the abandoned script ended: {:?}",
+            second_at.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ask_check_returns_none_on_cancel() {
+        use crate::plugins::testkit::CheckPlugin;
+
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let check = CheckPlugin::new("project_exists");
+        install_check(&s, "ready", check.uses(), &check.main_js(), true);
+        s.manager.reload().await;
+
+        // Another call holds the plugin's guard.
+        let guard = lock(&s.manager.check_guards)
+            .entry("ready".into())
+            .or_default()
+            .clone();
+        let held = guard.lock_owned().await;
+
+        let cancel = CancellationToken::new();
+        let (m, c) = (s.manager.clone(), cancel.clone());
+        let asking = tokio::spawn(async move {
+            m.ask_check(
+                "ready",
+                "project_exists",
+                "yes",
+                Instant::now() + CHECK_BUDGET,
+                c,
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        cancel.cancel();
+        let got = tokio::time::timeout(Duration::from_secs(1), asking)
+            .await
+            .expect("a cancelled check returns promptly")
+            .unwrap();
+        assert_eq!(got, None);
+        drop(held);
     }
 
     #[test]
