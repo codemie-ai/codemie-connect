@@ -49,6 +49,7 @@ import { chooserBody, CHOOSER_TITLE } from './ai-chooser.js';
 import { bootWorkspace, notificationWorkspaceToSelect } from './boot.js';
 import { recoveryPage, firstReport, USE_DEFAULT_WARNING } from './recovery.js';
 import { formatBytes, removeOldBody, useDefaultBody } from './settings-storage.js';
+import { createVoiceController, newVoiceState, voiceBanner } from './settings-voice.js';
 import { createDataLocationFlow } from './data-location-flow.js';
 import { withAppOrigin } from './app-invoke.js';
 import { pluginUrl } from '../plugins/frame-url.js';
@@ -107,6 +108,8 @@ const state = {
   // Automations: the open tab, the Audit Log pages read with `automation_runs` (null until read),
   // the catch-up, the reply skill, the open Thread Inspector and text typed into the hub.
   automations: newAutomationsState(),
+  // Settings → Replies → Your voice: the layers native listed (null until read).
+  voice: newVoiceState(),
   // Tasks: board or list, filters, the open drawer and quick add (view state only; tasks are native's).
   tasks: newTasksView(localPref('codemie.tasks.view', 'board')),
   // Meetings: the list's filter and search, the selected meeting and tab, the hidden list, the
@@ -325,6 +328,7 @@ function banners(s) {
   // CodeMie: what needs the person (signed out, an agent too old, the gateway stopped). A newer
   // version is an Inbox → Decisions item and a Settings dot instead.
   out.push(codemie.banners(state.route));
+  if (!(state.route === 'settings' && state.settingsTab === 'replies')) out.push(voiceBanner(state.voice));
   return out.join('');
 }
 
@@ -486,6 +490,7 @@ async function render() {
     updates: { items: updatesNow(), cm: codemieService.state, installing: state.updateBusy ? state.updateStatus : '' },
     menu: { ...settingsMenu(), folded: foldedGroups(), query: state.settingsQuery },
     layout: layoutContext(),
+    voice: state.voice,
     codemieCard: codemie.todayCard(),
     knowledgeVaults: meetingsSettingsUi?.knowledgeVaults() || [],
   };
@@ -718,6 +723,7 @@ async function route(name, tab, pluginPath = null) {
   heading?.focus({ preventScroll: true });
   if (state.route === 'calendar') await ensureCalendarWindow();
   if (state.route === 'settings' && state.settingsTab === 'ai') loadAi().catch(fail);
+  if (repliesTabOpen()) voiceUi.open().catch(fail);
   if (generalTabOpen()) loadStorage().catch(fail);
   if (runLogOpen()) automationsUi.loadRuns().catch(fail);
   if (onPluginsTab) pluginsUi.load().catch(fail);
@@ -1047,6 +1053,13 @@ async function pluginAction(action, el) {
 // ---------------------------------------------------------------- Claude (AI)
 
 let aiLoads = 0;
+const repliesTabOpen = () => state.route === 'settings' && state.settingsTab === 'replies';
+const voiceUi = store && createVoiceController({
+  state: state.voice,
+  query: (op, data) => store.query(op, data),
+  mutate: (op, data) => store.mutate(op, data),
+  render: async () => { if (!modalOpen()) await render(); },
+});
 const aiTabOpen = () => state.route === 'settings' && state.settingsTab === 'ai';
 
 /** Detects the Claude profiles and reads this month's usage; the page shows a spinner on first load. */
@@ -2234,6 +2247,8 @@ async function handle(action, el, ev) {
       meetingsSettingsUi?.leaveEditor(el.dataset.tab);
       return route('settings', el.dataset.tab);
     case 'setup-tools': return route('settings', 'cm-overview');
+    case 'voice-toggle': return voiceUi.toggle(Number(el.dataset.index), el.checked);
+    case 'voice-use-for': return voiceUi.useFor(Number(el.dataset.index), el.value);
     case 'ai-refresh': return loadAi();
     case 'ai-test': return testAiProfile(el.dataset.profile);
     case 'ai-test-model': state.ai.testModels[el.dataset.profile] = el.value; return;
@@ -2765,6 +2780,31 @@ document.addEventListener('change', async ev => {
     await render();
   }
 });
+
+// Settings → Replies: drag a voice row to reorder it (the bottom rows stay put).
+{
+  let from = null;
+  const rowOf = ev => ev.target.closest?.('.ws-voice-row');
+  document.addEventListener('dragstart', ev => {
+    const row = rowOf(ev);
+    if (!row?.draggable) return;
+    from = Number(row.dataset.index);
+    ev.dataTransfer.effectAllowed = 'move';
+    ev.dataTransfer.setData('text/plain', String(from));
+  });
+  document.addEventListener('dragover', ev => {
+    if (from !== null && rowOf(ev)) ev.preventDefault();
+  });
+  document.addEventListener('drop', ev => {
+    const row = rowOf(ev);
+    if (from === null || !row) return;
+    ev.preventDefault();
+    const [a, b] = [from, Number(row.dataset.index)];
+    from = null;
+    voiceUi.move(a, b).catch(fail);
+  });
+  document.addEventListener('dragend', () => { from = null; });
+}
 
 document.addEventListener('submit', async ev => {
   const form = ev.target.closest('form[data-form]');
@@ -3548,6 +3588,8 @@ async function boot() {
   const codemieBooted = marketSmoke ? null : codemie.boot().catch(fail).finally(() => { bootMs = Date.now() - bootStarted; });
   await render();
   if (aiTabOpen()) loadAi().catch(fail);
+  if (repliesTabOpen()) voiceUi.open().catch(fail);
+  else voiceUi?.load().catch(fail);
   if (generalTabOpen()) loadStorage().catch(fail);
   if (runLogOpen()) automationsUi.loadRuns().catch(fail);
   if (state.route === 'settings' && state.settingsTab === 'plugins') pluginsUi.load().catch(fail);

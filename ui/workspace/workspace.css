@@ -4010,3 +4010,13 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 .ws-tl-md>:last-child{margin-bottom:0}
 .ws-tl-md h2,.ws-tl-md h3,.ws-tl-md h4,.ws-tl-md h5,.ws-tl-md h6{font-size:13px;line-height:19px;margin:10px 0 2px;padding:0;border:0;letter-spacing:0}
 .ws-tl-items{display:grid;gap:6px;margin-top:12px}
+
+/* Settings → Replies → Your voice */
+.ws-voice-list{list-style:none;margin:12px 0 0;padding:0}
+.ws-voice-row{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--ws-border)}
+.ws-voice-row[draggable=true]{cursor:grab}
+.ws-voice-grip{display:inline-flex;color:var(--ws-muted,inherit)}
+.ws-voice-rank{min-width:1.5em;text-align:right;opacity:.6}
+.ws-voice-copy{flex:1;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ws-voice-copy small{flex-basis:100%}
+.ws-voice-private{display:flex;flex-direction:column;gap:4px}

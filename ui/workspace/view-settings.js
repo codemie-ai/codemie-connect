@@ -9,6 +9,7 @@ import { aiPanel } from './settings-ai.js';
 import { storageCard } from './settings-storage.js';
 import { pluginsPage } from './settings-plugins.js';
 import { layoutPanel } from './settings-layout.js';
+import { voicePanel } from './settings-voice.js';
 import { meetingsSettingsHeader, meetingsSettingsPanel, newMeetingsSettingsView, TAB_TEXT as MEETINGS_TAB_TEXT } from './view-settings-meetings.js';
 import { MOD_THEN_SHIFT, THIS_COMPUTER, MENU_BAR, OS_NAME, IS_WINDOWS } from './platform.js';
 import { agentUpdates, agentsManaged, cliBusyText, cliFacts, decisionCount, failureText, newerApp, unsignedText } from './updates-model.js';
@@ -22,6 +23,7 @@ export const SETTINGS_TABS = [
   ['', 'layout', 'Layout', 'layout'],
   ['', 'notifications', 'Notifications', 'bell'],
   ['', 'queues', 'Rules & schedules', 'sliders'],
+  ['', 'replies', 'Replies', 'reply'],
   ['', 'privacy', 'Data & privacy', 'shield'],
   ['', 'plugins', 'Plugins', 'puzzle'],
   ['Meetings', 'meetings-transcripts', 'Transcripts & folders', 'transcript'],
@@ -67,6 +69,7 @@ const TAB_DESCRIPTIONS = {
   appearance: 'Choose how CodeMie Connect looks on your desktop.',
   notifications: 'Desktop reminders, the meeting popup, critical alerts and quiet hours.',
   queues: 'Critical keywords and scheduled reminders.',
+  replies: 'Which sources shape the voice of your drafted replies, and in what order.',
   privacy: 'What is stored on this device and how to remove it.',
   activity: 'Background work: synchronization, reminders and drafts.',
   updates: 'Version information and application updates.',
@@ -83,6 +86,7 @@ export function settings(s, ctx) {
     microsoft: () => microsoftPanel(s, auth),
     appearance: () => appearancePanel(s),
     layout: () => layoutPanel(s, ctx.layout),
+    replies: () => voicePanel(ctx.voice),
     notifications: () => notificationsPanel(s),
     queues: () => queuesPanel(s),
     privacy: () => privacyPanel(s),
