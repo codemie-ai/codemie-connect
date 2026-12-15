@@ -378,6 +378,101 @@ fn effective_threshold(pack: &SkillPackStatus, rule: &CommRule, playbook_used: &
         .fold(rule.confidence_threshold, f32::max)
 }
 
+/// Whether the job may use the user's reply pack at all: a pack that cannot be read fails the
+/// job; a missing or redirecting one is used without (the reply then waits for the user).
+fn pack_usable(readiness: &pack::PackReadiness) -> Result<bool> {
+    match readiness {
+        pack::PackReadiness::Ready | pack::PackReadiness::Empty => Ok(true),
+        pack::PackReadiness::Unavailable(pack::UnavailableReason::Error(e)) => {
+            Err(WorkspaceError::new("skill_pack_unreadable", e.clone()))
+        }
+        pack::PackReadiness::Unavailable(_) => Ok(false),
+    }
+}
+
+/// What a Twin reply's send decision reads from the pack, the rule and the playbook the run
+/// used.
+pub struct EffectsInput<'a> {
+    pub pack: &'a SkillPackStatus,
+    pub rule: &'a CommRule,
+    pub readiness: &'a pack::PackReadiness,
+    /// The playbook the model says it followed (`auto` when none).
+    pub played: &'a str,
+}
+
+/// How the playbook in play shapes a Twin reply: the confidence it needs, whether its lines
+/// go as one message, whether the reply runs without the user's reply pack (a `vault_unavailable`
+/// risk flag), and the reason it is held for approval regardless of the model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlaybookEffects {
+    pub threshold: f32,
+    pub single: bool,
+    pub vault_unavailable: bool,
+    pub hold: Option<String>,
+}
+
+fn playbook_effects(inp: &EffectsInput) -> PlaybookEffects {
+    let usable = matches!(
+        inp.readiness,
+        pack::PackReadiness::Ready | pack::PackReadiness::Empty
+    );
+    let threshold = if usable {
+        effective_threshold(inp.pack, inp.rule, inp.played)
+    } else {
+        inp.rule.confidence_threshold
+    };
+    // A rule left to its playbook takes the playbook's own `delivery`.
+    let single = match inp.rule.delivery_shape {
+        DeliveryShape::Single => true,
+        DeliveryShape::Burst => false,
+        DeliveryShape::PlaybookDefault => {
+            usable && playbook_says_single(inp.pack, inp.rule, inp.played)
+        }
+    };
+    // Without the user's reply skill nothing is sent on its own: the reply waits for them.
+    let hold = (!usable).then(|| {
+        match inp.pack.mode {
+            SkillMode::KnowledgeVault => "Knowledge vault folder unavailable",
+            SkillMode::Standalone => "No reply skill set up",
+        }
+        .to_string()
+    });
+    PlaybookEffects {
+        threshold,
+        single,
+        vault_unavailable: !usable,
+        hold,
+    }
+}
+
+/// Normalizes the delivery shape: mail or a single-message reply goes as one joined message;
+/// a burst keeps at most `MAX_BURST_LINES` lines.
+fn shape_lines(messages: &mut Vec<String>, mail: bool, single: bool) {
+    if mail || single {
+        if messages.len() > 1 {
+            let sep = if mail { "\n\n" } else { "\n" };
+            *messages = vec![messages.join(sep)];
+        }
+    } else if messages.len() > MAX_BURST_LINES {
+        messages.truncate(MAX_BURST_LINES);
+    }
+}
+
+/// The gate's checks on what the model itself said: any risk flag, or a confidence below the
+/// threshold, holds the reply.
+fn model_gate(threshold: f32, output: &TwinModelOutput) -> Option<String> {
+    if !output.risk_flags.is_empty() {
+        Some(format!("Risk flags: {}", output.risk_flags.join(", ")))
+    } else if output.confidence.is_nan() || output.confidence < threshold {
+        Some(format!(
+            "Confidence {:.2} below threshold {threshold:.2}",
+            output.confidence
+        ))
+    } else {
+        None
+    }
+}
+
 /// How far back the Twin answers at most.
 const ANSWER_WITHIN_SECS: i64 = 60 * 60;
 
@@ -2284,13 +2379,8 @@ impl Core {
 
         // Stage 3: Resolve Dual-Path Skill Pack, optional kb.py pre-search, and full mail texts
         let pack = self.reply_skill_pack(&autopilot)?;
-        let primary_usable = match pack::readiness(&pack) {
-            pack::PackReadiness::Ready | pack::PackReadiness::Empty => true,
-            pack::PackReadiness::Unavailable(pack::UnavailableReason::Error(e)) => {
-                return Err(WorkspaceError::new("skill_pack_unreadable", e));
-            }
-            pack::PackReadiness::Unavailable(_) => false,
-        };
+        let readiness = pack::readiness(&pack);
+        let primary_usable = pack_usable(&readiness)?;
         let safe_extra_dirs: Vec<PathBuf> = pack
             .active_extra_dirs
             .iter()
@@ -2386,11 +2476,14 @@ impl Core {
         let Some(mut rule) = rule.filter(|_| !too_old) else {
             return Ok(TwinOutcome::Skipped);
         };
+        let effects = playbook_effects(&EffectsInput {
+            pack: &pack,
+            rule: &rule,
+            readiness: &readiness,
+            played: &model_output.playbook_used,
+        });
         // The gate, the activity and the inspector use the playbook's threshold when it is higher.
-        if primary_usable {
-            rule.confidence_threshold =
-                effective_threshold(&pack, &rule, &model_output.playbook_used);
-        }
+        rule.confidence_threshold = effects.threshold;
 
         let surface = resolve_dispatch_surface(&source)?;
         let now_ts = now();
@@ -2422,27 +2515,12 @@ impl Core {
             return Ok(TwinOutcome::Skipped);
         }
 
-        // Normalize delivery shape (Single / Mail -> 1 joined message; Burst -> max 3 lines). A
-        // rule left to its playbook takes the playbook's own `delivery`.
-        let single = match rule.delivery_shape {
-            DeliveryShape::Single => true,
-            DeliveryShape::Burst => false,
-            DeliveryShape::PlaybookDefault => {
-                primary_usable && playbook_says_single(&pack, &rule, &model_output.playbook_used)
-            }
-        };
-        if is_mail_message(&source) || single {
-            if model_output.messages.len() > 1 {
-                let sep = if is_mail_message(&source) {
-                    "\n\n"
-                } else {
-                    "\n"
-                };
-                model_output.messages = vec![model_output.messages.join(sep)];
-            }
-        } else if model_output.messages.len() > MAX_BURST_LINES {
-            model_output.messages.truncate(MAX_BURST_LINES);
-        }
+        // Normalize delivery shape (Single / Mail -> 1 joined message; Burst -> max 3 lines).
+        shape_lines(
+            &mut model_output.messages,
+            is_mail_message(&source),
+            effects.single,
+        );
 
         let gated_reply = GatedReply {
             job,
@@ -2459,7 +2537,7 @@ impl Core {
         };
 
         // Stage 5: Deterministic Safety & Escalation Gate
-        if !primary_usable
+        if effects.vault_unavailable
             && !model_output
                 .risk_flags
                 .iter()
@@ -2531,15 +2609,11 @@ impl Core {
         }
 
         // Without the user's reply skill nothing is sent on its own: the reply waits for them.
-        if !primary_usable {
+        if let Some(reason) = effects.hold.as_deref() {
             // The user may have answered while Claude ran: then there is nothing to hold.
             if let Some(stopped) = self.stop_if_user_replied(&gated_reply, &model_output)? {
                 return Ok(stopped.outcome);
             }
-            let reason = match pack.mode {
-                SkillMode::KnowledgeVault => "Knowledge vault folder unavailable",
-                SkillMode::Standalone => "No reply skill set up",
-            };
             let mut r = self.repo()?;
             r.check_policy(Some(&w.id), Some(&c.id), &policy)?;
             write_approval_and_activity(
@@ -2760,13 +2834,8 @@ impl Core {
                 Some("Model requested human approval".into())
             } else if has_gap {
                 Some("Reply contains unresolved bracketed placeholder".into())
-            } else if !output.risk_flags.is_empty() {
-                Some(format!("Risk flags: {}", output.risk_flags.join(", ")))
-            } else if output.confidence.is_nan() || output.confidence < threshold {
-                Some(format!(
-                    "Confidence {:.2} below threshold {threshold:.2}",
-                    output.confidence
-                ))
+            } else if let Some(reason) = model_gate(threshold, output) {
+                Some(reason)
             } else if autopilot
                 .quiet_hours
                 .as_ref()
@@ -6272,5 +6341,210 @@ mod tests {
         assert!(defaults.pinned.is_none());
         assert!(defaults.rule_meta.is_none());
         assert_eq!(defaults.available.len(), 12);
+    }
+
+    /// The pack the send-decision replay runs on: 13 playbooks, so the 12 the Twin offers hold
+    /// `pb-in` (first) and leave out `pb-out` (last).
+    fn replay_pack(mode: SkillMode, playbooks: bool) -> SkillPackStatus {
+        let doc = |slug: &str, delivery: &str, threshold: f32| pack::PlaybookDoc {
+            slug: slug.into(),
+            name: slug.into(),
+            audience: String::new(),
+            language: "en".into(),
+            delivery: delivery.into(),
+            confidence_threshold: threshold,
+            source_ref: None,
+            markdown: String::new(),
+            resolved_source_excerpt: None,
+        };
+        let mut docs = vec![doc("pb-in", "single", 0.8)];
+        docs.extend((1..12).map(|i| doc(&format!("pb-{i:02}"), "burst", 0.5)));
+        docs.push(doc("pb-out", "email_plain", 0.97));
+        SkillPackStatus {
+            mode,
+            root: PathBuf::from("/replay/pack"),
+            skill_dir: PathBuf::from("/replay/pack"),
+            primary_available: true,
+            extra_dirs: Vec::new(),
+            active_extra_dirs: Vec::new(),
+            warnings: Vec::new(),
+            playbooks: if playbooks { docs } else { Vec::new() },
+            context_files: Vec::new(),
+            has_kb_script: false,
+            managed_files: Vec::new(),
+            modified_files: Vec::new(),
+        }
+    }
+
+    /// A reply the model wants sent: `lines` lines, its confidence and the playbook it used.
+    fn replay_output(lines: usize, confidence: f32, used: &str) -> TwinModelOutput {
+        TwinModelOutput {
+            decision: "send".into(),
+            messages: ["a", "b", "c"][..lines]
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            confidence,
+            playbook_used: used.into(),
+            language: "en".into(),
+            why: String::new(),
+            risk_flags: Vec::new(),
+            citations: Vec::new(),
+        }
+    }
+
+    /// One send decision as the Twin job and the gate make it today for a reply the model
+    /// wants sent, with Autopilot armed and the rule on Auto: the effective threshold, the
+    /// delivery, the lines as they would go out, and send or hold with the reasons.
+    fn replay_decision(
+        pack: &SkillPackStatus,
+        rule: &CommRule,
+        readiness: &pack::PackReadiness,
+        mut output: TwinModelOutput,
+    ) -> Value {
+        if let Err(e) = pack_usable(readiness) {
+            return json!({ "decision": "error", "reasons": [e.code] });
+        }
+        let effects = playbook_effects(&EffectsInput {
+            pack,
+            rule,
+            readiness,
+            played: &output.playbook_used,
+        });
+        shape_lines(&mut output.messages, false, effects.single);
+        if effects.vault_unavailable {
+            output.risk_flags.push("vault_unavailable".into());
+        }
+        let reason = effects
+            .hold
+            .clone()
+            .or_else(|| model_gate(effects.threshold, &output));
+        json!({
+            "threshold": (f64::from(effects.threshold) * 100.0).round() / 100.0,
+            "deliveryShape": if effects.single { "single" } else { "burst" },
+            "joinedLines": output.messages,
+            "decision": if reason.is_some() { "hold" } else { "send" },
+            "reasons": reason.into_iter().collect::<Vec<_>>(),
+        })
+    }
+
+    /// AC1: today's Twin send decisions, frozen. Pack state x rule x pin x model outcome ->
+    /// threshold, delivery, lines, and send or hold with reasons. Regenerate only on purpose
+    /// with `UPDATE_CONTRACT_FIXTURES=1 cargo test twin_send_decisions_replay`.
+    #[test]
+    fn twin_send_decisions_replay() {
+        use pack::{PackReadiness, UnavailableReason};
+        let packs = [
+            ("usable", SkillMode::Standalone, true, PackReadiness::Ready),
+            ("empty", SkillMode::Standalone, false, PackReadiness::Empty),
+            (
+                "missing",
+                SkillMode::Standalone,
+                true,
+                PackReadiness::Unavailable(UnavailableReason::Missing),
+            ),
+            (
+                "redirecting",
+                SkillMode::KnowledgeVault,
+                true,
+                PackReadiness::Unavailable(UnavailableReason::Redirecting),
+            ),
+            (
+                "error",
+                SkillMode::Standalone,
+                true,
+                PackReadiness::Unavailable(UnavailableReason::Error("denied".into())),
+            ),
+        ];
+        let shapes = [
+            ("playbook_default", DeliveryShape::PlaybookDefault),
+            ("single", DeliveryShape::Single),
+            ("burst", DeliveryShape::Burst),
+        ];
+        let pins = ["auto", "pb-in", "pb-out", "no-such-playbook"];
+        let mut cases = Vec::new();
+        for (state, mode, playbooks, readiness) in &packs {
+            let pack = replay_pack(*mode, *playbooks);
+            if matches!(
+                readiness,
+                PackReadiness::Unavailable(UnavailableReason::Error(_))
+            ) {
+                // The job fails before Claude runs, whatever the rule and the outcome.
+                let rule = twin_section_rule("auto");
+                let mut case = json!({ "case": format!("{state}|any") });
+                let decided =
+                    replay_decision(&pack, &rule, readiness, replay_output(1, 0.95, "auto"));
+                case.as_object_mut()
+                    .unwrap()
+                    .extend(decided.as_object().unwrap().clone());
+                cases.push(case);
+                continue;
+            }
+            assert!(
+                !*playbooks
+                    || pack
+                        .playbooks
+                        .iter()
+                        .position(|p| p.slug == "pb-out")
+                        .unwrap()
+                        >= 12,
+                "pb-out must sit outside the 12 offered playbooks"
+            );
+            for threshold in [0.6_f32, 0.9] {
+                for (shape_name, shape) in shapes {
+                    for pin in pins {
+                        let rule: CommRule = serde_json::from_value(json!({
+                            "id": "rule-1",
+                            "targetKind": "dm",
+                            "targetRef": "someone",
+                            "playbook": pin,
+                            "mode": "auto",
+                            "deliveryShape": shape,
+                            "confidenceThreshold": threshold,
+                        }))
+                        .unwrap();
+                        for confidence in [0.7_f32, 0.95] {
+                            for used in ["auto", "pb-in", "pb-out", "no-such-playbook"] {
+                                for lines in [1_usize, 3] {
+                                    let output = replay_output(lines, confidence, used);
+                                    let mut case = json!({
+                                        "case": format!(
+                                            "{state}|rule:{threshold}/{shape_name}|pin:{pin}\
+                                             |conf:{confidence}|used:{used}|lines:{lines}"
+                                        ),
+                                    });
+                                    let decided = replay_decision(&pack, &rule, readiness, output);
+                                    case.as_object_mut()
+                                        .unwrap()
+                                        .extend(decided.as_object().unwrap().clone());
+                                    cases.push(case);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // One case per line keeps the frozen file readable and its diffs small.
+        let text = format!(
+            "[\n{}\n]\n",
+            cases
+                .iter()
+                .map(|c| format!("  {}", serde_json::to_string(c).unwrap()))
+                .collect::<Vec<_>>()
+                .join(",\n")
+        );
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ui/test/fixtures/contract/twin-send-decisions.json");
+        if std::env::var("UPDATE_CONTRACT_FIXTURES").is_ok_and(|v| v == "1") {
+            std::fs::write(&path, &text).unwrap();
+        } else {
+            let saved = std::fs::read_to_string(&path).unwrap_or_default();
+            assert!(
+                saved == text,
+                "twin-send-decisions.json differs from today's Twin send decisions: run \
+                 UPDATE_CONTRACT_FIXTURES=1 cargo test twin_send_decisions_replay only on purpose"
+            );
+        }
     }
 }
