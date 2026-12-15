@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createAutomationsController, notificationTarget, runSignature, RUNS_PAGE, HUB_ACTIONS, newAutomationsState } from '../workspace/automations-controller.js';
-import { newAutomationDraft, draftFromAutomation } from '../workspace/view-automations.js';
+import { newAutomationDraft, draftFromAutomation, namedChats } from '../workspace/view-automations.js';
 import { buildSnapshot, aiStatus, withAutomations, automationContract, withTwin, twinContract } from './fixtures/workspace-fixture.mjs';
 import { REBASE_SAFE } from '../workspace/store.js';
 
@@ -218,9 +218,9 @@ const failure = (code, message, field) => Object.assign(new Error(message), { co
 
 /** A controller over fakes for the hub: `answers[op]` answers `store.query` (a function gets the
  *  data; an Error is thrown) and `onMutate(op, data)` answers writes. */
-function hubHarness({ snapshot = twinSnap(), answers = {}, onMutate, onRender, visible = ['auto-catchup'], modal = null, request = async () => ({ checks: [] }) } = {}) {
+function hubHarness({ snapshot = twinSnap(), answers = {}, onMutate, onRender, visible = ['auto-catchup'], modal = null, request = async () => ({ checks: [] }), ai = { status: 'ready', ...aiStatus('both') }, ensure = async () => 'claude' } = {}) {
   const calls = { mutate: [], query: [], render: 0, route: [], toasts: [], confirms: [], modals: [], focus: [], connect: [], picked: 0, later: [] };
-  const state = { route: 'automations', ai: { status: 'ready', ...aiStatus('both') }, automations: newAutomationsState({ tab: 'catchup' }) };
+  const state = { route: 'automations', ai, automations: newAutomationsState({ tab: 'catchup' }) };
   const answer = (op, data) => {
     const a = answers[op];
     if (a instanceof Error) throw a;
@@ -235,7 +235,7 @@ function hubHarness({ snapshot = twinSnap(), answers = {}, onMutate, onRender, v
     openModal: options => { calls.modals.push(options); return modal || { close: () => {}, querySelector: () => null, classList: { add: () => {} } }; },
     confirmModal: options => { calls.confirms.push(options); },
     toast: (message, tone) => calls.toasts.push([message, tone]),
-    ensureClaudeChoice: async () => 'claude', writeText: async () => {},
+    ensureClaudeChoice: ensure, writeText: async () => {},
     later: (fn, ms) => calls.later.push([fn, ms]), dock: { visible: () => visible },
     focus: selectors => calls.focus.push(selectors),
     connect: async caps => { calls.connect.push(caps); },
@@ -799,4 +799,149 @@ test('the hub’s writes go through over a background sync (rebase-safe)', () =>
   for (const op of ['comm_rule_save', 'comm_rule_delete', 'autopilot_set', 'twin_approval_resolve', 'twin_followup_send', 'twin_digest', 'skill_playbook_save', 'skill_context_save', 'skill_ref_folder_add', 'sources_more']) {
     assert.ok(REBASE_SAFE.has(op), op);
   }
+});
+
+// ---------------------------------------------------------------- "✦ Build steps" (workflow-editor-ai task 7)
+
+const describeFixture = () => JSON.parse(readFileSync(new URL('./fixtures/contract/automation-describe.json', import.meta.url), 'utf8'));
+const listChecksFixture = () => JSON.parse(readFileSync(new URL('./fixtures/contract/plugins-list-checks.json', import.meta.url), 'utf8'));
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+/**
+ * A fake `<form>` for the editor dialog's own re-renders: a FormData of its current fields (Node's
+ * own `FormData` cannot be built from a real DOM form — the controller accepts a FormData
+ * directly instead, see `formDataOf`), with `querySelector('#automation-editor')` answering the
+ * body the controller redraws into, just as the real editor's body does.
+ */
+function editorForm(fields = {}) {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) for (const x of [].concat(v)) fd.append(k, String(x));
+  const body = { innerHTML: '', closest: () => null };
+  fd.querySelector = sel => (sel === '#automation-editor' ? body : null);
+  fd.ownerDocument = { activeElement: null };
+  fd.body = body;
+  return fd;
+}
+
+/** Opens the editor on a blank workflow; `list_checks` answers the fixture's one check. */
+async function openedEditor({ answers = {}, ai, ensure } = {}) {
+  const h = hubHarness({ answers, request: async () => listChecksFixture(), ai, ensure });
+  await h.ctl.handle('automation-new', control());
+  return h;
+}
+
+test('build_fills_the_form_unsaved_and_marks_unresolved', async () => {
+  const h = await openedEditor({ answers: { automation_describe: describeFixture() } });
+  const { ctl, calls } = h;
+  const description = 'Budget requests sent to me: check the project, then approve and mention Maria.';
+  const form = editorForm({ 'auto-describe': description });
+  await ctl.handle('automation-build', control({}, { closest: () => form }));
+  const [, payload] = calls.query.find(([op]) => op === 'automation_describe');
+  assert.equal(payload.description, description);
+  assert.deepEqual(payload.checks, listChecksFixture().checks.map(c => ({ plugin: c.plugin, id: c.id, label: c.label })));
+  assert.deepEqual(payload.chats, namedChats(h.snapshot).map(c => c.id), "the editor's own chat ids, from `namedChats`");
+  assert.equal(payload.current.name, '', 'the blank draft, sent as `current` (PR-001)');
+  assert.equal(payload.current.trigger.kind, 'schedule');
+  assert.equal(calls.mutate.length, 0, 'nothing is saved');
+  const html = form.body.innerHTML;
+  assert.match(html, /value="Budget requests"/, 'the built name fills the form');
+  assert.match(html, new RegExp(description.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the typed description is kept');
+  assert.match(html, /id="auto-outcome-1-mention"[^>]*data-unresolved="true"/, "the fixture's unresolved mention is highlighted");
+  assert.doesNotMatch(html, /Couldn't build the steps/);
+});
+
+test('build_failure_keeps_form_and_says_couldnt_build_the_steps', async () => {
+  const reason = 'Claude returned an answer that could not be used. Choose at least one day to run on.';
+  const { ctl } = await openedEditor({ answers: { automation_describe: failure('invalid_output', reason) } });
+  const form = editorForm({ 'auto-describe': 'x' });
+  await ctl.handle('automation-build', control({}, { closest: () => form }));
+  const html = form.body.innerHTML;
+  assert.match(html, new RegExp(`Couldn't build the steps: ${reason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  // The form is untouched: the description typed is still there, nothing else changed.
+  assert.match(html, /<textarea[^>]*id="auto-describe"[^>]*>x<\/textarea>/);
+  assert.doesNotMatch(html, /aria-busy="true"/, 'no longer running');
+});
+
+test('stale_build_result_is_dropped_after_close_or_rebuild', async () => {
+  // A second Build starts before the first resolves: the first's answer is dropped.
+  let resolveFirst;
+  let resolveSecond;
+  const h = await openedEditor({ answers: { automation_describe: () => new Promise(resolve => { (resolveFirst ? (resolveSecond = resolve) : (resolveFirst = resolve)); }) } });
+  const form = editorForm({ 'auto-describe': 'first' });
+  const first = h.ctl.handle('automation-build', control({}, { closest: () => form }));
+  await settle();
+  const second = h.ctl.handle('automation-build', control({}, { closest: () => form }));
+  await settle();
+  resolveFirst(describeFixture());
+  await first;
+  assert.match(form.body.innerHTML, /aria-busy="true"/, 'still running the second Build');
+  assert.doesNotMatch(form.body.innerHTML, /value="Budget requests"/, "the first build's answer never landed");
+  const second_build = { ...describeFixture(), automation: { ...describeFixture().automation, name: 'Second build' } };
+  resolveSecond(second_build);
+  await second;
+  assert.match(form.body.innerHTML, /value="Second build"/, "the second (latest) build's answer landed");
+
+  // The dialog closes and reopens (a fresh editor state) before a pending Build resolves.
+  let resolvePending;
+  const h2 = await openedEditor({ answers: { automation_describe: () => new Promise(resolve => { resolvePending = resolve; }) } });
+  const form2 = editorForm({ 'auto-describe': 'first' });
+  const pending = h2.ctl.handle('automation-build', control({}, { closest: () => form2 }));
+  await settle();
+  const busyHtml = form2.body.innerHTML;
+  assert.match(busyHtml, /aria-busy="true"/);
+  await h2.ctl.handle('automation-new', control());
+  resolvePending(describeFixture());
+  await pending;
+  assert.equal(form2.body.innerHTML, busyHtml, 'the stale result never reaches the closed dialog’s form');
+});
+
+test('build_disables_button_and_pipeline_while_running', async () => {
+  let resolveBuild;
+  const { ctl } = await openedEditor({ answers: { automation_describe: () => new Promise(resolve => { resolveBuild = resolve; }) } });
+  const form = editorForm({ 'auto-describe': 'Budget requests' });
+  const pending = ctl.handle('automation-build', control({}, { closest: () => form }));
+  await settle();
+  const html = form.body.innerHTML;
+  assert.match(html, /data-action="automation-build"[^>]*disabled/);
+  assert.match(html, /aria-busy="true"/);
+  assert.match(html, /<fieldset[^>]*id="auto-pipeline"[^>]*disabled/);
+  resolveBuild(describeFixture());
+  await pending;
+  assert.doesNotMatch(form.body.innerHTML, /data-action="automation-build"[^>]*disabled/, 'idle again once it finishes');
+});
+
+test('build_handles_needs_choice_with_ensureClaudeChoice', async () => {
+  const unchosen = { status: 'ready', ...aiStatus('both', { defaultProfile: null }) };
+  unchosen.settings.routes = {};
+  // Cancelled: native is never asked, and the pipeline never goes busy.
+  const cancelled = await openedEditor({ ai: unchosen, ensure: async () => null });
+  const form1 = editorForm({ 'auto-describe': 'Budget requests' });
+  await cancelled.ctl.handle('automation-build', control({}, { closest: () => form1 }));
+  assert.equal(cancelled.calls.query.filter(([op]) => op === 'automation_describe').length, 0);
+  assert.equal(form1.body.innerHTML, '', 'the dialog is left exactly as it was');
+  // Chosen: Build runs as normal once a Claude is picked.
+  const chosen = await openedEditor({ ai: unchosen, ensure: async () => 'claude', answers: { automation_describe: describeFixture() } });
+  const form2 = editorForm({ 'auto-describe': 'Budget requests' });
+  await chosen.ctl.handle('automation-build', control({}, { closest: () => form2 }));
+  assert.equal(chosen.calls.query.filter(([op]) => op === 'automation_describe').length, 1);
+  assert.match(form2.body.innerHTML, /value="Budget requests"/);
+});
+
+test('save_clears_editor_state', async () => {
+  const reason = 'Claude returned an answer that could not be used. Bad output.';
+  const { ctl, calls } = hubHarness({
+    answers: { automation_describe: failure('invalid_output', reason) },
+    onMutate: (op, data) => ({ record: { id: data.id || 'auto-brief', data }, todayCard: false }),
+  });
+  await ctl.handle('automation-edit', control({ id: 'auto-brief' }));
+  const [modal] = calls.modals;
+  const form = editorForm({ 'auto-describe': 'x' });
+  await ctl.handle('automation-build', control({}, { closest: () => form }));
+  assert.match(form.body.innerHTML, /Couldn't build the steps/, 'a Build error is recorded before saving');
+  const f = fields => { const d = new FormData(); for (const [k, v] of Object.entries(fields)) d.append(k, v); return d; };
+  const result = await modal.onSubmit(f({ 'auto-name': 'Morning brief', 'auto-prompt': 'Summarize overnight.' }));
+  assert.notEqual(result, false, 'saved without a field error');
+  // Re-rendering the same form no longer shows the Build error: the editor state was cleared.
+  await ctl.handle('automation-form', control({}, { closest: () => form }));
+  assert.doesNotMatch(form.body.innerHTML, /Couldn't build the steps/);
 });

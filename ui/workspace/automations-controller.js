@@ -74,6 +74,9 @@ const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const quote = id => String(id ?? '').replace(/["\\]/g, '\\$&');
 const messageOf = err => err?.message || String(err);
 const splitList = text => String(text || '').split(/[,;\n]+/).map(x => x.trim()).filter(Boolean);
+/** `form` as a FormData: a real `<form>` is converted; a FormData already is one (how a test
+ *  double stands in for a DOM form, since Node's own FormData cannot be built from one). */
+const formDataOf = form => (form instanceof FormData ? form : new FormData(form));
 
 /**
  * `state` is the app state (`state.route`, `state.ai`, `state.automations`); `snap()` the current
@@ -306,7 +309,7 @@ export function createAutomationsController({
   function refreshEditor(form, change = {}, error = null) {
     const body = form?.querySelector('#automation-editor');
     if (!body) return null;
-    const draft = { ...editorDraft(new FormData(form)), ...change };
+    const draft = { ...editorDraft(formDataOf(form)), ...change };
     const focused = form.ownerDocument.activeElement;
     const selector = focused && body.contains(focused) ? controlSelector(focused) : null;
     const scroller = body.closest('.ws-modal-body');
@@ -315,6 +318,52 @@ export function createAutomationsController({
     if (scroller) scroller.scrollTop = scroll;
     if (selector) soleMatch(body, selector)?.focus({ preventScroll: true });
     return body;
+  }
+
+  /**
+   * "✦ Build steps" (spec "Build steps"): sends "Describe the flow" to `automation_describe` with
+   * the checks the editor offers, the chats it knows (`namedChats`) and the current draft (PR-001;
+   * omitted when it doesn't convert, e.g. an interval that isn't a number yet). On success the
+   * returned automation fills the form, unsaved; fields it couldn't resolve are in `unresolved`
+   * and `people` grows for the mention picker; any open Help suggestion is cleared. A failure or
+   * invalid answer leaves the form as it was with the reason in `editor.buildError`. The pipeline
+   * is read-only meanwhile (`editor.busy`). A result for a generation this editor has moved past
+   * (a second Build, or the dialog closed and reopened) is dropped.
+   */
+  async function buildSteps(form) {
+    const current = editorDraft(formDataOf(form));
+    if (!(await claudeReadyFor({ ai: { profile: current.profile } }))) return undefined;
+    const es = editorState;
+    const generation = ++es.generation;
+    const stale = () => es !== editorState || es.generation !== generation;
+    es.busy = { kind: 'build', generation };
+    es.buildError = '';
+    refreshEditor(form, current);
+    let currentAutomation;
+    try {
+      currentAutomation = toAutomation(current);
+    } catch {
+      currentAutomation = undefined;
+    }
+    try {
+      const result = await store.query('automation_describe', {
+        description: current.describe,
+        checks: offeredChecks.map(c => ({ plugin: c.plugin, id: c.id, label: c.label })),
+        chats: namedChats(snap()).map(c => c.id),
+        ...(currentAutomation ? { current: currentAutomation } : {}),
+      });
+      if (stale()) return undefined;
+      es.busy = null;
+      es.unresolved = result.unresolved || [];
+      es.people = result.people || [];
+      es.suggestion = null;
+      return refreshEditor(form, { ...draftFromAutomation(result.automation), describe: current.describe });
+    } catch (err) {
+      if (stale()) return undefined;
+      es.busy = null;
+      es.buildError = messageOf(err);
+      return refreshEditor(form, current);
+    }
   }
 
   /** The editor for a new or saved workflow (`draft` from `draftFromAutomation`). */
@@ -344,6 +393,7 @@ export function createAutomationsController({
           return false;
         }
         const name = result.data.name.trim();
+        editorState = newEditorState();
         toast(creating
           ? `“${name}” is ready${result.data.enabled ? '' : '. It stays off until you turn it on'}.${result.todayCard ? ' Its results appear in Automation results on Today.' : ''}`
           : 'Workflow saved.', 'success');
@@ -1009,6 +1059,10 @@ export function createAutomationsController({
         return form?.querySelector(`[data-action="automation-kind"][data-kind="${el.dataset.kind}"]`)?.focus();
       }
       case 'automation-form': return refreshEditor(el.closest('form'));
+      case 'automation-build': {
+        const form = el.closest('form');
+        return form && buildSteps(form);
+      }
       // The step pipeline: "+ Add step" (Outcomes adds its first card), and an outcome card added or removed.
       case 'automation-add-step': {
         const form = el.closest('form');
