@@ -2,6 +2,7 @@
 //! tool-free Claude run turns the user's plain-words description into the editable subset of an
 //! [`Automation`], which is grounded against the people, chats and checks the editor knows,
 //! laid over the current draft and checked with `validate_tolerating`. Nothing is stored.
+use super::known::MAX_KNOWN_PEOPLE;
 use super::rules::*;
 use super::KnownPerson;
 use crate::ai::command::RunSpec;
@@ -172,6 +173,7 @@ impl Core {
             "unresolved": unresolved,
             "people": people
                 .iter()
+                .take(MAX_KNOWN_PEOPLE)
                 .map(|p| json!({"name": p.name, "address": p.address}))
                 .collect::<Vec<_>>(),
         }))
@@ -194,12 +196,21 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
     };
     a.prompt = prompts::clean_output(&built.prompt);
     a.deliver = built.deliver;
+    // Runs and approvals name an outcome by id, so a rebuilt outcome never takes an id a
+    // different outcome of the saved workflow had: numbering goes on past the highest.
+    let first = a
+        .outcomes
+        .iter()
+        .filter_map(|o| o.id.strip_prefix("outcome-")?.parse::<usize>().ok())
+        .max()
+        .unwrap_or(0)
+        + 1;
     a.outcomes = built
         .outcomes
         .into_iter()
         .enumerate()
         .map(|(i, o)| Outcome {
-            id: format!("outcome-{}", i + 1),
+            id: format!("outcome-{}", first + i),
             name: prompts::clean_output(&o.name),
             when: prompts::clean_output(&o.when),
             reply_instruction: prompts::clean_output(&o.reply_instruction),
@@ -212,7 +223,9 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
 }
 
 /// Fits the draft to what the editor knows: people by address (by name only when exactly one
-/// person the user wrote to or met has it), chats and checks from the editor's lists, and
+/// person the user wrote to or met has it), a domain only when a known person's address is in
+/// it, a Teams name only when it is a known person's name, chats, channels and checks from the
+/// editor's lists, and
 /// outcomes and checks only on a mail trigger. What does not fit is emptied in place (a sender
 /// or mention) or dropped (a chat, a check, or outcomes off a mail trigger), and reported.
 fn ground(
@@ -273,34 +286,71 @@ fn ground(
         }
         known
     });
+    // Native reports chat errors under "read"; the index is the chat's place in Claude's list.
+    let mut i = 0;
     a.read.chats.retain(|c| {
         let known = chats.contains(c);
         if !known {
-            out.push(unlisted(
-                "chats",
-                format!("Description named a chat that isn't in your list: {c}"),
-            ));
+            out.push(Unresolved {
+                field: "read",
+                index: Some(i),
+                part: None,
+                hint: format!("Description named a chat that isn't in your list: {c}"),
+            });
         }
+        i += 1;
         known
     });
     if a.read.chats.is_empty() {
         a.read.chats_days = 0;
     }
-    if let Trigger::Event { event, senders, .. } = &mut a.trigger {
+    if let Trigger::Event {
+        event,
+        senders,
+        channels,
+        ..
+    } = &mut a.trigger
+    {
+        let mut i = 0;
+        channels.retain(|c| {
+            let known = chats.contains(c);
+            if !known {
+                out.push(Unresolved {
+                    field: "channels",
+                    index: Some(i),
+                    part: None,
+                    hint: format!("Description named a channel that isn't in your list: {c}"),
+                });
+            }
+            i += 1;
+            known
+        });
         for (i, s) in senders.iter_mut().enumerate() {
             let domain = s.starts_with('@') || (!s.contains('@') && looks_like_domain(s));
             let resolved = if domain {
-                continue;
+                // A domain stays only when someone the user knows has an address in it.
+                let d = s.trim_start_matches('@').to_lowercase();
+                let suffix = format!("@{d}");
+                people
+                    .iter()
+                    .any(|p| p.address.ends_with(&suffix))
+                    .then_some(None)
             } else if s.contains('@') {
-                by_address(people, s)
+                by_address(people, s).map(|p| Some(p.address.clone()))
             } else if *event == EventKind::MailFrom {
-                by_name(people, s)
+                by_name(people, s).map(|p| Some(p.address.clone()))
             } else {
-                // A Teams display name: chat triggers match by name, not address.
-                continue;
+                // A Teams display name (chat triggers match by name): kept as written only
+                // when it is exactly a known person's name.
+                let name = s.trim().to_lowercase();
+                people
+                    .iter()
+                    .any(|p| p.name.to_lowercase() == name)
+                    .then_some(None)
             };
             match resolved {
-                Some(p) => *s = p.address.clone(),
+                Some(Some(address)) => *s = address,
+                Some(None) => {}
                 None => {
                     out.push(Unresolved {
                         field: "senders",
@@ -346,8 +396,19 @@ fn ground(
     out
 }
 
+/// A bare domain such as `example.com`: lower-case labels and a top-level label of two or more
+/// letters, so a dotted name such as "J.Smith" is still read as a name.
 fn looks_like_domain(s: &str) -> bool {
-    s.contains('.') && !s.contains(char::is_whitespace)
+    let labels: Vec<&str> = s.split('.').collect();
+    labels.len() > 1
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+        && labels
+            .last()
+            .is_some_and(|t| t.len() >= 2 && t.chars().all(|c| c.is_ascii_lowercase()))
 }
 
 /// The known person with exactly this address (any case).
@@ -639,7 +700,12 @@ mod tests {
             .iter()
             .map(|u| u["field"].as_str().unwrap())
             .collect();
-        assert_eq!(fields, vec!["checks", "chats"]);
+        assert_eq!(
+            fields,
+            vec!["checks", "read"],
+            "an unknown chat is reported under native's field name"
+        );
+        assert_eq!(out["unresolved"][1]["index"], 1, "the chat's index");
         assert!(out["unresolved"][0]["hint"]
             .as_str()
             .unwrap()
@@ -764,6 +830,196 @@ mod tests {
         let runs = core.repo().unwrap().records_of_kind("ai_run").unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].data["purpose"], "automation");
+    }
+
+    fn fields_of(out: &Value) -> Vec<(String, Option<u64>)> {
+        out["unresolved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| {
+                (
+                    u["field"].as_str().unwrap().to_string(),
+                    u["index"].as_u64(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn rebuild_never_reuses_saved_outcome_ids_for_other_outcomes() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        fake.push_json(budget_output());
+        let core = core_with(fake.clone(), dir.path());
+        let current = json!({
+            "id": "auto-1", "name": "Old", "enabled": true,
+            "trigger": {"kind": "event", "event": "mail_from", "senders": ["@example.test"]},
+            "prompt": "old",
+            "outcomes": [
+                {"id": "outcome-1", "name": "Reject", "when": "w", "replyInstruction": "r", "sendMode": "ask_approval"},
+                {"id": "outcome-4", "name": "Hold", "when": "w", "replyInstruction": "r", "sendMode": "ask_approval"},
+            ],
+        });
+
+        let out = core
+            .request(describe(json!({"description": "x", "checks": budget_checks(), "chats": [], "current": current})))
+            .await
+            .unwrap();
+        let ids: Vec<&str> = out["automation"]["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["outcome-5", "outcome-6", "outcome-7"]);
+    }
+
+    #[tokio::test]
+    async fn outcomes_clear_the_reply_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut output = budget_output();
+        output["deliver"] = json!({
+            "today": true, "report": true, "createTasks": true, "draftReply": true,
+            "writeReplyMode": "ask_approval", "postTarget": "team:chan",
+        });
+        fake.push_json(output);
+        let core = core_with(fake.clone(), dir.path());
+
+        let out = core
+            .request(describe(
+                json!({"description": "x", "checks": budget_checks(), "chats": []}),
+            ))
+            .await
+            .unwrap();
+        let d = &out["automation"]["deliver"];
+        assert_eq!(d["today"], true);
+        assert_ne!(d["report"], true, "{d}");
+        assert_ne!(d["createTasks"], true, "{d}");
+        assert_ne!(d["draftReply"], true, "{d}");
+        assert!(d.get("writeReplyMode").is_none_or(Value::is_null), "{d}");
+        assert!(d.get("postTarget").is_none_or(Value::is_null), "{d}");
+    }
+
+    #[tokio::test]
+    async fn domain_senders_are_grounded_and_dotted_names_resolve_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut output = budget_output();
+        output["trigger"]["senders"] = json!([
+            "@example.test",
+            "@nowhere.test",
+            "elsewhere.test",
+            "J.Smith"
+        ]);
+        fake.push_json(output);
+        let core = core_with(fake.clone(), dir.path());
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "m-js".into(),
+                kind: "message".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: "mail:inbox".into(),
+                revision: "v1".into(),
+                updated_at: 100,
+                data: json!({"isMine": true, "to": [{"emailAddress": {"name": "J.Smith", "address": "js@example.test"}}]}),
+            })
+            .unwrap();
+
+        let out = core
+            .request(describe(
+                json!({"description": "x", "checks": budget_checks(), "chats": []}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            out["automation"]["trigger"]["senders"],
+            json!(["@example.test", "", "", "js@example.test"]),
+            "a domain stays only when a known person is in it; a dotted name resolves by name"
+        );
+        assert_eq!(
+            fields_of(&out),
+            vec![("senders".into(), Some(1)), ("senders".into(), Some(2))]
+        );
+        assert!(out["unresolved"][0]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("@nowhere.test"));
+    }
+
+    #[tokio::test]
+    async fn teams_names_and_channels_are_grounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut chat = budget_output();
+        chat["trigger"] = json!({"kind": "event", "event": "chat_from",
+            "senders": ["maria finance", "Ghost Person"], "keywords": []});
+        fake.push_json(chat);
+        let mut channel = budget_output();
+        channel["trigger"] = json!({"kind": "event", "event": "channel_message",
+            "senders": [], "channels": ["chan-a", "chan-x"], "keywords": []});
+        fake.push_json(channel);
+        let core = core_with(fake.clone(), dir.path());
+        let data = json!({"description": "x", "checks": [], "chats": ["chan-a"]});
+
+        let out = core.request(describe(data.clone())).await.unwrap();
+        assert_eq!(
+            out["automation"]["trigger"]["senders"],
+            json!(["maria finance", ""]),
+            "a Teams name stays only when it is a known person's name"
+        );
+        assert!(fields_of(&out).contains(&("senders".into(), Some(1))));
+
+        let out = core.request(describe(data)).await.unwrap();
+        assert_eq!(out["automation"]["trigger"]["channels"], json!(["chan-a"]));
+        assert!(
+            fields_of(&out).contains(&("channels".into(), Some(1))),
+            "{}",
+            out["unresolved"]
+        );
+    }
+
+    #[tokio::test]
+    async fn grounding_sees_people_past_the_returned_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut output = budget_output();
+        output["trigger"]["senders"] = json!(["zed@example.test"]);
+        output["outcomes"][0]["mention"] = json!({"name": "Zed Last", "email": ""});
+        fake.push_json(output);
+        let core = core_with(fake.clone(), dir.path());
+        let mut to: Vec<Value> = (0..205)
+            .map(|i| json!({"emailAddress": {"name": format!("Person{i:03}"), "address": format!("p{i:03}@example.test")}}))
+            .collect();
+        to.push(json!({"emailAddress": {"name": "Zed Last", "address": "zed@example.test"}}));
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "m-many".into(),
+                kind: "message".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: "mail:inbox".into(),
+                revision: "v1".into(),
+                updated_at: 100,
+                data: json!({"isMine": true, "to": to}),
+            })
+            .unwrap();
+
+        let out = core
+            .request(describe(
+                json!({"description": "x", "checks": budget_checks(), "chats": []}),
+            ))
+            .await
+            .unwrap();
+        let a = &out["automation"];
+        assert_eq!(a["trigger"]["senders"], json!(["zed@example.test"]));
+        assert_eq!(a["outcomes"][0]["mention"]["email"], "zed@example.test");
+        assert_eq!(out["unresolved"], json!([]));
+        assert_eq!(out["people"].as_array().unwrap().len(), 200);
     }
 
     #[test]

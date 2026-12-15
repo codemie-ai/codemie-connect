@@ -1075,3 +1075,58 @@ test('save_is_refused_while_a_run_is_busy', async () => {
   resolveBuild(describeFixture());
   await pending;
 });
+
+const inputTag = (html, name) => html.match(new RegExp(`<input\\b[^>]*name="${name}"[^>]*>`))?.[0] || '';
+
+test('build_keeps_saved_workflow_fields_when_the_draft_does_not_convert', async () => {
+  const h = await openedEditor({ answers: { automation_describe: describeFixture() } });
+  const form = editorForm({
+    'auto-id': 'auto-9', 'auto-enabled': 'true', 'auto-cap': 'abc', 'auto-template': 'budget',
+    'auto-ref-dir': '/ref', 'auto-describe': 'Budget requests',
+  });
+  await h.ctl.handle('automation-build', control({}, { closest: () => form }));
+  const [, payload] = h.calls.query.find(([op]) => op === 'automation_describe');
+  assert.equal(payload.current, undefined, 'an invalid cost cap does not convert');
+  const html = form.body.innerHTML;
+  assert.match(inputTag(html, 'auto-id'), /value="auto-9"/, 'the saved id survives, so Save does not duplicate');
+  assert.match(inputTag(html, 'auto-enabled'), /value="true"/);
+  assert.match(inputTag(html, 'auto-template'), /value="budget"/);
+  assert.match(inputTag(html, 'auto-ref-dir'), /value="\/ref"/);
+  assert.match(inputTag(html, 'auto-cap'), /value="abc"/, 'the cost cap as typed');
+  assert.match(html, /value="Budget requests"/, 'the built subset still fills the form');
+});
+
+test('build_replaces_steps_added_but_unused', async () => {
+  const built = describeFixture();
+  built.automation.read = {};
+  const h = await openedEditor({ answers: { automation_describe: built } });
+  const form = editorForm({ 'auto-describe': 'Budget requests' });
+  await h.ctl.handle('automation-add-step', control({ step: 'read' }, { closest: () => form }));
+  assert.doesNotMatch(form.body.innerHTML, /<details[^>]*id="auto-step-read"[^>]*hidden/, 'added: shown');
+  await h.ctl.handle('automation-build', control({}, { closest: () => form }));
+  assert.match(form.body.innerHTML, /<details[^>]*id="auto-step-read"[^>]*hidden/, 'a Build that does not read hides Read again');
+});
+
+test('pipeline_actions_add_a_step_and_add_or_remove_an_outcome', async () => {
+  const h = await openedEditor();
+  const mail = { 'auto-family': 'message', 'auto-event-message': 'mail_from', 'auto-senders': '@example.test' };
+  const form = editorForm({ ...mail, 'auto-describe': '' });
+  await h.ctl.handle('automation-add-step', control({ step: 'check' }, { closest: () => form }));
+  assert.doesNotMatch(form.body.innerHTML, /<details[^>]*id="auto-step-check"[^>]*hidden/, 'Check is shown');
+
+  const two = editorForm({
+    ...mail,
+    'auto-outcome-0-id': 'outcome-1', 'auto-outcome-0-name': 'First',
+    'auto-outcome-1-id': 'outcome-2', 'auto-outcome-1-name': 'Second',
+  });
+  await h.ctl.handle('automation-remove-outcome', control({ index: '0' }, { closest: () => two }));
+  let html = two.body.innerHTML;
+  assert.match(inputTag(html, 'auto-outcome-0-id'), /value="outcome-2"/, 'the second card remains, now first');
+  assert.match(inputTag(html, 'auto-outcome-0-name'), /value="Second"/);
+  assert.equal(inputTag(html, 'auto-outcome-1-id'), '', 'one card left');
+
+  const one = editorForm({ ...mail, 'auto-outcome-0-id': 'outcome-1', 'auto-outcome-0-name': 'First' });
+  await h.ctl.handle('automation-add-outcome', control({}, { closest: () => one }));
+  html = one.body.innerHTML;
+  assert.match(inputTag(html, 'auto-outcome-1-id'), /value="outcome-2"/, 'a new card with a fresh id');
+});

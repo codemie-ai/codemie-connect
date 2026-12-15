@@ -357,7 +357,11 @@ export function createAutomationsController({
       es.unresolved = result.unresolved || [];
       es.people = result.people || [];
       es.suggestion = null;
-      return refreshEditor(form, { ...draftFromAutomation(result.automation), describe: current.describe });
+      es.added = new Set();
+      // Only the builder's subset comes from the result; the rest stays as the form has it, also
+      // when `current` didn't convert and native started from a blank record.
+      const { id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs } = current;
+      return refreshEditor(form, { ...draftFromAutomation(result.automation), id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs, describe: current.describe });
     } catch (err) {
       if (stale()) return undefined;
       es.busy = null;
@@ -1146,19 +1150,19 @@ export function createAutomationsController({
       // The step pipeline: "+ Add step" (Outcomes adds its first card), and an outcome card added or removed.
       case 'automation-add-step': {
         const form = el.closest('form');
-        if (el.dataset.step === 'outcomes') return form && refreshEditor(form, withOutcomeAdded(editorDraft(new FormData(form))));
+        if (el.dataset.step === 'outcomes') return form && refreshEditor(form, withOutcomeAdded(editorDraft(formDataOf(form))));
         editorState.added.add(el.dataset.step);
         return refreshEditor(form);
       }
       case 'automation-add-outcome': {
         const form = el.closest('form');
-        return form && refreshEditor(form, withOutcomeAdded(editorDraft(new FormData(form))));
+        return form && refreshEditor(form, withOutcomeAdded(editorDraft(formDataOf(form))));
       }
       case 'automation-remove-outcome': {
         const form = el.closest('form');
         if (!form) return undefined;
         const index = Number(el.dataset.index);
-        return refreshEditor(form, { outcomes: editorDraft(new FormData(form)).outcomes.filter((_, i) => i !== index) });
+        return refreshEditor(form, { outcomes: editorDraft(formDataOf(form)).outcomes.filter((_, i) => i !== index) });
       }
 
       // The heading.

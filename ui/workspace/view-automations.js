@@ -1931,8 +1931,17 @@ const ADDABLE_STEPS = [
 /** The editor id an `unresolved` item from Build points at: a field, an outcome's part or a step card. */
 function unresolvedId(u) {
   if (u?.field === 'outcomes') return u.index == null ? 'auto-step-outcomes' : `auto-outcome-${u.index}${u.part ? `-${u.part}` : ''}`;
-  if (u?.field === 'chats') return 'auto-step-read';
+  if (u?.field === 'read') return 'auto-step-read';
   return FIELD_IDS[u?.field] || `auto-${u?.field}`;
+}
+/** Senders Build filled with a known person's address, shown as "Name <address>" beside the field. */
+function senderNames(draft, editor) {
+  const people = editor?.people || [];
+  const named = splitList(draft.senders)
+    .map(s => people.find(p => p.address === s.toLowerCase()))
+    .filter(Boolean)
+    .map(p => `${p.name} <${p.address}>`);
+  return named.length ? `<p class="ws-muted ws-hint" id="auto-senders-people">${icon('people')}<span>${e(named.join(', '))}</span></p>` : '';
 }
 const unresolvedAt = (editor, id) => (editor?.unresolved || []).filter(u => unresolvedId(u) === id);
 /** A field Build left empty: highlighted, and described by its hint. */
@@ -2180,7 +2189,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
       ${scopes ? shownIf(!!event, errorField(event === 'task_overdue' ? 'Whose task' : 'Where', select(scopes, draft.scope || '', { id: 'auto-scope', name: 'auto-scope', ...invalid('auto-scope', error) }), '', 'auto-scope', error)) : `<input type="hidden" name="auto-scope" value="${e(draft.scope || '')}">`}`;
 
   const matchBody = `
-        ${shownIf(message, `${errorField(senderHint[0], textInput({ id: 'auto-senders', name: 'auto-senders', value: draft.senders, placeholder: senderHint[2], autocomplete: 'off', ...unresolvedAttrs(editor, 'auto-senders'), ...invalid('auto-senders', error) }), senderHint[1], 'auto-senders', error)}${unresolvedText(editor, 'auto-senders')}`)}
+        ${shownIf(message, `${errorField(senderHint[0], textInput({ id: 'auto-senders', name: 'auto-senders', value: draft.senders, placeholder: senderHint[2], autocomplete: 'off', ...unresolvedAttrs(editor, 'auto-senders'), ...invalid('auto-senders', error) }), senderHint[1], 'auto-senders', error)}${senderNames(draft, editor)}${unresolvedText(editor, 'auto-senders')}`)}
         ${shownIf(event === 'channel_message', errorField('Channels (optional)', textInput({ id: 'auto-channels', name: 'auto-channels', value: draft.channels, placeholder: 'team-id:channel-id or the channel’s name', autocomplete: 'off', ...invalid('auto-channels', error) }), 'Separated by commas. Leave it empty for every channel Connect watches.', 'auto-channels', error))}
         ${errorField(FAMILY_OF[event] === 'meeting' ? 'Only meetings whose title mentions (optional)' : event === 'task_overdue' ? 'Only tasks that mention (optional)' : 'Only when it mentions (optional)', textInput({ id: 'auto-keywords', name: 'auto-keywords', value: draft.keywords, placeholder: 'budget, Q3', autocomplete: 'off', ...invalid('auto-keywords', error) }), 'Words or phrases, separated by commas. Leave it empty to match everything.', 'auto-keywords', error)}
         ${shownIf(mail, `<div class="ws-form-row">
