@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 24,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 23,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches several subsystems: the automations rules engine (Outcome/Mention records, validation, matching), the run pipeline (new Outcome parsed output, plan_outcome_reply, outcome_recipients), a new mention HTML renderer, the Twin approval gate and digest, the Graph mail client (reply-all POST), workspace actions/models/prompts/ai_jobs, and the UI automations controller, view and twin model. New abstractions (Outcome decision, MailOutcome dispatch surface) were introduced." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the existing workflow reply gate (ask_approval/auto_confident via the Twin), which covers holding and sending but not the new security-sensitive parts: hand-rolled HTML escaping for the Outlook mention anchor (output encoding) and computing reply-all recipients that add a person to outbound mail. Mitigated by always holding the outcome reply for the user's Send and by golden-file tests (testdata/outcome-reply.html), so not scored XL." },
+    { "dimension": "file_change_estimate", "reason": "Diffstat reports 23 files changed with 3844 insertions: about 17 modified Rust/JS sources plus new mention.rs, an HTML golden file and three new contract fixtures, across src-tauri/src/workspace (automations, twin) and ui/ (workspace, test, fixtures)." },
+    { "dimension": "affected_layers", "reason": "UI (automations view/controller, twin model), API (workspace request/actions and contract fixtures for changed response shapes), Service (automations engine/run, Twin engine), Persistence (automation and run record shapes in models/rules) and External (Microsoft Graph reply-all send) are all changed." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk floor of L applied: new HTML output-encoding/sanitization for the mention anchor implemented in mention.rs with no existing reusable escaping util shown for this surface (score was already L, so no change)"
+  ],
+  "split_recommendation": null
+}

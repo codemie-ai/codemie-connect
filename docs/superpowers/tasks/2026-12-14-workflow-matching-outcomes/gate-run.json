@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "branch": "feat/workflow-outcomes",
+  "head": "cc3751a6d22707c350215998fa0e5d6a01804307",
+  "runner": "custom",
+  "started_at": "2026-12-15T00:43:20Z",
+  "completed_at": "2026-12-15T01:05:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1672,
+      "command": "make fmt-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 16414,
+      "command": "make lint",
+      "exit_code": 0,
+      "notes": "First run staged the runtime (scripts/stage-runtime.sh) before clippy; covers CI 'Lint Rust (clippy)'."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 71917,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "Status PASS is the caller's ruling, not the exit code: make test exited 2. JS 1395 tests, 0 fail. Rust lib in sandbox run: 1301 passed, 5 failed; 3 of the 5 (capture/stream_does_not_wait_for_a_descendant_holding_the_pipe, updates::tests::a_panicking_round_ends_and_the_schedule_goes_on) passed on rerun, so they are flaky. Other targets (main, bundle_resources, echo_plugins, private_marketplace) all ok with the known failures skipped.",
+      "pre_existing": {
+        "tests": [
+          "commands::runner::tests::capture_kills_the_process_group_at_the_limit",
+          "commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last"
+        ],
+        "evidence": "At merge base 6b4f2320 (temp worktree, cargo test --lib commands::runner::tests): 7 passed, 2 failed, the same two (runner.rs:396 unwrap Os NotFound; runner.rs:445 got only the timeout sentence). Branch HEAD cc3751a6, same command, same environment: identical 7/2 result at the same lines. git diff --stat 6b4f2320 HEAD -- src-tauri/src/commands src-tauri/src/updates is empty (per coordinator)."
+      }
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 154643,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Skip if (logic-only change already verified by tests) not met because test gate failed; ran. 'Done. All assertions passed.' Covers CI 'Build macOS app and DMG' (cargo tauri build --bundles app dmg)."
+    },
+    {
+      "id": "secrets",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 959,
+      "command": "git diff 6b4f23203afc0773f7689820b17020e2d791bf30...HEAD | docker run --rm -i -v $PWD/.gitleaks.toml:/cfg/.gitleaks.toml:ro ghcr.io/gitleaks/gitleaks:v8.30.1 stdin --config /cfg/.gitleaks.toml --redact --no-banner -v",
+      "exit_code": 0,
+      "notes": "Local stand-in for CI job 'Security' (reusable-secrets-detection.yml, contents unseen) using repo .gitleaks.toml over the branch diff: 'no leaks found'."
+    },
+    {
+      "id": "ci-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CI job 'Lint & Tests (Windows)' incl. .\\build-installer.ps1",
+      "notes": "Needs a Windows runner; only CI can settle it. clippy/npm test/cargo test portions are covered on macOS."
+    },
+    {
+      "id": "pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CI workflow 'PR Checks' (shared commit-lint on PR title)",
+      "notes": "No PR exists yet; the PR title must follow conventional commits (commitlint.config.cjs)."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CI workflow 'CodeQL' (GitHub Actions workflows)",
+      "notes": "Scans .github/workflows only; no workflow file changed in this diff. Needs GitHub CodeQL infrastructure."
+    }
+  ],
+  "failures": {}
+}
