@@ -933,7 +933,10 @@ impl Core {
     }
     /// Members come from a separate `$expand=members` read: Graph cannot expand both at once.
     async fn refresh_chat_members(&self, c: &Connection) -> Result<()> {
-        let page = self.graph_get(c, &endpoint(CHAT_MEMBERS)).await?;
+        let page = self
+            .graph_reads
+            .get(self, c, &endpoint(CHAT_MEMBERS))
+            .await?;
         let incoming = page["value"].as_array().ok_or_else(|| {
             WorkspaceError::new(
                 "provider",
@@ -3346,6 +3349,103 @@ mod tests {
             .record("catalog", "channels", Some(&c.id), None)
             .unwrap();
         assert_eq!(stored.data["values"], catalog["values"]);
+    }
+
+    fn connected(core: &Core) -> Connection {
+        let c = Connection {
+            id: "conn-1".into(),
+            user_id: "me-id".into(),
+            scopes: vec!["ChannelMessage.Read.All".into(), "Chat.Read".into()],
+            enabled: vec!["channels".into(), "chats".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        let mut r = core.repo().unwrap();
+        r.save_connection(&c).unwrap();
+        let mut s = r.settings().unwrap();
+        s.active_connection = Some(c.id.clone());
+        r.settings_update(&s).unwrap();
+        r.connection(&c.id).unwrap()
+    }
+
+    #[tokio::test]
+    async fn members_refresh_stores_each_chats_member_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake_graph.answer(
+            &endpoint(CHAT_MEMBERS),
+            json!({"value": [{
+                "id": "19:group@thread.v2",
+                "chatType": "group",
+                "members": [
+                    {"userId": "u-1", "displayName": "Ann", "tenantId": "tenant-b"},
+                    {"userId": "u-2", "displayName": "Bo", "tenantId": "tenant-a"},
+                    {"userId": "u-3", "displayName": "Cy", "tenantId": "tenant-a"},
+                    {"userId": "u-4", "displayName": "Guest"}
+                ]
+            }]}),
+        );
+        let core = crate::workspace::test_core_with_graph(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake_graph,
+        );
+        let c = connected(&core);
+        core.refresh_chat_members(&c).await.unwrap();
+        let stored = core
+            .repo()
+            .unwrap()
+            .record("catalog", "chats", Some(&c.id), None)
+            .unwrap();
+        let verdict = &stored.data["values"][0]["memberVerdict"];
+        assert_eq!(
+            verdict["tenants"],
+            json!(["tenant-a", "tenant-b"]),
+            "{verdict}"
+        );
+        assert_eq!(verdict["missingTenant"], true);
+        assert_eq!(verdict["judged"], 4);
+        assert_eq!(verdict["v"], 1);
+        assert!(verdict["at"].is_i64(), "{verdict}");
+    }
+
+    #[tokio::test]
+    async fn joined_teams_discovery_stores_each_teams_tenant() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake_graph.answer(
+            &endpoint("/me/joinedTeams"),
+            json!({"value": [{"id": "team-eng", "displayName": "Eng", "tenantId": "tenant-a"}]}),
+        );
+        fake_graph.answer(
+            &endpoint("/teams/team-eng/channels?$select=id,displayName,membershipType"),
+            json!({"value": [{"id": "19:general@thread.tacv2", "displayName": "General",
+                "membershipType": "standard"}]}),
+        );
+        let core = crate::workspace::test_core_with_graph(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake_graph,
+        );
+        let c = connected(&core);
+        core.discover_teams_channels(&c).await.unwrap();
+        let stored = core
+            .repo()
+            .unwrap()
+            .record("catalog", "channels", Some(&c.id), None)
+            .unwrap();
+        assert_eq!(
+            stored.data["values"][0]["tenantId"], "tenant-a",
+            "{}",
+            stored.data
+        );
+        assert_eq!(
+            stored.data["teams"][0]["tenantId"], "tenant-a",
+            "{}",
+            stored.data
+        );
     }
 
     #[tokio::test]

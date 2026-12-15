@@ -376,6 +376,39 @@ mod tests {
         }
 
         #[test]
+        fn teams_id_matches_the_one_on_one_chat_and_adds_to_address() {
+            let (_d, env) = world(vec![
+                mail("a", now_days(3), true, "m1", "Ann"),
+                chat(
+                    "c",
+                    now_days(2),
+                    true,
+                    "19:me_u-ann@unq.gbl.spaces",
+                    "oneOnOne",
+                ),
+                chat("d", now_days(1), true, "19:ops", "group"),
+            ]);
+            let channels = |f: Value| -> Vec<String> {
+                sent(&env, f).unwrap()["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x["channel"].as_str().unwrap().to_string())
+                    .collect()
+            };
+            let one = sent(&env, json!({"person": {"teamsId": "u-ann"}})).unwrap();
+            let one = one["messages"].as_array().unwrap();
+            assert_eq!(one.len(), 1, "{one:?}");
+            assert_eq!(one[0]["channel"], "chat");
+            assert_eq!(one[0]["chatType"], "oneOnOne");
+            assert_eq!(
+                channels(json!({"person": {"address": "ann@example.test", "teamsId": "u-ann"}})),
+                vec!["chat", "mail"]
+            );
+            assert!(channels(json!({"person": {"teamsId": "u-nobody"}})).is_empty());
+        }
+
+        #[test]
         fn text_is_cut_and_has_no_addresses_in_to() {
             let long = "x".repeat(5000);
             let (_d, env) = world(vec![mail("a", now_days(1), true, &long, "Ann")]);

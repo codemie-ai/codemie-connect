@@ -29,6 +29,12 @@ pub(crate) const BUDGET: Budget = Budget {
     total: Duration::from_millis(3_500),
 };
 
+/// How long past a source's deadline the gather still waits for its ask. The ask owns the
+/// deadline: at it, a call still queued on the plugin is claimed so it never starts, and that
+/// claim needs the ask polled once more. The gather's own timeout is only a backstop for an ask
+/// that never returns, so it must not drop the ask at the same instant.
+const CLAIM_GRACE: Duration = Duration::from_millis(50);
+
 /// A source's "Use for" setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum UseFor {
@@ -123,6 +129,7 @@ impl Core {
     ) -> GatherResult {
         let entry = tokio::time::Instant::now();
         let deadline = entry + budget.source.min(budget.total);
+        let backstop = deadline + CLAIM_GRACE;
         // Judged once, from the cached organisation: never waits for Graph.
         let org = self
             .repo()
@@ -149,7 +156,7 @@ impl Core {
                 let outcome = match (skip, call) {
                     (Some(skip), _) => Err(skip),
                     (None, None) => Err(Skip::NotLoaded),
-                    (None, Some(call)) => match tokio::time::timeout_at(deadline, call).await {
+                    (None, Some(call)) => match tokio::time::timeout_at(backstop, call).await {
                         Err(_) | Ok(Err(AskError::Timeout)) => Err(Skip::Timeout),
                         Ok(Err(AskError::NotLoaded)) => Err(Skip::NotLoaded),
                         Ok(Err(AskError::Error(why))) => {
@@ -211,6 +218,9 @@ mod tests {
         /// Waits for the plugin's one worker, then holds it for `HOLD` (a started call left to
         /// the host's limit); a call still queued at its deadline never starts.
         Slow,
+        /// Like the host's `ask_by` at its deadline: one more poll after the deadline, then it
+        /// claims the still-queued call and answers Timeout.
+        ClaimAtDeadline,
     }
 
     const HOLD: Duration = Duration::from_secs(5);
@@ -220,6 +230,7 @@ mod tests {
         acts: HashMap<String, Act>,
         asks: Mutex<Vec<(String, Value)>>,
         worker: Arc<tokio::sync::Mutex<()>>,
+        claimed: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Fake {
@@ -255,12 +266,19 @@ mod tests {
             self.asks.lock().unwrap().push((key.clone(), ask));
             let act = self.acts.get(&key).cloned().unwrap_or(Act::Fail);
             let worker = self.worker.clone();
+            let claimed = self.claimed.clone();
             Box::pin(async move {
                 match act {
                     Act::Answer(v) => Ok(v),
                     Act::Hang => futures_util::future::pending().await,
                     Act::NotLoaded => Err(AskError::NotLoaded),
                     Act::Fail => Err(AskError::Error("boom".into())),
+                    Act::ClaimAtDeadline => {
+                        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                        tokio::task::yield_now().await;
+                        claimed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Err(AskError::Timeout)
+                    }
                     Act::Slow => {
                         let dl = tokio::time::Instant::from_std(deadline);
                         let Ok(guard) = tokio::time::timeout_at(dl, worker.lock_owned()).await
@@ -420,6 +438,31 @@ mod tests {
                 assert_eq!(s.status, Status::Skipped(Skip::Timeout));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn the_source_claims_its_queued_call_before_the_gather_gives_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::with(&[("p:s", Act::ClaimAtDeadline)]);
+        let core = core(dir.path(), fake.clone());
+        signed_in(&core, Some(org()));
+        let budget = Budget {
+            source: Duration::from_millis(100),
+            total: Duration::from_millis(150),
+        };
+        let r = core
+            .gather_within(
+                ask(),
+                vec![src("p", "s", false, UseFor::Organisation)],
+                mail("a.test"),
+                budget,
+            )
+            .await;
+        assert_eq!(status(&r, "p:s"), &Status::Skipped(Skip::Timeout));
+        assert!(
+            fake.claimed.load(std::sync::atomic::Ordering::SeqCst),
+            "the gather dropped the ask before it could claim its queued call"
+        );
     }
 
     #[test]

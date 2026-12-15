@@ -11,6 +11,11 @@ use std::{sync::Arc, time::Duration};
 /// The tenant id Microsoft gives personal accounts.
 pub(crate) const CONSUMER_TENANT: &str = "9188040d-6c67-4c5b-b112-36a3a6f8b6d7";
 
+/// The organisation read: the tenant id and its verified domains.
+fn org_url() -> String {
+    endpoint("/organization?$select=id,verifiedDomains")
+}
+
 /// Pauses before each retry of a failed read: bounded, so a tenant that refuses `/organization`
 /// stops being asked.
 const RETRY_DELAYS: [Duration; 4] = [
@@ -108,8 +113,7 @@ impl Core {
             let found = fetch_with_retry(&RETRY_DELAYS, || async {
                 // Re-read the connection so a sign-out or account change ends the read.
                 let c = this.repo()?.connection(&conn.id)?;
-                this.graph_get(&c, &endpoint("/organization?$select=id,verifiedDomains"))
-                    .await
+                this.graph_reads.get(&this, &c, &org_url()).await
             })
             .await;
             if let Some(org) = found {
@@ -172,6 +176,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(org.verified_domains, vec!["a.test"]);
+    }
+
+    #[tokio::test]
+    async fn refresh_org_reads_and_caches_the_active_connections_organisation() {
+        assert!(super::super::graph::validate_graph_url(&org_url()).is_ok());
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        graph.answer(&org_url(), response("tenant-a", &["A.test", "b.test"]));
+        let core = crate::workspace::test_core_with_graph(
+            dir.path(),
+            Arc::new(FakeRunner::new(vec![])),
+            vec![],
+            graph,
+        );
+        {
+            let mut r = core.repo().unwrap();
+            let c = crate::workspace::models::Connection {
+                id: "conn-a".into(),
+                status: "connected".into(),
+                ..Default::default()
+            };
+            r.save_connection(&c).unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = Some(c.id.clone());
+            r.settings_update(&s).unwrap();
+        }
+        core.refresh_org();
+        let started = std::time::Instant::now();
+        while core.org_for("conn-a").is_none() && started.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let org = core.org_for("conn-a").expect("the organisation was cached");
+        assert_eq!(org.tenant_id, "tenant-a");
+        assert_eq!(org.verified_domains, vec!["a.test", "b.test"]);
+        assert!(!org.consumer);
     }
 
     #[tokio::test]
