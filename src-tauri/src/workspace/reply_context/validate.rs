@@ -161,9 +161,12 @@ fn playbook_item(obj: &Map<String, Value>) -> Result<PlaybookItem, Invalid> {
 
 /// A `never` entry: a phrase up to the cap. The named checks (`em-dash`, `greeting`,
 /// `sign-off`, `exclamation`, optionally `:mail` / `:teams`) are short strings that
-/// pass as they are; the cleanup pass that reads them is a later task.
+/// pass as they are; the table of names lives in `voice::cleanup::NAMED_CHECKS`.
 /// An empty or over-long entry is dropped, not cut: a cut phrase would match other text.
 fn never_entry(s: &str) -> bool {
+    if crate::workspace::voice::cleanup::is_named_check(s) {
+        return true;
+    }
     if s.is_empty() || s.chars().count() > cap("never.phrase") {
         return false;
     }
@@ -383,6 +386,17 @@ mod tests {
         assert!(ans.never.contains(&ok));
         assert!(ans.never.contains(&"greeting:teams".to_string()));
         assert!(!ans.never.iter().any(|s| s.is_empty()));
+    }
+
+    #[test]
+    fn validate_accepts_named_checks_from_the_table() {
+        use crate::workspace::voice::cleanup::NAMED_CHECKS;
+        let entries: Vec<String> = NAMED_CHECKS
+            .iter()
+            .flat_map(|(n, _)| [n.to_string(), format!("{n}:mail"), format!("{n}:teams")])
+            .collect();
+        let ans = validate_answer(json!({ "never": entries })).unwrap();
+        assert_eq!(ans.never.len(), NAMED_CHECKS.len() * 3);
     }
 
     #[test]
