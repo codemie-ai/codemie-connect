@@ -265,16 +265,21 @@ test('an editor that opens on mail or Teams senders with none named puts the cur
 });
 
 test('opening the editor reads `list_checks` through the injected `request` (not a direct invoke) and offers them to the Checks section', async () => {
-  const offered = [{ plugin: 'approved', id: 'project_exists', label: 'Project exists', input: { name: 'code', description: 'The CodeMie project code' } }];
+  // The native answer as the Rust contract fixture keeps it, `{checks: [...]}` wrapper and all.
+  const listed = JSON.parse(readFileSync(new URL('./fixtures/contract/plugins-list-checks.json', import.meta.url), 'utf8'));
   const seen = [];
-  const request = async (op, data) => { seen.push([op, data]); return { checks: offered }; };
+  const request = async (op, data) => { seen.push([op, data]); return listed; };
   const { ctl, calls, snapshot } = hubHarness({ request });
   const rec = snapshot.records.find(r => r.kind === 'automation' && r.id === 'auto-brief');
   Object.assign(rec.data, { outcomes: [{ id: 'approve', name: 'Approve', when: 'x', replyInstruction: 'y', sendMode: 'ask_approval' }], checks: [] });
   await ctl.handle('automation-edit', control({ id: 'auto-brief' }));
   assert.deepEqual(seen, [['list_checks', undefined]]);
-  assert.match(calls.modals[0].body, /Project exists/);
-  assert.match(calls.modals[0].body, /The CodeMie project code/);
+  assert.ok(listed.checks.length > 0);
+  for (const c of listed.checks) {
+    assert.match(calls.modals[0].body, new RegExp(c.label));
+    assert.match(calls.modals[0].body, new RegExp(c.input.description));
+  }
+  assert.doesNotMatch(calls.modals[0].body, /No approved plugin offers a check yet\./);
   // Nothing about this read-only lookup goes through `mutate` (the store's fenced write).
   assert.deepEqual(calls.mutate, []);
 });

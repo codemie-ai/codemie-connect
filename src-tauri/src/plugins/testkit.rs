@@ -134,7 +134,9 @@ pub fn local_market(env: &Env, manifests: &[Value]) -> Market {
 
 /// A check plugin for the tests (spec Design 10): its check script is declared `readonly`, and
 /// its check `run(value)` calls it with `["--", value]` and `{timeout}`, then answers what the
-/// script printed (JSON). `CHECK_SCRIPT` answers by the value; set `script` for another.
+/// script printed (JSON). `CHECK_SCRIPT` answers by the value; set `script` for another. With
+/// [`CheckPlugin::ps1`] it calls `check.ps1` instead, with no args and the value as
+/// `{checkValue}`.
 pub struct CheckPlugin {
     /// The check's id, named in `uses.checks.ids` and provided.
     pub check: String,
@@ -142,6 +144,8 @@ pub struct CheckPlugin {
     pub timeout: u64,
     /// The `sh` script's text.
     pub script: String,
+    /// Whether the check runs `check.ps1` (Windows) rather than `check.sh`.
+    pub ps1: bool,
 }
 
 /// The default check script, by the value after `--`: `yes…` and `no…` answer yes and no,
@@ -163,6 +167,16 @@ case "$1" in
 esac
 "#;
 
+/// The `.ps1` variant of [`CHECK_SCRIPT`] (spec Design 1, 5): reads the value from
+/// `CONNECT_CHECK_VALUE`, records its own arg count and the value into
+/// `$ECHO_PLUGIN_CACHE/argv.log`, and answers `yes…`/`no…` as yes and no, anything else error.
+pub const CHECK_SCRIPT_PS1: &str = r#"$v = $env:CONNECT_CHECK_VALUE
+"argc=$($args.Count)", "val=$v" | Set-Content -LiteralPath (Join-Path $env:ECHO_PLUGIN_CACHE 'argv.log')
+if ($v -like 'yes*') { '{"result":"yes","note":"found it"}' }
+elseif ($v -like 'no*') { '{"result":"no","note":"no such project"}' }
+else { '{"result":"error","note":"cannot tell"}' }
+"#;
+
 /// The "second program" (spec Design 10): echoes its own argv, one per line.
 pub const CHECK_FORWARD_SCRIPT: &str = r#"#!/bin/sh
 for a in "$@"; do
@@ -176,6 +190,22 @@ impl CheckPlugin {
             check: check.to_string(),
             timeout: 25,
             script: CHECK_SCRIPT.to_string(),
+            ps1: false,
+        }
+    }
+
+    /// Runs `check.ps1` with the value as `{checkValue}` instead of `check.sh` with `["--", value]`.
+    #[cfg_attr(not(windows), allow(dead_code))] // only the Windows test runs a `.ps1` check
+    pub fn ps1(mut self) -> CheckPlugin {
+        self.ps1 = true;
+        self
+    }
+
+    fn script_path(&self) -> &'static str {
+        if self.ps1 {
+            "scripts/check.ps1"
+        } else {
+            "scripts/check.sh"
         }
     }
 
@@ -188,7 +218,7 @@ impl CheckPlugin {
     pub fn uses(&self) -> Value {
         json!({
             "scripts": [{
-                "skill": "check", "script": "scripts/check.sh",
+                "skill": "check", "script": self.script_path(),
                 "readonly": true, "timeout": self.timeout,
             }],
             "checks": {"ids": [self.check]},
@@ -197,6 +227,17 @@ impl CheckPlugin {
 
     /// `main.js`: provides the check (a refused provide doesn't fail the load).
     pub fn main_js(&self) -> String {
+        let call = if self.ps1 {
+            format!(
+                "ctx.scripts.run('check', 'scripts/check.ps1', [], {{ timeout: {}, checkValue: value }})",
+                self.timeout
+            )
+        } else {
+            format!(
+                "ctx.scripts.run('check', 'scripts/check.sh', ['--', value], {{ timeout: {} }})",
+                self.timeout
+            )
+        };
         format!(
             r#"export function apply(ctx) {{
   try {{
@@ -204,7 +245,7 @@ impl CheckPlugin {
       label: 'Project exists',
       input: {{ name: 'code', description: 'The CodeMie project code' }},
       run: async (value) => {{
-        const r = await ctx.scripts.run('check', 'scripts/check.sh', ['--', value], {{ timeout: {timeout} }})
+        const r = await {call}
         return JSON.parse(r.stdout)
       }},
     }})
@@ -212,12 +253,11 @@ impl CheckPlugin {
 }}
 "#,
             check = serde_json::to_string(&self.check).unwrap(),
-            timeout = self.timeout,
         )
     }
 
-    /// Writes the check script, and its "second program" `forward.sh`, into the plugin package
-    /// at `pkg`.
+    /// Writes the check script, its "second program" `forward.sh` and the `.ps1` variant into the
+    /// plugin package at `pkg`.
     pub fn write_script(&self, pkg: &Path) {
         let script = pkg.join("agent/skills/check/scripts/check.sh");
         std::fs::create_dir_all(script.parent().unwrap()).unwrap();
@@ -227,6 +267,7 @@ impl CheckPlugin {
             CHECK_FORWARD_SCRIPT,
         )
         .unwrap();
+        std::fs::write(script.parent().unwrap().join("check.ps1"), CHECK_SCRIPT_PS1).unwrap();
     }
 }
 

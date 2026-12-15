@@ -1377,6 +1377,28 @@ test('the editor’s Checks section offers a toggle per check, keeps an unavaila
   assert.match(empty, /No approved plugin offers a check yet\./);
 });
 
+test('the Checks section reads the native `list_checks` answer (contract fixture): label, input description, and the toggle round-trips {plugin, id}', () => {
+  const offered = contract('plugins-list-checks').checks;
+  assert.ok(offered.length > 0);
+  const outcomes = [{ id: 'approve', name: 'Approve', when: 'Ann asks for 500 or less.', replyInstruction: 'Confirm.', sendMode: 'ask_approval' }];
+  const ctx = { zone: 'UTC', ai: AI, checks: offered };
+  const off = automationEditor(draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes, checks: [] }), ctx);
+  for (const c of offered) {
+    assert.match(off, new RegExp(c.label));
+    assert.match(off, new RegExp(c.input.description));
+    assert.ok(checkToggle(off, c.plugin, c.id), `a toggle for ${c.plugin}:${c.id}`);
+    assert.doesNotMatch(checkToggle(off, c.plugin, c.id), /\bchecked\b/);
+  }
+  assert.doesNotMatch(off, /\(unavailable\)/);
+  assert.deepEqual(toAutomation(editorDraft(formOf(off))).checks ?? [], []);
+  // Turned on: saving gives back exactly the offered {plugin, id}.
+  const [first] = offered;
+  const on = automationEditor(draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes, checks: [{ plugin: first.plugin, id: first.id }] }), ctx);
+  assert.match(checkToggle(on, first.plugin, first.id), /\bchecked\b/);
+  assert.doesNotMatch(on, /\(unavailable\)/);
+  assert.deepEqual(toAutomation(editorDraft(formOf(on))).checks, [{ plugin: first.plugin, id: first.id }]);
+});
+
 test('one write action at a time: a reply in the thread or a post, one mode, never both', () => {
   const ctx = { zone: 'UTC', ai: AI };
   const through = a => toAutomation(editorDraft(formOf(automationEditor(draftFromAutomation(a), ctx))));
