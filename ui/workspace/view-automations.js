@@ -447,6 +447,27 @@ function errorBox(failure) {
 
 const DELIVERED = { today: 'Today', notification_queued: 'Notification', draft: 'Reply draft', report: 'Reports & Briefings', tasks_created: 'Tasks' };
 
+/** A check's `result`, as a word and the badge tone for it (DESIGN item 8). */
+const CHECK_RESULT = { yes: ['Yes', 'success'], no: ['No', 'neutral'], error: ['Could not verify', 'warning'] };
+/** One fact check: its label, the badge for its result, the value it found (if any) and the
+ *  plugin's note. */
+function checkRow(c) {
+  const [word, tone] = CHECK_RESULT[c?.result] || CHECK_RESULT.error;
+  return `<li class="ws-run-check-item">
+    <span class="ws-run-check-head"><strong>${e(c?.label || c?.id || 'Check')}</strong>${badge(word, tone)}</span>
+    ${c?.value ? `<p class="ws-muted ws-hint">${e(c.value)}</p>` : ''}
+    ${c?.note ? `<p class="ws-muted ws-hint">${e(c.note)}</p>` : ''}
+  </li>`;
+}
+/** The run record's or held approval's `checks[]` (DESIGN item 8), or '' when there are none. */
+function checksBlock(checks) {
+  const list = Array.isArray(checks) ? checks : [];
+  if (!list.length) return '';
+  return `<div class="ws-run-checks"><span class="ws-field-label">Checks</span>
+    <ul class="ws-run-check-list">${list.map(checkRow).join('')}</ul>
+  </div>`;
+}
+
 function runDetail(run, s, ai) {
   const d = run.data;
   const parts = [];
@@ -466,6 +487,8 @@ function runDetail(run, s, ai) {
   if (d.outcomeId && typeof d.reply === 'string' && d.reply.trim()) {
     parts.push(`<div class="ws-run-reply"><span class="ws-field-label">Prepared reply</span><p>${e(d.reply).replace(/\n/g, '<br>')}</p></div>`);
   }
+  // The workflow's fact checks, if it ran any (DESIGN item 8).
+  if ((d.checks || []).length) parts.push(checksBlock(d.checks));
   const sources = d.sources || [];
   if (sources.length) parts.push(`<div class="ws-run-sources"><span class="ws-field-label">Read · ${sources.length} source${sources.length === 1 ? '' : 's'}</span><div class="ws-chips">${sources.map(x => sourceChip(x, s)).join('')}</div></div>`);
   const delivered = (d.delivered || []).map(x => DELIVERED[x] || x);
@@ -699,6 +722,7 @@ function approvalCard(s, rec, ui) {
       <time class="ws-muted ws-hint">${e(agoLabel(d.createdAt || rec.updatedAt, zone))}</time>
     </header>
     ${outcomeBlock}
+    ${(d.checks || []).length ? checksBlock(d.checks) : ''}
     <div class="ws-auto2-asked"><span class="ws-field-label">They wrote</span><p>${d.triggerSender ? `<strong>${e(d.triggerSender)}:</strong> ` : ''}${e(d.triggerText || '')}</p></div>
     <p class="ws-auto2-why">${icon('info')}<span>${e(d.holdReason || d.why || 'Held for your review.')}</span></p>
     ${flags || confidence ? `<div class="ws-auto2-chips">${flags}${confidence}${d.playbookUsed ? badge(d.playbookUsed, 'neutral', 'skill') : ''}</div>` : ''}
@@ -1450,6 +1474,7 @@ export function draftFromAutomation(a = {}) {
     category: a.category || '', templateId: a.templateId || '',
     // Set only by writing the record (NG2); the editor shows them read-only (AC11).
     outcomes: Array.isArray(a.outcomes) ? a.outcomes : [],
+    // Each {plugin, id}; the editor's Checks section toggles these on a workflow with outcomes (DESIGN item 9).
     checks: Array.isArray(a.checks) ? a.checks : [],
   };
 }
@@ -1471,6 +1496,19 @@ function parseOutcomes(json) {
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
+  }
+}
+
+/** An `auto-check` toggle's value: `{plugin, id}` as JSON, so the pair travels through the form
+ *  without assuming either is safe as a delimiter (DESIGN item 9). */
+const encodeCheckKey = c => JSON.stringify({ plugin: c.plugin, id: c.id });
+/** The pair back from a submitted `auto-check` value; anything unreadable is dropped. */
+function decodeCheckKey(value) {
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed.plugin === 'string' && typeof parsed.id === 'string' ? { plugin: parsed.plugin, id: parsed.id } : null;
+  } catch {
+    return null;
   }
 }
 
@@ -1502,6 +1540,7 @@ export function editorDraft(form) {
     postTarget: str('auto-post-target'), both: form.has('auto-both'),
     category: str('auto-category'), templateId: str('auto-template'),
     outcomes: parseOutcomes(str('auto-outcomes')),
+    checks: form.getAll('auto-check').map(decodeCheckKey).filter(Boolean),
   };
 }
 
@@ -1595,6 +1634,8 @@ export function toAutomation(d) {
     ...(d.templateId ? { templateId: d.templateId } : {}), ...(d.category ? { category: d.category } : {}),
     // Not editable here (NG2): carried through untouched, never alongside the old reply fields.
     ...(Array.isArray(d.outcomes) && d.outcomes.length ? { outcomes: d.outcomes } : {}),
+    // The Checks section's toggles (DESIGN item 9); native enforces at most 3, unique and only on an outcome workflow.
+    ...(Array.isArray(d.checks) && d.checks.length ? { checks: d.checks.map(c => ({ plugin: c.plugin, id: c.id })) } : {}),
   };
 }
 
@@ -1805,12 +1846,51 @@ function outcomesSection(outcomes) {
   </fieldset>`;
 }
 
+/** At most this many checks on one workflow (DESIGN item 9, native `validate()`). */
+export const CHECKS_MAX = 3;
+
+/** One check's toggle: on when it's among `selected`, off and disabled once `CHECKS_MAX` are
+ *  already on (unless it's the one being shown, so it can still be turned off). A check no longer
+ *  in `offered` (its plugin is gone, off or unapproved) shows its id, named "unavailable". */
+function checkToggleRow(c, on, atLimit) {
+  const label = c.unavailable ? `${c.id} (unavailable)` : c.label;
+  return `<div class="ws-auto-check">
+    ${toggle({ name: 'auto-check', checked: on, label, action: 'automation-form', attrs: { value: encodeCheckKey(c), disabled: !on && atLimit } })}
+    ${!c.unavailable && c.input?.description ? `<p class="ws-muted ws-hint">${e(c.input.description)}</p>` : ''}
+  </div>`;
+}
+
+/**
+ * "Checks": a minimal toggle per fact a granted plugin can check before Decide answers, offered
+ * only on a workflow with outcomes (DESIGN item 9; child 3 replaces this section). At most
+ * `CHECKS_MAX` on. A saved `{plugin, id}` no longer in `offered` stays, named "unavailable" (same
+ * idiom as `chatPicker`'s "no longer in your list"), so it can still be turned off.
+ */
+function checksSection(selected, offered) {
+  const chosen = (Array.isArray(selected) ? selected : []).filter(c => c?.plugin && c?.id);
+  const known = Array.isArray(offered) ? offered : [];
+  const key = c => `${c.plugin}\u0000${c.id}`;
+  const byKey = new Map(known.map(c => [key(c), c]));
+  const chosenKeys = new Set(chosen.map(key));
+  const rows = [
+    ...chosen.map(c => byKey.get(key(c)) || { ...c, unavailable: true }),
+    ...known.filter(c => !chosenKeys.has(key(c))),
+  ];
+  const atLimit = chosen.length >= CHECKS_MAX;
+  return `<fieldset class="ws-auto-section" id="auto-checks-section"><legend>Checks</legend>
+    <p class="ws-muted ws-hint">${icon('info')}<span>Up to ${CHECKS_MAX} facts this workflow checks before it decides. The plugin answers; Claude never runs anything.</span></p>
+    ${rows.length ? rows.map(c => checkToggleRow(c, chosenKeys.has(key(c)), atLimit)).join('') : `<p class="ws-muted ws-hint">No approved plugin offers a check yet.</p>`}
+  </fieldset>`;
+}
+
 /**
  * The editor form: the trigger builder (five families), what Claude reads, Claude itself and what
  * the run delivers and does. `ctx.zone` is the workspace time zone, `ctx.ai` the `ai_status`
- * answer and `ctx.error` `{field, message}` a sentence from the backend to show at its field.
+ * answer, `ctx.error` `{field, message}` a sentence from the backend to show at its field, and
+ * `ctx.checks` the plugins_request `list_checks` answer (an approved, installed plugin's offered
+ * checks), for the Checks section.
  */
-export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, chats = null } = {}) {
+export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, chats = null, checks = null } = {}) {
   const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
   const event = eventOf({ ...draft, family });
   const message = !!event && MESSAGE_EVENTS.has(event);
@@ -1936,5 +2016,6 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
       ${!outcomes.length && draft.both ? `<input type="hidden" name="auto-both" value="1">${action === 'post' ? `<p class="ws-inline-note">${icon('info')}<span>Saved with a reply draft as well as a post. It only ever posted, so it opens as the post; saving keeps the post alone.</span></p>` : ''}` : ''}
       ${errorText('auto-deliver', error)}
     </fieldset>
-    ${outcomes.length ? outcomesSection(outcomes) : ''}`;
+    ${outcomes.length ? outcomesSection(outcomes) : ''}
+    ${outcomes.length ? checksSection(draft.checks, checks) : ''}`;
 }

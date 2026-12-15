@@ -1573,6 +1573,7 @@ const automationsUi = store && createAutomationsController({
   focus: selectors => focusFirst(selectors),
   connect: caps => connectMicrosoft(caps),
   pickFolder: () => invoke('pick_project_folder'),
+  request: (op, data) => invoke('plugins_request', data === undefined ? { op } : { op, data }),
 });
 
 /** Automations' tab `tab` (`runs` …), as a hash names it: the tab chosen last, shown in whichever

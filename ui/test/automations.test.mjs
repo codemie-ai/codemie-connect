@@ -6,8 +6,9 @@ import { readFileSync } from 'node:fs';
 import {
   automations, automationEditor, draftFromAutomation, editorDraft, toAutomation, fieldForError, runLog, outputText,
   triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK,
-  AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats,
+  AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats, CHECKS_MAX,
 } from '../workspace/view-automations.js';
+import { escapeHtml as e } from '../workspace/store.js';
 import { createAutomationsController } from '../workspace/automations-controller.js';
 import { activateTab, moveTab, normalizeDock, visibleTabs } from '../workspace/dock-model.js';
 import { draftError } from '../workspace/draft-state.js';
@@ -27,6 +28,13 @@ const count = (html, pattern) => (html.match(pattern) || []).length;
 /** The first control tag whose attributes match `attrs` (a regex source), in any attribute order around it. */
 const tagWith = (html, attrs) => html.match(new RegExp(`<(?:input|select|button|textarea|a)\\b[^>]*${attrs}[^>]*>`))?.[0] || '';
 const unescape = text => text.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+/** The Checks section's `<input>` toggle for `{plugin, id}` (`auto-check`'s JSON-encoded value). */
+function checkToggle(html, plugin, id) {
+  const value = e(JSON.stringify({ plugin, id }));
+  const at = html.indexOf(`value="${value}"`);
+  if (at < 0) return '';
+  return html.slice(html.lastIndexOf('<input', at), html.indexOf('>', at) + 1);
+}
 /** The values the editor's one write action ("Reply or post") offers. */
 function writeActions(html) {
   const body = html.match(/<select[^>]*name="auto-reply"[^>]*>([^]*?)<\/select>/)?.[1] || '';
@@ -426,6 +434,20 @@ test('an outcome run shows its outcome, reason and the prepared reply in the Run
   assert.doesNotMatch(runLog([none], { s, expanded: ['run-n'], ai: AI }), /Prepared reply/);
 });
 
+test('a run with checks shows each check’s label, value, result and note in the Run log (DESIGN item 8)', () => {
+  const s = snapshot();
+  const run = contract('automation-run-outcome');
+  const html = runLog([run], { s, expanded: [run.id], ai: AI });
+  assert.match(html, /Checks<\/span>/);
+  assert.match(html, /Check exists/);
+  assert.match(html, /EPM-1 exists/);
+  assert.match(html, />EPM-1</);
+  assert.match(html, /Yes/);
+  // A run with no checks: no Checks block.
+  const none = { ...run, id: 'run-nc', data: { ...run.data, checks: [] } };
+  assert.doesNotMatch(runLog([none], { s, expanded: ['run-nc'], ai: AI }), /Checks<\/span>/);
+});
+
 test('the Run log loads when it sits beside Automations', async () => {
   // The spec's ids, minimum and default widths, and the pin to Today (Workflows keeps v1's ids).
   assert.deepEqual(AUTOMATIONS_DOCK.initial, [['auto-catchup', 'auto-reports', 'auto-rules', 'auto-list', 'auto-studio', 'auto-runs']]);
@@ -778,6 +800,14 @@ test('an outcome approval shows its outcome, exact recipients and the HTML previ
   assert.match(card, /Ann asks for 500, under the limit\./);
   // The exact recipients it goes to (the reply-all set plus the outcome's person).
   assert.match(card, /<span class="ws-field-label">To<\/span><p>ann@example\.test, bob@example\.test, dana@example\.test<\/p>/);
+  // The held approval's checks, under the outcome block (DESIGN item 8, AC7).
+  const outcomeAt = card.indexOf('ws-auto2-outcome');
+  const checksAt = card.indexOf('Check exists');
+  assert.ok(outcomeAt >= 0 && checksAt > outcomeAt, 'checks render under the outcome block');
+  assert.match(card, /Check exists/);
+  assert.match(card, />EPM-1</);
+  assert.match(card, /EPM-1 exists/);
+  assert.match(card, /Yes/);
   // The HTML preview, rendered raw: the mention anchor is markup, not escaped text.
   assert.match(card, /<div class="ws-auto2-preview-body"><p>Hi Ann,<\/p><p><a href="mailto:dana@example\.test" id="OWAAM0123456789ABCDEF0123456789ABCDEF">@Dana Fox<\/a> will book it\.<\/p><p>Taylor<\/p><\/div>/);
   assert.doesNotMatch(card, /&lt;a href/, 'the preview is not HTML-escaped');
@@ -791,7 +821,7 @@ test('an outcome approval shows its outcome, exact recipients and the HTML previ
   assert.match(tagWith(card, 'data-keep="approval:approval-1:0"'), /<textarea/);
   // A plain approval (no workflow outcome) renders none of this.
   const plain = html.match(/<article class="ws-card ws-auto2-approval" data-approval="ap-release-chan"[^]*?<\/article>/)?.[0] || '';
-  assert.doesNotMatch(plain, /ws-auto2-outcome|ws-auto2-preview/);
+  assert.doesNotMatch(plain, /ws-auto2-outcome|ws-auto2-preview|ws-run-checks/);
 });
 
 test('an outcome approval refuses the reply-all override and shows a conflict inline, not as sent (AC9)', async () => {
@@ -1295,6 +1325,56 @@ test('the editor shows a workflow’s outcomes read-only, with “Ask me” the 
   const old = automationEditor(draftFromAutomation(v2(WORKFLOWS.mail)), ctx);
   assert.doesNotMatch(old, /id="auto-outcomes-send"/);
   assert.match(old, /name="auto-reply"/);
+});
+
+const CHECKS_OFFERED = [
+  { plugin: 'approved', id: 'project_exists', label: 'Project exists', input: { name: 'code', description: 'The CodeMie project code' } },
+  { plugin: 'approved', id: 'budget_ok', label: 'Budget under cap', input: { name: 'amount', description: 'The requested amount' } },
+  { plugin: 'approved', id: 'owner_known', label: 'Owner known', input: { name: 'owner', description: 'Who owns the project' } },
+];
+
+test('the editor’s Checks section offers a toggle per check, keeps an unavailable saved one, and disables the next once 3 are on (DESIGN item 9)', () => {
+  const outcomes = [{ id: 'approve', name: 'Approve', when: 'Ann asks for 500 or less.', replyInstruction: 'Confirm.', sendMode: 'ask_approval' }];
+  const checks = [{ plugin: 'approved', id: 'project_exists' }, { plugin: 'gone', id: 'legacy_check' }];
+  const automation = { ...v2(WORKFLOWS.mail), outcomes, checks };
+  const draft = draftFromAutomation(automation);
+  assert.deepEqual(draft.checks, checks);
+  const ctx = { zone: 'UTC', ai: AI, checks: CHECKS_OFFERED };
+  const html = automationEditor(draft, ctx);
+  // Each offered check: its label and the plugin's input description.
+  assert.match(html, /Project exists/);
+  assert.match(html, /The CodeMie project code/);
+  assert.match(html, /Budget under cap/);
+  assert.match(html, /The requested amount/);
+  assert.match(html, /Owner known/);
+  // The saved check is on; the one offered but not chosen is off and not disabled yet (2 of 3 on).
+  assert.match(checkToggle(html, 'approved', 'project_exists'), /\bchecked\b/);
+  assert.doesNotMatch(checkToggle(html, 'approved', 'budget_ok'), /\bchecked\b/);
+  assert.doesNotMatch(checkToggle(html, 'approved', 'budget_ok'), /\bdisabled\b/);
+  // A saved check whose plugin is gone: shown as unavailable, on, and can still be turned off.
+  assert.match(html, /legacy_check \(unavailable\)/);
+  assert.match(checkToggle(html, 'gone', 'legacy_check'), /\bchecked\b/);
+  assert.doesNotMatch(checkToggle(html, 'gone', 'legacy_check'), /\bdisabled\b/);
+  // Saving round-trips both pairs.
+  const saved = toAutomation(editorDraft(formOf(html)));
+  assert.deepEqual(new Set(saved.checks.map(c => `${c.plugin}:${c.id}`)), new Set(['approved:project_exists', 'gone:legacy_check']));
+
+  // A third one turned on (CHECKS_MAX): the one still off is now disabled; the ones already on stay enabled.
+  assert.equal(CHECKS_MAX, 3);
+  const threeOn = { ...automation, checks: [...checks, { plugin: 'approved', id: 'budget_ok' }] };
+  const html3 = automationEditor(draftFromAutomation(threeOn), ctx);
+  assert.match(checkToggle(html3, 'approved', 'owner_known'), /\bdisabled\b/);
+  assert.doesNotMatch(checkToggle(html3, 'approved', 'project_exists'), /\bdisabled\b/);
+  assert.doesNotMatch(checkToggle(html3, 'approved', 'budget_ok'), /\bdisabled\b/);
+
+  // No outcomes: no Checks section (checks only apply to workflows with outcomes).
+  const noOutcomes = automationEditor(draftFromAutomation(v2(WORKFLOWS.mail)), ctx);
+  assert.doesNotMatch(noOutcomes, /id="auto-checks-section"/);
+
+  // No offered checks and none saved: the section still appears, with a line saying so.
+  const empty = automationEditor(draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes }), { zone: 'UTC', ai: AI, checks: [] });
+  assert.match(empty, /id="auto-checks-section"/);
+  assert.match(empty, /No approved plugin offers a check yet\./);
 });
 
 test('one write action at a time: a reply in the thread or a post, one mode, never both', () => {
