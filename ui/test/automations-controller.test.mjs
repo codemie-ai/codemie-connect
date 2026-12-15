@@ -217,7 +217,7 @@ const failure = (code, message, field) => Object.assign(new Error(message), { co
 
 /** A controller over fakes for the hub: `answers[op]` answers `store.query` (a function gets the
  *  data; an Error is thrown) and `onMutate(op, data)` answers writes. */
-function hubHarness({ snapshot = twinSnap(), answers = {}, onMutate, onRender, visible = ['auto-catchup'], modal = null } = {}) {
+function hubHarness({ snapshot = twinSnap(), answers = {}, onMutate, onRender, visible = ['auto-catchup'], modal = null, request = async () => ({ checks: [] }) } = {}) {
   const calls = { mutate: [], query: [], render: 0, route: [], toasts: [], confirms: [], modals: [], focus: [], connect: [], picked: 0, later: [] };
   const state = { route: 'automations', ai: { status: 'ready', ...aiStatus('both') }, automations: newAutomationsState({ tab: 'catchup' }) };
   const answer = (op, data) => {
@@ -239,6 +239,7 @@ function hubHarness({ snapshot = twinSnap(), answers = {}, onMutate, onRender, v
     focus: selectors => calls.focus.push(selectors),
     connect: async caps => { calls.connect.push(caps); },
     pickFolder: async () => { calls.picked++; return '/work/reference'; },
+    request,
   });
   return { ctl, state, calls, snapshot };
 }
@@ -260,6 +261,21 @@ test('an editor that opens on mail or Teams senders with none named puts the cur
   await ctl.handle('automation-new', control());
   assert.equal(calls.modals.length, 5);
   assert.equal(focused.length, 1);
+});
+
+test('opening the editor reads `list_checks` through the injected `request` (not a direct invoke) and offers them to the Checks section', async () => {
+  const offered = [{ plugin: 'approved', id: 'project_exists', label: 'Project exists', input: { name: 'code', description: 'The CodeMie project code' } }];
+  const seen = [];
+  const request = async (op, data) => { seen.push([op, data]); return { checks: offered }; };
+  const { ctl, calls, snapshot } = hubHarness({ request });
+  const rec = snapshot.records.find(r => r.kind === 'automation' && r.id === 'auto-brief');
+  Object.assign(rec.data, { outcomes: [{ id: 'approve', name: 'Approve', when: 'x', replyInstruction: 'y', sendMode: 'ask_approval' }], checks: [] });
+  await ctl.handle('automation-edit', control({ id: 'auto-brief' }));
+  assert.deepEqual(seen, [['list_checks', undefined]]);
+  assert.match(calls.modals[0].body, /Project exists/);
+  assert.match(calls.modals[0].body, /The CodeMie project code/);
+  // Nothing about this read-only lookup goes through `mutate` (the store's fenced write).
+  assert.deepEqual(calls.mutate, []);
 });
 
 test('the hub’s actions all route to this controller', () => {

@@ -80,12 +80,13 @@ const splitList = text => String(text || '').split(/[,;\n]+/).map(x => x.trim())
  * asks which Claude writes (null when cancelled); `writeText` copies; `modalOpen()` says whether
  * a dialog is open; `dock.visible()` the page's section tabs in view; `focus(selectors)` focuses
  * the first that finds a control; `connect(caps)` asks Microsoft for permissions; `pickFolder()`
- * answers a chosen folder's path (null when cancelled).
+ * answers a chosen folder's path (null when cancelled); `request(op, data)` is `plugins_request`,
+ * read-only here for the editor's Checks section (`list_checks`).
  */
 export function createAutomationsController({
   state, store, snap, mutate, route, render, openModal, confirmModal, toast, ensureClaudeChoice, writeText,
   modalOpen = () => false, later = (fn, ms) => setTimeout(fn, ms), dock = { visible: () => [] },
-  focus = () => {}, connect = async () => {}, pickFolder = async () => null,
+  focus = () => {}, connect = async () => {}, pickFolder = async () => null, request = async () => ({ checks: [] }),
 }) {
   const ui = () => {
     const u = state.automations;
@@ -273,7 +274,11 @@ export function createAutomationsController({
     return route('automations', 'runs');
   }
 
-  const editorCtx = (error = null) => ({ zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()) });
+  // The checks a granted plugin offers (`list_checks`), read fresh each time the editor opens;
+  // kept for the dialog's own re-renders (a family or deliver change) so they aren't asked again
+  // on every keystroke.
+  let offeredChecks = [];
+  const editorCtx = (error = null) => ({ zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()), checks: offeredChecks });
 
   /** Renders the editor again from its own form (a family, event, profile, report or reply change, or an error). */
   function refreshEditor(form, change = {}, error = null) {
@@ -296,6 +301,8 @@ export function createAutomationsController({
     if (state.ai?.status !== 'ready') {
       await store.query('ai_status', {}).then(status => Object.assign(state.ai, { status: 'ready', profiles: status.profiles, settings: status.settings })).catch(() => {});
     }
+    // The Checks section's toggles; a failure (the plugin manager isn't ready) leaves none to offer.
+    offeredChecks = await request('list_checks').then(result => (Array.isArray(result?.checks) ? result.checks : [])).catch(() => []);
     const creating = !draft.id;
     const dialog = openModal({
       title: title || (creating ? 'New workflow / report' : `Edit “${draft.name}”`),
