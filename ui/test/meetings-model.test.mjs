@@ -561,3 +561,30 @@ test('a recorded meeting has tabs and waits for notes only while recording is on
   // With notes, its stored state stands.
   assert.equal(itemOf({ ...snapshot(), features: ['recording'] }, call({ state: 'ready', docs: [{ id: 'meeting-notes' }] })).state, 'ready');
 });
+
+test('an in-person meeting recorded in the room shows while it is on and waits for notes after', () => {
+  const room = (end, parts) => {
+    const at = { title: 'Planning day', start: iso(NOW - HOUR), end: iso(end) };
+    return [
+      { id: 'room', kind: 'event', data: { ...at, joinUrl: null, isOnlineMeeting: false, attendees: [{ name: 'Anna Koval', address: 'anna@example.test' }] } },
+      // Native stores a meeting without a Teams link as `offline` from its record's start.
+      { id: 'room', kind: 'meeting', connectionId: 'c', workspaceId: 'personal', source: 'graph', revision: 'r', data: { eventId: 'room', ...at, state: 'offline', recordings: parts } },
+    ];
+  };
+  const withRoom = (end, parts) => {
+    const s = { ...snapshot(), features: ['recording'] };
+    return { ...s, records: [...s.records, ...room(end, parts)] };
+  };
+  // On now and being recorded: upcoming, in Coming up (its row says Recording now).
+  const on = withRoom(NOW + HOUR, [{ stamp: 'a', start: 1, state: 'transcribing' }, { stamp: 'b', start: 2, state: 'recording' }]);
+  assert.equal(meetingItems(on, NOW).find(m => m.id === 'room').state, 'upcoming');
+  const [coming] = modelOf(on).days;
+  assert.equal(coming.key, 'coming');
+  assert.ok(coming.items.some(m => m.id === 'room'), 'listed while it is on');
+  // Over, with its transcript made on this computer: it waits for notes, as a saved transcript does.
+  const over = meetingItems(withRoom(NOW - 60_000, [{ stamp: 'a', start: 1, state: 'ready' }]), NOW).find(m => m.id === 'room');
+  assert.equal(over.state, 'downloaded');
+  assert.ok(inLane(over, 'needs'));
+  // Over and never recorded: not a Teams meeting, as before.
+  assert.equal(meetingItems(withRoom(NOW - 60_000, []), NOW).find(m => m.id === 'room').state, 'offline');
+});

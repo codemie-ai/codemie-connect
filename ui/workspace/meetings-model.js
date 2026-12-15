@@ -168,7 +168,10 @@ export function meetingState(event, record, now = Date.now(), transcriptsOn = tr
   if (missedRetrying(r, now)) return 'pending';
   // A stored `pending` past the day of waiting is `none`, as the round makes it when it runs.
   if (r?.state === 'pending' && ended && now - end >= STOP_AFTER_MS) return 'none';
-  if (r?.state && STATES[r.state] && !(r.state === 'upcoming' && ended)) return r.state;
+  // Native stores an in-person meeting as `offline` from its record's start (recording it makes
+  // one): until its end it is upcoming, as one without a record is.
+  const early = r?.state === 'offline' && !ended;
+  if (r?.state && STATES[r.state] && !(r.state === 'upcoming' && ended) && !early) return r.state;
   if (!ended) return 'upcoming';
   if (!isOnline(d)) return 'offline';
   if (lower(d.response) === 'declined' || d.cancelled === true || d.allDay === true || !hasLink(d) || !transcriptsOn) return 'none';
@@ -367,7 +370,8 @@ export function meetingItems(s, now = Date.now()) {
     const recWait = recWaitOf(parts);
     // An ad-hoc call never waits for Teams, which keeps no transcript of it.
     const stored = recOn && r.adhoc && meetingState(ev, rec, now, on) === 'pending' ? 'none' : meetingState(ev, rec, now, on);
-    const state = recorded && ['pending', 'none'].includes(stored) && !(Array.isArray(r.docs) && r.docs.length) ? 'downloaded' : stored;
+    // An in-person meeting recorded in the room too (`offline`: no Teams transcript to wait for).
+    const state = recorded && ['pending', 'none', 'offline'].includes(stored) && !(Array.isArray(r.docs) && r.docs.length) ? 'downloaded' : stored;
     const run = runs.get(id) || null;
     return {
       id, ev, rec, title: d.title || r.title || 'Untitled meeting', start, end, ended: Number.isFinite(end) && end <= now,
