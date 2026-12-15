@@ -169,6 +169,9 @@ pub enum Operation {
     SkillContextSave,
     SkillRefFolderAdd,
     SkillLearnVoice,
+    /// Read-only: the voice layer list (`voice::layers`).
+    VoiceLayers,
+    VoiceLayersSet,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

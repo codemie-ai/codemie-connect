@@ -26,6 +26,18 @@ pub trait EventSink: Send + Sync {
     }
 }
 
+/// One reply-context source as the plugin host lists it now. Carries no token or secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplySourceInfo {
+    pub plugin: String,
+    pub source: String,
+    pub name: String,
+    /// `None` when the host can't tell (counts as private).
+    pub private: Option<bool>,
+    /// The registry's install identity: install time and version.
+    pub install: String,
+}
+
 /// Async command hook into `PluginManager::call` (registered via a `Weak<PluginManager>` so `Core`
 /// and `PluginManager` never form an `Arc` cycle).
 pub trait PluginCaller: Send + Sync {
@@ -56,6 +68,11 @@ pub trait PluginCaller: Send + Sync {
         _deadline: Instant,
     ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, AskError>> {
         Box::pin(async { Err(AskError::NotLoaded) })
+    }
+
+    /// The reply-context sources of the loaded plugins, now (never cached).
+    fn reply_sources(&self) -> Vec<ReplySourceInfo> {
+        Vec::new()
     }
 
     /// The plugin's `playbooks()` listing, validated, asked by `deadline` under the same rules

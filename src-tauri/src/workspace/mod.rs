@@ -30,6 +30,7 @@ mod slots;
 pub(crate) mod tasks;
 mod today;
 pub mod twin;
+pub(crate) mod voice;
 
 use crate::ai::{
     profiles::{DetectEnv, ProfileCache},
@@ -1093,6 +1094,9 @@ impl Core {
         if req.op == Operation::SkillPackStatus {
             return self.skill_pack_status(&req);
         }
+        if req.op == Operation::VoiceLayers {
+            return self.voice_layers(&req);
+        }
         if req.op == Operation::SkillLearnVoice {
             return self.skill_learn_voice(&req).await;
         }
@@ -1619,6 +1623,7 @@ impl Core {
             Operation::CommRuleSave => self.comm_rule_save(&req)?,
             Operation::CommRuleDelete => self.comm_rule_delete(&req)?,
             Operation::AutopilotSet => self.autopilot_set(&req)?,
+            Operation::VoiceLayersSet => self.voice_layers_set(&req)?,
             Operation::TwinApprovalResolve => self.twin_approval_resolve(&req).await?,
             Operation::TwinFollowupSend => self.twin_followup_send(&req).await?,
             Operation::TwinDigest => self.twin_digest(&req).await?,

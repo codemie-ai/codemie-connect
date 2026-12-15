@@ -11,7 +11,7 @@ use super::services::events::HostEvents;
 use super::services::signin::{self, GhCli};
 use super::services::today::{validate_widget_data, widget_record, work_record};
 use super::services::{http, lock, FolderPicker, Granted, Outside, Services};
-use crate::workspace::plugin_data::AskError;
+use crate::workspace::plugin_data::{AskError, ReplySourceInfo};
 use crate::workspace::reply_context::validate::{validate_playbooks, PlaybookItem};
 use crate::workspace::Core;
 use futures_util::future::BoxFuture;
@@ -121,6 +121,13 @@ impl crate::workspace::plugin_data::PluginCaller for ManagerCaller {
                 .ask_reply_source(&plugin, &source_id, ask, deadline)
                 .await
         })
+    }
+
+    fn reply_sources(&self) -> Vec<ReplySourceInfo> {
+        self.0
+            .upgrade()
+            .map(|manager| manager.reply_sources())
+            .unwrap_or_default()
     }
 
     fn list_playbooks(
@@ -445,6 +452,36 @@ impl PluginManager {
             .await
             .map(validate_playbooks)
             .map_err(ask_error)
+    }
+
+    /// The reply-context sources the loaded plugins registered, each with its plugin's install
+    /// identity (`<installed_at>@<version>`) read from the registry now. An unreadable registry
+    /// lists nothing, so every source entry reads off.
+    fn reply_sources(&self) -> Vec<ReplySourceInfo> {
+        let reg = match Registry::load(&self.paths) {
+            Ok(reg) => reg,
+            Err(e) => {
+                log::warn!("plugins: no reply sources listed: {}", e.message);
+                return Vec::new();
+            }
+        };
+        let mut out = Vec::new();
+        for plugin in self.services.reply_plugins() {
+            let Some(p) = reg.installed.get(&plugin) else {
+                continue;
+            };
+            let install = format!("{}@{}", p.installed_at, p.version);
+            for s in self.services.reply_sources(&plugin) {
+                out.push(ReplySourceInfo {
+                    plugin: plugin.clone(),
+                    source: s.id,
+                    name: s.name,
+                    private: Some(s.private),
+                    install: install.clone(),
+                });
+            }
+        }
+        out
     }
 
     /// Whether `plugin` may be asked for reply context now, without waiting, and whether its
@@ -2103,6 +2140,30 @@ mod tests {
             ran_while_reading.unwrap(),
             "another task could not run while the registry was being read"
         );
+    }
+
+    #[tokio::test]
+    async fn reply_sources_lists_the_loaded_sources_with_their_install() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install(
+            "bare",
+            "1.0.0",
+            reply_manifest(),
+            r#"export function apply(ctx) {
+                 ctx.replyContext.provide({ contribute: () => 'x' })
+               }"#,
+            true,
+        );
+        s.manager.reload().await;
+        let listed = caller(&s).reply_sources();
+        assert_eq!(listed.len(), 1);
+        let one = &listed[0];
+        assert_eq!((one.plugin.as_str(), one.source.as_str()), ("bare", "bare"));
+        assert_eq!(one.private, Some(false));
+        let installed_at = Registry::load(&s.manager.paths).unwrap().installed["bare"]
+            .installed_at
+            .clone();
+        assert_eq!(one.install, format!("{installed_at}@1.0.0"));
     }
 
     #[tokio::test]
