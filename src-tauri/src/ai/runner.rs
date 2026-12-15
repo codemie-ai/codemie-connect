@@ -85,6 +85,45 @@ impl ClaudeRunner for CliRunner {
     }
 }
 
+/// A run that ended without a usable answer: logs how its process ended (`status`, after
+/// `took`) with the end of its error text, and says so when a signal Connect didn't send
+/// killed it ([`super::stream::ended_by`]). Cancel and timeout end a run before this.
+#[cfg(any(unix, windows))]
+fn failed_run(
+    e: AiError,
+    status: Option<std::process::ExitStatus>,
+    took: std::time::Duration,
+    stderr: &str,
+) -> AiError {
+    let signal = status.and_then(signal_of);
+    let how = match (status, signal) {
+        (_, Some(s)) => format!("signal {s}"),
+        (Some(st), None) => st
+            .code()
+            .map_or_else(|| "no exit code".to_string(), |c| format!("exit code {c}")),
+        (None, None) => "status unknown".to_string(),
+    };
+    let tail = super::stream::stderr_tail(stderr);
+    let sep = if tail.is_empty() { "" } else { ": " };
+    log::warn!(
+        "ai: run ended without an answer ({how}, {} ms){sep}{tail}",
+        took.as_millis()
+    );
+    super::stream::ended_by(e, signal)
+}
+
+/// The signal that ended a process, where there are signals.
+#[cfg(unix)]
+fn signal_of(status: std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+#[cfg(windows)]
+fn signal_of(_: std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
 /// The same run on Windows: no process groups or signals there, so the run's whole tree
 /// (a `.cmd` launcher's `cmd.exe`, `node`, `claude.exe`) is ended with `taskkill /T /F` while
 /// its root still runs, and the arguments go through `command::for_windows` for `cmd.exe`.
@@ -317,8 +356,8 @@ mod windows_run {
             buf.push(b'\n');
             lines_from(&mut buf, &mut parser, &*on_event);
         }
-        tokio::select! {
-            _ = child.wait() => {}
+        let status = tokio::select! {
+            status = child.wait() => status.ok(),
             _ = cancel.cancelled() => {
                 terminate(&mut child, &mut guard).await;
                 return err(ErrorClass::Cancelled);
@@ -327,14 +366,16 @@ mod windows_run {
                 terminate(&mut child, &mut guard).await;
                 return err(ErrorClass::Timeout);
             }
-        }
+        };
         guard.armed = false;
         let stderr_text = tokio::time::timeout(Duration::from_secs(1), &mut stderr_task.0)
             .await
             .ok()
             .and_then(|r| r.ok())
             .unwrap_or_default();
-        let outcome = parser.finish(&stderr_text)?;
+        let outcome = parser
+            .finish(&stderr_text)
+            .map_err(|e| failed_run(e, status, started.elapsed(), &stderr_text))?;
         if spec.schema.is_some() {
             outcome.require_structured_object()
         } else {
@@ -578,8 +619,8 @@ mod unix_run {
             buf.push(b'\n');
             lines_from(&mut buf, &mut parser, &*on_event);
         }
-        tokio::select! {
-            _ = child.wait() => {}
+        let status = tokio::select! {
+            status = child.wait() => status.ok(),
             _ = cancel.cancelled() => {
                 terminate(&mut child, &mut guard).await;
                 return err(ErrorClass::Cancelled);
@@ -588,14 +629,16 @@ mod unix_run {
                 terminate(&mut child, &mut guard).await;
                 return err(ErrorClass::Timeout);
             }
-        }
+        };
         guard.armed = false;
         let stderr_text = tokio::time::timeout(Duration::from_secs(1), &mut stderr_task.0)
             .await
             .ok()
             .and_then(|r| r.ok())
             .unwrap_or_default();
-        let outcome = parser.finish(&stderr_text)?;
+        let outcome = parser
+            .finish(&stderr_text)
+            .map_err(|e| failed_run(e, status, started.elapsed(), &stderr_text))?;
         if spec.schema.is_some() {
             outcome.require_structured_object()
         } else {
@@ -1103,6 +1146,38 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"hi","struc
             .await
             .unwrap_err();
         assert_eq!(e.class, ErrorClass::InvalidOutput);
+    }
+
+    /// Killed by a signal nobody in Connect sent, before any answer (security software did this
+    /// to every run on 2026-12-15): `failed`, saying it was stopped from outside. An exit of its
+    /// own keeps the general sentence.
+    #[tokio::test]
+    async fn run_killed_from_outside_says_so() {
+        let _serial = one_at_a_time().await;
+        let dir = tempfile::tempdir().unwrap();
+        let r = script_runner(dir.path(), "kill -9 $$");
+        let e = r
+            .run(
+                spec(&dir.path().join("s"), SLOW_MACHINE, false),
+                &native(),
+                CancellationToken::new(),
+                noop(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.class, ErrorClass::Failed);
+        assert_eq!(e.message, crate::ai::stream::KILLED_MESSAGE);
+        let r = script_runner(dir.path(), "cat >/dev/null; exit 3");
+        let e = r
+            .run(
+                spec(&dir.path().join("t"), SLOW_MACHINE, false),
+                &native(),
+                CancellationToken::new(),
+                noop(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.message, "Claude could not complete the request.");
     }
 
     #[tokio::test]

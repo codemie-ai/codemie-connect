@@ -63,6 +63,35 @@ impl AiError {
     }
 }
 
+/// What a run killed by a signal Connect didn't send says. Connect signals a run only on cancel or
+/// timeout, which end it with their own class first; so any other signal came from elsewhere
+/// (2026-12-15: security software killed every run Connect's development build started).
+pub const KILLED_MESSAGE: &str =
+    "Claude was stopped by another program on this computer, such as security software.";
+
+/// The error of a run that ended without a usable answer, by how its process ended: `signal`
+/// when one ended it. A `Failed` run killed from outside says so; anything else stays.
+pub fn ended_by(mut e: AiError, signal: Option<i32>) -> AiError {
+    if e.class == ErrorClass::Failed && signal.is_some() {
+        e.message = KILLED_MESSAGE.to_string();
+    }
+    e
+}
+
+/// How many characters of a failed run's error text its log line keeps.
+pub const STDERR_TAIL: usize = 300;
+
+/// The end of a run's error text as one line of at most [`STDERR_TAIL`] characters, for the log.
+pub fn stderr_tail(stderr: &str) -> String {
+    let line = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    let n = line.chars().count();
+    if n <= STDERR_TAIL {
+        return line;
+    }
+    let kept: String = line.chars().skip(n - (STDERR_TAIL - 1)).collect();
+    format!("…{kept}")
+}
+
 impl std::fmt::Display for AiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
@@ -436,6 +465,36 @@ mod tests {
         p = StreamParser::new();
         p.feed("noise");
         assert_eq!(p.finish("").unwrap_err().class, ErrorClass::Failed);
+    }
+
+    #[test]
+    fn a_run_killed_from_outside_says_so() {
+        // Killed by a signal before any answer (security software, 2026-12-15): still `failed`,
+        // with its own sentence.
+        let e = ended_by(AiError::new(ErrorClass::Failed), Some(9));
+        assert_eq!(e.class, ErrorClass::Failed);
+        assert_eq!(e.message, KILLED_MESSAGE);
+        // An exit of its own keeps the general sentence.
+        let e = ended_by(AiError::new(ErrorClass::Failed), None);
+        assert_eq!(e.message, "Claude could not complete the request.");
+        // Any other class keeps its own, signal or not.
+        let e = ended_by(AiError::new(ErrorClass::RateLimited), Some(15));
+        assert_eq!(e.message, AiError::new(ErrorClass::RateLimited).message);
+    }
+
+    #[test]
+    fn stderr_tail_is_one_short_line() {
+        assert_eq!(stderr_tail(""), "");
+        assert_eq!(stderr_tail("  \n "), "");
+        assert_eq!(stderr_tail("a\nb\r\n  c "), "a b c");
+        let long = format!("{}end", "x".repeat(1000));
+        let tail = stderr_tail(&long);
+        assert_eq!(tail.chars().count(), STDERR_TAIL);
+        assert!(tail.starts_with('…') && tail.ends_with("end"));
+        // Cut on a character, never inside one.
+        assert!(stderr_tail(&"й".repeat(500))
+            .chars()
+            .all(|c| c == 'й' || c == '…'));
     }
 
     #[test]
