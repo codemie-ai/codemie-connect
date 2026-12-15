@@ -64,7 +64,7 @@ pub fn cleanup(text: &str, channel: Channel, never: &[String]) -> Cleaned {
     for entry in never {
         if !is_named_check(entry)
             && !entry.is_empty()
-            && lower.contains(&entry.to_lowercase())
+            && contains_phrase(&lower, &entry.to_lowercase())
             && !flagged.contains(entry)
         {
             flagged.push(entry.clone());
@@ -76,6 +76,19 @@ pub fn cleanup(text: &str, channel: Channel, never: &[String]) -> Cleaned {
         cleaned,
         flagged,
     }
+}
+
+/// Whether `phrase` occurs in `haystack` as whole words: the characters next to a match are not
+/// letters or digits, so "кот" is not found in "котлета". Both arguments are lowercased.
+fn contains_phrase(haystack: &str, phrase: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    haystack.match_indices(phrase).any(|(i, m)| {
+        let before = haystack[..i].chars().next_back();
+        let after = haystack[i + m.len()..].chars().next();
+        let starts = phrase.chars().next().is_some_and(|c| !word(c)) || !before.is_some_and(word);
+        let ends = phrase.chars().next_back().is_some_and(|c| !word(c)) || !after.is_some_and(word);
+        starts && ends
+    })
 }
 
 fn em_dash(text: &str) -> String {
@@ -288,6 +301,23 @@ mod tests {
         assert_eq!(c.text, "Kindly confirm.");
         assert_eq!(c.flagged, vec!["kindly"]);
         assert!(c.cleaned.is_empty());
+    }
+
+    #[test]
+    fn cr028_phrase_matches_whole_words_only() {
+        let flagged = |text: &str, phrase: &str| {
+            cleanup(text, Channel::Mail, &never(&[phrase]))
+                .flagged
+                .len()
+                == 1
+        };
+        assert!(!flagged("Это котлета.", "кот"));
+        assert!(flagged("Кот пришёл.", "кот"));
+        assert!(!flagged("That is a skindly note.", "kindly"));
+        assert!(!flagged("Kindlyness aside.", "kindly"));
+        assert!(flagged("Kindly, confirm.", "kindly"));
+        assert!(flagged("We will circle back soon.", "circle back"));
+        assert!(!flagged("We will circle backwards.", "circle back"));
     }
 
     #[test]
