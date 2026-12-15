@@ -68,6 +68,10 @@ const VOICE_LEARN_TIMEOUT: Duration = Duration::from_secs(120);
 const DIGEST_AI_TIMEOUT: Duration = Duration::from_secs(90);
 const STALE_APPROVAL_MSG: &str =
     "New messages arrived in this conversation since the draft was held. Inspect the thread before sending.";
+/// Why an approval that switches a reply to reply-all is held again: it was drafted for the
+/// sender alone and may carry the user's 1:1 examples.
+const REPLY_ALL_FRESH_DRAFT: &str =
+    "Reply all reaches more people than this reply was written for. Draft it again for everyone on the thread before sending.";
 const STALE_FOLLOWUP_MSG: &str =
     "New messages arrived in this conversation. Inspect the thread before sending.";
 
@@ -1029,6 +1033,26 @@ impl Core {
         }
     }
 
+    /// Holds a pending approval again for a fresh draft: its reply-all switch would widen who
+    /// reads a reply written for one person. Nothing is sent and the drafted lines stay.
+    fn hold_for_fresh_draft(&self, wid: &str, approval_id: &str) -> Result<()> {
+        let mut r = self.repo()?;
+        let mut cur = r.record(KIND_TWIN_APPROVAL, approval_id, None, Some(wid))?;
+        if cur.data["status"].as_str().unwrap_or("pending") != "pending" {
+            return Err(WorkspaceError::new(
+                "conflict",
+                "This approval is already being dispatched or resolved.",
+            ));
+        }
+        cur.data["holdReason"] = REPLY_ALL_FRESH_DRAFT.into();
+        cur.revision = id();
+        cur.updated_at = now();
+        r.put_record(&cur)?;
+        drop(r);
+        self.emit("workspace:changed");
+        Ok(())
+    }
+
     /// `twin_approval_resolve`: resolves a held `twin_approval` (`approve_send`, `draft_only`, or `dismiss`).
     /// For `approve_send`, claims the approval as `dispatching` and returns at once while the live
     /// Graph collision check and outbound POST burst finish in the background (matching `action_confirm`).
@@ -1102,7 +1126,17 @@ impl Core {
                     ));
                 }
                 let (w, c, policy) = self.connected_account_for_req(req)?;
-                let (source, stored, thread, rule, conv_id, surface, known_ids, has_local_newer) = {
+                let (
+                    source,
+                    stored,
+                    thread,
+                    rule,
+                    conv_id,
+                    surface,
+                    known_ids,
+                    has_local_newer,
+                    widened,
+                ) = {
                     let r = self.repo()?;
                     let src_id = approval.data["sourceId"]
                         .as_str()
@@ -1117,15 +1151,13 @@ impl Core {
                         approval.data["conversationId"].as_str().unwrap_or(""),
                         Some(&source),
                     );
-                    let surface = DispatchSurface::from_target_json(
-                        &approval.data["dispatchTarget"],
-                        reply_all_override,
-                    )
-                    .map(Ok)
-                    .unwrap_or_else(|| {
-                        resolve_dispatch_surface(&source)
-                            .map(|s| s.with_reply_all(reply_all_override))
-                    })?;
+                    let drafted =
+                        DispatchSurface::from_target_json(&approval.data["dispatchTarget"], None)
+                            .map(Ok)
+                            .unwrap_or_else(|| resolve_dispatch_surface(&source))?;
+                    // Drafted for the sender alone, now reply-all: its examples were 1:1.
+                    let widened = !drafted.reply_all() && reply_all_override == Some(true);
+                    let surface = drafted.with_reply_all(reply_all_override);
 
                     if !graph::permitted(&c, surface.required_capability()) {
                         return Err(WorkspaceError::new(
@@ -1212,8 +1244,14 @@ impl Core {
                         surface,
                         known_ids,
                         has_local_newer,
+                        widened,
                     )
                 };
+
+                if widened {
+                    self.hold_for_fresh_draft(&w.id, approval_id)?;
+                    return Err(WorkspaceError::new("conflict", REPLY_ALL_FRESH_DRAFT));
+                }
 
                 if matches!(surface, DispatchSurface::Mail { .. }) && messages.len() > 1 {
                     messages = vec![messages.join("\n\n")];
@@ -4792,6 +4830,90 @@ mod tests {
             .is_empty());
     }
 
+    /// A reply drafted for the sender alone may carry the user's 1:1 examples: switching it to
+    /// reply-all on approval holds it again for a fresh draft, and nothing is sent.
+    #[tokio::test]
+    async fn approval_switch_to_reply_all_holds_for_fresh_draft() {
+        let (_dir, core, _runner, _graph) = base_test_core();
+        let t0 = crate::workspace::models::now();
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&Record {
+                id: "mail-src-2".into(),
+                kind: "message".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: "mail:inbox".into(),
+                revision: "rev-mail-src-2".into(),
+                updated_at: t0 - 110,
+                data: json!({"providerId": "prov-mail-2", "channel": "mail",
+                    "conversationId": "conv-mail-2", "title": "Q3 rollout",
+                    "from": "Dana Chen", "fromAddress": "dana@example.test",
+                    "to": [{"emailAddress": {"address": "taylor@example.test"}}],
+                    "isMine": false, "at": t0 - 110, "text": "Please confirm Q3 rollout."}),
+            })
+            .unwrap();
+            r.put_record(&Record {
+                id: "ap-mail-2".into(),
+                kind: KIND_TWIN_APPROVAL.into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: id(),
+                updated_at: t0 - 100,
+                data: json!({
+                    "id": "ap-mail-2",
+                    "status": "pending",
+                    "holdReason": "Model requested human approval",
+                    "sourceId": "mail-src-2",
+                    "conversationId": "mail:conv-mail-2",
+                    "channel": "mail",
+                    "targetKind": "mail",
+                    "targetLabel": "Dana Chen",
+                    "triggerMessageId": "mail-src-2",
+                    "triggerAt": t0 - 110,
+                    "precedingThread": [],
+                    "messages": ["Confirmed for Thursday."],
+                    "draftMessages": ["Confirmed for Thursday."],
+                    "replyAll": false,
+                    "dispatchTarget": {
+                        "kind": "mail",
+                        "providerId": "prov-mail-2",
+                        "conversationId": "conv-mail-2",
+                        "replyAll": false
+                    },
+                    "createdAt": t0 - 100,
+                }),
+            })
+            .unwrap();
+        }
+        let err = core
+            .request(mutation(
+                &core,
+                Operation::TwinApprovalResolve,
+                json!({
+                    "approvalId": "ap-mail-2",
+                    "action": "approve_send",
+                    "editedMessages": ["Confirmed for Thursday."],
+                    "replyAll": true
+                }),
+            ))
+            .await
+            .expect_err("a widened reply is held, not sent");
+        assert_eq!(err.code, "conflict");
+        assert_eq!(err.message, REPLY_ALL_FRESH_DRAFT);
+        settle_approval(&core, "ap-mail-2").await;
+        assert!(core.sent_graph_posts().is_empty());
+        let held = core
+            .repo()
+            .unwrap()
+            .record(KIND_TWIN_APPROVAL, "ap-mail-2", None, Some("personal"))
+            .unwrap();
+        assert_eq!(held.data["status"], "pending");
+        assert_eq!(held.data["holdReason"], REPLY_ALL_FRESH_DRAFT);
+        assert_eq!(held.data["replyAll"], false);
+    }
+
     #[tokio::test]
     async fn mid_burst_inspect_mail_reply_all_since_last_seen_and_chat_voice_learn() {
         let (_dir, core, runner, graph) = base_test_core();
@@ -4829,7 +4951,7 @@ mod tests {
             })
             .unwrap();
 
-            // 2. Mail approval for replyAll override test, and the mail it answers
+            // 2. Mail approval drafted reply-all, and the mail it answers
             r.put_record(&Record {
                 id: "mail-src-1".into(),
                 kind: "message".into(),
@@ -4868,12 +4990,12 @@ mod tests {
                     "precedingThread": [],
                     "messages": ["Confirmed for Thursday."],
                     "draftMessages": ["Confirmed for Thursday."],
-                    "replyAll": false,
+                    "replyAll": true,
                     "dispatchTarget": {
                         "kind": "mail",
                         "providerId": "prov-mail-1",
                         "conversationId": "conv-mail-1",
-                        "replyAll": false
+                        "replyAll": true
                     },
                     "createdAt": t0 - 100,
                 }),

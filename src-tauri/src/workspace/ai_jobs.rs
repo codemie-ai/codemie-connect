@@ -11,7 +11,7 @@ use super::{
         ask::{parse_playbook_ref, PlaybookRef, Purpose as VoicePurpose},
         cleanup::cleanup,
         merge::Offered,
-        pipeline::{Audience, BuiltinStatus, VoiceAssembly, VoiceRequest},
+        pipeline::{BuiltinStatus, VoiceAssembly, VoiceRequest},
     },
     Core,
 };
@@ -1132,6 +1132,7 @@ impl Core {
         let pin = rule
             .as_ref()
             .map_or(PlaybookRef::Auto, |r| parse_playbook_ref(&r.playbook));
+        let audience = self.reply_audience(of.account, of.source, None)?;
         let voice = self
             .assemble_voice(VoiceRequest {
                 purpose: VoicePurpose::of_draft(opts),
@@ -1143,7 +1144,7 @@ impl Core {
                 texts,
                 thread,
                 window: &of.conversation.message_ids,
-                audience: Audience::default(),
+                audience,
                 cancel,
             })
             .await?;
@@ -3198,7 +3199,7 @@ mod tests {
                 texts: &prompts::FullTexts::default(),
                 thread: std::slice::from_ref(&source),
                 window: &[],
-                audience: Audience::default(),
+                audience: crate::workspace::voice::examples::Audience::default(),
                 cancel: &cancel,
             })
             .await

@@ -206,13 +206,7 @@ pub fn build_ask(msg: &Record, purpose: Purpose, pin: &PlaybookRef, around: &Aro
     } else {
         json!({"id": str_or_null(&d["chatId"]), "title": str_or_null(&d["title"]), "type": str_or_null(&d["chatType"])})
     };
-    let person = if mine {
-        follow_up_person(msg, around)
-    } else if str_or_null(&d["from"]).is_null() {
-        Value::Null
-    } else {
-        json!({"name": str_or_null(&d["from"]), "address": str_or_null(&d["fromAddress"]), "teamsId": str_or_null(&d["fromId"])})
-    };
+    let person = ask_person(msg, around);
     json!({
         "purpose": purpose.name(),
         "channel": if mail { "mail" } else { "chat" },
@@ -225,6 +219,19 @@ pub fn build_ask(msg: &Record, purpose: Purpose, pin: &PlaybookRef, around: &Aro
         "playbook": playbook,
         "text": conversation_text(msg, around),
     })
+}
+
+/// Who a reply to `msg` is for: its sender, or for a follow-up to the user's own message the
+/// person it went to; `null` when nobody is named.
+pub fn ask_person(msg: &Record, around: &Around) -> Value {
+    let d = &msg.data;
+    if d["isMine"].as_bool().unwrap_or(false) {
+        follow_up_person(msg, around)
+    } else if str_or_null(&d["from"]).is_null() {
+        Value::Null
+    } else {
+        json!({"name": str_or_null(&d["from"]), "address": str_or_null(&d["fromAddress"]), "teamsId": str_or_null(&d["fromId"])})
+    }
 }
 
 /// A message's text as the draft read it: the full Outlook text when it was read, else the

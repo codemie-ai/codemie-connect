@@ -11,23 +11,16 @@ use tokio_util::sync::CancellationToken;
 use super::super::models::{Connection, Record, Result, Workspace};
 use super::super::prompts::FullTexts;
 use super::super::reply_context::{internal::Recipients, GatherResult, SourceUse, Status};
-use super::super::twin::engine::load_autopilot_settings;
+use super::super::twin::engine::{load_autopilot_settings, resolve_dispatch_surface};
 use super::super::twin::pack::{readiness, PackReadiness, UnavailableReason};
 use super::super::twin::rules::CommRule;
 use super::super::Core;
-use super::ask::{build_ask, Around, PlaybookRef, Purpose};
+use super::ask::{ask_person, build_ask, Around, PlaybookRef, Purpose};
 use super::cleanup::Cleaned;
-use super::examples::{examples_for, Person};
+use super::examples::{audience_for_reply, examples_for, Audience, Person};
 use super::layers::{read_layers, Layer, LayerKey};
 use super::merge::{merge, LayerCaps, LayerInput, LayerParts, Merged};
 use super::render::render;
-
-/// Who a reply reaches. Only a placeholder for now: every request is `Unknown`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Audience {
-    #[default]
-    Unknown,
-}
 
 /// What came of the Reply skill (folder) layer. Decisions read this, never a provenance row.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,7 +60,7 @@ pub(crate) struct VoiceRequest<'a> {
     pub thread: &'a [Record],
     /// The message ids the reply reads (never used as examples).
     pub window: &'a [String],
-    #[allow(dead_code, reason = "a placeholder the examples will read")]
+    /// Who the reply reaches, built before the run: examples only for that one person.
     pub audience: Audience,
     pub cancel: &'a CancellationToken,
 }
@@ -166,7 +159,61 @@ fn row(name: &str, plugin: Option<&str>, rank: usize) -> Value {
     json!({"plugin": plugin, "name": name, "rank": rank})
 }
 
+/// The person an ask names, if any.
+fn person_of(v: &Value) -> Option<Person> {
+    v.as_object().map(|p| Person {
+        name: p.get("name").and_then(Value::as_str).map(String::from),
+        address: p.get("address").and_then(Value::as_str).map(String::from),
+        teams_id: p.get("teamsId").and_then(Value::as_str).map(String::from),
+    })
+}
+
 impl Core {
+    /// The chats catalog entry of `source`'s Teams chat, if the catalog has it.
+    fn chat_entry(&self, c: &Connection, source: &Record) -> Result<Option<Value>> {
+        let Some(id) = source.data["chatId"].as_str() else {
+            return Ok(None);
+        };
+        Ok(self
+            .repo()?
+            .record("catalog", "chats", Some(&c.id), None)
+            .ok()
+            .and_then(|cat| {
+                cat.data["values"]
+                    .as_array()?
+                    .iter()
+                    .find(|e| e["id"] == id)
+                    .cloned()
+            }))
+    }
+
+    /// Who a reply to `source` reaches, built before the run from its dispatch surface (with
+    /// `reply_all` when the reply chooses it), the person the ask names and the chats catalog.
+    /// A source with no dispatch surface is `Unknown`.
+    pub(crate) fn reply_audience(
+        &self,
+        c: &Connection,
+        source: &Record,
+        reply_all: Option<bool>,
+    ) -> Result<Audience> {
+        let Ok(surface) = resolve_dispatch_surface(source) else {
+            return Ok(Audience::Unknown);
+        };
+        let chat = self.chat_entry(c, source)?;
+        let around = Around {
+            chat: chat.as_ref(),
+            me_id: &c.user_id,
+            ..Default::default()
+        };
+        let person = person_of(&ask_person(source, &around));
+        Ok(audience_for_reply(
+            &surface.with_reply_all(reply_all),
+            source,
+            person.as_ref(),
+            chat.as_ref(),
+        ))
+    }
+
     /// Why an on built-in layer gave no pack selection, from the pack's readiness.
     fn builtin_not_used(&self, w: &Workspace) -> BuiltinStatus {
         let pack = self
@@ -203,20 +250,7 @@ impl Core {
                 recorded: false,
             });
         }
-        let chat = match source.data["chatId"].as_str() {
-            Some(id) => self
-                .repo()?
-                .record("catalog", "chats", Some(&c.id), None)
-                .ok()
-                .and_then(|cat| {
-                    cat.data["values"]
-                        .as_array()?
-                        .iter()
-                        .find(|e| e["id"] == id)
-                        .cloned()
-                }),
-            None => None,
-        };
+        let chat = self.chat_entry(c, source)?;
         let ask = build_ask(
             source,
             req.purpose,
@@ -228,11 +262,7 @@ impl Core {
                 me_id: &c.user_id,
             },
         );
-        let person = ask["person"].as_object().map(|p| Person {
-            name: p.get("name").and_then(Value::as_str).map(String::from),
-            address: p.get("address").and_then(Value::as_str).map(String::from),
-            teams_id: p.get("teamsId").and_then(Value::as_str).map(String::from),
-        });
+        let person = person_of(&ask["person"]);
         let sources: Vec<SourceUse> = layers
             .iter()
             .filter_map(|l| match &l.key {
@@ -338,7 +368,13 @@ impl Core {
                     let started = Instant::now();
                     let window: HashSet<String> = req.window.iter().cloned().collect();
                     let r = self.repo()?;
-                    let examples = examples_for(&r, &r.scope_of(w, c)?, person.as_ref(), &window);
+                    let examples = examples_for(
+                        &r,
+                        &r.scope_of(w, c)?,
+                        person.as_ref(),
+                        &req.audience,
+                        &window,
+                    );
                     let parts = LayerParts::from_examples(examples);
                     let mut r = row(&l.name, None, l.rank);
                     r["parts"] = json!(parts_of(&parts));
