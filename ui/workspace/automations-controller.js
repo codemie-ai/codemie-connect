@@ -8,7 +8,7 @@
 import {
   automationEditor, draftFromAutomation, editorDraft, toAutomation, errorTarget, outputText, newAutomationDraft, duplicateDraft, needsSenders,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
-  conversationRuleSave, ruleForTarget, namedChats,
+  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, withOutcomeAdded,
 } from './view-automations.js';
 import { records } from './selectors.js';
 import { saveTask } from './tasks-controller.js';
@@ -297,7 +297,10 @@ export function createAutomationsController({
   // kept for the dialog's own re-renders (a family or deliver change) so they aren't asked again
   // on every keystroke.
   let offeredChecks = [];
-  const editorCtx = (error = null) => ({ zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()), checks: offeredChecks });
+  // The open dialog's editor-only state (`newEditorState`): steps added but empty, Build's results,
+  // the run in flight. Replaced each time the editor opens.
+  let editorState = newEditorState();
+  const editorCtx = (error = null) => ({ zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()), checks: offeredChecks, editor: editorState });
 
   /** Renders the editor again from its own form (a family, event, profile, report or reply change, or an error). */
   function refreshEditor(form, change = {}, error = null) {
@@ -322,6 +325,7 @@ export function createAutomationsController({
     }
     // The Checks section's toggles; a failure (the plugin manager isn't ready) leaves none to offer.
     offeredChecks = await request('list_checks').then(result => (Array.isArray(result?.checks) ? result.checks : [])).catch(() => []);
+    editorState = newEditorState();
     const creating = !draft.id;
     const dialog = openModal({
       title: title || (creating ? 'New workflow / report' : `Edit “${draft.name}”`),
@@ -960,7 +964,7 @@ export function createAutomationsController({
       case 'automation-template': {
         const template = WORKFLOW_TEMPLATES.find(t => t.id === id) || TEMPLATES.find(t => t.id === id);
         if (!template) return undefined;
-        return openEditor(draftFromAutomation(template.automation), { title: template.id === 'custom' ? 'New workflow / report' : `New workflow: ${template.name}` });
+        return openEditor(templateDraft(template), { title: template.id === 'custom' ? 'New workflow / report' : `New workflow: ${template.name}` });
       }
       case 'automation-edit': {
         const rec = automation(id);
@@ -1005,6 +1009,23 @@ export function createAutomationsController({
         return form?.querySelector(`[data-action="automation-kind"][data-kind="${el.dataset.kind}"]`)?.focus();
       }
       case 'automation-form': return refreshEditor(el.closest('form'));
+      // The step pipeline: "+ Add step" (Outcomes adds its first card), and an outcome card added or removed.
+      case 'automation-add-step': {
+        const form = el.closest('form');
+        if (el.dataset.step === 'outcomes') return form && refreshEditor(form, withOutcomeAdded(editorDraft(new FormData(form))));
+        editorState.added.add(el.dataset.step);
+        return refreshEditor(form);
+      }
+      case 'automation-add-outcome': {
+        const form = el.closest('form');
+        return form && refreshEditor(form, withOutcomeAdded(editorDraft(new FormData(form))));
+      }
+      case 'automation-remove-outcome': {
+        const form = el.closest('form');
+        if (!form) return undefined;
+        const index = Number(el.dataset.index);
+        return refreshEditor(form, { outcomes: editorDraft(new FormData(form)).outcomes.filter((_, i) => i !== index) });
+      }
 
       // The heading.
       case 'automation-autopilot': return autopilot(el);

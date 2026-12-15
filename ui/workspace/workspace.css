@@ -1660,6 +1660,33 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-auto-editor [hidden]{display:none!important}
 .ws-auto-section{display:grid;gap:12px;min-width:0;margin:0;padding:12px 16px 16px;border:1px solid var(--ws-border);border-radius:10px}
 .ws-auto-section legend{margin-left:-6px;padding:0 6px;font-size:11px;line-height:16px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:var(--ws-muted)}
+/* the step pipeline: Describe the flow, then When → Match → Read → Check → Decide → Outcomes → Do */
+.ws-auto-describe{display:grid;gap:8px;padding:12px 16px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.ws-auto-describe-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+.ws-auto-pipeline{display:grid;gap:18px;min-width:0;margin:0;padding:0;border:0}
+.ws-auto-pipeline[aria-busy=true]{opacity:.6}
+.ws-auto-steps{position:relative;display:grid;gap:8px;min-width:0;counter-reset:ws-step}
+.ws-auto-steps::before{content:"";position:absolute;left:13px;top:14px;bottom:14px;width:2px;background:var(--ws-border-strong)}
+.ws-auto-step{position:relative;min-width:0;margin-left:38px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2);counter-increment:ws-step}
+.ws-auto-step::before{content:counter(ws-step);position:absolute;left:-36px;top:8px;display:grid;place-items:center;width:24px;height:24px;box-sizing:border-box;border:2px solid var(--ws-border-strong);border-radius:50%;background:var(--ws-raised);font-size:11px;font-weight:700;color:var(--ws-text)}
+.ws-auto-step-head{display:flex;align-items:center;gap:10px;min-width:0;padding:9px 12px;cursor:pointer;list-style:none}
+.ws-auto-step-head::-webkit-details-marker{display:none}
+.ws-auto-step-kind{flex:0 0 72px;font-size:11px;line-height:16px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:var(--ws-muted)}
+.ws-auto-step-what{flex:1;min-width:0;overflow:hidden;font-size:13px;white-space:nowrap;text-overflow:ellipsis;color:var(--ws-text)}
+.ws-auto-step-body{display:grid;gap:12px;min-width:0;padding:12px;border-top:1px solid var(--ws-border)}
+.ws-auto-step-section{display:grid;gap:12px;min-width:0}
+.ws-auto-step[data-unresolved=true],.ws-auto-outcome[data-unresolved=true]{border-color:var(--ws-amber)}
+:is(.ws-input,.ws-textarea,.ws-select)[data-unresolved=true]{border-color:var(--ws-amber)}
+.ws-auto-unresolved{display:flex;align-items:flex-start;gap:6px;margin:6px 0 0;padding:6px 8px;border-radius:6px;background:var(--ws-amber-bg);color:var(--ws-amber);font-size:12px;line-height:16px}
+.ws-auto-unresolved .ws-icon{width:13px;height:13px;flex-shrink:0;margin-top:1px}
+.ws-auto-add-step{margin-left:38px;justify-self:start}
+.ws-auto-add-item{display:grid;gap:2px;height:auto;padding:6px 10px}
+.ws-auto-add-item small{font-weight:400;color:var(--ws-muted)}
+.ws-auto-outcomes{display:grid;gap:10px}
+.ws-auto-outcome{display:grid;gap:10px;min-width:0;padding:10px 12px;border:1px solid var(--ws-border);border-radius:8px}
+.ws-auto-outcome-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px}
+.ws-auto-outcomes-foot{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px 14px}
+.ws-auto-checks{display:grid;gap:10px}
 .ws-auto-kind{justify-self:start}
 .ws-auto-kind button{height:26px}
 .ws-auto-when{display:grid;gap:12px}
