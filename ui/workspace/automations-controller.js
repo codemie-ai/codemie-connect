@@ -13,7 +13,7 @@ import {
 import { records } from './selectors.js';
 import { controlSelector, soleMatch } from './ui.js';
 import { unfinishedParts } from './draft-state.js';
-import { autopilotArmed, commRules, reportRuns, reportTasks, ruleForConversation } from './twin-model.js';
+import { approvalOutcome, autopilotArmed, commRules, reportRuns, reportTasks, ruleForConversation } from './twin-model.js';
 
 /** Runs per Run log page (native allows up to 50). */
 export const RUNS_PAGE = 20;
@@ -63,7 +63,7 @@ export function notificationTarget(payload) {
 }
 
 /** The Microsoft permission a reply needs, by where it goes. */
-const SEND_CAP = { mail: 'mail_send', channel: 'channel_send', chat: 'chat_send', dm: 'chat_send', group: 'chat_send' };
+const SEND_CAP = { mail: 'mail_send', mail_outcome: 'mail_send', channel: 'channel_send', chat: 'chat_send', dm: 'chat_send', group: 'chat_send' };
 /** "New messages arrived …": native refused because the thread moved since it was read. */
 const MOVED = /^New messages arrived/;
 /** What `sendOnce` answers when the same send is already on its way. */
@@ -516,7 +516,8 @@ export function createAutomationsController({
       return show();
     }
     const data = { approvalId: id, action: 'approve_send', editedMessages: lines };
-    if (approvalIsMail(d) && ui().replyAll[id] !== undefined) data.replyAll = ui().replyAll[id];
+    // A workflow outcome is always reply-all; native refuses the override (spec AC9).
+    if (approvalIsMail(d) && !approvalOutcome(d) && ui().replyAll[id] !== undefined) data.replyAll = ui().replyAll[id];
     if (force) data.forceAfterReview = true;
     delete ui().errors[key];
     let result;

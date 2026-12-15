@@ -19,6 +19,7 @@ import { buildSnapshot, aiStatus, withAutomations, automationContract, withTwin,
 const NOW = Date.now();
 const nowSec = Math.floor(NOW / 1000);
 const AI = { status: 'ready', ...aiStatus('both') };
+const contract = name => JSON.parse(readFileSync(new URL(`./fixtures/contract/${name}.json`, import.meta.url), 'utf8'));
 const snapshot = () => withAutomations(buildSnapshot(NOW, { photo: false, zone: 'Europe/Kyiv' }), NOW);
 const page = (s, ui = {}) => automations(s, { state: { ai: AI, automations: { tab: 'automations', runs: {}, ...ui } }, banners: '' });
 const record = (s, kind, id) => s.records.find(r => r.kind === kind && r.id === id);
@@ -708,6 +709,55 @@ test('an interrupted send shows what went out and a note to check the thread, wi
   assert.match(html, /<span>Approvals &amp; Catch-up<\/span><span class="ws-tab-count">2<\/span>/, 'both counted');
 });
 
+test('an outcome approval shows its outcome, exact recipients and the HTML preview, with no reply-all choice or draft-only button (AC9)', () => {
+  const s = twinSnapshot();
+  s.records.push(contract('twin-approval-outcome'));
+  const html = panel(s, 'catchup', { digest: { period: '24h', data: twinContract().digest } });
+  const card = html.match(/<article class="ws-card ws-auto2-approval" data-approval="approval-1"[^]*?<\/article>/)?.[0] || '';
+  assert.ok(card, 'the outcome approval renders');
+  // The outcome and why it was chosen.
+  assert.match(card, /<span class="ws-field-label">Outcome<\/span>\s*<p><strong>Approve<\/strong><\/p>/);
+  assert.match(card, /Ann asks for 500, under the limit\./);
+  // The exact recipients it goes to (the reply-all set plus the outcome's person).
+  assert.match(card, /<span class="ws-field-label">To<\/span><p>ann@example\.test, bob@example\.test, dana@example\.test<\/p>/);
+  // The HTML preview, rendered raw: the mention anchor is markup, not escaped text.
+  assert.match(card, /<div class="ws-auto2-preview-body"><p>Hi Ann,<\/p><p><a href="mailto:dana@example\.test" id="OWAAM0123456789ABCDEF0123456789ABCDEF">@Dana Fox<\/a> will book it\.<\/p><p>Taylor<\/p><\/div>/);
+  assert.doesNotMatch(card, /&lt;a href/, 'the preview is not HTML-escaped');
+  // No reply-all choice and no "draft instead" escape hatch; Approve & send, Dismiss and Inspect stay.
+  assert.doesNotMatch(card, /data-action="automation-reply-all"/);
+  assert.doesNotMatch(card, /data-action="downgrade-rule"/);
+  assert.ok(tagWith(card, 'data-action="approve-send"[^>]*data-id="approval-1"'));
+  assert.ok(tagWith(card, 'data-action="dismiss-approval"[^>]*data-id="approval-1"'));
+  assert.ok(tagWith(card, 'data-action="inspect-event"[^>]*data-id="approval-1"'));
+  // The draft is still editable, same as any other held mail reply.
+  assert.match(tagWith(card, 'data-keep="approval:approval-1:0"'), /<textarea/);
+  // A plain approval (no workflow outcome) renders none of this.
+  const plain = html.match(/<article class="ws-card ws-auto2-approval" data-approval="ap-release-chan"[^]*?<\/article>/)?.[0] || '';
+  assert.doesNotMatch(plain, /ws-auto2-outcome|ws-auto2-preview/);
+});
+
+test('an outcome approval refuses the reply-all override and shows a conflict inline, not as sent (AC9)', async () => {
+  const s = buildSnapshot(NOW, { photo: false, zone: 'UTC' });
+  s.records.push(contract('twin-approval-outcome'));
+  const state = { route: 'automations', ai: AI, automations: { tab: 'catchup', runs: {}, replyAll: { 'approval-1': true } } };
+  let sent = null;
+  const toasts = [];
+  const ctl = createAutomationsController({
+    state, store: { query: async () => ({}) }, snap: () => s,
+    mutate: async (op, data) => {
+      if (op !== 'twin_approval_resolve') return {};
+      sent = data;
+      throw Object.assign(new Error('Your edited reply is shown as it will be sent. Check it and press Send again.'), { code: 'conflict' });
+    },
+    route: async () => {}, render: async () => {}, openModal: () => null, confirmModal: () => {},
+    toast: (message, kind) => toasts.push([message, kind]), ensureClaudeChoice: async () => null, writeText: async () => {},
+  });
+  await ctl.handle('approve-send', { dataset: { id: 'approval-1' } });
+  assert.equal(sent.replyAll, undefined, 'the reply-all override is refused for a workflow outcome');
+  assert.equal(state.automations.errors['approval:approval-1'].message, 'Your edited reply is shown as it will be sent. Check it and press Send again.');
+  assert.ok(!toasts.some(([, kind]) => kind === 'success'), 'not shown as sent');
+});
+
 test('the editor reads chosen Teams chats in full: a list to tick, chosen first, and the period', () => {
   const s = twinSnapshot();
   s.records.find(r => r.kind === 'catalog' && r.id === 'chats').data.values = [
@@ -1086,6 +1136,77 @@ test('the trigger builder round-trips every family to native’s Trigger JSON an
   // Numbers that aren't numbers never reach native.
   assert.throws(() => toAutomation({ ...draftFromAutomation(v2(WORKFLOWS.scheduleInterval)), everyMins: 'often' }), err => err.field === 'everyMins' && /between 15 and 720 minutes/.test(err.message));
   assert.throws(() => toAutomation({ ...draftFromAutomation(v2(WORKFLOWS.meetingSoon)), beforeMins: '' }), err => err.field === 'beforeMins');
+});
+
+test('a mail trigger’s recipient filter and keyword scope: defaults omitted, chosen values saved and read back (AC1, AC2)', () => {
+  const ctx = { zone: 'UTC', ai: AI };
+  // Default (Anywhere, subject and body): round-trips with nothing added to the saved trigger.
+  const base = v2(WORKFLOWS.mail);
+  const draft = draftFromAutomation(base);
+  assert.deepEqual([draft.recipientFilter, draft.keywordScope], ['anywhere', 'subject_and_body']);
+  assert.deepEqual(toAutomation(draft), base);
+  const baseHtml = automationEditor(draft, ctx);
+  assert.match(baseHtml, /<option value="anywhere" selected>Anywhere<\/option>/);
+  assert.doesNotMatch(tagWith(baseHtml, 'name="auto-keyword-scope"'), /\bchecked\b/);
+
+  // A chosen filter and subject-only match: saved, shown and sent through `automation_save` (mutate).
+  const filtered = v2({ ...WORKFLOWS.mail, recipientFilter: 'to_or_cc', keywordScope: 'subject' });
+  const filteredDraft = draftFromAutomation(filtered);
+  assert.deepEqual([filteredDraft.recipientFilter, filteredDraft.keywordScope], ['to_or_cc', 'subject']);
+  assert.deepEqual(toAutomation(filteredDraft), filtered);
+  const html = automationEditor(filteredDraft, ctx);
+  assert.match(html, /Only when I’m in/);
+  assert.match(html, /<option value="to_or_cc" selected>To or Cc<\/option>/);
+  assert.match(tagWith(html, 'name="auto-keyword-scope"'), /\bchecked\b/);
+  // The form a browser would send back gives the same automation.
+  assert.deepEqual(toAutomation(editorDraft(formOf(html))), filtered, 'round-trips through the rendered form');
+
+  // Valid only on mail triggers: a chat trigger never writes these fields, whatever the draft holds.
+  const chatDraft = { ...draftFromAutomation(v2(WORKFLOWS.dm)), recipientFilter: 'to', keywordScope: 'subject' };
+  const chatSaved = toAutomation(chatDraft);
+  assert.equal(chatSaved.trigger.recipientFilter, undefined);
+  assert.equal(chatSaved.trigger.keywordScope, undefined);
+});
+
+test('the editor shows a workflow’s outcomes read-only, with “Ask me” the only send setting (AC11)', () => {
+  const ctx = { zone: 'UTC', ai: AI };
+  const outcomes = [
+    { id: 'approve', name: 'Approve', when: 'Ann asks for 500 or less.', replyInstruction: 'Confirm the amount and thank them.', sendMode: 'ask_approval' },
+    {
+      id: 'escalate', name: 'Escalate', when: 'Ann asks for more than 500.', replyInstruction: 'Say Taylor will follow up.',
+      sendMode: 'ask_approval', mention: { name: 'Dana Fox', email: 'dana@example.test' },
+    },
+  ];
+  const automation = { ...v2(WORKFLOWS.mail), outcomes };
+  const draft = draftFromAutomation(automation);
+  assert.deepEqual(draft.outcomes, outcomes);
+  const html = automationEditor(draft, ctx);
+  // No editable "Reply or post" / "Sending" controls for a workflow with outcomes.
+  assert.doesNotMatch(html, /name="auto-reply"/);
+  assert.doesNotMatch(html, /name="auto-reply-mode"/);
+  assert.doesNotMatch(html, /name="auto-post-target"/);
+  // Each outcome, read-only.
+  assert.match(html, /<strong>Approve<\/strong>[^]*?Ann asks for 500 or less\.[^]*?Confirm the amount and thank them\./);
+  assert.match(html, /<strong>Escalate<\/strong>[^]*?Mentions Dana Fox \(dana@example\.test\)/);
+  // The send setting: "Ask me" is chosen; "Send automatically" is listed as not yet available.
+  assert.match(tagWith(html, 'id="auto-outcomes-send"'), /\bdisabled\b/);
+  assert.match(html, /<option value="ask_approval" selected>Ask me<\/option>/);
+  assert.match(html, /<option value="auto_confident" >Send automatically — not yet available<\/option>/);
+  // Saving (an unrelated field, through this same form) keeps the outcomes and never writes the
+  // old reply fields alongside them (the backend rejects both together).
+  const saved = toAutomation(editorDraft(formOf(html)));
+  assert.deepEqual(saved, automation);
+  assert.equal(saved.deliver.writeReplyMode, undefined);
+  assert.equal(saved.deliver.postTarget, undefined);
+  assert.equal(saved.deliver.draftReply, false);
+  const renamed = toAutomation({ ...editorDraft(formOf(html)), name: 'Renamed' });
+  assert.deepEqual(renamed.outcomes, outcomes);
+
+  // An old workflow, with no outcomes, behaves exactly as before (AC10): no Outcomes section,
+  // and the normal reply controls are there.
+  const old = automationEditor(draftFromAutomation(v2(WORKFLOWS.mail)), ctx);
+  assert.doesNotMatch(old, /id="auto-outcomes-send"/);
+  assert.match(old, /name="auto-reply"/);
 });
 
 test('one write action at a time: a reply in the thread or a post, one mode, never both', () => {
