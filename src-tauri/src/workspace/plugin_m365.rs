@@ -27,6 +27,38 @@ fn iso(at: i64) -> String {
         .unwrap_or_default()
 }
 
+/// Which channel of own messages to read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SentChannel {
+    Mail,
+    Chat,
+    #[default]
+    All,
+}
+
+/// What `plugin_sent` narrows the user's own messages by: a person (mail address, matched
+/// against to and cc; Teams id, matched against the members of a one-to-one chat) and a chat.
+#[derive(Debug, Clone, Default)]
+pub struct SentFilter {
+    pub channel: SentChannel,
+    /// Lowercase.
+    pub address: Option<String>,
+    pub teams_id: Option<String>,
+    pub chat_id: Option<String>,
+}
+
+/// The user's own synced mail and chat messages that match `f` and are not older than `since`
+/// (seconds), newest first, at most `limit`: a bounded query, never a scan under the lock.
+pub fn own_sent(
+    repo: &super::repository::Repository,
+    f: &SentFilter,
+    since: i64,
+    limit: usize,
+) -> Result<Vec<Record>> {
+    let scope = repo.snapshot_scope()?;
+    repo.visible_own_messages(&scope, f, since, limit)
+}
+
 /// The words of `q`, each found (any case) in `text`.
 fn matches(q: &[String], text: &str) -> bool {
     let t = text.to_lowercase();
@@ -71,56 +103,30 @@ impl Core {
         let days = filter["days"].as_i64().unwrap_or(90).clamp(1, 180);
         let limit = filter["limit"].as_i64().unwrap_or(100).clamp(1, 200) as usize;
         let since = chrono::Utc::now().timestamp() - days * 86_400;
-        let address = filter["person"]["address"]
-            .as_str()
-            .map(|a| a.trim().to_lowercase())
-            .filter(|a| !a.is_empty());
-        let teams_id = filter["person"]["teamsId"]
-            .as_str()
-            .map(str::trim)
-            .filter(|t| !t.is_empty());
-        let chat_id = filter["chatId"].as_str().filter(|c| !c.is_empty());
-        let mut mine: Vec<Record> = self
-            .plugin_sources_of(&["message"])?
-            .into_iter()
-            .filter(|m| {
-                let d = &m.data;
-                let is_chat = d["channel"] == "chat";
-                if d["isMine"] != true
-                    || d["deleted"] == true
-                    || d["at"].as_i64().unwrap_or(0) < since
-                    || (channel == "mail" && is_chat)
-                    || (channel == "chat" && !is_chat)
-                {
-                    return false;
-                }
-                if chat_id.is_some_and(|c| !is_chat || d["chatId"] != c) {
-                    return false;
-                }
-                if address.is_some() || teams_id.is_some() {
-                    let by_address = address.as_ref().is_some_and(|a| {
-                        ["to", "cc"].iter().any(|k| {
-                            d[*k].as_array().into_iter().flatten().any(|r| {
-                                r["emailAddress"]["address"]
-                                    .as_str()
-                                    .is_some_and(|x| x.eq_ignore_ascii_case(a))
-                            })
-                        })
-                    });
-                    let by_teams = teams_id.is_some_and(|t| {
-                        is_chat && d["chatId"].as_str().is_some_and(|c| c.contains(t))
-                    });
-                    if !by_address && !by_teams {
-                        return false;
-                    }
-                }
-                true
-            })
-            .collect();
-        mine.sort_by_key(|m| std::cmp::Reverse(m.data["at"].as_i64().unwrap_or(0)));
+        let f = SentFilter {
+            channel: match channel {
+                "mail" => SentChannel::Mail,
+                "chat" => SentChannel::Chat,
+                _ => SentChannel::All,
+            },
+            address: filter["person"]["address"]
+                .as_str()
+                .map(|a| a.trim().to_lowercase())
+                .filter(|a| !a.is_empty()),
+            teams_id: filter["person"]["teamsId"]
+                .as_str()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty()),
+            chat_id: filter["chatId"]
+                .as_str()
+                .filter(|c| !c.is_empty())
+                .map(str::to_string),
+        };
+        let repo = self.repo()?;
+        let mine = own_sent(&repo, &f, since, limit)?;
+        drop(repo);
         let messages: Vec<Value> = mine
             .iter()
-            .take(limit)
             .map(|m| {
                 let d = &m.data;
                 let is_chat = d["channel"] == "chat";
@@ -353,5 +359,50 @@ impl Core {
                 "text": m.data["text"], "files": [],
             })).collect::<Vec<_>>(),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::fake::FakeRunner;
+    use crate::workspace::plugin_data::tests::{seed, source};
+    use crate::workspace::test_core;
+    use std::sync::Arc;
+
+    fn mine(id: &str, at: i64, mail: bool) -> Record {
+        source(
+            id,
+            "message",
+            if mail { "mail:inbox" } else { "chat:19:x" },
+            at,
+            json!({"channel": if mail { "mail" } else { "chat" }, "text": id, "isMine": true,
+                "at": at, "chatId": "19:x", "to": []}),
+        )
+    }
+
+    #[test]
+    fn own_sent_is_bounded_and_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
+        seed(&core);
+        let now = chrono::Utc::now().timestamp();
+        {
+            let mut r = core.repo().unwrap();
+            for i in 0..50 {
+                r.put_record(&mine(&format!("m{i}"), now - 1000 + i * 10, i % 2 == 0))
+                    .unwrap();
+            }
+            let mut other = mine("theirs", now, true);
+            other.data["isMine"] = json!(false);
+            r.put_record(&other).unwrap();
+            r.put_record(&mine("old", now - 100_000, true)).unwrap();
+        }
+        let r = core.repo().unwrap();
+        let got = own_sent(&r, &SentFilter::default(), now - 5_000, 3).unwrap();
+        let ids: Vec<&str> = got.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["m49", "m48", "m47"]);
+        let all = own_sent(&r, &SentFilter::default(), now - 5_000, 500).unwrap();
+        assert_eq!(all.len(), 50, "not-mine and too-old messages are left out");
     }
 }

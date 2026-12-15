@@ -268,6 +268,24 @@ mod tests {
             )
         }
 
+        /// The chats catalog as sync stores it: `(chat id, chat type, member user ids)`.
+        fn catalog(chats: &[(&str, &str, &[&str])]) -> crate::workspace::models::Record {
+            let values: Vec<Value> = chats
+                .iter()
+                .map(|(id, kind, members)| {
+                    json!({"id": id, "chatType": kind,
+                        "members": members.iter().map(|u| json!({"userId": u, "displayName": u})).collect::<Vec<_>>()})
+                })
+                .collect();
+            source(
+                "chats",
+                "catalog",
+                "catalog",
+                now_days(0),
+                json!({"values": values}),
+            )
+        }
+
         fn world(records: Vec<crate::workspace::models::Record>) -> (tempfile::TempDir, Env) {
             let dir = tempfile::Builder::new()
                 .prefix("connect-")
@@ -387,6 +405,10 @@ mod tests {
                     "oneOnOne",
                 ),
                 chat("d", now_days(1), true, "19:ops", "group"),
+                catalog(&[
+                    ("19:me_u-ann@unq.gbl.spaces", "oneOnOne", &["me-1", "u-ann"]),
+                    ("19:ops", "group", &["me-1", "u-ann"]),
+                ]),
             ]);
             let channels = |f: Value| -> Vec<String> {
                 sent(&env, f).unwrap()["messages"]
@@ -406,6 +428,38 @@ mod tests {
                 vec!["chat", "mail"]
             );
             assert!(channels(json!({"person": {"teamsId": "u-nobody"}})).is_empty());
+        }
+
+        #[test]
+        fn teams_id_matches_one_to_one_members_not_chat_id_substring() {
+            let at_b = now_days(2);
+            let (_d, env) = world(vec![
+                // The id holds the Teams id, but the chat's members do not: no match.
+                chat(
+                    "a",
+                    now_days(3),
+                    true,
+                    "19:u-ann_x@unq.gbl.spaces",
+                    "oneOnOne",
+                ),
+                // The id does not hold it, the members do: match.
+                chat("b", at_b, true, "19:other@unq.gbl.spaces", "oneOnOne"),
+                // A group chat with that member: no match.
+                chat("c", now_days(1), true, "19:ops", "group"),
+                catalog(&[
+                    ("19:u-ann_x@unq.gbl.spaces", "oneOnOne", &["me-1", "u-bob"]),
+                    ("19:other@unq.gbl.spaces", "oneOnOne", &["me-1", "u-ann"]),
+                    ("19:ops", "group", &["me-1", "u-ann", "u-bob"]),
+                ]),
+            ]);
+            let got = sent(&env, json!({"person": {"teamsId": "u-ann"}})).unwrap();
+            let m = got["messages"].as_array().unwrap();
+            assert_eq!(m.len(), 1, "{got}");
+            assert_eq!(m[0]["chatType"], "oneOnOne");
+            let want = chrono::DateTime::from_timestamp(at_b, 0)
+                .unwrap()
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            assert_eq!(m[0]["at"], want.as_str(), "the member's chat, not the id's");
         }
 
         #[test]
@@ -453,7 +507,9 @@ mod tests {
             let (_d, env) = world(recs);
             let t = std::time::Instant::now();
             let got = sent(&env, json!({"days": 180, "limit": 200})).unwrap();
-            println!("SENT_MS days=180 limit=200: {}", t.elapsed().as_millis());
+            let ms = t.elapsed().as_millis();
+            println!("SENT_MS days=180 limit=200: {ms}");
+            assert!(ms < 1500, "reading a year of messages took {ms} ms");
             assert_eq!(got["messages"].as_array().unwrap().len(), 200);
         }
     }

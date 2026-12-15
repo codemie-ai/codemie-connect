@@ -650,6 +650,117 @@ impl Repository {
     pub fn visible_chat_messages(&self, scope: &SnapshotScope) -> Result<Vec<Record>> {
         self.visible_where(scope, " AND kind='message' AND source LIKE 'chat:%'", false)
     }
+    /// The account records a view sees (selected sources of the shown account) that also match
+    /// `wanted` (SQL whose extra placeholders start at `?4`, bound to `args`), then `tail`.
+    fn shown_provider_records(
+        &self,
+        scope: &SnapshotScope,
+        wanted: &str,
+        args: Vec<rusqlite::types::Value>,
+        tail: &str,
+    ) -> Result<Vec<Record>> {
+        let cid = scope
+            .visible
+            .as_ref()
+            .map(|c| c.id.as_str())
+            .unwrap_or("__unavailable__");
+        let mut stmt=self.db.prepare(&format!("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND (workspace_id='' OR workspace_id=?2) AND (kind IN ('catalog','incident','action') OR (json_extract(?3,'$.all')=1 AND (source LIKE 'mail:%' OR source LIKE 'chat:%' OR source LIKE 'channel:%' OR source LIKE 'calendar:%')) OR (source LIKE 'mail:%' AND json_extract(?3,'$.mail')=1) OR source IN(SELECT 'chat:'||value FROM json_each(?3,'$.chats')) OR source IN(SELECT 'channel:'||value FROM json_each(?3,'$.channels')) OR source IN(SELECT 'calendar:'||value FROM json_each(?3,'$.calendars'))){wanted} {tail}"))?;
+        let mut all: Vec<rusqlite::types::Value> = vec![
+            cid.to_string().into(),
+            scope.active.id.clone().into(),
+            encode(&scope.active.sources)?.into(),
+        ];
+        all.extend(args);
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(all), record_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let visible = scope.visible.as_ref();
+        Ok(rows
+            .into_iter()
+            .filter(|r| {
+                visible.is_some_and(|c| source_permitted(r, c)) && record_selected(r, &scope.active)
+            })
+            .collect())
+    }
+    /// The user's own messages a view sees that match `f` and are not older than `since`
+    /// (seconds), newest first, at most `limit`: one bounded query, never a scan of every
+    /// message. A Teams id matches the chats the catalog lists as one-to-one with a member of
+    /// that id.
+    pub fn visible_own_messages(
+        &self,
+        scope: &SnapshotScope,
+        f: &super::plugin_m365::SentFilter,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<Record>> {
+        use rusqlite::types::Value as Sql;
+        let mut sql = String::from(
+            " AND kind='message' AND json_extract(body,'$.isMine')=1 AND json_extract(body,'$.deleted') IS NOT 1 AND json_extract(body,'$.at')>=?4",
+        );
+        let mut args: Vec<Sql> = vec![since.into()];
+        match f.channel {
+            super::plugin_m365::SentChannel::Mail => {
+                sql.push_str(" AND json_extract(body,'$.channel') IS NOT 'chat'")
+            }
+            super::plugin_m365::SentChannel::Chat => {
+                sql.push_str(" AND json_extract(body,'$.channel')='chat'")
+            }
+            super::plugin_m365::SentChannel::All => {}
+        }
+        if let Some(chat) = &f.chat_id {
+            args.push(chat.clone().into());
+            sql.push_str(&format!(
+                " AND json_extract(body,'$.channel')='chat' AND json_extract(body,'$.chatId')=?{}",
+                args.len() + 3
+            ));
+        }
+        let mut person = Vec::new();
+        if let Some(address) = &f.address {
+            args.push(address.clone().into());
+            let n = args.len() + 3;
+            for key in ["to", "cc"] {
+                person.push(format!("EXISTS (SELECT 1 FROM json_each(body,'$.{key}') j WHERE lower(json_extract(j.value,'$.emailAddress.address'))=?{n})"));
+            }
+        }
+        if let Some(teams) = &f.teams_id {
+            let cid = scope.visible.as_ref().map(|c| c.id.as_str());
+            let chats = self.one_to_one_chats_of(cid, teams);
+            args.push(json!(chats).to_string().into());
+            person.push(format!("(json_extract(body,'$.channel')='chat' AND json_extract(body,'$.chatId') IN (SELECT value FROM json_each(?{})))", args.len() + 3));
+        }
+        if !person.is_empty() {
+            sql.push_str(&format!(" AND ({})", person.join(" OR ")));
+        }
+        self.shown_provider_records(
+            scope,
+            &sql,
+            args,
+            &format!(
+                "ORDER BY json_extract(body,'$.at') DESC, id LIMIT {}",
+                limit.min(10_000)
+            ),
+        )
+    }
+    /// The ids of the one-to-one chats of the chats catalog that have a member `user_id`.
+    fn one_to_one_chats_of(&self, cid: Option<&str>, user_id: &str) -> Vec<String> {
+        let Ok(catalog) = self.record("catalog", "chats", cid, None) else {
+            return Vec::new();
+        };
+        catalog.data["values"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["chatType"] == "oneOnOne")
+            .filter(|c| {
+                c["members"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|m| m["userId"].as_str() == Some(user_id))
+            })
+            .filter_map(|c| c["id"].as_str().map(str::to_string))
+            .collect()
+    }
     /// The snapshot's record queries with `wanted` added to the local and account ones; the
     /// automation runs (each automation's newest) when `runs`.
     fn visible_where(
@@ -675,15 +786,12 @@ impl Repository {
                     .collect::<std::result::Result<Vec<_>, _>>()?,
             );
         }
-        let mut provider_stmt=self.db.prepare(&format!("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND (workspace_id='' OR workspace_id=?2) AND (kind IN ('catalog','incident','action') OR (json_extract(?3,'$.all')=1 AND (source LIKE 'mail:%' OR source LIKE 'chat:%' OR source LIKE 'channel:%' OR source LIKE 'calendar:%')) OR (source LIKE 'mail:%' AND json_extract(?3,'$.mail')=1) OR source IN(SELECT 'chat:'||value FROM json_each(?3,'$.chats')) OR source IN(SELECT 'channel:'||value FROM json_each(?3,'$.channels')) OR source IN(SELECT 'calendar:'||value FROM json_each(?3,'$.calendars'))){wanted} ORDER BY updated_at DESC"))?;
-        raw.extend(
-            provider_stmt
-                .query_map(
-                    params![cid, active.id, encode(&active.sources)?],
-                    record_row,
-                )?
-                .collect::<std::result::Result<Vec<_>, _>>()?,
-        );
+        raw.extend(self.shown_provider_records(
+            scope,
+            wanted,
+            Vec::new(),
+            "ORDER BY updated_at DESC",
+        )?);
         Ok(raw
             .into_iter()
             .filter(|r| {
