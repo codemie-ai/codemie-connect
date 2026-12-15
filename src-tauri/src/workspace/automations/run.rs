@@ -1,6 +1,7 @@
 //! Runs one queued automation (DESIGN 6.6 + Mature Workflows v2): reads what its Read set
 //! names (with optional read-only Knowledge vault `FolderRun`), runs Claude on the automation's
 //! route, stores structured or v1 output, and delivers through gated actions.
+use super::checks::{self, CheckResult, MailText};
 use super::context::{self, Source};
 use super::coverage::{self, Covered};
 use super::engine::stored;
@@ -65,6 +66,8 @@ struct RunLog {
     /// What Claude reported the run cost, even when its answer could not be used.
     cost_usd: Option<f64>,
     sources: Vec<Value>,
+    /// The workflow's check results (spec Design item 8), once its checks ran.
+    checks: Vec<CheckResult>,
 }
 
 impl RunLog {
@@ -81,6 +84,7 @@ impl RunLog {
             model: None,
             cost_usd: None,
             sources: Vec::new(),
+            checks: Vec::new(),
         }
     }
 
@@ -100,6 +104,9 @@ impl RunLog {
             "delivered": [],
             "connectionId": self.connection_id,
         });
+        if !self.checks.is_empty() {
+            data["checks"] = self.checks.iter().map(CheckResult::record_json).collect();
+        }
         if let Some(fields) = fields.as_object() {
             for (key, value) in fields {
                 data[key] = value.clone();
@@ -214,6 +221,8 @@ struct OutcomeRun {
     name: Option<String>,
     title: String,
     summary: crate::workspace::markdown::Normalised,
+    /// The check results Decide was given, which a held approval carries too.
+    checks: Vec<CheckResult>,
 }
 
 impl OutcomeRun {
@@ -228,6 +237,7 @@ impl OutcomeRun {
             summary: crate::workspace::markdown::normalise(&decision.reason),
             name,
             decision,
+            checks: Vec::new(),
         }
     }
 }
@@ -571,7 +581,7 @@ fn plan_outcome_reply(
         return Ok(ReplyPlan::None);
     }
     let anchor_id = mention::new_anchor_id();
-    let fields = json!({
+    let mut fields = json!({
         "outcomeId": outcome.id,
         "outcomeName": outcome.name,
         "outcomeReason": d.reason,
@@ -579,6 +589,9 @@ fn plan_outcome_reply(
         "anchorId": anchor_id,
         "replyHtml": mention::reply_html(text, mention, &anchor_id),
     });
+    if !o.checks.is_empty() {
+        fields["checks"] = o.checks.iter().map(CheckResult::approval_json).collect();
+    }
     let conv_id = canonical_conv_id(
         source.data["conversationId"].as_str().unwrap_or(""),
         Some(source),
@@ -1174,30 +1187,48 @@ impl Core {
             return self.commit_nothing_new(job, a, log, &built.input, coverage, generated_at);
         }
 
-        // A reply or post is written in the user's voice from the layer list, with no tools:
-        // its "Knowledge vault" is the built-in layer, and its extra folders are dropped.
-        let voice_run = writes_reply_or_post(a);
-        let voice = match &account {
-            Some(c) if voice_run => {
-                self.automation_voice(
-                    a,
-                    &w,
-                    c,
-                    message,
-                    &texts,
-                    built.conversation.as_ref(),
-                    &started.cancel,
-                )
-                .await?
-            }
-            _ => None,
-        };
-        let mut input = built.input.clone();
-        if let Some(rendered) = voice.as_ref().and_then(|v| v.rendered.as_ref()) {
-            input["voice"] = rendered.voice.as_str().into();
-            if let Some(facts) = &rendered.facts {
-                input["facts"] = facts.as_str().into();
-            }
+        // The workflow's checks (spec Design items 4-6), with no lock held and before any
+        // Claude run of Decide: Stop here ends the run as stopped, with no Decide.
+        let mut extract_cost = 0.0;
+        if !a.checks.is_empty() {
+            let trigger = MailText {
+                subject: message
+                    .and_then(|m| m.data["title"].as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                body: message
+                    .map(|m| {
+                        texts.get(&m.id).cloned().unwrap_or_else(|| {
+                            m.data["text"].as_str().unwrap_or_default().to_string()
+                        })
+                    })
+                    .unwrap_or_default(),
+            };
+            let earlier = {
+                let r = self.repo()?;
+                message
+                    .and_then(|m| {
+                        context::earlier_outcome(&r, &a.id, &prompts::conversation_key(m))
+                    })
+                    .map(|e| e.checks)
+                    .unwrap_or_default()
+            };
+            let Some((results, cost)) = checks::run_checks(
+                self,
+                a,
+                &trigger,
+                &earlier,
+                a.cap_usd,
+                &started.cancel,
+                &log.id,
+            )
+            .await
+            else {
+                return Err(AiError::new(ErrorClass::Cancelled).into());
+            };
+            log.checks = results;
+            extract_cost = cost;
+            log.cost_usd = (cost > 0.0).then_some(cost);
         }
 
         let resolved_pack: Option<SkillPackStatus> =
@@ -1275,7 +1306,8 @@ impl Core {
             input: input.clone(),
             schema: Some(prompts::schema(schema_str)),
             timeout: AUTOMATION_TIMEOUT,
-            cap_usd: a.cap_usd,
+            // What the extract run spent comes off the workflow's cap (spec Design item 4).
+            cap_usd: a.cap_usd.map(|cap| (cap - extract_cost).max(0.01)),
             staging_root: self.paths.ensure_staging()?,
             folder,
             images: pictures::shown_in(
@@ -1304,10 +1336,17 @@ impl Core {
             })
             .await;
         if let Some(o) = &reported {
-            log.cost_usd = o.cost_usd;
+            // The record's cost is both runs', the extract run's and Decide's.
+            log.cost_usd = match (extract_cost > 0.0, o.cost_usd) {
+                (false, decide) => decide,
+                (true, decide) => Some(extract_cost + decide.unwrap_or(0.0)),
+            };
             log.model = o.model.clone().or(model.clone());
         }
-        let parsed_output = answer?;
+        let mut parsed_output = answer?;
+        if let ParsedWorkflowOutput::Outcome(o) = &mut parsed_output {
+            o.checks = log.checks.clone();
+        }
         let outcome = reported.ok_or_else(|| AiError::new(ErrorClass::Failed))?;
         log.model = log.model.take().or_else(|| profile.default_model.clone());
 
@@ -1504,7 +1543,7 @@ impl Core {
             "ok",
             json!({
                 "durationMs": outcome.duration_ms,
-                "costUsd": outcome.cost_usd,
+                "costUsd": log.cost_usd,
                 "output": parsed_output.output_json(),
                 "delivered": delivered,
             }),
@@ -1623,7 +1662,10 @@ impl Core {
 
     /// The profile and model for this automation. A storage problem reading the settings keeps
     /// its own code; only a Claude problem is reported as one.
-    async fn automation_route(&self, a: &Automation) -> Result<(AiProfile, Option<String>)> {
+    pub(super) async fn automation_route(
+        &self,
+        a: &Automation,
+    ) -> Result<(AiProfile, Option<String>)> {
         let settings = self.repo()?.settings()?;
         let ai = pinned(settings.ai, &a.ai);
         Ok(resolve_route(
@@ -3978,15 +4020,22 @@ mod tests {
     #[tokio::test]
     async fn contract_fixture_matches_a_real_outcome_run() {
         let dir = tempfile::tempdir().unwrap();
-        let fake = Arc::new(FakeRunner::new(vec![Ok(decision(
-            json!("approve"),
-            "Ann asks for 500, under the limit.",
-            Some("Hi Ann,\n\nApproved.\n\nTaylor"),
-        ))]));
+        let fake = Arc::new(FakeRunner::new(vec![
+            Ok(extracted(&[("exists", Some("EPM-1"))])),
+            Ok(decision(
+                json!("approve"),
+                "Ann asks for 500, under the limit.",
+                Some("Hi Ann,\n\nApproved.\n\nTaylor"),
+            )),
+        ]));
         let graph = Arc::new(FakeGraph::default());
         let core = test_core_with_graph(dir.path(), fake, ready(), graph.clone());
         seed(&core);
-        save(&core, budget_workflow()).await;
+        let plugin = checks_plugin(&core, &["exists"]);
+        plugin.answer("projects", "exists", yes("EPM-1 exists"));
+        let mut workflow = budget_workflow();
+        workflow["checks"] = check_refs(&["exists"]);
+        save(&core, workflow).await;
         budget_mail(&core, &graph, "m1", BASE, "Can you approve a 500 budget?");
         let jid = queue_mail_run(&core, "auto-budget", "m1");
         run_next(&core).await;
@@ -5725,17 +5774,18 @@ mod tests {
     #[tokio::test]
     async fn contract_fixture_matches_a_real_outcome_approval() {
         let dir = tempfile::tempdir().unwrap();
-        let fake = Arc::new(FakeRunner::new(vec![Ok(approve_decision())]));
+        let fake = Arc::new(FakeRunner::new(vec![
+            Ok(extracted(&[("exists", Some("EPM-1"))])),
+            Ok(approve_decision()),
+        ]));
         let graph = Arc::new(FakeGraph::default());
         let core = test_core_with_graph(dir.path(), fake, ready(), graph.clone());
         seed_with_alias(&core);
-        run_outcome(
-            &core,
-            &graph,
-            budget_workflow_mentioning("dana@example.test"),
-            Vec::new(),
-        )
-        .await;
+        let plugin = checks_plugin(&core, &["exists"]);
+        plugin.answer("projects", "exists", yes("EPM-1 exists"));
+        let mut workflow = budget_workflow_mentioning("dana@example.test");
+        workflow["checks"] = check_refs(&["exists"]);
+        run_outcome(&core, &graph, workflow, Vec::new()).await;
         let approval = twin_records(&core, KIND_TWIN_APPROVAL).remove(0);
         let mut v = serde_json::to_value(&approval).unwrap();
         // Random ids and clock values are pinned so the file only changes with the shape.
@@ -5753,5 +5803,391 @@ mod tests {
         v["updatedAt"] = 1_795_000_500.into();
         v["data"]["createdAt"] = 1_795_000_500.into();
         crate::plugins::testkit::contract_fixture("twin-approval-outcome.json", &v);
+    }
+
+    // --- Checks (spec `2026-12-15-workflow-check-role` Design items 4-6, 8) ---
+
+    use crate::plugins::services::checks::CheckInput;
+    use crate::workspace::plugin_data::tests::RecordedPluginCalls;
+    use crate::workspace::plugin_data::{CheckAnswer, CheckDef, CheckResultKind};
+
+    fn check_def(id: &str) -> CheckDef {
+        CheckDef {
+            plugin: "projects".into(),
+            id: id.into(),
+            label: format!("Check {id}"),
+            input: CheckInput {
+                name: "code".into(),
+                description: format!("The value for {id}"),
+                pattern: None,
+            },
+            pattern: None,
+        }
+    }
+
+    /// Plugin "projects" offering these checks, as the core's plugin caller.
+    fn checks_plugin(core: &Core, ids: &[&str]) -> Arc<RecordedPluginCalls> {
+        let plugin = Arc::new(RecordedPluginCalls::default());
+        for id in ids {
+            plugin.offer(check_def(id));
+        }
+        core.set_plugin_caller(plugin.clone());
+        plugin
+    }
+
+    fn check_refs(ids: &[&str]) -> Value {
+        ids.iter()
+            .map(|id| json!({"plugin": "projects", "id": id}))
+            .collect()
+    }
+
+    fn yes(note: &str) -> CheckAnswer {
+        CheckAnswer {
+            result: CheckResultKind::Yes,
+            note: note.into(),
+        }
+    }
+
+    fn no(note: &str) -> CheckAnswer {
+        CheckAnswer {
+            result: CheckResultKind::No,
+            note: note.into(),
+        }
+    }
+
+    /// The extract run's answer: these values by check id, costing 0.004.
+    fn extracted(values: &[(&str, Option<&str>)]) -> RunOutcome {
+        let values: Vec<Value> = values
+            .iter()
+            .map(|(id, v)| json!({"id": id, "value": v}))
+            .collect();
+        answer(json!({"values": values}), "claude-haiku-4-5", 400, 0.004)
+    }
+
+    fn budget_with_checks(ids: &[&str]) -> Value {
+        let mut w = budget_workflow();
+        w["checks"] = check_refs(ids);
+        w
+    }
+
+    fn check_calls(plugin: &RecordedPluginCalls) -> Vec<(String, String, String)> {
+        plugin.check_calls.lock().unwrap().clone()
+    }
+
+    fn approvals(core: &Core) -> Vec<Record> {
+        core.repo()
+            .unwrap()
+            .local_records("personal", crate::workspace::twin::KIND_TWIN_APPROVAL)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn checks_run_sequentially_and_reach_record_and_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![
+            Ok(extracted(&[
+                ("exists", Some("EPM-1")),
+                ("active", Some("EPM-2")),
+            ])),
+            Ok(decision(json!("approve"), "Fine.", Some("Approved."))),
+        ]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        let plugin = checks_plugin(&core, &["exists", "active"]);
+        plugin.answer("projects", "exists", yes("found"));
+        plugin.answer("projects", "active", no("closed"));
+        save(&core, budget_with_checks(&["exists", "active"])).await;
+        budget_mail(&core, &graph, "m1", BASE, "Budget for EPM-1 and EPM-2.");
+        let jid = queue_mail_run(&core, "auto-budget", "m1");
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        // One ask per check, in order, with the extracted value.
+        assert_eq!(
+            check_calls(&plugin),
+            vec![
+                ("projects".into(), "exists".into(), "EPM-1".into()),
+                ("projects".into(), "active".into(), "EPM-2".into()),
+            ]
+        );
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 2, "one extract run, then Decide");
+        assert_eq!(calls[0].system, prompts::EXTRACT_SYSTEM);
+        assert!(calls[0].folder.is_none());
+        assert!(calls[0].input.to_string().contains("Budget for EPM-1"));
+        assert_eq!(calls[1].system, prompts::OUTCOME_SYSTEM);
+        // Both runs are in the usage ledger under the run.
+        let ledger = ai_runs(&core);
+        assert_eq!(ledger.len(), 2, "{ledger:?}");
+
+        let run = run_of(&core, &jid);
+        let checks = run.data["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), 2);
+        assert_eq!(checks[0]["id"], "exists");
+        assert_eq!(checks[0]["label"], "Check exists");
+        assert_eq!(checks[0]["value"], "EPM-1");
+        assert_eq!(checks[0]["result"], "yes");
+        assert_eq!(checks[0]["note"], "found");
+        assert_eq!(checks[1]["result"], "no");
+        assert_eq!(checks[1]["note"], "closed");
+
+        let held = approvals(&core);
+        assert_eq!(held.len(), 1);
+        assert_eq!(
+            held[0].data["checks"],
+            json!([
+                {"id": "exists", "label": "Check exists", "value": "EPM-1", "result": "yes", "note": "found"},
+                {"id": "active", "label": "Check active", "value": "EPM-2", "result": "no", "note": "closed"},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn check_error_still_holds_outcome_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(decision(
+            json!("approve"),
+            "Fine.",
+            Some("Approved, though the project could not be verified."),
+        ))]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        // The plugin no longer offers the check.
+        let plugin = checks_plugin(&core, &[]);
+        save(&core, budget_with_checks(&["exists"])).await;
+        budget_mail(&core, &graph, "m1", BASE, "Budget for EPM-1.");
+        let jid = queue_mail_run(&core, "auto-budget", "m1");
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        assert!(check_calls(&plugin).is_empty());
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1, "no extract run, Decide still runs");
+        assert_eq!(calls[0].system, prompts::OUTCOME_SYSTEM);
+        let run = run_of(&core, &jid);
+        assert_eq!(run.data["status"], "ok");
+        assert_eq!(run.data["checks"][0]["result"], "error");
+        assert!(run.data["checks"][0]["note"]
+            .as_str()
+            .unwrap()
+            .contains("not available"));
+        let held = approvals(&core);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].data["checks"][0]["result"], "error");
+        assert!(held[0].data["checks"][0]["note"]
+            .as_str()
+            .unwrap()
+            .contains("not available"));
+        assert!(held[0].data["replyHtml"]
+            .as_str()
+            .unwrap()
+            .contains("could not be verified"));
+    }
+
+    #[tokio::test]
+    async fn earlier_yes_or_no_is_reused_error_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![
+            Ok(extracted(&[
+                ("exists", Some("EPM-1")),
+                ("active", Some("EPM-1")),
+            ])),
+            Ok(decision(json!("decline"), "No such project.", Some("No."))),
+            Ok(extracted(&[("active", Some("EPM-1"))])),
+            Ok(decision(json!("decline"), "Still no.", Some("No."))),
+        ]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        let plugin = checks_plugin(&core, &["exists", "active"]);
+        plugin.answer("projects", "exists", no("no such project"));
+        // `active` has no answer: an error.
+        save(&core, budget_with_checks(&["exists", "active"])).await;
+        budget_mail(&core, &graph, "m1", BASE, "Budget for EPM-1.");
+        queue_mail_run(&core, "auto-budget", "m1");
+        run_next(&core).await;
+        assert_eq!(check_calls(&plugin).len(), 2);
+
+        // A later mail in the same conversation.
+        budget_mail(&core, &graph, "m2", BASE + 60, "Any news on EPM-1?");
+        let second = queue_mail_run(&core, "auto-budget", "m2");
+        run_next(&core).await;
+
+        let calls = check_calls(&plugin);
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert_eq!(calls[2].1, "active", "the error is asked again");
+        let extract = fake.calls()[2].input.to_string();
+        assert!(extract.contains("Id: active"));
+        assert!(!extract.contains("Id: exists"), "the no is not read again");
+        let run = run_of(&core, &second);
+        assert_eq!(run.data["checks"][0]["id"], "exists");
+        assert_eq!(run.data["checks"][0]["result"], "no");
+        assert_eq!(run.data["checks"][0]["note"], "no such project");
+        assert_eq!(run.data["checks"][0]["value"], "EPM-1");
+        assert_eq!(run.data["checks"][1]["result"], "error");
+    }
+
+    #[tokio::test]
+    async fn extract_stop_ends_run_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, gate) = FakeRunner::gated(vec![Ok(extracted(&[("exists", Some("EPM-1"))]))]);
+        let fake = Arc::new(fake);
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        let plugin = checks_plugin(&core, &["exists"]);
+        save(&core, budget_with_checks(&["exists"])).await;
+        budget_mail(&core, &graph, "m1", BASE, "Budget for EPM-1.");
+        let jid = queue_mail_run(&core, "auto-budget", "m1");
+        let claimed = core.repo().unwrap().claim(now()).unwrap().unwrap();
+        let running = tokio::spawn(core.clone().run_claimed_job(claimed));
+        gate.started.notified().await;
+        core.cancel_ai_job(&jid);
+        tokio::time::timeout(Duration::from_secs(5), running)
+            .await
+            .expect("Stop ends the run at once")
+            .unwrap();
+
+        assert_eq!(job(&core, &jid).state, "cancelled");
+        assert!(runs(&core).is_empty(), "no record");
+        assert!(check_calls(&plugin).is_empty(), "no check asked");
+        assert_eq!(fake.calls().len(), 1, "no Decide");
+        assert_eq!(ai_runs(&core)[0].data["status"], "cancelled");
+    }
+
+    #[tokio::test]
+    async fn stop_during_check_leaves_no_record_and_no_decide() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(extracted(&[(
+            "exists",
+            Some("EPM-1"),
+        )]))]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        let plugin = checks_plugin(&core, &["exists"]);
+        *plugin.hold_checks.lock().unwrap() = true;
+        save(&core, budget_with_checks(&["exists"])).await;
+        budget_mail(&core, &graph, "m1", BASE, "Budget for EPM-1.");
+        let jid = queue_mail_run(&core, "auto-budget", "m1");
+        let claimed = core.repo().unwrap().claim(now()).unwrap().unwrap();
+        let running = tokio::spawn(core.clone().run_claimed_job(claimed));
+        plugin.check_held.notified().await;
+        core.cancel_ai_job(&jid);
+        tokio::time::timeout(Duration::from_secs(5), running)
+            .await
+            .expect("Stop ends the run at once")
+            .unwrap();
+
+        assert_eq!(job(&core, &jid).state, "cancelled");
+        assert!(runs(&core).is_empty(), "no record");
+        assert_eq!(check_calls(&plugin).len(), 1);
+        assert_eq!(fake.calls().len(), 1, "no Decide");
+        assert!(approvals(&core).is_empty());
+    }
+
+    #[tokio::test]
+    async fn decide_cap_is_cap_minus_extract_cost() {
+        for (cap, decide_cap) in [(0.05, 0.046), (0.01, 0.01)] {
+            let dir = tempfile::tempdir().unwrap();
+            let fake = Arc::new(FakeRunner::new(vec![
+                Ok(extracted(&[("exists", Some("EPM-1"))])),
+                Ok(decision(json!("approve"), "Fine.", Some("Approved."))),
+            ]));
+            let graph = Arc::new(FakeGraph::default());
+            let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+            seed(&core);
+            let plugin = checks_plugin(&core, &["exists"]);
+            plugin.answer("projects", "exists", yes("found"));
+            let mut workflow = budget_with_checks(&["exists"]);
+            workflow["capUsd"] = cap.into();
+            save(&core, workflow).await;
+            budget_mail(&core, &graph, "m1", BASE, "Budget for EPM-1.");
+            let jid = queue_mail_run(&core, "auto-budget", "m1");
+            run_next(&core).await;
+
+            let calls = fake.calls();
+            assert_eq!(calls[0].cap_usd, Some(cap), "the extract run has the cap");
+            let got = calls[1].cap_usd.unwrap();
+            assert!(
+                (got - decide_cap).abs() < 1e-9,
+                "cap {cap}: Decide got {got}"
+            );
+            // 0.004 (extract) + 0.01 (Decide).
+            let cost = run_of(&core, &jid).data["costUsd"].as_f64().unwrap();
+            assert!((cost - 0.014).abs() < 1e-9, "{cost}");
+        }
+    }
+
+    /// A check held open by the test plugin's script (value "slow") holds no Claude permit and
+    /// no lock: another Claude run through the core's runner completes meanwhile, and the
+    /// workspace store stays usable. Stop then ends the held
+    /// run with no record and no Decide.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_wait_holds_no_claude_permit() {
+        use crate::plugins::manager::tests::{install_check, Setup};
+        use crate::plugins::testkit::CheckPlugin;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![
+            Ok(extracted(&[("project_exists", Some("slow"))])),
+            Ok(brief_answer()),
+        ]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        let s = Setup::over(core.clone());
+        let check = CheckPlugin::new("project_exists");
+        install_check(&s, "projects", check.uses(), &check.main_js(), true);
+        s.manager.reload().await;
+        let mut workflow = budget_workflow();
+        workflow["checks"] = json!([{"plugin": "projects", "id": "project_exists"}]);
+        save(&core, workflow).await;
+        budget_mail(&core, &graph, "m1", BASE, "Budget for slow.");
+        let held_jid = queue_mail_run(&core, "auto-budget", "m1");
+        let claimed = core.repo().unwrap().claim(now()).unwrap().unwrap();
+        assert_eq!(claimed.id, held_jid);
+        let held = tokio::spawn(core.clone().run_claimed_job(claimed));
+        // The extract run is done; the check's script now sleeps.
+        let waited = tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.calls().is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        })
+        .await;
+        assert!(waited.is_ok(), "the extract run started");
+
+        // The job scheduler runs one automation at a time, so the other run is a Claude run
+        // through the same core's runner, as another automation's Decide would make it.
+        let profile = ready().remove(0);
+        let mut spec = fake.calls()[0].clone();
+        spec.system = AUTOMATION_SYSTEM.into();
+        let other = tokio::time::timeout(
+            Duration::from_secs(10),
+            core.runner.run(
+                spec,
+                &profile,
+                tokio_util::sync::CancellationToken::new(),
+                Box::new(|_| {}),
+            ),
+        )
+        .await
+        .expect("another Claude run is not held back by the check");
+        assert!(other.is_ok(), "{other:?}");
+        // Nor is the workspace's store.
+        assert!(core.repo().unwrap().jobs().is_ok());
+        assert!(!held.is_finished(), "the check still waits");
+
+        core.cancel_ai_job(&held_jid);
+        tokio::time::timeout(Duration::from_secs(5), held)
+            .await
+            .expect("Stop ends the check at once")
+            .unwrap();
+        assert_eq!(job(&core, &held_jid).state, "cancelled");
+        assert_eq!(fake.calls().len(), 2, "no Decide for the stopped run");
     }
 }

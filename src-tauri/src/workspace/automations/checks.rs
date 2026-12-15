@@ -1,30 +1,36 @@
-//! The Extract step of a workflow with checks (spec `2026-12-15-workflow-check-role` Design
-//! item 4): a tool-free Claude run that reads the trigger mail alone and finds the value each
-//! plugin's check needs, plus the rules for whether a found value counts as found at all
-//! (`accept_value`). The Call step that asks the plugin (Design item 5) is a later task
-//! (workflow-check-role Task 8), which wires `run_extract` into `attempt`.
+//! The Extract and Call steps of a workflow with checks (spec `2026-12-15-workflow-check-role`
+//! Design items 4-6): a tool-free Claude run that reads the trigger mail alone and finds the
+//! value each plugin's check needs, the rules for whether a found value counts as found at all
+//! (`accept_value`), and [`run_checks`], which asks each plugin's check in turn and turns every
+//! failure into an `error` result.
 use super::rules::Automation;
 use crate::ai::command::RunSpec;
-use crate::ai::profiles::AiProfile;
-use crate::ai::stream::ErrorClass;
-use crate::workspace::ai::{resolve_route, wire_name};
-use crate::workspace::models::{AiSettings, Purpose, Route};
-use crate::workspace::plugin_data::{CheckDef, CheckResultKind, PluginCaller};
+use crate::ai::stream::{AiError, ErrorClass};
+use crate::workspace::ai::wire_name;
+use crate::workspace::models::Purpose;
+use crate::workspace::plugin_data::{CheckAnswer, CheckDef, CheckResultKind};
 use crate::workspace::prompts;
 use crate::workspace::Core;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 /// The extract run's own timeout (spec Design item 4), separate from the workflow's Decide
 /// timeout.
 const EXTRACT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The check's plugin is off, unapproved or uninstalled, or no longer provides the check.
+const NOT_AVAILABLE: &str =
+    "the check is not available: its plugin is off, not approved or no longer provides it";
+/// The extract run found no value for the check that counts as found.
+const NOT_FOUND: &str = "the value was not found in the mail";
+/// The extract run failed or answered invalid JSON.
+const NOT_READ: &str = "the value could not be read from the mail";
+
 /// The trigger mail's own subject and body, read the same way a Decide run reads the full text
 /// of the message that started it, but never the rest of its thread (spec Design item 4,
-/// answers AR-3). Built by the caller from the trigger record (workflow-check-role Task 8).
-#[allow(dead_code)] // built and passed to `run_extract` by workflow-check-role Task 8
+/// answers AR-3).
 #[derive(Debug, Clone)]
 pub struct MailText {
     pub subject: String,
@@ -32,9 +38,7 @@ pub struct MailText {
 }
 
 /// One check's result, as the Decide step reads it and the run record and a held outcome
-/// approval keep it (spec Design items 7-8). Built by the Call step from an accepted value (or
-/// none) and the plugin's own answer (workflow-check-role Task 8).
-#[allow(dead_code)] // built by the Call step, workflow-check-role Task 8
+/// approval keep it (spec Design items 7-8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckResult {
     pub plugin: String,
@@ -46,8 +50,59 @@ pub struct CheckResult {
     pub reused: bool,
 }
 
+impl CheckResult {
+    /// As the run record keeps it: the approval's fields plus the plugin, so a later run of the
+    /// same conversation can reuse it.
+    pub fn record_json(&self) -> Value {
+        let mut v = self.approval_json();
+        v["plugin"] = self.plugin.clone().into();
+        v
+    }
+
+    /// As a held outcome approval keeps it: `{id, label, value, result, note}`.
+    pub fn approval_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "label": self.label,
+            "value": self.value,
+            "result": self.result,
+            "note": self.note,
+        })
+    }
+
+    /// A result as the run record kept it ([`Self::record_json`]); `None` for any other shape.
+    pub fn from_record(v: &Value) -> Option<CheckResult> {
+        Some(CheckResult {
+            plugin: v["plugin"].as_str()?.to_string(),
+            id: v["id"].as_str()?.to_string(),
+            label: v["label"].as_str().unwrap_or_default().to_string(),
+            value: v["value"].as_str().map(str::to_string),
+            result: serde_json::from_value(v["result"].clone()).ok()?,
+            note: v["note"].as_str().unwrap_or_default().to_string(),
+            reused: false,
+        })
+    }
+
+    fn answered(
+        plugin: &str,
+        id: &str,
+        label: &str,
+        value: Option<String>,
+        a: CheckAnswer,
+    ) -> Self {
+        CheckResult {
+            plugin: plugin.to_string(),
+            id: id.to_string(),
+            label: label.to_string(),
+            value,
+            result: a.result,
+            note: a.note,
+            reused: false,
+        }
+    }
+}
+
 /// What one extract run ended with (spec Design item 4).
-#[allow(dead_code)] // matched by workflow-check-role Task 8, which calls `run_extract`
 #[derive(Debug)]
 pub enum Extracted {
     /// Every check's accepted value (through [`accept_value`]), keyed by check id, and the
@@ -63,29 +118,118 @@ pub enum Extracted {
 /// The automation's checks (`a.checks`, spec Design item 3) resolved to the plugin-provided
 /// definitions an extract run can read values for; a `CheckRef` whose plugin, check or approval
 /// is gone is left out (consumed via [`PluginCaller::check_defs`], workflow-check-role Task 4).
-#[allow(dead_code)] // called by workflow-check-role Task 8 to build `run_extract`'s `defs`
-pub fn active_check_defs(caller: &dyn PluginCaller, a: &Automation) -> Vec<CheckDef> {
+#[cfg(test)] // `run_checks` resolves each check itself, in order, keeping the missing ones
+pub fn active_check_defs(
+    caller: &dyn crate::workspace::plugin_data::PluginCaller,
+    a: &Automation,
+) -> Vec<CheckDef> {
     a.checks
         .iter()
         .filter_map(|c| caller.check_defs(&c.plugin, &c.id))
         .collect()
 }
 
+/// One of the workflow's checks before the extract run.
+enum Step {
+    /// The latest `yes`/`no` of the same check in this conversation: not asked again.
+    Reused(CheckResult),
+    /// `(plugin, id)` of a check the plugin no longer offers.
+    Missing(String, String),
+    Ask(CheckDef),
+}
+
+/// Runs the workflow's checks (spec Design items 4-6), after `nothing_new` and before Decide,
+/// with no lock held and outside any Claude permit: a check whose latest result in `earlier`
+/// (the same conversation, this workflow) was `yes` or `no` is reused without a call; for the
+/// rest one extract run reads the values (skipped when no check is left to ask), then each
+/// plugin's check is asked in turn. Every failure is an `error` result with its reason. `None`
+/// when Stop fired during the extract run or a check; else the results in `a.checks` order and
+/// the extract run's cost. The extract run is recorded in the usage ledger under `ref_id`.
+pub async fn run_checks(
+    core: &Core,
+    a: &Automation,
+    trigger: &MailText,
+    earlier: &[CheckResult],
+    cap_usd: Option<f64>,
+    cancel: &CancellationToken,
+    ref_id: &str,
+) -> Option<(Vec<CheckResult>, f64)> {
+    let caller = core.plugin_caller.get().cloned();
+    let steps: Vec<Step> = a
+        .checks
+        .iter()
+        .map(|c| {
+            let reusable = earlier.iter().find(|e| {
+                e.plugin == c.plugin && e.id == c.id && e.result != CheckResultKind::Error
+            });
+            if let Some(e) = reusable {
+                return Step::Reused(CheckResult {
+                    reused: true,
+                    ..e.clone()
+                });
+            }
+            match caller.as_ref().and_then(|k| k.check_defs(&c.plugin, &c.id)) {
+                Some(def) => Step::Ask(def),
+                None => Step::Missing(c.plugin.clone(), c.id.clone()),
+            }
+        })
+        .collect();
+    let defs: Vec<CheckDef> = steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::Ask(def) => Some(def.clone()),
+            _ => None,
+        })
+        .collect();
+    // `None`: the extract run failed (or did not run), so no value could be read.
+    let (values, cost) = if defs.is_empty() {
+        (None, 0.0)
+    } else {
+        match run_extract(core, a, trigger, &defs, cap_usd, cancel, ref_id).await {
+            Extracted::Values(values, cost) => (Some(values), cost),
+            Extracted::Failed(cost) => (None, cost),
+            Extracted::Stopped => return None,
+        }
+    };
+    let mut results = Vec::with_capacity(steps.len());
+    for step in steps {
+        let result = match step {
+            Step::Reused(r) => r,
+            Step::Missing(plugin, id) => {
+                CheckResult::answered(&plugin, &id, &id, None, CheckAnswer::error(NOT_AVAILABLE))
+            }
+            Step::Ask(def) => {
+                let value = values.as_ref().map(|v| v.get(&def.id).cloned().flatten());
+                let answer = match (&value, caller.as_ref()) {
+                    (None, _) => CheckAnswer::error(NOT_READ),
+                    (Some(None), _) => CheckAnswer::error(NOT_FOUND),
+                    (Some(Some(v)), Some(k)) => {
+                        k.ask_check(&def.plugin, &def.id, v, cancel.clone()).await?
+                    }
+                    (Some(Some(_)), None) => CheckAnswer::error(NOT_AVAILABLE),
+                };
+                CheckResult::answered(&def.plugin, &def.id, &def.label, value.flatten(), answer)
+            }
+        };
+        results.push(result);
+    }
+    Some((results, cost))
+}
+
 /// Reads each check's value from the trigger mail alone (spec Design item 4): one tool-free
-/// Claude run, at the workflow's cap and a 60 s timeout. Every value passes through
-/// [`accept_value`], so callers get accepted-or-`None` keyed by check id. Not called from
-/// `attempt` yet: workflow-check-role Task 8 wires it in, after `context::build` and before
-/// Decide's `RunSpec`.
-#[allow(dead_code)] // called from `attempt` by workflow-check-role Task 8
+/// Claude run, at the workflow's cap and a 60 s timeout, recorded in the usage ledger under
+/// `ref_id` however it ends, like the Decide run. Every value passes through [`accept_value`],
+/// so callers get accepted-or-`None` keyed by check id.
 pub async fn run_extract(
     core: &Core,
     a: &Automation,
     trigger: &MailText,
     defs: &[CheckDef],
-    cap_usd: f64,
+    cap_usd: Option<f64>,
     cancel: &CancellationToken,
+    ref_id: &str,
 ) -> Extracted {
-    let Some((profile, model)) = extract_route(core, a).await else {
+    let Ok((profile, model)) = core.automation_route(a).await else {
         return Extracted::Failed(0.0);
     };
     let staging_root = match core.paths.ensure_staging() {
@@ -100,49 +244,44 @@ pub async fn run_extract(
         input: extract_input(trigger, defs),
         schema: Some(prompts::schema(prompts::EXTRACT_SCHEMA)),
         timeout: EXTRACT_TIMEOUT,
-        cap_usd: Some(cap_usd),
+        cap_usd,
         staging_root,
         folder: None,
         images: Vec::new(),
     };
+    let started = Instant::now();
     let result = core
         .runner
-        .run(spec, &profile, cancel.clone(), Box::new(|_| {}))
+        .run(spec.clone(), &profile, cancel.clone(), Box::new(|_| {}))
         .await;
-    match result {
-        Ok(outcome) => {
-            let cost = outcome.cost_usd.unwrap_or(0.0);
-            match outcome.structured.as_ref().and_then(parse_values) {
-                Some(values) => Extracted::Values(accept_all(&values, defs), cost),
-                None => Extracted::Failed(cost),
-            }
-        }
-        Err(e) if e.class == ErrorClass::Cancelled => Extracted::Stopped,
-        Err(e) => Extracted::Failed(e.spent.as_deref().and_then(|o| o.cost_usd).unwrap_or(0.0)),
+    let values = result
+        .as_ref()
+        .ok()
+        .and_then(|o| o.structured.as_ref())
+        .and_then(parse_values);
+    let error = match (&result, &values) {
+        (Err(e), _) => Some(e.clone()),
+        (Ok(_), None) => Some(AiError::new(ErrorClass::InvalidOutput)),
+        (Ok(_), Some(_)) => None,
+    };
+    // A run that ended in an error may still have reported what it cost.
+    let reported = match &result {
+        Ok(outcome) => Some(outcome.clone()),
+        Err(e) => e.spent.as_deref().cloned(),
+    };
+    core.record_run(
+        &spec,
+        reported.as_ref(),
+        error.as_ref(),
+        started.elapsed(),
+        Some(ref_id),
+    );
+    let cost = reported.and_then(|o| o.cost_usd).unwrap_or(0.0);
+    match (result, values) {
+        (Err(e), _) if e.class == ErrorClass::Cancelled => Extracted::Stopped,
+        (Ok(_), Some(values)) => Extracted::Values(accept_all(&values, defs), cost),
+        _ => Extracted::Failed(cost),
     }
-}
-
-/// The profile and model this run uses: the automation's own pin, else the `Automation` route,
-/// the same way a Decide run resolves it. Duplicated in miniature from `run.rs`'s private
-/// `pinned`/`automation_route`, which this sibling module cannot call.
-async fn extract_route(core: &Core, a: &Automation) -> Option<(AiProfile, Option<String>)> {
-    let settings = core.repo().ok()?.settings().ok()?;
-    let ai = pinned_ai(settings.ai, &a.ai);
-    resolve_route(&ai, &core.profiles.profiles().await, Purpose::Automation).ok()
-}
-
-/// The automation's own profile and model when it pins them, else the `Automation` route
-/// unchanged (mirrors `run.rs::pinned`).
-fn pinned_ai(mut ai: AiSettings, pin: &Route) -> AiSettings {
-    let profile = pin.profile.clone().filter(|p| !p.is_empty());
-    let model = pin.model.clone().filter(|m| !m.is_empty());
-    if profile.is_some() {
-        ai.routes
-            .insert(Purpose::Automation, Route { profile, model });
-    } else if model.is_some() {
-        ai.routes.entry(Purpose::Automation).or_default().model = model;
-    }
-    ai
 }
 
 /// What goes to Claude: the trigger message alone, quarantined, and one quarantined item per
@@ -234,7 +373,7 @@ mod tests {
     use crate::ai::stream::{RunOutcome, Usage};
     use crate::plugins::services::checks::CheckInput;
     use crate::workspace::ai::tests::ready;
-    use crate::workspace::plugin_data::CheckAnswer;
+    use crate::workspace::plugin_data::{CheckAnswer, PluginCaller};
     use crate::workspace::test_core;
     use futures_util::future::BoxFuture;
     use std::sync::{Arc, Mutex};
@@ -315,8 +454,9 @@ mod tests {
             &a,
             &trigger,
             std::slice::from_ref(&one_def),
-            0.5,
+            Some(0.5),
             &CancellationToken::new(),
+            "run-1",
         )
         .await;
 
@@ -371,8 +511,9 @@ mod tests {
             &a,
             &trigger,
             std::slice::from_ref(&one_def),
-            1.0,
+            Some(1.0),
             &CancellationToken::new(),
+            "run-1",
         )
         .await;
 
@@ -403,8 +544,9 @@ mod tests {
             &a,
             &trigger,
             std::slice::from_ref(&one_def),
-            1.0,
+            Some(1.0),
             &cancel,
+            "run-1",
         )
         .await;
 

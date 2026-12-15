@@ -4,9 +4,19 @@
     "approvalId": "approval-1",
     "automationId": "auto-budget",
     "automationName": "Budget requests",
+    "checks": [
+      {
+        "id": "exists",
+        "label": "Check exists",
+        "note": "EPM-1 exists",
+        "plugin": "projects",
+        "result": "yes",
+        "value": "EPM-1"
+      }
+    ],
     "connectionId": "acct",
     "conversationKey": "mail:conv-1",
-    "costUsd": 0.01,
+    "costUsd": 0.014,
     "delivered": [
       "today",
       "approval_held"
