@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 24,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 27,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Two subsystems touched with new abstractions: the plugin subsystem (manifest role, capabilities, install, registry, manager, host prelude, commands, new replyContext service) and the workspace subsystem (new reply_context module with gather, validate and internal, new org cache, graph, plugin_data deadline-aware ask, plugin_m365 verdict fields, twin pack), plus the settings-plugins UI card." },
+    { "dimension": "technical_risk", "reason": "Plugin host and services pattern exists, but the gather is a new concurrent fan-out with 3 s per-source and 3.5 s total deadlines and claim-before-start semantics for queued asks; the is_internal verdict is a fail-closed decision on whether private context can reach external recipients; per-key text consent and set_grant extend the permission surface. Single-repo change, recorded against the L example (provider with config UI) which scores risk at L; this one has the extra security and latency surface." },
+    { "dimension": "file_change_estimate", "reason": "27 files changed (3821 insertions): about 5 new Rust files (services/reply_context.rs, workspace/org.rs, reply_context/mod.rs, internal.rs, validate.rs), 2 new contract fixtures, the rest modified across src-tauri/src/plugins, src-tauri/src/workspace, ui/workspace, ui/test and docs." },
+    { "dimension": "affected_layers", "reason": "UI (settings-plugins card switch and consent), API (Tauri plugins_request commands and contract fixtures), Service (gather, validation, verdict), Persistence (plugin registry and install records, old-registry loading), External (Microsoft Graph /organization read)." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: security/authorization work (per-key consent, set_grant, permission sheet, fail-closed internal-recipient verdict)",
+    "Technical Risk bumped from L to XL: latency-bounded fan-out is a primary concern (3 s / 3.5 s deadlines, never waits on Graph or plugin reload)"
+  ],
+  "split_recommendation": null
+}
