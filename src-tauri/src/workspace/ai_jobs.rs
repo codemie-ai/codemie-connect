@@ -6,13 +6,24 @@ use super::{
     models::*,
     new_job,
     prompts::{self, Channel, DraftOptions},
-    repository, Core,
+    reply_context::{internal::Recipients, GatherResult, SourceUse, Status},
+    repository,
+    voice::{
+        ask::{build_ask, parse_playbook_ref, PlaybookRef},
+        cleanup::{cleanup, Cleaned},
+        examples::{examples_for, Person},
+        layers::{read_layers, Layer, LayerKey},
+        merge::{merge, LayerCaps, LayerInput, LayerParts, Merged, Offered},
+        render::render,
+    },
+    Core,
 };
 use crate::ai::command::RunSpec;
 use crate::ai::profiles::AiProfile;
 use crate::ai::stream::{AiError, ErrorClass, RunEvent, RunOutcome};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -580,21 +591,18 @@ impl Core {
             texts: &texts,
         };
         let ctx = prompts::draft_context(&*self.repo()?, &w, &source, &c, &opts, &reading)?;
-        // The user's Reply skill (spec 5.2): used unless turned off, when the pack has something
-        // to follow. It is text in the input only (the skill and, from the pack's own kb.py, the
-        // sanitized `<kb_hits>`): the run still gets no folder, no tools and no token.
-        let skill = match opts.use_voice {
-            Some(false) => None,
-            _ => self.draft_skill(&w, &source, &texts, &run.cancel).await?,
-        };
+        // The user's voice (spec 2a): text in the input only, `<voice>` and `<facts>`; the run
+        // still gets no folder, no tools and no token.
+        let voice = self
+            .draft_voice(&w, &source, &opts, &texts, &ctx.message_ids, &run.cancel)
+            .await?;
         let mut input = ctx.input.clone();
         let mut system = channel.draft_system().to_string();
-        if let Some(skill) = &skill {
-            input["twin"] = skill.twin.clone();
-            if let Some(block) = &skill.kb_hits {
-                input["kbHits"] = block.as_str().into();
+        if let Some(rendered) = voice.as_ref().and_then(|v| v.rendered.as_ref()) {
+            input["voice"] = rendered.0.as_str().into();
+            if let Some(facts) = &rendered.1 {
+                input["facts"] = facts.as_str().into();
             }
-            system.push_str(prompts::DRAFT_SKILL_RULES);
         }
         if opts.revise.is_some() {
             system.push_str(prompts::DRAFT_REVISE_RULES);
@@ -613,12 +621,15 @@ impl Core {
             images: super::pictures::shown_in(images, &ctx.input),
         };
         let requested_model = spec.model.clone();
+        let no_offer = Offered::default();
+        let offered = voice.as_ref().map_or(&no_offer, |v| &v.merged.offered);
         let (outcome, answer) = self
             .run_claude(&run, spec, &profile, &draft_id, |v| {
-                let kb_hits = skill.as_ref().and_then(|s| s.kb_hits.as_deref());
-                prompts::parse_draft(v, skill.as_ref().map(|s| &s.twin), kb_hits)
+                prompts::parse_voice_draft(v, offered)
             })
             .await?;
+        let never = voice.as_ref().map_or(&[][..], |v| &v.merged.never[..]);
+        let cleaned = cleanup(&answer.text, channel, never);
         let mut r = self.repo()?;
         r.check_policy(
             job.workspace_id.as_deref(),
@@ -637,16 +648,33 @@ impl Core {
                 "The conversation changed while Claude was drafting. Draft again.",
             ));
         }
-        let made = provenance(&profile, &outcome, requested_model, &ctx);
+        let mut made = provenance(&profile, &outcome, requested_model, &ctx);
         let mut options = json!(opts);
-        options["skill"] = skill.is_some().into();
-        if let Some(slug) = answer.playbook_used {
-            options["playbookUsed"] = slug.into();
+        options["skill"] = voice.as_ref().is_some_and(|v| v.builtin).into();
+        if let Some(id) = &answer.playbook_used {
+            options["playbookUsed"] = id.as_str().into();
         }
         if !answer.citations.is_empty() {
-            options["citations"] = answer.citations.into();
+            options["citations"] = answer
+                .citations
+                .iter()
+                .map(|c| json!({"source": c.source, "title": c.title}))
+                .collect();
         }
-        let record = ai_draft_record(&of, &answer.text, &answer.questions, options, made);
+        if cleaned.text != cleaned.original {
+            options["original"] = cleaned.original.as_str().into();
+        }
+        if let Some(v) = &voice {
+            made["voice"] = v.provenance(&answer.playbook_used, &cleaned);
+        }
+        let mut record = ai_draft_record(&of, &cleaned.text, &answer.questions, options, made);
+        if !cleaned.flagged.is_empty() {
+            record.data["riskFlags"] = cleaned
+                .flagged
+                .iter()
+                .map(|p| format!("never_phrase:{p}"))
+                .collect();
+        }
         let stored = stored_job(&r, job)?;
         r.commit_job_record(&stored, &record)?;
         Ok("AI draft ready for review".into())
@@ -1084,6 +1112,248 @@ pub(super) fn ai_draft_record(
             "options": options,
             "provenance": provenance,
         }),
+    }
+}
+
+/// What the voice layers gave one manual draft.
+struct DraftVoice {
+    /// `<voice>` and `<facts>`, when any layer gave something.
+    rendered: Option<(String, Option<String>)>,
+    merged: Merged,
+    /// One provenance row per layer that is on, in rank order.
+    rows: Vec<Value>,
+    /// The Reply skill (folder) layer gave its pack selection.
+    builtin: bool,
+}
+
+impl DraftVoice {
+    /// `provenance.voice`: the layers, the playbook used, the example count, the facts given,
+    /// what was cut, and what the cleanup changed or flagged. Names and titles only, no text.
+    fn provenance(&self, playbook: &Option<String>, cleaned: &Cleaned) -> Value {
+        let facts: Vec<Value> = self
+            .merged
+            .layers
+            .iter()
+            .flat_map(|l| {
+                l.facts
+                    .iter()
+                    .map(move |f| json!({"title": f.title, "plugin": l.plugin}))
+            })
+            .collect();
+        let cut: Vec<Value> = self
+            .merged
+            .cut
+            .iter()
+            .map(|(layer, parts)| json!({"layer": layer, "parts": parts}))
+            .collect();
+        json!({
+            "layers": self.rows,
+            "playbook": playbook,
+            "examples": self.merged.examples.len(),
+            "facts": facts,
+            "cut": cut,
+            "cleaned": cleaned.cleaned,
+            "flagged": cleaned.flagged,
+        })
+    }
+}
+
+/// What a layer gave, as its provenance row names it: `style`, `rules:2`, ...
+fn parts_of(p: &LayerParts) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut flag = |name: &str, on: bool| {
+        if on {
+            out.push(name.into());
+        }
+    };
+    flag("style", p.style.is_some());
+    flag("person", p.person.is_some());
+    flag("rule", p.rule.is_some());
+    for (name, n) in [
+        ("notes", p.notes.len()),
+        ("playbooks", p.playbooks.len()),
+        ("rules", p.rules.len()),
+        ("facts", p.facts.len()),
+        ("never", p.never.len()),
+        ("examples", p.examples.len()),
+    ] {
+        if n > 0 {
+            out.push(format!("{name}:{n}"));
+        }
+    }
+    out
+}
+
+fn elapsed_ms(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn row(name: &str, plugin: Option<&str>, rank: usize) -> Value {
+    json!({"plugin": plugin, "name": name, "rank": rank})
+}
+
+impl Core {
+    /// The voice of a manual draft from the layer list (spec 2a): `None` when "Use my voice" is
+    /// off or no layer but Connect defaults is on. The built-in layer's kb presearch and the
+    /// reply-context gather run at the same time; private sources are barred by the gather.
+    async fn draft_voice(
+        &self,
+        w: &Workspace,
+        source: &Record,
+        opts: &DraftOptions,
+        texts: &prompts::FullTexts,
+        window: &[String],
+        cancel: &CancellationToken,
+    ) -> Result<Option<DraftVoice>> {
+        if opts.use_voice == Some(false) {
+            return Ok(None);
+        }
+        // The listing reads the plugin registry from disk: off the async thread.
+        let listing = match self.plugin_caller.get().cloned() {
+            Some(c) => tokio::task::spawn_blocking(move || c.reply_sources())
+                .await
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let layers: Vec<Layer> = read_layers(&*self.repo()?, &w.id, &listing)
+            .into_iter()
+            .filter(|l| l.on && l.key != LayerKey::Defaults)
+            .collect();
+        if layers.is_empty() {
+            return Ok(None);
+        }
+        let rule = self.draft_rule(w, source)?;
+        let ask = build_ask(source, opts, rule.as_ref());
+        let person = ask["person"].as_object().map(|p| Person {
+            name: p.get("name").and_then(Value::as_str).map(String::from),
+            address: p.get("address").and_then(Value::as_str).map(String::from),
+            teams_id: p.get("teamsId").and_then(Value::as_str).map(String::from),
+        });
+        let sources: Vec<SourceUse> = layers
+            .iter()
+            .filter_map(|l| match &l.key {
+                LayerKey::Source { plugin, source } => Some(SourceUse {
+                    plugin: plugin.clone(),
+                    source: source.clone(),
+                    private: l.private,
+                    use_for: l.use_for,
+                }),
+                _ => None,
+            })
+            .collect();
+        let builtin_on = layers.iter().any(|l| l.key == LayerKey::Builtin);
+        let builtin = async {
+            if !builtin_on {
+                return Ok(None);
+            }
+            let started = Instant::now();
+            let selection = self
+                .draft_pack_selection(w, rule.as_ref(), source, texts, cancel)
+                .await?;
+            Ok::<_, WorkspaceError>(Some((selection, elapsed_ms(started))))
+        };
+        let gather = async {
+            if sources.is_empty() {
+                GatherResult::default()
+            } else {
+                self.gather_reply_context(ask, sources, Recipients::Chat { verdict: None })
+                    .await
+            }
+        };
+        let (builtin, gathered) = tokio::join!(builtin, gather);
+        let builtin = builtin?;
+
+        let mut inputs = Vec::new();
+        let mut rows = Vec::new();
+        let mut used_builtin = false;
+        for l in &layers {
+            match &l.key {
+                LayerKey::Builtin => {
+                    let mut r = row(&l.name, None, l.rank);
+                    let (selection, ms) = builtin.clone().unwrap_or((None, 0));
+                    let parts = selection
+                        .as_ref()
+                        .map(LayerParts::from_selection)
+                        .unwrap_or_default();
+                    r["parts"] = json!(parts_of(&parts));
+                    r["ms"] = ms.into();
+                    rows.push(r);
+                    if selection.is_some() {
+                        used_builtin = true;
+                        inputs.push(LayerInput {
+                            name: l.name.clone(),
+                            plugin: None,
+                            rank: l.rank,
+                            caps: LayerCaps::builtin(),
+                            parts,
+                        });
+                    }
+                }
+                LayerKey::Source { plugin, source } => {
+                    let id = format!("{plugin}:{source}");
+                    let mut r = row(&l.name, Some(plugin), l.rank);
+                    let status = gathered.sources.iter().find(|s| s.id == id);
+                    let answer = gathered.answers.iter().find(|a| a.id == id);
+                    match (status.map(|s| &s.status), answer) {
+                        (Some(Status::Answered { ms }), Some(a)) => {
+                            let parts = LayerParts::from_answer(&a.answer);
+                            r["parts"] = json!(parts_of(&parts));
+                            r["ms"] = (*ms).into();
+                            inputs.push(LayerInput {
+                                name: l.name.clone(),
+                                plugin: Some(plugin.clone()),
+                                rank: l.rank,
+                                caps: LayerCaps::plugin(),
+                                parts,
+                            });
+                        }
+                        (Some(Status::Skipped(skip)), _) => r["skipped"] = skip.reason().into(),
+                        // Every source given comes back with a status.
+                        _ => r["skipped"] = "error".into(),
+                    }
+                    rows.push(r);
+                }
+                LayerKey::Examples => {
+                    let started = Instant::now();
+                    let window: HashSet<String> = window.iter().cloned().collect();
+                    let examples = examples_for(&*self.repo()?, person.as_ref(), &window);
+                    let parts = LayerParts::from_examples(examples);
+                    let mut r = row(&l.name, None, l.rank);
+                    r["parts"] = json!(parts_of(&parts));
+                    r["ms"] = elapsed_ms(started).into();
+                    rows.push(r);
+                    if !parts.examples.is_empty() {
+                        inputs.push(LayerInput {
+                            name: l.name.clone(),
+                            plugin: None,
+                            rank: l.rank,
+                            caps: LayerCaps::plugin(),
+                            parts,
+                        });
+                    }
+                }
+                LayerKey::Defaults => {}
+            }
+        }
+        // Nothing to say: no layer gave anything and no source was asked (a draft as today).
+        if inputs.is_empty()
+            && !layers
+                .iter()
+                .any(|l| matches!(l.key, LayerKey::Source { .. }))
+        {
+            return Ok(None);
+        }
+        let pinned = rule
+            .as_ref()
+            .map_or(PlaybookRef::Auto, |r| parse_playbook_ref(&r.playbook));
+        let given = !inputs.is_empty();
+        let merged = merge(inputs, pinned);
+        Ok(Some(DraftVoice {
+            rendered: given.then(|| render(&merged)),
+            merged,
+            rows,
+            builtin: used_builtin,
+        }))
     }
 }
 
@@ -2215,7 +2485,7 @@ mod tests {
 
     /// The starter Reply skill pack in the data folder (SKILL.md, three playbooks, two context
     /// notes) and the user's rule for Ann's mail, which pins a playbook.
-    fn reply_skill(core: &Core) {
+    fn reply_skill(core: &Core) -> crate::workspace::twin::rules::CommRule {
         crate::workspace::twin::pack::scaffold_standalone_pack(&core.paths.data, None, false)
             .unwrap();
         let rule = crate::workspace::twin::rules::CommRule {
@@ -2245,28 +2515,23 @@ mod tests {
                 data: rule.to_value(),
             },
         );
+        rule
     }
 
-    /// A draft written with the skill: it names its playbook and cites the files it drew on,
-    /// some of which the pack never listed.
+    /// A draft written with the skill: it names its playbook and cites what it drew on, some of
+    /// which the voice never offered.
     fn skill_answer(playbook: &str) -> RunOutcome {
         answer(
             json!({"draft": "Hi Ann,\n\nYes, the Monday version goes out by Friday.\n\nBest,\nTaylor",
                 "questions": [], "playbookUsed": playbook,
-                "citations": ["playbooks/formal-stakeholders.md", "SKILL.md", "context/about-me.md",
-                    "SKILL.md", "notes/salaries.md", "/Users/taylor/secret.md", "../SKILL.md"]}),
+                "citations": [{"source": "Reply skill (folder)", "title": "formal-stakeholders"},
+                    {"source": "Reply skill (folder)", "title": "close-teammates"},
+                    "playbooks/formal-stakeholders.md", {"source": "Reply skill (folder)", "title": "SKILL.md"},
+                    {"source": "Reply skill (folder)", "title": "formal-stakeholders"}]}),
             "claude-sonnet-4-5",
             3000,
             0.01,
         )
-    }
-
-    fn paths_of(list: &Value) -> Vec<String> {
-        list.as_array()
-            .unwrap()
-            .iter()
-            .map(|f| f["path"].as_str().unwrap().to_string())
-            .collect()
     }
 
     #[tokio::test]
@@ -2276,7 +2541,7 @@ mod tests {
             Ok(skill_answer("formal-stakeholders")),
             Ok(answer(
                 json!({"draft": "On my way.", "questions": [], "playbookUsed": "board-members",
-                    "citations": ["playbooks/close-teammates.md"]}),
+                    "citations": [{"source": "Reply skill (folder)", "title": "close-teammates"}]}),
                 "claude-sonnet-4-5",
                 1000,
                 0.001,
@@ -2292,83 +2557,63 @@ mod tests {
             .unwrap();
         run_jobs(&core).await;
 
+        // Ann's rule pins its playbook in the built-in layer, the only layer on.
         let spec = &fake.calls()[0];
-        let twin = &spec.input["twin"];
-        // The section the Twin's reply run reads: Ann's rule, its pinned playbook, every playbook
-        // and context note with its path inside the pack, and the pack's own SKILL.md.
-        assert_eq!(twin["ruleId"], "rule-ann");
-        assert_eq!(twin["playbookPreference"], "formal-stakeholders");
-        assert_eq!(twin["playbook"]["slug"], "formal-stakeholders");
-        assert_eq!(twin["playbook"]["path"], "playbooks/formal-stakeholders.md");
-        assert!(twin["playbook"]["markdown"]
-            .as_str()
-            .unwrap()
-            .contains("# Formal Stakeholders"));
-        assert_eq!(
-            paths_of(&twin["availablePlaybooks"]),
-            [
-                "playbooks/close-teammates.md",
-                "playbooks/formal-stakeholders.md",
-                "playbooks/project-channels.md"
-            ]
+        let voice = voice_of(spec);
+        assert!(
+            voice.contains("<playbook id=\"formal-stakeholders\" name=\"Formal Stakeholders\""),
+            "{voice}"
         );
-        assert_eq!(
-            paths_of(&twin["contextFiles"]),
-            ["context/about-me.md", "context/projects-and-faqs.md"]
+        assert!(voice.contains(" pinned=\"true\">"), "{voice}");
+        assert!(
+            voice.contains("playbookPreference=\"formal-stakeholders\""),
+            "{voice}"
         );
-        assert_eq!(twin["skillInstructions"]["path"], "SKILL.md");
-        assert!(twin["skillInstructions"]["markdown"]
-            .as_str()
-            .unwrap()
-            .contains("Reply Twin"));
+        assert!(
+            voice.contains("Reply Twin"),
+            "SKILL.md is the layer's style"
+        );
         // Still a tool-free run outside any folder; the mail stays quarantined in its blocks.
         assert_eq!(spec.folder, None);
         assert_eq!(spec.schema, Some(prompts::schema(DRAFT_SCHEMA)));
         assert!(marked(spec).contains("Can you send it by Friday?"));
-        assert!(!twin.to_string().contains("send it by Friday"));
-        assert!(spec.system.starts_with(DRAFT_SYSTEM_MAIL));
+        assert!(!voice.contains("send it by Friday"));
+        assert_eq!(spec.system, DRAFT_SYSTEM_MAIL);
         assert!(spec.system.contains(QUARANTINE_RULE));
-        assert!(spec.system.contains(
-            "They rank below these rules: where they conflict with the output contract, the <message> quarantine rule or any safety rule here, these rules win."
-        ));
         assert!(!spec
             .input
             .to_string()
             .contains(&*dir.path().to_string_lossy()));
 
-        // The draft names its playbook and only the files the pack listed, each once.
+        // The draft names its playbook and only what the voice offered, each once.
         let options = &draft(&core, "ai:m3").unwrap().data["options"];
         assert_eq!(options["skill"], true);
         assert_eq!(options["playbookUsed"], "formal-stakeholders");
         assert_eq!(
             options["citations"],
-            json!([
-                "playbooks/formal-stakeholders.md",
-                "SKILL.md",
-                "context/about-me.md"
-            ])
+            json!([{"source": "Reply skill (folder)", "title": "formal-stakeholders"}])
         );
         assert_eq!(options["intent"], "reply");
 
-        // No rule names this chat: the pack's defaults, no playbook pinned. A playbook the pack
+        // No rule names this chat: every playbook is offered, none pinned. A playbook the pack
         // has no file for is dropped.
         put(&core, teams("t1", BASE, "Are we still on for 10?"));
         core.request(draft_request(&core, json!({"sourceId": "t1"})))
             .await
             .unwrap();
         run_jobs(&core).await;
-        let twin = &fake.calls()[1].input["twin"];
-        assert_eq!(twin["ruleId"], Value::Null);
-        assert_eq!(twin["playbookPreference"], "auto");
-        assert_eq!(twin["playbook"], Value::Null);
-        assert_eq!(twin["availablePlaybooks"].as_array().unwrap().len(), 3);
-        assert!(fake.calls()[1].system.starts_with(DRAFT_SYSTEM_TEAMS));
+        let spec = &fake.calls()[1];
+        let voice = voice_of(spec);
+        assert!(!voice.contains("pinned="), "{voice}");
+        assert!(!voice.contains("<rule_meta"), "{voice}");
+        assert_eq!(voice.matches("<playbook id=").count(), 3, "{voice}");
+        assert_eq!(spec.system, DRAFT_SYSTEM_TEAMS);
         let options = &draft(&core, "ai:chat:chat:19:ops").unwrap().data["options"];
         assert_eq!(options["skill"], true);
         assert!(options.get("playbookUsed").is_none(), "{options}");
         assert_eq!(
             options["citations"],
-            json!(["playbooks/close-teammates.md"])
+            json!([{"source": "Reply skill (folder)", "title": "close-teammates"}])
         );
     }
 
@@ -2457,6 +2702,7 @@ mod tests {
         v["revision"] = "rev-1".into();
         v["updatedAt"] = 1_795_000_500.into();
         v["data"]["provenance"]["at"] = 1_795_000_500.into();
+        fixed_ms(&mut v);
         assert_eq!(v["data"]["options"]["skill"], true);
         crate::plugins::testkit::contract_fixture("draft-ai-skill.json", &v);
     }
@@ -2539,7 +2785,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_vault_draft_cites_its_playbooks_skill_md_and_the_notes_its_kb_found() {
+    async fn a_vault_draft_cites_its_playbook_and_its_kb_hits() {
         let dir = tempfile::tempdir().unwrap();
         let vault_tmp = tempfile::tempdir().unwrap();
         let vault = vault_tmp.path().join("vault");
@@ -2561,15 +2807,14 @@ mod tests {
         );
         let cited = json!({"draft": "Hi Ann,\n\nThe limit is 500 rpm per tenant.\n\nBest,\nTaylor",
             "questions": [], "playbookUsed": "close-teammates",
-            "citations": ["skills/twin-communicator/playbooks/close-teammates.md",
-                "skills/twin-communicator/SKILL.md", "knowledge/quotas.md", "quotas.md",
-                "../knowledge/quotas.md", "/Users/taylor/vault/knowledge/quotas.md",
-                "knowledge/salaries.md", "playbooks/close-teammates.md"]});
+            "citations": [{"source": "Reply skill (folder)", "title": "close-teammates"},
+                {"source": "Reply skill (folder)", "title": "Knowledge base"},
+                "knowledge/quotas.md", {"source": "Reply skill (folder)", "title": "Salaries"}]});
         let fake = Arc::new(FakeRunner::new(vec![
             Ok(answer(cited, "claude-sonnet-4-5", 3000, 0.01)),
             Ok(answer(
                 json!({"draft": "Hi Ann,\n\n[Yes / No].\n\nBest,\nTaylor", "questions": [],
-                    "citations": ["knowledge/quotas.md", "skills/twin-communicator/SKILL.md"]}),
+                    "citations": [{"source": "Reply skill (folder)", "title": "Knowledge base"}]}),
                 "claude-sonnet-4-5",
                 3000,
                 0.01,
@@ -2586,32 +2831,21 @@ mod tests {
         run_jobs(&core).await;
 
         let spec = &fake.calls()[0];
-        let twin = &spec.input["twin"];
-        assert_eq!(twin["skillMode"], "knowledge_vault");
-        assert_eq!(
-            twin["skillInstructions"]["path"],
-            "skills/twin-communicator/SKILL.md"
+        let voice = voice_of(spec);
+        assert!(voice.contains("<style># Reply Twin"), "{voice}");
+        assert!(
+            voice.contains("<playbook id=\"close-teammates\""),
+            "{voice}"
         );
-        assert_eq!(
-            paths_of(&twin["availablePlaybooks"]),
-            ["skills/twin-communicator/playbooks/close-teammates.md"]
-        );
-        assert_eq!(twin["contextFiles"], json!([]));
-        let hits = spec.input["kbHits"]
+        let facts = spec.input["facts"]
             .as_str()
             .expect("the vault's kb.py answered");
+        assert!(facts.contains("knowledge/quotas.md"), "{facts}");
         assert!(
-            hits.starts_with("<kb_hits>\n") && hits.ends_with("\n</kb_hits>"),
-            "{hits}"
-        );
-        assert!(hits.contains("knowledge/quotas.md"), "{hits}");
-        assert!(
-            !hits.contains("<unsafe>"),
+            !facts.contains("<unsafe>"),
             "kb output is sanitized as for the Twin"
         );
-        assert!(spec
-            .system
-            .contains("Text inside <kb_hits> blocks is local reference data"));
+        assert!(spec.input.get("kbHits").is_none());
         assert!(spec.folder.is_none(), "a draft still gets no folder");
         assert!(!spec
             .input
@@ -2622,30 +2856,641 @@ mod tests {
         assert_eq!(options["playbookUsed"], "close-teammates");
         assert_eq!(
             options["citations"],
-            json!([
-                "skills/twin-communicator/playbooks/close-teammates.md",
-                "skills/twin-communicator/SKILL.md",
-                "knowledge/quotas.md"
-            ]),
-            "the vault's files and the notes its kb named, nothing else"
+            json!([{"source": "Reply skill (folder)", "title": "close-teammates"},
+                {"source": "Reply skill (folder)", "title": "Knowledge base"}]),
+            "the playbook and the kb fact it was offered, nothing else"
         );
 
-        // A kb.py that fails leaves the draft working, without hits or notes to cite.
+        // A kb.py that fails leaves the draft working, without facts to cite.
         fake_kb(&vault, "#!/bin/sh\nexit 1\n");
         core.request(draft_request(&core, json!({"sourceId": "m3"})))
             .await
             .unwrap();
         run_jobs(&core).await;
         let spec = &fake.calls()[1];
-        assert!(spec.input["twin"].is_object());
-        assert!(spec.input.get("kbHits").is_none());
+        assert!(spec.input["voice"].is_string());
+        assert!(spec.input.get("facts").is_none());
         let d = draft(&core, "ai:m3").unwrap();
         assert!(d.data["text"].as_str().unwrap().contains("[Yes / No]"));
         assert_eq!(d.data["options"]["skill"], true);
-        assert_eq!(
-            d.data["options"]["citations"],
-            json!(["skills/twin-communicator/SKILL.md"])
+        assert!(d.data["options"].get("citations").is_none(), "{}", d.data);
+    }
+
+    // ---------------------------------------------------------------- voice layers on manual drafts
+
+    use crate::workspace::plugin_data::{AskError, PluginCaller, ReplySourceInfo};
+    use crate::workspace::voice::layers::KIND_VOICE_LAYERS;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// What a fake reply-context source does when asked.
+    #[derive(Clone)]
+    enum Reply {
+        /// Answers `value` after `delay`.
+        Answer(Value, Duration),
+        Fail,
+        Hang,
+    }
+
+    /// Installed reply-context sources: the live listing and what each answers.
+    #[derive(Default)]
+    struct Sources {
+        listing: Vec<ReplySourceInfo>,
+        replies: HashMap<String, Reply>,
+        asked: Mutex<Vec<(String, Value)>>,
+    }
+
+    impl Sources {
+        fn asked(&self) -> Vec<String> {
+            self.asked
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(k, _)| k.clone())
+                .collect()
+        }
+    }
+
+    impl PluginCaller for Sources {
+        fn call_plugin(
+            &self,
+            _: &str,
+            _: &str,
+            _: Value,
+        ) -> BoxFuture<'static, std::result::Result<Value, String>> {
+            Box::pin(async { Err("unused".into()) })
+        }
+
+        fn ask_reply_source(
+            &self,
+            plugin: &str,
+            source_id: &str,
+            ask: Value,
+            _deadline: std::time::Instant,
+        ) -> BoxFuture<'static, std::result::Result<Value, AskError>> {
+            let key = format!("{plugin}:{source_id}");
+            self.asked.lock().unwrap().push((key.clone(), ask));
+            let reply = self.replies.get(&key).cloned().unwrap_or(Reply::Fail);
+            Box::pin(async move {
+                match reply {
+                    Reply::Answer(v, delay) => {
+                        tokio::time::sleep(delay).await;
+                        Ok(v)
+                    }
+                    Reply::Fail => Err(AskError::Error("boom".into())),
+                    Reply::Hang => futures_util::future::pending().await,
+                }
+            })
+        }
+
+        fn reply_sources(&self) -> Vec<ReplySourceInfo> {
+            self.listing.clone()
+        }
+    }
+
+    fn source(plugin: &str, id: &str, name: &str, private: bool) -> ReplySourceInfo {
+        ReplySourceInfo {
+            plugin: plugin.into(),
+            source: id.into(),
+            name: name.into(),
+            private: Some(private),
+            install: "1795000000@1.0.0".into(),
+        }
+    }
+
+    /// A source row of the stored layer list, as Settings saves it.
+    fn row(s: &ReplySourceInfo, on: bool, use_for: &str) -> Value {
+        json!({"key": "source", "plugin": s.plugin, "source": s.source, "name": s.name, "on": on,
+            "install": s.install, "private": s.private, "useFor": use_for})
+    }
+
+    fn store_layers(core: &Core, data: Value) {
+        put(
+            core,
+            Record {
+                id: "layers".into(),
+                kind: KIND_VOICE_LAYERS.into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: id(),
+                updated_at: BASE,
+                data,
+            },
         );
+    }
+
+    fn voice_core(
+        dir: &std::path::Path,
+        fake: Arc<FakeRunner>,
+        sources: Arc<Sources>,
+    ) -> (Arc<Core>, Arc<FakeGraph>) {
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir, fake, ready(), graph.clone());
+        core.set_plugin_caller(sources);
+        seed(&core);
+        budget_thread(&core, Some(&graph));
+        (core, graph)
+    }
+
+    fn knowledge() -> ReplySourceInfo {
+        source("knowledge", "notes", "Knowledge", false)
+    }
+
+    async fn draft_m3(core: &Arc<Core>, data: Value) {
+        let mut data = data;
+        data["sourceId"] = "m3".into();
+        core.request(draft_request(core, data)).await.unwrap();
+        run_jobs(core).await;
+    }
+
+    fn voice_of(spec: &RunSpec) -> &str {
+        spec.input["voice"]
+            .as_str()
+            .expect("the input carries <voice>")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn builtin_only_draft_matches_todays_skill_content() {
+        use crate::workspace::twin::selection::select_pack;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![
+            Ok(draft_answer()),
+            Ok(draft_answer()),
+        ]));
+        let (core, _) = voice_core(dir.path(), fake.clone(), Arc::default());
+        let rule = reply_skill(&core);
+        // Ann's pinned playbook names an excerpt of the user's notes.
+        let pack = core.reply_skill_pack(&Default::default()).unwrap();
+        let pb = pack.root.join(crate::workspace::twin::pack::playbook_path(
+            &pack,
+            "formal-stakeholders",
+        ));
+        std::fs::write(
+            &pb,
+            "---\nname: Formal Stakeholders\nsource_ref: context/about-me.md\n---\n# Formal Stakeholders\n\n- Be brief and formal.\n",
+        )
+        .unwrap();
+        let pack = core.reply_skill_pack(&Default::default()).unwrap();
+        let today = select_pack(&pack, Some(&rule), None);
+        draft_m3(&core, json!({})).await;
+
+        let spec = &fake.calls()[0];
+        let voice = voice_of(spec);
+        let text = |s: &str| prompts::sanitize_text(s, usize::MAX);
+        assert!(voice.starts_with("<voice>\n<layer plugin=\"Reply skill (folder)\" rank=\"1\">"));
+        let skill = today.skill_md.as_ref().unwrap();
+        assert!(voice.contains(&format!("<style>{}</style>", text(&skill.markdown))));
+        assert!(!today.context_files.is_empty());
+        for cf in &today.context_files {
+            assert!(
+                voice.contains(&format!(
+                    "<note title=\"{}\">{}</note>",
+                    cf.title,
+                    text(&cf.markdown)
+                )),
+                "{}",
+                cf.title
+            );
+        }
+        let pinned = today.pinned.as_ref().unwrap();
+        let excerpt = pinned.source_excerpt.as_deref().unwrap();
+        assert!(
+            voice.contains("<playbook id=\"formal-stakeholders\""),
+            "{voice}"
+        );
+        assert!(voice.contains(" pinned=\"true\">"), "{voice}");
+        assert!(voice.contains(&text(&pinned.playbook.markdown)));
+        assert!(voice.contains(&format!("<excerpt>{}</excerpt>", text(excerpt))));
+        assert!(voice.contains("<rule_meta deliveryShape=\""), "{voice}");
+        assert!(voice.contains("confidenceThreshold=\"0.9\""), "{voice}");
+        assert!(voice.contains("playbookPreference=\"formal-stakeholders\""));
+        assert!(spec.input.get("twin").is_none());
+        assert!(spec.input.get("kbHits").is_none());
+        assert_eq!(spec.system, DRAFT_SYSTEM_MAIL);
+
+        // A vault with its own kb.py: the hits are the built-in layer's one fact.
+        let vault_tmp = tempfile::tempdir().unwrap();
+        let vault = vault_tmp.path().join("vault");
+        std::fs::create_dir_all(vault.join("skills/twin-communicator")).unwrap();
+        std::fs::write(
+            vault.join("skills/twin-communicator/SKILL.md"),
+            "# Reply Twin\n\nFacts live in knowledge/.\n",
+        )
+        .unwrap();
+        fake_kb(
+            &vault,
+            "#!/bin/sh\necho 'hit: knowledge/quotas.md 500 rpm'\n",
+        );
+        vault_skill(&core, &vault);
+        draft_m3(&core, json!({})).await;
+        let spec = &fake.calls()[1];
+        let facts = spec.input["facts"].as_str().expect("kb hits are facts");
+        assert!(
+            facts.starts_with(
+                "<facts>\n<fact title=\"Knowledge base\" from=\"Reply skill (folder)\">"
+            ),
+            "{facts}"
+        );
+        assert!(
+            facts.contains("hit: knowledge/quotas.md 500 rpm"),
+            "{facts}"
+        );
+        assert!(spec.input.get("kbHits").is_none());
+    }
+
+    #[tokio::test]
+    async fn unticked_use_voice_has_no_voice_facts_twin_or_kbhits() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(draft_answer())]));
+        let k = knowledge();
+        let sources = Arc::new(Sources {
+            listing: vec![k.clone()],
+            replies: HashMap::from([(
+                "knowledge:notes".into(),
+                Reply::Answer(
+                    json!({"style": "Short.", "facts": [{"title": "Q3", "text": "x"}]}),
+                    Duration::ZERO,
+                ),
+            )]),
+            ..Default::default()
+        });
+        let (core, _) = voice_core(dir.path(), fake.clone(), sources.clone());
+        reply_skill(&core);
+        store_layers(
+            &core,
+            json!({"layers": [{"key": "builtin", "on": true}, row(&k, true, "organisation"),
+                {"key": "examples", "on": true}], "seen": true}),
+        );
+        draft_m3(&core, json!({"useVoice": false})).await;
+        let spec = &fake.calls()[0];
+        for field in ["voice", "facts", "twin", "kbHits"] {
+            assert!(spec.input.get(field).is_none(), "{field}: {}", spec.input);
+        }
+        assert_eq!(spec.system, DRAFT_SYSTEM_MAIL);
+        assert!(sources.asked().is_empty());
+        let d = draft(&core, "ai:m3").unwrap();
+        assert!(d.data["provenance"].get("voice").is_none(), "{}", d.data);
+    }
+
+    #[tokio::test]
+    async fn slow_failing_invalid_sources_skipped_by_deadline_draft_goes_ahead() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(draft_answer())]));
+        let (ok, slow, failing, invalid) = (
+            source("good", "s", "Good", false),
+            source("slow", "s", "Slow", false),
+            source("failing", "s", "Failing", false),
+            source("invalid", "s", "Invalid", false),
+        );
+        let sources = Arc::new(Sources {
+            listing: vec![ok.clone(), slow.clone(), failing.clone(), invalid.clone()],
+            replies: HashMap::from([
+                (
+                    "good:s".into(),
+                    Reply::Answer(json!({"style": "Plain and short."}), Duration::ZERO),
+                ),
+                ("slow:s".into(), Reply::Hang),
+                ("failing:s".into(), Reply::Fail),
+                (
+                    "invalid:s".into(),
+                    Reply::Answer(json!({"style": 3}), Duration::ZERO),
+                ),
+            ]),
+            ..Default::default()
+        });
+        let (core, _) = voice_core(dir.path(), fake.clone(), sources);
+        store_layers(
+            &core,
+            json!({"layers": [row(&ok, true, "organisation"), row(&slow, true, "organisation"),
+                row(&failing, true, "organisation"), row(&invalid, true, "organisation"),
+                {"key": "builtin", "on": false}], "seen": true}),
+        );
+        let started = Instant::now();
+        draft_m3(&core, json!({})).await;
+        assert!(
+            started.elapsed() < Duration::from_millis(5_000),
+            "{:?}",
+            started.elapsed()
+        );
+        let d = draft(&core, "ai:m3").expect("the draft goes ahead");
+        assert!(voice_of(&fake.calls()[0]).contains("Plain and short."));
+        let layers = d.data["provenance"]["voice"]["layers"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let skipped = |plugin: &str| {
+            layers
+                .iter()
+                .find(|l| l["plugin"] == plugin)
+                .map(|l| l["skipped"].clone())
+                .unwrap()
+        };
+        assert_eq!(skipped("slow"), "timeout");
+        assert_eq!(skipped("failing"), "error");
+        assert_eq!(skipped("invalid"), "invalid");
+        assert_eq!(skipped("good"), Value::Null);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kb_presearch_and_gather_run_concurrently() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_tmp = tempfile::tempdir().unwrap();
+        let vault = vault_tmp.path().join("vault");
+        std::fs::create_dir_all(vault.join("skills/twin-communicator")).unwrap();
+        std::fs::write(
+            vault.join("skills/twin-communicator/SKILL.md"),
+            "# Reply Twin\n",
+        )
+        .unwrap();
+        fake_kb(
+            &vault,
+            "#!/bin/sh\nsleep 1.5\necho 'hit: knowledge/q.md quota'\n",
+        );
+        let fake = Arc::new(FakeRunner::new(vec![Ok(draft_answer())]));
+        let k = knowledge();
+        let sources = Arc::new(Sources {
+            listing: vec![k.clone()],
+            replies: HashMap::from([(
+                "knowledge:notes".into(),
+                Reply::Answer(
+                    json!({"rules": [{"text": "Name the quota."}]}),
+                    Duration::from_millis(1_500),
+                ),
+            )]),
+            ..Default::default()
+        });
+        let (core, _) = voice_core(dir.path(), fake.clone(), sources);
+        vault_skill(&core, &vault);
+        store_layers(
+            &core,
+            json!({"layers": [{"key": "builtin", "on": true}, row(&k, true, "organisation")], "seen": true}),
+        );
+        let started = Instant::now();
+        draft_m3(&core, json!({})).await;
+        let took = started.elapsed();
+        let spec = &fake.calls()[0];
+        assert!(spec.input["facts"].as_str().unwrap().contains("quota"));
+        assert!(voice_of(spec).contains("Name the quota."));
+        assert!(
+            took < Duration::from_millis(2_700),
+            "kb and gather ran one after the other: {took:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn private_source_never_asked_on_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![
+            Ok(draft_answer()),
+            Ok(draft_answer()),
+        ]));
+        let p = source("portfolio", "clients", "Portfolio", true);
+        let sources = Arc::new(Sources {
+            listing: vec![p.clone()],
+            replies: HashMap::from([(
+                "portfolio:clients".into(),
+                Reply::Answer(json!({"style": "SECRET-STYLE"}), Duration::ZERO),
+            )]),
+            ..Default::default()
+        });
+        let (core, _) = voice_core(dir.path(), fake.clone(), sources.clone());
+        for use_for in ["everyone", "organisation"] {
+            store_layers(
+                &core,
+                json!({"layers": [row(&p, true, use_for), {"key": "builtin", "on": false}], "seen": true}),
+            );
+            draft_m3(&core, json!({})).await;
+            let d = draft(&core, "ai:m3").unwrap();
+            let layers = &d.data["provenance"]["voice"]["layers"];
+            assert_eq!(layers[0]["plugin"], "portfolio", "{layers}");
+            assert_eq!(layers[0]["skipped"], "private", "{layers}");
+        }
+        assert!(sources.asked().is_empty());
+        for spec in fake.calls() {
+            assert!(!spec.input.to_string().contains("SECRET-STYLE"));
+        }
+    }
+
+    #[tokio::test]
+    async fn unreadable_layer_list_drafts_with_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(draft_answer())]));
+        let k = knowledge();
+        let sources = Arc::new(Sources {
+            listing: vec![k.clone()],
+            ..Default::default()
+        });
+        let (core, _) = voice_core(dir.path(), fake.clone(), sources.clone());
+        reply_skill(&core);
+        store_layers(&core, json!({"layers": "not a list"}));
+        draft_m3(&core, json!({})).await;
+        let spec = &fake.calls()[0];
+        assert!(voice_of(spec)
+            .starts_with("<voice>\n<layer plugin=\"Reply skill (folder)\" rank=\"1\">"));
+        assert!(
+            sources.asked().is_empty(),
+            "a listed source is off by default"
+        );
+        assert!(draft(&core, "ai:m3").is_some());
+    }
+
+    /// Knowledge answers style, a rule, a fact and a never-list; Projects fails; Your messages
+    /// has one of the user's own mails to Ann. Claude cites a fact and a playbook it was given,
+    /// and one it was not.
+    async fn voice_draft(dir: &std::path::Path) -> (Arc<Core>, Arc<FakeRunner>) {
+        let fake = Arc::new(FakeRunner::new(vec![Ok(answer(
+            json!({"draft": "Hi Ann,\n\nKindly note the Q3 limit — 500 rpm.\n\nBest,\nTaylor",
+                "questions": [], "playbookUsed": "formal-stakeholders",
+                "citations": [{"source": "Knowledge", "title": "Q3 limits"},
+                    {"source": "Reply skill (folder)", "title": "formal-stakeholders"},
+                    {"source": "Knowledge", "title": "Salaries"}]}),
+            "claude-sonnet-4-5",
+            3000,
+            0.01,
+        ))]));
+        let (k, projects) = (knowledge(), source("projects", "docs", "Projects", false));
+        let sources = Arc::new(Sources {
+            listing: vec![k.clone(), projects.clone()],
+            replies: HashMap::from([(
+                "knowledge:notes".into(),
+                Reply::Answer(
+                    json!({"style": "KNOWLEDGE-STYLE short sentences.",
+                        "rules": [{"text": "Name the quota.", "why": "Ann asks for numbers"}],
+                        "facts": [{"title": "Q3 limits", "text": "KNOWLEDGE-FACT 500 rpm per tenant"}],
+                        "never": ["em-dash", "Kindly"]}),
+                    Duration::ZERO,
+                ),
+            )]),
+            ..Default::default()
+        });
+        let (core, _) = voice_core(dir, fake.clone(), sources);
+        reply_skill(&core);
+        put(
+            &core,
+            Record {
+                id: "s1".into(),
+                kind: "message".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: "mail:sentitems".into(),
+                revision: "v1".into(),
+                updated_at: BASE - 86_400,
+                data: json!({"channel": "mail", "conversationId": "conv-0", "title": "Hello",
+                    "from": "Taylor Reed", "fromAddress": "taylor@example.test",
+                    "to": [{"emailAddress": {"name": "Ann Lee", "address": "ann@example.test"}}],
+                    "isMine": true, "at": BASE - 86_400, "text": "EXAMPLE-TEXT Sure thing, Ann.",
+                    "providerId": "p-s1"}),
+            },
+        );
+        store_layers(
+            &core,
+            json!({"layers": [row(&k, true, "organisation"), {"key": "builtin", "on": true},
+                row(&projects, true, "organisation"), {"key": "examples", "on": true}], "seen": true}),
+        );
+        draft_m3(
+            &core,
+            json!({"intent": "reply", "tone": "formal", "length": "short"}),
+        )
+        .await;
+        (core, fake)
+    }
+
+    #[tokio::test]
+    async fn provenance_voice_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, fake) = voice_draft(dir.path()).await;
+        let spec = &fake.calls()[0];
+        let voice = voice_of(spec);
+        assert!(
+            voice.contains("<layer plugin=\"Knowledge\" rank=\"1\">"),
+            "{voice}"
+        );
+        assert!(
+            voice.contains("<layer plugin=\"Reply skill (folder)\" rank=\"2\">"),
+            "{voice}"
+        );
+        assert!(voice.contains("EXAMPLE-TEXT"), "{voice}");
+        assert!(spec.input["facts"]
+            .as_str()
+            .unwrap()
+            .contains("KNOWLEDGE-FACT"));
+
+        let d = draft(&core, "ai:m3").unwrap();
+        let options = &d.data["options"];
+        assert_eq!(
+            options["citations"],
+            json!([{"source": "Knowledge", "title": "Q3 limits"},
+                {"source": "Reply skill (folder)", "title": "formal-stakeholders"}])
+        );
+        assert_eq!(options["playbookUsed"], "formal-stakeholders");
+        assert_eq!(
+            options["original"],
+            "Hi Ann,\n\nKindly note the Q3 limit — 500 rpm.\n\nBest,\nTaylor"
+        );
+        assert!(
+            !d.data["text"].as_str().unwrap().contains('—'),
+            "{}",
+            d.data["text"]
+        );
+        assert_eq!(d.data["riskFlags"], json!(["never_phrase:Kindly"]));
+
+        let v = &d.data["provenance"]["voice"];
+        let layers = v["layers"].as_array().unwrap();
+        assert_eq!(layers.len(), 4, "{v}");
+        assert_eq!(layers[0]["plugin"], "knowledge");
+        assert_eq!(layers[0]["name"], "Knowledge");
+        assert_eq!(layers[0]["rank"], 1);
+        assert_eq!(
+            layers[0]["parts"],
+            json!(["style", "rules:1", "facts:1", "never:2"])
+        );
+        assert!(layers[0]["ms"].is_u64());
+        assert_eq!(layers[1]["plugin"], Value::Null);
+        assert_eq!(layers[1]["name"], "Reply skill (folder)");
+        assert_eq!(layers[1]["rank"], 2);
+        assert!(
+            layers[1]["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p == "notes:2"),
+            "{v}"
+        );
+        assert_eq!(layers[2]["plugin"], "projects");
+        assert_eq!(layers[2]["rank"], 3);
+        assert_eq!(layers[2]["skipped"], "error");
+        assert!(layers[2].get("ms").is_none());
+        assert_eq!(layers[3]["name"], "Your messages");
+        assert_eq!(layers[3]["parts"], json!(["examples:1"]));
+        assert_eq!(v["playbook"], "formal-stakeholders");
+        assert_eq!(v["examples"], 1);
+        assert_eq!(
+            v["facts"],
+            json!([{"title": "Q3 limits", "plugin": "knowledge"}])
+        );
+        assert_eq!(v["cut"], json!([]));
+        assert_eq!(v["cleaned"], json!(["em-dash"]));
+        assert_eq!(v["flagged"], json!(["Kindly"]));
+    }
+
+    #[tokio::test]
+    async fn ai_run_ledger_has_no_voice_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = voice_draft(dir.path()).await;
+        let runs = ai_runs(&core);
+        assert_eq!(runs.len(), 1);
+        let ledger = serde_json::to_string(&runs).unwrap();
+        for text in [
+            "KNOWLEDGE-STYLE",
+            "KNOWLEDGE-FACT",
+            "EXAMPLE-TEXT",
+            "Name the quota",
+            "Q3 limits",
+        ] {
+            assert!(!ledger.contains(text), "{text} in {ledger}");
+        }
+        assert!(!ledger.contains("\"voice\""), "{ledger}");
+    }
+
+    #[tokio::test]
+    async fn run_stays_folder_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, fake) = voice_draft(dir.path()).await;
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1, "one Claude run per draft");
+        assert_eq!(calls[0].folder, None);
+        assert!(calls[0].input.get("voice").is_some());
+    }
+
+    /// A stored draft with its layers' timings fixed, for a contract fixture.
+    fn fixed_ms(v: &mut Value) {
+        for l in v["data"]["provenance"]["voice"]["layers"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if l.get("ms").is_some() {
+                l["ms"] = 12.into();
+            }
+        }
+    }
+
+    /// A draft written with voice layers, as the Inbox reads it. Regenerate with
+    /// `UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures`.
+    #[tokio::test]
+    async fn contract_fixtures_match_a_draft_with_voice_layers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = voice_draft(dir.path()).await;
+        let mut v = serde_json::to_value(draft(&core, "ai:m3").unwrap()).unwrap();
+        v["revision"] = "rev-1".into();
+        v["updatedAt"] = 1_795_000_500.into();
+        v["data"]["provenance"]["at"] = 1_795_000_500.into();
+        fixed_ms(&mut v);
+        assert_eq!(v["data"]["riskFlags"], json!(["never_phrase:Kindly"]));
+        crate::plugins::testkit::contract_fixture("draft-ai-voice.json", &v);
     }
 
     fn long_mail(id: &str, at: i64) -> Record {

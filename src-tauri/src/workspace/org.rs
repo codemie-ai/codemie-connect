@@ -80,8 +80,6 @@ where
 impl Core {
     /// The cached organisation of one connection; `None` while its read is pending or failed.
     /// Never awaits Graph, and never answers from another connection's entry.
-    // Used by the reply-context gather (Task 12).
-    #[allow(dead_code)]
     pub(crate) fn org_for(&self, conn_id: &str) -> Option<Org> {
         self.orgs.lock().ok()?.get(conn_id).cloned()
     }

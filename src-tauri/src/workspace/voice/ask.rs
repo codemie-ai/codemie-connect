@@ -1,6 +1,5 @@
 //! The ask a manual draft sends to the reply-context plugins (spec section 2): one value built
 //! from the marked message, the draft options and the matched Communication Rule.
-#![allow(dead_code)] // the draft path that sends this ask lands in a later task
 
 use serde_json::{json, Value};
 

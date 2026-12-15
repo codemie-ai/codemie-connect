@@ -1285,14 +1285,6 @@ fn preceding_thread_json(thread: &[Record], trigger_id: &str) -> Vec<Value> {
         .collect()
 }
 
-/// What a manual Draft with AI carries from the user's Reply skill ([`Core::draft_skill`]).
-pub(in crate::workspace) struct DraftSkill {
-    /// The `twin` input section.
-    pub twin: Value,
-    /// The `kbHits` input, a `<kb_hits>` block, when the pack's `kb.py` answered.
-    pub kb_hits: Option<String>,
-}
-
 /// The `twin` section of a Claude input: the matched rule (`None`: the pack's defaults, as a
 /// manual draft without a rule gets), the pinned playbook, the available playbooks, the context
 /// files and the pack's `SKILL.md`, each file with its relative `path` inside the pack root.
@@ -1655,26 +1647,29 @@ impl Core {
         )
     }
 
-    /// What a manual Draft with AI gets from the user's Reply skill (spec 5.2): the `twin`
-    /// section the Twin's reply run gets, with the same caps, for the rule [`match_rule`] finds
-    /// for `source` or, with none, the pack's defaults; and the `<kb_hits>` block from the
-    /// pack's own `scripts/kb.py`, searched with `source`'s title and full text as the Twin
-    /// searches. `None` unless the pack is [`pack::ready_for_drafts`]; the draft is then
-    /// written as before.
-    pub(in crate::workspace) async fn draft_skill(
+    /// The Communication Rule [`match_rule`] finds for `source` among `w`'s rules.
+    pub(in crate::workspace) fn draft_rule(
         &self,
         w: &Workspace,
         source: &Record,
+    ) -> Result<Option<CommRule>> {
+        let rules = load_comm_rules(&*self.repo()?, &w.id)?;
+        Ok(match_rule(&rules, source).cloned())
+    }
+
+    /// The Reply skill (folder) layer of a manual draft: the pack selection the Twin's prompt
+    /// section reads, with the same caps, for `rule` (`None`: the pack's defaults), and the
+    /// `<kb_hits>` block from the pack's own `scripts/kb.py`, searched with `source`'s title and
+    /// full text as the Twin searches. `None` unless the pack is [`pack::ready_for_drafts`].
+    pub(in crate::workspace) async fn draft_pack_selection(
+        &self,
+        w: &Workspace,
+        rule: Option<&CommRule>,
+        source: &Record,
         texts: &FullTexts,
         cancel: &CancellationToken,
-    ) -> Result<Option<DraftSkill>> {
-        let (rules, autopilot) = {
-            let r = self.repo()?;
-            (
-                load_comm_rules(&r, &w.id)?,
-                load_autopilot_settings(&r, &w.id)?,
-            )
-        };
+    ) -> Result<Option<PackSelection>> {
+        let autopilot = load_autopilot_settings(&*self.repo()?, &w.id)?;
         let pack = match self.reply_skill_pack(&autopilot) {
             Ok(found) => found,
             Err(e) => {
@@ -1688,9 +1683,8 @@ impl Core {
         if !pack::ready_for_drafts(&pack) {
             return Ok(None);
         }
-        let twin = build_twin_prompt_section(match_rule(&rules, source), &pack, true);
         let kb_hits = kb_hits_block(&pack, source, &trigger_text(texts, source), cancel).await;
-        Ok(Some(DraftSkill { twin, kb_hits }))
+        Ok(Some(select_pack(&pack, rule, kb_hits)))
     }
 
     /// Enqueues a settling job for `conv_id`, or resets the `due_at` timer and appends

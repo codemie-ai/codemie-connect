@@ -41,7 +41,6 @@ pub(crate) enum UseFor {
     /// People in my organisation (the default).
     #[default]
     Organisation,
-    #[allow(dead_code)] // not yet built by non-test code
     Everyone,
 }
 
@@ -69,7 +68,6 @@ pub(crate) enum Skip {
 
 impl Skip {
     /// The skip as the result lists it.
-    #[allow(dead_code)] // not yet read by non-test code
     pub(crate) fn reason(self) -> &'static str {
         match self {
             Skip::Timeout => "timeout",
@@ -112,8 +110,6 @@ pub(crate) struct GatherResult {
 
 impl Core {
     /// Asks `sources` for reply context about `ask`, within [`BUDGET`].
-    // Slice 2 wires the draft paths to it; until then only the tests call it.
-    #[allow(dead_code)]
     pub(crate) async fn gather_reply_context(
         &self,
         ask: Value,
