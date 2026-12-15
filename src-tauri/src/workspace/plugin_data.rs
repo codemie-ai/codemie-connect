@@ -12,7 +12,7 @@ use super::reply_context::validate::PlaybookItem;
 use super::{graph, models::*, Core};
 use crate::ai::command::{FolderRun, RunSpec};
 use crate::ai::stream::{AiError, ErrorClass};
-pub use crate::plugins::services::checks::{CheckAnswer, CheckDef};
+pub use crate::plugins::services::checks::{CheckAnswer, CheckDef, CheckResultKind};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -51,7 +51,7 @@ pub trait PluginCaller: Send + Sync {
 
     /// Asks plugin `plugin`'s check `id` about `value` (spec Design 5), within 30 s counted from
     /// now. Every failure is an `Error` answer with its reason; `None` only when `cancel` fired.
-    #[allow(dead_code)] // the workflow check step (workflow-check-role Task 7) calls it
+    #[allow(dead_code)] // the workflow Call step (workflow-check-role Task 8) calls it
     fn ask_check(
         &self,
         plugin: &str,
@@ -62,7 +62,6 @@ pub trait PluginCaller: Send + Sync {
 
     /// The check `id` of plugin `plugin`, or `None` when the plugin isn't loaded, isn't approved
     /// for checks, its sheet didn't name `id`, or it didn't provide it.
-    #[allow(dead_code)] // the workflow check step (workflow-check-role Task 7) reads it
     fn check_defs(&self, plugin: &str, id: &str) -> Option<CheckDef>;
 
     /// Stops all active plugin script subprocesses (for `quiesce` and `stop_background`).

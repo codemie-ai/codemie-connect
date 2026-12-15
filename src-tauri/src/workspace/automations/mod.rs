@@ -2,6 +2,7 @@
 //! schedule times, event matching); `engine` holds persistence, the job queue and the
 //! operations; `context` builds what a run reads and `run` executes and delivers it.
 pub(in crate::workspace) mod chats;
+mod checks;
 mod context;
 mod coverage;
 mod engine;
