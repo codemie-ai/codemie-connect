@@ -2096,6 +2096,7 @@ mod tests {
 
     /// The registry file is swapped for a named pipe, so reading it blocks until a writer
     /// shows up. On a one-thread runtime a read made on the async thread holds every other task.
+    #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn reply_ready_does_not_block_the_runtime() {
         use std::io::Write;
@@ -2114,26 +2115,25 @@ mod tests {
             .success());
         let released = Arc::new(AtomicBool::new(false));
         let flag = released.clone();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = stop.clone();
         let path = file.clone();
-        // Serves every reader that shows up (a background reload may read it too).
+        // Serves the first reader exactly one copy. Once that reader has the pipe open, the
+        // real file goes back in place, so any later reader gets a plain file, not the pipe.
         let writer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(400));
             flag.store(true, Ordering::SeqCst);
-            while !stopped.load(Ordering::SeqCst) {
-                let _ = std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&path)
-                    .and_then(|mut f| f.write_all(&json));
-            }
+            let mut pipe = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            let staged = path.with_extension("staged");
+            std::fs::write(&staged, &json).unwrap();
+            std::fs::rename(&staged, &path).unwrap();
+            let _ = pipe.write_all(&json);
         });
         let seen = released.clone();
         let other = tokio::spawn(async move { !seen.load(Ordering::SeqCst) });
         let ask = c.ask_reply_source("styler", "style", json!({"text": "hi"}), soon(5000));
         let (answer, ran_while_reading) = tokio::join!(ask, other);
-        stop.store(true, Ordering::SeqCst);
-        let _ = std::fs::File::open(&file); // frees a writer waiting for a reader
+        if !writer.is_finished() {
+            let _ = std::fs::File::open(&file); // frees a writer still waiting for a reader
+        }
         writer.join().unwrap();
         assert_eq!(answer, Ok(json!("hi")));
         assert!(
