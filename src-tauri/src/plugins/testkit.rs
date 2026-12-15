@@ -132,6 +132,87 @@ pub fn local_market(env: &Env, manifests: &[Value]) -> Market {
     market::add(&env.paths, &NoGit, env.market.to_str().unwrap()).unwrap()
 }
 
+/// A check plugin for the tests (spec Design 10): its check script is declared `readonly`, and
+/// its check `run(value)` calls it with `["--", value]` and `{timeout}`, then answers what the
+/// script printed (JSON). `CHECK_SCRIPT` answers by the value; set `script` for another.
+pub struct CheckPlugin {
+    /// The check's id, named in `uses.checks.ids` and provided.
+    pub check: String,
+    /// The `{timeout}` the check calls its script with, and the script's declared timeout.
+    pub timeout: u64,
+    /// The `sh` script's text.
+    pub script: String,
+}
+
+/// The default check script, by the value after `--`: `yes…` and `no…` answer yes and no,
+/// `slow` sleeps 40 s before answering yes, `maybe` answers an unknown result, `long` a note
+/// of 500 chars, `fail` an error; anything else answers error.
+pub const CHECK_SCRIPT: &str = r#"#!/bin/sh
+[ "$1" = "--" ] && shift
+case "$1" in
+  yes*) echo '{"result":"yes","note":"found it"}' ;;
+  no*) echo '{"result":"no","note":"no such project"}' ;;
+  slow) sleep 40; echo '{"result":"yes","note":"slow"}' ;;
+  maybe) echo '{"result":"maybe"}' ;;
+  long) printf '{"result":"yes","note":"%s"}\n' "$(head -c 500 /dev/zero | tr '\0' x)" ;;
+  *) echo '{"result":"error","note":"cannot tell"}' ;;
+esac
+"#;
+
+impl CheckPlugin {
+    pub fn new(check: &str) -> CheckPlugin {
+        CheckPlugin {
+            check: check.to_string(),
+            timeout: 25,
+            script: CHECK_SCRIPT.to_string(),
+        }
+    }
+
+    pub fn timeout(mut self, secs: u64) -> CheckPlugin {
+        self.timeout = secs;
+        self
+    }
+
+    /// The manifest's `uses`: the `readonly` check script and the check's id.
+    pub fn uses(&self) -> Value {
+        json!({
+            "scripts": [{
+                "skill": "check", "script": "scripts/check.sh",
+                "readonly": true, "timeout": self.timeout,
+            }],
+            "checks": {"ids": [self.check]},
+        })
+    }
+
+    /// `main.js`: provides the check (a refused provide doesn't fail the load).
+    pub fn main_js(&self) -> String {
+        format!(
+            r#"export function apply(ctx) {{
+  try {{
+    ctx.checks.provide({check}, {{
+      label: 'Project exists',
+      input: {{ name: 'code', description: 'The CodeMie project code' }},
+      run: async (value) => {{
+        const r = await ctx.scripts.run('check', 'scripts/check.sh', ['--', value], {{ timeout: {timeout} }})
+        return JSON.parse(r.stdout)
+      }},
+    }})
+  }} catch (e) {{}}
+}}
+"#,
+            check = serde_json::to_string(&self.check).unwrap(),
+            timeout = self.timeout,
+        )
+    }
+
+    /// Writes the check script into the plugin package at `pkg`.
+    pub fn write_script(&self, pkg: &Path) {
+        let script = pkg.join("agent/skills/check/scripts/check.sh");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(script, &self.script).unwrap();
+    }
+}
+
 /// How many entries a folder has (0 when it isn't there).
 pub fn count(dir: &Path) -> usize {
     std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0)
