@@ -583,7 +583,7 @@ impl Core {
         // The user's Reply skill (spec 5.2): used unless turned off, when the pack has something
         // to follow. It is text in the input only (the skill and, from the pack's own kb.py, the
         // sanitized `<kb_hits>`): the run still gets no folder, no tools and no token.
-        let skill = match opts.use_skill {
+        let skill = match opts.use_voice {
             Some(false) => None,
             _ => self.draft_skill(&w, &source, &texts, &run.cancel).await?,
         };
@@ -2414,7 +2414,7 @@ mod tests {
         assert_eq!(spec.system, DRAFT_SYSTEM_MAIL);
         let options = &draft(&core, "ai:m3").unwrap().data["options"];
         assert_eq!(options["skill"], false);
-        assert_eq!(options["useSkill"], false);
+        assert_eq!(options["useVoice"], false);
         assert!(options.get("playbookUsed").is_none(), "{options}");
         assert!(options.get("citations").is_none(), "{options}");
 

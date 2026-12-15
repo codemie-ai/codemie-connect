@@ -17,7 +17,7 @@
       "playbookUsed": "formal-stakeholders",
       "skill": true,
       "tone": "formal",
-      "useSkill": true
+      "useVoice": true
     },
     "provenance": {
       "at": 1795000500,
