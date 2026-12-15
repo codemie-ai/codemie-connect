@@ -1,0 +1,1116 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User accepted the breaking-change flag (useSkill alias kept, old citations render); continue to Stage 7"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "15 blocking findings (CR-001..CR-015); confidence low (oversized diff); risk flag breaking-change; CR-004 and CR-012 need a product decision"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User: fix all 15 blocking, re-check; CR-012 keep today's playbooks (pinned plus available); CR-004 make Budget.total bind as an overall gather cap with a failing-first test; minor findings fix-later"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "All 15 blocking findings resolved (13 in code, CR-004/CR-012 per user decisions); risk flag breaking-change raised"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User accepted the breaking-change flag (useSkill alias kept, old citations render); continue to Stage 7"
+    }
+  ],
+  "reviewed_head": "3e06fb52515ee323dbb348c4c441177b2214be92",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted re-check: all 15 prior blocking findings resolved — 13 code findings confirmed in the current source of changed files, CR-004 and CR-012 by recorded user decisions whose implementation the source also shows. No advisory id was in the fix set; 17 advisory findings from the final round stay as they were. Tests were not executed (Stage 7 owns execution).",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 13,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/ai_jobs.rs",
+      "line": 632,
+      "title": "Cleanup can empty the stored draft",
+      "problem": "run_ai_draft stores cleaned.text with no check that it is still non-empty. With greeting or sign-off in the never list, a one-line answer such as \"Thanks!\" (sign_off returns the empty prefix) or \"Hi Ann!\" (greeting drops the only line) becomes \"\". parse_voice_draft rejects empty text only before cleanup. Same root cause as CR-008.",
+      "impact": "An empty AI draft is stored and shown as ready for review on any short reply when the user keeps greeting or sign-off in their never list.",
+      "recommendation": "In cleanup(), keep the previous text when a check leaves it empty (or skip storing cleaned text that is blank and keep the original), and add a test for a one-line \"Thanks!\" / \"Hi Ann!\" draft with greeting and sign-off in the never list.",
+      "status": "resolved",
+      "check_notes": "cleanup.rs: a check whose result is blank is not applied; cleanup_never_empties_a_short_draft covers Thanks!/Hi Ann!.",
+      "fix": {
+        "change": "cleanup() skips a named check whose result would be blank, so a one-line draft is never emptied",
+        "test": "voice::cleanup::tests::cleanup_never_empties_a_short_draft"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/ai_jobs.rs",
+      "line": 1272,
+      "title": "Unready Reply skill shown as voice used",
+      "problem": "When the built-in layer is on but draft_pack_selection returns no selection (no pack set up), the Builtin row still gets parts [] and ms and no \"skipped\". view-inbox.js:628 counts every row without skipped as used, so the Voice line names Reply skill (folder).",
+      "impact": "The built-in layer is on by default after update, so every user without a ready pack sees provenance claiming the Reply skill shaped a draft it did not.",
+      "recommendation": "When the built-in layer is on but draft_pack_selection returns no selection, set the row's \"skipped\" (e.g. \"not ready\") instead of parts/ms, so the Voice line and Context list do not name it.",
+      "status": "resolved",
+      "check_notes": "ai_jobs.rs draft_voice: built-in row with no selection is skipped 'not ready', no parts/ms; test builtin_layer_without_a_pack_is_skipped_not_ready.",
+      "fix": {
+        "change": "built-in layer on without a pack selection gets provenance skipped 'not ready' and no parts/ms",
+        "test": "ai_jobs::tests::builtin_layer_without_a_pack_is_skipped_not_ready"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/plugin_m365.rs",
+      "line": 58,
+      "title": "Own examples read from active workspace scope",
+      "problem": "own_sent (used by examples_for on the draft path) builds its scope with repo.snapshot_scope(), which follows settings.active_workspace and active_connection (repository.rs:554), not the draft job's workspace w and account.",
+      "impact": "A draft that runs for workspace/account A while B is active draws Your messages examples from B's mailbox or misses them, mixing data across workspaces into the prompt. Reachability for a mid-draft switch unconfirmed.",
+      "recommendation": "Build the own-sent scope from the draft job's workspace and account (pass them into examples_for/own_sent) instead of repo.snapshot_scope(), which follows the active workspace and connection.",
+      "status": "resolved",
+      "check_notes": "examples_for/own_sent take a scope; draft_voice passes repo.scope_of(w, c) for the job's workspace and account; test added.",
+      "fix": {
+        "change": "Repository::scope_of(w, c); own_sent and examples_for take a scope; the draft uses its job's workspace and account",
+        "test": "voice::examples::tests::examples_read_the_drafts_workspace_not_the_active_one"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/reply_context/mod.rs",
+      "line": 130,
+      "title": "CR-014 closed by a test of unchanged code",
+      "problem": "CR-014 asks that Budget.total have an effect of its own proven by a test, or be removed. The diff only adds budget_total_bounds_the_gather; `deadline = entry + budget.source.min(budget.total)` at reply_context/mod.rs:130 is unchanged, so the test passes on the pre-diff code (AC13 wants a test that fails before the fix). With production BUDGET (3 s source, 3.5 s total) total never binds.",
+      "impact": "The slice-1 follow-up is reported done while Budget.total still has no production effect, and AC13 is only partly met.",
+      "recommendation": "Product owner decides: either give Budget.total a production effect (e.g. a total bound that can be lower than the per-source deadline) proven by a test that fails before the change, or remove Budget.total; or accept the test-only resolution and amend CR-014/AC13.",
+      "status": "decided",
+      "check_notes": "Decision recorded (Budget.total binds as overall cap); gather backstop now min(deadline+grace, entry+total), paused-time test.",
+      "fix": {
+        "change": "each source's backstop is capped at entry + Budget.total, so the total caps the whole gather",
+        "test": "reply_context::tests::budget_total_caps_the_whole_gather"
+      },
+      "decision": {
+        "outcome": "Make Budget.total bind as an overall cap on the whole gather, proven by a test that fails before the change.",
+        "rationale": "User decision: each source's backstop is now capped at entry + total, so no source is waited for past the total (claim grace included); budget_total_caps_the_whole_gather (paused tokio time, source 300 ms, total 320 ms) failed at 350 ms before the change and passes after."
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/voice/ask.rs",
+      "line": 52,
+      "title": "Terms miss letter-suffixed codes",
+      "problem": "is_code requires only digits after the dash, so design §2's own example code EPM-XYZ (ticket/project id) is never extracted into terms; terms_capped_at_20 only checks Priya Nair and $12,000. The spec leaves the extractor's exact rules open, but within §2.",
+      "impact": "Spec Scope 4 terms rule partly met: plugins never get project codes like EPM-XYZ to search facts by, so fact lookups miss the item the message is about.",
+      "recommendation": "Let is_code accept an uppercase/digit suffix after the dash (e.g. `EPM-XYZ`, `ABC-12`), and extend terms_capped_at_20 to assert the §2 example code is extracted.",
+      "status": "resolved",
+      "check_notes": "ask.rs is_code accepts uppercase/digit suffix; terms_take_letter_suffixed_codes asserts EPM-XYZ and ABC-12.",
+      "fix": {
+        "change": "is_code accepts an uppercase/digit suffix after the dash (EPM-XYZ, ABC-12)",
+        "test": "voice::ask::tests::terms_take_letter_suffixed_codes"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/voice/ask.rs",
+      "line": 159,
+      "title": "Follow-up drafts send no person",
+      "problem": "build_ask sets person to null whenever the marked message isMine. Design §2 (cited by spec Scope 4 'Ask (§2)') names the first recipient (mail) or the 1:1 chat's other member (Teams) for a follow-up; null only for a group follow-up.",
+      "impact": "Spec Scope 4 partly met: on every follow-up plugins get no person, and draft_voice (ai_jobs.rs:1227) derives Your messages' person from ask.person, so follow-ups also get no own examples.",
+      "recommendation": "For the user's own marked message, set person to the first mail recipient, or the other member of a 1:1 Teams chat; null only for a group follow-up (design §2). Add tests for both follow-up shapes and for Your messages examples on a follow-up.",
+      "status": "resolved",
+      "check_notes": "follow_up_person: first to/cc mail recipient, other 1:1 chat member, null for group; unit and draft-level tests added.",
+      "fix": {
+        "change": "follow-up person is the first mail recipient or the other member of a 1:1 Teams chat (chats catalog); null for a group",
+        "test": "voice::ask::tests::follow_up_names_its_first_recipient_or_the_one_to_one_member; ai_jobs::tests::follow_up_draft_gets_examples_to_its_first_recipient"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/voice/ask.rs",
+      "line": 174,
+      "title": "Ask text is raw, uncapped, single message",
+      "problem": "build_ask sends the marked message's raw d[\"text\"]: not sanitized, not capped, and without the preceding messages. Design §2 asks for the marked message plus up to 5 before it, sanitized as <message> text is, at most 8,000 characters. The text-grant gate in manager.rs holds.",
+      "impact": "Spec Scope 4 partly met: text-granted plugins get unsanitized, unbounded message text and lose the conversation context the design promises.",
+      "recommendation": "Build `text` from the marked message plus up to 5 before it in the conversation, sanitized as <message> text is, capped at 8,000 characters (design §2); keep the grant gate in manager.rs. Add a test for sanitizing, the cap and the preceding messages.",
+      "status": "resolved",
+      "check_notes": "conversation_text: marked message plus up to 5 before, sanitized, oldest dropped first, capped at 8,000 chars; test added.",
+      "fix": {
+        "change": "ask text is the marked message plus up to 5 before it, sanitized as <message> text, oldest dropped first within 8,000 chars; full Outlook text used when read",
+        "test": "voice::ask::tests::text_is_the_marked_message_and_five_before_sanitized_and_capped"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/voice/cleanup.rs",
+      "line": 100,
+      "title": "Greeting check deletes a content line",
+      "problem": "is_greeting_line accepts any line of at most 60 chars that starts with a greeting word followed by a non-alphanumeric char and ends in , . ! or :. \"Hi, yes I'll send it today.\" or \"Hello, the report is ready.\" matches, and greeting() removes the whole line, not only the greeting.",
+      "impact": "With greeting in the never list, a short first line that opens with Hi/Hello and carries the answer is silently deleted from the stored draft.",
+      "recommendation": "Remove only the greeting itself (opener plus name up to the first punctuation) when content follows on the same line, and drop the whole line only when nothing but the greeting is on it; add a test with \"Hi, yes I'll send it today.\"",
+      "status": "resolved",
+      "check_notes": "greeting_len strips only the greeting when content follows on the line; greeting_with_content_keeps_the_content test.",
+      "fix": {
+        "change": "greeting check removes only the opener, name and punctuation; content after it on the line stays, capitalised",
+        "test": "voice::cleanup::tests::greeting_with_content_keeps_the_content"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/voice/cleanup.rs",
+      "line": 160,
+      "title": "Sign-off check deletes a real closing line",
+      "problem": "sign_off strips a sign-off line plus up to two following lines of at most 40 chars, whatever they say. \"Thanks!\\nSee you Monday.\" loses \"See you Monday.\" along with \"Thanks!\". Same root cause as CR-008.",
+      "impact": "With sign-off in the never list, a short real closing sentence after a thanks line is deleted from the stored draft.",
+      "recommendation": "Strip tail lines after the sign-off only when they look like a name (no sentence punctuation, one to three words); add a test with \"Thanks!\\nSee you Monday.\"",
+      "status": "resolved",
+      "check_notes": "sign_off strips tail lines only when is_name_line; sign_off_keeps_a_real_closing_line test.",
+      "fix": {
+        "change": "sign-off strips tail lines only when they read as a name (1-3 capitalised words, no sentence punctuation)",
+        "test": "voice::cleanup::tests::sign_off_keeps_a_real_closing_line"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/voice/layers.rs",
+      "line": 433,
+      "title": "Save during empty listing turns sources off",
+      "problem": "set_layers stores any source row missing from the live listing with install \"\" and private None. reply_sources returns an empty list when Registry::load fails (manager.rs:461) and does not consider plugins reloading, so a save at that moment rewrites every enabled source so join() reads it off with a banner.",
+      "impact": "The user's on-state for every plugin source is silently lost until they save again; drafts stop using those sources. Trigger: a Settings save while the registry is unreadable or reloading.",
+      "recommendation": "When a source row is not in the listing, keep the prior entry's install and private values instead of blanking them, or refuse the save when the listing is empty but the payload has source rows; add a test saving with an empty listing.",
+      "status": "resolved",
+      "check_notes": "set_layers keeps the prior entry's install and private for unlisted sources; saving_while_the_listing_is_empty test.",
+      "fix": {
+        "change": "a saved source row missing from the listing keeps its prior install and private values",
+        "test": "voice::layers::tests::saving_while_the_listing_is_empty_keeps_sources_on"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/voice/layers.rs",
+      "line": 501,
+      "title": "voice_layers ops block on the registry read",
+      "problem": "voice_layers and voice_layers_set call reply_source_listing -> reply_sources -> Registry::load synchronously inside the async request handler. draft_voice wraps the same call in spawn_blocking (ai_jobs.rs:1213), and this change adds reply_ready_does_not_block_the_runtime to forbid exactly this pattern.",
+      "impact": "A slow or blocked registry read on opening Settings > Replies or on the boot-time voiceUi.load holds an async worker thread; the in-memory Listing test would not notice.",
+      "recommendation": "Run reply_source_listing through tokio::task::spawn_blocking in voice_layers and voice_layers_set (as draft_voice does), or make the listing async; cover it with a current_thread test like reply_ready_does_not_block_the_runtime.",
+      "status": "resolved",
+      "check_notes": "reply_source_listing is async via spawn_blocking; voice_layers/_set await it; current_thread test added.",
+      "fix": {
+        "change": "reply_source_listing is async via spawn_blocking; voice_layers/voice_layers_set and draft_voice await it",
+        "test": "voice::layers::tests::voice_layer_ops_do_not_block_the_runtime"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/voice/merge.rs",
+      "line": 521,
+      "title": "Pinned slug drops available playbooks",
+      "problem": "When a rule pins a pack slug, merge skips every playbook but the pin (`if pin_taken || *pin != id { continue; }`), including the built-in pack's available ones. Today's manual draft got the pinned playbook plus up to 12 available. builtin_layer_keeps_todays_sizes asserts playbooks.len()==1 under a pin. AC1 says same playbooks as today; Scope 5 says pinned or offered.",
+      "impact": "AC1 partly met: built-in-only drafts with a pinned rule lose the alternative playbooks they had, a behaviour change hidden by a parity test.",
+      "recommendation": "Product owner decides whether AC1 (\"same playbooks as today\": pinned plus available) or Scope 5 (\"pinned or offered\") wins; if AC1, keep the built-in layer's available playbooks beside the pin and extend builtin_only_draft_matches_todays_skill_content to check them.",
+      "status": "decided",
+      "check_notes": "Decision recorded (AC1 wins); merge keeps built-in layer's available playbooks beside the pin, caps raised, tests extended.",
+      "fix": {
+        "change": "under a pin the built-in layer keeps its available playbooks beside it; built-in playbook cap raised to today's total; fixture regenerated",
+        "test": "voice::merge::tests::pinned_pack_slug_pins_only_builtin_playbook; builtin_layer_keeps_todays_sizes; ai_jobs::tests::builtin_only_draft_matches_todays_skill_content"
+      },
+      "decision": {
+        "outcome": "AC1 wins: keep today's behaviour, the pinned playbook plus the built-in layer's available playbooks beside it.",
+        "rationale": "User decision: under a pin, merge keeps the built-in layer's other playbooks as offered (the pin's own preview is not offered twice; plugin layers' playbooks still yield), and the built-in playbook cap is raised to today's total; builtin_only_draft_matches_todays_skill_content now checks the available playbooks."
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/test/browser/workspace-e2e.mjs",
+      "line": 2278,
+      "title": "Browser e2e asserts the old useSkill box",
+      "problem": "The Draft with AI e2e still asserts #draft-use-skill and call.useSkill / remembered.useSkill (:2278, :2286, :2288, :2512, :2536, :2541) and its mocked bridge has no voice_layers op (only the revision-exempt list at :1676), while the UI now queries voice_layers and sends useVoice.",
+      "impact": "The only end-to-end check of voice_layers -> box shown -> useVoice sent and remembered is stale and would fail; it runs by hand, so CI stays green while the wiring is unverified.",
+      "recommendation": "Add a voice_layers op to the mocked bridge returning the voice-layers.json contract; change the assertions at :2278, :2286, :2288, :2512, :2536 and :2541 to #draft-use-voice and useVoice; add a case where every layer except defaults is off and the box is absent.",
+      "status": "resolved",
+      "check_notes": "Mock bridge serves voice_layers from the contract; assertions use #draft-use-voice/useVoice; defaults-only case added.",
+      "fix": {
+        "change": "e2e mock bridge answers voice_layers from voice-layers.json; assertions use #draft-use-voice/useVoice; new defaults-only case",
+        "test": "ui/test/browser/workspace-e2e.mjs (run by hand; node --check only)"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/workspace/draft-state.js",
+      "line": 42,
+      "title": "Use my voice counts the defaults row",
+      "problem": "anyVoiceLayerOn is layers.some(l => l.on === true). voice_layers always returns the Connect defaults row with on:true (layers.rs join, voice-layers.json), so replySkillStatus is true for every real answer; draft_voice excludes LayerKey::Defaults. checkbox_hidden_when_no_layer_on uses synthetic rows with no defaults row.",
+      "impact": "Spec Scope 11 partly met: 'Use my voice' is offered and useVoice:true sent even when every real layer is off, and the draft quietly runs with no voice.",
+      "recommendation": "Ignore the defaults row: `layers.some(l => l.on === true && l.key !== 'defaults')`, and test the helper against the real voice-layers.json contract with every non-defaults row off.",
+      "status": "resolved",
+      "check_notes": "anyVoiceLayerOn ignores key 'defaults'; e2e defaults-only case asserts the box is absent.",
+      "fix": {
+        "change": "anyVoiceLayerOn ignores the Connect defaults row",
+        "test": "ui/test/ai-draft.test.mjs checkbox_hidden_when_no_layer_on"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/workspace/settings-voice.js",
+      "line": 94,
+      "title": "Cached layer list crosses workspaces",
+      "problem": "open() loads the layer list only when state.layers is null, and app.js:1225 does the same; nothing in app.js resets state.voice.layers when the active workspace changes or plugins reload.",
+      "impact": "After a workspace switch or plugin install, Settings shows the previous list, and any toggle saves it into the new workspace. Reachability unconfirmed: whether a workspace switch reloads the page was not checked.",
+      "recommendation": "Reset state.voice.layers to null when the active workspace changes or plugins reload, so open() and replySkillStatus re-read the list before any toggle saves it.",
+      "status": "resolved",
+      "check_notes": "settings-voice follow()/forget() drop state.layers on workspace switch and plugins:reloaded; app.js wires both; test added.",
+      "fix": {
+        "change": "voice controller follow()/forget() drop the cached list on workspace switch and plugins:reloaded; wired in app.js",
+        "test": "ui/test/settings-voice.test.mjs layer_list_is_read_again_after_a_workspace_switch_or_plugin_reload"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/manager.rs",
+      "line": 2100,
+      "title": "mkfifo test lacks cfg(unix), spins writer",
+      "problem": "reply_ready_does_not_block_the_runtime shells out to mkfifo with no #[cfg(unix)], unlike other unix-only tests in the diff, and its writer thread spins in a tight open loop until stop is set.",
+      "impact": "Only a non-unix test host or a loaded CI box is affected (fails or burns a core during the test); no product behaviour.",
+      "recommendation": "Add #[cfg(unix)] and a short sleep or blocking open in the writer loop.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/services/reply_context.rs",
+      "line": 512,
+      "title": "Wall-clock bounds may flake on CI",
+      "problem": "New tests assert wall-clock bounds: ms < 1500 for a year of messages (reply_context.rs:512), took < 2,700 ms against two 1.5 s sleeps (kb_presearch_and_gather_run_concurrently), < 500 ms and < 5,000 ms in budget tests.",
+      "impact": "Trigger: a loaded or debug CI runner; tests may fail intermittently. Workaround: rerun.",
+      "recommendation": "Use tokio paused time where possible, or widen the bounds to what proves concurrency only.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/ai_jobs.rs",
+      "line": 632,
+      "title": "Cleanup also rewrites revise text",
+      "problem": "cleanup runs on every parsed draft, including a revise of the user's own box text, so a greeting or sign-off the user wrote themselves is stripped when it is in the never list.",
+      "impact": "Narrow: only Tell AI revisions of text that carries a greeting/sign-off in the never list; the original stays reachable via Show original.",
+      "recommendation": "Question: should named-check rewrites apply on revise (opts.revise set), or only flag there?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/ai_jobs.rs",
+      "line": 1215,
+      "title": "Listing task panic silently drops sources",
+      "problem": "draft_voice awaits spawn_blocking(reply_sources).await.unwrap_or_default(), so a panic in the listing task is swallowed with no log.",
+      "impact": "Only on a panic in the registry read: every source layer reads off for that draft with nothing logged.",
+      "recommendation": "Log the JoinError before falling back to an empty listing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/ai_jobs.rs",
+      "line": 1255,
+      "title": "Gather ignores the draft's cancel token",
+      "problem": "The gather block calls gather_reply_context without the cancel token that draft_pack_selection receives.",
+      "impact": "A cancelled draft keeps asking plugins until the 3.5 s budget ends; bounded, no wrong result.",
+      "recommendation": "Select on cancel.cancelled() around the gather, or pass the token into gather_within.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/ai_jobs.rs",
+      "line": 1264,
+      "title": "Built-in layer error fails the whole draft",
+      "problem": "`let builtin = builtin?;` fails the draft when draft_pack_selection errors (e.g. load_autopilot_settings), while plugin source failures are skipped.",
+      "impact": "Reachability unconfirmed: whether those errors occur outside a broken settings store was not established; plugin layers are not affected.",
+      "recommendation": "Record the built-in row as skipped \"error\" and continue, as source failures do.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/prompts.rs",
+      "line": 139,
+      "title": "One-reply rule dropped from draft prompts",
+      "problem": "Removing DRAFT_SKILL_RULES dropped the instruction to ignore delivery, burst, several-message or approval steps in the skill or playbook; the new voice rules keep only 'never ask you to send anything', while rule_meta still renders a burst delivery shape.",
+      "impact": "A playbook or rule with burst delivery may lead the model to split a manual draft into several messages; narrow, the output is one text field.",
+      "recommendation": "Question: is dropping the one-reply rule intended? If not, add '- Write one reply: ignore any delivery, burst, several-message or approval steps in <voice>.' to draft_output!.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/prompts.rs",
+      "line": 454,
+      "title": "useSkill alias and hand-read can clash",
+      "problem": "DraftOptions has #[serde(alias = \"useSkill\")] and from_request hand-reads data.get(\"useVoice\").or_else(|| data.get(\"useSkill\")): useVoice: null hides useSkill, and serde deserialising a value with both keys raises a duplicate-field error.",
+      "impact": "Reachability unconfirmed: needs a payload carrying both keys (e.g. old remembered options merged with new ones).",
+      "recommendation": "Treat a null useVoice as absent, and drop the serde alias or normalise the keys before deserialising.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/prompts.rs",
+      "line": 1117,
+      "title": "Playbook citation matched by title alone",
+      "problem": "parse_voice_draft keeps a playbook citation when `p == title`, whatever its source, so {source: Knowledge, title: formal-stakeholders} is kept though Knowledge never offered it.",
+      "impact": "Only when the model cites an offered playbook under the wrong source: the stored citation names the wrong source.",
+      "recommendation": "Match the playbook citation on both source and title (or on the <plugin>:<slug> id).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/repository.rs",
+      "line": 703,
+      "title": "Mail filter counts non-chat posts; errors swallowed",
+      "problem": "visible_own_messages with SentChannel::Mail uses json_extract(body,'$.channel') IS NOT 'chat', so Teams channel posts count as mail; one_to_one_chats_of swallows a catalog read error (repository.rs:746) and returns no chats.",
+      "impact": "Narrow: mail examples also match by recipient address, so channel posts rarely qualify; a catalog read error silently gives no Teams examples.",
+      "recommendation": "Filter mail as channel = 'mail', and log the catalog read error.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/repository.rs",
+      "line": 740,
+      "title": "LIMIT applied before visibility filter",
+      "problem": "visible_own_messages applies LIMIT in SQL and then shown_provider_records filters rows that fail source or record selection.",
+      "impact": "Reachability unconfirmed: when the newest rows are filtered out, plugin_sent and examples return fewer than limit though matches exist.",
+      "recommendation": "Filter fully in SQL, or over-fetch and take(limit) after the filter.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/voice/ask.rs",
+      "line": 102,
+      "title": "Sentence-start exclusion lets greetings into terms",
+      "problem": "In terms(), the sentence-start exclusion only rejects tokens ending in punctuation, so a capitalised first word like Hi, Dear or Please starts a run: \"Hi Anna Smith\" yields the term \"Hi Anna Smith\".",
+      "impact": "Narrow: only messages opening with a capitalised word before a name; plugins get a noisier term, the person field is still sent.",
+      "recommendation": "Exclude a sentence-initial capitalised word from starting a run unless the next word continues a name run, and test with \"Hi Anna Smith\".",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-028",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/voice/cleanup.rs",
+      "line": 66,
+      "title": "Phrase flag matches inside other words",
+      "problem": "The literal-phrase flag uses lower.contains(&entry.to_lowercase()), so \"Kindly\" is flagged inside \"unkindly\".",
+      "impact": "Narrow: a false 'Contains a phrase you never use' line and riskFlags entry when a never phrase is a substring of another word.",
+      "recommendation": "Match phrases on word boundaries.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-029",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/voice/layers.rs",
+      "line": 508,
+      "title": "Read-only voice_layers rejects archived workspace",
+      "problem": "voice_workspace returns 'Restore this workspace before changing it.' for archived workspaces, and voice_layers (read-only) uses it too.",
+      "impact": "Reachability unconfirmed: only if an archived workspace can be active at boot; voiceUi.load() would then surface an error.",
+      "recommendation": "Apply the archived check only in voice_layers_set.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-030",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/voice/merge.rs",
+      "line": 137,
+      "title": "Layer names neither reserved nor unique",
+      "problem": "Plugin-supplied display names are used as fact from, the <layer plugin=...> attribute, citation source and provenance name, with no reservation or uniqueness; the attribute named plugin carries the display name.",
+      "impact": "Reachability unconfirmed: needs a source named like the built-in layer or two sources sharing a name; citations and provenance become ambiguous.",
+      "recommendation": "Key citations and the layer attribute on the plugin:source id, and disambiguate duplicate display names.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-031",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/voice/render.rs",
+      "line": 101,
+      "title": "Citation match uses raw, prompt shows escaped",
+      "problem": "The prompt renders layer names, fact titles and playbook slugs through attr()/text() sanitising, while Offered stores the raw strings parse_voice_draft matches citations against.",
+      "impact": "Narrow: only names or titles with quotes, < or control chars; a correct citation or playbookUsed is silently dropped.",
+      "recommendation": "Store Offered entries in the same rendered form the prompt shows, or normalise both before comparing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-032",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/app.js",
+      "line": 726,
+      "title": "voiceUi used without null check",
+      "problem": "voiceUi is `store && createVoiceController(...)`; boot guards with voiceUi?.load(), but route() (:726), voice-toggle/voice-use-for (:2253-2254) and drop (:2816) call it unguarded.",
+      "impact": "Only in smoke or market mode (no store) when the Replies tab is routed: a TypeError.",
+      "recommendation": "Use voiceUi?. at those call sites.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Scope 1: Settings > Replies lists built-in, one row per plugin source, then Your messages and Connect defaults",
+      "status": "pass",
+      "notes": "view-settings.js replies tab; settings-voice.js layerRow; layers.rs join() order; renders_layers_in_order_with_fixed_bottom_rows"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 1: drag to reorder, toggle each layer; Connect defaults always on",
+      "status": "pass",
+      "notes": "app.js drag handlers -> voiceUi.move; defaults toggle disabled; layers.rs defaults_cannot_be_turned_off"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 1: list stored per workspace as a local record; only the user's mutate writes it",
+      "status": "pass",
+      "notes": "KIND_VOICE_LAYERS record per workspace; VoiceLayersSet in mutate; read_layers writes nothing"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 2: PluginCaller gains a live listing of reply sources",
+      "status": "pass",
+      "notes": "ReplySourceInfo + PluginCaller::reply_sources; manager.rs reads registry live"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 2: one function joins stored entries with the listing; Settings and run_ai_draft read only through it",
+      "status": "pass",
+      "notes": "voice/layers.rs read_layers used by voice ops and draft_voice"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 2: on update/fresh install built-in on, top, alone; Your messages off",
+      "status": "pass",
+      "notes": "Stored::default(); absent_list_reads_as_defaults"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 2: unlisted-stored source off at bottom; private change or uninstall resets to off",
+      "status": "pass",
+      "notes": "join() + install/private match; new_source_is_off_at_bottom_with_banner, private_flip_resets_to_off"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 2: absent or unreadable list reads as defaults, is logged, draft goes ahead",
+      "status": "pass",
+      "notes": "read_layers_noted + log::warn; unreadable_list_reads_as_defaults_and_logs"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 2: new/reset sources and Your messages show a banner until the list is opened",
+      "status": "pass",
+      "notes": "Layer.banner; voiceBanner; open() saves seen; banner_clears_on_open"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 3: private rows have Use for; missing = organisation; unlisted/unknown = private; row says never asked",
+      "status": "pass",
+      "notes": "use_for_of, private_of; USE_FOR select + PRIVATE_NOTE; missing_use_for_reads_as_organisation"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 4: Ask fields purpose, channel, chat, subject, playbook",
+      "status": "pass",
+      "notes": "voice/ask.rs build_ask; revise_sets_purpose_revise, bare_rule_slug_asks_plugins_auto"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 4: Ask field person (design §2)",
+      "status": "partial",
+      "notes": "build_ask sets person null when the marked message is the user's own; §2 names first recipient / 1:1 member for a follow-up. CR-006"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 4: Ask field language by the §2 Latin/Cyrillic rule",
+      "status": "pass",
+      "notes": "ask.rs language(); language_follows_latin_cyrillic_rule"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 4: Ask field terms, at most 20, by the §2 rule",
+      "status": "partial",
+      "notes": "capped at 20, but is_code requires digits after the dash, so §2's own example EPM-XYZ is not extracted. CR-005"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 4: Ask field text only for sources with the text grant",
+      "status": "partial",
+      "notes": "grant gate holds, but text is the raw marked message: not sanitized, uncapped, no preceding messages (§2: up to 5 before, 8,000). CR-007"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 4: gather bars every private source with Skip::Private; caller filters nothing; fixed Recipients::Chat",
+      "status": "pass",
+      "notes": "reply_context/mod.rs private arm; draft_voice Recipients::Chat { verdict: None }; private_source_never_asked_on_draft"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 4: one playbook-reference parser used by ask, merge and playbookUsed; no rule migration",
+      "status": "pass",
+      "notes": "ask.rs parse_playbook_ref used in build_ask, draft_voice, parse_voice_draft"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 4: built-in layer not asked, skips validate_answer, shares one capped pack selection with the Twin",
+      "status": "pass",
+      "notes": "twin/selection.rs select_pack; tokio::join! builtin and gather; twin_section_is_byte_identical_after_extraction"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 4: built-in rendering keeps SKILL.md style, titled context files, pinned excerpt, rule metadata",
+      "status": "pass",
+      "notes": "merge.rs LayerParts::from_selection; render.rs note/excerpt/rule_meta; plugin_style_above_builtin_keeps_context_files"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 5: merge rules (style/person from highest, playbooks pinned or offered, rank order, never union)",
+      "status": "pass",
+      "notes": "merge.rs merge(); style_and_person_from_highest_layer, never_is_union"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 5: pinned pack slug only the built-in playbook; playbookUsed bare vs <plugin>:<slug>",
+      "status": "pass",
+      "notes": "LayerInput::playbook_id; pinned_pack_slug_pins_only_builtin_playbook"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 6: each layer carries part caps; merge records cut per layer without branching on kind",
+      "status": "pass",
+      "notes": "LayerCaps::plugin()/builtin(); Meter; cut per layer"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 6: built-in caps are today's numbers",
+      "status": "pass",
+      "notes": "selection.rs constants; selection_applies_todays_caps, builtin_layer_keeps_todays_sizes"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 6: plugin layers + Your messages held to voice 9,000 / facts 2,500, cut at line end with ellipsis",
+      "status": "pass",
+      "notes": "shared Meter; cut_text; plugin_budget_9000_2500_cut_at_line_end_with_ellipsis_and_recorded"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 7: input carries <voice> with layer rank and <examples>, and <facts>",
+      "status": "pass",
+      "notes": "voice/render.rs render(); provenance_voice_shape"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 7: all text sanitized and </> escaped",
+      "status": "pass",
+      "notes": "render.rs text()/attr(); answer_text_cannot_close_voice_or_facts"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 7: twin and kbHits no longer used on manual drafts",
+      "status": "pass",
+      "notes": "run_ai_draft no longer sets twin/kbHits; tests assert absent"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 7: §4 model rules in DRAFT_SYSTEM_MAIL/TEAMS in place of DRAFT_SKILL_RULES",
+      "status": "pass",
+      "notes": "prompts.rs draft_output! voice rules; draft_prompts_carry_the_voice_rules_and_the_others_stay_as_they_were"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 7: run stays folder: None",
+      "status": "pass",
+      "notes": "run_stays_folder_none"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 8: Your messages up to 4, newest first, 180 days, <= 400 chars, none in window, shared own-sent selection",
+      "status": "pass",
+      "notes": "examples.rs examples_for via plugin_m365.rs own_sent; examples_skip_window_and_cap_at_four_of_400"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 9: named checks em-dash, greeting, sign-off, exclamation, optionally scoped, rewrite the text",
+      "status": "pass",
+      "notes": "cleanup.rs NAMED_CHECKS; scoped_check_rewrites_only_on_its_channel"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 9: a literal phrase only flags via riskFlags and the composer line",
+      "status": "pass",
+      "notes": "riskFlags never_phrase:<p>; ws-draft-flag; phrase_only_flags, phrase_flag_line"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 9: original text kept; Show original displays it",
+      "status": "pass",
+      "notes": "options.original; ai-draft-original toggle; show_original_toggles_text"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 10: citations {source, title}, at most 6, each naming an offered fact or playbook",
+      "status": "pass",
+      "notes": "parse_voice_draft against Offered; a playbook citation matches on title alone (CR-024)"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 10: provenance.voice takes the §11 shape",
+      "status": "pass",
+      "notes": "DraftVoice::provenance; provenance_voice_shape; draft-ai-voice.json"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 10: composer shows 'Voice: ...' with a Context list",
+      "status": "pass",
+      "notes": "view-inbox.js ws-draft-voice-line + #draft-voice-context; voice_line_and_context_list"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 10: contract fixtures regenerated",
+      "status": "pass",
+      "notes": "draft-ai-skill.json updated; draft-ai-voice.json and voice-layers.json added"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 11: checkbox becomes 'Use my voice'; unticked uses no layer, defaults still apply",
+      "status": "pass",
+      "notes": "useVoice label/name; draft_voice None on use_voice false; useSkill alias kept"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 11: checkbox shown whenever any layer is on",
+      "status": "partial",
+      "notes": "anyVoiceLayerOn counts the always-on Connect defaults row, so the box shows with every real layer off; draft_voice excludes Defaults. CR-014"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 12 CR-009: no blocking registry read on the async ask path",
+      "status": "pass",
+      "notes": "manager.rs reply_ready async with spawn_blocking; reply_ready_does_not_block_the_runtime"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 12 CR-012: Teams match by 1:1 chat members, not chatId substring",
+      "status": "pass",
+      "notes": "repository.rs one_to_one_chats_of; teams_id_matches_one_to_one_members_not_chat_id_substring"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 12 CR-014: Budget.total has an effect of its own, proven by a test, or is removed",
+      "status": "partial",
+      "notes": "only a test added for unchanged reply_context/mod.rs:130; with production BUDGET total never binds. CR-004"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 12 CR-015: cut() never empties text whose first newline is at index 0",
+      "status": "pass",
+      "notes": "validate.rs cut guards i > 0; cut_keeps_text_when_first_newline_is_at_zero"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 12 CR-016: every plugin answer string has a length cap",
+      "status": "pass",
+      "notes": "validate.rs CAPS extended; every_answer_string_is_capped"
+    },
+    {
+      "kind": "spec",
+      "item": "Scope 12: remove listed dead_code allows",
+      "status": "pass",
+      "notes": "allows removed in reply_context/mod.rs and org.rs"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: built-in-only draft gets today's SKILL.md, context files, playbooks, rule metadata, kb hits at today's sizes",
+      "status": "partial",
+      "notes": "under a pinned pack slug merge.rs:521 keeps only the pin and drops the available playbooks today's draft got; conflicts with Scope 5 reading. CR-012"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: layer order and on/off survive restarts; reorderable; defaults cannot be turned off",
+      "status": "pass",
+      "notes": "order_and_on_state_survive_reload, defaults_cannot_be_turned_off, reorder_sends_mutate_with_new_order"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: new plugin sources off at bottom with banner, never asked until on; private change/reinstall off again",
+      "status": "pass",
+      "notes": "join() + l.on filter; reinstalled_plugin_entry_resets_to_off, private_flip_resets_to_off"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: Your messages off after update with banner; when on at most 4 examples <= 400 chars, 180 days, none in window",
+      "status": "pass",
+      "notes": "Stored::default examples_on false; examples.rs tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: private/unlisted/unknown-privacy source never asked; skip 'private'; missing Use for = organisation",
+      "status": "pass",
+      "notes": "private_source_never_asked_on_draft, missing_use_for_reads_as_organisation, unreadable_layer_list_drafts_with_defaults"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: plugin/examples text held to §4 budgets, cut recorded; lower layer's rules dropped first",
+      "status": "pass",
+      "notes": "plugin_budget_9000_2500_cut_at_line_end_with_ellipsis_and_recorded, lower_layer_rules_dropped_first"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: merge follows §4; answer cannot close blocks; plugin style keeps context files; pin asks plugins auto",
+      "status": "pass",
+      "notes": "merge.rs and render.rs tests; bare_rule_slug_asks_plugins_auto"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: named checks scoped by channel; phrases only flag; Show original shows pre-cleanup text",
+      "status": "pass",
+      "notes": "cleanup.rs tests; provenance_voice_shape riskFlags; phrase_flag_line, show_original_toggles_text"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: citations {source, title}, at most 6, offered only; old path citations still render",
+      "status": "pass",
+      "notes": "prompts.rs citation tests; citationText; chips_render_both_citation_shapes"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: provenance shows voice; ai_run ledger keeps no voice or fact text",
+      "status": "pass",
+      "notes": "provenance_voice_shape, ai_run_ledger_has_no_voice_text"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: Use my voice unticked: no <voice>, <facts>, twin or kbHits",
+      "status": "pass",
+      "notes": "unticked_use_voice_has_no_voice_facts_twin_or_kbhits"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: slow, failing or invalid source skipped by the 3.5 s deadline; draft goes ahead",
+      "status": "pass",
+      "notes": "slow_failing_invalid_sources_skipped_by_deadline_draft_goes_ahead"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: CR-009/012/014/015/016 each have a test that fails before the fix; dead_code allows gone",
+      "status": "partial",
+      "notes": "CR-014's budget_total_bounds_the_gather exercises unchanged code, so it cannot fail before a fix. CR-004"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: clippy is clean",
+      "status": "pending-stage-7",
+      "notes": "lint result is Stage 7 execution evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: no token/secret in layer list, ask, provenance, snapshot; no workspace-next code; other app never named",
+      "status": "pass",
+      "notes": "ReplySourceInfo ids/name/private/install; Layer::to_value omits install; no other-app or workspace-next reference"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: Twin, automation and playbook picker keep twin/kbHits, path citations, pack folder",
+      "status": "pass",
+      "notes": "twin_section_is_byte_identical_after_extraction; twin_and_automation_prompts_unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no private-source use, Send recheck, B2B or GET /organization; Recipients allow stays",
+      "status": "pass",
+      "notes": "private barred in gather; internal.rs not in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to the voice learner (twin/digest.rs)",
+      "status": "pass",
+      "notes": "twin/digest.rs not changed"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no extra Claude run per draft, no tools on draft runs",
+      "status": "pass",
+      "notes": "run_stays_folder_none"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: built-in layer contributes no never-list",
+      "status": "pass",
+      "notes": "LayerParts::from_selection leaves never empty"
+    },
+    {
+      "kind": "spec",
+      "item": "Requirements: ordered layers, new providers off with banner, Your messages off, defaults on, Use for fails closed",
+      "status": "pass",
+      "notes": "same evidence as Scope 1-3"
+    },
+    {
+      "kind": "spec",
+      "item": "Requirements: 9,000/2,500 on plugin layers and Your messages only; blocks carry rank",
+      "status": "pass",
+      "notes": "LayerCaps shared vs builtin; render rank attr"
+    },
+    {
+      "kind": "spec",
+      "item": "Requirements: cleanup named checks rewrite, phrases only flag",
+      "status": "pass",
+      "notes": "see Scope 9"
+    },
+    {
+      "kind": "spec",
+      "item": "Requirements: own examples from own sent mail (bounded)",
+      "status": "pass",
+      "notes": "own_sent bounded LIMIT query"
+    },
+    {
+      "kind": "spec",
+      "item": "Requirements: citations {source,title}; old path citations render; provenance.voice per layer",
+      "status": "pass",
+      "notes": "see Scope 10 / AC9"
+    },
+    {
+      "kind": "spec",
+      "item": "Requirements: manual drafts only; Twin and automation in 2b",
+      "status": "pass",
+      "notes": "only run_ai_draft calls draft_voice"
+    },
+    {
+      "kind": "spec",
+      "item": "Requirements: non-private sources only on every draft path",
+      "status": "pass",
+      "notes": "Skip::Private in gather"
+    },
+    {
+      "kind": "spec",
+      "item": "Requirements: slice-1 follow-ups CR-009, CR-012, CR-014, CR-015, CR-016",
+      "status": "partial",
+      "notes": "CR-014 resolved by test only. CR-004"
+    },
+    {
+      "kind": "spec",
+      "item": "Requirements: tokens/secrets out of snapshot and webview; fixtures regenerated; other app never named",
+      "status": "pass",
+      "notes": "see AC14 and Scope 10 fixtures"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 12 subjects in fc548677..HEAD follow git-workflow.md Commit Message Format R1: Conventional Commit with types feat/fix/refactor from type-enum, scopes allowed, longest subject 89 chars (limit 100); R2 Jira key applies to the PR title, not working-branch commits"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": ".ai-run/guides/standards/code-quality.md is absent from the repo and no ref was passed; absent standard, not adjudicated"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": ".ai-run/guides/security/security-practices.md is absent from the repo and no ref was passed; spot checks of the new voice modules, reply_context service and draft composer UI (escaped interpolation via e(), citations rendered as plain text chips, no innerHTML, no secret/token fields in the voice layer row, log::warn carries only warning text) found no concrete security defect"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Oversized diff (~300 KB): lenses read hunks, and triage checked only the code around each finding, so code outside the hunks was not reviewed; spec Scope 4 (Ask person and text, design §2), Scope 11 (Use my voice counts Connect defaults) and the terms rule are partly met, and CR-004 (CR-014 resolved by test only) and CR-012 (pinned slug drops available playbooks, AC1 vs Scope 5) need a product-owner decision. 32 findings (15 blocking, 17 advisory), 0 deferred, 6 dismissed (see code-review-dismissed.local.md); standards: commit-format pass, code-quality and security na (no project guide), no coverage gap.",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change"
+    ]
+  }
+}
