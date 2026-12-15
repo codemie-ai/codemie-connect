@@ -1052,7 +1052,7 @@ impl FolderPicker for NativePicker {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ai::fake::FakeRunner;
     use crate::plugins::registry::Source;
@@ -1072,6 +1072,16 @@ mod tests {
         ) -> Setup {
             let dir = tempfile::tempdir().unwrap();
             let core = test_core(dir.path(), runner, profiles);
+            Self::with_dir(dir, core)
+        }
+
+        /// A plugin manager over a core a test built itself (its workspace caller is this
+        /// manager).
+        pub fn over(core: Arc<Core>) -> Setup {
+            Self::with_dir(tempfile::tempdir().unwrap(), core)
+        }
+
+        fn with_dir(dir: tempfile::TempDir, core: Arc<Core>) -> Setup {
             let outside = Outside {
                 picker: Arc::new(Picked::default()),
                 signin: Arc::new(FakeGh::default()),
@@ -1975,7 +1985,7 @@ mod tests {
     }
 
     /// Installs `id` as this check plugin, with its `uses`, `main.js` and check script.
-    fn install_check(s: &Setup, id: &str, uses: Value, main: &str, enabled: bool) {
+    pub(crate) fn install_check(s: &Setup, id: &str, uses: Value, main: &str, enabled: bool) {
         let check = crate::plugins::testkit::CheckPlugin::new("project_exists");
         s.install(id, "1.0.0", json!({ "uses": uses }), main, enabled);
         check.write_script(&s.manager.paths.installed().join(id).join("1.0.0"));

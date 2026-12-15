@@ -4,6 +4,7 @@
 //! everything else. Every block carries a short id ("s3") that Claude cites; other people's
 //! words are sanitised as for drafts, and the whole input keeps to the drafts' budget.
 use super::chats::ChatRead;
+use super::checks::CheckResult;
 use super::coverage::{Covered, Fresh};
 use super::rules::{Automation, PROMPT_MAX};
 use crate::workspace::{
@@ -437,13 +438,24 @@ fn outcome_block(o: &super::rules::Outcome) -> Value {
     .into()
 }
 
-/// The outcome id (or "none") and reason of the newest `ok` run of `automation_id` whose mail
-/// was in `conversation_key`, so a later mail in the thread is decided knowing it.
+/// What an earlier run of a workflow decided in the same conversation ([`earlier_outcome`]).
+pub(super) struct EarlierOutcome {
+    /// The outcome id, or "none".
+    pub id: String,
+    pub reason: String,
+    /// The check results that run kept: a later run reuses the `yes` and `no` ones (spec
+    /// Design item 4).
+    pub checks: Vec<CheckResult>,
+}
+
+/// The outcome id (or "none"), reason and check results of the newest `ok` run of
+/// `automation_id` whose mail was in `conversation_key`, so a later mail in the thread is
+/// decided knowing it.
 pub(super) fn earlier_outcome(
     repo: &Repository,
     automation_id: &str,
     conversation_key: &str,
-) -> Option<(String, String)> {
+) -> Option<EarlierOutcome> {
     let run = repo
         .local_records(PERSONAL, "automation_run")
         .ok()?
@@ -457,11 +469,20 @@ pub(super) fn earlier_outcome(
         .max_by_key(|r| (r.data["startedAt"].as_i64().unwrap_or(0), r.id.clone()))?;
     let id = run.data["outcomeId"].as_str().unwrap_or("none").to_string();
     let reason = run.data["outcomeReason"].as_str()?.to_string();
-    Some((id, reason))
+    let checks = run.data["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(CheckResult::from_record)
+        .collect();
+    Some(EarlierOutcome { id, reason, checks })
 }
 
 /// The earlier outcome and its reason (Claude's words about other people's mail) as an `<item>`.
-fn earlier_outcome_block(a: &Automation, (id, reason): &(String, String)) -> String {
+fn earlier_outcome_block(
+    a: &Automation,
+    EarlierOutcome { id, reason, .. }: &EarlierOutcome,
+) -> String {
     let named = a
         .outcomes()
         .iter()

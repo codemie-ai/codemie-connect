@@ -4,6 +4,15 @@
     "abortedMessages": [],
     "anchorId": "OWAAM0123456789ABCDEF0123456789ABCDEF",
     "channel": "mail",
+    "checks": [
+      {
+        "id": "exists",
+        "label": "Check exists",
+        "note": "EPM-1 exists",
+        "result": "yes",
+        "value": "EPM-1"
+      }
+    ],
     "citations": [],
     "confidence": 0.0,
     "confidenceThreshold": 0.8500000238418579,
