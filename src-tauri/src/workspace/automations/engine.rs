@@ -770,7 +770,11 @@ impl Core {
                 let was_on = previous.as_ref().is_some_and(|p| {
                     p.data["deliver"]["today"] == true && p.data["enabled"] != false
                 });
-                let today_card = a.enabled && !was_on && place_today_card(&mut r, &a)?;
+                let card = if a.enabled && !was_on {
+                    place_today_card(&r, &a)?
+                } else {
+                    None
+                };
                 // A reply or post under way stops before it goes out when the automation may now
                 // send differently: its gate rebuilds the rule from what is stored
                 // (`current_workflow_rule`).
@@ -782,11 +786,11 @@ impl Core {
                     })
                 });
                 let record = automation_record(&a)?;
-                r.save_automation(&record, None)?;
+                r.save_automation(&record, card.as_ref())?;
                 if sends_changed {
                     bump_send_revision(&mut r, PERSONAL)?;
                 }
-                Ok(json!({"record": record, "todayCard": today_card}))
+                Ok(json!({"record": record, "todayCard": card.is_some()}))
             }
             Operation::AutomationDelete => {
                 let aid = required(&req.data, "id", 200)?;
@@ -824,11 +828,13 @@ impl Core {
                 let mut a = stored(&r, aid)?;
                 let switched = a.enabled != enabled;
                 a.enabled = enabled;
-                if switched && enabled {
-                    place_today_card(&mut r, &a)?;
-                }
+                let card = if switched && enabled {
+                    place_today_card(&r, &a)?
+                } else {
+                    None
+                };
                 let record = automation_record(&a)?;
-                r.put_record(&record)?;
+                r.save_automation(&record, card.as_ref())?;
                 if switched {
                     bump_send_revision(&mut r, PERSONAL)?;
                 }
@@ -979,26 +985,27 @@ pub(in crate::workspace) fn hold_automation_sends(r: &mut Repository, id: &str) 
     Ok(true)
 }
 
-/// Adds the Automation results card to Today unless it is already there, the layout is full, or
-/// `a` doesn't deliver there. Returns whether the card was added. Callers decide *when* to call
-/// this (Save: turning Today delivery on or creating with it, but not on a resave that stays on;
-/// Toggle: enabled going false->true) so a card the user removed stays removed while delivery
-/// stays on.
-fn place_today_card(r: &mut Repository, a: &Automation) -> Result<bool> {
+/// Computes the Today layout with the Automation results card added, unless it is already
+/// there, the layout is full, or `a` doesn't deliver there. Returns the workspace to save, or
+/// `None` when no card should be added; it does not persist anything itself, so callers must
+/// pass the result to `Repository::save_automation` alongside the automation's own record, to
+/// land both in one transaction. Callers decide *when* to call this (Save: turning Today
+/// delivery on or creating with it, but not on a resave that stays on; Toggle: enabled going
+/// false->true) so a card the user removed stays removed while delivery stays on.
+fn place_today_card(r: &Repository, a: &Automation) -> Result<Option<Workspace>> {
     if !a.deliver.today {
-        return Ok(false);
+        return Ok(None);
     }
     let mut w = r.workspace(PERSONAL)?;
     if w.layout.iter().any(|id| id == "automations") || w.layout.len() >= MAX_WIDGETS {
-        return Ok(false);
+        return Ok(None);
     }
     w.layout.push("automations".into());
     if let Some(h) = w.today.get_mut("hidden").and_then(Value::as_array_mut) {
         h.retain(|id| id != "automations");
     }
     w.revision += 1;
-    r.save_workspace(&w)?;
-    Ok(true)
+    Ok(Some(w))
 }
 
 fn automation_record(a: &Automation) -> Result<Record> {
