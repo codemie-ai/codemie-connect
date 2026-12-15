@@ -8,7 +8,7 @@
 import {
   automationEditor, draftFromAutomation, editorDraft, toAutomation, errorTarget, outputText, newAutomationDraft, duplicateDraft, needsSenders,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
-  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, withOutcomeAdded,
+  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, withOutcomeAdded, triggerContext, PROMPT_MAX,
 } from './view-automations.js';
 import { records } from './selectors.js';
 import { controlSelector, soleMatch } from './ui.js';
@@ -347,6 +347,69 @@ export function createAutomationsController({
     }
   }
 
+  /** The text `kind` currently reads from the form, and (for an outcome field) that outcome's
+   *  name for `automation_help_write`'s context. */
+  function helpField(current, kind, outcomeId) {
+    if (kind === 'prompt') return { text: current.prompt };
+    const outcome = (current.outcomes || []).find(o => o.id === outcomeId);
+    const text = outcome ? (kind === 'outcomeWhen' ? outcome.when : outcome.replyInstruction) : '';
+    return { text: text || '', outcomeName: outcome?.name || undefined };
+  }
+
+  /**
+   * "✦ Help me write" (spec "Help me write"): for the Decide prompt, an outcome's "When it
+   * applies" or its reply instruction (`kind`, `outcomeId` for an outcome field), asks
+   * `automation_help_write` for a rewrite. The suggestion (or a failed run's reason) is kept in
+   * `editor.suggestion`, keyed by `{fieldId, outcomeId}`; it never replaces the text until Accept
+   * (`helpResolve`). At most one Help run per editor: a second call while one is in flight does
+   * nothing. Shares Build's generation counter and the same staleness check, so a result for a
+   * generation this editor has moved past (a Build or another Help run started meanwhile, or the
+   * dialog closed and reopened) is dropped; the pipeline is read-only meanwhile (`editor.busy`).
+   */
+  async function helpWrite(form, kind, outcomeId) {
+    const es = editorState;
+    if (es.busy) return undefined;
+    const current = editorDraft(formDataOf(form));
+    if (!(await claudeReadyFor({ ai: { profile: current.profile } }))) return undefined;
+    if (es !== editorState || es.busy) return undefined;
+    const generation = ++es.generation;
+    const stale = () => es !== editorState || es.generation !== generation;
+    const { text, outcomeName } = helpField(current, kind, outcomeId);
+    es.busy = { kind: 'help', fieldId: kind, outcomeId, generation };
+    es.suggestion = null;
+    refreshEditor(form, current);
+    try {
+      const result = await store.query('automation_help_write', {
+        kind, text, context: { name: current.name, trigger: triggerContext(current), ...(outcomeName ? { outcomeName } : {}) },
+      });
+      if (stale()) return undefined;
+      es.busy = null;
+      es.suggestion = { fieldId: kind, outcomeId, text: result.text };
+      return refreshEditor(form, current);
+    } catch (err) {
+      if (stale()) return undefined;
+      es.busy = null;
+      es.suggestion = { fieldId: kind, outcomeId, error: messageOf(err) };
+      return refreshEditor(form, current);
+    }
+  }
+
+  /** Accept: the suggestion for `{kind, outcomeId}` becomes the field's text (a Decide-prompt
+   *  suggestion trimmed to `PROMPT_MAX`, spec "Help me write", so Accept never fails Save on
+   *  length). Keep mine: the suggestion is dismissed, the text untouched. Either way it is gone
+   *  once dealt with; a suggestion for a different field (or none at all) does nothing. */
+  function helpResolve(form, kind, outcomeId, accept) {
+    const es = editorState;
+    const s = es.suggestion;
+    if (!s || s.fieldId !== kind || (s.outcomeId || '') !== (outcomeId || '')) return undefined;
+    es.suggestion = null;
+    if (!accept) return refreshEditor(form);
+    const current = editorDraft(formDataOf(form));
+    if (kind === 'prompt') current.prompt = s.text.slice(0, PROMPT_MAX);
+    else current.outcomes = (current.outcomes || []).map(o => (o.id === outcomeId ? { ...o, [kind === 'outcomeWhen' ? 'when' : 'replyInstruction']: s.text } : o));
+    return refreshEditor(form, current);
+  }
+
   /** The editor for a new or saved workflow (`draft` from `draftFromAutomation`). */
   async function openEditor(draft, { title } = {}) {
     // Profiles and models for the AI choice; a failure leaves "Default" to choose.
@@ -364,6 +427,9 @@ export function createAutomationsController({
       submit: creating ? 'Create workflow' : 'Save changes',
       size: 'lg',
       onSubmit: async form => {
+        // The pipeline is read-only, and a disabled fieldset submits nothing, while a Build or
+        // Help run is in flight; refuse rather than save an empty form.
+        if (editorState.busy) return false;
         const current = editorDraft(form);
         const result = await save(current);
         if (result.error) {
@@ -1042,6 +1108,20 @@ export function createAutomationsController({
       case 'automation-build': {
         const form = el.closest('form');
         return form && buildSteps(form);
+      }
+      // "✦ Help me write" beside Decide instructions, an outcome's "When it applies" and its
+      // reply instruction (`el.dataset.kind`, `el.dataset.outcome` for an outcome field).
+      case 'automation-help': {
+        const form = el.closest('form');
+        return form && helpWrite(form, el.dataset.kind, el.dataset.outcome || '');
+      }
+      case 'automation-help-accept': {
+        const form = el.closest('form');
+        return form && helpResolve(form, el.dataset.kind, el.dataset.outcome || '', true);
+      }
+      case 'automation-help-keep': {
+        const form = el.closest('form');
+        return form && helpResolve(form, el.dataset.kind, el.dataset.outcome || '', false);
       }
       // The step pipeline: "+ Add step" (Outcomes adds its first card), and an outcome card added or removed.
       case 'automation-add-step': {

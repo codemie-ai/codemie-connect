@@ -1656,6 +1656,10 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-auto-outcome{display:grid;gap:10px;min-width:0;padding:10px 12px;border:1px solid var(--ws-border);border-radius:8px}
 .ws-auto-outcome-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px}
 .ws-auto-outcomes-foot{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px 14px}
+.ws-auto-help{display:flex;align-items:center;gap:8px;margin-top:-2px}
+.ws-auto-suggestion{display:grid;gap:8px;margin-top:6px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--ws-accent) 35%,var(--ws-border));border-radius:8px;background:color-mix(in srgb,var(--ws-accent) 8%,var(--ws-card-2))}
+.ws-auto-suggestion p{margin:0;font-size:13px;line-height:19px;color:var(--ws-text)}
+.ws-auto-suggestion-actions{display:flex;gap:8px}
 .ws-auto-checks{display:grid;gap:10px}
 .ws-auto-kind{justify-self:start}
 .ws-auto-kind button{height:26px}
