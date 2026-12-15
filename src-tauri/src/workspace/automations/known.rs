@@ -34,7 +34,6 @@ impl Core {
     /// account's own addresses (`graph::my_addresses`) are left out. No connection bound to the
     /// workspace gives an empty list, never an error. Ordered outbound first, then by name
     /// (case-insensitive) and then address, and capped at 200 after that ordering.
-    #[allow(dead_code)] // used by the `automation_describe` AI builder op, task 4
     pub fn known_people(&self) -> Result<Vec<KnownPerson>> {
         let (c, messages, events) = {
             let r = self.repo()?;

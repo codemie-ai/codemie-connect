@@ -1477,6 +1477,11 @@ impl Core {
         if req.op == Operation::AiTest {
             return self.ai_test(&req).await;
         }
+        // Read-style like Test: "Describe the flow" answers an unsaved draft and writes only its
+        // own `ai_run` record.
+        if req.op == Operation::AutomationDescribe {
+            return self.automation_describe(&req).await;
+        }
         if req.op == Operation::TwinEventInspect {
             return self.twin_event_inspect(&req);
         }
