@@ -550,10 +550,27 @@ fn clean_lines(lines: &mut [String], channel: Channel, never: &[String]) -> Clea
     }
 }
 
+/// The cleanup pass on a reply's lines: a phrase the user never uses becomes a
+/// `never_phrase:<phrase>` risk flag, which holds an automatic send.
+pub(in crate::workspace) fn clean_reply(
+    output: &mut TwinModelOutput,
+    channel: Channel,
+    never: &[String],
+) -> Cleaned {
+    let cleaned = clean_lines(&mut output.messages, channel, never);
+    for phrase in &cleaned.flagged {
+        let flag = format!("never_phrase:{phrase}");
+        if !output.risk_flags.contains(&flag) {
+            output.risk_flags.push(flag);
+        }
+    }
+    cleaned
+}
+
 /// Keeps what the reply may name from what its run was offered: a prefixed `playbookUsed` that
 /// was not offered becomes `auto` (a bare slug stays: it is looked up in the full pack), and
 /// only `{source, title}` citations of an offered fact or playbook stay, at most six.
-fn keep_offered(output: &mut TwinModelOutput, offered: &Offered) {
+pub(in crate::workspace) fn keep_offered(output: &mut TwinModelOutput, offered: &Offered) {
     if let PlaybookRef::Plugin { .. } = parse_playbook_ref(&output.playbook_used) {
         if !offered.playbooks.contains(&output.playbook_used) {
             output.playbook_used = "auto".into();
@@ -2544,17 +2561,11 @@ impl Core {
         // Only what the run was offered is kept as its playbook and its sources.
         keep_offered(&mut model_output, &voice.merged.offered);
         // The cleanup pass: a phrase the user never uses holds the send through `riskFlags`.
-        let cleaned = clean_lines(
-            &mut model_output.messages,
+        let cleaned = clean_reply(
+            &mut model_output,
             Channel::of(&source).unwrap_or(Channel::Teams),
             &voice.merged.never,
         );
-        for phrase in &cleaned.flagged {
-            let flag = format!("never_phrase:{phrase}");
-            if !model_output.risk_flags.contains(&flag) {
-                model_output.risk_flags.push(flag);
-            }
-        }
         let used = (model_output.playbook_used != DEFAULT_PLAYBOOK)
             .then(|| model_output.playbook_used.clone());
         model_output.voice = Some(voice.voice_provenance(&used, &cleaned));

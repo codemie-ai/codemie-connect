@@ -1732,6 +1732,9 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
   const interval = draft.cadence === 'interval';
   const action = writeAction(draft, message);
   const replying = action === 'draft' || action === 'reply';
+  // A reply or post (not a report) is written in your voice from the reply layers and reads no
+  // folders, so the vault and the extra reference folders show only where they are read.
+  const readsFolders = !!draft.deliver?.report || action === 'off';
   const provider = providerLabel(effectiveProfile(draft, ai), ai?.profiles || []);
   const readBox = (key, shown = true, label = READS[key]) => {
     const [text, hint] = label;
@@ -1815,9 +1818,9 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
         ${readBox('tasksDue')}
         ${readBox('tasksCompleted', true, completedLabel)}
         ${readBox('twinActivity')}
-        ${readBox('knowledgeVault')}
+        ${readBox('knowledgeVault', readsFolders)}
       </div>
-      ${(draft.extraRefDirs || []).length ? `<p class="ws-muted ws-hint">${icon('folder')}<span>Also reads ${draft.extraRefDirs.length} reference folder${draft.extraRefDirs.length === 1 ? '' : 's'}.</span></p>` : ''}
+      ${readsFolders && (draft.extraRefDirs || []).length ? `<p class="ws-muted ws-hint">${icon('folder')}<span>Also reads ${draft.extraRefDirs.length} reference folder${draft.extraRefDirs.length === 1 ? '' : 's'}.</span></p>` : ''}
       ${chatPicker(draft, chats)}
       ${errorText('auto-read', error)}
     </fieldset>

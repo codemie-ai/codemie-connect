@@ -22,7 +22,6 @@ pub enum Purpose {
     Revise,
     #[allow(dead_code, reason = "the Twin's run asks with it")]
     Twin,
-    #[allow(dead_code, reason = "reply and post automations ask with it")]
     Automation,
 }
 

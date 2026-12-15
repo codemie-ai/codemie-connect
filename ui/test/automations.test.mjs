@@ -142,6 +142,33 @@ test('Teams sender fields ask for names, because Teams messages carry no address
   assert.equal(fieldForError('"x" is not an email address, a domain such as epam.com or a name as Teams shows it.'), 'auto-senders');
 });
 
+test('the vault and extra-folder settings show only on report automations', () => {
+  const ctx = { zone: 'Europe/Kyiv', ai: AI };
+  const base = draftFromAutomation({ ...TEMPLATES[0].automation, read: { ...TEMPLATES[0].automation.read, knowledgeVault: true, extraRefDirs: ['/work/notes'] } });
+  const hiddenVault = /<div hidden>(?:(?!<\/div>)[^])*data-read="knowledgeVault"/;
+  const vaultShown = html => !hiddenVault.test(html) && /data-read="knowledgeVault"/.test(html);
+  const folderHint = /Also reads 1 reference folder/;
+  // A report keeps its vault and its folders, even when it also posts.
+  for (const reply of ['off', 'post']) {
+    const report = unescape(automationEditor({ ...base, reply, postTarget: 'chat:19:team', deliver: { ...base.deliver, report: true } }, ctx));
+    assert.ok(vaultShown(report), reply);
+    assert.match(report, folderHint, reply);
+  }
+  // A post, or a reply to a message, reads the voice layers instead: both settings hide.
+  const post = unescape(automationEditor({ ...base, reply: 'post', postTarget: 'chat:19:team', deliver: { ...base.deliver, report: false } }, ctx));
+  assert.ok(!vaultShown(post));
+  assert.doesNotMatch(post, folderHint);
+  const event = draftFromAutomation(automationContract().automation.event.data);
+  for (const reply of ['draft', 'reply']) {
+    const html = unescape(automationEditor({ ...event, reply, read: { ...event.read, knowledgeVault: true }, extraRefDirs: ['/work/notes'], deliver: { ...event.deliver, report: false } }, ctx));
+    assert.ok(!vaultShown(html), reply);
+    assert.doesNotMatch(html, folderHint, reply);
+    // Hidden, the boxes stay in the form, so what was saved is kept.
+    assert.match(html, /<div hidden>(?:(?!<\/div>)[^])*value="knowledgeVault" checked data-read="knowledgeVault"/, reply);
+    assert.match(html, /name="auto-ref-dir" value="\/work\/notes"/, reply);
+  }
+});
+
 test('editor_validates_and_hides_draft_reply_for_schedules', () => {
   const ctx = { zone: 'Europe/Kyiv', ai: AI };
   // A schedule: weekday chips, a time in the workspace zone, catch-up; no reply.

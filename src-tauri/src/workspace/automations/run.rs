@@ -16,16 +16,23 @@ use crate::workspace::{
     },
     models::*,
     new_job, pictures,
-    prompts::{self, FullTexts, Reading},
+    prompts::{self, Channel, FullTexts, PromptInput, Reading},
     repository::{record_selected, source_available, source_permitted, Repository},
     tasks,
     twin::{
         engine::{
-            canonical_conv_id, load_autopilot_settings, resolve_dispatch_surface, DispatchSurface,
-            GatedReply, ReplyTarget, TwinModelOutput, TwinOutcome,
+            canonical_conv_id, clean_reply, keep_offered, load_autopilot_settings,
+            resolve_dispatch_surface, DispatchSurface, GatedReply, ReplyTarget, StoredCitation,
+            TwinModelOutput, TwinOutcome,
         },
         pack::{self, SkillMode, SkillPackStatus},
         rules::{ActionMode, CommRule, DeliveryShape, RelevanceMode, TargetKind},
+    },
+    voice::{
+        ask::{PlaybookRef, Purpose as VoicePurpose},
+        cleanup::{cleanup, Cleaned},
+        examples::audience_for_post,
+        pipeline::{VoiceAssembly, VoiceRequest},
     },
     Core,
 };
@@ -312,6 +319,69 @@ fn workflow_output(a: &Automation, text: String, parsed: &ParsedWorkflowOutput) 
         citations: Vec::new(),
         voice: None,
     }
+}
+
+/// Whether the automation writes a reply or a post (a reply draft, a reply in the thread or a
+/// post to `deliver.postTarget`), from its settings, before it runs. Such a run is written in
+/// the user's voice from the layer list and mounts no folder. A report automation is not one:
+/// it keeps its own prompt and its folder.
+fn writes_reply_or_post(a: &Automation) -> bool {
+    let posts = a
+        .deliver
+        .post_target
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty());
+    let replies =
+        (a.deliver.draft_reply || a.deliver.write_reply_mode.is_some()) && a.replies_to_message();
+    !a.deliver.report && (posts || replies)
+}
+
+/// Gives the planned reply or post the voice it was written in: only the offered citations
+/// stay, the cleanup pass runs on its text (a never-list phrase joins `riskFlags` and holds an
+/// automatic send) and it carries `provenance.voice`. The playbook the model names is recorded
+/// and shapes nothing else: the workflow's own send rule stays. Returns the citations and
+/// `provenance.voice` for the run record.
+fn give_voice(
+    plan: &mut ReplyPlan,
+    parsed: &ParsedWorkflowOutput,
+    message: Option<&Record>,
+    voice: &VoiceAssembly,
+) -> (Vec<StoredCitation>, Value) {
+    let (named, cited) = match parsed {
+        ParsedWorkflowOutput::Standard(o) => (o.playbook_used.clone(), o.citations.clone()),
+        ParsedWorkflowOutput::Report(_) => ("auto".to_string(), Vec::new()),
+    };
+    let mut kept = TwinModelOutput {
+        decision: String::new(),
+        messages: Vec::new(),
+        confidence: 0.0,
+        playbook_used: named,
+        language: String::new(),
+        why: String::new(),
+        risk_flags: Vec::new(),
+        citations: cited,
+        voice: None,
+    };
+    keep_offered(&mut kept, &voice.merged.offered);
+    let used = (kept.playbook_used != "auto").then(|| kept.playbook_used.clone());
+    let never = &voice.merged.never;
+    let cleaned: Cleaned = match plan {
+        ReplyPlan::Gate(send) => {
+            let channel = Channel::of(&send.source).unwrap_or(Channel::Teams);
+            send.output.citations = kept.citations.clone();
+            let cleaned = clean_reply(&mut send.output, channel, never);
+            send.output.voice = Some(voice.voice_provenance(&used, &cleaned));
+            cleaned
+        }
+        ReplyPlan::SaveDraft { text } => {
+            let channel = message.and_then(Channel::of).unwrap_or(Channel::Teams);
+            let cleaned = cleanup(text, channel, never);
+            text.clone_from(&cleaned.text);
+            cleaned
+        }
+        ReplyPlan::None => cleanup("", Channel::Teams, &[]),
+    };
+    (kept.citations, voice.voice_provenance(&used, &cleaned))
 }
 
 /// What to do with Claude's text: post it to `deliver.postTarget`, reply to the trigger message
@@ -920,10 +990,41 @@ impl Core {
             return self.commit_nothing_new(job, a, log, &built.input, coverage, generated_at);
         }
 
+        // A reply or post is written in the user's voice from the layer list, with no tools:
+        // its "Knowledge vault" is the built-in layer, and its extra folders are dropped.
+        let voice_run = writes_reply_or_post(a);
+        let voice = match &account {
+            Some(c) if voice_run => {
+                self.automation_voice(
+                    a,
+                    &w,
+                    c,
+                    message,
+                    &texts,
+                    built.conversation.as_ref(),
+                    &started.cancel,
+                )
+                .await?
+            }
+            _ => None,
+        };
+        let mut input = built.input.clone();
+        if let Some(rendered) = voice.as_ref().and_then(|v| v.rendered.as_ref()) {
+            input["voice"] = rendered.voice.as_str().into();
+            if let Some(facts) = &rendered.facts {
+                input["facts"] = facts.as_str().into();
+            }
+        }
+
         let resolved_pack: Option<SkillPackStatus> =
             if a.read.knowledge_vault || a.deliver.stage_vault_note {
                 let mut pref = autopilot.skill_pref.clone().unwrap_or_default();
-                for raw_dir in &a.read.extra_ref_dirs {
+                let extra_dirs = if voice_run {
+                    &[][..]
+                } else {
+                    &a.read.extra_ref_dirs[..]
+                };
+                for raw_dir in extra_dirs {
                     let pb = PathBuf::from(raw_dir.trim());
                     if !pb.as_os_str().is_empty() && !pref.extra_dirs.contains(&pb) {
                         pref.extra_dirs.push(pb);
@@ -940,7 +1041,7 @@ impl Core {
             };
 
         let folder = resolved_pack.as_ref().and_then(|p| {
-            if !a.read.knowledge_vault {
+            if !a.read.knowledge_vault || voice_run {
                 return None;
             }
             let usable = matches!(
@@ -976,7 +1077,7 @@ impl Core {
             profile_id: profile.id.clone(),
             model: model.clone(),
             system: system_prompt.into(),
-            input: built.input.clone(),
+            input: input.clone(),
             schema: Some(prompts::schema(schema_str)),
             timeout: AUTOMATION_TIMEOUT,
             cap_usd: a.cap_usd,
@@ -988,7 +1089,7 @@ impl Core {
                     .flat_map(|chat| chat.pictures.clone())
                     .chain(trigger_pictures)
                     .collect(),
-                &built.input,
+                &input,
             ),
         };
         let is_report = a.deliver.report;
@@ -1011,7 +1112,7 @@ impl Core {
         let outcome = reported.ok_or_else(|| AiError::new(ErrorClass::Failed))?;
         log.model = log.model.take().or_else(|| profile.default_model.clone());
 
-        let plan = plan_reply(
+        let mut plan = plan_reply(
             &*self.repo()?,
             a,
             &w,
@@ -1020,6 +1121,9 @@ impl Core {
             &parsed_output,
             log.started_at,
         )?;
+        let voiced = voice
+            .as_ref()
+            .map(|v| give_voice(&mut plan, &parsed_output, message, v));
         // Nothing is sent, staged or stored unless the run still holds its claim, its access is
         // unchanged, and the account it read is still the one signed in.
         check_run_guards(&*self.repo()?, job, &w, account.as_ref())?;
@@ -1228,6 +1332,10 @@ impl Core {
         if let Some(staged) = &staged_vault_note {
             record.data["stagedVaultNote"] = staged.clone().into();
         }
+        if let Some((citations, voice)) = voiced {
+            record.data["citations"] = json!(citations);
+            record.data["provenance"] = json!({"voice": voice});
+        }
         if let Some(coverage) = coverage {
             record.data["coverage"] = coverage;
         }
@@ -1247,6 +1355,61 @@ impl Core {
             DONE,
         )?;
         Ok(DONE.into())
+    }
+
+    /// The voice of a reply or post automation's text, asked before the run with the pin
+    /// `auto`. A reply asks about the message it answers, examples only when it reaches that
+    /// one person. A post asks in `deliver.postTarget`'s chat, from nobody (no examples), about
+    /// the message that started the run or, without one, the instructions. `None` when there
+    /// is nothing to reply to or the target does not parse.
+    #[allow(clippy::too_many_arguments)]
+    async fn automation_voice(
+        &self,
+        a: &Automation,
+        w: &Workspace,
+        c: &Connection,
+        message: Option<&Record>,
+        texts: &FullTexts,
+        conversation: Option<&PromptInput>,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Option<VoiceAssembly>> {
+        let target = a
+            .deliver
+            .post_target
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        let (source, thread, audience) = if let Some(target) = target {
+            let Ok((_, mut stand_in, _)) = parse_post_target_surface(target, now()) else {
+                return Ok(None);
+            };
+            stand_in.data["from"] = Value::Null;
+            stand_in.data["text"] =
+                message.map_or_else(|| a.prompt.as_str().into(), |m| m.data["text"].clone());
+            (stand_in, Vec::new(), audience_for_post(target))
+        } else if let Some(m) = message {
+            let thread = prompts::draft_window(&*self.repo()?, w, c, m)?;
+            (m.clone(), thread, self.reply_audience(c, m, None)?)
+        } else {
+            return Ok(None);
+        };
+        let window = conversation.map_or_else(Vec::new, |p| p.message_ids.clone());
+        let voice = self
+            .assemble_voice(VoiceRequest {
+                purpose: VoicePurpose::Automation,
+                workspace: w,
+                account: c,
+                source: &source,
+                rule: None,
+                pin: PlaybookRef::Auto,
+                texts,
+                thread: &thread,
+                window: &window,
+                audience,
+                cancel,
+            })
+            .await?;
+        Ok(Some(voice))
     }
 
     /// The profile and model for this automation. A storage problem reading the settings keeps
@@ -4708,5 +4871,301 @@ mod tests {
         assert!(delivered(&saved_runs[0]).contains(&"reply_sent".to_string()));
         assert!(saved_runs[0].data["coverage"].is_object());
         assert_eq!(job(&core, &jid).state, "succeeded");
+    }
+
+    // --- Reply and post automations on the voice layers (slice 2b, plan task 9) ---
+
+    use crate::workspace::plugin_data::{AskError, PluginCaller, ReplySourceInfo};
+    use crate::workspace::twin::pack::scaffold_standalone_pack;
+    use crate::workspace::voice::layers::KIND_VOICE_LAYERS;
+    use futures_util::future::BoxFuture;
+    use std::sync::Mutex;
+
+    /// The Knowledge plugin's one non-private source: answers `reply` and keeps every ask.
+    struct Knowledge {
+        reply: Value,
+        asks: Mutex<Vec<Value>>,
+    }
+
+    impl PluginCaller for Knowledge {
+        fn call_plugin(
+            &self,
+            _: &str,
+            _: &str,
+            _: Value,
+        ) -> BoxFuture<'static, std::result::Result<Value, String>> {
+            Box::pin(async { Err("unused".into()) })
+        }
+
+        fn ask_reply_source(
+            &self,
+            _plugin: &str,
+            _source: &str,
+            ask: Value,
+            _deadline: std::time::Instant,
+        ) -> BoxFuture<'static, std::result::Result<Value, AskError>> {
+            self.asks.lock().unwrap().push(ask);
+            let reply = self.reply.clone();
+            Box::pin(async move { Ok(reply) })
+        }
+
+        fn reply_sources(&self) -> Vec<ReplySourceInfo> {
+            vec![ReplySourceInfo {
+                plugin: "knowledge".into(),
+                source: "notes".into(),
+                name: "Knowledge".into(),
+                private: Some(false),
+                install: "1795000000@1.0.0".into(),
+            }]
+        }
+    }
+
+    /// Installs Knowledge answering `reply`, with the layer list: the built-in layer, Knowledge
+    /// and Your messages, all on.
+    fn knowledge_layer(core: &Core, reply: Value) -> Arc<Knowledge> {
+        let k = Arc::new(Knowledge {
+            reply,
+            asks: Mutex::new(Vec::new()),
+        });
+        core.set_plugin_caller(k.clone());
+        put(
+            core,
+            local(
+                "layers",
+                KIND_VOICE_LAYERS,
+                json!({"layers": [
+                    {"key": "builtin", "on": true},
+                    {"key": "source", "plugin": "knowledge", "source": "notes", "name": "Knowledge",
+                        "on": true, "install": "1795000000@1.0.0", "private": false,
+                        "useFor": "organisation"},
+                    {"key": "examples", "on": true},
+                ], "seen": true}),
+            ),
+        );
+        k
+    }
+
+    /// The Reply skill pack in the data folder, with a `strict` playbook: 0.99, single.
+    fn strict_pack(core: &Core) {
+        let pack = scaffold_standalone_pack(&core.paths.data, None, false).unwrap();
+        std::fs::write(
+            pack.root.join("playbooks/strict.md"),
+            "---\nname: Strict\naudience: Everyone\nlanguage: en\ndelivery: single\nconfidence_threshold: 0.99\n---\n# Strict\n\n- Be exact.\n",
+        )
+        .unwrap();
+    }
+
+    /// Sam writes in Teams and starts an `auto_confident` reply workflow reading `read`.
+    async fn sam_workflow(core: &Arc<Core>, read: Value) {
+        save(
+            core,
+            json!({"id": "auto-sam", "name": "Answer Sam", "enabled": true,
+                "trigger": {"kind": "event", "event": "chat_from", "senders": ["Sam Okafor"]},
+                "read": read, "prompt": "Reply concisely.",
+                "deliver": {"writeReplyMode": "auto_confident"}}),
+        )
+        .await;
+        core.automations_after_sync().unwrap();
+        put(
+            core,
+            sam_chat("c-sam", BASE + 10, "When can you share the report?"),
+        );
+        core.automations_after_sync().unwrap();
+        assert_eq!(jobs_of(core, "automation_run").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn automation_gate_ignores_named_playbook() {
+        let dir = tempfile::tempdir().unwrap();
+        let reply = answer(
+            json!({"title": "Answered Sam", "summary_markdown": "Sam asked about the report.",
+                "items": [], "draft": "The report is ready on Friday.\nI will send the link.",
+                "confidence": 0.9, "riskFlags": [], "playbookUsed": "strict",
+                "citations": [{"source": "Reply skill (folder)", "title": "strict"},
+                    {"source": "Knowledge", "title": "Not offered"}]}),
+            "claude-haiku-4-5",
+            900,
+            0.003,
+        );
+        let fake = Arc::new(FakeRunner::new(vec![Ok(reply)]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed_sending(&core).await;
+        strict_pack(&core);
+        sam_workflow(&core, json!({"triggerConversation": true})).await;
+        graph.answer(SAM_CHECK, json!({"value": []}));
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        // The playbook was offered, and the model named it.
+        let voice = fake.calls()[0].input["voice"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        assert!(voice.contains("<playbook id=\"strict\""), "{voice}");
+        // 0.90 sent past the workflow's own 0.85, as one message: the playbook's 0.99 and
+        // delivery never reach the gate.
+        let posts = core.sent_graph_posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].body["body"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("I will send the link."));
+        let activity = twin_records(&core, KIND_TWIN_ACTIVITY);
+        assert_eq!(activity[0].data["outcome"], "auto_sent");
+        assert_eq!(activity[0].data["playbookUsed"], "workflow");
+        // The run records the offered citations and the voice, with the playbook the model named.
+        let run = &runs(&core)[0];
+        assert_eq!(
+            run.data["citations"],
+            json!([{"source": "Reply skill (folder)", "title": "strict"}]),
+            "{}",
+            run.data
+        );
+        assert_eq!(run.data["provenance"]["voice"]["playbook"], "strict");
+        assert_eq!(
+            activity[0].data["provenance"]["voice"],
+            run.data["provenance"]["voice"]
+        );
+    }
+
+    #[tokio::test]
+    async fn automation_never_list_phrase_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let reply = answer(
+            json!({"title": "Answered Sam", "summary_markdown": "Sam asked about the report.",
+                "items": [], "draft": "Kindly note the report is ready on Friday.",
+                "confidence": 0.95, "riskFlags": []}),
+            "claude-haiku-4-5",
+            900,
+            0.003,
+        );
+        let fake = Arc::new(FakeRunner::new(vec![Ok(reply)]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake, ready(), graph.clone());
+        seed_sending(&core).await;
+        knowledge_layer(&core, json!({"style": "Short.", "never": ["kindly"]}));
+        sam_workflow(&core, json!({"triggerConversation": true})).await;
+        graph.answer(SAM_CHECK, json!({"value": []}));
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        assert!(core.sent_graph_posts().is_empty());
+        let approvals = twin_records(&core, KIND_TWIN_APPROVAL);
+        assert_eq!(approvals.len(), 1);
+        assert_eq!(
+            approvals[0].data["holdReason"],
+            "Risk flags: never_phrase:kindly"
+        );
+        assert_eq!(
+            approvals[0].data["provenance"]["voice"]["flagged"],
+            json!(["kindly"])
+        );
+    }
+
+    #[tokio::test]
+    async fn reply_automation_with_vault_mounts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(sam_answer(Some(0.5)))]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed_sending(&core).await;
+        strict_pack(&core);
+        let extra = tempfile::tempdir().unwrap();
+        sam_workflow(
+            &core,
+            json!({"triggerConversation": true, "knowledgeVault": true,
+                "extraRefDirs": [extra.path().to_string_lossy()]}),
+        )
+        .await;
+        graph.answer(SAM_CHECK, json!({"value": []}));
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        let spec = &fake.calls()[0];
+        assert!(spec.folder.is_none(), "a reply automation mounts nothing");
+        assert_eq!(spec.system, AUTOMATION_SYSTEM);
+        assert!(spec.input.get("twin").is_none() && spec.input.get("kbHits").is_none());
+        let voice = spec.input["voice"]
+            .as_str()
+            .expect("the input carries <voice>");
+        assert!(
+            voice.contains("<layer plugin=\"Reply skill (folder)\""),
+            "the built-in layer is asked: {voice}"
+        );
+    }
+
+    #[tokio::test]
+    async fn report_automation_keeps_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = answer(
+            json!({"title": "Daily plan", "subtitle": "Today", "kpis": [],
+                "sections": [{"heading": "Today", "bodyMarkdown": "A quiet day."}],
+                "linkedEvents": [], "suggestedTasks": []}),
+            "claude-sonnet-4-5",
+            900,
+            0.003,
+        );
+        let fake = Arc::new(FakeRunner::new(vec![Ok(report)]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        strict_pack(&core);
+        knowledge_layer(&core, json!({"style": "Short."}));
+        save(
+            &core,
+            json!({"id": "auto-report", "name": "Daily plan", "enabled": true, "category": "daily",
+                "trigger": {"kind": "manual"}, "read": {"calendarToday": true, "knowledgeVault": true},
+                "prompt": "Plan my day.", "ai": {},
+                "deliver": {"report": true, "today": true}}),
+        )
+        .await;
+        run_now(&core, "auto-report").await;
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        let spec = &fake.calls()[0];
+        assert!(
+            spec.folder.is_some(),
+            "a report automation keeps its folder"
+        );
+        assert_eq!(spec.system, prompts::REPORT_WORKFLOW_SYSTEM);
+        assert!(spec.input.get("voice").is_none(), "{}", spec.input);
+    }
+
+    #[tokio::test]
+    async fn post_without_trigger_asks_person_null() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(team_answer())]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed_sending(&core).await;
+        let k = knowledge_layer(&core, json!({"style": "Short."}));
+        save(&core, team_post("auto_confident")).await;
+        graph.answer(TEAM_CHECK, json!({"value": []}));
+        run_now(&core, "auto-post").await;
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        let asks = k.asks.lock().unwrap().clone();
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        let ask = &asks[0];
+        assert_eq!(ask["purpose"], "automation");
+        assert_eq!(ask["playbook"], "auto");
+        assert!(ask["person"].is_null(), "{ask}");
+        assert_eq!(ask["channel"], "chat");
+        assert_eq!(ask["chat"]["id"], "19:team");
+        assert!(
+            ask["text"].as_str().unwrap().contains("Post the digest."),
+            "{ask}"
+        );
+        assert!(fake.calls()[0].input["voice"]
+            .as_str()
+            .is_some_and(|v| v.contains("Short.")));
+        let run = &runs(&core)[0];
+        assert_eq!(
+            run.data["provenance"]["voice"]["examples"], 0,
+            "{}",
+            run.data
+        );
     }
 }

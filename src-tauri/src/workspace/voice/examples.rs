@@ -98,10 +98,6 @@ pub(in crate::workspace) fn audience_for_reply(
 
 /// The audience of a post to `post_target` (`channel:...` or `chat:...`): a channel is wider;
 /// a chat's type is not known from the target, so it is unknown. Neither gets examples.
-#[allow(
-    dead_code,
-    reason = "post automations read it once they assemble a voice"
-)]
 pub fn audience_for_post(post_target: &str) -> Audience {
     if post_target.starts_with("channel:") {
         Audience::Wider
