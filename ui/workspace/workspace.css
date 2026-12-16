@@ -1123,11 +1123,11 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-bubble.ws-mine{background:var(--ws-card-2)}
 .ws-bubble-head{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:12px}
 .ws-bubble-head time{margin-left:auto;color:var(--ws-faint);font-size:11px}
-.ws-bubble-body{font-family:var(--font-sans);font-size:12px;line-height:18px;color:var(--ws-text-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.ws-bubble-body{font-family:var(--font-sans);font-size:13px;line-height:20px;color:var(--ws-text-2);white-space:pre-wrap;overflow-wrap:anywhere}
 /* An Outlook message's own HTML (mail-frame.js): a borderless frame its document sizes. Its
    color-scheme is the page's, so the frame stays transparent over the bubble. */
 .ws-bubble-html{white-space:normal}
-.ws-mail-frame{display:block;width:100%;min-height:18px;border:0;background:transparent}
+.ws-mail-frame{display:block;width:100%;min-height:20px;border:0;background:transparent}
 .dark .ws-mail-frame{color-scheme:dark}
 .light .ws-mail-frame{color-scheme:light}
 .ws-bubble-note{display:flex;align-items:center;gap:6px;margin:6px 0 0;font-size:12px;line-height:16px;color:var(--ws-muted)}

@@ -65,9 +65,9 @@ test('the message frame draws text smoothed like the app, not heavier', () => {
   assert.match(mailDocument('<p>Hi</p>', {}), /-webkit-font-smoothing:antialiased/);
 });
 
-test('a message is drawn at the list previews\' size, whatever size and font the sender set', () => {
+test('a message is drawn at one size, whatever size and font the sender set', () => {
   const doc = mailDocument('<div style="font-size:12pt;font-family:Aptos">Hi</div>', {});
-  assert.match(doc, /body\{[^}]*font-size:12px;line-height:18px/);
+  assert.match(doc, /body\{[^}]*font-size:13px;line-height:20px/);
   assert.match(doc, /body :not\(h1,h2,h3,h4,h5,h6,pre,code,pre \*\)\{font-size:inherit!important;line-height:inherit!important;font-family:inherit!important\}/);
 });
 
@@ -164,7 +164,7 @@ test('message frames are written, sized to their document, and fall back when th
   const frame = (key, { throws = false, height = 120 } = {}) => {
     const written = [];
     const listeners = [];
-    const doc = { open() { written.length = 0; }, write(s) { if (throws) throw new Error('blocked'); written.push(s); }, close() {}, documentElement: { scrollHeight: height } };
+    const doc = { open() { written.length = 0; }, write(s) { if (throws) throw new Error('blocked'); written.push(s); }, close() {}, documentElement: { scrollHeight: 150 }, body: { rect: height, getBoundingClientRect() { return { height: this.rect }; } } };
     return { dataset: { mailFrame: key }, style: {}, contentDocument: doc, written, listeners, addEventListener: (type, fn) => listeners.push(type) };
   };
   const ok = frame('m1|v1');
@@ -181,7 +181,7 @@ test('message frames are written, sized to their document, and fall back when th
   assert.equal(none.written.length, 0, 'a frame without HTML is left alone');
   // Its height is kept for the next drawing of the page, and follows its document.
   assert.match(mailFrame('m1|v1'), /style="height:120px"/);
-  ok.contentDocument.documentElement.scrollHeight = 80;
+  ok.contentDocument.body.rect = 80;
   refitMailFrames(root);
-  assert.equal(ok.style.height, '80px');
+  assert.equal(ok.style.height, '80px', 'a short message is sized to itself, not to the frame\'s first 150px');
 });

@@ -29,7 +29,7 @@ const heights = new Map();
 /** A frame for the message whose text key is `key`; {@link fillMailFrames} writes it. */
 export function mailFrame(key) {
   const height = heights.get(key);
-  return `<iframe class="ws-mail-frame" data-mail-frame="${e(key)}" sandbox="${MAIL_FRAME_SANDBOX}" title="Message" referrerpolicy="no-referrer"${height ? ` style="height:${height}px"` : ''}></iframe>`;
+  return `<iframe class="ws-mail-frame" data-mail-frame="${e(key)}" sandbox="${MAIL_FRAME_SANDBOX}" aria-label="Message" referrerpolicy="no-referrer"${height ? ` style="height:${height}px"` : ''}></iframe>`;
 }
 
 /** A value for the frame's style sheet: nothing that could end a rule or the sheet. */
@@ -65,7 +65,8 @@ html.dark a,html.dark a *{color:${css(look.link) || '#7FB6FF'}!important}` : '';
     + `<style>${look.fontUrl ? `@font-face{font-family:Geist;src:url("${css(look.fontUrl).replace(/"/g, '')}") format('truetype');font-weight:100 900}` : ''}
 html{overflow-x:auto;overflow-y:hidden;color-scheme:${look.dark ? 'dark' : 'light'}}
 html,body{margin:0;padding:0;background:transparent;-webkit-font-smoothing:antialiased}
-body{font-family:${css(look.font) || 'Arial, Helvetica, sans-serif'};font-size:12px;line-height:18px;color:${css(look.color) || 'inherit'};overflow-wrap:anywhere}
+body{display:flow-root}
+body{font-family:${css(look.font) || 'Arial, Helvetica, sans-serif'};font-size:13px;line-height:20px;color:${css(look.color) || 'inherit'};overflow-wrap:anywhere}
 p{margin:0}
 body :not(h1,h2,h3,h4,h5,h6,pre,code,pre *){font-size:inherit!important;line-height:inherit!important;font-family:inherit!important}
 a{color:${css(look.link) || '#007AFF'}}
@@ -78,21 +79,32 @@ h1,h2,h3,h4,h5,h6{margin:8px 0 4px;line-height:1.3}${dark}
 </style></head><body>${html}</body></html>`;
 }
 
-/** Sets `frame`'s height to its document's, and remembers it. */
+/**
+ * Sets `frame`'s height to its message's, and remembers it. The message's own box is measured
+ * (the body, a flow root so its first and last margins count), never the document's scroll
+ * height: that is at least the frame's, and WebKit resizes a frame's view only on the page's
+ * next layout, so a short message in a frame still at its first height (150px) read as 150px.
+ */
 function fit(frame) {
-  const doc = frame.contentDocument;
-  if (!doc?.documentElement) return;
-  // A document is never shorter than its frame: measured at no height, so it can also shrink.
-  const before = frame.style.height;
-  frame.style.height = '0px';
-  const height = Math.ceil(doc.documentElement.scrollHeight || 0);
-  if (!height) {
-    frame.style.height = before;
-    return;
-  }
+  const body = frame.contentDocument?.body;
+  if (!body) return;
+  const height = Math.ceil(body.getBoundingClientRect().height || 0);
+  if (!height) return;
   heights.set(frame.dataset.mailFrame, height);
   frame.style.height = `${height}px`;
 }
+
+/** Measures a frame again when its width changes (the pane resized, a panel opened beside it). */
+const widthWatch = typeof ResizeObserver === 'function'
+  ? new ResizeObserver(entries => {
+    for (const entry of entries) {
+      const width = Math.round(entry.contentRect.width);
+      if (entry.target.dataset.mailWidth === String(width)) continue;
+      entry.target.dataset.mailWidth = String(width);
+      fit(entry.target);
+    }
+  })
+  : null;
 
 /**
  * Writes each message frame under `root` whose HTML `htmlOf(key)` gives, and sizes it to its
@@ -112,6 +124,7 @@ export function fillMailFrames(root, htmlOf, look = readLook()) {
       doc.write(mailDocument(html, look));
       doc.close();
       fit(frame);
+      widthWatch?.observe(frame);
       frame.addEventListener('load', () => fit(frame), { once: true });
       doc.fonts?.ready?.then(() => fit(frame), () => {});
     } catch {
