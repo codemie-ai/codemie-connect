@@ -5,6 +5,10 @@ export { activeWorkspace as active };
 
 export const records = (s, kind) => s.records.filter(r => r.kind === kind);
 
+/** Whether a plugin turned Connect feature `id` on (native `Core::feature_active`): the window
+ *  asks the snapshot's `features`, never the installed plugins. */
+export const featureOn = (state, id) => !!state?.snapshot?.features?.includes(id);
+
 export const LANES = [
   ['reply', 'Needs reply'],
   ['critical', 'Critical'],

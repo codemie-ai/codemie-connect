@@ -105,6 +105,16 @@ pub struct Display {
     pub tooltip: String,
 }
 
+/// The tooltip with what the recorder is doing first (`recording::tray::tray_tooltip`):
+/// "CodeMie Connect: ● Recording · Weekly sync · since 10:02 · 3 need you".
+pub fn tooltip_with(d: &Display, recording: Option<&str>) -> String {
+    match (recording, &d.title) {
+        (None, _) => d.tooltip.clone(),
+        (Some(r), None) => r.to_string(),
+        (Some(r), Some(_)) => format!("{r} · {}", d.tooltip),
+    }
+}
+
 /// The tray text for `total`: nothing at zero or with the count switched off, "99+" above 99.
 pub fn display(total: u32, s: &MenuBarSettings) -> Display {
     if !s.show || total == 0 {
@@ -199,10 +209,20 @@ impl Core {
 
     /// Puts the total on the tray, only when the text changed since the tray last took it. Text
     /// the tray did not take (not built yet, a failed set) is not remembered, so the next round
-    /// tries again.
-    fn render_menu_bar(&self) -> Result<()> {
-        let next = self.menu_bar_display()?;
+    /// tries again. The tooltip says what the recorder is doing first. The recount and the
+    /// recorder's tray thread both draw here, so the text is read inside `menu_bar_shown`: the
+    /// last to draw has read the newest state. Nothing waits on `menu_bar_shown` while holding
+    /// the repository, the count or `tray_tip`.
+    pub(super) fn render_menu_bar(&self) -> Result<()> {
         let mut shown = self.menu_bar_shown.lock().map_err(|_| poisoned())?;
+        let mut next = self.menu_bar_display()?;
+        let recording = self
+            .recorder
+            .tray_tip
+            .lock()
+            .map_err(|_| poisoned())?
+            .clone();
+        next.tooltip = tooltip_with(&next, recording.as_deref());
         if shown.as_ref() == Some(&next) {
             return Ok(());
         }
@@ -350,6 +370,20 @@ mod tests {
                 title: None,
                 tooltip: "CodeMie Connect".into()
             }
+        );
+    }
+
+    #[test]
+    fn the_tooltip_says_what_the_recorder_does_before_the_count() {
+        let rec = "CodeMie Connect: ● Recording · Weekly sync · since 10:02";
+        let count = display(3, &settings(true, &[]));
+        let none = display(0, &settings(true, &[]));
+        assert_eq!(tooltip_with(&count, None), "3 need you");
+        assert_eq!(tooltip_with(&none, None), "CodeMie Connect");
+        assert_eq!(tooltip_with(&none, Some(rec)), rec);
+        assert_eq!(
+            tooltip_with(&count, Some(rec)),
+            format!("{rec} · 3 need you")
         );
     }
 

@@ -833,6 +833,8 @@ struct InstalledView {
     update: Option<String>,
     /// Set when its files can't be read.
     problem: Option<String>,
+    /// The Connect features it turns on, by name.
+    turns_on: Vec<super::features::TurnsOn>,
     #[serde(flatten)]
     extras: Extras,
 }
@@ -887,6 +889,10 @@ fn view_of(paths: &PluginPaths, reg: &Registry, id: &str) -> Result<InstalledVie
         problem: manifest
             .is_none()
             .then(|| "Its files can’t be read. Remove it and install it again.".to_string()),
+        turns_on: manifest
+            .as_ref()
+            .map(super::features::row)
+            .unwrap_or_default(),
         extras: extras::extras(paths, id, p, manifest.as_ref()),
     })
 }
@@ -1363,7 +1369,7 @@ mod tests {
         assert_eq!(catalog["market"]["ready"], false);
         assert_eq!(catalog["plugins"], json!([]));
         let markets = run("market_remove", json!({"market": "local"})).unwrap();
-        assert_eq!(markets.as_array().unwrap().len(), 1);
+        assert_eq!(markets.as_array().unwrap().len(), 2);
         // An unreadable list says so in every request, until it is reset.
         std::fs::write(env.paths.registry(), "{").unwrap();
         assert_eq!(
@@ -1379,7 +1385,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            1
+            2
         );
     }
 

@@ -17,7 +17,7 @@ use crate::workspace::Core;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -140,6 +140,13 @@ impl crate::workspace::plugin_data::PluginCaller for ManagerCaller {
         };
         let plugin = plugin.to_string();
         Box::pin(async move { manager.list_playbooks(&plugin, deadline).await })
+    }
+
+    fn features(&self) -> BTreeSet<String> {
+        self.0
+            .upgrade()
+            .map(|manager| manager.features())
+            .unwrap_or_default()
     }
 }
 
@@ -366,6 +373,12 @@ impl PluginManager {
                     .collect()
             })
             .map_err(|e| e.message)
+    }
+
+    /// The Connect features plugins turn on: those of plugins installed, on and agreed to
+    /// (`features::active`).
+    pub fn features(&self) -> BTreeSet<String> {
+        super::features::active(&self.paths, env!("CARGO_PKG_VERSION"))
     }
 
     /// The ids of the loaded plugins.
@@ -821,6 +834,7 @@ struct ReloadAsked(Arc<PluginManager>);
 impl Drop for ReloadAsked {
     fn drop(&mut self) {
         self.0.reloads.send_modify(|n| *n = n.saturating_sub(1));
+        self.0.core.plugins_changed();
         self.0.core.emit(RELOADED_EVENT);
     }
 }

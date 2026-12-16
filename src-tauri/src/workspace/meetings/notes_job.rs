@@ -11,9 +11,11 @@ use super::notes::{self, NotesOutput, NotesRequest, RunInfo, TaskContext};
 use super::record::*;
 use super::rules::{self, Rule};
 use super::save::save_transcript;
+use super::sources::{self, Source};
 use super::templates::{self, Template};
 use crate::ai::command::RunSpec;
 use crate::ai::stream::AiError;
+use crate::recording::settings::Both;
 use crate::workspace::{
     ai::wire_name, ai_jobs::stored_job, graph, models::*, new_job, prompts, repository::Repository,
     tasks, Core,
@@ -122,6 +124,11 @@ fn read_skill(t: &Template) -> Result<String> {
     Ok(text)
 }
 
+/// Settings › Recording › When both exist.
+fn s_both(s: &Settings) -> Both {
+    s.meetings.recording.both
+}
+
 /// `n thing` or `n things`.
 fn plural(n: usize, thing: &str) -> String {
     if n == 1 {
@@ -211,6 +218,9 @@ thread_local! {
 struct Finished {
     out: NotesOutput,
     segments: Vec<super::vtt::Segment>,
+    /// The transcript used, for a meeting with a recording; and what it held.
+    source: Option<Source>,
+    source_note: Option<String>,
     cut: bool,
     profile: String,
     model: Option<String>,
@@ -225,6 +235,8 @@ struct Plan {
     wishes: String,
     auto: bool,
     workspace: String,
+    /// The transcript asked for (`source`); none: the default.
+    source: Option<Source>,
 }
 
 /// What happens with Knowledge (`obsidian`) after `save_notes` drops all workspace locks.
@@ -336,6 +348,7 @@ impl Core {
                 .to_string(),
             auto: job.payload["auto"] == true,
             workspace,
+            source: job.payload["source"].as_str().and_then(Source::parse),
         })
     }
 
@@ -368,7 +381,13 @@ impl Core {
             let (m, event, _) = self.current(&r, c, id)?;
             (m, event, r.settings()?)
         };
-        if !saved(m.state) {
+        // Without the recording feature a meeting reads as today: its Teams transcript only.
+        let recorded = sources::has_ready(&m) && self.feature_active("recording");
+        if !recorded && sources::only_recorded(&m) {
+            // Queued while Meeting Recorder was on: it has no Teams transcript to read.
+            return Err(notes_need_recorder().into());
+        }
+        if !saved(m.state) && !recorded {
             return Err(no_transcript().into());
         }
         let dir = m
@@ -377,10 +396,47 @@ impl Core {
             .map(PathBuf::from)
             .filter(|d| d.is_dir())
             .ok_or_else(folder_missing)?;
-        let segments = read_segments(&dir)?;
+        let (segments, source, source_note) = if recorded {
+            let teams = sources::teams_segments(&dir);
+            let both = !teams.is_empty();
+            let wanted = plan.source.unwrap_or(match (both, s_both(&settings)) {
+                (true, Both::TeamsFirst) => Source::Teams,
+                _ => Source::Combined,
+            });
+            let (lines, used, note) =
+                sources::lines_of(&m, &teams, &sources::parts(&dir, &m), wanted);
+            let segments = if used == Source::Teams {
+                teams
+            } else {
+                sources::to_segments(&lines)
+            };
+            if used == Source::Combined {
+                let md = super::vtt::transcript_md(&m.title, &[], &segments);
+                if folder::write_file(&dir.join("transcript.combined.md"), md.as_bytes()).is_err() {
+                    log::warn!("meetings: transcript.combined.md wasn't written");
+                }
+            }
+            (segments, Some(used), note)
+        } else {
+            (read_segments(&dir)?, None, None)
+        };
         if segments.is_empty() {
             return Err(no_transcript().into());
         }
+        let board: Vec<Value> = if plan.find_tasks && recorded {
+            self.repo()?
+                .local_records(&plan.workspace, tasks::KIND)?
+                .into_iter()
+                .filter(|task| task.data["meetingId"] == id)
+                .map(|task| {
+                    let mut body = task.data;
+                    body["id"] = task.id.into();
+                    body
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let skill = if t.kind == "skill" {
             Some(read_skill(t)?)
         } else {
@@ -423,6 +479,9 @@ impl Core {
             wishes: &plan.wishes,
             settings: s,
             find_tasks: plan.find_tasks,
+            source: source.unwrap_or_default(),
+            board: &board,
+            recorded,
         });
         let spec = RunSpec {
             purpose: wire_name(Purpose::Meeting),
@@ -474,7 +533,13 @@ impl Core {
                     .unwrap_or_default()
             ),
             format!(
-                "Transcript: {}{}",
+                "Transcript: {}{}{}",
+                match source {
+                    Some(Source::Combined) => "Best of both, ",
+                    Some(Source::Recording) => "your recording, ",
+                    Some(Source::Teams) => "Teams, ",
+                    None => "",
+                },
                 plural(lines, "line"),
                 if cut {
                     format!(", {} (the notes say so)", notes::CUT_NOTE.to_lowercase())
@@ -510,6 +575,8 @@ impl Core {
             Finished {
                 out,
                 segments,
+                source,
+                source_note,
                 cut,
                 profile: profile.id.clone(),
                 model,
@@ -536,6 +603,8 @@ impl Core {
         let Finished {
             out,
             segments,
+            source: used,
+            source_note,
             cut,
             profile,
             model,
@@ -558,12 +627,33 @@ impl Core {
             r.local_records(&plan.workspace, tasks::KIND)?
                 .into_iter()
                 .filter(|task| task.data["meetingId"] == id)
-                .map(|task| task.data)
+                .map(|task| {
+                    let mut body = task.data;
+                    body["id"] = task.id.into();
+                    body
+                })
                 .collect()
         } else {
             Vec::new()
         };
-        let on_board: HashSet<u64> = existing.iter().filter_map(|t| t["line"].as_u64()).collect();
+        // A deleted task the person brought back (Undo) is no longer kept out.
+        m.removed_titles.retain(|title| {
+            !existing
+                .iter()
+                .any(|t| t["text"].as_str().map(str::trim) == Some(title.as_str()))
+        });
+        // Lines are a transcript's: only Teams tasks' lines meet the deleted Teams lines. A
+        // recording's line counts while it still holds what its task quotes.
+        let recorded = sources::has_ready(&m) && self.feature_active("recording");
+        let run_source = used.unwrap_or_default();
+        let lines_of = |source: Source| -> HashSet<u64> {
+            existing
+                .iter()
+                .filter(|t| t["source"].as_str().unwrap_or("teams") == source.as_str())
+                .filter_map(|t| notes::held_line(t, source, &segments))
+                .collect()
+        };
+        let on_board = lines_of(Source::Teams);
         let removed: HashSet<u64> = m
             .removed_lines
             .iter()
@@ -584,11 +674,14 @@ impl Core {
                     people: &people,
                     me: &me,
                     settings: &settings.meetings,
+                    source: run_source,
+                    removed_titles: &m.removed_titles,
+                    recorded,
                 },
                 &known,
             )
         } else {
-            Vec::new()
+            notes::FoundTasks::default()
         };
         let history_taken = docs::history_taken(&dir, &m);
         let change = notes::apply(
@@ -605,6 +698,8 @@ impl Core {
                 model,
                 wishes: Some(plan.wishes.clone()).filter(|w| !w.is_empty()),
                 history_taken,
+                source: used.map(|s| s.as_str().to_string()),
+                source_note,
             },
         );
         // Whether the main document is being replaced (plugins hear `rewritten`).
@@ -627,7 +722,22 @@ impl Core {
         }
         log.extend(change.log.iter().cloned());
         let mut added = 0;
-        for body in &found {
+        let mut matched = 0;
+        for (task, evidence) in &found.matched {
+            let Some(old) = existing.iter().find(|t| t["id"] == task.as_str()) else {
+                continue;
+            };
+            let mut list = old["evidence"].as_array().cloned().unwrap_or_default();
+            if !list.contains(evidence) {
+                list.push(evidence.clone());
+            }
+            let body = json!({"id": task, "evidence": list});
+            match tasks::task_save(&mut r, &plan.workspace, &body, now()) {
+                Ok(_) => matched += 1,
+                Err(e) => log::warn!("meetings: a matched task kept no evidence: {}", e.code),
+            }
+        }
+        for body in &found.new {
             match tasks::task_save(&mut r, &plan.workspace, body, now()) {
                 Ok(_) => added += 1,
                 Err(e) => {
@@ -636,12 +746,17 @@ impl Core {
                 }
             }
         }
-        r.commit_job_record(&stored, &record_of(c, &source, &m).map_err(written)?)
-            .map_err(written)?;
+        let record = record_of(&r, c, &source, &m).map_err(written)?;
+        r.commit_job_record(&stored, &record).map_err(written)?;
         if plan.find_tasks {
             let asked: HashSet<u64> = out.tasks.iter().map(|t| t.line as u64).collect();
-            let kept = asked.intersection(&on_board).count();
-            let left_out = asked.intersection(&removed).count();
+            // Counted against this run's own transcript: a line of another source is another line.
+            let kept = asked.intersection(&lines_of(run_source)).count();
+            let left_out = if run_source == Source::Teams {
+                asked.intersection(&removed).count()
+            } else {
+                0
+            };
             let mut said = Vec::new();
             if added > 0 {
                 said.push(new_tasks(added, settings.meetings.review));
@@ -659,6 +774,12 @@ impl Core {
                 said.push("none found".into());
             }
             log.push(format!("Tasks: {}", said.join(", ")));
+            if matched > 0 {
+                log.push(format!(
+                    "Matched {} already on your board; not added again.",
+                    plural(matched, "task")
+                ));
+            }
         }
         append_run_log(&dir, &log);
         if plan.auto {
@@ -973,7 +1094,7 @@ impl Core {
         let _w = self.meeting_lock();
         let queued = self.repo().and_then(|mut r| {
             let (m, event, _) = self.current(&r, c, id)?;
-            let auto = AutoNotes::read(&r, c, &r.jobs()?)?;
+            let auto = AutoNotes::read(&r, c, &r.jobs()?, self.feature_active("recording"))?;
             auto.queue(&mut r, &m, event.as_ref(), now())
         });
         if let Err(e) = queued {
@@ -992,11 +1113,18 @@ pub(super) struct AutoNotes {
     noted: std::collections::HashSet<String>,
     connection: String,
     policy: Value,
+    /// The recording feature is on: recorded meetings get notes from their recording too.
+    recording: bool,
 }
 
 impl AutoNotes {
     /// Reads the rules, templates and settings; `jobs` are the jobs there are now.
-    pub(super) fn read(r: &Repository, c: &Connection, jobs: &[Job]) -> Result<Self> {
+    pub(super) fn read(
+        r: &Repository,
+        c: &Connection,
+        jobs: &[Job],
+        recording: bool,
+    ) -> Result<Self> {
         let mut rules: Vec<Rule> = r
             .local_records(PERSONAL, rules::KIND)?
             .iter()
@@ -1016,6 +1144,7 @@ impl AutoNotes {
                 .collect(),
             connection: c.id.clone(),
             policy: r.policy(Some(PERSONAL), Some(&c.id))?,
+            recording,
         })
     }
 
@@ -1028,12 +1157,66 @@ impl AutoNotes {
         event: Option<&Record>,
         now: i64,
     ) -> Result<bool> {
-        if self.noted.contains(&m.event_id) {
+        // Notes wait until every part is recorded and transcribed: notes from part 1 alone would
+        // never be made again.
+        if self.noted.contains(&m.event_id) || (self.recording && sources::settling(m)) {
             return Ok(false);
         }
         let data = event
             .map(|e| e.data.clone())
             .unwrap_or_else(|| json!({"title": m.title}));
+        if self.recording && sources::has_ready(m) {
+            // A recorded meeting: whether as a Teams meeting decides (its switch, a rule or the
+            // setting, two days at most, not a short call); when and from which transcript by
+            // [`auto_source`], Teams alone when Teams goes first.
+            let Some(mut source) = auto_source(m, now) else {
+                return Ok(false);
+            };
+            if source == Source::Combined && self.settings.recording.both == Both::TeamsFirst {
+                source = Source::Teams;
+            }
+            // A short call by the transcript the notes come from: Best of both by the longer.
+            let talk = || {
+                let dir = Path::new(m.folder.as_deref()?);
+                let recorded = || {
+                    let ms: i64 = sources::parts(dir, m)
+                        .iter()
+                        .flat_map(|(_, segments)| segments)
+                        .map(|x| (x.end_ms - x.start_ms).max(0))
+                        .sum();
+                    ms as f64 / 1000.0
+                };
+                let teams = || {
+                    read_segments(dir)
+                        .map(|segments| segments.iter().map(|s| (s.end - s.start).max(0.0)).sum())
+                        .unwrap_or(0.0)
+                };
+                Some(match source {
+                    Source::Recording => recorded(),
+                    Source::Teams => teams(),
+                    Source::Combined => recorded().max(teams()),
+                })
+            };
+            if !auto_wanted(m, &data, &self.rules, &self.settings, now, talk, false) {
+                return Ok(false);
+            }
+            let (t, why) =
+                templates::resolve(m, &data, &self.rules, &self.settings, &self.templates);
+            let steps = steps_for(false, &t.name, t.extract_tasks, folder_name(m).as_deref());
+            r.enqueue(&new_job(
+                "meeting_notes",
+                format!("meeting_notes:auto:{}", m.event_id),
+                Some(PERSONAL.into()),
+                Some(self.connection.clone()),
+                now,
+                self.policy.clone(),
+                json!({"meetingId": m.event_id, "title": m.title, "templateId": t.id,
+                    "notesKey": format!("{}:{}", m.event_id, t.id), "wishes": "",
+                    "findTasks": t.extract_tasks, "auto": true, "reason": why.to_json(),
+                    "source": source.as_str(), "step": null, "steps": steps}),
+            ))?;
+            return Ok(true);
+        }
         let talk = || {
             m.folder
                 .as_deref()
@@ -1061,6 +1244,22 @@ impl AutoNotes {
     }
 }
 
+/// The source of a recorded meeting's automatic notes now: none once it has notes, Best of both
+/// once Teams' transcript is saved, none while it may still come (`waitTeamsUntil`), else the
+/// recording.
+pub(super) fn auto_source(m: &MeetingRecord, now: i64) -> Option<Source> {
+    if !m.docs.is_empty() || !sources::has_ready(m) {
+        return None;
+    }
+    if m.state == MeetingState::Downloaded {
+        return Some(Source::Combined);
+    }
+    if m.wait_teams_until.is_some_and(|until| now < until) {
+        return None;
+    }
+    Some(Source::Recording)
+}
+
 /// Whether a meeting's notes are made by themselves now: its transcript is saved and it has no
 /// documents yet; it asks for them (its own switch, else the first matching rule or Settings ›
 /// Meetings › Make notes automatically). What the person asked for on the meeting follows the
@@ -1075,9 +1274,23 @@ pub(super) fn auto_due(
     now: i64,
     talk: impl FnOnce() -> Option<f64>,
 ) -> bool {
+    m.state == MeetingState::Downloaded && auto_wanted(m, event, rules, s, now, talk, true)
+}
+
+/// Whether a meeting asks for notes by themselves now (see [`auto_due`]); `wait`: not before
+/// `waitMin` after it ends (a recorded meeting's wait is [`auto_source`]'s).
+fn auto_wanted(
+    m: &MeetingRecord,
+    event: &Value,
+    rules: &[Rule],
+    s: &MeetingSettings,
+    now: i64,
+    talk: impl FnOnce() -> Option<f64>,
+    wait: bool,
+) -> bool {
     let start = graph::timestamp(&m.start);
     let end = graph::timestamp(&m.end);
-    if m.state != MeetingState::Downloaded || end <= 0 {
+    if end <= 0 {
         return false;
     }
     let (wanted, asked) = rules::auto_notes(m.auto, event, rules, s);
@@ -1087,7 +1300,7 @@ pub(super) fn auto_due(
     if asked {
         return true;
     }
-    if now - end >= AUTO_WINDOW || now < end + s.wait_min * 60 {
+    if now - end >= AUTO_WINDOW || (wait && now < end + s.wait_min * 60) {
         return false;
     }
     let length = (end - start) as f64;
@@ -1102,7 +1315,7 @@ mod tests {
 
     fn downloaded(minutes: i64, auto: Option<bool>) -> MeetingRecord {
         MeetingRecord {
-            title: "Philips sync".into(),
+            title: "Parnell sync".into(),
             start: rfc3339(END - minutes * 60),
             end: rfc3339(END),
             state: MeetingState::Downloaded,
@@ -1113,10 +1326,10 @@ mod tests {
 
     #[test]
     fn auto_notes_wait_skip_short_meetings_and_stop_after_two_days() {
-        let event = json!({"title": "Philips sync"});
+        let event = json!({"title": "Parnell sync"});
         let rule = Rule {
             id: "r".into(),
-            value: "philips".into(),
+            value: "parnell".into(),
             template: "meeting-notes".into(),
             auto_notes: true,
             ..Default::default()

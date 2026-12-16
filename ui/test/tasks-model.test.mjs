@@ -62,7 +62,7 @@ test('filters: I owe, owed to me, nobody named, person, meeting, overdue, this w
   // Search: the task, its owner's name and its meeting's title.
   assert.deepEqual(run({ q: 'legal' }), ['task-legal']);
   assert.deepEqual(run({ q: 'priya' }), ['commit-1', 'task-bug', 'task-pilot']);
-  assert.deepEqual(run({ q: 'philips' }), ['task-bug', 'task-demo', 'task-legal', 'task-names']);
+  assert.deepEqual(run({ q: 'parnell' }), ['task-bug', 'task-demo', 'task-legal', 'task-names']);
   // Combined: others' overdue tasks.
   assert.deepEqual(run({ who: 'others', due: 'overdue' }), ['task-legal']);
   // Counts per lane are the open tasks (to review, to do, in progress, waiting).

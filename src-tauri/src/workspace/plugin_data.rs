@@ -86,6 +86,11 @@ pub trait PluginCaller: Send + Sync {
     {
         Box::pin(async { Err(AskError::NotLoaded) })
     }
+
+    /// The Connect features plugins turn on (`plugins::features`).
+    fn features(&self) -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::new()
+    }
 }
 
 /// Why a reply-context ask got no answer.

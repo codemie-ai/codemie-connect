@@ -200,13 +200,13 @@
 
 - [ ] **Step 1: Write the failing tests.**
   - In `ui/test/markdown.test.mjs`:
-    - `renderMarkdown with front tags draws only the tags`: front matter `title`, `date` and `tags: [meeting, philips]` give the two `.ws-md-tag` and no `<dl>`.
+    - `renderMarkdown with front tags draws only the tags`: front matter `title`, `date` and `tags: [meeting, parnell]` give the two `.ws-md-tag` and no `<dl>`.
     - `renderMarkdown drops the first heading equal to the title`.
     - `renderMarkdown keeps a heading that is not the title, and text without front matter`.
     - `the default still draws the whole front matter`.
   - In `ui/test/workspace.test.mjs`:
     - `notes: one toolbar, no document chips, no One/Side by side switch`: `.ws-mtg-doctools` has the picker with `1 of 2`, `New summary` and `doc-copy`, and there is no `.ws-mtg-doctab` or `role="tablist"` labelled Documents.
-    - `notes: the document reads as a page`: with the Philips fixture's main document read, there is no `.ws-md-front`, the tags show, the title is not an `<h1>` in the page, and `.ws-mtg-docfoot` contains `Built-in template` and `You asked`.
+    - `notes: the document reads as a page`: with the Parnell fixture's main document read, there is no `.ws-md-front`, the tags show, the title is not an `<h1>` in the page, and `.ws-mtg-docfoot` contains `Built-in template` and `You asked`.
     - `tasks: "2 to review · 1 on the board", Accept only on tasks to review`: the heading text, two `Accept`, and none on the board task.
 - [ ] **Step 2: Run** `node --test ui/test/markdown.test.mjs ui/test/workspace.test.mjs`. Expected: the new tests FAIL.
 - [ ] **Step 3: Implement** `renderMarkdown`'s options, then `docToolbar`, `docPage`, `docFoot`, the `notesTab` layout and the `tasksTab` heading and chips, with the CSS. Compare mode keeps its two `docCard(..., {compare: true})` columns and their selects. The earlier-version bar and the edit conflict banner stay above the page.

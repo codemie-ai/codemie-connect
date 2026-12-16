@@ -145,7 +145,9 @@ impl Core {
                 &job.policy,
             )?;
             let (mut m, _, source) = self.current(&r, &c, &id)?;
-            if saved(m.state) || m.state == MeetingState::Available {
+            // Notes made from the recording alone don't stand for Teams' transcript.
+            let recording_only = m.transcript_ids.is_empty() && super::sources::has_ready(&m);
+            if (saved(m.state) && !recording_only) || m.state == MeetingState::Available {
                 let more = late
                     && saved(m.state)
                     && m.imported.is_none()
@@ -168,8 +170,15 @@ impl Core {
                 self.emit("workspace:changed");
                 return Ok("Teams has more of the transcript; saving it again".into());
             }
-            m.state = state;
-            m.error = error.clone();
+            // Notes made from the recording stay ready, with no error, until Teams' transcript is
+            // found; a refusal ends the look for it.
+            if recording_only && !m.docs.is_empty() && state != MeetingState::Available {
+                m.teams_blocked |= state == MeetingState::Blocked;
+                m.error = None;
+            } else {
+                m.state = state;
+                m.error = error.clone();
+            }
             m.checked_at = Some(now());
             // A check the catch-up queued: the meeting remembers the gap it fell in.
             let missed = &job.payload["missed"];
@@ -436,15 +445,21 @@ impl Core {
         }
         let me = self.me_alias(&t.c, &settings.meetings);
         vtt::map_speakers(&mut segments, &m.speakers, &people, &me);
-        let md = vtt::transcript_md(
-            &m.title,
-            &header_lines(&m, event.as_ref(), &settings.time_zone),
-            &segments,
-        );
+        let header = header_lines(&m, event.as_ref(), &settings.time_zone);
+        let md = vtt::transcript_md(&m.title, &header, &segments);
         let json = serde_json::to_string_pretty(&segments).map_err(storage)?;
         folder::write_file(&dir.join("segments.json"), json.as_bytes())
             .and_then(|_| folder::write_file(&dir.join("transcript.md"), md.as_bytes()))
             .map_err(|_| folder::meeting_unwritable(&dir))?;
+        if super::sources::has_ready(&m) {
+            // As after a download: transcript.md stays Best of both, keeping what only the
+            // recording heard (with Meeting Recorder off too); with it on, the recorded voices
+            // take the new name first.
+            if self.feature_active("recording") {
+                super::sources::rename_voices(&dir, &m, &segments);
+            }
+            super::sources::write_best(&dir, &m, &header);
+        }
         store(&mut *self.repo()?, &t.c, &source, &m)?;
         Ok(json!({"saved": true}))
     }
@@ -458,9 +473,11 @@ pub(super) enum Saving {
     Replace,
 }
 
-/// A transcript is in the folder already: saved before, or imported by the person.
+/// A transcript is in the folder already: saved before, or imported by the person. A meeting
+/// with only its recording's transcript still takes Teams'.
 fn kept(m: &MeetingRecord) -> bool {
-    saved(m.state) || m.imported.is_some()
+    let recording_only = m.transcript_ids.is_empty() && super::sources::has_ready(m);
+    (saved(m.state) && !recording_only) || m.imported.is_some()
 }
 
 /// Saves a meeting's Teams transcript into its meeting folder: lists this occurrence's
@@ -581,6 +598,32 @@ async fn fetch_and_write(
     m.state = after_save(&m);
     m.error = None;
     m.save_error = None;
+    let recorded = super::sources::has_ready(&m);
+    let recording = recorded && core.feature_active("recording");
+    if let Some(dir) = m
+        .folder
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|d| recorded && d.is_dir())
+    {
+        // Teams' transcript joins the recording: transcript.md is Best of both, with Meeting
+        // Recorder off too, as saved recorded text stays readable. With it on, the recorded
+        // voices are named again first.
+        if recording {
+            let teams = super::sources::teams_segments(&dir);
+            super::sources::rename_voices(&dir, &m, &teams);
+        }
+        let header = super::folder_files::header_lines(&m, event.as_ref(), &settings.time_zone);
+        super::sources::write_best(&dir, &m, &header);
+    }
+    if recording {
+        // Notes made from the recording alone offer a remake (never automatic).
+        let main = m.docs.iter().find(|d| Some(&d.id) == m.main.as_ref());
+        if main.is_some_and(|d| d.source.as_deref() == Some("recording")) {
+            m.teams_after_notes = true;
+        }
+        m.wait_teams_until = None;
+    }
     {
         let mut r = core.repo()?;
         r.validate_claim(c)?;

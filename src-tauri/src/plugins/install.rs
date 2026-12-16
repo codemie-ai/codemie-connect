@@ -83,8 +83,8 @@ fn checked_id(id: &str) -> Result<()> {
     }
 }
 
-/// Judges a manifest: its id is the catalog's, its Echo range includes Connect's, its sheet can
-/// be read, and no line blocks it. A refusal's message is the sentence the UI shows.
+/// Judges a manifest: its id is the catalog's, its Echo range includes Connect's, Connect has
+/// the features it turns on (`features::check`), its sheet can be read, and no line blocks it. A refusal's message is the sentence the UI shows.
 pub fn admit(m: &Manifest, id: &str) -> Result<Vec<SheetLine>> {
     if m.id != id {
         return Err(refused(
@@ -93,6 +93,8 @@ pub fn admit(m: &Manifest, id: &str) -> Result<Vec<SheetLine>> {
         ));
     }
     check_compat(m).map_err(|e| WorkspaceError::new("incompatible", sentence(e)))?;
+    super::features::check(m, env!("CARGO_PKG_VERSION"))
+        .map_err(|e| WorkspaceError::new("incompatible", sentence(e)))?;
     let lines = sheet(m).map_err(|e| refused(id, e))?;
     if let Some(why) = lines.iter().find_map(|l| match l.support {
         Support::Blocking(why) => Some(why),
@@ -979,7 +981,7 @@ mod tests {
         assert!(matches!(out, Outcome::Installed(ref id) if id == "hello"));
         let dir = env.paths.installed().join("hello/1.0.0");
         let files = [
-            "echo-plugin.json",
+            "plugin.json",
             "main.js",
             "client.js",
             "icon.svg",
@@ -1047,8 +1049,9 @@ mod tests {
             ("nope", "hello", "not_found"),
             ("local", "other", "not_found"),
             ("local", "../x", "invalid"),
-            // The built-in marketplace isn't fetched until the user asks.
+            // The built-in marketplaces aren't fetched until the user asks.
             ("onetest", "github", "not_fetched"),
+            ("codemie", "meeting-recorder", "not_fetched"),
         ] {
             let e = install(&env.paths, market, id, NOTHING).unwrap_err();
             assert_eq!(e.code, code, "{market} {id}");
@@ -1118,7 +1121,7 @@ mod tests {
             (
                 "other-id",
                 "refused",
-                "“other-id” can’t be installed: its echo-plugin.json names it “someone-else”.".into(),
+                "“other-id” can’t be installed: its plugin.json names it “someone-else”.".into(),
             ),
         ];
         if cfg!(unix) {
@@ -1500,11 +1503,7 @@ mod tests {
         install_shown(&env, "plain").unwrap();
         // A copy whose files no longer pass is not taken back; nor are an older version, a
         // folder that isn't a version, an empty plugin folder or a stray file.
-        fs::write(
-            env.paths.installed().join("plain/1.0.0/echo-plugin.json"),
-            "{",
-        )
-        .unwrap();
+        fs::write(env.paths.installed().join("plain/1.0.0/plugin.json"), "{").unwrap();
         testkit::write_plugin(&env.paths.installed().join("hello/0.9.0"), hello("0.9.0"));
         fs::create_dir_all(env.paths.installed().join("hello/notes")).unwrap();
         fs::create_dir_all(env.paths.installed().join("empty")).unwrap();
@@ -1546,7 +1545,7 @@ mod tests {
             );
         }
         let reg = Registry::load(&env.paths).unwrap();
-        assert_eq!(reg.markets.len(), 1, "the built-in marketplace only");
+        assert_eq!(reg.markets.len(), 2, "the built-in marketplaces only");
         let p = &reg.installed["hello"];
         assert!(!p.enabled && p.agreed.is_empty() && p.market.is_empty());
         assert_eq!(

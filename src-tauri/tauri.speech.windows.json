@@ -1,0 +1,33 @@
+{
+  "bundle": {
+    "resources": {
+      "../assets/windows/speech/nemo_speech_asr_c.dll": "speech/nemo_speech_asr_c.dll",
+      "../assets/windows/speech/nemo_speech_asr.dll": "speech/nemo_speech_asr.dll",
+      "../assets/windows/speech/nemo_speech_speechlm.dll": "speech/nemo_speech_speechlm.dll",
+      "../assets/windows/speech/llama.dll": "speech/llama.dll",
+      "../assets/windows/speech/llama-common.dll": "speech/llama-common.dll",
+      "../assets/windows/speech/ggml.dll": "speech/ggml.dll",
+      "../assets/windows/speech/ggml-base.dll": "speech/ggml-base.dll",
+      "../assets/windows/speech/ggml-cpu.dll": "speech/ggml-cpu.dll",
+      "../assets/windows/speech/ggml-vulkan.dll": "speech/ggml-vulkan.dll",
+      "../assets/windows/speech/msvcp140.dll": "speech/msvcp140.dll",
+      "../assets/windows/speech/vcruntime140.dll": "speech/vcruntime140.dll",
+      "../assets/windows/speech/vcruntime140_1.dll": "speech/vcruntime140_1.dll",
+      "../assets/windows/speech/vcomp140.dll": "speech/vcomp140.dll",
+      "../assets/windows/speech/cpu/nemo_speech_asr_c.dll": "speech/cpu/nemo_speech_asr_c.dll",
+      "../assets/windows/speech/cpu/nemo_speech_asr.dll": "speech/cpu/nemo_speech_asr.dll",
+      "../assets/windows/speech/cpu/nemo_speech_speechlm.dll": "speech/cpu/nemo_speech_speechlm.dll",
+      "../assets/windows/speech/cpu/llama.dll": "speech/cpu/llama.dll",
+      "../assets/windows/speech/cpu/llama-common.dll": "speech/cpu/llama-common.dll",
+      "../assets/windows/speech/cpu/ggml.dll": "speech/cpu/ggml.dll",
+      "../assets/windows/speech/cpu/ggml-base.dll": "speech/cpu/ggml-base.dll",
+      "../assets/windows/speech/cpu/ggml-cpu.dll": "speech/cpu/ggml-cpu.dll",
+      "../assets/windows/speech/cpu/msvcp140.dll": "speech/cpu/msvcp140.dll",
+      "../assets/windows/speech/cpu/vcruntime140.dll": "speech/cpu/vcruntime140.dll",
+      "../assets/windows/speech/cpu/vcruntime140_1.dll": "speech/cpu/vcruntime140_1.dll",
+      "../assets/windows/speech/cpu/vcomp140.dll": "speech/cpu/vcomp140.dll",
+      "../assets/windows/speech/licenses": "licenses/nemo-speech",
+      "../THIRD-PARTY-NOTICES": "licenses/THIRD-PARTY-NOTICES"
+    }
+  }
+}

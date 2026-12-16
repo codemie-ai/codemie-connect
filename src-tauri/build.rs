@@ -1,4 +1,11 @@
 fn main() {
+    // macOS: cpal links CoreAudio's process-tap calls, which exist from macOS 14.2 only. Linked
+    // strong, dyld refuses to start Connect on 10.15–14.1 even with recording off; weak, they are
+    // null there and the tap code (capture/tap_macos.rs) looks them up before any call.
+    // tests/bundle_resources.rs (core_audio_is_weak_linked) and build-installer.sh check it.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg=-Wl,-weak_framework,CoreAudio");
+    }
     // Windows (MSVC): the Common Controls v6 manifest goes into every executable the linker makes,
     // test binaries included. tauri-build would put it into the app's resources only, and a test
     // binary without it can't start (`STATUS_ENTRYPOINT_NOT_FOUND`: comctl32 v5 has no

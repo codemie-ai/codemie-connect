@@ -139,6 +139,9 @@ pub enum Operation {
     MeetingRead,
     MeetingNotes,
     MeetingSet,
+    MeetingVoiceName,
+    MeetingRecordingRetry,
+    MeetingRecordingDelete,
     MeetingDoc,
     MeetingText,
     MeetingTextSave,
@@ -174,6 +177,16 @@ pub enum Operation {
     VoiceLayersSet,
     /// Read-only: the plugin playbooks the picker offers (`voice::playbooks`).
     Playbooks,
+    /// Read-only: Set up recording's and Settings › Recording's state (`recording::setup`).
+    RecordingSetupStatus,
+    RecordingModelDownload,
+    RecordingModelRemove,
+    RecordingPermissionRequest,
+    /// The top bar's and tray's Record, Join & record, Stop, Cancel and Mute.
+    RecordingAct,
+    /// The 10-second Try it: saves `liveCapable`.
+    RecordingTest,
+    RecordingSettingsSave,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -382,6 +395,12 @@ pub struct Snapshot {
     /// The active account's `meetings-watch` cursor (`watchedAt`, `waiting`, `gaps`): what the
     /// Meetings page's catch-up line shows. Filled by `Core` for the window's snapshot.
     pub meetings_watch: Option<super::meetings::watch::Watch>,
+    /// The Connect features plugins turn on (`plugins::features`), ids only. Filled by `Core` for
+    /// the window's snapshot; empty elsewhere.
+    pub features: Vec<String>,
+    /// What the meeting recorder does (`crate::recording`); `{"state": "idle"}` while recording is
+    /// off. Filled by `Core` for the window's snapshot.
+    pub recorder: crate::recording::RecorderState,
 }
 
 pub fn required<'a>(data: &'a Value, key: &str, max: usize) -> Result<&'a str> {

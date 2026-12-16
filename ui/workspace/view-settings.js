@@ -39,6 +39,9 @@ export const SETTINGS_TABS = [
   ['Application', 'activity', 'Activity', 'activity'],
   ['', 'updates', 'Updates & about', 'update'],
 ];
+/** Settings › Meetings › Recording, after Transcripts & folders, only while a plugin turns meeting
+ *  recording on (`featureOn`). */
+export const RECORDING_TAB = ['meetings-recording', 'Recording', 'mic'];
 /** The tabs by group, in order: [{name, items: [[id, text, icon]]}]. */
 export const SETTINGS_GROUPS = SETTINGS_TABS.reduce((groups, [name, id, text, ico]) => {
   if (name) groups.push({ name, items: [] });
@@ -54,7 +57,7 @@ export const LEGACY_TAB_REDIRECTS = { installation: 'cm-overview', tools: 'cm-ag
 /** The tab a requested id resolves to: a current tab, a redirected old one, or General. */
 export function settingsTabFor(tab) {
   const id = LEGACY_TAB_REDIRECTS[tab] || tab;
-  return SETTINGS_TABS.some(([, t]) => t === id) ? id : 'general';
+  return SETTINGS_TABS.some(([, t]) => t === id) || id === RECORDING_TAB[0] ? id : 'general';
 }
 
 const TAB_DESCRIPTIONS = {
@@ -78,7 +81,8 @@ const TAB_DESCRIPTIONS = {
 
 export function settings(s, ctx) {
   const { state, auth } = ctx;
-  const tab = state.settingsTab;
+  // Settings › Recording leaves with the plugin that turned recording on.
+  const tab = state.settingsTab === RECORDING_TAB[0] && !s.features?.includes('recording') ? 'meetings-transcripts' : state.settingsTab;
   const panels = {
     general: () => generalPanel(s, state.storage),
     // A CodeMie profile's sign-in as Settings → CodeMie read it (one readiness per profile).
@@ -105,8 +109,8 @@ export function settings(s, ctx) {
   const msView = meetingsTab ? state.meetingsSettings || newMeetingsSettingsView() : null;
   const ms = meetingsTab ? meetingsSettingsHeader(tab, s, msView) : null;
   const content = plugins ? plugins.content : tab.startsWith('cm-') ? (codemie?.panel(tab) ?? '')
-    : meetingsTab ? meetingsSettingsPanel(tab, s, { v: msView, auth, now: ctx.now ?? Date.now(), knowledgeVaults: ctx.knowledgeVaults }) : (panels[tab] || panels.general)();
-  const label = plugins ? plugins.label : ms?.label || SETTINGS_TABS.find(([, id]) => id === tab)?.[2] || 'Settings';
+    : meetingsTab ? meetingsSettingsPanel(tab, s, { v: msView, auth, now: ctx.now ?? Date.now(), knowledgeVaults: ctx.knowledgeVaults, recording: { status: state.recording?.status, plugin: ctx.recordingPlugin } }) : (panels[tab] || panels.general)();
+  const label = plugins ? plugins.label : ms?.label || SETTINGS_TABS.find(([, id]) => id === tab)?.[2] || (tab === RECORDING_TAB[0] ? RECORDING_TAB[1] : 'Settings');
   const description = plugins ? plugins.description : ms ? ms.description : TAB_DESCRIPTIONS[tab];
   const path = ctx.plugins?.path;
   const sections = ctx.plugins?.sections || [];
@@ -140,7 +144,11 @@ export function settings(s, ctx) {
   const shrinkTitle = `${rail ? 'Expand' : 'Shrink'} the Settings menu (${MOD_THEN_SHIFT}\\)`;
   const width = rail ? SETTINGS_MENU.rail : Math.min(SETTINGS_MENU.max, Math.max(SETTINGS_MENU.min, menu.width));
   const sized = rail || width !== SETTINGS_MENU.def ? ` style="--ws-settings-w:${width}px"` : '';
-  const found = SETTINGS_GROUPS.map(menuGroup).join('');
+  const recordingOn = !!s.features?.includes('recording');
+  const groups = recordingOn
+    ? SETTINGS_GROUPS.map(g => (g.name === 'Meetings' ? { ...g, items: [g.items[0], RECORDING_TAB, ...g.items.slice(1)] } : g))
+    : SETTINGS_GROUPS;
+  const found = groups.map(menuGroup).join('');
   return `<div class="ws-settings-layout"${sized}>
     <aside class="ws-settings-sidebar${rail ? ' ws-settings-rail' : ''}">
       <div class="ws-settings-heading"><div class="ws-settings-heading-copy"><h1>Settings</h1><p>Preferences and connected services.</p></div>${rail ? '' : button('', { action: 'settings-groups-all', iconName: anyOpen ? 'collapse' : 'expand', variant: 'ghost', size: 'sm', title: foldTitle })}${button('', { action: 'settings-menu-toggle', iconName: rail ? 'sidebar-open' : 'sidebar-close', variant: 'ghost', size: 'sm', title: shrinkTitle, attrs: { 'aria-expanded': String(!rail), 'data-tip': rail ? 'Expand menu' : undefined } })}</div>

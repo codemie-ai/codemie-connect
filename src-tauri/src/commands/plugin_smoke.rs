@@ -57,9 +57,9 @@ pub fn prepare(value: &str, run_id: &str) {
         refuse("a marketplace smoke runs in a debug build only");
     }
     let market = PathBuf::from(value);
-    if !market.join("echo-marketplace.json").is_file() {
+    if !crate::plugins::market::catalog_path(&market).is_file() {
         refuse(&format!(
-            "{value} isn't a plugin marketplace folder (no echo-marketplace.json); give \
+            "{value} isn't a plugin marketplace folder (no marketplace.json); give \
              `isolation` or a marketplace folder"
         ));
     }

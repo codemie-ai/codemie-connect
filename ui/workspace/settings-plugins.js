@@ -35,19 +35,26 @@ export function orderSheet(lines = []) {
 const isKnowledgeLater = o => /Knowledge engine/i.test(String(o?.reason || ''));
 const shortCommit = c => (typeof c === 'string' ? c.slice(0, 7) : '');
 
-/** A permission sheet, every line with its support marker. With `consent`, each line has a box
- *  to tick; `fresh` names the lines that are new since the user last agreed. */
+/** A sheet line for a Connect feature the plugin turns on (native `plugins::features`), not a
+ *  `uses` key. */
+const isFeature = l => String(l?.key ?? '').startsWith('feature:');
+
+/** A permission sheet, every line with its support marker: first the "Turns on" block (the
+ *  Connect features it turns on), then what it asks for. With `consent`, each line has a box to
+ *  tick; `fresh` names the lines that are new since the user last agreed. */
 export function sheetList(lines, { consent = false, fresh = [], id = 'plugin-sheet' } = {}) {
   if (!lines?.length) return `<p class="ws-muted ws-hint" id="${e(id)}">It asks for no permissions.</p>`;
-  return `<ol class="ws-sheet" id="${e(id)}">${orderSheet(lines).map(l => {
+  const line = (l, kicker = '') => {
     const status = statusOf(l);
     const [label, tone, ico] = SUPPORT[status];
     const limit = typeof l.support?.limit === 'string' ? l.support.limit : '';
     const box = consent
       ? `<label class="ws-check ws-sheet-tick"><input type="checkbox" name="agree" value="${e(l.key)}" aria-label="Agree: ${e(l.text)}"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span></label>`
       : '';
-    return `<li class="ws-sheet-line ws-sheet-${status}" data-key="${e(l.key)}">${box}<div class="ws-sheet-copy"><span>${e(l.text)}</span>${limit ? `<small>${e(limit)}</small>` : ''}</div><span class="ws-sheet-marks">${fresh.includes(l.key) ? badge('New', 'info') : ''}${badge(label, tone, ico)}</span></li>`;
-  }).join('')}</ol>`;
+    return `<li class="ws-sheet-line ws-sheet-${status}${kicker ? ' ws-sheet-turns-on' : ''}" data-key="${e(l.key)}">${box}<div class="ws-sheet-copy">${kicker ? `<small class="ws-sheet-kicker">${e(kicker)}</small>` : ''}<span>${e(l.text)}</span>${limit ? `<small>${e(limit)}</small>` : ''}</div><span class="ws-sheet-marks">${fresh.includes(l.key) ? badge('New', 'info') : ''}${badge(label, tone, ico)}</span></li>`;
+  };
+  const turnsOn = lines.filter(isFeature).map((l, i) => line(l, i ? '' : 'Turns on'));
+  return `<ol class="ws-sheet" id="${e(id)}">${turnsOn.join('')}${orderSheet(lines.filter(l => !isFeature(l))).map(l => line(l)).join('')}</ol>`;
 }
 
 /** The keys to send when every line of `lines` is ticked; null while one isn't. */
@@ -66,15 +73,17 @@ export function consentBody(lines, { fresh = [], intro } = {}) {
     ${sheetList(lines, { consent: true, fresh, id: 'plugin-consent' })}`;
 }
 
-export function removeBody(name) {
-  return `<p class="ws-modal-text">${e(name)} and its files are removed from Connect. Its settings, sign-ins and stored data stay, so installing it again picks up where it was.</p>
-    <label class="ws-check"><input type="checkbox" name="deleteData" data-plugin-delete-data><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Also delete its data</span><small>Its store, settings, sign-ins and secrets on ${THIS_COMPUTER}.</small></span></label>`;
+export function removeBody(name, { speechModels = false } = {}) {
+  return `<p class="ws-modal-text">${e(name)} and its files are removed from Connect. Its settings, sign-ins and stored data stay, so installing it again picks up where it was.</p>${speechModels ? `
+    <p class="ws-modal-text">A call being recorded stops. Its transcript is made when meeting recording is on again.</p>` : ''}
+    <label class="ws-check"><input type="checkbox" name="deleteData" data-plugin-delete-data><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Also delete its data</span><small>Its store, settings, sign-ins and secrets on ${THIS_COMPUTER}.</small></span></label>${speechModels ? `
+    <label class="ws-check"><input type="checkbox" name="removeModels"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Also remove the speech models${typeof speechModels === 'string' ? ` (${e(speechModels)})` : ''}</span><small>Meeting recording downloaded them into Connect’s data folder.</small></span></label>` : ''}`;
 }
 
 export function marketBody() {
   return `<label class="ws-field"><span class="ws-field-label">Marketplace</span>
       <span class="ws-market-source"><input class="ws-input" name="source" id="market-source" required autocomplete="off" spellcheck="false" placeholder="owner/repo, https://… or a folder" aria-label="Marketplace address or folder">${button('Choose folder…', { action: 'market-pick', iconName: 'folder' })}</span>
-      <small class="ws-field-hint">A GitHub repository as owner/repo (optionally @branch or tag), an https:// git address, or a folder on ${THIS_COMPUTER} with an echo-marketplace.json.</small></label>
+      <small class="ws-field-hint">A GitHub repository as owner/repo (optionally @branch or tag), an https:// git address, or a folder on ${THIS_COMPUTER} with a marketplace.json.</small></label>
     <p class="ws-muted ws-hint">${e(PROXY_NOTE)}</p>`;
 }
 
@@ -105,6 +114,14 @@ function stateBadges(p, status) {
   return out.join('');
 }
 
+/** "Turns on: Meeting recording · Set up": the Connect features it turns on, each with Set up
+ *  while it is on. */
+function turnsOnLine(p) {
+  if (!p.turnsOn?.length) return '';
+  const features = p.turnsOn.map(f => `${e(f.label)}${p.enabled ? ` · <button type="button" class="ws-link" data-action="plugin-feature-setup" data-feature="${e(f.id)}">Set up</button>` : ''}`);
+  return `<p class="ws-plugin-turns-on">Turns on: ${features.join(', ')}</p>`;
+}
+
 function installedRow(p, status, busy) {
   return `<div class="ws-row ws-plugin-row" data-plugin-id="${e(p.id)}">
     <span class="ws-plugin-icon" aria-hidden="true">${icon('puzzle')}</span>
@@ -114,6 +131,7 @@ function installedRow(p, status, busy) {
       ${toggle({ action: 'plugin-enable', checked: p.enabled, attrs: { 'data-plugin-id': p.id, 'aria-label': `${p.name} on`, disabled: !!p.problem || !!busy[`enable:${p.id}`] } })}
       ${button('', { action: 'plugin-open', iconName: 'chevron-right', variant: 'ghost', title: `${p.name}: details`, attrs: { 'data-plugin-id': p.id } })}
     </div>
+    ${turnsOnLine(p)}
   </div>`;
 }
 
@@ -378,7 +396,7 @@ export function pluginsPage(ui, path, { status = () => null, sections = [] } = {
  * frames, the sidebar, Today); `navigate(path)` opens a plugin path (`{id, section}` or null);
  * `settingSaved(id, key)` tells the plugin's frame which setting the user saved.
  */
-export function createPluginsController({ request, render, openModal, toast, installedChanged = () => {}, navigate = () => {}, settingSaved = () => {} }) {
+export function createPluginsController({ request, render, openModal, toast, installedChanged = () => {}, navigate = () => {}, settingSaved = () => {}, setUpFeature = () => {}, featureRemoved = () => {}, speechModelsSize = () => '' }) {
   const ui = {
     status: 'idle', error: '', unreadable: null, reset: null,
     installed: [], markets: [], catalogs: {}, offer: null, inspect: {}, busy: {},
@@ -568,12 +586,15 @@ export function createPluginsController({ request, render, openModal, toast, ins
   function remove(id) {
     const p = ui.installed.find(x => x.id === id);
     if (!p) return;
+    const recording = (p.turnsOn || []).some(f => f.id === 'recording');
     openModal({
       title: `Remove ${p.name}?`, size: 'sm', submit: 'Remove', variant: 'danger', guard: true, initialFocus: 'cancel',
-      body: removeBody(p.name),
+      body: removeBody(p.name, { speechModels: recording && (speechModelsSize() || true) }),
       onSubmit: async f => {
         const deleteData = f.has('deleteData');
         await request('remove', { id, deleteData });
+        // It turned meeting recording on: the speech models go too when ticked.
+        if (recording) await featureRemoved('recording', { removeModels: f.has('removeModels') });
         navigate(null);
         await afterChange(deleteData ? `${p.name} and its data are removed.` : `${p.name} is removed. Its data is kept.`);
       },
@@ -698,6 +719,7 @@ export function createPluginsController({ request, render, openModal, toast, ins
         case 'plugin-remove': remove(id); return true;
         case 'plugin-signin': await signIn(id, el.dataset.host, true); return true;
         case 'plugin-signout': await signIn(id, el.dataset.host, false); return true;
+        case 'plugin-feature-setup': setUpFeature(el.dataset.feature); return true;
         case 'plugin-setting-toggle':
           try {
             await saveSetting('set_setting', id, el.dataset.key, el.checked, 'Setting saved.');

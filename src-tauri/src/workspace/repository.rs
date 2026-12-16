@@ -857,6 +857,8 @@ impl Repository {
                 note_templates: Vec::new(),
                 // Read in the same scope as the records: the account the workspace may see.
                 meetings_watch: super::meetings::watch::shown(self, scope.visible.as_ref()),
+                features: Vec::new(),
+                recorder: Default::default(),
             },
             hash,
         ))
@@ -980,6 +982,14 @@ impl Repository {
         put_record(&tx, record)?;
         tx.commit()?;
         Ok(())
+    }
+    /// Every record of `kind` with `id`, whatever its account or workspace.
+    pub fn records_with_id(&self, kind: &str, id: &str) -> Result<Vec<Record>> {
+        let mut stmt = self.db.prepare("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE kind=?1 AND id=?2")?;
+        let rows = stmt
+            .query_map(params![kind, id], record_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
     pub fn records_of_kind(&self, kind: &str) -> Result<Vec<Record>> {
         let mut stmt = self.db.prepare("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE kind=?1")?;

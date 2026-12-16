@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "3.0.0"
+version = "3.1.0"
 description = "EPAM AI/Run CodeMie Connect for macOS"
 authors = ["EPAM Systems — People Organization / WPM"]
 license = "Apache-2.0"
@@ -77,20 +77,47 @@ rquickjs = "0.14"
 # `ctx.web.read` (plugins/services/web_page.rs): an HTML5 parse of a page (html5ever). The version
 # tauri-utils already locks; its own Markdown output is off, Connect writes the contract's.
 dom_query = { version = "0.28.0", default-features = false }
+# Meeting recording's capture (recording/capture): WAV tracks, and the lock-free buffer audio
+# callbacks copy into.
+hound = "3.5"
+ringbuf = "0.4"
+# Meeting recording's speech engine (recording/speech/nemo.rs): NeMo-Speech.cpp's C ABI, loaded at
+# first use from the libraries bundled with the app, so a missing library turns off only
+# transcription.
+libloading = "0.8"
+# Offline echo cancellation of the mic track (recording/speech/aec.rs): a Rust port of WebRTC AEC3.
+aec3 = "0.5"
 
 # The data-folder picker (DESIGN 8). Used directly rather than through tauri-plugin-dialog, whose
 # window script replaces window.alert/confirm (ruling R23).
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 rfd = { version = "0.17", default-features = false }
+# Meeting recording: the microphone, and on Windows the loopback of Teams' output device.
+cpal = "0.18"
 
 # The meeting popup's window (workspace/meeting_alert.rs): its title-bar buttons hidden, shown over
 # full-screen apps.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSControl", "NSButton", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSControl", "NSButton", "NSWindow", "NSRunningApplication", "libc"] }
+# The meeting popup gives focus back to the app in front before a click on it (meeting_alert.rs).
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow"] }
+# Meeting recording: the Core Audio process tap on Teams (recording/capture/tap_macos.rs) and the
+# microphone permission (recording/permissions.rs).
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSString", "NSUUID", "NSValue"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFDictionary", "CFString"] }
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-core-audio-types", "objc2-foundation"] }
+objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
 windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory", "Win32_System_Threading"] }
+# Meeting recording: Teams call detection (recording/detect/windows.rs, WASAPI), the watcher's awake
+# clock (recording/watch.rs), and the Teams window reader (recording/teams_ui/windows.rs: UI Automation
+# and the foreground window). ProcessStatus: the budget tests' peak memory (finish::testkit).
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Ole", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WindowsProgramming", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 # Test doubles (a scripted Claude, a `Core` over a temp folder, offline stand-ins) for the tests in

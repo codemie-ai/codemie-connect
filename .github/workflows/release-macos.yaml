@@ -168,6 +168,13 @@ jobs:
       - name: Install Tauri CLI
         run: npm install -g @tauri-apps/cli@2.12.2 --no-audit --no-fund
 
+      # No cache in a job that signs: the speech archive is downloaded on every release and the
+      # script checks its pinned SHA-256 before extracting it.
+      - name: Stage the speech runtime
+        run: scripts/stage-speech.sh
+
+      # tauri.speech.macos.json puts the speech libraries in Contents/Frameworks, signed with the
+      # app. `app` keeps the .app on disk for the check below (only `dmg` would delete it).
       - name: Build and Sign DMG
         working-directory: src-tauri
         env:
@@ -175,7 +182,10 @@ jobs:
           # Certificates for code signing:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        run: tauri build --bundles dmg
+        run: tauri build --bundles app dmg --config tauri.speech.macos.json
+
+      - name: Check the speech runtime is in the signed app
+        run: scripts/check-speech-bundle.sh "src-tauri/target/release/bundle/macos/$(jq -r .productName src-tauri/tauri.conf.json).app" --signed
 
       - name: Normalize filenames
         working-directory: src-tauri/target/release/bundle/dmg

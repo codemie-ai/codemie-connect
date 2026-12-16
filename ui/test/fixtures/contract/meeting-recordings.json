@@ -1,0 +1,134 @@
+[
+  {
+    "connectionId": null,
+    "data": {
+      "adhoc": {
+        "people": [
+          "Anna Koval"
+        ]
+      },
+      "auto": null,
+      "checkedAt": null,
+      "docs": [],
+      "end": "2026-11-04T14:20:00Z",
+      "error": null,
+      "eventId": "call:2026-11-04_140000",
+      "external": null,
+      "folder": null,
+      "imported": null,
+      "main": null,
+      "notesError": null,
+      "pendingNotes": null,
+      "recordings": [
+        {
+          "end": 1793802000,
+          "error": null,
+          "stamp": "2026-11-04_140000",
+          "start": 1793800800,
+          "state": "transcribing"
+        }
+      ],
+      "removedLines": [],
+      "saveError": null,
+      "speakers": {},
+      "start": "2026-11-04T14:00:00Z",
+      "state": "pending",
+      "template": null,
+      "title": "Call with Anna Koval",
+      "transcriptIds": [],
+      "transcriptStart": null
+    },
+    "id": "call:2026-11-04_140000",
+    "kind": "meeting",
+    "revision": "rev-0",
+    "source": "local",
+    "updatedAt": 1795000500,
+    "workspaceId": "personal"
+  },
+  {
+    "connectionId": "7f1c2a4e-0000-4000-8000-000000000001",
+    "data": {
+      "auto": null,
+      "checkedAt": null,
+      "docs": [],
+      "end": "2026-11-04T14:30:00Z",
+      "error": null,
+      "eventId": "m-rec",
+      "external": null,
+      "folder": null,
+      "imported": null,
+      "main": null,
+      "notesError": null,
+      "pendingNotes": null,
+      "recordings": [
+        {
+          "end": null,
+          "error": null,
+          "stamp": "2026-11-04_140500",
+          "start": 1793801100,
+          "state": "recording"
+        }
+      ],
+      "removedLines": [],
+      "saveError": null,
+      "speakers": {},
+      "start": "2026-11-04T14:00:00Z",
+      "state": "pending",
+      "template": null,
+      "title": "Weekly sync",
+      "transcriptIds": [],
+      "transcriptStart": null
+    },
+    "id": "m-rec",
+    "kind": "meeting",
+    "revision": "rev-1",
+    "source": "calendar:cal-1",
+    "updatedAt": 1795000500,
+    "workspaceId": null
+  },
+  {
+    "connectionId": null,
+    "data": {
+      "adhoc": {
+        "anyCall": true,
+        "people": []
+      },
+      "auto": null,
+      "checkedAt": null,
+      "docs": [],
+      "end": "",
+      "error": null,
+      "eventId": "call:2026-11-04_160000",
+      "external": null,
+      "folder": null,
+      "imported": null,
+      "main": null,
+      "notesError": null,
+      "pendingNotes": null,
+      "recordings": [
+        {
+          "end": null,
+          "error": null,
+          "stamp": "2026-11-04_160000",
+          "start": 1793808000,
+          "state": "recording"
+        }
+      ],
+      "removedLines": [],
+      "saveError": null,
+      "speakers": {},
+      "start": "2026-11-04T16:00:00Z",
+      "state": "upcoming",
+      "template": null,
+      "title": "Zoom call · 18:00",
+      "transcriptIds": [],
+      "transcriptStart": null
+    },
+    "id": "call:2026-11-04_160000",
+    "kind": "meeting",
+    "revision": "rev-2",
+    "source": "local",
+    "updatedAt": 1795000500,
+    "workspaceId": "personal"
+  }
+]
