@@ -157,6 +157,13 @@ pub const DRAFT_SYSTEM_MAIL: &str = concat!(
     draft_output!(),
 );
 
+/// Added to the Outlook draft system text when Settings holds a signature: Connect appends it to
+/// the reply on send, so the draft must not sign off itself.
+pub const MAIL_SIGNATURE_RULE: &str = concat!(
+    "\nSignature:\n",
+    "- Connect appends the user's saved email signature to the reply when it is sent. This replaces the closing rule above: end the reply with its last sentence, with no sign-off line (such as \"Best regards\" or \"Thanks\") and no name after it.\n",
+);
+
 /// System prompt for Teams replies.
 pub const DRAFT_SYSTEM_TEAMS: &str = concat!(
     draft_head!("a Microsoft Teams chat"),
@@ -427,6 +434,15 @@ impl Channel {
             Self::Mail => DRAFT_SYSTEM_MAIL,
             Self::Teams => DRAFT_SYSTEM_TEAMS,
         }
+    }
+    /// [`Self::draft_system`] given the saved Outlook signature (`mailSignature`): when there is
+    /// one, the send appends it, so an Outlook draft ends without a sign-off or name.
+    pub fn draft_system_signed(self, mail_signature: &str) -> String {
+        let mut system = self.draft_system().to_string();
+        if self == Self::Mail && !mail_signature.trim().is_empty() {
+            system.push_str(MAIL_SIGNATURE_RULE);
+        }
+        system
     }
 }
 
@@ -1782,6 +1798,22 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn a_saved_outlook_signature_replaces_the_drafts_sign_off() {
+        assert_eq!(Channel::Mail.draft_system_signed(""), DRAFT_SYSTEM_MAIL);
+        assert_eq!(Channel::Mail.draft_system_signed(" \n "), DRAFT_SYSTEM_MAIL);
+        let signed = Channel::Mail.draft_system_signed("<div>Alex Taylor</div>");
+        assert!(signed.starts_with(DRAFT_SYSTEM_MAIL));
+        assert!(signed.ends_with(MAIL_SIGNATURE_RULE));
+        assert!(MAIL_SIGNATURE_RULE.contains("no sign-off"));
+        assert!(MAIL_SIGNATURE_RULE.contains("no name"));
+        assert_eq!(
+            Channel::Teams.draft_system_signed("<div>Alex Taylor</div>"),
+            DRAFT_SYSTEM_TEAMS,
+            "Teams replies carry no signature"
+        );
     }
 
     #[test]

@@ -599,7 +599,8 @@ impl Core {
             .draft_voice(&of, &opts, &texts, &window, &run.cancel)
             .await?;
         let mut input = ctx.input.clone();
-        let mut system = channel.draft_system().to_string();
+        let signature = self.repo()?.settings()?.mail_signature;
+        let mut system = channel.draft_system_signed(&signature);
         if let Some(rendered) = voice.as_ref().and_then(|v| v.rendered.as_ref()) {
             input["voice"] = rendered.voice.as_str().into();
             if let Some(facts) = &rendered.facts {
@@ -2412,6 +2413,32 @@ mod tests {
             options["citations"],
             json!([{"source": "Reply skill (folder)", "title": "close-teammates"}])
         );
+    }
+
+    /// The saved Outlook signature goes after the reply on send, so the draft ends without one.
+    #[tokio::test]
+    async fn with_a_saved_signature_an_outlook_draft_is_told_not_to_sign_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(skill_answer(
+            "formal-stakeholders",
+        ))]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        budget_thread(&core, Some(&graph));
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.mail_signature = "<div>Alex Taylor</div>".into();
+            r.settings_update(&s).unwrap();
+        }
+        core.request(draft_request(&core, json!({"sourceId": "m3"})))
+            .await
+            .unwrap();
+        run_jobs(&core).await;
+        let spec = &fake.calls()[0];
+        assert!(spec.system.starts_with(DRAFT_SYSTEM_MAIL));
+        assert!(spec.system.contains(prompts::MAIL_SIGNATURE_RULE));
     }
 
     #[tokio::test]
