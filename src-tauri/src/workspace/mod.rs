@@ -2812,16 +2812,29 @@ impl Core {
             let (mut messages, inputs) = work;
             inbox::project_in_memory(w, &c, &mut messages, None, &inputs);
             messages.sort_by_key(|m| std::cmp::Reverse(m.data["at"].as_i64().unwrap_or(0)));
+            let critical = |m: &&Record| {
+                m.kind == "message"
+                    && repository::record_selected(m, w)
+                    && repository::source_permitted(m, &c)
+                    && m.data["isMine"] != true
+                    && repository::source_available(m)
+                    && m.data["lane"] == "critical"
+            };
+            // Your reply is the thread's newest message: it answers the alert, as Acknowledge
+            // does, so its reminders stop and no new episode starts while it stays answered.
+            let answered: std::collections::BTreeSet<&str> = messages
+                .iter()
+                .filter(critical)
+                .filter(|m| m.data["threadAnswered"] == true && m.data["acknowledgedAt"].is_null())
+                .filter_map(|m| m.data["incidentId"].as_str())
+                .collect();
+            for incident in answered {
+                self.acknowledge_incident(&c.id, incident)?;
+            }
             let candidates: Vec<&Record> = messages
                 .iter()
-                .filter(|m| {
-                    m.kind == "message"
-                        && repository::record_selected(m, w)
-                        && repository::source_permitted(m, &c)
-                        && m.data["isMine"] != true
-                        && repository::source_available(m)
-                        && m.data["lane"] == "critical"
-                })
+                .filter(critical)
+                .filter(|m| m.data["threadAnswered"] != true)
                 .collect();
 
             if !candidates.is_empty() {
@@ -4576,6 +4589,64 @@ mod tests {
             json!({"changed":["m-1"],"skipped":[{"id":"gone","code":"not_found"},{"id":"m-chan","code":"permission_required"}]})
         );
         assert_eq!(lifecycle(&core, "m-chan"), None);
+    }
+
+    #[tokio::test]
+    async fn your_reply_in_a_critical_thread_acknowledges_its_incident_and_stops_the_reminders() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = bulk_core(dir.path());
+        core.refresh_incidents().unwrap();
+        let incidents = || {
+            core.repo()
+                .unwrap()
+                .provider_records("acct", "incident")
+                .unwrap()
+        };
+        let reminders = |state: &str| {
+            core.repo()
+                .unwrap()
+                .jobs()
+                .unwrap()
+                .into_iter()
+                .filter(|j| j.kind == "notification" && j.state == state)
+                .count()
+        };
+        assert_eq!(incidents().len(), 1);
+        assert!(incidents()[0].data["acknowledgedAt"].is_null());
+        let queued = reminders("queued");
+        assert!(queued > 0, "the critical alert is queued");
+        // You answer in the thread (from Outlook or Connect): your message is its newest.
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "m-crit-reply".into(),
+                kind: "message".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: None,
+                source: "mail:sentitems".into(),
+                revision: "1".into(),
+                updated_at: 200,
+                data: json!({"channel":"mail","title":"RE: Subject m-crit","text":"On it.","from":"Taylor","isMine":true,"at":200,"conversationId":"conv-m-crit"}),
+            })
+            .unwrap();
+        core.refresh_incidents().unwrap();
+        let incident = &incidents()[0];
+        assert!(incident.data["acknowledgedAt"].is_i64(), "{incident:?}");
+        assert_eq!(reminders("queued"), 0, "the reminders stop");
+        assert_eq!(reminders("cancelled"), queued);
+        // And no new episode starts while the thread stays answered, nor is anything written again.
+        let mut late = core
+            .repo()
+            .unwrap()
+            .record("message", "m-crit-reply", Some("acct"), None)
+            .unwrap();
+        late.data["isRead"] = true.into();
+        core.repo().unwrap().put_record(&late).unwrap();
+        let revision = core.repo().unwrap().revision().unwrap();
+        core.refresh_incidents().unwrap();
+        assert_eq!(core.repo().unwrap().revision().unwrap(), revision);
+        assert_eq!(incidents().len(), 1);
+        assert_eq!(reminders("queued"), 0);
     }
 
     #[tokio::test]
