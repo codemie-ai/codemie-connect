@@ -328,7 +328,8 @@ impl PluginHost {
     }
 
     /// Asks one of the plugin's providers: `widget:<id>` (`ctx.widgets.provide`), `work`
-    /// (`ctx.work.provide`) or `deliver:<kind>` (`ctx.deliver.provide`).
+    /// (`ctx.work.provide`), `deliver:<kind>` (`ctx.deliver.provide`) or `check:<id>`
+    /// (`ctx.checks.provide`).
     pub async fn ask(&self, id: &str, provider: &str, args: Value) -> Result<Value, HostError> {
         self.request(id, Kind::Provider, provider, args).await
     }
@@ -727,7 +728,7 @@ pub(in crate::plugins) mod tests {
                     .get(&key(0))
                     .cloned()
                     .unwrap_or(Value::Null)),
-                "log" | "widgets.provide" | "deliver.provide" => Ok(Value::Null),
+                "log" | "widgets.provide" | "deliver.provide" | "checks.provide" => Ok(Value::Null),
                 // Accepts a call unless its first source is `reject`; answers the source ids, as the real one.
                 "replyContext.provide" => {
                     if args[0]["sources"][0]["id"] == "reject" {
@@ -1501,6 +1502,11 @@ pub(in crate::plugins) mod tests {
             export function apply(ctx) {
               ctx.widgets.provide('count', ({ size }) => ({ value: 7, size }))
               ctx.deliver.provide('telegram', { label: 'Telegram', send: async (msg) => `sent ${msg.title}` })
+              ctx.checks.provide('exists', {
+                label: 'Exists',
+                input: { name: 'code', description: 'The project code' },
+                run: (value) => ({ result: value === 'ok' ? 'yes' : 'no' }),
+              })
             }
             "#,
         )
@@ -1518,6 +1524,10 @@ pub(in crate::plugins) mod tests {
             Ok(json!("sent Hi"))
         );
         assert_eq!(
+            s.host.ask("giver", "check:exists", json!("ok")).await,
+            Ok(json!({"result": "yes"}))
+        );
+        assert_eq!(
             s.host
                 .ask("giver", "work", Value::Null)
                 .await
@@ -1530,6 +1540,16 @@ pub(in crate::plugins) mod tests {
             vec![(
                 "giver".to_string(),
                 json!(["telegram", {"label": "Telegram"}])
+            )]
+        );
+        assert_eq!(
+            s.services.heard("checks.provide"),
+            vec![(
+                "giver".to_string(),
+                json!(["exists", {
+                    "label": "Exists",
+                    "input": { "name": "code", "description": "The project code" },
+                }])
             )]
         );
         assert_eq!(

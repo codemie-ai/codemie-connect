@@ -826,6 +826,8 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-pane-strip{position:relative;display:flex;align-items:stretch;gap:2px;flex-shrink:0;height:42px;box-sizing:border-box;padding:0 4px 0 6px;border-bottom:1px solid var(--ws-border);background:var(--ws-card-2)}
 .ws-pane-tabs{display:flex;align-items:stretch;gap:2px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none}
 .ws-pane-tabs::-webkit-scrollbar{display:none}
+/* More tabs past the strip's edge: the edge fades (markTabOverflow), so a cut tab reads as more. */
+.ws-pane-tabs-more{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 40px),transparent)}
 .ws-dock-tab{position:relative;display:inline-flex;align-items:center;gap:7px;flex-shrink:0;padding:0 10px 0 8px;border:0;border-radius:8px 8px 0 0;background:none;color:var(--ws-muted);font-size:13px;font-weight:500;white-space:nowrap;cursor:grab;touch-action:none}
 .ws-dock-tab:hover{color:var(--ws-text);background:var(--ws-hover)}
 .ws-dock-tab:focus-visible{outline:2px solid var(--ws-focus);outline-offset:-2px}
@@ -1639,6 +1641,37 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-auto-editor [hidden]{display:none!important}
 .ws-auto-section{display:grid;gap:12px;min-width:0;margin:0;padding:12px 16px 16px;border:1px solid var(--ws-border);border-radius:10px}
 .ws-auto-section legend{margin-left:-6px;padding:0 6px;font-size:11px;line-height:16px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:var(--ws-muted)}
+/* the step pipeline: Describe the flow, then When → Match → Read → Check → Decide → Outcomes → Do */
+.ws-auto-describe{display:grid;gap:8px;padding:12px 16px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.ws-auto-describe-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+.ws-auto-pipeline{display:grid;gap:18px;min-width:0;margin:0;padding:0;border:0}
+.ws-auto-pipeline[aria-busy=true]{opacity:.6}
+.ws-auto-steps{position:relative;display:grid;gap:8px;min-width:0;counter-reset:ws-step}
+.ws-auto-steps::before{content:"";position:absolute;left:13px;top:14px;bottom:14px;width:2px;background:var(--ws-border-strong)}
+.ws-auto-step{position:relative;min-width:0;margin-left:38px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2);counter-increment:ws-step}
+.ws-auto-step::before{content:counter(ws-step);position:absolute;left:-36px;top:8px;display:grid;place-items:center;width:24px;height:24px;box-sizing:border-box;border:2px solid var(--ws-border-strong);border-radius:50%;background:var(--ws-raised);font-size:11px;font-weight:700;color:var(--ws-text)}
+.ws-auto-step-head{display:flex;align-items:center;gap:10px;min-width:0;padding:9px 12px;cursor:pointer;list-style:none}
+.ws-auto-step-head::-webkit-details-marker{display:none}
+.ws-auto-step-kind{flex:0 0 72px;font-size:11px;line-height:16px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:var(--ws-muted)}
+.ws-auto-step-what{flex:1;min-width:0;overflow:hidden;font-size:13px;white-space:nowrap;text-overflow:ellipsis;color:var(--ws-text)}
+.ws-auto-step-body{display:grid;gap:12px;min-width:0;padding:12px;border-top:1px solid var(--ws-border)}
+.ws-auto-step-section{display:grid;gap:12px;min-width:0}
+.ws-auto-step[data-unresolved=true],.ws-auto-outcome[data-unresolved=true]{border-color:var(--ws-amber)}
+:is(.ws-input,.ws-textarea,.ws-select)[data-unresolved=true]{border-color:var(--ws-amber)}
+.ws-auto-unresolved{display:flex;align-items:flex-start;gap:6px;margin:6px 0 0;padding:6px 8px;border-radius:6px;background:var(--ws-amber-bg);color:var(--ws-amber);font-size:12px;line-height:16px}
+.ws-auto-unresolved .ws-icon{width:13px;height:13px;flex-shrink:0;margin-top:1px}
+.ws-auto-add-step{margin-left:38px;justify-self:start}
+.ws-auto-add-item{display:grid;gap:2px;height:auto;padding:6px 10px}
+.ws-auto-add-item small{font-weight:400;color:var(--ws-muted)}
+.ws-auto-outcomes{display:grid;gap:10px}
+.ws-auto-outcome{display:grid;gap:10px;min-width:0;padding:10px 12px;border:1px solid var(--ws-border);border-radius:8px}
+.ws-auto-outcome-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px}
+.ws-auto-outcomes-foot{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px 14px}
+.ws-auto-help{display:flex;align-items:center;gap:8px;margin-top:-2px}
+.ws-auto-suggestion{display:grid;gap:8px;margin-top:6px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--ws-accent) 35%,var(--ws-border));border-radius:8px;background:color-mix(in srgb,var(--ws-accent) 8%,var(--ws-card-2))}
+.ws-auto-suggestion p{margin:0;font-size:13px;line-height:19px;color:var(--ws-text)}
+.ws-auto-suggestion-actions{display:flex;gap:8px}
+.ws-auto-checks{display:grid;gap:10px}
 .ws-auto-kind{justify-self:start}
 .ws-auto-kind button{height:26px}
 .ws-auto-when{display:grid;gap:12px}
@@ -1680,7 +1713,11 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 /* ------------------------------------------------------------------ the Automations hub (spec 5.6)
    Approvals & Catch-up, Communication Rules, Workflows' templates, Voice & Knowledge and the Audit
    Log's Twin activity. Tokens only, so both themes follow; every grid can shrink to its section. */
-.ws-auto2-head-actions{justify-content:flex-end}
+/* The heading wraps by its own content: when the title (at least 420 px) and the actions don't fit
+   on one line, the actions drop under it as one row, left-aligned; on a wide page they sit right. */
+.ws-automations>.ws-page-heading{flex-wrap:wrap;row-gap:14px}
+.ws-automations>.ws-page-heading>div:first-child{flex:1 1 420px;min-width:0}
+.ws-auto2-head-actions{justify-content:flex-start;flex-wrap:wrap;flex:0 1 auto}
 .ws-drawer.ws-auto2-drawer-still{animation:none}
 .ws-auto2-autopilot{display:inline-flex;align-items:center;height:32px;padding:0 12px 0 10px;border:1px solid var(--ws-border);border-radius:16px;background:var(--ws-card)}
 .ws-auto2-autopilot .ws-switch-label{font-size:13px;font-weight:600;color:var(--ws-muted);white-space:nowrap}
@@ -1847,7 +1884,10 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
   .ws-auto2-log-row{grid-template-columns:minmax(0,1fr) auto}
   .ws-auto2-log-row time{grid-column:1/-1}
 }
-@media (max-width:1100px){.ws-automations .ws-page-heading{flex-wrap:wrap;align-items:flex-start}}
+@media (max-width:1100px){.ws-automations .ws-page-heading{align-items:flex-start}}
+/* A narrow section's tabs drop their icons so more of them fit (the strip's own width decides). */
+.ws-pane{container:ws-pane/inline-size}
+@container ws-pane (max-width:860px){.ws-dock-tab>.ws-icon{display:none}.ws-dock-tab{padding:0 8px}}
 
 /* ------------------------------------------------------------------ plugins (DESIGN 7.3)
    Plugin frames live in a layer over the page (outside #workspace-app, which is redrawn); each

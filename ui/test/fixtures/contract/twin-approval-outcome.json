@@ -1,0 +1,76 @@
+{
+  "connectionId": null,
+  "data": {
+    "abortedMessages": [],
+    "anchorId": "OWAAM0123456789ABCDEF0123456789ABCDEF",
+    "channel": "mail",
+    "checks": [
+      {
+        "id": "exists",
+        "label": "Check exists",
+        "note": "EPM-1 exists",
+        "result": "yes",
+        "value": "EPM-1"
+      }
+    ],
+    "citations": [],
+    "confidence": 0.0,
+    "confidenceThreshold": 0.8500000238418579,
+    "conversationId": "mail:conv-1",
+    "createdAt": 1795000500,
+    "dispatchTarget": {
+      "conversationId": "conv-1",
+      "kind": "mail_outcome",
+      "mention": {
+        "email": "dana@example.test",
+        "name": "Dana Fox"
+      },
+      "providerId": "p-m1",
+      "recipients": [
+        "ann@example.test",
+        "bob@example.test",
+        "dana@example.test"
+      ]
+    },
+    "draftMessages": [
+      "Hi Ann,\n\n@Dana Fox will book it.\n\nTaylor"
+    ],
+    "holdReason": "Set to ask for approval before sending",
+    "id": "approval-1",
+    "language": "en",
+    "messages": [
+      "Hi Ann,\n\n@Dana Fox will book it.\n\nTaylor"
+    ],
+    "outcome": "held_for_approval",
+    "outcomeId": "approve",
+    "outcomeName": "Approve",
+    "outcomeReason": "Ann asks for 500, under the limit.",
+    "playbookUsed": "workflow",
+    "precedingThread": [],
+    "recipients": [
+      "ann@example.test",
+      "bob@example.test",
+      "dana@example.test"
+    ],
+    "replyAll": true,
+    "replyHtml": "<p>Hi Ann,</p><p><a href=\"mailto:dana@example.test\" id=\"OWAAM0123456789ABCDEF0123456789ABCDEF\">@Dana Fox</a> will book it.</p><p>Taylor</p>",
+    "riskFlags": [],
+    "ruleId": "workflow:auto-budget",
+    "sourceId": "m1",
+    "sourceRevision": "v1",
+    "status": "pending",
+    "targetKind": "fallback_dm",
+    "targetLabel": "Budget requests",
+    "triggerAt": 1795000000,
+    "triggerMessageId": "m1",
+    "triggerSender": "Ann Lee",
+    "triggerText": "Can you approve a 500 budget for the offsite?",
+    "why": "Workflow \"Budget requests\" chose \"Approve\""
+  },
+  "id": "approval-1",
+  "kind": "twin_approval",
+  "revision": "rev-1",
+  "source": "local",
+  "updatedAt": 1795000500,
+  "workspaceId": "personal"
+}

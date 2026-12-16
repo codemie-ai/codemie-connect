@@ -4,12 +4,14 @@
 //! everything else. Every block carries a short id ("s3") that Claude cites; other people's
 //! words are sanitised as for drafts, and the whole input keeps to the drafts' budget.
 use super::chats::ChatRead;
+use super::checks::CheckResult;
 use super::coverage::{Covered, Fresh};
 use super::rules::{Automation, PROMPT_MAX};
 use crate::workspace::{
     graph, inbox,
     meetings::model::MeAlias,
     models::*,
+    plugin_data::CheckResultKind,
     prompts::{self, DraftOptions, PromptInput, Reading, MAX_CONTEXT_CHARS},
     repository::{record_selected, source_available, source_permitted, Repository},
     tasks,
@@ -19,6 +21,7 @@ use chrono_tz::Tz;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+const PERSONAL: &str = "personal";
 const MAX_EVENTS: usize = 30;
 const MAX_NEEDS_REPLY: usize = 20;
 const MAX_SENDER_MAIL: usize = 20;
@@ -197,6 +200,16 @@ pub fn build(repo: &Repository, run: &Run, reading: &Reading) -> Result<RunInput
         });
     }
     let fresh = |section: &str| run.covered.and_then(|c| c.fresh(section));
+    if a.has_outcomes() {
+        input["outcomes"] = a.outcomes().iter().map(outcome_block).collect();
+        if let Some(earlier) = run
+            .source
+            .filter(|s| s.kind == "message")
+            .and_then(|s| earlier_outcome(repo, &a.id, &prompts::conversation_key(s)))
+        {
+            input["earlierOutcome"] = earlier_outcome_block(a, &earlier).into();
+        }
+    }
     // What Connect posts to `deliver.postTarget` is read by that chat's or channel's members.
     if let (Some(target), Some(c)) = (
         a.deliver.post_target.as_deref().filter(|s| !s.is_empty()),
@@ -219,7 +232,10 @@ pub fn build(repo: &Repository, run: &Run, reading: &Reading) -> Result<RunInput
         Some("meeting_soon" | "meeting_ended" | "meeting_transcript_ready")
     );
     if let Some(trigger) = run.source {
-        if trigger.kind == "message" && (a.read.trigger_conversation || run.draft) {
+        // A workflow with outcomes decides from the mail and its thread, whatever the Read set says.
+        if trigger.kind == "message"
+            && (a.read.trigger_conversation || run.draft || a.has_outcomes())
+        {
             if let Some(c) = run.account {
                 let (ctx, blocks, total) =
                     trigger_conversation(repo, run.workspace, c, trigger, reading)?;
@@ -409,6 +425,109 @@ pub fn build(repo: &Repository, run: &Run, reading: &Reading) -> Result<RunInput
         sources,
         conversation,
     })
+}
+
+/// One of the user's outcomes as Decide reads it: an `<item>` block like every other text.
+fn outcome_block(o: &super::rules::Outcome) -> Value {
+    format!(
+        "<item kind=\"outcome\">\nId: {}\nName: {}\nWhen: {}\nReply instruction: {}\n</item>",
+        prompts::sanitize_line(&o.id, 80),
+        prompts::sanitize_line(&o.name, 120),
+        prompts::sanitize_text(&o.when, PROMPT_MAX),
+        prompts::sanitize_text(&o.reply_instruction, PROMPT_MAX),
+    )
+    .into()
+}
+
+/// The workflow's check results as Decide reads them (spec `2026-12-15-workflow-check-role`
+/// Design item 7): one `<item kind="check">` block per result, joined by a blank line. Empty
+/// when `results` is empty, so `attempt` appends nothing to Decide's input for a workflow with
+/// no checks.
+pub fn check_items(results: &[CheckResult]) -> String {
+    results
+        .iter()
+        .map(check_item_block)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// One check result as an `<item>` block: its label, value ("not found" when there is none),
+/// result and note, every text through `sanitize_line`.
+fn check_item_block(r: &CheckResult) -> String {
+    format!(
+        "<item kind=\"check\">\nLabel: {}\nValue: {}\nResult: {}\nNote: {}\n</item>",
+        prompts::sanitize_line(&r.label, 40),
+        prompts::sanitize_line(r.value.as_deref().unwrap_or("not found"), 200),
+        check_result_word(r.result),
+        prompts::sanitize_line(&r.note, 200),
+    )
+}
+
+/// `r.result` as Decide reads it: the same words the plugin answers with.
+fn check_result_word(kind: CheckResultKind) -> &'static str {
+    match kind {
+        CheckResultKind::Yes => "yes",
+        CheckResultKind::No => "no",
+        CheckResultKind::Error => "error",
+    }
+}
+
+/// What an earlier run of a workflow decided in the same conversation ([`earlier_outcome`]).
+pub(super) struct EarlierOutcome {
+    /// The outcome id, or "none".
+    pub id: String,
+    pub reason: String,
+    /// The check results that run kept: a later run reuses the `yes` and `no` ones (spec
+    /// Design item 4).
+    pub checks: Vec<CheckResult>,
+}
+
+/// The outcome id (or "none"), reason and check results of the newest `ok` run of
+/// `automation_id` whose mail was in `conversation_key`, so a later mail in the thread is
+/// decided knowing it.
+pub(super) fn earlier_outcome(
+    repo: &Repository,
+    automation_id: &str,
+    conversation_key: &str,
+) -> Option<EarlierOutcome> {
+    let run = repo
+        .local_records(PERSONAL, "automation_run")
+        .ok()?
+        .into_iter()
+        .filter(|r| {
+            r.data["automationId"].as_str() == Some(automation_id)
+                && r.data["status"] == "ok"
+                && r.data["conversationKey"].as_str() == Some(conversation_key)
+                && r.data["outcomeReason"].is_string()
+        })
+        .max_by_key(|r| (r.data["startedAt"].as_i64().unwrap_or(0), r.id.clone()))?;
+    let id = run.data["outcomeId"].as_str().unwrap_or("none").to_string();
+    let reason = run.data["outcomeReason"].as_str()?.to_string();
+    let checks = run.data["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(CheckResult::from_record)
+        .collect();
+    Some(EarlierOutcome { id, reason, checks })
+}
+
+/// The earlier outcome and its reason (Claude's words about other people's mail) as an `<item>`.
+fn earlier_outcome_block(
+    a: &Automation,
+    EarlierOutcome { id, reason, .. }: &EarlierOutcome,
+) -> String {
+    let named = a
+        .outcomes()
+        .iter()
+        .find(|o| &o.id == id)
+        .map(|o| format!(" ({})", prompts::sanitize_line(&o.name, 120)))
+        .unwrap_or_default();
+    format!(
+        "<item kind=\"earlier_outcome\">\nOutcome: {}{named}\nReason: {}\n</item>",
+        prompts::sanitize_line(id, 80),
+        prompts::sanitize_text(reason, PROMPT_MAX),
+    )
 }
 
 /// Whether a run that reads only what happens (chats, messages, replies owed, Twin activity,
@@ -2318,6 +2437,8 @@ mod tests {
             before_mins: None,
             scope: None,
             mention_or_name: false,
+            recipient_filter: Default::default(),
+            keyword_scope: Default::default(),
         };
         let trigger =
             json!({"kind": "event", "event": "meeting_transcript_ready", "sourceId": "ev-1"});

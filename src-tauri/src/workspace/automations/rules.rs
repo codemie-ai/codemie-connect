@@ -44,6 +44,23 @@ pub struct Automation {
     pub template_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// When non-empty, the Decide step picks one of these per mail instead of today's single
+    /// reply; the record's old reply fields (`writeReplyMode`, `postTarget`, `draftReply`,
+    /// `report`) may not be set at the same time (`validate`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outcomes: Vec<Outcome>,
+    /// Plugin checks the Decide step may consult, at most 3, unique, and allowed only when
+    /// `outcomes` is non-empty (`validate`) (spec `2026-12-15-workflow-check-role` Design 3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CheckRef>,
+}
+
+/// One plugin check the Decide step may consult for an outcome workflow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckRef {
+    pub plugin: String,
+    pub id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -82,8 +99,49 @@ pub enum Trigger {
         /// (the Twin's `mentionsMe` and its name aliases).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         mention_or_name: bool,
+        /// Narrows a mail trigger to messages addressed to one of the user's addresses
+        /// (`to`) or also Cc (`to_or_cc`); valid only when `event` is `mail_from`.
+        #[serde(default, skip_serializing_if = "RecipientFilter::is_default")]
+        recipient_filter: RecipientFilter,
+        /// Narrows keyword matching to the mail subject only; valid only when `event` is
+        /// `mail_from`.
+        #[serde(default, skip_serializing_if = "KeywordScope::is_default")]
+        keyword_scope: KeywordScope,
     },
     Manual,
+}
+
+/// `trigger.recipientFilter`: which of the user's addresses must appear, and where, for a mail
+/// trigger to fire. Valid only on a `mail_from` trigger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RecipientFilter {
+    #[default]
+    Anywhere,
+    To,
+    ToOrCc,
+}
+
+impl RecipientFilter {
+    fn is_default(&self) -> bool {
+        matches!(self, RecipientFilter::Anywhere)
+    }
+}
+
+/// `trigger.keywordScope`: what text a mail trigger's keywords match against. Valid only on a
+/// `mail_from` trigger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KeywordScope {
+    #[default]
+    SubjectAndBody,
+    Subject,
+}
+
+impl KeywordScope {
+    fn is_default(&self) -> bool {
+        matches!(self, KeywordScope::SubjectAndBody)
+    }
 }
 
 #[derive(Deserialize)]
@@ -119,6 +177,10 @@ enum RawTrigger {
         scope: Option<String>,
         #[serde(default, alias = "mention_or_name")]
         mention_or_name: bool,
+        #[serde(default, alias = "recipient_filter")]
+        recipient_filter: RecipientFilter,
+        #[serde(default, alias = "keyword_scope")]
+        keyword_scope: KeywordScope,
     },
     Manual,
 }
@@ -150,6 +212,8 @@ impl<'de> Deserialize<'de> for Trigger {
                 before_mins,
                 scope,
                 mention_or_name,
+                recipient_filter,
+                keyword_scope,
             } => Ok(Trigger::Event {
                 event,
                 senders,
@@ -159,6 +223,8 @@ impl<'de> Deserialize<'de> for Trigger {
                 before_mins,
                 scope: scope.filter(|s| !s.trim().is_empty()),
                 mention_or_name,
+                recipient_filter,
+                keyword_scope,
             }),
             RawTrigger::Manual => Ok(Trigger::Manual),
         }
@@ -228,6 +294,30 @@ pub struct Deliver {
     pub stage_vault_note: bool,
 }
 
+/// The person an outcome's reply @mentions, named only here (never from the mail or the run).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Mention {
+    pub name: String,
+    pub email: String,
+}
+
+/// One branch the Decide step may pick for a mail trigger, in place of today's single reply.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Outcome {
+    /// Stable, so later steps (checks, the editor) can reference this outcome.
+    pub id: String,
+    pub name: String,
+    /// What Decide matches this outcome against.
+    pub when: String,
+    pub reply_instruction: String,
+    /// Only `ask_approval` is accepted for now (`validate`).
+    pub send_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention: Option<Mention>,
+}
+
 impl Default for Trigger {
     fn default() -> Self {
         Trigger::Schedule {
@@ -253,6 +343,8 @@ impl Default for Automation {
             catch_up: false,
             template_id: None,
             category: None,
+            outcomes: Vec::new(),
+            checks: Vec::new(),
         }
     }
 }
@@ -300,9 +392,33 @@ pub struct State {
     pub fired_source_at: BTreeMap<String, i64>,
     pub runs: Vec<i64>,
     pub skipped: Vec<Skip>,
+    /// For workflows with outcomes: new messages that matched but were held back (cooldown, a
+    /// run in progress, the hourly cap), by `(automation_id:source_id)`. Each round offers them
+    /// again until one starts or [`TRACKING_RETENTION_SECS`] passes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub held_back: BTreeMap<String, HeldBack>,
+    /// For workflows with outcomes: the last event run per `(automation_id:conversation_key)`,
+    /// so the cooldown holds back only the same conversation (pruned after the cooldown).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fired_conversation: BTreeMap<String, i64>,
+    /// For workflows with outcomes: mails whose full text a run could not read, by
+    /// `(automation_id:source_id)`, with when. Each gets one more run; a second unreadable run
+    /// gives up (pruned after [`TRACKING_RETENTION_SECS`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unread_retry: BTreeMap<String, i64>,
     /// Automations with a queued or running run; filled from the job queue, never stored.
     #[serde(skip)]
     pub in_progress: BTreeSet<String>,
+}
+
+/// A matched message a workflow with outcomes could not start for yet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldBack {
+    /// When it was first held back.
+    pub at: i64,
+    /// Its conversation key, for the per-conversation cooldown.
+    pub conversation: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -316,9 +432,16 @@ pub struct MessageIn {
     pub from_name: String,
     pub title: String,
     pub text: String,
+    /// The mail message's To addresses, lower-cased (empty for a non-mail message).
+    pub to: Vec<String>,
+    /// The mail message's Cc addresses, lower-cased (empty for a non-mail message).
+    pub cc: Vec<String>,
     pub is_mine: bool,
     pub flagged: bool,
     pub at: i64,
+    /// The conversation key (`prompts::conversation_key`); empty means the message is its
+    /// own conversation.
+    pub conversation: String,
     /// Where it arrived, as a trigger's `scope` names it: `dm`, `group`, `channel`, `mail`,
     /// or empty when the record does not say.
     pub surface: String,
@@ -357,6 +480,9 @@ pub struct EventBatch<'a> {
     pub overdue_tasks: &'a [TaskIn],
     /// The user's names for `mentionOrName` (Autopilot's aliases, first and display name).
     pub me_aliases: &'a [String],
+    /// The signed-in account's own addresses (`graph::my_addresses`), for a mail trigger's
+    /// `recipientFilter`. Empty (e.g. signed out) makes `To`/`ToOrCc` match nothing.
+    pub me_addresses: &'a [String],
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -450,10 +576,40 @@ impl Automation {
             }
             Trigger::Manual => {}
         }
+        for o in &mut self.outcomes {
+            o.id = o.id.trim().to_string();
+            o.name = o.name.trim().to_string();
+            o.when = o.when.trim().to_string();
+            o.reply_instruction = o.reply_instruction.trim().to_string();
+            o.send_mode = o.send_mode.trim().to_string();
+            if let Some(m) = &mut o.mention {
+                m.name = m.name.trim().to_string();
+                m.email = m.email.trim().to_string();
+            }
+        }
     }
     /// Reply drafts and reply actions apply when a message started the run.
     pub fn replies_to_message(&self) -> bool {
         matches!(self.trigger, Trigger::Event { event, .. } if is_message_event(event))
+    }
+    /// The outcomes the Decide step may pick from; empty for a record with today's single reply.
+    pub fn outcomes(&self) -> &[Outcome] {
+        &self.outcomes
+    }
+    /// Whether this record uses outcomes instead of the implicit default outcome.
+    pub fn has_outcomes(&self) -> bool {
+        !self.outcomes.is_empty()
+    }
+    /// The send mode for `outcome_id`, or the implicit default outcome's mode (the record's
+    /// `writeReplyMode`) when there are no outcomes. `None` when outcomes exist but `outcome_id`
+    /// names none of them.
+    pub fn send_mode_for(&self, outcome_id: Option<&str>) -> Option<&str> {
+        if self.outcomes.is_empty() {
+            return self.deliver.write_reply_mode.as_deref();
+        }
+        outcome_id
+            .and_then(|id| self.outcomes.iter().find(|o| o.id == id))
+            .map(|o| o.send_mode.as_str())
     }
 }
 
@@ -511,7 +667,30 @@ fn valid_sender(entry: &str, allow_name: bool) -> bool {
     allow_name && entry.chars().count() <= 100
 }
 
+/// One not-yet-resolved slot of a draft `validate_tolerating` may wave through: `field` names
+/// the record field (`senders`, `outcomes`, `chats`, `checks`), `index` its position in that
+/// list, and `part` the specific per-slot check within it (for example `mention`), when the
+/// field has more than one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slot {
+    pub field: String,
+    pub index: Option<usize>,
+    pub part: Option<String>,
+}
+
+/// Whether `skip` waves through the check named `(field, index, part)`.
+fn slot_skipped(skip: &[Slot], field: &str, index: usize, part: Option<&str>) -> bool {
+    skip.iter()
+        .any(|s| s.field == field && s.index == Some(index) && s.part.as_deref() == part)
+}
+
 pub fn validate(a: &Automation) -> Result<()> {
+    validate_tolerating(a, &[])
+}
+
+/// `validate`, but the checks named in `skip` (a draft's known-unresolved slots) are waved
+/// through instead of failing; every other rule still applies.
+pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
     let name = a.name.trim();
     if name.is_empty() || name.chars().count() > NAME_MAX || name.contains('\0') {
         return Err(invalid_at(
@@ -609,9 +788,12 @@ pub fn validate(a: &Automation) -> Result<()> {
             before_mins,
             scope,
             mention_or_name,
+            recipient_filter,
+            keyword_scope,
         } => {
             let from_people = matches!(event, EventKind::MailFrom | EventKind::ChatFrom);
-            if from_people && senders.is_empty() {
+            // An empty list is waved through when its first slot is known to be unresolved.
+            if from_people && senders.is_empty() && !slot_skipped(skip, "senders", 0, None) {
                 return Err(invalid_at(
                     "senders",
                     "Add at least one sender or domain for this trigger.",
@@ -620,7 +802,10 @@ pub fn validate(a: &Automation) -> Result<()> {
             if senders.len() > 50 {
                 return Err(invalid_at("senders", "Use up to 50 senders."));
             }
-            for s in senders {
+            for (i, s) in senders.iter().enumerate() {
+                if slot_skipped(skip, "senders", i, None) {
+                    continue;
+                }
                 match event {
                     // Teams records carry the sender's display name and no address, so only a
                     // name can ever match a Teams message.
@@ -706,8 +891,90 @@ pub fn validate(a: &Automation) -> Result<()> {
                     "Only a message trigger can wait for an @mention or your name.",
                 ));
             }
+            if !matches!(event, EventKind::MailFrom)
+                && (!recipient_filter.is_default() || !keyword_scope.is_default())
+            {
+                return Err(invalid_at(
+                    "recipientFilter",
+                    "Recipient filter and keyword scope are only available on an email trigger.",
+                ));
+            }
         }
         Trigger::Manual => {}
+    }
+    if a.has_outcomes() {
+        if a.deliver.write_reply_mode.is_some()
+            || a.deliver.post_target.is_some()
+            || a.deliver.draft_reply
+            || a.deliver.report
+        {
+            return Err(invalid_at(
+                "outcomes.0",
+                "An automation with outcomes cannot also use reply mode, post target, draft reply, or report.",
+            ));
+        }
+        let mut seen_ids = HashSet::new();
+        for (i, o) in a.outcomes().iter().enumerate() {
+            if !seen_ids.insert(o.id.as_str()) {
+                return Err(invalid_at(
+                    &format!("outcomes.{i}"),
+                    format!("Outcome id \"{}\" is used more than once.", o.id),
+                ));
+            }
+            if o.send_mode != "ask_approval" {
+                return Err(invalid_at(
+                    &format!("outcomes.{i}"),
+                    "Choose ask_approval for the outcome's send mode.",
+                ));
+            }
+            if !slot_skipped(skip, "outcomes", i, Some("mention")) {
+                if let Some(m) = &o.mention {
+                    if crate::workspace::actions::address(&m.email).is_err() {
+                        return Err(invalid_at(
+                            &format!("outcomes.{i}"),
+                            format!(
+                                "\"{}\" is not a valid email address for the outcome's mention.",
+                                m.email
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if !a.checks.is_empty() && !a.has_outcomes() {
+        return Err(invalid_at(
+            "checks",
+            "Checks are only available on a workflow with outcomes.",
+        ));
+    }
+    if a.checks.len() > 3 {
+        return Err(invalid_at("checks", "Choose at most 3 checks."));
+    }
+    {
+        let mut seen_checks = HashSet::new();
+        let mut seen_ids = HashSet::new();
+        for (i, c) in a.checks.iter().enumerate() {
+            if slot_skipped(skip, "checks", i, None) {
+                continue;
+            }
+            if !seen_checks.insert((c.plugin.as_str(), c.id.as_str())) {
+                return Err(invalid_at(
+                    "checks",
+                    format!("Check \"{}:{}\" is used more than once.", c.plugin, c.id),
+                ));
+            }
+            // The extract run and the Call step key a check's value by its id alone.
+            if !seen_ids.insert(c.id.as_str()) {
+                return Err(invalid_at(
+                    "checks",
+                    format!(
+                        "Two plugins offer a check called \"{}\": choose only one of them.",
+                        c.id
+                    ),
+                ));
+            }
+        }
     }
     if a.deliver.draft_reply && !a.replies_to_message() {
         return Err(invalid_at(
@@ -769,10 +1036,14 @@ pub fn validate(a: &Automation) -> Result<()> {
         return Err(invalid_at("read", "Choose at most 20 Teams chats to read."));
     }
     // A chat id is one path segment of Microsoft's chat URL.
-    if a.read.chats.iter().any(|id| {
-        id.chars().count() > 300 || id.contains(['/', '\\', '?', '#', '\0']) || id.contains("..")
-    }) {
-        return Err(invalid_at("read", "Choose the Teams chats from the list."));
+    for (i, id) in a.read.chats.iter().enumerate() {
+        if slot_skipped(skip, "chats", i, None) {
+            continue;
+        }
+        if id.chars().count() > 300 || id.contains(['/', '\\', '?', '#', '\0']) || id.contains("..")
+        {
+            return Err(invalid_at("read", "Choose the Teams chats from the list."));
+        }
     }
     if a.read.chats_days > MAX_CHAT_DAYS {
         return Err(invalid_at(
@@ -881,14 +1152,28 @@ impl State {
             self.seen_transcripts.clear();
             self.seen_transcript_at.clear();
             self.transcripts_ready_at.clear();
+            self.held_back.clear();
             self.connection_id = Some(connection_id.into());
         }
     }
     /// Why a run must not start now, if it must not.
     pub fn refusal(&self, id: &str, event: bool, now: i64) -> Option<&'static str> {
+        let cooling = event && self.fired.get(id).is_some_and(|t| now - t < COOLDOWN_SECS);
+        self.refusal_with(id, cooling, now)
+    }
+    /// [`Self::refusal`] for an event run of a workflow with outcomes: the cooldown holds back
+    /// only the same conversation.
+    fn conversation_refusal(&self, id: &str, conversation: &str, now: i64) -> Option<&'static str> {
+        let cooling = self
+            .fired_conversation
+            .get(&format!("{id}:{conversation}"))
+            .is_some_and(|t| now - t < COOLDOWN_SECS);
+        self.refusal_with(id, cooling, now)
+    }
+    fn refusal_with(&self, id: &str, cooling: bool, now: i64) -> Option<&'static str> {
         if self.in_progress.contains(id) {
             Some("An earlier run of this automation is still in progress.")
-        } else if event && self.fired.get(id).is_some_and(|t| now - t < COOLDOWN_SECS) {
+        } else if cooling {
             Some("This automation already ran in the last 10 minutes.")
         } else if self.runs.iter().filter(|t| now - **t < 3600).count() >= HOURLY_CAP {
             Some("Connect already started 30 automation runs this hour.")
@@ -910,6 +1195,10 @@ impl State {
         let prefix = format!("{id}:");
         self.fired_sources.retain(|k| !k.starts_with(&prefix));
         self.fired_source_at.retain(|k, _| !k.starts_with(&prefix));
+        self.held_back.retain(|k, _| !k.starts_with(&prefix));
+        self.fired_conversation
+            .retain(|k, _| !k.starts_with(&prefix));
+        self.unread_retry.retain(|k, _| !k.starts_with(&prefix));
         self.skipped.retain(|s| s.automation_id != id);
     }
     pub fn skip(&mut self, id: &str, source: &str, reason: &str, now: i64) {
@@ -944,6 +1233,59 @@ impl State {
         }
         self.fired_source_at
             .retain(|_, at| now - *at <= TRACKING_RETENTION_SECS);
+        self.held_back
+            .retain(|_, h| now - h.at <= TRACKING_RETENTION_SECS);
+        self.fired_conversation
+            .retain(|_, at| now - *at < COOLDOWN_SECS);
+        self.unread_retry
+            .retain(|_, at| now - *at <= TRACKING_RETENTION_SECS);
+    }
+    /// A run of workflow `id` could not read the full text of mail `source`. The first time it
+    /// is held back to be offered again on the next round (its conversation's cooldown lifted,
+    /// since nothing was decided) and `true`; the second time `false`: it is given up.
+    pub fn offer_unread_again(
+        &mut self,
+        id: &str,
+        source: &str,
+        conversation: &str,
+        now: i64,
+    ) -> bool {
+        let key = format!("{id}:{source}");
+        if self.unread_retry.contains_key(&key) {
+            return false;
+        }
+        self.unread_retry.insert(key.clone(), now);
+        self.fired_source_at.remove(&key);
+        self.fired_sources.retain(|k| *k != key);
+        self.fired_conversation
+            .remove(&format!("{id}:{conversation}"));
+        self.held_back.insert(
+            key,
+            HeldBack {
+                at: now,
+                conversation: conversation.into(),
+            },
+        );
+        true
+    }
+    /// The job key of the event run of `id` for `source`. The one more run of an unreadable
+    /// mail gets its own, since the first run's job keeps the plain key.
+    pub fn run_key(&self, id: &str, source: &str) -> String {
+        let key = format!("automation:{id}:event:{source}");
+        if self.unread_retry.contains_key(&format!("{id}:{source}")) {
+            format!("{key}:retry")
+        } else {
+            key
+        }
+    }
+    /// Starts the event run of a workflow with outcomes for `source` in `conversation`: the
+    /// source is run (never offered again) and the conversation cools down.
+    fn started_in_conversation(&mut self, id: &str, key: String, conversation: &str, now: i64) {
+        self.held_back.remove(&key);
+        self.remember_source(key, now);
+        self.fired_conversation
+            .insert(format!("{id}:{conversation}"), now);
+        self.started(id, now);
     }
     /// Migrates legacy `seen_transcripts` and prunes entries older than [`TRACKING_RETENTION_SECS`].
     pub fn prune_seen_transcripts(&mut self, now: i64) {
@@ -997,6 +1339,25 @@ fn sender_matches(senders: &[String], m: &MessageIn, chat: bool) -> bool {
     })
 }
 
+/// Whether any of `addresses` is one of `me`, compared as lower-cased sets.
+fn any_address_in(addresses: &[String], me: &[String]) -> bool {
+    addresses.iter().any(|a| {
+        let a = a.trim().to_lowercase();
+        me.iter().any(|m| m.trim().to_lowercase() == a)
+    })
+}
+
+/// Whether a mail message satisfies `trigger.recipientFilter`: `anywhere` always does; `to`
+/// needs one of `me` in To; `to_or_cc` also accepts Cc. Empty `me` makes `to`/`to_or_cc` match
+/// nothing (spec Behaviour 1).
+fn recipient_matches(filter: RecipientFilter, m: &MessageIn, me: &[String]) -> bool {
+    match filter {
+        RecipientFilter::Anywhere => true,
+        RecipientFilter::To => any_address_in(&m.to, me),
+        RecipientFilter::ToOrCc => any_address_in(&m.to, me) || any_address_in(&m.cc, me),
+    }
+}
+
 fn channel_matches(channels: &[String], m: &MessageIn) -> bool {
     if channels.is_empty() {
         return true;
@@ -1018,11 +1379,15 @@ fn channel_matches(channels: &[String], m: &MessageIn) -> bool {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn message_matches(
     event: EventKind,
     senders: &[String],
     channels: &[String],
     keywords: &[String],
+    recipient_filter: RecipientFilter,
+    keyword_scope: KeywordScope,
+    me: &[String],
     m: &MessageIn,
     critical: &HashSet<String>,
 ) -> bool {
@@ -1054,7 +1419,13 @@ fn message_matches(
         | EventKind::MeetingTranscriptReady
         | EventKind::TaskOverdue => false,
     };
-    kind_ok && keywords_match(keywords, &format!("{} {}", m.title, m.text))
+    // `keywordScope: subject` matches keywords against the mail subject only; the default
+    // scope keeps matching subject and body (spec Behaviour 2).
+    let haystack = match keyword_scope {
+        KeywordScope::Subject => m.title.clone(),
+        KeywordScope::SubjectAndBody => format!("{} {}", m.title, m.text),
+    };
+    kind_ok && recipient_matches(recipient_filter, m, me) && keywords_match(keywords, &haystack)
 }
 
 /// Evaluates all 5-family event triggers against an [`EventBatch`] with duplicate prevention,
@@ -1093,6 +1464,9 @@ pub fn match_event_batch(
             before_mins,
             scope,
             mention_or_name,
+            recipient_filter,
+            keyword_scope,
+            ..
         } = &a.trigger
         else {
             continue;
@@ -1100,8 +1474,17 @@ pub fn match_event_batch(
         // A message trigger: its event, senders and keywords, where the message arrived, and
         // (when asked) an @mention or the user's name.
         let message_fires = |m: &MessageIn| {
-            message_matches(*event, senders, channels, keywords, m, critical_set)
-                && scope.as_deref().is_none_or(|s| s == m.surface)
+            message_matches(
+                *event,
+                senders,
+                channels,
+                keywords,
+                *recipient_filter,
+                *keyword_scope,
+                batch.me_addresses,
+                m,
+                critical_set,
+            ) && scope.as_deref().is_none_or(|s| s == m.surface)
                 && (!*mention_or_name
                     || m.mentions_me
                     || matches_name_alias(&m.mention_text, batch.me_aliases))
@@ -1200,6 +1583,76 @@ pub fn match_event_batch(
                 event,
                 EventKind::TaskOverdue | EventKind::MeetingSoon | EventKind::MeetingTranscriptReady
             );
+        // A workflow with outcomes cools down per conversation, and a new message it holds
+        // back is kept and offered again every round (oldest first) instead of being dropped,
+        // until it starts or the tracking retention ends (spec Behaviour 3 and 4).
+        if a.has_outcomes() {
+            let conversation_of = |source: &str| {
+                batch
+                    .new_messages
+                    .iter()
+                    .chain(batch.newly_flagged)
+                    .chain(batch.unanswered_messages)
+                    .find(|m| m.id == source)
+                    .map(|m| m.conversation.as_str())
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or(source)
+                    .to_string()
+            };
+            let prefix = format!("{}:", a.id);
+            let mut held: Vec<(String, HeldBack)> = state
+                .held_back
+                .iter()
+                .filter(|(k, _)| k.starts_with(&prefix))
+                .map(|(k, h)| (k.clone(), h.clone()))
+                .collect();
+            held.sort_by(|(ka, a), (kb, b)| (a.at, ka).cmp(&(b.at, kb)));
+            for (key, h) in held {
+                if state.has_fired_source(&key) {
+                    state.held_back.remove(&key);
+                    continue;
+                }
+                if state
+                    .conversation_refusal(&a.id, &h.conversation, now)
+                    .is_some()
+                {
+                    continue;
+                }
+                let source = key[prefix.len()..].to_string();
+                state.started_in_conversation(&a.id, key, &h.conversation, now);
+                out.push((a.id.clone(), source));
+            }
+            for source in sources {
+                let key = format!("{}:{source}", a.id);
+                if state.has_fired_source(&key) || state.held_back.contains_key(&key) {
+                    continue;
+                }
+                let conversation = conversation_of(source);
+                if let Some(reason) = state.conversation_refusal(&a.id, &conversation, now) {
+                    let noted = from_state
+                        && state
+                            .skipped
+                            .iter()
+                            .any(|s| s.automation_id == a.id && s.source_id == source);
+                    if !noted {
+                        state.skip(&a.id, source, reason, now);
+                    }
+                    if !from_state {
+                        state.held_back.insert(
+                            key,
+                            HeldBack {
+                                at: now,
+                                conversation,
+                            },
+                        );
+                    }
+                    continue;
+                }
+                state.started_in_conversation(&a.id, key, &conversation, now);
+                out.push((a.id.clone(), source.to_string()));
+            }
+            continue;
+        }
         for source in sources {
             let key = format!("{}:{source}", a.id);
             if state.has_fired_source(&key) {
@@ -1255,6 +1708,18 @@ pub fn match_events(
     )
 }
 
+/// The lower-cased addresses of a Graph recipient array (`toRecipients`/`ccRecipients` shape:
+/// `[{"emailAddress": {"address": ...}}, ...]`), as stored on the mail record's `to`/`cc`.
+fn mail_addresses(v: &serde_json::Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["emailAddress"]["address"].as_str())
+        .map(|a| a.trim().to_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect()
+}
+
 impl MessageIn {
     pub fn from_record(r: &Record) -> Self {
         let text = |k: &str| r.data[k].as_str().unwrap_or("").to_string();
@@ -1298,9 +1763,12 @@ impl MessageIn {
             from_name: text("from"),
             title: text("title"),
             text: text("text"),
+            to: mail_addresses(&r.data["to"]),
+            cc: mail_addresses(&r.data["cc"]),
             is_mine: r.data["isMine"] == true,
             flagged: r.data["flagged"] == true,
             at: r.data["at"].as_i64().unwrap_or(0),
+            conversation: crate::workspace::prompts::conversation_key(r),
             surface: surface.into(),
             mentions_me: r.data["mentionsMe"] == true,
             mention_text: relevance_text_for_message(r),
@@ -1395,6 +1863,8 @@ mod tests {
                 before_mins: None,
                 scope: None,
                 mention_or_name: false,
+                recipient_filter: RecipientFilter::default(),
+                keyword_scope: KeywordScope::default(),
             },
             ..Automation::default()
         }
@@ -1549,6 +2019,289 @@ mod tests {
         assert!(validate(&tasks_only).is_ok());
     }
 
+    fn outcome(id: &str, send_mode: &str, mention: Option<Mention>) -> Outcome {
+        Outcome {
+            id: id.into(),
+            name: format!("Outcome {id}"),
+            when: "the mail asks for a budget increase".into(),
+            reply_instruction: "Say we will look into it.".into(),
+            send_mode: send_mode.into(),
+            mention,
+        }
+    }
+
+    #[test]
+    fn validate_rejects_recipient_filter_and_keyword_scope_on_a_non_mail_trigger() {
+        let mut chat = event("e", EventKind::ChatFrom, &["Ann Lee"], &[]);
+        let Trigger::Event {
+            recipient_filter, ..
+        } = &mut chat.trigger
+        else {
+            panic!("expected event trigger");
+        };
+        *recipient_filter = RecipientFilter::To;
+        let err = validate(&chat).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("recipientFilter"));
+
+        let mut chat2 = event("e2", EventKind::ChatFrom, &["Ann Lee"], &[]);
+        let Trigger::Event { keyword_scope, .. } = &mut chat2.trigger else {
+            panic!("expected event trigger");
+        };
+        *keyword_scope = KeywordScope::Subject;
+        assert_eq!(
+            validate(&chat2).unwrap_err().field.as_deref(),
+            Some("recipientFilter")
+        );
+
+        // Valid on a mail_from trigger.
+        let mut mail_trigger = event("e3", EventKind::MailFrom, &["@example.org"], &[]);
+        let Trigger::Event {
+            recipient_filter,
+            keyword_scope,
+            ..
+        } = &mut mail_trigger.trigger
+        else {
+            panic!("expected event trigger");
+        };
+        *recipient_filter = RecipientFilter::ToOrCc;
+        *keyword_scope = KeywordScope::Subject;
+        assert!(validate(&mail_trigger).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_a_send_mode_other_than_ask_approval() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome("o1", "auto_confident", None)];
+        let err = validate(&a).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("outcomes.0"));
+
+        a.outcomes = vec![outcome("o1", "ask_approval", None)];
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_a_mention_email_that_fails_the_address_check() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome(
+            "o1",
+            "ask_approval",
+            Some(Mention {
+                name: "Ann Lee".into(),
+                email: "not-an-address".into(),
+            }),
+        )];
+        let err = validate(&a).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("outcomes.0"));
+
+        a.outcomes = vec![outcome(
+            "o1",
+            "ask_approval",
+            Some(Mention {
+                name: "Ann Lee".into(),
+                email: "ann@example.org".into(),
+            }),
+        )];
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_outcomes_alongside_the_old_reply_fields() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome("o1", "ask_approval", None)];
+
+        let mut write_mode = a.clone();
+        write_mode.deliver.write_reply_mode = Some("ask_approval".into());
+        assert_eq!(
+            validate(&write_mode).unwrap_err().field.as_deref(),
+            Some("outcomes.0")
+        );
+
+        let mut post_target = a.clone();
+        post_target.deliver.post_target = Some("chat:19:team".into());
+        assert_eq!(
+            validate(&post_target).unwrap_err().field.as_deref(),
+            Some("outcomes.0")
+        );
+
+        let mut draft_reply = a.clone();
+        draft_reply.deliver.draft_reply = true;
+        assert_eq!(
+            validate(&draft_reply).unwrap_err().field.as_deref(),
+            Some("outcomes.0")
+        );
+
+        let mut report = a.clone();
+        report.deliver.report = true;
+        assert_eq!(
+            validate(&report).unwrap_err().field.as_deref(),
+            Some("outcomes.0")
+        );
+
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_outcome_ids() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![
+            outcome("o1", "ask_approval", None),
+            outcome("o1", "ask_approval", None),
+        ];
+        let err = validate(&a).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("outcomes.1"));
+
+        a.outcomes = vec![
+            outcome("o1", "ask_approval", None),
+            outcome("o2", "ask_approval", None),
+        ];
+        assert!(validate(&a).is_ok());
+    }
+
+    fn check(plugin: &str, id: &str) -> CheckRef {
+        CheckRef {
+            plugin: plugin.into(),
+            id: id.into(),
+        }
+    }
+
+    #[test]
+    fn validate_checks() {
+        // Checks on a workflow with no outcomes are refused.
+        let mut no_outcomes = schedule(&[1], "08:45");
+        no_outcomes.checks = vec![check("ready", "project_exists")];
+        let err = validate(&no_outcomes).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("checks"));
+
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome("o1", "ask_approval", None)];
+
+        // More than 3 checks is refused.
+        a.checks = vec![
+            check("ready", "a"),
+            check("ready", "b"),
+            check("ready", "c"),
+            check("ready", "d"),
+        ];
+        assert_eq!(validate(&a).unwrap_err().field.as_deref(), Some("checks"));
+
+        // A duplicate {plugin, id} is refused.
+        a.checks = vec![check("ready", "a"), check("ready", "a")];
+        assert_eq!(validate(&a).unwrap_err().field.as_deref(), Some("checks"));
+
+        // The same check id from two plugins is refused: the extract run and the Call step key
+        // values by check id, so both would get one value.
+        a.checks = vec![check("ready", "a"), check("other", "a")];
+        let err = validate(&a).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("checks"));
+        assert!(err.message.contains("\"a\""), "{}", err.message);
+
+        // 3 unique checks on an outcome workflow are accepted.
+        a.checks = vec![
+            check("ready", "a"),
+            check("ready", "b"),
+            check("other", "c"),
+        ];
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn outcome_errors_name_their_index() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![
+            outcome("o1", "ask_approval", None),
+            outcome(
+                "o2",
+                "ask_approval",
+                Some(Mention {
+                    name: "Ann Lee".into(),
+                    email: "not-an-address".into(),
+                }),
+            ),
+        ];
+        let err = validate(&a).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("outcomes.1"));
+    }
+
+    #[test]
+    fn tolerating_a_mention_still_checks_later_rules() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![
+            outcome("o1", "ask_approval", None),
+            outcome(
+                "o2",
+                "ask_approval",
+                Some(Mention {
+                    name: "Ann Lee".into(),
+                    email: String::new(),
+                }),
+            ),
+        ];
+        a.checks = vec![
+            check("ready", "a"),
+            check("ready", "b"),
+            check("ready", "c"),
+            check("ready", "d"),
+        ];
+        let skip = [Slot {
+            field: "outcomes".into(),
+            index: Some(1),
+            part: Some("mention".into()),
+        }];
+        let err = validate_tolerating(&a, &skip).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("checks"));
+    }
+
+    #[test]
+    fn send_mode_for_reads_the_implicit_default_outcome_or_the_named_outcome() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        // No outcomes: the implicit default outcome is the record's writeReplyMode.
+        assert_eq!(a.send_mode_for(None), None);
+        assert!(!a.has_outcomes());
+        a.deliver.write_reply_mode = Some("ask_approval".into());
+        assert_eq!(a.send_mode_for(None), Some("ask_approval"));
+        assert_eq!(a.send_mode_for(Some("whatever")), Some("ask_approval"));
+
+        // With outcomes: the named outcome's mode, or none for an id that matches none.
+        a.deliver.write_reply_mode = None;
+        a.outcomes = vec![
+            outcome("o1", "ask_approval", None),
+            outcome("o2", "ask_approval", None),
+        ];
+        assert!(a.has_outcomes());
+        assert_eq!(a.outcomes().len(), 2);
+        assert_eq!(a.send_mode_for(Some("o2")), Some("ask_approval"));
+        assert_eq!(a.send_mode_for(Some("missing")), None);
+        assert_eq!(a.send_mode_for(None), None);
+    }
+
+    #[test]
+    fn a_record_without_the_new_fields_round_trips_unchanged() {
+        let old = serde_json::json!({
+            "id": "a1", "name": "Budget replies", "enabled": true,
+            "trigger": {"kind": "event", "event": "mail_from", "senders": ["@example.org"]},
+            "prompt": "Draft a reply.",
+            "deliver": {"writeReplyMode": "ask_approval"}
+        });
+        let parsed: Automation = serde_json::from_value(old.clone()).unwrap();
+        assert!(!parsed.has_outcomes());
+        assert!(parsed.checks.is_empty());
+        let Trigger::Event {
+            recipient_filter,
+            keyword_scope,
+            ..
+        } = &parsed.trigger
+        else {
+            panic!("expected event trigger");
+        };
+        assert!(recipient_filter.is_default());
+        assert!(keyword_scope.is_default());
+        let reserialized = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(reserialized["trigger"].get("recipientFilter"), None);
+        assert_eq!(reserialized["trigger"].get("keywordScope"), None);
+        assert_eq!(reserialized.get("outcomes"), None);
+        assert_eq!(reserialized.get("checks"), None);
+    }
+
     #[test]
     fn next_run_respects_zone_and_dst() {
         let weekdays = schedule(&[1, 2, 3, 4, 5], "08:45");
@@ -1686,6 +2439,164 @@ mod tests {
         // A chat automation never fires on mail, a mail automation never on chat.
         assert!(!got.iter().any(|(a, s)| a == "chat" && s != "c1"));
         assert!(!got.iter().any(|(a, s)| a != "chat" && s == "c1"));
+    }
+
+    #[test]
+    fn from_record_lower_cases_to_and_cc_addresses() {
+        let addr = |a: &str| serde_json::json!({"emailAddress": {"address": a}});
+        let m = MessageIn::from_record(&Record {
+            id: "m1".into(),
+            kind: "message".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: "mail".into(),
+            revision: "v1".into(),
+            updated_at: 1,
+            data: serde_json::json!({
+                "channel": "mail",
+                "fromAddress": "sender@example.test",
+                "title": "Hi",
+                "text": "body",
+                "to": [addr("ME@Example.TEST"), addr("Other@Example.test")],
+                "cc": [addr("CC@Example.test")],
+                "at": 10,
+            }),
+        });
+        assert_eq!(
+            m.to,
+            vec![
+                "me@example.test".to_string(),
+                "other@example.test".to_string()
+            ]
+        );
+        assert_eq!(m.cc, vec!["cc@example.test".to_string()]);
+    }
+
+    #[test]
+    fn mail_trigger_recipient_filter_narrows_by_to_or_cc_case_insensitively() {
+        let addr = |a: &str| serde_json::json!({"emailAddress": {"address": a}});
+        let mail_record = |id: &str, to: &[&str], cc: &[&str]| {
+            MessageIn::from_record(&Record {
+                id: id.into(),
+                kind: "message".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: None,
+                source: "mail".into(),
+                revision: "v1".into(),
+                updated_at: 1,
+                data: serde_json::json!({
+                    "channel": "mail",
+                    "fromAddress": "sender@example.test",
+                    "title": "Hello",
+                    "text": "body",
+                    "to": to.iter().map(|a| addr(a)).collect::<Vec<_>>(),
+                    "cc": cc.iter().map(|a| addr(a)).collect::<Vec<_>>(),
+                    "at": 10,
+                }),
+            })
+        };
+        let trigger_with = |filter: RecipientFilter| {
+            let mut a = event("e", EventKind::MailFrom, &["sender@example.test"], &[]);
+            let Trigger::Event {
+                recipient_filter, ..
+            } = &mut a.trigger
+            else {
+                panic!("expected event trigger");
+            };
+            *recipient_filter = filter;
+            a
+        };
+        let fires = |filter: RecipientFilter, m: &MessageIn, me: &[String]| {
+            !match_event_batch(
+                &[trigger_with(filter)],
+                &EventBatch {
+                    new_messages: std::slice::from_ref(m),
+                    me_addresses: me,
+                    ..EventBatch::default()
+                },
+                &mut State::default(),
+                100,
+            )
+            .is_empty()
+        };
+
+        // AC1: the user only in Cc.
+        let cc_only = mail_record("m1", &[], &["me@example.test"]);
+        let me = vec!["me@example.test".to_string()];
+        assert!(!fires(RecipientFilter::To, &cc_only, &me), "To: no match");
+        assert!(
+            fires(RecipientFilter::ToOrCc, &cc_only, &me),
+            "ToOrCc: match"
+        );
+        assert!(
+            fires(RecipientFilter::Anywhere, &cc_only, &me),
+            "Anywhere: match"
+        );
+
+        // An alias (the second of the user's addresses) in To matches `To`.
+        let alias_to = mail_record("m2", &["alias@example.test"], &[]);
+        let me_with_alias = vec![
+            "me@example.test".to_string(),
+            "alias@example.test".to_string(),
+        ];
+        assert!(fires(RecipientFilter::To, &alias_to, &me_with_alias));
+
+        // A mixed-case address in To still matches `To`.
+        let mixed_case_to = mail_record("m3", &["ME@Example.TEST"], &[]);
+        assert!(fires(RecipientFilter::To, &mixed_case_to, &me));
+
+        // Empty `me` (signed out): `To`/`ToOrCc` match nothing.
+        assert!(!fires(RecipientFilter::To, &alias_to, &[]));
+        assert!(!fires(RecipientFilter::ToOrCc, &cc_only, &[]));
+    }
+
+    #[test]
+    fn mail_trigger_keyword_scope_subject_matches_the_subject_only() {
+        let mail_record = |id: &str, subject: &str, body: &str| {
+            let mut m = mail("ignored", "sender@example.test", subject, body);
+            m.id = id.into();
+            m
+        };
+        let trigger_with = |scope: KeywordScope| {
+            let mut a = event(
+                "e",
+                EventKind::MailFrom,
+                &["sender@example.test"],
+                &["budget"],
+            );
+            let Trigger::Event { keyword_scope, .. } = &mut a.trigger else {
+                panic!("expected event trigger");
+            };
+            *keyword_scope = scope;
+            a
+        };
+        let fires = |scope: KeywordScope, m: &MessageIn| {
+            !match_event_batch(
+                &[trigger_with(scope)],
+                &EventBatch {
+                    new_messages: std::slice::from_ref(m),
+                    ..EventBatch::default()
+                },
+                &mut State::default(),
+                100,
+            )
+            .is_empty()
+        };
+
+        let body_only = mail_record("m1", "Hello", "Let's discuss the budget numbers");
+        let subject_only = mail_record("m2", "Budget request", "no keyword here");
+
+        // AC2: "budget" in body only.
+        assert!(
+            !fires(KeywordScope::Subject, &body_only),
+            "Subject: no match"
+        );
+        assert!(
+            fires(KeywordScope::Subject, &subject_only),
+            "Subject: match"
+        );
+        // The default scope keeps matching the body.
+        assert!(fires(KeywordScope::SubjectAndBody, &body_only));
     }
 
     #[test]
@@ -2001,6 +2912,8 @@ mod tests {
                     before_mins: None,
                     scope: None,
                     mention_or_name: false,
+                    recipient_filter: RecipientFilter::default(),
+                    keyword_scope: KeywordScope::default(),
                 },
                 ..Automation::default()
             },
@@ -2017,6 +2930,8 @@ mod tests {
                     before_mins: None, // default 15 mins
                     scope: None,
                     mention_or_name: false,
+                    recipient_filter: RecipientFilter::default(),
+                    keyword_scope: KeywordScope::default(),
                 },
                 ..Automation::default()
             },
@@ -2033,6 +2948,8 @@ mod tests {
                     before_mins: None,
                     scope: None,
                     mention_or_name: false,
+                    recipient_filter: RecipientFilter::default(),
+                    keyword_scope: KeywordScope::default(),
                 },
                 ..Automation::default()
             },
@@ -2049,6 +2966,8 @@ mod tests {
                     before_mins: None,
                     scope: None,
                     mention_or_name: false,
+                    recipient_filter: RecipientFilter::default(),
+                    keyword_scope: KeywordScope::default(),
                 },
                 ..Automation::default()
             },
@@ -2065,6 +2984,8 @@ mod tests {
                     before_mins: None,
                     scope: Some("mine".into()),
                     mention_or_name: false,
+                    recipient_filter: RecipientFilter::default(),
+                    keyword_scope: KeywordScope::default(),
                 },
                 ..Automation::default()
             },
@@ -2414,6 +3335,8 @@ mod tests {
                 before_mins: None,
                 scope: None,
                 mention_or_name: false,
+                recipient_filter: RecipientFilter::default(),
+                keyword_scope: KeywordScope::default(),
             },
             prompt: "Check".into(),
             ..Automation::default()
@@ -2469,5 +3392,189 @@ mod tests {
         assert!(state.fired_source_at.contains_key("auto-1:task-open"));
         assert!(!state.seen_transcript_at.contains_key("mtg-old"));
         assert!(state.seen_transcript_at.contains_key("mtg-recent"));
+    }
+
+    /// A mail workflow with outcomes (`budget` mail from example.test).
+    fn outcome_workflow() -> Automation {
+        let mut a = event(
+            "budget",
+            EventKind::MailFrom,
+            &["@example.test"],
+            &["budget"],
+        );
+        a.outcomes = vec![outcome("approve", "ask_approval", None)];
+        a
+    }
+    fn mail_in(id: &str, conversation: &str) -> MessageIn {
+        MessageIn {
+            conversation: conversation.into(),
+            ..mail(id, "ann@example.test", "Budget request", "Please approve.")
+        }
+    }
+    fn offered(
+        a: &[Automation],
+        messages: &[MessageIn],
+        state: &mut State,
+        now: i64,
+    ) -> Vec<String> {
+        match_event_batch(
+            a,
+            &EventBatch {
+                new_messages: messages,
+                ..EventBatch::default()
+            },
+            state,
+            now,
+        )
+        .into_iter()
+        .map(|(_, source)| source)
+        .collect()
+    }
+
+    #[test]
+    fn mail_record_carries_its_conversation_key() {
+        let m = MessageIn::from_record(&Record {
+            id: "m-1".into(),
+            kind: "message".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: "mail".into(),
+            revision: "v1".into(),
+            updated_at: 1,
+            data: serde_json::json!({"channel": "mail", "conversationId": "conv-1"}),
+        });
+        assert_eq!(m.conversation, "mail:conv-1");
+    }
+
+    #[test]
+    fn outcome_workflow_offers_two_mails_of_one_round_from_different_conversations() {
+        let a = [outcome_workflow()];
+        let mut state = State::default();
+        let now = 100_000;
+        let round = [mail_in("m-1", "mail:c1"), mail_in("m-2", "mail:c2")];
+        // The first starts; the second is held back by the run in progress, not dropped.
+        assert_eq!(offered(&a, &round, &mut state, now), ["m-1"]);
+        // Still running: the second stays held back.
+        assert!(offered(&a, &[], &mut state, now + 15).is_empty());
+        // The first run ends: the second is offered on the next round with no cooldown
+        // wait, because it is another conversation.
+        state.in_progress.clear();
+        assert_eq!(offered(&a, &[], &mut state, now + 30), ["m-2"]);
+        state.in_progress.clear();
+        assert!(offered(&a, &round, &mut state, now + 45).is_empty());
+        // Held back once: noted once.
+        let held: Vec<&str> = state.skipped.iter().map(|s| s.source_id.as_str()).collect();
+        assert_eq!(held, ["m-2"]);
+    }
+
+    #[test]
+    fn outcome_workflow_cools_down_per_conversation_then_offers_the_follow_up() {
+        let a = [outcome_workflow()];
+        let mut state = State::default();
+        let now = 100_000;
+        assert_eq!(
+            offered(&a, &[mail_in("m-1", "mail:c1")], &mut state, now),
+            ["m-1"]
+        );
+        state.in_progress.clear();
+        // A follow-up in the same thread within 10 minutes is held back.
+        assert!(offered(&a, &[mail_in("m-2", "mail:c1")], &mut state, now + 60).is_empty());
+        // Another thread is not.
+        assert_eq!(
+            offered(&a, &[mail_in("m-3", "mail:c2")], &mut state, now + 90),
+            ["m-3"]
+        );
+        state.in_progress.clear();
+        assert!(offered(&a, &[], &mut state, now + COOLDOWN_SECS - 1).is_empty());
+        // After the cooldown the follow-up is offered.
+        assert_eq!(offered(&a, &[], &mut state, now + COOLDOWN_SECS), ["m-2"]);
+    }
+
+    #[test]
+    fn outcome_workflow_drops_a_held_back_mail_after_the_retention() {
+        let a = [outcome_workflow()];
+        let mut state = State::default();
+        let now = 100_000;
+        state.in_progress.insert("budget".into());
+        assert!(offered(&a, &[mail_in("m-1", "mail:c1")], &mut state, now).is_empty());
+        assert!(!state.held_back.is_empty());
+        state.in_progress.clear();
+        let later = now + TRACKING_RETENTION_SECS + 1;
+        assert!(offered(&a, &[], &mut state, later).is_empty());
+        assert!(state.held_back.is_empty());
+    }
+
+    #[test]
+    fn outcome_workflow_never_offers_a_run_mail_again_after_a_restart() {
+        let a = [outcome_workflow()];
+        let mut state = State::default();
+        let now = 100_000;
+        let round = [mail_in("m-1", "mail:c1"), mail_in("m-2", "mail:c2")];
+        assert_eq!(offered(&a, &round, &mut state, now), ["m-1"]);
+        // Restart: the state is saved and loaded; nothing is in progress any more.
+        let saved = serde_json::to_value(&state).unwrap();
+        let mut state: State = serde_json::from_value(saved).unwrap();
+        assert!(state.in_progress.is_empty());
+        // The held-back mail survived; the one already run is never offered again.
+        assert_eq!(offered(&a, &round, &mut state, now + 30), ["m-2"]);
+        let saved = serde_json::to_value(&state).unwrap();
+        let mut state: State = serde_json::from_value(saved).unwrap();
+        let later = now + 3 * COOLDOWN_SECS;
+        assert!(offered(&a, &round, &mut state, later).is_empty());
+        assert!(state.held_back.is_empty());
+    }
+
+    #[test]
+    fn held_back_mail_is_cleared_by_forget_and_by_another_account() {
+        let a = [outcome_workflow()];
+        let mut state = State::default();
+        state.in_progress.insert("budget".into());
+        offered(&a, &[mail_in("m-1", "mail:c1")], &mut state, 100_000);
+        assert_eq!(state.held_back.len(), 1);
+        state.forget("budget");
+        assert!(state.held_back.is_empty());
+        state.in_progress.insert("budget".into());
+        offered(&a, &[mail_in("m-2", "mail:c1")], &mut state, 100_000);
+        assert_eq!(state.held_back.len(), 1);
+        state.connection_id = Some("acct-1".into());
+        state.follow_account("acct-2");
+        assert!(state.held_back.is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_mail_is_offered_once_more_then_given_up() {
+        let a = [outcome_workflow()];
+        let mut state = State::default();
+        let now = 100_000;
+        assert_eq!(
+            offered(&a, &[mail_in("m-1", "mail:c1")], &mut state, now),
+            ["m-1"]
+        );
+        assert_eq!(
+            state.run_key("budget", "m-1"),
+            "automation:budget:event:m-1"
+        );
+        state.in_progress.clear();
+        // The run could not read it: one more try, on the next round, cooldown or not.
+        assert!(state.offer_unread_again("budget", "m-1", "mail:c1", now + 5));
+        let saved = serde_json::to_value(&state).unwrap();
+        let mut state: State = serde_json::from_value(saved).unwrap();
+        assert_eq!(offered(&a, &[], &mut state, now + 15), ["m-1"]);
+        // The retry is its own run.
+        assert_eq!(
+            state.run_key("budget", "m-1"),
+            "automation:budget:event:m-1:retry"
+        );
+        state.in_progress.clear();
+        // Unreadable again: given up, never offered again.
+        assert!(!state.offer_unread_again("budget", "m-1", "mail:c1", now + 30));
+        assert!(offered(&a, &[], &mut state, now + 45).is_empty());
+        assert!(offered(&a, &[], &mut state, now + 3 * COOLDOWN_SECS).is_empty());
+        // Cleared with the automation, and out of saved state for everyone else.
+        state.forget("budget");
+        assert!(serde_json::to_value(&state)
+            .unwrap()
+            .get("unreadRetry")
+            .is_none());
     }
 }

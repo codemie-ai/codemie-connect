@@ -2,7 +2,7 @@
 use super::rules::*;
 use crate::workspace::models::*;
 use crate::workspace::{
-    inbox, new_job,
+    graph, inbox, new_job,
     repository::{record_selected, source_available, source_permitted, Repository},
     twin::{
         digest::bump_send_revision,
@@ -234,6 +234,7 @@ impl Core {
                 || wants_transcript
                 || wants_overdue
                 || max_look_back.is_some()
+                || !state.held_back.is_empty()
             {
                 let since = state
                     .last_meeting_check
@@ -285,6 +286,10 @@ impl Core {
                     .and_then(|id| r.connection(id).ok())
                     .filter(|c| c.status == "connected");
                 let aliases = me_aliases(&r, account.as_ref(), &list)?;
+                let me_addresses = account
+                    .as_ref()
+                    .map(graph::my_addresses)
+                    .unwrap_or_default();
                 let batch = EventBatch {
                     unanswered_messages: &unanswered_messages,
                     critical_ids: Some(&critical_ids),
@@ -293,6 +298,7 @@ impl Core {
                     ready_transcripts: &ready_transcripts,
                     overdue_tasks: &overdue_tasks,
                     me_aliases: &aliases,
+                    me_addresses: &me_addresses,
                     ..EventBatch::default()
                 };
                 for (aid, source) in match_event_batch(&list, &batch, &mut state, now) {
@@ -300,7 +306,7 @@ impl Core {
                         enqueue_run(
                             &mut r,
                             a,
-                            format!("automation:{aid}:event:{source}"),
+                            state.run_key(&aid, &source),
                             json!({"kind": "event", "event": event_name(a), "sourceId": source}),
                         )?;
                     }
@@ -312,6 +318,25 @@ impl Core {
             save_state(&mut r, &state)?;
         }
         Ok(())
+    }
+
+    /// A run of workflow `id` could not read mail `source` in full: `true` when it is offered
+    /// once more on the next round, `false` when that was its one more try (see
+    /// [`State::offer_unread_again`]).
+    pub(super) fn offer_unread_again(
+        &self,
+        id: &str,
+        source: &str,
+        conversation: &str,
+    ) -> Result<bool> {
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = self.repo()?;
+        let mut state = load_state(&r, &[]);
+        let again = state.offer_unread_again(id, source, conversation, now());
+        if again {
+            save_state(&mut r, &state)?;
+        }
+        Ok(again)
     }
 
     fn ended_meetings_since(&self, r: &Repository, since: i64, now: i64) -> Result<Vec<MeetingIn>> {
@@ -522,6 +547,11 @@ impl Core {
     /// After a sync round committed: the messages first seen in it (or newly flagged) may start
     /// event automations. The first round after install only records what is already there.
     pub(in crate::workspace) fn automations_after_sync(&self) -> Result<()> {
+        // The claims are this round's only: what an earlier round queued is not the rule's concern.
+        self.workflow_claims
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         if !workspace_id_active(PERSONAL) {
             return Ok(());
         }
@@ -646,11 +676,13 @@ impl Core {
                             .map(|m| m.id.clone())
                             .collect();
                         let aliases = me_aliases(&r, Some(&c), &automations)?;
+                        let me_addresses = graph::my_addresses(&c);
                         let batch = EventBatch {
                             new_messages: &inputs,
                             newly_flagged: &flagged_inputs,
                             critical_ids: Some(&critical),
                             me_aliases: &aliases,
+                            me_addresses: &me_addresses,
                             ..EventBatch::default()
                         };
                         for (aid, source) in
@@ -660,9 +692,36 @@ impl Core {
                                 enqueue_run(
                                     &mut r,
                                     a,
-                                    format!("automation:{aid}:event:{source}"),
+                                    state.run_key(&aid, &source),
                                     json!({"kind": "event", "event": event_name(a), "sourceId": source}),
                                 )?;
+                                // Only a queued run of a workflow with outcomes takes the mail
+                                // from the Communication Rule (a held-back match never gets here).
+                                if a.has_outcomes() {
+                                    self.workflow_claims
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert(
+                                            source.clone(),
+                                            (a.id.clone(), a.name.clone(), false),
+                                        );
+                                }
+                            }
+                        }
+                        // A held-back match is claimed too, so the rule leaves it for the
+                        // workflow's later round (requester decision on CR-004).
+                        let mut claims = self
+                            .workflow_claims
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        for a in automations.iter().filter(|a| a.has_outcomes()) {
+                            let prefix = format!("{}:", a.id);
+                            for key in state.held_back.keys() {
+                                if let Some(source) = key.strip_prefix(&prefix) {
+                                    claims
+                                        .entry(source.to_string())
+                                        .or_insert_with(|| (a.id.clone(), a.name.clone(), true));
+                                }
                             }
                         }
                     }
@@ -711,20 +770,11 @@ impl Core {
                 let was_on = previous.as_ref().is_some_and(|p| {
                     p.data["deliver"]["today"] == true && p.data["enabled"] != false
                 });
-                let mut card = None;
-                if a.enabled && a.deliver.today && !was_on {
-                    let mut w = r.workspace(PERSONAL)?;
-                    if !w.layout.iter().any(|id| id == "automations")
-                        && w.layout.len() < MAX_WIDGETS
-                    {
-                        w.layout.push("automations".into());
-                        if let Some(h) = w.today.get_mut("hidden").and_then(Value::as_array_mut) {
-                            h.retain(|id| id != "automations");
-                        }
-                        w.revision += 1;
-                        card = Some(w);
-                    }
-                }
+                let card = if a.enabled && !was_on {
+                    place_today_card(&r, &a)?
+                } else {
+                    None
+                };
                 // A reply or post under way stops before it goes out when the automation may now
                 // send differently: its gate rebuilds the rule from what is stored
                 // (`current_workflow_rule`).
@@ -778,8 +828,13 @@ impl Core {
                 let mut a = stored(&r, aid)?;
                 let switched = a.enabled != enabled;
                 a.enabled = enabled;
+                let card = if switched && enabled {
+                    place_today_card(&r, &a)?
+                } else {
+                    None
+                };
                 let record = automation_record(&a)?;
-                r.put_record(&record)?;
+                r.save_automation(&record, card.as_ref())?;
                 if switched {
                     bump_send_revision(&mut r, PERSONAL)?;
                 }
@@ -928,6 +983,29 @@ pub(in crate::workspace) fn hold_automation_sends(r: &mut Repository, id: &str) 
     r.save_automation(&automation_record(&a)?, None)?;
     bump_send_revision(r, PERSONAL)?;
     Ok(true)
+}
+
+/// Computes the Today layout with the Automation results card added, unless it is already
+/// there, the layout is full, or `a` doesn't deliver there. Returns the workspace to save, or
+/// `None` when no card should be added; it does not persist anything itself, so callers must
+/// pass the result to `Repository::save_automation` alongside the automation's own record, to
+/// land both in one transaction. Callers decide *when* to call this (Save: turning Today
+/// delivery on or creating with it, but not on a resave that stays on; Toggle: enabled going
+/// false->true) so a card the user removed stays removed while delivery stays on.
+fn place_today_card(r: &Repository, a: &Automation) -> Result<Option<Workspace>> {
+    if !a.deliver.today {
+        return Ok(None);
+    }
+    let mut w = r.workspace(PERSONAL)?;
+    if w.layout.iter().any(|id| id == "automations") || w.layout.len() >= MAX_WIDGETS {
+        return Ok(None);
+    }
+    w.layout.push("automations".into());
+    if let Some(h) = w.today.get_mut("hidden").and_then(Value::as_array_mut) {
+        h.retain(|id| id != "automations");
+    }
+    w.revision += 1;
+    Ok(Some(w))
 }
 
 fn automation_record(a: &Automation) -> Result<Record> {
@@ -1230,6 +1308,294 @@ mod engine_tests {
         assert_eq!(core.repo().unwrap().revision().unwrap(), before);
     }
 
+    /// A Communication Rule for mail from @epam.com that drafts replies.
+    fn twin_mail_rule(core: &Core) {
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "rule-epam".into(),
+                kind: crate::workspace::twin::KIND_COMM_RULE.into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: "v1".into(),
+                updated_at: 1,
+                data: json!({"id": "rule-epam", "enabled": true, "targetKind": "mail",
+                    "targetRef": "@epam.com", "mode": "draft"}),
+            })
+            .unwrap();
+    }
+    /// The Twin's settling jobs, as `triggerMessageId`s.
+    fn twin_triggers(core: &Core) -> Vec<String> {
+        let mut ids: Vec<String> = core
+            .repo()
+            .unwrap()
+            .jobs()
+            .unwrap()
+            .into_iter()
+            .filter(|j| j.kind == crate::workspace::twin::JOB_TWIN_REPLY)
+            .map(|j| {
+                j.payload["triggerMessageId"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
+        ids.sort();
+        ids
+    }
+    fn twin_activity(core: &Core) -> Vec<Record> {
+        core.repo()
+            .unwrap()
+            .local_records("personal", crate::workspace::twin::KIND_TWIN_ACTIVITY)
+            .unwrap()
+    }
+    /// One sync round's after-sync steps, in the order `execute_job` runs them.
+    fn after_sync(core: &Core) {
+        core.automations_after_sync().unwrap();
+        core.twin_after_sync().unwrap();
+    }
+    fn fresh_mail(id: &str) -> Record {
+        let mut m = mail(id, "pat@epam.com", false);
+        m.data["at"] = now().into();
+        m.updated_at = now();
+        m
+    }
+    async fn save_outcome_workflow(core: &Arc<Core>) {
+        let mut a = event_json();
+        a["deliver"] = json!({"today": true});
+        a["outcomes"] = json!([{"id": "approve", "name": "Approve", "when": "a budget request",
+            "replyInstruction": "Say yes.", "sendMode": "ask_approval"}]);
+        core.request(mutation(core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_queued_outcome_run_takes_the_mail_from_the_communication_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        twin_mail_rule(&core);
+        save_outcome_workflow(&core).await;
+        after_sync(&core);
+        core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+        after_sync(&core);
+        let keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        assert_eq!(keys, ["automation:auto-event:event:b1"]);
+        assert!(twin_triggers(&core).is_empty(), "the rule drafts nothing");
+        let activity = twin_activity(&core);
+        assert_eq!(activity.len(), 1);
+        assert_eq!(activity[0].data["triggerMessageId"], "b1");
+        assert_eq!(activity[0].data["outcome"], "skipped");
+        assert_eq!(
+            activity[0].data["why"],
+            "Handled by workflow Draft replies to Ann."
+        );
+        // The claim lasts one round: a later mail the workflow does not take goes to the rule.
+        let mut lunch = fresh_mail("o1");
+        lunch.data["title"] = "Lunch".into();
+        lunch.data["text"] = "Lunch on Friday?".into();
+        core.repo().unwrap().put_record(&lunch).unwrap();
+        after_sync(&core);
+        assert_eq!(jobs_of(&core).len(), 1);
+        assert_eq!(twin_triggers(&core), ["o1"]);
+    }
+
+    #[tokio::test]
+    async fn a_to_recipient_filter_fires_on_mail_to_the_account_and_not_on_cc() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let mut a = event_json();
+        a["trigger"]["recipientFilter"] = "to".into();
+        core.request(mutation(&core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        let addr = |a: &str| json!({"emailAddress": {"address": a}});
+        let mut cc_only = fresh_mail("cc-only");
+        cc_only.data["to"] = json!([addr("someone@epam.com")]);
+        cc_only.data["cc"] = json!([addr("Taylor@Example.test")]);
+        let mut to_me = fresh_mail("to-me");
+        to_me.data["conversationId"] = "c-to-me".into();
+        to_me.data["to"] = json!([addr("Taylor@Example.test")]);
+        for m in [&cc_only, &to_me] {
+            core.repo().unwrap().put_record(m).unwrap();
+        }
+        core.automations_after_sync().unwrap();
+        let keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        assert_eq!(keys, ["automation:auto-event:event:to-me"]);
+    }
+
+    #[tokio::test]
+    async fn a_held_back_outcome_match_is_claimed_so_only_the_workflow_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        twin_mail_rule(&core);
+        save_outcome_workflow(&core).await;
+        after_sync(&core);
+        for id in ["b1", "b2"] {
+            core.repo().unwrap().put_record(&fresh_mail(id)).unwrap();
+        }
+        // One run starts; the other mail is held back, and the workflow still claims it, so
+        // the rule drafts neither (requester decision on CR-004).
+        after_sync(&core);
+        let jobs = jobs_of(&core);
+        assert_eq!(jobs.len(), 1);
+        let queued = jobs[0].payload["trigger"]["sourceId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let held = if queued == "b1" { "b2" } else { "b1" };
+        assert!(twin_triggers(&core).is_empty(), "the rule drafts nothing");
+        let activity = twin_activity(&core);
+        assert_eq!(activity.len(), 2);
+        let why = |id: &str| {
+            activity
+                .iter()
+                .find(|a| a.data["triggerMessageId"] == id)
+                .map(|a| (a.data["outcome"].clone(), a.data["why"].clone()))
+                .unwrap()
+        };
+        assert_eq!(
+            why(&queued),
+            (
+                json!("skipped"),
+                json!("Handled by workflow Draft replies to Ann.")
+            )
+        );
+        assert_eq!(
+            why(held),
+            (
+                json!("skipped"),
+                json!("Held back for workflow Draft replies to Ann; it starts on a later round.")
+            )
+        );
+        // The later round offers the held mail again: exactly one run for it, still no draft.
+        {
+            let mut r = core.repo().unwrap();
+            for mut job in r.jobs().unwrap() {
+                job.state = "succeeded".into();
+                r.save_job(&job).unwrap();
+            }
+        }
+        core.automations_round_at(now() + 15, now() - 60).unwrap();
+        after_sync(&core);
+        let held_runs: Vec<Job> = jobs_of(&core)
+            .into_iter()
+            .filter(|j| j.payload["trigger"]["sourceId"] == held)
+            .collect();
+        assert_eq!(held_runs.len(), 1);
+        assert!(twin_triggers(&core).is_empty());
+        assert_eq!(twin_activity(&core).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_workflow_without_outcomes_never_takes_the_mail_from_the_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        twin_mail_rule(&core);
+        core.request(mutation(&core, Operation::AutomationSave, event_json()))
+            .await
+            .unwrap();
+        after_sync(&core);
+        core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+        after_sync(&core);
+        assert_eq!(jobs_of(&core).len(), 1);
+        assert_eq!(twin_triggers(&core), ["b1"]);
+        assert!(twin_activity(&core).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_workflow_with_outcomes_starts_a_held_back_mail_on_a_later_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let mut a = event_json();
+        a["deliver"] = json!({"today": true});
+        a["outcomes"] = json!([{"id": "approve", "name": "Approve", "when": "a budget request",
+            "replyInstruction": "Say yes.", "sendMode": "ask_approval"}]);
+        core.request(mutation(&core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        for id in ["b1", "b2"] {
+            core.repo()
+                .unwrap()
+                .put_record(&mail(id, "pat@epam.com", false))
+                .unwrap();
+        }
+        // Two budget mails in one round, in two threads: one starts, the other is held back.
+        core.automations_after_sync().unwrap();
+        assert_eq!(jobs_of(&core).len(), 1);
+        {
+            let mut r = core.repo().unwrap();
+            for mut job in r.jobs().unwrap() {
+                job.state = "succeeded".into();
+                r.save_job(&job).unwrap();
+            }
+        }
+        // The background round (no new mail, no state-derived trigger) offers it again.
+        core.automations_round_at(now() + 15, now() - 60).unwrap();
+        let mut keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "automation:auto-event:event:b1",
+                "automation:auto-event:event:b2"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_mail_is_run_once_more_on_the_next_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let mut a = event_json();
+        a["deliver"] = json!({"today": true});
+        a["outcomes"] = json!([{"id": "approve", "name": "Approve", "when": "a budget request",
+            "replyInstruction": "Say yes.", "sendMode": "ask_approval"}]);
+        core.request(mutation(&core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&mail("b1", "pat@epam.com", false))
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        {
+            let mut r = core.repo().unwrap();
+            for mut job in r.jobs().unwrap() {
+                job.state = "succeeded".into();
+                r.save_job(&job).unwrap();
+            }
+        }
+        // The run could not read b1: it asks for one more try.
+        assert!(core
+            .offer_unread_again("auto-event", "b1", "mail:conv-b1")
+            .unwrap());
+        core.automations_round_at(now() + 15, now() - 60).unwrap();
+        let mut keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "automation:auto-event:event:b1",
+                "automation:auto-event:event:b1:retry"
+            ]
+        );
+        // A second ask is refused: the mail is given up.
+        assert!(!core
+            .offer_unread_again("auto-event", "b1", "mail:conv-b1")
+            .unwrap());
+    }
+
     #[tokio::test]
     async fn a_new_account_is_a_baseline_not_a_backlog() {
         let dir = tempfile::tempdir().unwrap();
@@ -1410,6 +1776,52 @@ mod engine_tests {
             .unwrap()
             .record("automation", "auto-new", None, Some(PERSONAL))
             .is_ok());
+    }
+
+    #[tokio::test]
+    async fn toggling_a_new_today_workflow_on_adds_its_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        let layout = |core: &Core| core.repo().unwrap().workspace(PERSONAL).unwrap().layout;
+        {
+            let mut r = core.repo().unwrap();
+            let mut w = r.workspace(PERSONAL).unwrap();
+            w.layout = vec!["brief".into()];
+            r.save_workspace(&w).unwrap();
+        }
+        let mut off = schedule_json();
+        off["enabled"] = false.into();
+        let saved = core
+            .request(mutation(&core, Operation::AutomationSave, off))
+            .await
+            .unwrap();
+        assert_eq!(saved["todayCard"], false);
+        assert_eq!(layout(&core), vec!["brief"]);
+        core.request(mutation(
+            &core,
+            Operation::AutomationToggle,
+            json!({"id": "auto-schedule", "enabled": true}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(layout(&core), vec!["brief", "automations"]);
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_saved_off_adds_no_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        core.request(mutation(&core, Operation::AutomationSave, schedule_json()))
+            .await
+            .unwrap();
+        let mut copy = schedule_json();
+        copy["id"] = "auto-copy".into();
+        copy["enabled"] = false.into();
+        let saved = core
+            .request(mutation(&core, Operation::AutomationSave, copy))
+            .await
+            .unwrap();
+        assert_eq!(saved["todayCard"], false);
     }
 
     /// A stored run of `automation` that started at `started`; `today` delivers it to Today.

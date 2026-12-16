@@ -1,0 +1,69 @@
+{
+  "connectionId": null,
+  "data": {
+    "approvalId": "approval-1",
+    "automationId": "auto-budget",
+    "automationName": "Budget requests",
+    "checks": [
+      {
+        "id": "exists",
+        "label": "Check exists",
+        "note": "EPM-1 exists",
+        "plugin": "projects",
+        "result": "yes",
+        "value": "EPM-1"
+      }
+    ],
+    "connectionId": "acct",
+    "conversationKey": "mail:conv-1",
+    "costUsd": 0.014,
+    "delivered": [
+      "today",
+      "approval_held"
+    ],
+    "durationMs": 2000,
+    "model": "claude-sonnet-4-5",
+    "outcomeId": "approve",
+    "outcomeName": "Approve",
+    "outcomeReason": "Ann asks for 500, under the limit.",
+    "output": {
+      "items": [],
+      "summaryBlocks": [
+        {
+          "inlines": [
+            {
+              "text": "Ann asks for 500, under the limit."
+            }
+          ],
+          "type": "paragraph"
+        }
+      ],
+      "summaryMarkdown": "Ann asks for 500, under the limit.",
+      "title": "Approve"
+    },
+    "profile": "claude",
+    "reply": "Hi Ann,\n\nApproved.\n\nTaylor",
+    "sources": [
+      {
+        "at": 1795000000,
+        "channel": "mail",
+        "id": "m1",
+        "kind": "message",
+        "title": "Q3 budget"
+      }
+    ],
+    "startedAt": 1795000480,
+    "status": "ok",
+    "trigger": {
+      "event": "mail_from",
+      "kind": "event",
+      "sourceId": "m1"
+    }
+  },
+  "id": "run-1",
+  "kind": "automation_run",
+  "revision": "rev-1",
+  "source": "automation",
+  "updatedAt": 1795000500,
+  "workspaceId": "personal"
+}

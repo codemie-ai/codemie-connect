@@ -273,6 +273,37 @@ async fn ctx_exposes_scripts_run_in_quickjs() {
     );
 }
 
+/// `ctx.checks` (DESIGN item 1) is Connect-only: no Echo plugin calls it, and echo-plugins'
+/// `fake-ctx.mjs` has no `checks` member to compare against, so it is exempt from the
+/// shape-parity test above rather than given a case there.
+#[test]
+fn connect_only_checks_role_has_no_echo_counterpart() {
+    let env = Env::new();
+    env.plugin(
+        "projects",
+        json!({"checks": {"ids": ["project_exists"]}}),
+        json!([]),
+    );
+    let e = env
+        .call("projects", "checks.provide", json!(["other", {}]))
+        .unwrap_err();
+    assert!(
+        e.message
+            .contains("may add only the checks its sheet named"),
+        "{e}"
+    );
+    env.call(
+        "projects",
+        "checks.provide",
+        json!(["project_exists", {
+            "label": "Project exists",
+            "input": {"name": "code", "description": "The project code"},
+        }]),
+    )
+    .unwrap();
+    assert_eq!(env.services.checks_of("projects").len(), 1);
+}
+
 #[tokio::test]
 async fn echo_read_recording_has_echos_shape() {
     let dir = tempfile::tempdir().unwrap();

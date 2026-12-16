@@ -620,7 +620,14 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     automation_toggle: d => {
       calls.push(['automation_toggle', d]);
       const r = find('automation', d.id);
+      // As native (`place_today_card`, called by both Save and Toggle): switching a workflow on
+      // puts its card on Today too, unless it is there already or the layout is full.
+      const switched = r.data.enabled !== d.enabled;
       r.data.enabled = d.enabled;
+      if (switched && d.enabled) {
+        const w = active('personal');
+        if (r.data.deliver?.today && !w.layout.includes('automations') && w.layout.length < 16) w.layout = [...w.layout, 'automations'];
+      }
       return { record: r };
     },
     automation_delete: d => {
@@ -657,6 +664,13 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       const page = runs.slice(from, from + limit);
       const next = runs.length > from + limit ? `${startedOf(page.at(-1))}:${page.at(-1).id}` : null;
       return { runs: page, next };
+    },
+    // "✦ Build steps" (workflow-editor-ai task 7): the budget-flow answer from the contract
+    // fixture, whatever the description; native's own validation is kept (a blank description).
+    automation_describe: d => {
+      calls.push(['automation_describe', d]);
+      if (!String(d.description || '').trim()) throw { code: 'validation', field: 'description', message: 'Describe the workflow first.' };
+      return clone(automationTemplates.describe);
     },
   });
   // Reply Twin (the Automations hub, the Inbox pill): answers from the Rust contract fixtures
@@ -1792,7 +1806,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         const op = ops[r.op];
         if (!op) throw { code: 'validation', message: `Mock does not implement ${r.op}` };
         const result = await op(r.data || {}, r.workspaceId);
-        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'voice_layers', 'message_text'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
+        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'voice_layers', 'message_text', 'automation_describe'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
         return clone(result);
       },
     },
@@ -1897,7 +1911,10 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   const snapshot = start === 'connected' ? connected : buildSnapshot(now, { connected: false, theme, zone: 'Europe/Kyiv' });
   const { testOk, testFail, draft, draftChat, jobFailed, summary, updatesStatus, voiceLayers } = contractFixtures();
   const checks = Object.fromEntries(CHECKS.map(name => [name, folderCheck(name)]));
-  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation: automationContract(), plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, twin: twinAnswers, updates, updatesStatus, voiceLayers })})`);
+  // "✦ Build steps" (`automation_describe`, workflow-editor-ai task 7): the budget-flow answer
+  // from the Rust contract fixture, kept with the other automation fixtures.
+  const automation = { ...automationContract(), describe: JSON.parse(await readFile(new URL('../fixtures/contract/automation-describe.json', import.meta.url), 'utf8')) };
+  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation, plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, twin: twinAnswers, updates, updatesStatus, voiceLayers })})`);
   // Preferences Connect keeps in the window's localStorage (e.g. CodeMie setup already introduced).
   if (localPrefs) await page.addInitScript(prefs => { if (window.top === window) for (const [k, v] of Object.entries(prefs)) localStorage.setItem(k, v); }, localPrefs);
   await page.goto(base + hash);
@@ -3404,20 +3421,31 @@ for (const theme of ['dark', 'light']) {
       await shot(page, `${tag}-automation-editor-schedule-bottom`);
       await page.click('.ws-modal[open] button[type=submit]');
       await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
-      // Created: back on the list with the new row picked out.
+      // Created: back on the list with the new row picked out, off (spec "Off on create").
       await page.waitForSelector('[data-tab="auto-list"][aria-selected="true"]');
-      await page.waitForSelector('.ws-auto-row.ws-auto-highlight');
+      await page.waitForSelector('.ws-auto-row.ws-auto-highlight.ws-off');
       await shot(page, `${tag}-automations-created`);
       const row = await text(page, '.ws-auto-row');
-      assert(row.includes('Weekdays at 09:00') && /Next: (Today|Tomorrow|Mon|Tue|Wed|Thu|Fri) 09:00/.test(row), row);
+      // An off workflow has no next run to show.
+      assert(row.includes('Weekdays at 09:00') && !row.includes('Next:'), row);
       await page.waitForSelector('.ws-auto-row:not(.ws-auto-highlight)', { timeout: 10000 });
       const saved = (await page.evaluate(() => window.__bridgeCalls)).filter(([op]) => op === 'automation_save').at(-1)[1];
       assert(saved.trigger.time === '09:00' && saved.deliver.today && saved.read.calendarToday && !saved.deliver.draftReply, JSON.stringify(saved));
-      const layout = await page.evaluate(() => window.__workspace.store.get().snapshot.workspaces[0].layout);
-      assert(layout.includes('automations'), `Today card added: ${layout}`);
-      assert(!(await page.evaluate(() => window.__bridgeCalls)).some(([op]) => op === 'layout_save'), 'the card is added by the save itself');
+      assert(saved.enabled === false, 'a workflow created in the editor saves off');
+      const offLayout = await page.evaluate(() => window.__workspace.store.get().snapshot.workspaces[0].layout);
+      assert(!offLayout.includes('automations'), `no Today card for a workflow that stays off: ${offLayout}`);
 
       const id = saved.id || await page.locator('.ws-auto-row').getAttribute('data-automation');
+      // Turning it on (spec AC6): the Today card is added now, by the toggle itself.
+      await page.locator('.ws-auto-row .ws-switch').first().click();
+      await page.waitForFunction(() => window.__bridgeCalls.some(([op, d]) => op === 'automation_toggle' && d.enabled === true));
+      await page.waitForSelector('.ws-auto-row:not(.ws-off)');
+      const onRow = await text(page, '.ws-auto-row');
+      assert(/Next: (Today|Tomorrow|Mon|Tue|Wed|Thu|Fri) 09:00/.test(onRow), onRow);
+      const onLayout = await page.evaluate(() => window.__workspace.store.get().snapshot.workspaces[0].layout);
+      assert(onLayout.includes('automations'), `Today card added by turning it on: ${onLayout}`);
+      assert(!(await page.evaluate(() => window.__bridgeCalls)).some(([op]) => op === 'layout_save'), 'the card is added by the toggle itself');
+
       await page.click(`.ws-auto-row [data-action="automation-run"]`);
       await page.waitForSelector('.ws-auto-row .ws-badge-info');
       await page.waitForSelector('.ws-auto-row .ws-badge-success', { timeout: 6000 });

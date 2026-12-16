@@ -2,12 +2,20 @@
 //! schedule times, event matching); `engine` holds persistence, the job queue and the
 //! operations; `context` builds what a run reads and `run` executes and delivers it.
 pub(in crate::workspace) mod chats;
+mod checks;
 mod context;
 mod coverage;
+mod describe;
 mod engine;
+mod help_write;
+mod known;
+mod mention;
 mod rules;
 mod run;
 
 pub(in crate::workspace) use engine::hold_automation_sends;
 pub use engine::ROUND_TICKS;
+pub(in crate::workspace) use known::KnownPerson;
+pub(in crate::workspace) use mention::reply_html;
+pub(in crate::workspace) use rules::{Mention, Outcome};
 pub(in crate::workspace) use run::current_workflow_rule;

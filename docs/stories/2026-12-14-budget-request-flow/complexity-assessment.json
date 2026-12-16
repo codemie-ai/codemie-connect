@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "task": "Rework the workflow editor into a step pipeline with a one-pass Describe-the-flow AI builder and Help-me-write, and add recipient and subject-only matching, a plugin check role with a tool-free extract step, conditional outcomes with their own replies, reply-all with a real Outlook @mention added to To, approval-gated sends and re-runs on new thread messages, proven on the budget-request flow.",
+  "generated": "2026-12-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 6, "label": "XXL" }
+  },
+  "total": 27,
+  "size": "XL",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base XL: four subsystems get new abstractions. Automations (rules matching, engine re-run on handled threads, context, run outcomes and Decide), the prompts schema (structured outcome field), the mail reply path in actions (forced reply-all, extra To recipient, Graph mention), and plugins (a new check role with manifest, permission sheet and ctx service, plus an extract step). The workflows editor UI and the AI builder are also rebuilt. Bumped to XXL because it also changes the Twin approval gate, Communication Rules precedence and the shared plugin role contract." },
+    { "dimension": "technical_risk", "reason": "No precedent for structured multi-outcome routing, plugin checks called from a workflow, or Outlook mentions. Today mail_reply sends only a {comment} body to /reply. Values extracted from untrusted mail are passed as plugin arguments, an injection surface that the existing sanitize-and-wrap pattern for prompt input does not cover. Adding a recipient reverses the recorded rule that recipients come only from Graph. The AI builder's output has to be validated against AutomationSave without guessing addresses. Base L, bumped to XL for the security divergence. The enumerated error paths (AC11, AC14a, AC16, AC17) are covered by existing run.rs FakeRunner and FakeGraph test templates, so no second bump." },
+    { "dimension": "file_change_estimate", "reason": "Likely 16+ modified files: rules.rs, engine.rs, context.rs, run.rs, prompts.rs, ai_jobs.rs, actions.rs, graph.rs, twin/engine.rs, the plugin manifest, capabilities and services modules, the permission sheet, view-automations.js, automations-controller.js, app.js (approval queue), shell.js, the UI tests and the regenerated contract fixtures. Likely 6+ new files: the check service, the extract step, the outcome and Decide modules, the editor pipeline view, the builder and help modules, a local test check plugin and their tests." },
+    { "dimension": "affected_layers", "reason": "Full stack. Affects the UI (editor and approval queue), the API (workspace_request operations and plugins_request), the service layer (automations, Twin gate, plugins), persistence (the Automation record shape changes, and writeReplyMode is converted into a default outcome) and external systems (Graph mail mentions and recipients, Claude runs for extract, Decide, Describe and Help, and the plugin script check). The persisted record change triggered a bump from XL." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL to XXL: affects multiple workflows (automations, the Twin/Communication Rules approval gate, and the plugin role contract)",
+    "Technical Risk bumped from L to XL: security-sensitive work. Plugin check arguments come from untrusted mail text, a recipient and mention are added to outbound mail, and the nearest pattern (sanitized <item> prompt wrapping) does not cover argument injection or recipient control",
+    "Affected Layers bumped from XL to XXL: significant persisted schema change (Automation record gains outcomes, a check step and recipient/subject match fields; writeReplyMode is converted into a default outcome)",
+    "Borderline 26/27: leaned higher because Component Scope is XXL and Technical Risk is XL"
+  ],
+  "split_recommendation": {
+    "strategy": "by-dependency",
+    "secondary_strategy": "by-feature",
+    "ordering_note": "All slices are in the codemie-connect repo. First the record and runtime foundation (matching plus outcomes), then the plugin check role that feeds Decide, then the editor and AI builder that read and write the finished record shape.",
+    "slices": [
+      {
+        "title": "Matching and conditional outcomes",
+        "slice_slug": "matching-outcomes",
+        "component": "codemie-connect",
+        "feature": "budget-request-flow",
+        "scope": "Delivers the backend for AC7-AC9a and AC13-AC19 except the check result. Adds To/Cc and subject-only matching, re-runs on new messages in a handled thread with the earlier outcome passed in, and no decision when only the preview is available. Adds outcomes with conditions and their own reply instructions, a single Decide, forced reply-all with the fixed @mentioned person added to To as a real Outlook mention, and an approval queue showing the outcome, the reason and the recipients.",
+        "depends_on": null
+      },
+      {
+        "title": "Plugin check role and extract step",
+        "slice_slug": "check-role",
+        "component": "codemie-connect",
+        "feature": "budget-request-flow",
+        "scope": "Delivers AC10-AC12 and AC14a. Adds a plugin-provided check role gated by the permission sheet, a tool-free extract step that passes mail values as plugin arguments, and yes, no or error results (with timeout handling) given to Decide and shown in the run log. Verified with a local test plugin.",
+        "depends_on": "Matching and conditional outcomes"
+      },
+      {
+        "title": "Step pipeline editor with AI builder",
+        "slice_slug": "editor-ai",
+        "component": "codemie-connect",
+        "feature": "budget-request-flow",
+        "scope": "Delivers AC1-AC6. Rebuilds the editor as a When, Match, Read, Check, Decide, Outcomes pipeline with + Add step, a one-pass Describe the flow that fills all steps without saving or guessing addresses, Help me write with Accept or Keep mine, and new workflows that start switched off.",
+        "depends_on": "Plugin check role and extract step"
+      }
+    ]
+  }
+}

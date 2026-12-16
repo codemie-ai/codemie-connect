@@ -8,12 +8,12 @@
 import {
   automationEditor, draftFromAutomation, editorDraft, toAutomation, errorTarget, outputText, newAutomationDraft, duplicateDraft, needsSenders,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
-  conversationRuleSave, ruleForTarget, namedChats,
+  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, withOutcomeAdded, triggerContext, PROMPT_MAX,
 } from './view-automations.js';
 import { records } from './selectors.js';
 import { controlSelector, soleMatch } from './ui.js';
 import { unfinishedParts } from './draft-state.js';
-import { autopilotArmed, commRules, reportRuns, reportTasks, ruleForConversation } from './twin-model.js';
+import { approvalOutcome, autopilotArmed, commRules, reportRuns, reportTasks, ruleForConversation } from './twin-model.js';
 
 /** Runs per Run log page (native allows up to 50). */
 export const RUNS_PAGE = 20;
@@ -64,7 +64,7 @@ export function notificationTarget(payload) {
 }
 
 /** The Microsoft permission a reply needs, by where it goes. */
-const SEND_CAP = { mail: 'mail_send', channel: 'channel_send', chat: 'chat_send', dm: 'chat_send', group: 'chat_send' };
+const SEND_CAP = { mail: 'mail_send', mail_outcome: 'mail_send', channel: 'channel_send', chat: 'chat_send', dm: 'chat_send', group: 'chat_send' };
 /** "New messages arrived …": native refused because the thread moved since it was read. */
 const MOVED = /^New messages arrived/;
 /** What `sendOnce` answers when the same send is already on its way. */
@@ -73,6 +73,9 @@ const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const quote = id => String(id ?? '').replace(/["\\]/g, '\\$&');
 const messageOf = err => err?.message || String(err);
 const splitList = text => String(text || '').split(/[,;\n]+/).map(x => x.trim()).filter(Boolean);
+/** `form` as a FormData: a real `<form>` is converted; a FormData already is one (how a test
+ *  double stands in for a DOM form, since Node's own FormData cannot be built from one). */
+const formDataOf = form => (form instanceof FormData ? form : new FormData(form));
 
 /**
  * `state` is the app state (`state.route`, `state.ai`, `state.automations`); `snap()` the current
@@ -81,12 +84,13 @@ const splitList = text => String(text || '').split(/[,;\n]+/).map(x => x.trim())
  * asks which Claude writes (null when cancelled); `writeText` copies; `modalOpen()` says whether
  * a dialog is open; `dock.visible()` the page's section tabs in view; `focus(selectors)` focuses
  * the first that finds a control; `connect(caps)` asks Microsoft for permissions; `pickFolder()`
- * answers a chosen folder's path (null when cancelled).
+ * answers a chosen folder's path (null when cancelled); `request(op, data)` is `plugins_request`,
+ * read-only here for the editor's Checks section (`list_checks`).
  */
 export function createAutomationsController({
   state, store, snap, mutate, route, render, openModal, confirmModal, toast, ensureClaudeChoice, writeText,
   modalOpen = () => false, later = (fn, ms) => setTimeout(fn, ms), dock = { visible: () => [] },
-  focus = () => {}, connect = async () => {}, pickFolder = async () => null,
+  focus = () => {}, connect = async () => {}, pickFolder = async () => null, request = async () => ({ checks: [] }),
 }) {
   const ui = () => {
     const u = state.automations;
@@ -291,13 +295,20 @@ export function createAutomationsController({
     return route('automations', 'runs');
   }
 
-  const editorCtx = (error = null) => ({ zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()) });
+  // The checks a granted plugin offers (`list_checks`), read fresh each time the editor opens;
+  // kept for the dialog's own re-renders (a family or deliver change) so they aren't asked again
+  // on every keystroke.
+  let offeredChecks = [];
+  // The open dialog's editor-only state (`newEditorState`): steps added but empty, Build's results,
+  // the run in flight. Replaced each time the editor opens.
+  let editorState = newEditorState();
+  const editorCtx = (error = null) => ({ zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()), checks: offeredChecks, editor: editorState });
 
   /** Renders the editor again from its own form (a family, event, profile, report or reply change, or an error). */
   function refreshEditor(form, change = {}, error = null) {
     const body = form?.querySelector('#automation-editor');
     if (!body) return null;
-    const draft = { ...editorDraft(new FormData(form)), ...change };
+    const draft = { ...editorDraft(formDataOf(form)), ...change };
     const focused = form.ownerDocument.activeElement;
     const selector = focused && body.contains(focused) ? controlSelector(focused) : null;
     const scroller = body.closest('.ws-modal-body');
@@ -308,12 +319,128 @@ export function createAutomationsController({
     return body;
   }
 
+  /**
+   * "✦ Build steps" (spec "Build steps"): sends "Describe the flow" to `automation_describe` with
+   * the checks the editor offers, the chats it knows (`namedChats`) and the current draft (PR-001;
+   * omitted when it doesn't convert, e.g. an interval that isn't a number yet). On success the
+   * returned automation fills the form, unsaved; fields it couldn't resolve are in `unresolved`
+   * and `people` grows for the mention picker; any open Help suggestion is cleared. A failure or
+   * invalid answer leaves the form as it was with the reason in `editor.buildError`. The pipeline
+   * is read-only meanwhile (`editor.busy`). A result for a generation this editor has moved past
+   * (a second Build, or the dialog closed and reopened) is dropped.
+   */
+  async function buildSteps(form) {
+    const current = editorDraft(formDataOf(form));
+    if (!(await claudeReadyFor({ ai: { profile: current.profile } }))) return undefined;
+    const es = editorState;
+    const generation = ++es.generation;
+    const stale = () => es !== editorState || es.generation !== generation;
+    es.busy = { kind: 'build', generation };
+    es.buildError = '';
+    refreshEditor(form, current);
+    let currentAutomation;
+    try {
+      currentAutomation = toAutomation(current);
+    } catch {
+      currentAutomation = undefined;
+    }
+    try {
+      const result = await store.query('automation_describe', {
+        description: current.describe,
+        checks: offeredChecks.map(c => ({ plugin: c.plugin, id: c.id, label: c.label })),
+        chats: namedChats(snap()).map(c => c.id),
+        ...(currentAutomation ? { current: currentAutomation } : {}),
+      });
+      if (stale()) return undefined;
+      es.busy = null;
+      es.unresolved = result.unresolved || [];
+      es.people = result.people || [];
+      es.suggestion = null;
+      es.added = new Set();
+      // Only the builder's subset comes from the result; the rest stays as the form has it, also
+      // when `current` didn't convert and native started from a blank record.
+      const { id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs } = current;
+      return refreshEditor(form, { ...draftFromAutomation(result.automation), id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs, describe: current.describe });
+    } catch (err) {
+      if (stale()) return undefined;
+      es.busy = null;
+      es.buildError = messageOf(err);
+      return refreshEditor(form, current);
+    }
+  }
+
+  /** The text `kind` currently reads from the form, and (for an outcome field) that outcome's
+   *  name for `automation_help_write`'s context. */
+  function helpField(current, kind, outcomeId) {
+    if (kind === 'prompt') return { text: current.prompt };
+    const outcome = (current.outcomes || []).find(o => o.id === outcomeId);
+    const text = outcome ? (kind === 'outcomeWhen' ? outcome.when : outcome.replyInstruction) : '';
+    return { text: text || '', outcomeName: outcome?.name || undefined };
+  }
+
+  /**
+   * "✦ Help me write" (spec "Help me write"): for the Decide prompt, an outcome's "When it
+   * applies" or its reply instruction (`kind`, `outcomeId` for an outcome field), asks
+   * `automation_help_write` for a rewrite. The suggestion (or a failed run's reason) is kept in
+   * `editor.suggestion`, keyed by `{fieldId, outcomeId}`; it never replaces the text until Accept
+   * (`helpResolve`). At most one Help run per editor: a second call while one is in flight does
+   * nothing. Shares Build's generation counter and the same staleness check, so a result for a
+   * generation this editor has moved past (a Build or another Help run started meanwhile, or the
+   * dialog closed and reopened) is dropped; the pipeline is read-only meanwhile (`editor.busy`).
+   */
+  async function helpWrite(form, kind, outcomeId) {
+    const es = editorState;
+    if (es.busy) return undefined;
+    const current = editorDraft(formDataOf(form));
+    if (!(await claudeReadyFor({ ai: { profile: current.profile } }))) return undefined;
+    if (es !== editorState || es.busy) return undefined;
+    const generation = ++es.generation;
+    const stale = () => es !== editorState || es.generation !== generation;
+    const { text, outcomeName } = helpField(current, kind, outcomeId);
+    es.busy = { kind: 'help', fieldId: kind, outcomeId, generation };
+    es.suggestion = null;
+    refreshEditor(form, current);
+    try {
+      const result = await store.query('automation_help_write', {
+        kind, text, context: { name: current.name, trigger: triggerContext(current), ...(outcomeName ? { outcomeName } : {}) },
+      });
+      if (stale()) return undefined;
+      es.busy = null;
+      es.suggestion = { fieldId: kind, outcomeId, text: result.text };
+      return refreshEditor(form, current);
+    } catch (err) {
+      if (stale()) return undefined;
+      es.busy = null;
+      es.suggestion = { fieldId: kind, outcomeId, error: messageOf(err) };
+      return refreshEditor(form, current);
+    }
+  }
+
+  /** Accept: the suggestion for `{kind, outcomeId}` becomes the field's text (a Decide-prompt
+   *  suggestion trimmed to `PROMPT_MAX`, spec "Help me write", so Accept never fails Save on
+   *  length). Keep mine: the suggestion is dismissed, the text untouched. Either way it is gone
+   *  once dealt with; a suggestion for a different field (or none at all) does nothing. */
+  function helpResolve(form, kind, outcomeId, accept) {
+    const es = editorState;
+    const s = es.suggestion;
+    if (!s || s.fieldId !== kind || (s.outcomeId || '') !== (outcomeId || '')) return undefined;
+    es.suggestion = null;
+    if (!accept) return refreshEditor(form);
+    const current = editorDraft(formDataOf(form));
+    if (kind === 'prompt') current.prompt = s.text.slice(0, PROMPT_MAX);
+    else current.outcomes = (current.outcomes || []).map(o => (o.id === outcomeId ? { ...o, [kind === 'outcomeWhen' ? 'when' : 'replyInstruction']: s.text } : o));
+    return refreshEditor(form, current);
+  }
+
   /** The editor for a new or saved workflow (`draft` from `draftFromAutomation`). */
   async function openEditor(draft, { title } = {}) {
     // Profiles and models for the AI choice; a failure leaves "Default" to choose.
     if (state.ai?.status !== 'ready') {
       await store.query('ai_status', {}).then(status => Object.assign(state.ai, { status: 'ready', profiles: status.profiles, settings: status.settings })).catch(() => {});
     }
+    // The Checks section's toggles; a failure (the plugin manager isn't ready) leaves none to offer.
+    offeredChecks = await request('list_checks').then(result => (Array.isArray(result?.checks) ? result.checks : [])).catch(() => []);
+    editorState = newEditorState();
     const creating = !draft.id;
     const dialog = openModal({
       title: title || (creating ? 'New workflow / report' : `Edit “${draft.name}”`),
@@ -322,6 +449,9 @@ export function createAutomationsController({
       submit: creating ? 'Create workflow' : 'Save changes',
       size: 'lg',
       onSubmit: async form => {
+        // The pipeline is read-only, and a disabled fieldset submits nothing, while a Build or
+        // Help run is in flight; refuse rather than save an empty form.
+        if (editorState.busy) return false;
         const current = editorDraft(form);
         const result = await save(current);
         if (result.error) {
@@ -332,6 +462,7 @@ export function createAutomationsController({
           return false;
         }
         const name = result.data.name.trim();
+        editorState = newEditorState();
         toast(creating
           ? `“${name}” is ready${result.data.enabled ? '' : '. It stays off until you turn it on'}.${result.todayCard ? ' Its results appear in Automation results on Today.' : ''}`
           : 'Workflow saved.', 'success');
@@ -534,7 +665,8 @@ export function createAutomationsController({
       return show();
     }
     const data = { approvalId: id, action: 'approve_send', editedMessages: lines };
-    if (approvalIsMail(d) && ui().replyAll[id] !== undefined) data.replyAll = ui().replyAll[id];
+    // A workflow outcome is always reply-all; native refuses the override (spec AC9).
+    if (approvalIsMail(d) && !approvalOutcome(d) && ui().replyAll[id] !== undefined) data.replyAll = ui().replyAll[id];
     if (force) data.forceAfterReview = true;
     delete ui().errors[key];
     let result;
@@ -940,7 +1072,10 @@ export function createAutomationsController({
   /** The `automation*`, `run-*` and `HUB_ACTIONS` actions. `el` is the control (its dataset, value, checked). */
   async function handle(action, el) {
     const id = el.dataset?.id;
-    el.closest?.('details')?.removeAttribute?.('open');
+    // A ⋯ menu closes once its item is chosen. An editor step card stays open: folding it would
+    // shrink the dialog and lose its scroll position before the editor re-renders.
+    const fold = el.closest?.('details');
+    if (!fold?.classList?.contains('ws-auto-step')) fold?.removeAttribute?.('open');
     const runs = ui().runs;
     const force = el.dataset?.force === 'true';
     switch (action) {
@@ -951,7 +1086,7 @@ export function createAutomationsController({
       case 'automation-template': {
         const template = WORKFLOW_TEMPLATES.find(t => t.id === id) || TEMPLATES.find(t => t.id === id);
         if (!template) return undefined;
-        return openEditor(draftFromAutomation(template.automation), { title: template.id === 'custom' ? 'New workflow / report' : `New workflow: ${template.name}` });
+        return openEditor(templateDraft(template), { title: template.id === 'custom' ? 'New workflow / report' : `New workflow: ${template.name}` });
       }
       case 'automation-edit': {
         const rec = automation(id);
@@ -996,6 +1131,41 @@ export function createAutomationsController({
         return form?.querySelector(`[data-action="automation-kind"][data-kind="${el.dataset.kind}"]`)?.focus();
       }
       case 'automation-form': return refreshEditor(el.closest('form'));
+      case 'automation-build': {
+        const form = el.closest('form');
+        return form && buildSteps(form);
+      }
+      // "✦ Help me write" beside Decide instructions, an outcome's "When it applies" and its
+      // reply instruction (`el.dataset.kind`, `el.dataset.outcome` for an outcome field).
+      case 'automation-help': {
+        const form = el.closest('form');
+        return form && helpWrite(form, el.dataset.kind, el.dataset.outcome || '');
+      }
+      case 'automation-help-accept': {
+        const form = el.closest('form');
+        return form && helpResolve(form, el.dataset.kind, el.dataset.outcome || '', true);
+      }
+      case 'automation-help-keep': {
+        const form = el.closest('form');
+        return form && helpResolve(form, el.dataset.kind, el.dataset.outcome || '', false);
+      }
+      // The step pipeline: "+ Add step" (Outcomes adds its first card), and an outcome card added or removed.
+      case 'automation-add-step': {
+        const form = el.closest('form');
+        if (el.dataset.step === 'outcomes') return form && refreshEditor(form, withOutcomeAdded(editorDraft(formDataOf(form))));
+        editorState.added.add(el.dataset.step);
+        return refreshEditor(form);
+      }
+      case 'automation-add-outcome': {
+        const form = el.closest('form');
+        return form && refreshEditor(form, withOutcomeAdded(editorDraft(formDataOf(form))));
+      }
+      case 'automation-remove-outcome': {
+        const form = el.closest('form');
+        if (!form) return undefined;
+        const index = Number(el.dataset.index);
+        return refreshEditor(form, { outcomes: editorDraft(formDataOf(form)).outcomes.filter((_, i) => i !== index) });
+      }
 
       // The heading.
       case 'automation-autopilot': return autopilot(el);

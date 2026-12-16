@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "branch": "feat/workflow-outcomes",
+  "head": "61fdfb4dd00eaab9fdf5fea077abba7a291d3f1a",
+  "runner": "custom",
+  "started_at": "2026-12-15T09:39:59Z",
+  "completed_at": "2026-12-15T09:59:19Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2000,
+      "command": "make fmt-check",
+      "exit_code": 0,
+      "notes": "Covers CI 'Check Rust formatting'."
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7000,
+      "command": "make lint",
+      "exit_code": 0,
+      "notes": "cargo clippy -- -D warnings (lib/bins, as CI). Covers CI 'Lint Rust (clippy)'."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 82000,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "Re-run alone at the coordinator's request (no concurrent build/browser). make test exited 2; PASS under the coordinator's user-delegated rule: (a) JS 1429 tests, 1425 pass, 0 fail, 4 skipped (one prints 'skipped: knowledge.css not found (set CONNECT_ECHO_PLUGINS_DIR)'); (b) Rust lib 1356 passed, 5 failed, all in src-tauri/src/commands or src/updates (git diff 6b4f2320..HEAD there is empty); (c) the 3 failures other than the 2 base failures pass alone (gate-rerun-alone.local.log, --exact --test-threads=1: 3 passed). Integration targets not reached by make test run separately: bundle_resources 2 ok, echo_plugins 16 ok/1 ignored, private_marketplace 1 ok (gate-test-integration.local.log). The earlier run in this session also failed 4 commands::terminal tests that passed alone and in a second full run; they did not fail in this re-run.",
+      "pre_existing": {
+        "rule": "coordinator (user-delegated): JS all pass; Rust failures only in src-tauri/src/commands or src/updates; each non-base failure passes alone",
+        "fail_at_base_6b4f2320": [
+          "commands::runner::tests::capture_kills_the_process_group_at_the_limit",
+          "commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last"
+        ],
+        "flaky_pass_alone": [
+          "commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe",
+          "commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe",
+          "updates::tests::a_panicking_round_ends_and_the_schedule_goes_on"
+        ],
+        "rerun_alone_command": "cd src-tauri && cargo test --lib -- --exact --test-threads=1 <the 3 flaky tests>",
+        "rerun_alone_result": "test result: ok. 3 passed; 0 failed"
+      }
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 147000,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Skip if (logic-only change) not met: branch diff changes UI view/CSS; ran. 'Done. All assertions passed.' Covers CI 'Build macOS app and DMG'."
+    },
+    {
+      "id": "browser-e2e",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 785000,
+      "command": "PLAYWRIGHT_CORE=/Users/Nikita_Levyankov/.npm/_npx/e41f203b7505f1fb/node_modules/playwright-core node ui/test/browser/workspace-e2e.mjs",
+      "exit_code": 0,
+      "notes": "Not a quality-gates.md gate; run at the caller's request from testing-patterns.md 'Browser E2E' (starts its own harness). 560/560 browser checks passed. Ran concurrently with make build. Log gate-browser-e2e.local.log."
+    },
+    {
+      "id": "secrets",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "git diff 10a3ac677e806395203f05f889654581cf52c868...HEAD | docker run --rm -i -v $PWD/.gitleaks.toml:/cfg/.gitleaks.toml:ro ghcr.io/gitleaks/gitleaks:v8.30.1 stdin --config /cfg/.gitleaks.toml --redact --no-banner -v",
+      "exit_code": 0,
+      "notes": "Local stand-in for CI job 'Security' using repo .gitleaks.toml over the branch diff from merge base: 'no leaks found'."
+    },
+    {
+      "id": "ci-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CI job 'Lint & Tests (Windows)' incl. .\\build-installer.ps1",
+      "notes": "Needs a Windows runner; only CI can settle it."
+    },
+    {
+      "id": "pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CI workflow 'PR Checks' (shared commit-lint on PR title)",
+      "notes": "No PR exists yet; the PR title must follow conventional commits."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CI workflow 'CodeQL' (GitHub Actions workflows)",
+      "notes": "Scans .github/workflows only; no workflow file changed. Needs GitHub CodeQL infrastructure."
+    }
+  ],
+  "failures": {}
+}

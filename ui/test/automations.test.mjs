@@ -6,8 +6,10 @@ import { readFileSync } from 'node:fs';
 import {
   automations, automationEditor, draftFromAutomation, editorDraft, toAutomation, fieldForError, runLog, outputText,
   triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK,
-  AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats,
+  AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats, CHECKS_MAX,
+  newEditorState, templateDraft, withOutcomeAdded,
 } from '../workspace/view-automations.js';
+import { escapeHtml as e } from '../workspace/store.js';
 import { createAutomationsController } from '../workspace/automations-controller.js';
 import { activateTab, moveTab, normalizeDock, visibleTabs } from '../workspace/dock-model.js';
 import { draftError } from '../workspace/draft-state.js';
@@ -19,6 +21,7 @@ import { buildSnapshot, aiStatus, withAutomations, automationContract, withTwin,
 const NOW = Date.now();
 const nowSec = Math.floor(NOW / 1000);
 const AI = { status: 'ready', ...aiStatus('both') };
+const contract = name => JSON.parse(readFileSync(new URL(`./fixtures/contract/${name}.json`, import.meta.url), 'utf8'));
 const snapshot = () => withAutomations(buildSnapshot(NOW, { photo: false, zone: 'Europe/Kyiv' }), NOW);
 const page = (s, ui = {}) => automations(s, { state: { ai: AI, automations: { tab: 'automations', runs: {}, ...ui } }, banners: '' });
 const record = (s, kind, id) => s.records.find(r => r.kind === kind && r.id === id);
@@ -26,6 +29,13 @@ const count = (html, pattern) => (html.match(pattern) || []).length;
 /** The first control tag whose attributes match `attrs` (a regex source), in any attribute order around it. */
 const tagWith = (html, attrs) => html.match(new RegExp(`<(?:input|select|button|textarea|a)\\b[^>]*${attrs}[^>]*>`))?.[0] || '';
 const unescape = text => text.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+/** The Checks section's `<input>` toggle for `{plugin, id}` (`auto-check`'s JSON-encoded value). */
+function checkToggle(html, plugin, id) {
+  const value = e(JSON.stringify({ plugin, id }));
+  const at = html.indexOf(`value="${value}"`);
+  if (at < 0) return '';
+  return html.slice(html.lastIndexOf('<input', at), html.indexOf('>', at) + 1);
+}
 /** The values the editor's one write action ("Reply or post") offers. */
 function writeActions(html) {
   const body = html.match(/<select[^>]*name="auto-reply"[^>]*>([^]*?)<\/select>/)?.[1] || '';
@@ -406,6 +416,39 @@ test('run_log_expands_output_sources_and_error', () => {
   assert.match(page(s, { tab: 'runs', runs: { items: runs, next: null, filter: 'auto-brief' } }), /name="auto-runs-filter"[\s\S]*<option value="auto-brief" selected>/);
 });
 
+test('an outcome run shows its outcome, reason and the prepared reply in the Run log (AC5)', () => {
+  const s = snapshot();
+  const { runsPage } = automationContract();
+  const base = runsPage.first.runs[0];
+  const run = { ...base, id: 'run-o', data: { ...base.data, status: 'ok',
+    outcomeId: 'approve', outcomeName: 'Approve', outcomeReason: 'Ann asks for 500, under the limit.',
+    reply: 'Hi Ann,\n\nApproved <b>today</b> & booked.\n\nTaylor',
+    output: { title: 'Approve', summaryBlocks: [{ type: 'paragraph', inlines: [{ text: 'Ann asks for 500, under the limit.' }] }], items: [] } } };
+  const html = runLog([run], { s, expanded: ['run-o'], ai: AI });
+  assert.match(html, /Approve/);
+  assert.match(html, /Ann asks for 500, under the limit\./);
+  assert.match(html, /Prepared reply/);
+  assert.match(html, /Hi Ann,<br><br>Approved &lt;b&gt;today&lt;\/b&gt; &amp; booked\.<br><br>Taylor/);
+  assert.doesNotMatch(html, /<b>today/);
+  // No outcome chosen: no reply block.
+  const none = { ...run, id: 'run-n', data: { ...run.data, outcomeId: null, outcomeName: null, reply: null } };
+  assert.doesNotMatch(runLog([none], { s, expanded: ['run-n'], ai: AI }), /Prepared reply/);
+});
+
+test('a run with checks shows each check’s label, value, result and note in the Run log (DESIGN item 8)', () => {
+  const s = snapshot();
+  const run = contract('automation-run-outcome');
+  const html = runLog([run], { s, expanded: [run.id], ai: AI });
+  assert.match(html, /Checks<\/span>/);
+  assert.match(html, /Check exists/);
+  assert.match(html, /EPM-1 exists/);
+  assert.match(html, />EPM-1</);
+  assert.match(html, /Yes/);
+  // A run with no checks: no Checks block.
+  const none = { ...run, id: 'run-nc', data: { ...run.data, checks: [] } };
+  assert.doesNotMatch(runLog([none], { s, expanded: ['run-nc'], ai: AI }), /Checks<\/span>/);
+});
+
 test('the Run log loads when it sits beside Automations', async () => {
   // The spec's ids, minimum and default widths, and the pin to Today (Workflows keeps v1's ids).
   assert.deepEqual(AUTOMATIONS_DOCK.initial, [['auto-catchup', 'auto-reports', 'auto-rules', 'auto-list', 'auto-studio', 'auto-runs']]);
@@ -745,6 +788,63 @@ test('an interrupted send shows what went out and a note to check the thread, wi
   assert.ok(tagWith(card, 'data-action="inspect-event"[^>]*data-id="ap-release-chan"'));
   assert.ok(tagWith(html, 'data-action="approve-send"[^>]*data-id="ap-roadmap-budget"'), 'the other one is still held');
   assert.match(html, /<span>Approvals &amp; Catch-up<\/span><span class="ws-tab-count">2<\/span>/, 'both counted');
+});
+
+test('an outcome approval shows its outcome, exact recipients and the HTML preview, with no reply-all choice or draft-only button (AC9)', () => {
+  const s = twinSnapshot();
+  s.records.push(contract('twin-approval-outcome'));
+  const html = panel(s, 'catchup', { digest: { period: '24h', data: twinContract().digest } });
+  const card = html.match(/<article class="ws-card ws-auto2-approval" data-approval="approval-1"[^]*?<\/article>/)?.[0] || '';
+  assert.ok(card, 'the outcome approval renders');
+  // The outcome and why it was chosen.
+  assert.match(card, /<span class="ws-field-label">Outcome<\/span>\s*<p><strong>Approve<\/strong><\/p>/);
+  assert.match(card, /Ann asks for 500, under the limit\./);
+  // The exact recipients it goes to (the reply-all set plus the outcome's person).
+  assert.match(card, /<span class="ws-field-label">To<\/span><p>ann@example\.test, bob@example\.test, dana@example\.test<\/p>/);
+  // The held approval's checks, under the outcome block (DESIGN item 8, AC7).
+  const outcomeAt = card.indexOf('ws-auto2-outcome');
+  const checksAt = card.indexOf('Check exists');
+  assert.ok(outcomeAt >= 0 && checksAt > outcomeAt, 'checks render under the outcome block');
+  assert.match(card, /Check exists/);
+  assert.match(card, />EPM-1</);
+  assert.match(card, /EPM-1 exists/);
+  assert.match(card, /Yes/);
+  // The HTML preview, rendered raw: the mention anchor is markup, not escaped text.
+  assert.match(card, /<div class="ws-auto2-preview-body"><p>Hi Ann,<\/p><p><a href="mailto:dana@example\.test" id="OWAAM0123456789ABCDEF0123456789ABCDEF">@Dana Fox<\/a> will book it\.<\/p><p>Taylor<\/p><\/div>/);
+  assert.doesNotMatch(card, /&lt;a href/, 'the preview is not HTML-escaped');
+  // No reply-all choice and no "draft instead" escape hatch; Approve & send, Dismiss and Inspect stay.
+  assert.doesNotMatch(card, /data-action="automation-reply-all"/);
+  assert.doesNotMatch(card, /data-action="downgrade-rule"/);
+  assert.ok(tagWith(card, 'data-action="approve-send"[^>]*data-id="approval-1"'));
+  assert.ok(tagWith(card, 'data-action="dismiss-approval"[^>]*data-id="approval-1"'));
+  assert.ok(tagWith(card, 'data-action="inspect-event"[^>]*data-id="approval-1"'));
+  // The draft is still editable, same as any other held mail reply.
+  assert.match(tagWith(card, 'data-keep="approval:approval-1:0"'), /<textarea/);
+  // A plain approval (no workflow outcome) renders none of this.
+  const plain = html.match(/<article class="ws-card ws-auto2-approval" data-approval="ap-release-chan"[^]*?<\/article>/)?.[0] || '';
+  assert.doesNotMatch(plain, /ws-auto2-outcome|ws-auto2-preview|ws-run-checks/);
+});
+
+test('an outcome approval refuses the reply-all override and shows a conflict inline, not as sent (AC9)', async () => {
+  const s = buildSnapshot(NOW, { photo: false, zone: 'UTC' });
+  s.records.push(contract('twin-approval-outcome'));
+  const state = { route: 'automations', ai: AI, automations: { tab: 'catchup', runs: {}, replyAll: { 'approval-1': true } } };
+  let sent = null;
+  const toasts = [];
+  const ctl = createAutomationsController({
+    state, store: { query: async () => ({}) }, snap: () => s,
+    mutate: async (op, data) => {
+      if (op !== 'twin_approval_resolve') return {};
+      sent = data;
+      throw Object.assign(new Error('Your edited reply is shown as it will be sent. Check it and press Send again.'), { code: 'conflict' });
+    },
+    route: async () => {}, render: async () => {}, openModal: () => null, confirmModal: () => {},
+    toast: (message, kind) => toasts.push([message, kind]), ensureClaudeChoice: async () => null, writeText: async () => {},
+  });
+  await ctl.handle('approve-send', { dataset: { id: 'approval-1' } });
+  assert.equal(sent.replyAll, undefined, 'the reply-all override is refused for a workflow outcome');
+  assert.equal(state.automations.errors['approval:approval-1'].message, 'Your edited reply is shown as it will be sent. Check it and press Send again.');
+  assert.ok(!toasts.some(([, kind]) => kind === 'success'), 'not shown as sent');
 });
 
 test('the editor reads chosen Teams chats in full: a list to tick, chosen first, and the period', () => {
@@ -1157,6 +1257,388 @@ test('the trigger builder round-trips every family to native’s Trigger JSON an
   assert.throws(() => toAutomation({ ...draftFromAutomation(v2(WORKFLOWS.meetingSoon)), beforeMins: '' }), err => err.field === 'beforeMins');
 });
 
+test('a mail trigger’s recipient filter and keyword scope: defaults omitted, chosen values saved and read back (AC1, AC2)', () => {
+  const ctx = { zone: 'UTC', ai: AI };
+  // Default (Anywhere, subject and body): round-trips with nothing added to the saved trigger.
+  const base = v2(WORKFLOWS.mail);
+  const draft = draftFromAutomation(base);
+  assert.deepEqual([draft.recipientFilter, draft.keywordScope], ['anywhere', 'subject_and_body']);
+  assert.deepEqual(toAutomation(draft), base);
+  const baseHtml = automationEditor(draft, ctx);
+  assert.match(baseHtml, /<option value="anywhere" selected>Anywhere<\/option>/);
+  assert.doesNotMatch(tagWith(baseHtml, 'name="auto-keyword-scope"'), /\bchecked\b/);
+
+  // A chosen filter and subject-only match: saved, shown and sent through `automation_save` (mutate).
+  const filtered = v2({ ...WORKFLOWS.mail, recipientFilter: 'to_or_cc', keywordScope: 'subject' });
+  const filteredDraft = draftFromAutomation(filtered);
+  assert.deepEqual([filteredDraft.recipientFilter, filteredDraft.keywordScope], ['to_or_cc', 'subject']);
+  assert.deepEqual(toAutomation(filteredDraft), filtered);
+  const html = automationEditor(filteredDraft, ctx);
+  assert.match(html, /Only when I’m in/);
+  assert.match(html, /<option value="to_or_cc" selected>To or Cc<\/option>/);
+  assert.match(tagWith(html, 'name="auto-keyword-scope"'), /\bchecked\b/);
+  // The form a browser would send back gives the same automation.
+  assert.deepEqual(toAutomation(editorDraft(formOf(html))), filtered, 'round-trips through the rendered form');
+
+  // Valid only on mail triggers: a chat trigger never writes these fields, whatever the draft holds.
+  const chatDraft = { ...draftFromAutomation(v2(WORKFLOWS.dm)), recipientFilter: 'to', keywordScope: 'subject' };
+  const chatSaved = toAutomation(chatDraft);
+  assert.equal(chatSaved.trigger.recipientFilter, undefined);
+  assert.equal(chatSaved.trigger.keywordScope, undefined);
+});
+
+test('the editor shows a workflow’s outcomes as editable cards, with “Ask me” the only send setting (AC8)', () => {
+  const ctx = { zone: 'UTC', ai: AI };
+  const outcomes = [
+    { id: 'approve', name: 'Approve', when: 'Ann asks for 500 or less.', replyInstruction: 'Confirm the amount and thank them.', sendMode: 'ask_approval' },
+    {
+      id: 'escalate', name: 'Escalate', when: 'Ann asks for more than 500.', replyInstruction: 'Say Taylor will follow up.',
+      sendMode: 'ask_approval', mention: { name: 'Dana Fox', email: 'dana@example.test' },
+    },
+  ];
+  const automation = { ...v2(WORKFLOWS.mail), outcomes };
+  const draft = draftFromAutomation(automation);
+  assert.deepEqual(draft.outcomes, outcomes);
+  const html = automationEditor(draft, ctx);
+  // No editable "Reply or post" / "Sending" controls for a workflow with outcomes.
+  assert.doesNotMatch(html, /name="auto-reply"/);
+  assert.doesNotMatch(html, /name="auto-reply-mode"/);
+  assert.doesNotMatch(html, /name="auto-post-target"/);
+  // Each outcome, editable.
+  assert.match(tagWith(html, 'id="auto-outcome-0-name"'), /value="Approve"/);
+  assert.match(html, /id="auto-outcome-1-when"[^>]*>Ann asks for more than 500\.<\/textarea>/);
+  assert.match(html, /<option value="[^"]*" selected>Dana Fox \(dana@example\.test\)<\/option>/);
+  // The send setting: "Ask me" is chosen; "Send automatically" is shown, disabled.
+  assert.match(html, /<option value="ask_approval" selected>Ask me<\/option>/);
+  assert.match(html, /<option value="auto_confident" disabled>Send automatically<\/option>/);
+  // Saving (an unrelated field, through this same form) keeps the outcomes and never writes the
+  // old reply fields alongside them (the backend rejects both together).
+  const saved = toAutomation(editorDraft(formOf(html)));
+  assert.deepEqual(saved, automation);
+  assert.equal(saved.deliver.writeReplyMode, undefined);
+  assert.equal(saved.deliver.postTarget, undefined);
+  assert.equal(saved.deliver.draftReply, false);
+  const renamed = toAutomation({ ...editorDraft(formOf(html)), name: 'Renamed' });
+  assert.deepEqual(renamed.outcomes, outcomes);
+
+  // An old workflow, with no outcomes, behaves exactly as before (AC10): no Outcomes step,
+  // and the normal reply controls are there.
+  const old = automationEditor(draftFromAutomation(v2(WORKFLOWS.mail)), ctx);
+  assert.doesNotMatch(old, /id="auto-outcomes-send"/);
+  assert.match(old, /name="auto-reply"/);
+});
+
+const CHECKS_OFFERED = [
+  { plugin: 'approved', id: 'project_exists', label: 'Project exists', input: { name: 'code', description: 'The CodeMie project code' } },
+  { plugin: 'approved', id: 'budget_ok', label: 'Budget under cap', input: { name: 'amount', description: 'The requested amount' } },
+  { plugin: 'approved', id: 'owner_known', label: 'Owner known', input: { name: 'owner', description: 'Who owns the project' } },
+];
+
+test('the editor’s Checks section offers a toggle per check, keeps an unavailable saved one, and disables the next once 3 are on (DESIGN item 9)', () => {
+  const outcomes = [{ id: 'approve', name: 'Approve', when: 'Ann asks for 500 or less.', replyInstruction: 'Confirm.', sendMode: 'ask_approval' }];
+  const checks = [{ plugin: 'approved', id: 'project_exists' }, { plugin: 'gone', id: 'legacy_check' }];
+  const automation = { ...v2(WORKFLOWS.mail), outcomes, checks };
+  const draft = draftFromAutomation(automation);
+  assert.deepEqual(draft.checks, checks);
+  const ctx = { zone: 'UTC', ai: AI, checks: CHECKS_OFFERED };
+  const html = automationEditor(draft, ctx);
+  // Each offered check: its label and the plugin's input description.
+  assert.match(html, /Project exists/);
+  assert.match(html, /The CodeMie project code/);
+  assert.match(html, /Budget under cap/);
+  assert.match(html, /The requested amount/);
+  assert.match(html, /Owner known/);
+  // The saved check is on; the one offered but not chosen is off and not disabled yet (2 of 3 on).
+  assert.match(checkToggle(html, 'approved', 'project_exists'), /\bchecked\b/);
+  assert.doesNotMatch(checkToggle(html, 'approved', 'budget_ok'), /\bchecked\b/);
+  assert.doesNotMatch(checkToggle(html, 'approved', 'budget_ok'), /\bdisabled\b/);
+  // A saved check whose plugin is gone: shown as unavailable, on, and can still be turned off.
+  assert.match(html, /legacy_check \(unavailable\)/);
+  assert.match(checkToggle(html, 'gone', 'legacy_check'), /\bchecked\b/);
+  assert.doesNotMatch(checkToggle(html, 'gone', 'legacy_check'), /\bdisabled\b/);
+  // Saving round-trips both pairs.
+  const saved = toAutomation(editorDraft(formOf(html)));
+  assert.deepEqual(new Set(saved.checks.map(c => `${c.plugin}:${c.id}`)), new Set(['approved:project_exists', 'gone:legacy_check']));
+
+  // A third one turned on (CHECKS_MAX): the one still off is now disabled; the ones already on stay enabled.
+  assert.equal(CHECKS_MAX, 3);
+  const threeOn = { ...automation, checks: [...checks, { plugin: 'approved', id: 'budget_ok' }] };
+  const html3 = automationEditor(draftFromAutomation(threeOn), ctx);
+  assert.match(checkToggle(html3, 'approved', 'owner_known'), /\bdisabled\b/);
+  assert.doesNotMatch(checkToggle(html3, 'approved', 'project_exists'), /\bdisabled\b/);
+  assert.doesNotMatch(checkToggle(html3, 'approved', 'budget_ok'), /\bdisabled\b/);
+
+  // No outcomes: no Checks section (checks only apply to workflows with outcomes).
+  const noOutcomes = automationEditor(draftFromAutomation(v2(WORKFLOWS.mail)), ctx);
+  assert.doesNotMatch(noOutcomes, /id="auto-checks-section"/);
+
+  // No offered checks and none saved, the Check step just added: it appears, with a line saying so.
+  const empty = automationEditor(draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes }), { zone: 'UTC', ai: AI, checks: [], editor: { ...newEditorState(), added: new Set(['check']) } });
+  assert.match(empty, /id="auto-checks-section"/);
+  assert.match(empty, /No approved plugin offers a check yet\./);
+});
+
+test('the Checks section reads the native `list_checks` answer (contract fixture): label, input description, and the toggle round-trips {plugin, id}', () => {
+  const offered = contract('plugins-list-checks').checks;
+  assert.ok(offered.length > 0);
+  const outcomes = [{ id: 'approve', name: 'Approve', when: 'Ann asks for 500 or less.', replyInstruction: 'Confirm.', sendMode: 'ask_approval' }];
+  const ctx = { zone: 'UTC', ai: AI, checks: offered };
+  // None chosen yet: the Check step shows once added (+ Add step → Check).
+  const off = automationEditor(draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes, checks: [] }), { ...ctx, editor: { ...newEditorState(), added: new Set(['check']) } });
+  for (const c of offered) {
+    assert.match(off, new RegExp(c.label));
+    assert.match(off, new RegExp(c.input.description));
+    assert.ok(checkToggle(off, c.plugin, c.id), `a toggle for ${c.plugin}:${c.id}`);
+    assert.doesNotMatch(checkToggle(off, c.plugin, c.id), /\bchecked\b/);
+  }
+  assert.doesNotMatch(off, /\(unavailable\)/);
+  assert.deepEqual(toAutomation(editorDraft(formOf(off))).checks ?? [], []);
+  // Turned on: saving gives back exactly the offered {plugin, id}.
+  const [first] = offered;
+  const on = automationEditor(draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes, checks: [{ plugin: first.plugin, id: first.id }] }), ctx);
+  assert.match(checkToggle(on, first.plugin, first.id), /\bchecked\b/);
+  assert.doesNotMatch(on, /\(unavailable\)/);
+  assert.deepEqual(toAutomation(editorDraft(formOf(on))).checks, [{ plugin: first.plugin, id: first.id }]);
+});
+
+// ---------------------------------------------------------------- the step pipeline (workflow-editor-ai)
+
+/** The step cards a rendered editor shows (not hidden), in order. */
+const shownSteps = html => [...html.matchAll(/<details\b[^>]*\bdata-step="([a-z]+)"[^>]*>/g)].filter(([tag]) => !/\shidden(\s|>)/.test(tag)).map(m => m[1]);
+/** One step card's markup, from its opening tag to its closing `</details>`. */
+function stepOf(html, key) {
+  const at = html.indexOf(`id="auto-step-${key}"`);
+  if (at < 0) return '';
+  return html.slice(html.lastIndexOf('<details', at), html.indexOf('</details>', at));
+}
+/** One outcome card's markup (`auto-outcome-<i>`). */
+function outcomeCard(html, i) {
+  const at = html.indexOf(`id="auto-outcome-${i}"`);
+  if (at < 0) return '';
+  return html.slice(html.lastIndexOf('<', at), html.indexOf('</article>', at));
+}
+/** The steps "+ Add step" offers. */
+const addable = html => [...html.matchAll(/data-action="automation-add-step"[^>]*data-step="([a-z]+)"/g)].map(m => m[1]);
+const OUTCOMES = [
+  { id: 'approve', name: 'Approve', when: 'Ann asks for 500 or less.', replyInstruction: 'Confirm the amount.', sendMode: 'ask_approval' },
+  { id: 'escalate', name: 'Escalate', when: 'More than 500.', replyInstruction: 'Say Dana will follow up.', sendMode: 'ask_approval', mention: { name: 'Dana Fox', email: 'dana@example.test' } },
+];
+
+test('pipeline_shows_only_when_read_do_for_a_daily_today_workflow', () => {
+  // AC5: Weekdays 09:00 → read chats → a card on Today.
+  const daily = v2(WORKFLOWS.scheduleTime, { read: { ...READ_OFF, chats: ['19:ann@unq'], chatsDays: 1 } });
+  const chats = [{ id: '19:ann@unq', label: 'Ann Lee', type: 'oneOnOne' }];
+  const html = automationEditor(draftFromAutomation(daily), { zone: 'UTC', ai: AI, chats, editor: newEditorState() });
+  assert.deepEqual(shownSteps(html), ['when', 'read', 'do']);
+  // Describe the flow sits above the pipeline, with Build steps.
+  assert.match(html, /Describe the flow/);
+  assert.ok(html.indexOf('Describe the flow') < html.indexOf('id="auto-step-when"'));
+  assert.ok(tagWith(html, 'data-action="automation-build"'), 'a Build button');
+  assert.match(html, /✦ Build steps/);
+  // Each step has a one-line summary.
+  assert.match(stepOf(html, 'when'), /Weekdays at 09:00/);
+  assert.match(stepOf(html, 'read'), /1 Teams chat/);
+  assert.match(stepOf(html, 'do'), /A card on Today/);
+  // The instructions and Claude sit in Do when there is no Decide step.
+  assert.match(stepOf(html, 'do'), /id="auto-prompt"/);
+  // Saved exactly as today.
+  assert.deepEqual(toAutomation(editorDraft(formOf(html))), daily);
+  // Without an editor object (old callers) it renders the same pipeline.
+  assert.deepEqual(shownSteps(automationEditor(draftFromAutomation(daily), { zone: 'UTC', ai: AI, chats })), ['when', 'read', 'do']);
+});
+
+test('build_filled_senders_show_the_name_beside_the_address_and_unknown_chats_flag_read', () => {
+  const people = [{ name: 'Maria Finance', address: 'maria@example.test' }];
+  const draft = draftFromAutomation({ ...v2(WORKFLOWS.mail), trigger: { ...v2(WORKFLOWS.mail).trigger, senders: ['MARIA@example.test', '@example.test'] } });
+  const unresolved = [{ field: 'read', index: 1, hint: 'Description said a chat that isn’t in your list: chat-x' }];
+  const html = unescape(automationEditor(draft, { zone: 'UTC', ai: AI, editor: { ...newEditorState(), people, unresolved } }));
+  assert.match(stepOf(html, 'match'), /Maria Finance <maria@example\.test>/, 'the name beside the address');
+  assert.doesNotMatch(stepOf(html, 'match'), /<@example\.test>/, 'a domain has no name');
+  assert.ok(shownSteps(html).includes('read'), 'an unknown chat flags the Read step');
+  assert.match(stepOf(html, 'read'), /chat-x/);
+});
+
+test('add_step_offers_check_and_outcomes_only_for_mail', () => {
+  const ctx = { zone: 'UTC', ai: AI, editor: newEditorState() };
+  const schedule = automationEditor(draftFromAutomation(v2(WORKFLOWS.scheduleTime)), ctx);
+  assert.deepEqual(shownSteps(schedule), ['when', 'do']);
+  assert.match(schedule, /\+ Add step/);
+  assert.deepEqual(addable(schedule), ['read']);
+  assert.deepEqual(addable(automationEditor(draftFromAutomation(v2(WORKFLOWS.dm)), ctx)), ['read']);
+  // A mail trigger: Match shows, and Read, Check and Outcomes can be added.
+  const mail = automationEditor(draftFromAutomation(v2(WORKFLOWS.mail)), ctx);
+  assert.deepEqual(shownSteps(mail), ['when', 'match', 'do']);
+  assert.deepEqual(addable(mail), ['read', 'check', 'outcomes']);
+  // A step just added shows (empty) and is no longer offered.
+  const added = automationEditor(draftFromAutomation(v2(WORKFLOWS.mail)), { ...ctx, checks: [], editor: { ...newEditorState(), added: new Set(['check', 'read']) } });
+  assert.deepEqual(shownSteps(added), ['when', 'match', 'read', 'check', 'do']);
+  assert.deepEqual(addable(added), ['outcomes']);
+  // With outcomes: Decide and Outcomes show before Do.
+  const withOutcomes = automationEditor(draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes: OUTCOMES }), ctx);
+  assert.deepEqual(shownSteps(withOutcomes), ['when', 'match', 'decide', 'outcomes', 'do']);
+  assert.match(withOutcomes, /data-action="automation-add-outcome"/);
+  assert.equal(count(withOutcomes, /data-action="automation-remove-outcome"/g), 2);
+});
+
+test('outcome_cards_round_trip_through_formdata', () => {
+  const automation = { ...v2(WORKFLOWS.mail), outcomes: OUTCOMES };
+  const html = automationEditor(draftFromAutomation(automation), { zone: 'UTC', ai: AI, editor: newEditorState() });
+  for (const part of ['name', 'when', 'reply', 'mention']) assert.match(html, new RegExp(`name="auto-outcome-1-${part}"`), part);
+  assert.match(html, /<input type="hidden" name="auto-outcome-0-id" value="approve">/);
+  assert.deepEqual(toAutomation(editorDraft(formOf(html))), automation);
+  // Edited in the form: what the person typed is saved, ids kept, the mention cleared.
+  const edited = editorDraft(form({
+    'auto-family': 'message', 'auto-event-message': 'mail_from', 'auto-senders': '@example.test',
+    'auto-outcome-0-id': 'approve', 'auto-outcome-0-name': 'All good', 'auto-outcome-0-when': 'Fine.', 'auto-outcome-0-reply': 'Approve it.', 'auto-outcome-0-mention': '',
+    'auto-outcome-1-id': 'escalate', 'auto-outcome-1-name': 'Escalate', 'auto-outcome-1-when': 'Big.', 'auto-outcome-1-reply': 'Hand over.',
+    'auto-outcome-1-mention': JSON.stringify({ name: 'Dana Fox', email: 'dana@example.test' }),
+  }));
+  assert.deepEqual(edited.outcomes, [
+    { id: 'approve', name: 'All good', when: 'Fine.', replyInstruction: 'Approve it.', sendMode: 'ask_approval' },
+    { id: 'escalate', name: 'Escalate', when: 'Big.', replyInstruction: 'Hand over.', sendMode: 'ask_approval', mention: { name: 'Dana Fox', email: 'dana@example.test' } },
+  ]);
+});
+
+test('adding_outcomes_clears_report_reply_and_post_target', () => {
+  const mail = v2(WORKFLOWS.mail, { deliver: { ...DELIVER_TODAY, report: true, createTasks: true, writeReplyMode: 'ask_approval', postTarget: 'chat:chat-group' }, category: 'custom' });
+  const draft = draftFromAutomation(mail);
+  assert.equal(draft.reply, 'post');
+  const added = withOutcomeAdded(draft);
+  assert.equal(added.outcomes.length, 1);
+  assert.equal(added.outcomes[0].id, 'outcome-1');
+  assert.equal(added.outcomes[0].sendMode, 'ask_approval');
+  assert.deepEqual([added.deliver.report, added.deliver.createTasks, added.reply, added.postTarget, added.both], [false, false, 'off', '', false]);
+  // Through the rendered form: no hidden report, reply or post reaches native.
+  const html = automationEditor(added, { zone: 'UTC', ai: AI, editor: newEditorState() });
+  assert.doesNotMatch(html, /data-deliver="report"/);
+  assert.doesNotMatch(html, /data-deliver="createTasks"/);
+  const saved = toAutomation(editorDraft(formOf(html)));
+  assert.equal(saved.deliver.report, false);
+  assert.equal(saved.deliver.createTasks, false);
+  assert.equal(saved.deliver.writeReplyMode, undefined);
+  assert.equal(saved.deliver.postTarget, undefined);
+  assert.equal(saved.outcomes.length, 1);
+  // A minted id never collides with one the workflow has.
+  assert.equal(withOutcomeAdded({ ...draft, outcomes: [{ ...OUTCOMES[0], id: 'outcome-2' }, OUTCOMES[1]] }).outcomes[2].id, 'outcome-3');
+  assert.equal(withOutcomeAdded({ ...draft, outcomes: OUTCOMES }).outcomes[2].id, 'outcome-1');
+});
+
+test('do_step_with_outcomes_shows_only_today_notify_vault', () => {
+  const ctx = { zone: 'UTC', ai: AI, editor: newEditorState() };
+  const html = automationEditor(draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes: OUTCOMES }), ctx);
+  const doStep = stepOf(html, 'do');
+  for (const key of ['today', 'notify', 'stageVaultNote']) assert.match(doStep, new RegExp(`data-deliver="${key}"`), key);
+  for (const key of ['report', 'createTasks']) assert.doesNotMatch(doStep, new RegExp(`data-deliver="${key}"`), key);
+  assert.doesNotMatch(doStep, /name="auto-reply"|name="auto-reply-mode"|name="auto-post-target"/);
+  // The instructions and Claude move to Decide.
+  assert.match(stepOf(html, 'decide'), /id="auto-prompt"/);
+  assert.match(stepOf(html, 'decide'), /name="auto-profile"/);
+  assert.doesNotMatch(doStep, /id="auto-prompt"/);
+  // Without outcomes Do holds every delivery as today.
+  const plain = stepOf(automationEditor(draftFromAutomation(v2(WORKFLOWS.mail)), ctx), 'do');
+  assert.match(plain, /data-deliver="report"/);
+  assert.match(plain, /name="auto-reply"/);
+});
+
+test('send_mode_offers_only_ask_me', () => {
+  const html = automationEditor(draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes: OUTCOMES }), { zone: 'UTC', ai: AI, editor: newEditorState() });
+  const sendSelect = html.match(/<select[^>]*id="auto-outcomes-send"[^>]*>([^]*?)<\/select>/);
+  assert.ok(sendSelect, 'a send setting');
+  assert.deepEqual([...sendSelect[1].matchAll(/<option value="([^"]*)"( selected| disabled)?>([^<]*)</g)].map(m => [m[1], (m[2] || '').trim(), m[3]]), [
+    ['ask_approval', 'selected', 'Ask me'], ['auto_confident', 'disabled', 'Send automatically'],
+  ]);
+  assert.doesNotMatch(sendSelect[0], /\sname=/, 'never sent: every outcome asks');
+  assert.ok(toAutomation(editorDraft(formOf(html))).outcomes.every(o => o.sendMode === 'ask_approval'));
+});
+
+test('error_outcomes_1_targets_second_outcome_card', () => {
+  const draft = draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes: OUTCOMES });
+  const message = 'Write when this outcome applies.';
+  const target = errorTarget({ code: 'validation', field: 'outcomes.1', message }, draft);
+  assert.deepEqual(target, { field: 'auto-outcome-1', message });
+  assert.deepEqual(errorTarget({ code: 'validation', field: 'outcomes.0', message: 'x' }, draft), { field: 'auto-outcome-0', message: 'x' });
+  // An outcome the form doesn't have can't hold it: the dialog's own error line.
+  assert.equal(errorTarget({ code: 'validation', field: 'outcomes.5', message }, draft), null);
+  const html = automationEditor(draft, { zone: 'UTC', ai: AI, editor: newEditorState(), error: target });
+  assert.match(outcomeCard(html, 1), /id="auto-outcome-1-error"[^>]*>Write when this outcome applies\./);
+  assert.doesNotMatch(outcomeCard(html, 0), /ws-field-error/);
+});
+
+test('checks_error_targets_check_card', () => {
+  const draft = draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes: OUTCOMES, checks: [{ plugin: 'approved', id: 'project_exists' }] });
+  const message = 'Use up to 3 checks.';
+  const target = errorTarget({ code: 'validation', field: 'checks', message }, draft);
+  assert.deepEqual(target, { field: 'auto-step-check', message });
+  assert.equal(errorTarget({ code: 'validation', field: 'checks', message }, { ...draft, checks: [] }), null);
+  const html = automationEditor(draft, { zone: 'UTC', ai: AI, checks: CHECKS_OFFERED, editor: newEditorState(), error: target });
+  assert.match(stepOf(html, 'check'), /id="auto-step-check-error"[^>]*>Use up to 3 checks\./);
+});
+
+test('unresolved_field_is_highlighted_with_hint', () => {
+  const draft = draftFromAutomation({ ...v2({ ...WORKFLOWS.mail, senders: [] }), outcomes: [OUTCOMES[0], { ...OUTCOMES[1], mention: undefined }] });
+  delete draft.outcomes[1].mention;
+  const editor = {
+    ...newEditorState(),
+    unresolved: [
+      { field: 'senders', index: 0, hint: 'Description said: Olga from finance. Choose one of: Olga Ivanova <olga.i@example.test>, Olga Petrova <olga.p@example.test>' },
+      { field: 'outcomes', index: 1, part: 'mention', hint: 'Description said: Dana.' },
+      { field: 'checks', hint: 'Description said: the CodeMie check.' },
+    ],
+  };
+  const html = unescape(automationEditor(draft, { zone: 'UTC', ai: AI, checks: [], editor }));
+  assert.match(tagWith(html, 'id="auto-senders"'), /data-unresolved="true"/);
+  assert.match(html, /Description said: Olga from finance\. Choose one of: Olga Ivanova <olga\.i@example\.test>/);
+  assert.match(tagWith(html, 'id="auto-outcome-1-mention"'), /data-unresolved="true"/);
+  assert.match(outcomeCard(html, 1), /Description said: Dana\./);
+  assert.doesNotMatch(tagWith(html, 'id="auto-outcome-0-mention"'), /data-unresolved/);
+  // A check that was dropped: the Check step shows, highlighted, with its hint.
+  assert.ok(shownSteps(html).includes('check'));
+  assert.match(stepOf(html, 'check'), /data-unresolved="true"/);
+  assert.match(stepOf(html, 'check'), /Description said: the CodeMie check\./);
+});
+
+test('mention_shows_address_beside_name', () => {
+  const draft = draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes: OUTCOMES });
+  const options = (html, i) => [...(html.match(new RegExp(`<select[^>]*id="auto-outcome-${i}-mention"[^>]*>([^]*?)</select>`))?.[1] || '').matchAll(/<option[^>]*>([^<]*)</g)].map(m => unescape(m[1]));
+  // No Build yet: the record's own mention, and no one.
+  const html = automationEditor(draft, { zone: 'UTC', ai: AI, editor: newEditorState() });
+  assert.deepEqual(options(html, 1), ['No one', 'Dana Fox (dana@example.test)']);
+  assert.deepEqual(options(html, 0), ['No one']);
+  // After a Build, the people it returned.
+  const people = [{ name: 'Olga Ivanova', address: 'olga.i@example.test' }, { name: 'Dana Fox', address: 'dana@example.test' }];
+  const built = automationEditor(draft, { zone: 'UTC', ai: AI, editor: { ...newEditorState(), people } });
+  assert.deepEqual(options(built, 1), ['No one', 'Dana Fox (dana@example.test)', 'Olga Ivanova (olga.i@example.test)']);
+  assert.deepEqual(options(built, 0), ['No one', 'Olga Ivanova (olga.i@example.test)', 'Dana Fox (dana@example.test)']);
+});
+
+test('new_draft_and_templates_start_off_and_saved_records_keep_state', () => {
+  assert.equal(newAutomationDraft().enabled, false);
+  assert.equal(toAutomation(newAutomationDraft()).enabled, false);
+  assert.match(automationEditor(newAutomationDraft(), { zone: 'UTC', ai: AI }), /name="auto-enabled" value="false"/);
+  for (const t of [...WORKFLOW_TEMPLATES, ...TEMPLATES]) assert.equal(templateDraft(t).enabled, false, t.id);
+  assert.equal(templateDraft(WORKFLOW_TEMPLATES[0]).name, draftFromAutomation(WORKFLOW_TEMPLATES[0].automation).name);
+  // A saved record keeps its state.
+  assert.equal(draftFromAutomation(v2(WORKFLOWS.scheduleTime)).enabled, true);
+  assert.equal(draftFromAutomation(v2(WORKFLOWS.scheduleTime, { enabled: false })).enabled, false);
+});
+
+test('a running Build makes the Build button and the pipeline read-only', () => {
+  const draft = draftFromAutomation(v2(WORKFLOWS.mail));
+  const idle = automationEditor(draft, { zone: 'UTC', ai: AI, editor: newEditorState() });
+  assert.doesNotMatch(tagWith(idle, 'data-action="automation-build"'), /\bdisabled\b/);
+  assert.doesNotMatch(idle, /id="auto-pipeline"[^>]*disabled/);
+  const busy = automationEditor(draft, { zone: 'UTC', ai: AI, editor: { ...newEditorState(), busy: { kind: 'build', generation: 1 } } });
+  assert.match(tagWith(busy, 'data-action="automation-build"'), /\bdisabled\b/);
+  assert.match(tagWith(busy, 'data-action="automation-build"'), /aria-busy="true"/);
+  assert.match(busy, /<fieldset[^>]*id="auto-pipeline"[^>]*>/);
+  assert.match(busy.match(/<fieldset[^>]*id="auto-pipeline"[^>]*>/)[0], /\bdisabled\b/);
+  assert.match(busy.match(/<fieldset[^>]*id="auto-pipeline"[^>]*>/)[0], /aria-busy="true"/);
+  // A failed Build's reason shows under the box.
+  const failed = automationEditor(draft, { zone: 'UTC', ai: AI, editor: { ...newEditorState(), buildError: 'The answer was not valid.' } });
+  assert.match(unescape(failed), /Couldn't build the steps/);
+  assert.match(failed, /The answer was not valid\./);
+});
+
 test('one write action at a time: a reply in the thread or a post, one mode, never both', () => {
   const ctx = { zone: 'UTC', ai: AI };
   const through = a => toAutomation(editorDraft(formOf(automationEditor(draftFromAutomation(a), ctx))));
@@ -1351,4 +1833,21 @@ test('no tab of the hub carries an address the window could follow', () => {
   const { digest, pack, inspect } = twinContract();
   const ui = { digest: { data: digest }, pack: { data: pack }, inspector: { eventId: 'act-jordan-1', answer: inspect }, runs: { items: automationContract().runsPage.first.runs, next: null } };
   for (const [tab] of AUTOMATION_TABS) assert.doesNotMatch(panel(s, tab, ui), /<a\s[^>]*href=/i, tab);
+});
+
+test('unresolved_channels_are_highlighted_with_hint', () => {
+  const draft = draftFromAutomation(v2({ ...WORKFLOWS.channel, channels: [] }));
+  const editor = { ...newEditorState(), unresolved: [{ field: 'channels', hint: 'Description said: Client Support, Acme Delivery' }] };
+  const html = unescape(automationEditor(draft, { zone: 'UTC', ai: AI, editor }));
+  assert.match(tagWith(html, 'id="auto-channels"'), /data-unresolved="true"/);
+  assert.match(stepOf(html, 'match'), /id="auto-channels-unresolved"[^>]*>.*Description said: Client Support, Acme Delivery/s);
+});
+
+test('read_summary_uses_the_records_day_counts', () => {
+  const draft = draftFromAutomation(v2(WORKFLOWS.mail, { read: { ...READ_OFF, mailFromSenderDays: 30, tasksCompletedDays: 14 } }));
+  const html = unescape(automationEditor(draft, { zone: 'UTC', ai: AI, editor: newEditorState() }));
+  const summary = stepOf(html, 'read').match(/<span class="ws-auto-step-what">([^<]*)<\/span>/)?.[1] || '';
+  assert.match(summary, /The sender’s mail from the last 30 days/);
+  assert.doesNotMatch(summary, /last 7 days/);
+  assert.match(summary, /Tasks completed in the last 14 days/);
 });

@@ -31,6 +31,20 @@ export const interruptedNote = d => str(d?.outcomeNote) || 'Sending stopped part
 export const pendingApprovalsCount = s => pendingApprovals(s).length + interruptedApprovals(s).length;
 
 /**
+ * A workflow's Decide outcome on a held approval (its `dispatchTarget.kind` is `mail_outcome`,
+ * spec AC9): the outcome chosen, why, the exact recipients it goes to (the computed reply-all set
+ * plus the outcome's person) and the sanitized HTML it will send. Null for any other approval.
+ */
+export function approvalOutcome(d) {
+  if (d?.dispatchTarget?.kind !== 'mail_outcome') return null;
+  return {
+    id: str(d.outcomeId), name: str(d.outcomeName), reason: str(d.outcomeReason),
+    recipients: Array.isArray(d.recipients) ? d.recipients.map(String) : [],
+    replyHtml: str(d.replyHtml),
+  };
+}
+
+/**
  * Drafts the Twin left in the Inbox and nobody sent yet, newest first: `{draft, source}`, the AI
  * draft (`options.twin`) and the message it answers. One whose message is gone, or that you
  * answered after it (in Teams or here), no longer waits.

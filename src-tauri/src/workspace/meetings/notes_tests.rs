@@ -2228,47 +2228,7 @@ async fn plugins_hear_transcribed_then_minutes_written() {
 
 #[tokio::test]
 async fn notes_job_syncs_to_knowledge_for_make_notes_rule_and_default_setting() {
-    use crate::workspace::plugin_data::tests::Heard;
-    use crate::workspace::plugin_data::PluginCaller;
-    use futures_util::future::BoxFuture;
-    use std::sync::Mutex;
-
-    struct RecordedPluginCalls {
-        calls: Mutex<Vec<(String, String, Value)>>,
-        next_state: Mutex<&'static str>,
-    }
-    impl Default for RecordedPluginCalls {
-        fn default() -> Self {
-            Self {
-                calls: Mutex::new(Vec::new()),
-                next_state: Mutex::new("saved"),
-            }
-        }
-    }
-    impl PluginCaller for RecordedPluginCalls {
-        fn call_plugin(
-            &self,
-            plugin: &str,
-            command: &str,
-            args: Value,
-        ) -> BoxFuture<'static, std::result::Result<Value, String>> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((plugin.into(), command.into(), args.clone()));
-            let state = *self.next_state.lock().unwrap();
-            if args["vaults"] == json!([]) {
-                return Box::pin(async { Ok(json!({"saved": []})) });
-            }
-            Box::pin(async move {
-                Ok(json!({
-                    "state": state,
-                    "path": "knowledge/notes/sync.md",
-                    "saved": [{"state": state, "path": "knowledge/notes/sync.md"}],
-                }))
-            })
-        }
-    }
+    use crate::workspace::plugin_data::tests::{Heard, RecordedPluginCalls};
 
     let n = notes_env(vec![
         outcome("# Sync\n\n## Summary\n\nRun 1.\n", json!([])),

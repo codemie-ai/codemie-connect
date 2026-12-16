@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Add To/Cc and subject-only matching, thread re-run with prior outcome, structured outcomes with a single decision, reply-all with a fixed Outlook @mention added to To, approval-queue view, no-decision-from-preview, and Communication Rule precedence to workflow automations.",
+  "generated": "2026-12-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 23,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches automation rules matching (MessageIn recipients, subject-only keywords), engine dedupe and thread re-run, context build, run plan_reply, the AUTOMATION_SCHEMA with a new outcome shape, mail reply prepare/confirm in actions, the ai_jobs body-read fallback, the Twin Communication Rule engine for precedence, and the automations/approval UI. New abstraction: outcomes with a default-outcome migration for existing records." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the existing mail_reply prepare/confirm path, which re-reads recipients from Graph and treats them as non-author-controlled; adding a fixed To recipient plus a real Outlook mention diverges from that recorded decision and needs guards so the person never comes from mail or run output. Outlook mentions in reply payloads have no precedent in the codebase. Structured multi-outcome decision has no precedent (only free-text draft today). AC enumerates several edge/error paths (Cc-only, body-only keyword, re-sync, preview fallback, rule overlap)." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 12-15 modified files across workspace/automations, workspace/actions, workspace/twin, workspace/prompts, ai_jobs, models, plus UI view-automations, automations-controller, app/approval views and tests; regenerated contract fixtures and new UI/Rust tests." },
+    { "dimension": "affected_layers", "reason": "UI (approval queue, read-only outcomes), workspace_request API/contract fixtures, service (rules/engine/run/twin), persisted automation record shape with backward-compatible normalization, and the external Microsoft Graph reply/mention payload." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: affects multiple workflows (workflow automations and Twin Communication Rules precedence/approval gate)",
+    "Technical Risk bumped from L to XL: security-sensitive recipient control (author-fixed To recipient and @mention) not covered by the existing Graph-sourced recipient re-check pattern"
+  ],
+  "split_recommendation": null
+}

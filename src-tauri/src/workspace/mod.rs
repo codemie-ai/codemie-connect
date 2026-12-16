@@ -145,6 +145,10 @@ pub struct Core {
     calendar_refreshed: Mutex<std::collections::HashMap<String, i64>>,
     /// Connection id -> when finding its Teams channels last failed (unix seconds).
     channel_discovery_failed: Mutex<std::collections::HashMap<String, i64>>,
+    /// This sync round's claims: message id -> (workflow id, name, held back) of an outcome
+    /// workflow whose run was queued for it, or that holds it back for a later round. Written by
+    /// `automations_after_sync`, read once by `twin_after_sync`.
+    workflow_claims: Mutex<std::collections::HashMap<String, (String, String, bool)>>,
     /// Connection id -> its organisation (`org`), read off the gather path.
     orgs: Mutex<std::collections::HashMap<String, org::Org>>,
     /// Connection ids whose organisation read is under way.
@@ -557,6 +561,7 @@ impl Core {
             graph_children: Default::default(),
             calendar_refreshed: Default::default(),
             channel_discovery_failed: Default::default(),
+            workflow_claims: Default::default(),
             orgs: Default::default(),
             orgs_reading: Default::default(),
             mutations: Default::default(),
@@ -1470,6 +1475,16 @@ impl Core {
         // writes only its own `ai_run` record, so there is no operation id or revision fence.
         if req.op == Operation::AiTest {
             return self.ai_test(&req).await;
+        }
+        // Read-style like Test: "Describe the flow" answers an unsaved draft and writes only its
+        // own `ai_run` record.
+        if req.op == Operation::AutomationDescribe {
+            return self.automation_describe(&req).await;
+        }
+        // Read-style like Test: "Help me write" rewrites one text field and writes only its
+        // own `ai_run` record.
+        if req.op == Operation::AutomationHelpWrite {
+            return self.automation_help_write(&req).await;
         }
         if req.op == Operation::TwinEventInspect {
             return self.twin_event_inspect(&req);

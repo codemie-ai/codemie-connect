@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "branch": "feat/workflow-outcomes",
+  "head": "273e88c62da51282f095ae727d5075985c89cdae",
+  "runner": "custom",
+  "started_at": "2026-12-15T05:00:38Z",
+  "completed_at": "2026-12-15T05:07:30Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1502,
+      "command": "make fmt-check",
+      "exit_code": 0,
+      "notes": "Covers CI 'Check Rust formatting'."
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 543,
+      "command": "make lint",
+      "exit_code": 0,
+      "notes": "Runtime already staged; clippy -D warnings (no --all-targets, same as CI 'Lint Rust (clippy)'). clippy --all-targets fails on pre-existing meetings/tests.rs:2334 per caller; not a gate."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 61043,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "Status PASS is the caller's ruling (dispatch lists the pre-existing failures), not the exit code: make test exited 2. JS: 1399 tests, 1395 pass, 0 fail, 4 skipped (one prints 'skipped: knowledge.css not found (set CONNECT_ECHO_PLUGINS_DIR)'). Rust lib: two overlapping full runs gave 3 and 4 failures; the extras (updates::tests::a_panicking_round_ends_and_the_schedule_goes_on, commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe) are the known sandbox-flaky ones; the updates test passed alone and a clean solo 'cd src-tauri && cargo test --no-fail-fast' (exit 101, 52333 ms) gave lib 1332 passed / 2 failed (only the two pre-existing), and main, bundle_resources, echo_plugins (16 ok, 1 ignored), private_marketplace and doc targets all ok. src-tauri/src/commands and src-tauri/src/updates are untouched by the branch diff.",
+      "pre_existing": {
+        "tests": [
+          "commands::runner::tests::capture_kills_the_process_group_at_the_limit",
+          "commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last"
+        ],
+        "evidence": "Same failures at the same lines (runner.rs:396 unwrap Os NotFound; runner.rs:445 only the timeout sentence) as verified at earlier merge base 6b4f2320 in docs/superpowers/tasks/2026-12-14-workflow-matching-outcomes/gate-run.json."
+      }
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 127763,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Skip if (logic-only change already verified by tests) not met: diff adds the regex dependency to src-tauri/Cargo.toml and the test gate exited non-zero; ran. 'Done. All assertions passed.' Covers CI 'Build macOS app and DMG'. No tracked files changed."
+    },
+    {
+      "id": "secrets",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 655,
+      "command": "git diff d4e958f52e4d9d16197a5e83141e12cd9ed26237...HEAD | docker run --rm -i -v \"$PWD/.gitleaks.toml:/cfg/.gitleaks.toml:ro\" ghcr.io/gitleaks/gitleaks:v8.30.1 stdin --config /cfg/.gitleaks.toml --redact --no-banner -v",
+      "exit_code": 0,
+      "notes": "Local stand-in for CI job 'Security' (reusable-secrets-detection.yml, contents unseen) using repo .gitleaks.toml over the branch diff: 'no leaks found'."
+    },
+    {
+      "id": "ci-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CI job 'Lint & Tests (Windows)' incl. .\\build-installer.ps1",
+      "notes": "Needs a Windows runner; only CI can settle it. clippy/npm test/cargo test portions are covered on macOS."
+    },
+    {
+      "id": "pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CI workflow 'PR Checks' (shared commit-lint on PR title)",
+      "notes": "No PR exists yet; the PR title must follow conventional commits (commitlint.config.cjs)."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CI workflow 'CodeQL' (GitHub Actions workflows)",
+      "notes": "Needs GitHub CodeQL infrastructure; branch diff does not touch .github/workflows."
+    }
+  ],
+  "failures": {}
+}

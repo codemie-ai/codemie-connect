@@ -9,7 +9,7 @@ import {
   pendingApprovals, pendingApprovalsCount, interruptedApprovals, interruptedNote, commRules, matchRule, ruleForConversation,
   isReportRun, reportRuns, selectedReport, latestPinnedReports, reportCategory, reportTasks, reportLinkedEvents,
   myNames, inspectorView, autopilotArmed, conversationTarget, sameTarget, mailRecipientCount, replyAllDefault,
-  catchupSince, catchupCounts, twinInUse,
+  catchupSince, catchupCounts, twinInUse, approvalOutcome,
 } from '../workspace/twin-model.js';
 import { renderThreadInspector } from '../workspace/view-reports.js';
 import { buildSnapshot } from './fixtures/workspace-fixture.mjs';
@@ -55,6 +55,25 @@ test('an approved reply whose sending stopped waits with a note and still counts
   assert.match(interruptedNote(ap.data), /Check the thread before sending again/);
   ap.data.outcomeNote = '1 of 2 message(s) went out before sending stopped. Check the thread before sending again.';
   assert.equal(interruptedNote(ap.data), ap.data.outcomeNote);
+});
+
+test('approvalOutcome reads a workflow Decide outcome off a mail_outcome approval (AC9), null for anything else', () => {
+  const outcome = contract('twin-approval-outcome');
+  assert.deepEqual(approvalOutcome(outcome.data), {
+    id: 'approve', name: 'Approve', reason: 'Ann asks for 500, under the limit.',
+    recipients: ['ann@example.test', 'bob@example.test', 'dana@example.test'],
+    replyHtml: '<p>Hi Ann,</p><p><a href="mailto:dana@example.test" id="OWAAM0123456789ABCDEF0123456789ABCDEF">@Dana Fox</a> will book it.</p><p>Taylor</p>',
+  });
+  // A held reply without a workflow outcome, and anything not an approval at all, answer null.
+  const [plain] = contract('twin-approvals');
+  assert.equal(approvalOutcome(plain.data), null);
+  assert.equal(approvalOutcome({ dispatchTarget: { kind: 'mail' } }), null);
+  assert.equal(approvalOutcome(null), null);
+  assert.equal(approvalOutcome({}), null);
+  // pendingApprovals reads a mail_outcome approval like any other held reply.
+  const s = snapshot();
+  s.records.push(outcome);
+  assert.deepEqual(pendingApprovals(s).map(r => r.id), ['approval-1']);
 });
 
 // ---------------------------------------------------------------- Communication Rules

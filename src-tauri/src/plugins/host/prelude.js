@@ -313,6 +313,16 @@
       ready: direct('deliver.ready'),
       status: direct('deliver.status'),
     },
+    // Connect-only: `ctx.checks.provide(id, {label, input: {name, description, pattern?}, run})`
+    // adds a fact-checking role its sheet named (`uses.checks.ids`); core later asks it through
+    // the host target `check:<id>`.
+    checks: {
+      provide: (id, check) => {
+        const run = fn('ctx.checks.provide', check && check.run)
+        direct('checks.provide')(id, { label: check.label, input: check.input })
+        providers.set(`check:${id}`, (value) => apply(run, check, [value]))
+      },
+    },
 
     // `ctx.replyContext.provide({sources, contribute, playbooks})`. The host keeps only the
     // declarations; the functions stay here, under `replyContext.source:<id>` (called with

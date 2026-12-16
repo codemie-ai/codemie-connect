@@ -8,7 +8,7 @@
 // `summaryMarkdown` is never parsed here (only copied).
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
-import { attrsOf, badge, button, card, checkbox, emptyState, field, segmented, select, textArea, textInput, toggle } from './ui.js';
+import { attrsOf, badge, button, card, checkbox, emptyState, field, segmented, select, spinner, textArea, textInput, toggle } from './ui.js';
 import { records } from './selectors.js';
 import { agoLabel, dateFromKey, dayKey, formatDateTime, zonedParts } from './format.js';
 import { draftError, modelLabel, profileName, providerLabel } from './draft-state.js';
@@ -17,7 +17,7 @@ import { renderDock } from './dock-view.js';
 import {
   PILL_MODES, triggerWords, autopilotArmed, catchupCounts, catchupSince, commRules, conversationTarget, inspectorView, latestPinnedReports, mailRecipientCount,
   matchRule, myNames, pendingApprovals, pendingApprovalsCount, pendingTwinDrafts, reportRuns, sameTarget, twinInUse,
-  interruptedApprovals, interruptedNote, coverageLabel,
+  interruptedApprovals, interruptedNote, coverageLabel, approvalOutcome,
 } from './twin-model.js';
 import { renderReportsTab, renderThreadInspector } from './view-reports.js';
 
@@ -93,6 +93,9 @@ const REPLY_ACTIONS = [['off', 'Don’t reply or post'], ['draft', 'Prepare a re
 const POST_ACTIONS = [['off', 'Don’t post'], ['post', 'Post the result to a chat or channel']];
 const SEND_MODES = [['ask_approval', 'Hold for my approval'], ['auto_confident', 'Send when confident, hold the rest']];
 const CATEGORIES = [['', 'Not set'], ['daily', 'Daily plan'], ['weekly', 'Weekly wins'], ['meeting', 'Meeting'], ['custom', 'Custom']];
+// A mail trigger's recipient filter and keyword scope (spec "Record shape", "Behaviour 1–2");
+// valid only on `mail_from`, and omitted from the saved trigger at their defaults.
+const RECIPIENT_FILTERS = [['anywhere', 'Anywhere'], ['to', 'To'], ['to_or_cc', 'To or Cc']];
 
 // ---------------------------------------------------------------- templates
 
@@ -442,6 +445,27 @@ function errorBox(failure) {
 
 const DELIVERED = { today: 'Today', notification_queued: 'Notification', draft: 'Reply draft', report: 'Reports & Briefings', tasks_created: 'Tasks' };
 
+/** A check's `result`, as a word and the badge tone for it (DESIGN item 8). */
+const CHECK_RESULT = { yes: ['Yes', 'success'], no: ['No', 'neutral'], error: ['Could not verify', 'warning'] };
+/** One fact check: its label, the badge for its result, the value it found (if any) and the
+ *  plugin's note. */
+function checkRow(c) {
+  const [word, tone] = CHECK_RESULT[c?.result] || CHECK_RESULT.error;
+  return `<li class="ws-run-check-item">
+    <span class="ws-run-check-head"><strong>${e(c?.label || c?.id || 'Check')}</strong>${badge(word, tone)}</span>
+    ${c?.value ? `<p class="ws-muted ws-hint">${e(c.value)}</p>` : ''}
+    ${c?.note ? `<p class="ws-muted ws-hint">${e(c.note)}</p>` : ''}
+  </li>`;
+}
+/** The run record's or held approval's `checks[]` (DESIGN item 8), or '' when there are none. */
+function checksBlock(checks) {
+  const list = Array.isArray(checks) ? checks : [];
+  if (!list.length) return '';
+  return `<div class="ws-run-checks"><span class="ws-field-label">Checks</span>
+    <ul class="ws-run-check-list">${list.map(checkRow).join('')}</ul>
+  </div>`;
+}
+
 function runDetail(run, s, ai) {
   const d = run.data;
   const parts = [];
@@ -457,6 +481,12 @@ function runDetail(run, s, ai) {
       ${itemsHtml(run, s)}
     </div>`);
   }
+  // A workflow outcome's prepared reply (AC5): the text held for approval, escaped.
+  if (d.outcomeId && typeof d.reply === 'string' && d.reply.trim()) {
+    parts.push(`<div class="ws-run-reply"><span class="ws-field-label">Prepared reply</span><p>${e(d.reply).replace(/\n/g, '<br>')}</p></div>`);
+  }
+  // The workflow's fact checks, if it ran any (DESIGN item 8).
+  if ((d.checks || []).length) parts.push(checksBlock(d.checks));
   const sources = d.sources || [];
   if (sources.length) parts.push(`<div class="ws-run-sources"><span class="ws-field-label">Read · ${sources.length} source${sources.length === 1 ? '' : 's'}</span><div class="ws-chips">${sources.map(x => sourceChip(x, s)).join('')}</div></div>`);
   const delivered = (d.delivered || []).map(x => DELIVERED[x] || x);
@@ -653,9 +683,9 @@ function mailRecipients(s, d) {
 /** The lines a held approval would send (`messages`, else the draft). */
 export const approvalLines = d => ((d?.messages?.length ? d.messages : d?.draftMessages) || []).map(String);
 /** Whether an approval answers Outlook mail. */
-export const approvalIsMail = d => d?.dispatchTarget?.kind === 'mail' || d?.channel === 'mail' || d?.targetKind === 'mail';
+export const approvalIsMail = d => d?.dispatchTarget?.kind === 'mail' || d?.dispatchTarget?.kind === 'mail_outcome' || d?.channel === 'mail' || d?.targetKind === 'mail';
 
-const APPROVAL_SEND_CAP = { mail: 'mail_send', channel: 'channel_send', chat: 'chat_send', dm: 'chat_send', group: 'chat_send' };
+const APPROVAL_SEND_CAP = { mail: 'mail_send', mail_outcome: 'mail_send', channel: 'channel_send', chat: 'chat_send', dm: 'chat_send', group: 'chat_send' };
 
 function approvalCard(s, rec, ui) {
   const d = rec.data || {};
@@ -663,7 +693,9 @@ function approvalCard(s, rec, ui) {
   const zone = s.settings?.timeZone;
   const lines = approvalLines(d);
   const mail = approvalIsMail(d);
-  const several = mail && mailRecipients(s, d) >= 2;
+  const outcome = approvalOutcome(d);
+  // A workflow outcome is always reply-all, with no "draft instead" escape hatch (spec AC9).
+  const several = mail && !outcome && mailRecipients(s, d) >= 2;
   const replyAll = ui.replyAll?.[id] ?? (d.dispatchTarget?.replyAll ?? d.replyAll) === true;
   const flags = (d.riskFlags || []).map(f => badge(String(f).replace(/_/g, ' '), 'warning', 'alert')).join('');
   const confidence = Number.isFinite(d.confidence) ? badge(`Confidence ${Math.round(d.confidence * 100)}%`, 'info') : '';
@@ -673,23 +705,34 @@ function approvalCard(s, rec, ui) {
     ...(d.lastError.code === 'permission_required' ? { consent: APPROVAL_SEND_CAP[d.dispatchTarget?.kind || d.targetKind || d.channel] || 'chat_send' } : {}),
   } : null;
   const cardErr = ui.errors?.[`approval:${id}`] || storedErr;
+  const outcomeBlock = outcome ? `
+    <div class="ws-auto2-outcome"><span class="ws-field-label">Outcome</span>
+      <p><strong>${e(outcome.name || outcome.id || 'Outcome')}</strong></p>
+      ${outcome.reason ? `<p class="ws-muted">${e(outcome.reason)}</p>` : ''}
+    </div>
+    <div class="ws-auto2-recipients"><span class="ws-field-label">To</span><p>${e(outcome.recipients.join(', '))}</p></div>` : '';
+  const previewBlock = outcome && outcome.replyHtml
+    ? `<div class="ws-auto2-preview"><span class="ws-field-label">Preview</span><div class="ws-auto2-preview-body">${outcome.replyHtml}</div></div>` : '';
   const html = `<article class="ws-card ws-auto2-approval" data-approval="${e(id)}">
     <header class="ws-auto2-approval-head">
       <span class="ws-auto2-where">${icon(CHANNEL_ICON[d.channel] || 'chat')}<strong>${e(d.targetLabel || d.triggerSender || 'Conversation')}</strong></span>
       ${d.status === 'dispatching' ? badge('Sending…', 'info') : badge('Held for you', 'warning', 'clock')}
       <time class="ws-muted ws-hint">${e(agoLabel(d.createdAt || rec.updatedAt, zone))}</time>
     </header>
+    ${outcomeBlock}
+    ${(d.checks || []).length ? checksBlock(d.checks) : ''}
     <div class="ws-auto2-asked"><span class="ws-field-label">They wrote</span><p>${d.triggerSender ? `<strong>${e(d.triggerSender)}:</strong> ` : ''}${e(d.triggerText || '')}</p></div>
     <p class="ws-auto2-why">${icon('info')}<span>${e(d.holdReason || d.why || 'Held for your review.')}</span></p>
     ${flags || confidence ? `<div class="ws-auto2-chips">${flags}${confidence}${d.playbookUsed ? badge(d.playbookUsed, 'neutral', 'skill') : ''}</div>` : ''}
     <div class="ws-auto2-draft"><span class="ws-field-label">Your Twin’s draft${lines.length > 1 ? ` · ${lines.length} messages` : ''}</span>
       ${lines.map((line, i) => textArea(ui.text?.[`approval:${id}:${i}`] ?? line, { name: 'approval-line', 'data-keep': `approval:${id}:${i}`, rows: mail ? 6 : 2, 'aria-label': lines.length > 1 ? `Reply message ${i + 1}` : 'Reply' })).join('')}
     </div>
+    ${previewBlock}
     ${several ? `<div class="ws-auto2-send-to">${field('Send to', select([['sender', 'Reply to sender'], ['all', 'Reply all']], replyAll ? 'all' : 'sender', { name: `approval-reply-all-${id}`, 'data-action': 'automation-reply-all', 'data-id': id }))}</div>` : ''}
     ${errorNote(cardErr, { force: ['approve-send', id], inspect: id })}
     <footer class="ws-auto2-approval-foot">
       ${button('Approve & send', { action: 'approve-send', variant: 'primary', iconName: 'check', attrs: { 'data-id': id } })}
-      ${!d.ruleId ? '' : String(d.ruleId).startsWith('workflow:')
+      ${outcome || !d.ruleId ? '' : String(d.ruleId).startsWith('workflow:')
     ? button('Stop auto-sending', { action: 'downgrade-rule', variant: 'ghost', iconName: 'edit', title: 'Keep this reply as a draft in your Inbox; the automation then holds its posts for your approval and drafts its replies', attrs: { 'data-id': id } })
     : button('Switch rule to draft-only', { action: 'downgrade-rule', variant: 'ghost', iconName: 'edit', title: 'Keep this reply as a draft in your Inbox, and make its rule draft instead of send', attrs: { 'data-id': id } })}
       ${button('Dismiss', { action: 'dismiss-approval', variant: 'ghost', attrs: { 'data-id': id } })}
@@ -1410,6 +1453,8 @@ export function draftFromAutomation(a = {}) {
     mentionOrName: !!t.mentionOrName,
     unanswered: t.unansweredMins != null, unansweredMins: t.unansweredMins != null ? String(t.unansweredMins) : '60',
     beforeMins: t.beforeMins != null ? String(t.beforeMins) : '15',
+    recipientFilter: t.recipientFilter === 'to' || t.recipientFilter === 'to_or_cc' ? t.recipientFilter : 'anywhere',
+    keywordScope: t.keywordScope === 'subject' ? 'subject' : 'subject_and_body',
     read: {
       calendarToday: !!r.calendarToday, calendarWeek: !!r.calendarWeek, calendarPrep: !!r.calendarPrep,
       needsReply: !!r.needsReply, waiting: !!r.waiting, overnightMessages: !!r.overnightMessages,
@@ -1425,16 +1470,92 @@ export function draftFromAutomation(a = {}) {
     // Saved with a reply draft as well as a post: it opens as the post, and the editor says so.
     both: !!postTarget && message && (!!d.draftReply || mode === 'draft_only'),
     category: a.category || '', templateId: a.templateId || '',
+    // Each `{id, name, when, replyInstruction, sendMode, mention?}`, edited on the Outcomes step's cards.
+    outcomes: Array.isArray(a.outcomes) ? a.outcomes : [],
+    // Each {plugin, id}; the Check step toggles these on a workflow with outcomes (DESIGN item 9).
+    checks: Array.isArray(a.checks) ? a.checks : [],
+    // "Describe the flow": the text Build steps sends; never saved.
+    describe: '',
   };
 }
 
-/** A blank workflow: weekdays at 09:00, delivered to Today. */
-export const newAutomationDraft = () => draftFromAutomation({ trigger: { kind: 'schedule', days: [1, 2, 3, 4, 5], time: '09:00' }, deliver: { today: true } });
+/** A blank workflow: weekdays at 09:00, delivered to Today; off until it is turned on. */
+export const newAutomationDraft = () => draftFromAutomation({ enabled: false, trigger: { kind: 'schedule', days: [1, 2, 3, 4, 5], time: '09:00' }, deliver: { today: true } });
+
+/** A template opened in the editor: a new workflow, so it stays off until it is turned on. */
+export const templateDraft = template => ({ ...draftFromAutomation(template.automation), enabled: false });
+
+/**
+ * The editor's own state beside the form, held by the controller for one open dialog: steps added
+ * but still empty (`added`), Build's `unresolved` list and `people`, an open Help `suggestion`,
+ * the run in flight (`busy`, non-null while one runs), the Build `generation` and a failed
+ * Build's reason (`buildError`).
+ */
+export const newEditorState = () => ({ added: new Set(), unresolved: [], suggestion: null, busy: null, generation: 0, people: [], buildError: '' });
+
+/** An outcome id the workflow doesn't use yet, as native mints them (`outcome-1..n`). */
+function mintOutcomeId(outcomes) {
+  const used = new Set(outcomes.map(o => o?.id));
+  let n = Math.max(0, ...outcomes.map(o => Number(/^outcome-(\d+)$/.exec(o?.id || '')?.[1]) || 0)) + 1;
+  while (used.has(`outcome-${n}`)) n++;
+  return `outcome-${n}`;
+}
+
+/**
+ * The draft with one more, empty outcome. Outcomes take the place of the report and of a reply or
+ * post (native rejects them together), so those are cleared here rather than hidden.
+ */
+export function withOutcomeAdded(draft) {
+  const outcomes = Array.isArray(draft.outcomes) ? draft.outcomes : [];
+  return {
+    ...draft,
+    outcomes: [...outcomes, { id: mintOutcomeId(outcomes), name: '', when: '', replyInstruction: '', sendMode: 'ask_approval' }],
+    deliver: { ...draft.deliver, report: false, createTasks: false },
+    reply: 'off', postTarget: '', both: false,
+  };
+}
 
 /** A copy of a saved automation that stays off until it is turned on. */
 export function duplicateDraft(rec) {
   const draft = draftFromAutomation({ ...rec.data, id: '' });
   return { ...draft, id: '', enabled: false, name: `Copy of ${draft.name}`.slice(0, NAME_MAX) };
+}
+
+/** An `auto-outcome-<i>-mention` value: `{name, email}` as JSON, so neither needs a delimiter. */
+const encodeMention = m => (m?.email ? JSON.stringify({ name: m.name || '', email: m.email }) : '');
+/** The mention back from a submitted value; empty or unreadable is no mention. */
+function decodeMention(value) {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed.email === 'string' && parsed.email ? { name: String(parsed.name || ''), email: parsed.email } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The Outcomes step's cards back from the form, in order (`auto-outcome-<i>-*`). */
+function outcomesFromForm(form) {
+  const outcomes = [];
+  for (let i = 0; form.has(`auto-outcome-${i}-id`); i++) {
+    const str = part => String(form.get(`auto-outcome-${i}-${part}`) ?? '');
+    const mention = decodeMention(str('mention'));
+    outcomes.push({ id: str('id'), name: str('name'), when: str('when'), replyInstruction: str('reply'), sendMode: 'ask_approval', ...(mention ? { mention } : {}) });
+  }
+  return outcomes;
+}
+
+/** An `auto-check` toggle's value: `{plugin, id}` as JSON, so the pair travels through the form
+ *  without assuming either is safe as a delimiter (DESIGN item 9). */
+const encodeCheckKey = c => JSON.stringify({ plugin: c.plugin, id: c.id });
+/** The pair back from a submitted `auto-check` value; anything unreadable is dropped. */
+function decodeCheckKey(value) {
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed.plugin === 'string' && typeof parsed.id === 'string' ? { plugin: parsed.plugin, id: parsed.id } : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The editor's state from its form (a FormData). */
@@ -1452,6 +1573,8 @@ export function editorDraft(form) {
     events: { message: ev('message'), meeting: ev('meeting'), flag: ev('flag') },
     scope: str('auto-scope'), senders: str('auto-senders'), channels: str('auto-channels'), keywords: str('auto-keywords'),
     mentionOrName: form.has('auto-mention'), unanswered: form.has('auto-unanswered-on'), unansweredMins: str('auto-unanswered'), beforeMins: str('auto-before'),
+    recipientFilter: RECIPIENT_FILTERS.some(([v]) => v === str('auto-recipient-filter')) ? str('auto-recipient-filter') : 'anywhere',
+    keywordScope: form.has('auto-keyword-scope') ? 'subject' : 'subject_and_body',
     read: Object.fromEntries(READ_KEYS.map(key => [key, read.has(key)])),
     senderDays: positive(str('auto-sender-days')) || 7, completedDays: positive(str('auto-completed-days')) || 7,
     extraRefDirs: form.getAll('auto-ref-dir').map(String).filter(Boolean),
@@ -1462,6 +1585,9 @@ export function editorDraft(form) {
     replyMode: str('auto-reply-mode') === 'auto_confident' ? 'auto_confident' : 'ask_approval',
     postTarget: str('auto-post-target'), both: form.has('auto-both'),
     category: str('auto-category'), templateId: str('auto-template'),
+    outcomes: outcomesFromForm(form),
+    checks: form.getAll('auto-check').map(decodeCheckKey).filter(Boolean),
+    describe: str('auto-describe'),
   };
 }
 
@@ -1493,6 +1619,11 @@ function eventTrigger(d, event) {
   if (event === 'meeting_soon') t.beforeMins = whole(d.beforeMins, 'beforeMins', 'Choose a meeting lead time between 1 and 240 minutes.');
   if ((SCOPES[event] || []).some(([v]) => v && v === d.scope)) t.scope = d.scope;
   if (people && d.mentionOrName) t.mentionOrName = true;
+  // Valid only on mail triggers (spec "Record shape"); omitted at the default.
+  if (event === 'mail_from') {
+    if (d.recipientFilter === 'to' || d.recipientFilter === 'to_or_cc') t.recipientFilter = d.recipientFilter;
+    if (d.keywordScope === 'subject') t.keywordScope = d.keywordScope;
+  }
   return t;
 }
 
@@ -1548,6 +1679,10 @@ export function toAutomation(d) {
     prompt: d.prompt, ai: { profile: d.profile || null, model: d.profile && d.model ? d.model : null }, capUsd,
     deliver, catchUp: family === 'schedule' && !!d.catchUp,
     ...(d.templateId ? { templateId: d.templateId } : {}), ...(d.category ? { category: d.category } : {}),
+    // The Outcomes step's cards; adding one clears the report and reply fields (`withOutcomeAdded`).
+    ...(Array.isArray(d.outcomes) && d.outcomes.length ? { outcomes: d.outcomes } : {}),
+    // The Checks section's toggles (DESIGN item 9); native enforces at most 3, unique and only on an outcome workflow.
+    ...(Array.isArray(d.checks) && d.checks.length ? { checks: d.checks.map(c => ({ plugin: c.plugin, id: c.id })) } : {}),
   };
 }
 
@@ -1583,8 +1718,13 @@ const FIELD_IDS = {
   name: 'auto-name', prompt: 'auto-prompt', days: 'auto-days', time: 'auto-time', everyMins: 'auto-every', windowEnd: 'auto-window-end',
   senders: 'auto-senders', channels: 'auto-channels', keywords: 'auto-keywords', unansweredMins: 'auto-unanswered', beforeMins: 'auto-before',
   scope: 'auto-scope', mentionOrName: 'auto-mention', category: 'auto-category', deliver: 'auto-deliver', read: 'auto-read', capUsd: 'auto-cap',
-  postTarget: 'auto-post-target',
+  postTarget: 'auto-post-target', checks: 'auto-step-check', outcomes: 'auto-step-outcomes',
 };
+/** The editor id for a native field name; `outcomes.<i>` is that outcome's card. */
+function fieldId(name) {
+  const outcome = /^outcomes\.(\d+)$/.exec(String(name || ''));
+  return outcome ? `auto-outcome-${outcome[1]}` : FIELD_IDS[name] || null;
+}
 
 /** Whether the editor shows the field `id` for this draft (a hidden or disabled one can't hold an error). */
 export function fieldShown(draft, id, ai = {}) {
@@ -1602,14 +1742,19 @@ export function fieldShown(draft, id, ai = {}) {
     case 'auto-category': return !!draft.deliver?.report;
     case 'auto-cap': return !capOff(draft, ai);
     case 'auto-post-target': return writeAction(draft, message) === 'post';
-    default: return true;
+    case 'auto-step-check': return (draft.checks || []).length > 0;
+    case 'auto-step-outcomes': return (draft.outcomes || []).length > 0;
+    default: {
+      const outcome = /^auto-outcome-(\d+)$/.exec(id);
+      return outcome ? Number(outcome[1]) < (draft.outcomes || []).length : true;
+    }
   }
 }
 
 /** Where to show a save error: `{field, message}` at a visible field, or null for the dialog's own error line. */
 export function errorTarget(err, draft, ai = {}) {
   if (err?.code && err.code !== 'validation') return null;
-  const field = FIELD_IDS[err?.field] || fieldForError(err?.message);
+  const field = fieldId(err?.field) || fieldForError(err?.message);
   return field && fieldShown(draft, field, ai) ? { field, message: err.message } : null;
 }
 
@@ -1731,18 +1876,273 @@ function chatPicker(draft, chats) {
   </div>`;
 }
 
+/** At most this many checks on one workflow (DESIGN item 9, native `validate()`). */
+export const CHECKS_MAX = 3;
+
+/** One check's toggle: on when it's among `selected`, off and disabled once `CHECKS_MAX` are
+ *  already on (unless it's the one being shown, so it can still be turned off). A check no longer
+ *  in `offered` (its plugin is gone, off or unapproved) shows its id, named "unavailable". */
+function checkToggleRow(c, on, atLimit) {
+  const label = c.unavailable ? `${c.id} (unavailable)` : c.label;
+  return `<div class="ws-auto-check">
+    ${toggle({ name: 'auto-check', checked: on, label, action: 'automation-form', attrs: { value: encodeCheckKey(c), disabled: !on && atLimit } })}
+    ${!c.unavailable && c.input?.description ? `<p class="ws-muted ws-hint">${e(c.input.description)}</p>` : ''}
+  </div>`;
+}
+
+/** The chosen checks first (a saved one no longer offered named "unavailable"), then the rest offered. */
+function checkRows(selected, offered) {
+  const chosen = (Array.isArray(selected) ? selected : []).filter(c => c?.plugin && c?.id);
+  const known = Array.isArray(offered) ? offered : [];
+  const key = c => `${c.plugin}\u0000${c.id}`;
+  const byKey = new Map(known.map(c => [key(c), c]));
+  const chosenKeys = new Set(chosen.map(key));
+  return {
+    chosen: chosen.map(c => byKey.get(key(c)) || { ...c, unavailable: true }),
+    rest: known.filter(c => !chosenKeys.has(key(c))),
+  };
+}
+
 /**
- * The editor form: the trigger builder (five families), what Claude reads, Claude itself and what
- * the run delivers and does. `ctx.zone` is the workspace time zone, `ctx.ai` the `ai_status`
- * answer and `ctx.error` `{field, message}` a sentence from the backend to show at its field.
+ * The Check step's body: a toggle per fact a granted plugin can check before Decide answers
+ * (`list_checks`), at most `CHECKS_MAX` on. A saved `{plugin, id}` no longer offered stays, named
+ * "unavailable" (same idiom as `chatPicker`'s "no longer in your list"), so it can be turned off.
  */
-export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, chats = null } = {}) {
+function checksBody(selected, offered) {
+  const { chosen, rest } = checkRows(selected, offered);
+  const atLimit = chosen.length >= CHECKS_MAX;
+  const rows = [...chosen.map(c => checkToggleRow(c, true, atLimit)), ...rest.map(c => checkToggleRow(c, false, atLimit))];
+  return `<div class="ws-auto-checks" id="auto-checks-section">
+    <p class="ws-muted ws-hint">${icon('info')}<span>Up to ${CHECKS_MAX} facts this workflow checks before it decides. The plugin answers; Claude never runs anything.</span></p>
+    ${rows.length ? rows.join('') : `<p class="ws-muted ws-hint">No approved plugin offers a check yet.</p>`}
+  </div>`;
+}
+
+// ---------------------------------------------------------------- the step pipeline
+
+const STEP_LABELS = { when: 'When', match: 'Match', read: 'Read', check: 'Check', decide: 'Decide', outcomes: 'Outcomes', do: 'Do' };
+/** What "+ Add step" offers, in order; Check and Outcomes only on a mail trigger. */
+const ADDABLE_STEPS = [
+  ['read', 'Read', 'What Claude reads: calendar, mail, chats, tasks or notes.'],
+  ['check', 'Check', 'A fact a plugin checks before Claude decides.'],
+  ['outcomes', 'Outcomes', 'Claude picks one and prepares its reply for you to approve.'],
+];
+
+/** The editor id an `unresolved` item from Build points at: a field, an outcome's part or a step card. */
+function unresolvedId(u) {
+  if (u?.field === 'outcomes') return u.index == null ? 'auto-step-outcomes' : `auto-outcome-${u.index}${u.part ? `-${u.part}` : ''}`;
+  if (u?.field === 'read') return 'auto-step-read';
+  return FIELD_IDS[u?.field] || `auto-${u?.field}`;
+}
+/** Senders Build filled with a known person's address, shown as "Name <address>" beside the field. */
+function senderNames(draft, editor) {
+  const people = editor?.people || [];
+  const named = splitList(draft.senders)
+    .map(s => people.find(p => p.address === s.toLowerCase()))
+    .filter(Boolean)
+    .map(p => `${p.name} <${p.address}>`);
+  return named.length ? `<p class="ws-muted ws-hint" id="auto-senders-people">${icon('people')}<span>${e(named.join(', '))}</span></p>` : '';
+}
+const unresolvedAt = (editor, id) => (editor?.unresolved || []).filter(u => unresolvedId(u) === id);
+/** A field Build left empty: highlighted, and described by its hint. */
+const unresolvedAttrs = (editor, id) => (unresolvedAt(editor, id).length ? { 'data-unresolved': 'true', 'aria-describedby': `${id}-unresolved` } : {});
+function unresolvedText(editor, id) {
+  const hints = unresolvedAt(editor, id);
+  if (!hints.length) return '';
+  return `<p class="ws-auto-unresolved" id="${id}-unresolved">${icon('info')}<span>${hints.map(u => e(u.hint || 'Build steps couldn’t fill this in. Choose it yourself.')).join(' ')}</span></p>`;
+}
+
+/** One step card: a one-line summary that folds open to edit the step in place. */
+function stepCard(key, { summary, body, shown = true, editor, error }) {
+  const id = `auto-step-${key}`;
+  const flagged = unresolvedAt(editor, id).length > 0;
+  return `<details class="ws-auto-step" id="${id}" data-step="${key}" open${flagged ? ' data-unresolved="true"' : ''}${shown ? '' : ' hidden'}>
+    <summary class="ws-auto-step-head"><span class="ws-auto-step-kind">${STEP_LABELS[key]}</span><span class="ws-auto-step-what">${e(summary)}</span></summary>
+    <div class="ws-auto-step-body">${unresolvedText(editor, id)}${body}${errorText(id, error)}</div>
+  </details>`;
+}
+
+function whenSummary(draft, family, event) {
+  if (family === 'manual') return 'When you run it';
+  if (family === 'schedule') {
+    const interval = draft.cadence === 'interval';
+    return triggerSummary({ trigger: { kind: 'schedule', days: draft.days, time: draft.time, everyMins: interval ? draft.everyMins : 0, windowEnd: interval ? draft.windowEnd : '' } });
+  }
+  const label = EVENTS.find(([v]) => v === event)?.[1] || 'An event';
+  const scope = (SCOPES[event] || []).find(([v]) => v && v === draft.scope)?.[1];
+  return scope ? `${label} · ${scope}` : label;
+}
+
+function matchSummary(draft, event) {
+  const message = MESSAGE_EVENTS.has(event);
+  const parts = [];
+  const senders = splitList(draft.senders);
+  const channels = splitList(draft.channels);
+  const keywords = splitList(draft.keywords);
+  if (message && senders.length) parts.push(`From ${senders.join(', ')}`);
+  if (event === 'channel_message' && channels.length) parts.push(`In ${channels.join(', ')}`);
+  if (event === 'mail_from' && draft.recipientFilter !== 'anywhere') parts.push(draft.recipientFilter === 'to' ? 'I’m in To' : 'I’m in To or Cc');
+  if (keywords.length) parts.push(`${event === 'mail_from' && draft.keywordScope === 'subject' ? 'Subject mentions' : 'Mentions'} ${quoted(keywords)}`);
+  if (message && draft.mentionOrName) parts.push('Names me');
+  if (message && draft.unanswered) parts.push(`Unanswered for ${minutes(Number(draft.unansweredMins) || 0)}`);
+  return parts.join(' · ') || 'Everything it sees';
+}
+
+/** A short trigger description for `automation_help_write`'s context (spec "Help me write"):
+ *  When's summary, and Match's when it narrows anything. */
+export function triggerContext(draft) {
+  const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
+  const event = eventOf({ ...draft, family });
+  const when = whenSummary(draft, family, event);
+  const match = matchSummary(draft, event);
+  return match === 'Everything it sees' ? when : `${when} · ${match}`;
+}
+
+/** A read box's label and hint, with the draft's own day counts where the box has one. */
+function readLabel(draft, key) {
+  if (key === 'senderMail') return [`The sender’s mail from the last ${draft.senderDays || 7} days`, READS.senderMail[1]];
+  if (key === 'tasksCompleted') return [draft.completedDays && draft.completedDays !== 7 ? `Tasks completed in the last ${draft.completedDays} days` : READS.tasksCompleted[0], READS.tasksCompleted[1]];
+  return READS[key];
+}
+
+function readSummary(draft, event) {
+  const applies = key => (key !== 'triggerConversation' || !!event) && (key !== 'senderMail' || MESSAGE_EVENTS.has(event));
+  const parts = READ_KEYS.filter(key => draft.read?.[key] && applies(key)).map(key => readLabel(draft, key)[0]);
+  const chats = (draft.chats || []).length;
+  const folders = (draft.extraRefDirs || []).length;
+  if (chats) parts.push(plural(chats, 'Teams chat'));
+  if (folders) parts.push(plural(folders, 'reference folder'));
+  return parts.join(' · ') || 'Nothing chosen yet';
+}
+
+const WRITE_WORDS = { draft: 'A reply draft', reply: 'A reply in the thread', post: 'A post to a chat or channel' };
+function doSummary(draft, action, outcomesMode) {
+  const dv = draft.deliver || {};
+  const parts = [];
+  if (!outcomesMode && dv.report) parts.push('A report');
+  if (dv.today) parts.push('A card on Today');
+  if (dv.notify) parts.push('A notification');
+  if (dv.stageVaultNote) parts.push('A note in the Knowledge vault');
+  if (!outcomesMode && WRITE_WORDS[action]) parts.push(WRITE_WORDS[action]);
+  return parts.join(' · ') || 'Kept in the Audit Log only';
+}
+
+/** "No one", the outcome's own mention, then the people Build returned (`editor.people`), each with its address. */
+function mentionOptions(mention, people) {
+  const list = [['', 'No one']];
+  const seen = new Set();
+  const add = (name, email) => {
+    const address = String(email || '').trim();
+    if (!address || seen.has(address.toLowerCase())) return;
+    seen.add(address.toLowerCase());
+    list.push([encodeMention({ name, email: address }), `${name || address} (${address})`]);
+  };
+  if (mention?.email) add(mention.name, mention.email);
+  for (const p of Array.isArray(people) ? people : []) add(p?.name, p?.address);
+  return list;
+}
+
+/** A field on an outcome card, with Build's hint under it when it left the field empty. */
+const outcomeField = (label, control, id, editor, hint = '') => `<div class="ws-field-wrap">${field(label, control, hint)}${unresolvedText(editor, id)}</div>`;
+
+/**
+ * "✦ Help me write" beside Decide instructions, an outcome's "When it applies" and its reply
+ * instruction (spec "Help me write"): the button, and, once a Help run lands, the suggestion
+ * beside the text with Accept / Keep mine, or an inline failure message. Nothing is replaced
+ * without Accept. `kind` is `automation_help_write`'s field kind; `outcomeId` ties an outcome
+ * field's suggestion and busy state to that outcome, not its position, so it survives reordering
+ * (and is discarded once its outcome is gone, since nothing then matches it). Copy is fixed by
+ * the spec, verbatim.
+ */
+function helpBlock(kind, outcomeId, editor) {
+  const matches = slot => !!slot && slot.fieldId === kind && (slot.outcomeId || '') === (outcomeId || '');
+  const busyThis = editor?.busy?.kind === 'help' && matches(editor.busy);
+  const s = editor?.suggestion;
+  const mine = matches(s);
+  const attrs = { 'data-kind': kind, ...(outcomeId ? { 'data-outcome': outcomeId } : {}) };
+  return `<div class="ws-auto-help">
+      ${button('✦ Help me write', { action: 'automation-help', variant: 'magic', size: 'sm', attrs: { ...attrs, 'aria-busy': busyThis ? 'true' : undefined } })}
+      ${busyThis ? spinner('Writing a suggestion') : ''}
+    </div>
+    ${mine && s.text != null ? `<div class="ws-auto-suggestion">
+      <p>${e(s.text)}</p>
+      <div class="ws-auto-suggestion-actions">
+        ${button('Accept', { action: 'automation-help-accept', variant: 'primary', size: 'sm', attrs })}
+        ${button('Keep mine', { action: 'automation-help-keep', variant: 'ghost', size: 'sm', attrs })}
+      </div>
+    </div>` : ''}
+    ${mine && s.error ? `<p class="ws-field-error" role="alert">Couldn't write a suggestion: ${e(s.error)}</p>` : ''}`;
+}
+
+/** One outcome's card: name, "When it applies", reply instruction and the person it @mentions. */
+function outcomeCard(o, i, { editor, error }) {
+  const id = `auto-outcome-${i}`;
+  const part = p => `${id}-${p}`;
+  const flagged = unresolvedAt(editor, id).length > 0;
+  const name = o?.name || '';
+  return `<article class="ws-auto-outcome" id="${id}" data-outcome="${e(o?.id || '')}"${flagged ? ' data-unresolved="true"' : ''}>
+    <input type="hidden" name="${part('id')}" value="${e(o?.id || '')}">
+    <header class="ws-auto-outcome-head"><strong>${e(name || 'New outcome')}</strong>${button('', { action: 'automation-remove-outcome', iconName: 'trash', title: `Remove ${name ? `“${name}”` : 'this outcome'}`, size: 'sm', attrs: { 'data-index': i } })}</header>
+    ${unresolvedText(editor, id)}
+    ${outcomeField('Name', textInput({ id: part('name'), name: part('name'), value: name, placeholder: 'e.g. All good', autocomplete: 'off', ...unresolvedAttrs(editor, part('name')) }), part('name'), editor)}
+    ${outcomeField('When it applies', textArea(o?.when || '', { id: part('when'), name: part('when'), rows: 2, placeholder: 'What Claude looks for to pick this outcome', ...unresolvedAttrs(editor, part('when')) }), part('when'), editor)}
+    ${helpBlock('outcomeWhen', o?.id || '', editor)}
+    ${outcomeField('Reply instruction', textArea(o?.replyInstruction || '', { id: part('reply'), name: part('reply'), rows: 2, placeholder: 'What the reply says', ...unresolvedAttrs(editor, part('reply')) }), part('reply'), editor)}
+    ${helpBlock('replyInstruction', o?.id || '', editor)}
+    ${outcomeField('Mention (optional)', select(mentionOptions(o?.mention, editor?.people), encodeMention(o?.mention), { id: part('mention'), name: part('mention'), ...unresolvedAttrs(editor, part('mention')) }), part('mention'), editor, 'The person the reply @mentions.')}
+    ${errorText(id, error)}
+  </article>`;
+}
+
+/** "Ask me" is the only send setting for outcomes; "Send automatically" is shown, not offered. Never sent. */
+const outcomeSendMode = () => field('Sending', `<span class="ws-select-wrap"><select class="ws-select" id="auto-outcomes-send"><option value="ask_approval" selected>Ask me</option><option value="auto_confident" disabled>Send automatically</option></select>${icon('chevron-down', 'ws-select-caret')}</span>`, 'Every outcome’s reply waits for your approval.');
+
+/**
+ * "Describe the flow" with "✦ Build steps" (`automation-build`). While a run is in flight
+ * (`editor.busy`), the button is `disabled` and `aria-busy="true"` with a spinner, and the box is
+ * read-only; a failed Build's reason (`editor.buildError`) shows under it.
+ */
+function describeBox(draft, editor) {
+  const busy = !!editor?.busy;
+  return `<section class="ws-auto-describe">
+    <label class="ws-field-label" for="auto-describe">Describe the flow</label>
+    ${textArea(draft.describe || '', { id: 'auto-describe', name: 'auto-describe', rows: 3, readonly: busy, placeholder: 'e.g. When mail with “budget” in the subject arrives and I’m in To, check the project exists, then approve it or ask the owner.' })}
+    <div class="ws-auto-describe-foot">
+      ${button('✦ Build steps', { action: 'automation-build', variant: 'magic', size: 'sm', disabled: busy, attrs: { 'aria-busy': busy ? 'true' : undefined } })}
+      ${busy ? spinner('Building the steps') : ''}
+      <span class="ws-muted ws-hint">Fills the steps below. Nothing is saved until you save.</span>
+    </div>
+    ${editor?.buildError ? `<p class="ws-field-error" role="alert">Couldn't build the steps: ${e(editor.buildError)}</p>` : ''}
+  </section>`;
+}
+
+/**
+ * The editor form: "Describe the flow" over a vertical step pipeline, When → Match → Read → Check
+ * → Decide → Outcomes → Do, showing only the steps in use. `ctx.zone` is the workspace time zone,
+ * `ctx.ai` the `ai_status` answer, `ctx.error` `{field, message}` a sentence from the backend to
+ * show at its field, `ctx.chats` the chats to pick from, `ctx.checks` the plugins_request
+ * `list_checks` answer and `ctx.editor` the controller's `newEditorState()` for this dialog.
+ * Every record field keeps its `auto-*` input, so `editorDraft` reads the same FormData; a family
+ * or step not shown stays in the form, hidden, so switching back keeps what was typed.
+ */
+export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, chats = null, checks = null, editor = null } = {}) {
   const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
   const event = eventOf({ ...draft, family });
   const message = !!event && MESSAGE_EVENTS.has(event);
+  const mail = event === 'mail_from';
   const interval = draft.cadence === 'interval';
   const action = writeAction(draft, message);
   const replying = action === 'draft' || action === 'reply';
+  const outcomes = Array.isArray(draft.outcomes) ? draft.outcomes : [];
+  // Outcomes take the place of the report and a reply or post; Decide then holds the instructions.
+  const outcomesMode = outcomes.length > 0;
+  const added = editor?.added instanceof Set ? editor.added : new Set();
+  const flagged = id => unresolvedAt(editor, id).length > 0;
+  const readInUse = READ_KEYS.some(key => draft.read?.[key]) || (draft.chats || []).length > 0 || (draft.extraRefDirs || []).length > 0
+    || replying || draft.templateId === 'chats-digest' || added.has('read') || error?.field === 'auto-read' || flagged('auto-step-read');
+  const checkInUse = (draft.checks || []).length > 0 || added.has('check') || error?.field === 'auto-step-check' || flagged('auto-step-check');
+  const outcomesShown = outcomesMode || added.has('outcomes') || flagged('auto-step-outcomes');
+  const addable = ADDABLE_STEPS.filter(([key]) => (key === 'read' ? !readInUse : mail && (key === 'check' ? !checkInUse : !outcomesShown)));
   // A reply or post (not a report) is written in your voice from the reply layers and reads no
   // folders, so the vault and the extra reference folders show only where they are read: as
   // native's writes_reply_or_post decides, a post counts only with a target.
@@ -1767,20 +2167,11 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
     message_flagged: ['Only from (optional)', 'Addresses, domains or Teams names. Leave it empty for every flagged message.', 'name@example.com, Ann Lee'],
   }[event] || ['From', '', ''];
   const triggerLabel = FAMILY_OF[event] === 'meeting' ? READS.meeting : event === 'task_overdue' ? READS.task : READS.triggerConversation;
-  const senderLabel = [`The sender’s mail from the last ${draft.senderDays || 7} days`, READS.senderMail[1]];
-  const completedLabel = [draft.completedDays && draft.completedDays !== 7 ? `Tasks completed in the last ${draft.completedDays} days` : READS.tasksCompleted[0], READS.tasksCompleted[1]];
   const scopes = SCOPES[event];
   const count = draft.prompt.length;
-  return `<input type="hidden" name="auto-id" value="${e(draft.id)}">
-    <input type="hidden" name="auto-enabled" value="${draft.enabled ? 'true' : 'false'}">
-    <input type="hidden" name="auto-family" value="${family}">
-    <input type="hidden" name="auto-template" value="${e(draft.templateId || '')}">
-    <input type="hidden" name="auto-sender-days" value="${e(draft.senderDays || 7)}">
-    <input type="hidden" name="auto-completed-days" value="${e(draft.completedDays || 7)}">
-    ${(draft.extraRefDirs || []).map(p => `<input type="hidden" name="auto-ref-dir" value="${e(p)}">`).join('')}
-    ${errorField('Name', textInput({ id: 'auto-name', name: 'auto-name', value: draft.name, maxlength: NAME_MAX, placeholder: 'e.g. 09:00 Daily plan', autocomplete: 'off', ...invalid('auto-name', error) }), '', 'auto-name', error)}
+  const step = (key, options) => stepCard(key, { editor, error, ...options });
 
-    <fieldset class="ws-auto-section"><legend>When</legend>
+  const whenBody = `
       <div class="ws-segmented ws-auto-kind ws-auto2-families" role="group" aria-label="What starts it">
         ${FAMILIES.map(([f, label, iconName]) => `<button type="button" data-action="automation-kind" data-kind="${f}" aria-pressed="${f === family}">${icon(iconName)}${e(label)}</button>`).join('')}
       </div>
@@ -1805,22 +2196,25 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
         ${shownIf(event === 'meeting_soon', errorField('How long before', select(minuteOptions(BEFORE, draft.beforeMins), draft.beforeMins, { id: 'auto-before', name: 'auto-before', ...invalid('auto-before', error) }), '', 'auto-before', error))}`, 'ws-auto-when')}
       ${shownIf(family === 'flag', field('Event', select(eventsOf('flag'), draft.events?.flag, { id: 'auto-event-flag', name: 'auto-event-flag', 'data-action': 'automation-form' })), 'ws-auto-when')}
       ${shownIf(family === 'manual', `<p class="ws-muted ws-hint">${icon('play')}<span>Runs only when you choose Run now, here or in Reports &amp; Briefings.</span></p>`, 'ws-auto-when')}
-      ${shownIf(!!event, `
-        ${scopes ? errorField(event === 'task_overdue' ? 'Whose task' : 'Where', select(scopes, draft.scope || '', { id: 'auto-scope', name: 'auto-scope', ...invalid('auto-scope', error) }), '', 'auto-scope', error) : `<input type="hidden" name="auto-scope" value="${e(draft.scope || '')}">`}
-        ${shownIf(message, errorField(senderHint[0], textInput({ id: 'auto-senders', name: 'auto-senders', value: draft.senders, placeholder: senderHint[2], autocomplete: 'off', ...invalid('auto-senders', error) }), senderHint[1], 'auto-senders', error))}
-        ${shownIf(event === 'channel_message', errorField('Channels (optional)', textInput({ id: 'auto-channels', name: 'auto-channels', value: draft.channels, placeholder: 'team-id:channel-id or the channel’s name', autocomplete: 'off', ...invalid('auto-channels', error) }), 'Separated by commas. Leave it empty for every channel Connect watches.', 'auto-channels', error))}
+      ${scopes ? shownIf(!!event, errorField(event === 'task_overdue' ? 'Whose task' : 'Where', select(scopes, draft.scope || '', { id: 'auto-scope', name: 'auto-scope', ...invalid('auto-scope', error) }), '', 'auto-scope', error)) : `<input type="hidden" name="auto-scope" value="${e(draft.scope || '')}">`}`;
+
+  const matchBody = `
+        ${shownIf(message, `${errorField(senderHint[0], textInput({ id: 'auto-senders', name: 'auto-senders', value: draft.senders, placeholder: senderHint[2], autocomplete: 'off', ...unresolvedAttrs(editor, 'auto-senders'), ...invalid('auto-senders', error) }), senderHint[1], 'auto-senders', error)}${senderNames(draft, editor)}${unresolvedText(editor, 'auto-senders')}`)}
+        ${shownIf(event === 'channel_message', errorField('Channels (optional)', textInput({ id: 'auto-channels', name: 'auto-channels', value: draft.channels, placeholder: 'team-id:channel-id or the channel’s name', autocomplete: 'off', ...unresolvedAttrs(editor, 'auto-channels'), ...invalid('auto-channels', error) }), 'Separated by commas. Leave it empty for every channel Connect watches.', 'auto-channels', error) + unresolvedText(editor, 'auto-channels'))}
         ${errorField(FAMILY_OF[event] === 'meeting' ? 'Only meetings whose title mentions (optional)' : event === 'task_overdue' ? 'Only tasks that mention (optional)' : 'Only when it mentions (optional)', textInput({ id: 'auto-keywords', name: 'auto-keywords', value: draft.keywords, placeholder: 'budget, Q3', autocomplete: 'off', ...invalid('auto-keywords', error) }), 'Words or phrases, separated by commas. Leave it empty to match everything.', 'auto-keywords', error)}
+        ${shownIf(mail, `<div class="ws-form-row">
+            ${field('Only when I’m in', select(RECIPIENT_FILTERS, draft.recipientFilter || 'anywhere', { id: 'auto-recipient-filter', name: 'auto-recipient-filter' }), 'Group or distribution-list membership doesn’t count.')}
+          </div>
+          ${switchRow({ name: 'auto-keyword-scope', id: 'auto-keyword-scope', checked: draft.keywordScope === 'subject', label: 'Subject only', hint: 'Matches the words above against the subject only, not the body.' })}`)}
         ${shownIf(message, `${switchRow({ name: 'auto-mention', id: 'auto-mention', checked: draft.mentionOrName, label: 'Only when it @mentions me or uses my name', hint: 'Your names come from Autopilot’s settings and your account.' })}${errorText('auto-mention', error)}
           <div class="ws-auto2-wait">${switchRow({ name: 'auto-unanswered-on', id: 'auto-unanswered-on', checked: draft.unanswered, action: 'automation-form', label: 'Only when I haven’t answered', hint: 'Waits this long after it arrives, then runs if you haven’t replied.' })}
-            ${shownIf(draft.unanswered, errorField('Wait', textInput({ id: 'auto-unanswered', name: 'auto-unanswered', type: 'number', min: 5, max: 720, step: 5, value: draft.unansweredMins, inputmode: 'numeric', ...invalid('auto-unanswered', error) }), 'Minutes, from 5 to 720.', 'auto-unanswered', error))}</div>`)}
-      `, 'ws-auto-filters')}
-    </fieldset>
+            ${shownIf(draft.unanswered, errorField('Wait', textInput({ id: 'auto-unanswered', name: 'auto-unanswered', type: 'number', min: 5, max: 720, step: 5, value: draft.unansweredMins, inputmode: 'numeric', ...invalid('auto-unanswered', error) }), 'Minutes, from 5 to 720.', 'auto-unanswered', error))}</div>`)}`;
 
-    <fieldset class="ws-auto-section" id="auto-read"><legend>Read</legend>
+  const readBody = `<div class="ws-auto-step-section" id="auto-read">
       <p class="ws-muted ws-hint ws-auto-privacy">${icon('lock')}<span>Claude reads only what you tick. Each run sends it to ${e(provider)}.</span></p>
       <div class="ws-auto-reads">
         ${readBox('triggerConversation', !!event, triggerLabel)}
-        ${readBox('senderMail', message, senderLabel)}
+        ${readBox('senderMail', message, readLabel(draft, 'senderMail'))}
         ${readBox('calendarToday')}
         ${readBox('calendarWeek')}
         ${readBox('calendarPrep')}
@@ -1829,36 +2223,82 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
         ${readBox('overnightMessages')}
         ${readBox('commitmentsNotes')}
         ${readBox('tasksDue')}
-        ${readBox('tasksCompleted', true, completedLabel)}
+        ${readBox('tasksCompleted', true, readLabel(draft, 'tasksCompleted'))}
         ${readBox('twinActivity')}
         ${readBox('knowledgeVault', readsFolders)}
       </div>
       ${readsFolders && (draft.extraRefDirs || []).length ? `<p class="ws-muted ws-hint">${icon('folder')}<span>Also reads ${draft.extraRefDirs.length} reference folder${draft.extraRefDirs.length === 1 ? '' : 's'}.</span></p>` : ''}
       ${chatPicker(draft, chats)}
       ${errorText('auto-read', error)}
-    </fieldset>
+    </div>`;
 
-    <div class="ws-field-wrap">
-      <span class="ws-auto-label-row"><label class="ws-field-label" for="auto-prompt">Instructions</label><span class="ws-draft-count" data-auto-count>${count.toLocaleString('en-US')} / 4,000</span></span>
-      ${textArea(draft.prompt, { id: 'auto-prompt', name: 'auto-prompt', rows: 5, maxlength: PROMPT_MAX, placeholder: 'What should Claude do with what it reads? e.g. List what needs my attention today, most urgent first.', ...invalid('auto-prompt', error) })}
+  const { chosen: chosenChecks } = checkRows(draft.checks, checks);
+  const checkSummary = chosenChecks.map(c => (c.unavailable ? `${c.id} (unavailable)` : c.label)).join(' · ') || 'No check chosen yet';
+
+  const instructions = `<div class="ws-field-wrap">
+      <span class="ws-auto-label-row"><label class="ws-field-label" for="auto-prompt">${outcomesMode ? 'Instructions for deciding' : 'Instructions'}</label><span class="ws-draft-count" data-auto-count>${count.toLocaleString('en-US')} / 4,000</span></span>
+      ${textArea(draft.prompt, { id: 'auto-prompt', name: 'auto-prompt', rows: 5, maxlength: PROMPT_MAX, placeholder: outcomesMode ? 'What Claude looks for before it picks an outcome.' : 'What should Claude do with what it reads? e.g. List what needs my attention today, most urgent first.', ...invalid('auto-prompt', error) })}
       ${errorText('auto-prompt', error)}
+      ${helpBlock('prompt', '', editor)}
     </div>
+    ${aiSection(draft, ai, error)}`;
 
-    ${aiSection(draft, ai, error)}
+  const outcomesBody = `<div class="ws-auto-outcomes">${outcomes.map((o, i) => outcomeCard(o, i, { editor, error })).join('')}</div>
+    <div class="ws-auto-outcomes-foot">
+      ${button('Add outcome', { action: 'automation-add-outcome', iconName: 'plus', size: 'sm' })}
+      ${outcomeSendMode()}
+    </div>`;
 
-    <fieldset class="ws-auto-section" id="auto-deliver"><legend>Deliver and act</legend>
-      ${switchRow({ name: 'auto-deliver', value: 'report', data: ['data-deliver', 'report'], checked: draft.deliver.report, action: 'automation-form', label: 'Publish a report', hint: 'In Reports & Briefings, with figures, sections and suggested tasks.' })}
+  const deliverSwitch = (key, label, hint, extra = {}) => switchRow({ name: 'auto-deliver', value: key, data: ['data-deliver', key], checked: !!draft.deliver[key], label, hint, ...extra });
+  const deliveries = outcomesMode
+    // Native delivers these alongside outcomes; the report and a reply or post leave (`withOutcomeAdded`).
+    ? `<input type="hidden" name="auto-category" value="${e(draft.category || '')}">
+      ${deliverSwitch('today', 'A card on Today', 'The latest result shows in Automation results on Today.')}
+      ${deliverSwitch('notify', 'A notification', 'Quiet hours and focus sessions hold it back.')}
+      ${deliverSwitch('stageVaultNote', 'Stage a note in the Knowledge vault', 'A new file in its raw_inbox folder; nothing there is overwritten.')}`
+    : `${deliverSwitch('report', 'Publish a report', 'In Reports & Briefings, with figures, sections and suggested tasks.', { action: 'automation-form' })}
       ${shownIf(draft.deliver.report, `<div class="ws-form-row">${errorField('Report kind', select(CATEGORIES, draft.category || '', { id: 'auto-category', name: 'auto-category', ...invalid('auto-category', error) }), '', 'auto-category', error)}</div>
-        ${switchRow({ name: 'auto-deliver', value: 'createTasks', data: ['data-deliver', 'createTasks'], checked: draft.deliver.createTasks, label: 'Create tasks from its suggested tasks', hint: 'Added to Tasks as yours; a task you already have is not added twice.' })}`)}
-      ${switchRow({ name: 'auto-deliver', value: 'today', data: ['data-deliver', 'today'], checked: draft.deliver.today, label: 'A card on Today', hint: 'The latest result shows in Automation results on Today.' })}
-      ${switchRow({ name: 'auto-deliver', value: 'notify', data: ['data-deliver', 'notify'], checked: draft.deliver.notify, label: 'A notification', hint: 'Quiet hours and focus sessions hold it back.' })}
-      ${switchRow({ name: 'auto-deliver', value: 'stageVaultNote', data: ['data-deliver', 'stageVaultNote'], checked: draft.deliver.stageVaultNote, label: 'Stage a note in the Knowledge vault', hint: 'A new file in its raw_inbox folder; nothing there is overwritten.' })}
+        ${deliverSwitch('createTasks', 'Create tasks from its suggested tasks', 'Added to Tasks as yours; a task you already have is not added twice.')}`)}
+      ${deliverSwitch('today', 'A card on Today', 'The latest result shows in Automation results on Today.')}
+      ${deliverSwitch('notify', 'A notification', 'Quiet hours and focus sessions hold it back.')}
+      ${deliverSwitch('stageVaultNote', 'Stage a note in the Knowledge vault', 'A new file in its raw_inbox folder; nothing there is overwritten.')}
       ${field('Reply or post', select(message ? REPLY_ACTIONS : POST_ACTIONS, action, { id: 'auto-reply', name: 'auto-reply', 'data-action': 'automation-form' }), message ? 'One at a time. Replies and posts go through the Twin’s checks: confidence, risk flags and a live look for your own answer first.' : 'Only a message trigger has a thread to reply in. Posts go through the Twin’s checks first.')}
       ${action === 'reply' || action === 'post' ? `<div class="ws-form-row">
         ${action === 'post' ? errorField('Post to', textInput({ id: 'auto-post-target', name: 'auto-post-target', value: draft.postTarget, placeholder: 'chat:… or channel:team:channel:message', autocomplete: 'off', ...invalid('auto-post-target', error) }), `A chat or a channel thread you name${message ? ', instead of replying in the thread' : ''}. A workflow replies in a channel thread; it can’t start a new channel post.`, 'auto-post-target', error) : ''}
         ${field('Sending', select(SEND_MODES, draft.replyMode || 'ask_approval', { id: 'auto-reply-mode', name: 'auto-reply-mode' }))}
       </div>` : ''}
-      ${draft.both ? `<input type="hidden" name="auto-both" value="1">${action === 'post' ? `<p class="ws-inline-note">${icon('info')}<span>Saved with a reply draft as well as a post. It only ever posted, so it opens as the post; saving keeps the post alone.</span></p>` : ''}` : ''}
+      ${draft.both ? `<input type="hidden" name="auto-both" value="1">${action === 'post' ? `<p class="ws-inline-note">${icon('info')}<span>Saved with a reply draft as well as a post. It only ever posted, so it opens as the post; saving keeps the post alone.</span></p>` : ''}` : ''}`;
+  const doBody = `${outcomesMode ? '' : instructions}
+    <div class="ws-auto-step-section" id="auto-deliver">
+      ${deliveries}
       ${errorText('auto-deliver', error)}
+    </div>`;
+
+  const addStep = addable.length ? `<details class="ws-menu ws-auto-add-step">
+      <summary class="ws-btn ws-btn-ghost ws-btn-sm">${icon('plus')}<span>+ Add step</span></summary>
+      <div class="ws-menu-panel" role="menu">${addable.map(([key, label, hint]) => `<button type="button" class="ws-menu-item ws-auto-add-item" role="menuitem" data-action="automation-add-step" data-step="${key}"><strong>${e(label)}</strong><small>${e(hint)}</small></button>`).join('')}</div>
+    </details>` : '';
+
+  const busy = !!editor?.busy;
+  return `<input type="hidden" name="auto-id" value="${e(draft.id)}">
+    <input type="hidden" name="auto-enabled" value="${draft.enabled ? 'true' : 'false'}">
+    <input type="hidden" name="auto-family" value="${family}">
+    <input type="hidden" name="auto-template" value="${e(draft.templateId || '')}">
+    <input type="hidden" name="auto-sender-days" value="${e(draft.senderDays || 7)}">
+    <input type="hidden" name="auto-completed-days" value="${e(draft.completedDays || 7)}">
+    ${(draft.extraRefDirs || []).map(p => `<input type="hidden" name="auto-ref-dir" value="${e(p)}">`).join('')}
+    ${describeBox(draft, editor)}
+    <fieldset class="ws-auto-pipeline" id="auto-pipeline" aria-label="Steps"${busy ? ' disabled aria-busy="true"' : ''}>
+      ${errorField('Name', textInput({ id: 'auto-name', name: 'auto-name', value: draft.name, maxlength: NAME_MAX, placeholder: 'e.g. 09:00 Daily plan', autocomplete: 'off', ...invalid('auto-name', error) }), '', 'auto-name', error)}
+      <div class="ws-auto-steps">
+        ${step('when', { summary: whenSummary(draft, family, event), body: whenBody })}
+        ${step('match', { summary: matchSummary(draft, event), body: matchBody, shown: !!event })}
+        ${step('read', { summary: readSummary(draft, event), body: readBody, shown: readInUse })}
+        ${checkInUse ? step('check', { summary: checkSummary, body: checksBody(draft.checks, checks) }) : ''}
+        ${outcomesMode ? step('decide', { summary: `Claude picks one of ${plural(outcomes.length, 'outcome')}`, body: instructions }) : ''}
+        ${outcomesShown ? step('outcomes', { summary: outcomesMode ? `${outcomes.map(o => o?.name || 'New outcome').join(' · ')} · Ask me` : 'No outcome yet', body: outcomesBody }) : ''}
+        ${addStep}
+        ${step('do', { summary: doSummary(draft, action, outcomesMode), body: doBody })}
+      </div>
     </fieldset>`;
 }

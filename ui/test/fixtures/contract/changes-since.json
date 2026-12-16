@@ -24,6 +24,7 @@
         "photo": null,
         "policyRevision": 1,
         "profileAt": null,
+        "proxyAddresses": [],
         "retryAt": null,
         "scopes": [
           "Mail.Read",
@@ -421,6 +422,7 @@
         "photo": null,
         "policyRevision": 1,
         "profileAt": null,
+        "proxyAddresses": [],
         "retryAt": null,
         "scopes": [
           "Mail.Read",
@@ -786,6 +788,7 @@
       "photo": null,
       "policyRevision": 1,
       "profileAt": null,
+      "proxyAddresses": [],
       "retryAt": null,
       "scopes": [
         "Mail.Read",

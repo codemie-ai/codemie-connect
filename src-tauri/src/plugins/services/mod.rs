@@ -13,8 +13,10 @@
 //!
 //! The services: `store` (with `package`), `settings`, `fs` (with `system`), `http`, `notify`
 //! (with `log`), `markdown`; `claude` (with `profiles`), `deliver`, `today` (inbox, widgets,
-//! work rows), `echo_read`, `events` (shared values) and `signin`.
+//! work rows), `echo_read`, `events` (shared values), `checks` (a plugin's own facts for outcome
+//! workflows) and `signin`.
 pub mod cas;
+pub mod checks;
 pub mod claude;
 #[cfg(test)]
 mod contract_tests;
@@ -270,6 +272,8 @@ pub struct Services {
     host: OnceLock<Weak<PluginHost>>,
     /// The delivery ways plugins add (`deliver.provide`), by kind.
     providers: Mutex<std::collections::BTreeMap<String, deliver::Provider>>,
+    /// The checks plugins add (`checks.provide`), by `(plugin, id)`.
+    checks: Mutex<std::collections::BTreeMap<(String, String), checks::CheckDef>>,
     /// The widgets and work rows plugins give by `provide`, and which changed.
     today: Mutex<today::Provided>,
     /// The reply-context sources plugins registered (`replyContext.provide`), by plugin.
@@ -298,6 +302,7 @@ impl Services {
             outside,
             host: OnceLock::new(),
             providers: Mutex::default(),
+            checks: Mutex::default(),
             today: Mutex::default(),
             reply_context: Mutex::default(),
             profiles: RwLock::new(serde_json::json!({"default": null, "profiles": []})),
@@ -360,8 +365,8 @@ impl Services {
             .insert(granted.id.clone(), Arc::new(granted));
     }
 
-    /// Ends the plugin's services (it was unloaded): its delivery ways, providers and script runs
-    /// go too.
+    /// Ends the plugin's services (it was unloaded): its delivery ways, checks, providers and
+    /// script runs go too.
     pub fn forget(&self, id: &str) {
         self.scripts.kill_plugin(id);
         self.plugins
@@ -369,6 +374,7 @@ impl Services {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
         lock(&self.providers).retain(|_, p| p.plugin != id);
+        lock(&self.checks).retain(|(plugin, _), _| plugin != id);
         lock(&self.today).forget(id);
         lock(&self.reply_context).remove(id);
     }
@@ -449,6 +455,7 @@ impl HostServices for Services {
                 today::call(self, &p, n, &args)
             }
             n if n.starts_with("deliver.") => deliver::call(self, &p, n, &args),
+            n if n.starts_with("checks.") => checks::call(self, &p, n, &args),
             n if n.starts_with("replyContext.") => reply_context::call(self, &p, n, &args),
             "echo.read" => echo_read::read(self, &p, &args),
             "echo.dictionary.add" => echo_read::dictionary_add(self, &p, at(&args, 0)),
