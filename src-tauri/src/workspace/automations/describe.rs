@@ -362,6 +362,20 @@ fn ground(
                 }
             }
         }
+        // A trigger that needs senders but names none: the first sender slot is left for the
+        // user to fill, as a sender that didn't resolve is.
+        if senders.is_empty() && matches!(event, EventKind::MailFrom | EventKind::ChatFrom) {
+            out.push(Unresolved {
+                field: "senders",
+                index: Some(0),
+                part: None,
+                hint: if *event == EventKind::MailFrom {
+                    "Add the senders or domain to watch.".into()
+                } else {
+                    "Add the names to watch, as Teams shows them.".into()
+                },
+            });
+        }
     }
     for (i, o) in a.outcomes.iter_mut().enumerate() {
         let Some(m) = &mut o.mention else { continue };
@@ -948,6 +962,43 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("@nowhere.test"));
+    }
+
+    #[tokio::test]
+    async fn mail_trigger_without_senders_is_returned_with_senders_unresolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut output = budget_output();
+        output["trigger"]["senders"] = json!([]);
+        fake.push_json(output);
+        let core = core_with(fake.clone(), dir.path());
+
+        let out = core
+            .request(describe(json!({
+                "description": "when new mail arrives with \"budget\" in the subject and I'm in To",
+                "checks": budget_checks(), "chats": [],
+            })))
+            .await
+            .expect("an empty sender list is tolerated, not invalid output");
+        let a = &out["automation"];
+        assert_eq!(a["trigger"]["event"], "mail_from");
+        assert!(
+            a["trigger"].get("senders").is_none_or(|s| s == &json!([])),
+            "{a}"
+        );
+        let unresolved = out["unresolved"].as_array().unwrap();
+        let senders: Vec<&Value> = unresolved
+            .iter()
+            .filter(|u| u["field"] == "senders")
+            .collect();
+        assert_eq!(senders.len(), 1, "{unresolved:?}");
+        assert!(
+            senders[0]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("Add the senders or domain to watch"),
+            "{unresolved:?}"
+        );
     }
 
     #[tokio::test]
