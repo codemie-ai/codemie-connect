@@ -17,6 +17,7 @@ import {
 import { summaryOffered, askDue, addedAsks, askCommitmentId } from './summary-state.js';
 import { PILL_MODES, autopilotArmed, conversationTarget, mailRecipientCount, replyAllDefault, ruleForConversation } from './twin-model.js';
 import { THIS_COMPUTER } from './platform.js';
+import { bubbleText } from './message-text.js';
 import { menu, dotsSummary } from './view-meeting-tabs.js';
 
 const LANE_TONE = { critical: 'error', reply: 'info', waiting: 'warning', fyi: 'neutral', low: 'neutral', decisions: 'purple' };
@@ -228,12 +229,25 @@ export function snoozeUntil(preset, nowMs = Date.now()) {
   return Math.floor(d.getTime() / 1000);
 }
 
+/** The messages the reader shows for `m`, newest first: the last 12 of its conversation. */
+export const readerThread = (s, m) => conversation(s, m).slice(-12).reverse();
+
+/** A bubble's text: an Outlook message's full text once native read it, else its preview with
+ *  a note saying the full text is on its way or could not be read. */
+function bubbleBody(t, texts) {
+  const { text, note } = bubbleText(t, texts);
+  const shown = e(text || '(No preview available — open the original for full content.)');
+  const hint = note === 'loading' ? 'Loading the full message…'
+    : note === 'failed' ? 'Showing the preview only' : '';
+  return `<div class="ws-bubble-body">${shown}</div>${hint ? `<p class="ws-bubble-note">${note === 'failed' ? icon('info') : ''}${e(hint)}</p>` : ''}`;
+}
+
 function reader(s, m, zone, state = {}) {
   const d = m.data;
   const isChat = d.channel === 'chat';
   const fullThread = conversation(s, m);
   // The reader's own copy, newest first under the reply box; `conversation()` stays oldest first.
-  const thread = fullThread.slice(-12).reverse();
+  const thread = readerThread(s, m);
   const unavailable = d.unavailable || d.deleted;
   const toLine = recipientLine(d.to, s.connection?.email);
   const archived = d.lifecycle === 'archived';
@@ -263,7 +277,7 @@ function reader(s, m, zone, state = {}) {
     ${replyForm(s, m, zone, state)}
     <div class="ws-thread">${thread.map(t => `<div class="ws-bubble${t.id === m.id ? ' ws-current' : ''}${t.data.isMine ? ' ws-mine' : ''}">
       <div class="ws-bubble-head">${avatar({ name: t.data.isMine ? (s.connection?.displayName || 'You') : t.data.from || '?', photo: t.data.isMine ? s.connection?.photo : null, size: 24, seed: t.data.fromAddress || t.data.fromId || t.data.from })}<strong>${e(t.data.isMine ? 'You' : t.data.from || 'Unknown')}</strong><time>${e(formatDateTime(t.data.at, zone))}</time></div>
-      <div class="ws-bubble-body">${e(messageText(t.data) || '(No preview available — open the original for full content.)')}</div>
+      ${bubbleBody(t, state.messageTexts)}
     </div>`).join('')}</div>
   </article>`;
 }

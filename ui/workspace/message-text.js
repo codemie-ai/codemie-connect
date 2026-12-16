@@ -1,0 +1,63 @@
+// The full text of the Outlook messages the reading pane shows. Sync keeps only Microsoft's
+// preview (at most 255 characters); native reads a message's own text once and keeps it
+// (`message_text`, read-only), so this asks for it per message as it is shown and keeps the answer
+// for the session. Until it arrives the preview shows, with a note.
+import { messageText } from './selectors.js';
+
+/** The key of one message's text: a changed message (another revision) is asked for again. */
+export const textKey = m => `${m.id}|${m.revision || ''}`;
+
+/** Whether the reader asks for `m`'s full text: an Outlook message still in Microsoft 365. */
+export const wantsFullText = m => m?.kind === 'message' && m.data?.channel === 'mail' && !!m.data.providerId
+  && !m.data.unavailable && !m.data.deleted;
+
+/**
+ * What a message's bubble shows: the full text once it arrived, else the preview, with `note`
+ * `loading` (asked for, or about to be), `failed` (the preview is all there is) or ''.
+ */
+export function bubbleText(m, texts = {}) {
+  const preview = messageText(m.data);
+  if (!wantsFullText(m)) return { text: preview, note: '' };
+  const entry = texts[textKey(m)];
+  if (entry?.state === 'ready') return { text: entry.text, note: '' };
+  if (entry?.state === 'none') return { text: preview, note: '' };
+  return { text: preview, note: entry?.state === 'failed' ? 'failed' : 'loading' };
+}
+
+/**
+ * Asks native for the full texts the reader shows, `atOnce` at a time, writing each answer into
+ * `texts` (`{state: 'loading' | 'ready' | 'none' | 'failed', text?}` by {@link textKey}) and
+ * rendering again. A text is asked for once per session.
+ */
+export function createMessageTexts({ texts, query, render, atOnce = 3 }) {
+  const queue = [];
+  let running = 0;
+  function pump() {
+    while (running < atOnce && queue.length) {
+      const m = queue.shift();
+      const key = textKey(m);
+      running += 1;
+      query('message_text', { sourceId: m.id })
+        .then(answer => {
+          const text = typeof answer?.text === 'string' ? answer.text : '';
+          texts[key] = text.trim() ? { state: 'ready', text } : { state: 'none' };
+        }, () => { texts[key] = { state: 'failed' }; })
+        .finally(() => {
+          running -= 1;
+          render();
+          pump();
+        });
+    }
+  }
+  return {
+    /** Asks for the full text of each of `messages` not asked for yet. */
+    want(messages) {
+      for (const m of messages) {
+        if (!wantsFullText(m) || texts[textKey(m)]) continue;
+        texts[textKey(m)] = { state: 'loading' };
+        queue.push(m);
+      }
+      pump();
+    },
+  };
+}

@@ -451,6 +451,8 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     export: () => ({ version: 1, workspaces: [], records: [] }),
     ai_status: () => ({ profiles: clone(ai.profiles), settings: clone(ai.settings) }),
     ai_usage: () => clone(usage),
+    // Read-only: an Outlook message's full text (message_text.rs); the mock keeps only previews.
+    message_text: d => ({ text: s.records.find(r => r.kind === 'message' && r.id === d.sourceId)?.data.text ?? null }),
     // ---- Analytics (contract fixtures from the checks): the CLI's answers as the page's operations return them.
     ...(analytics ? analyticsOps() : {}),
     ai_settings_save: d => {
@@ -1790,7 +1792,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         const op = ops[r.op];
         if (!op) throw { code: 'validation', message: `Mock does not implement ${r.op}` };
         const result = await op(r.data || {}, r.workspaceId);
-        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'voice_layers'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
+        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'voice_layers', 'message_text'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
         return clone(result);
       },
     },

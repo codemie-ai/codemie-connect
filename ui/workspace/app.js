@@ -15,7 +15,8 @@ import { GRID, todayOf } from './today-grid.js';
 import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './dock-model.js';
 import { attachDock } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
-import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm } from './view-inbox.js';
+import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread } from './view-inbox.js';
+import { createMessageTexts } from './message-text.js';
 import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
   anyVoiceLayerOn, withSkillOption, claudeText,
@@ -111,6 +112,9 @@ const state = {
   // Reply drafts: this session's reply-box decisions per draft key (see `replyBox`), the open
   // options popover, and failed drafts the user dismissed.
   drafts: {}, summaryUi: {}, draftPopover: null, draftDismissed: localJson('codemie.draft.dismissed', []),
+  // The full text of the Outlook messages the reader showed, by message and revision
+  // (message-text.js): read once per session from what native keeps.
+  messageTexts: {},
   // Automations: the open tab, the Audit Log pages read with `automation_runs` (null until read),
   // the catch-up, the reply skill, the open Thread Inspector and text typed into the hub.
   automations: newAutomationsState(),
@@ -593,6 +597,9 @@ async function render() {
     meetingsUi.load().catch(fail);
   }
   if (state.route === 'settings' && state.settingsTab.startsWith('meetings-')) meetingsSettingsUi.load().catch(fail);
+  // The reader's Outlook messages come with their preview; their full text follows.
+  const reading = inboxMessage(s);
+  if (reading && store) messageTexts.want(readerThread(s, reading));
   lastDraftSignature = draftSignature(s);
   renderSheet();
   hideTip();
@@ -1279,6 +1286,7 @@ const replySkillStatus = async () => {
   if (!state.voice.layers) await store.query('voice_layers', {}).then(a => { if (Array.isArray(a?.layers)) state.voice.layers = a.layers; }, () => {});
   return anyVoiceLayerOn(state.voice.layers);
 };
+const messageTexts = createMessageTexts({ texts: state.messageTexts, query: (op, data) => store.query(op, data), render: () => render().catch(fail) });
 const inboxMessage = s => (state.route === 'inbox' && state.selectedMessage ? s.records.find(r => r.kind === 'message' && r.id === state.selectedMessage) : null);
 
 /** What re-renders the open reply box even while the user types in it: its draft job and draft. */
