@@ -2621,6 +2621,46 @@ mod tests {
         assert!(jobs_of(&core, "send").is_empty());
     }
 
+    /// CR-001: the reply draft a reply automation saves goes through the cleanup pass, and
+    /// the run's `provenance.voice` names what it changed and flagged.
+    #[tokio::test]
+    async fn draft_reply_automation_saves_the_cleaned_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let reply = answer(
+            json!({"title": "Reply drafted for Ann",
+                "summary_markdown": "Ann asks for the Q3 numbers by Friday.",
+                "items": [],
+                "draft": "Hi Ann,\n\nKindly note the Q3 numbers — they go out Friday.\n\nBest regards,\nTaylor"}),
+            "claude-sonnet-4-5",
+            4200,
+            0.012,
+        );
+        let fake = Arc::new(FakeRunner::new(vec![Ok(reply)]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        knowledge_layer(
+            &core,
+            json!({"style": "Short.", "never": ["em-dash", "kindly"]}),
+        );
+        ann_writes(&core, &graph).await;
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        let draft = core
+            .repo()
+            .unwrap()
+            .record("draft", "ai:m1", Some(ACCT), Some("personal"))
+            .expect("the saved reply draft");
+        let text = draft.data["text"].as_str().unwrap();
+        assert!(!text.contains('—'), "{text}");
+        assert!(text.contains("Kindly note the Q3 numbers"), "{text}");
+        let run = &runs(&core)[0];
+        let voice = &run.data["provenance"]["voice"];
+        assert_eq!(voice["cleaned"], json!(["em-dash"]), "{}", run.data);
+        assert_eq!(voice["flagged"], json!(["kindly"]), "{}", run.data);
+    }
+
     /// Queues a run of `id` the way the schedule does at `slot`.
     fn queue_scheduled(core: &Core, id: &str, slot: i64) -> String {
         let mut r = core.repo().unwrap();

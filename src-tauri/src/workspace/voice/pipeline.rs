@@ -77,6 +77,9 @@ pub(crate) struct VoiceAssembly {
     /// The plugins with an on, non-private layer that was asked and gave no answer (timeout,
     /// error, invalid, not loaded, cancelled). A rule pinning one of their playbooks holds.
     pub silent: Vec<String>,
+    /// The plugins with an on, non-private layer that answered. A rule pinning one of their
+    /// playbooks that the answer no longer offers holds.
+    pub answered: Vec<String>,
     /// One provenance row per layer that is on, in rank order, rendered from the statuses.
     pub provenance: Vec<Value>,
     /// Some layer gave something or a source was asked: the reply records `provenance.voice`.
@@ -249,6 +252,7 @@ impl Core {
                 builtin: BuiltinStatus::Off,
                 voice_given: false,
                 silent: Vec::new(),
+                answered: Vec::new(),
                 provenance: Vec::new(),
                 recorded: false,
             });
@@ -318,6 +322,7 @@ impl Core {
         let mut inputs = Vec::new();
         let mut rows = Vec::new();
         let mut silent: Vec<String> = Vec::new();
+        let mut answered: Vec<String> = Vec::new();
         for l in &layers {
             match &l.key {
                 LayerKey::Builtin => {
@@ -354,6 +359,9 @@ impl Core {
                             let parts = LayerParts::from_answer(&a.answer);
                             r["parts"] = json!(parts_of(&parts));
                             r["ms"] = (*ms).into();
+                            if !l.private && !answered.contains(plugin) {
+                                answered.push(plugin.clone());
+                            }
                             inputs.push(LayerInput {
                                 name: l.name.clone(),
                                 plugin: Some(plugin.clone()),
@@ -427,6 +435,7 @@ impl Core {
             }),
             voice_given: voice_given(&merged),
             silent,
+            answered,
             merged,
             builtin: status,
             provenance: rows,

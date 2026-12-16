@@ -988,6 +988,7 @@ impl Core {
             "transcript_download" => self.run_transcript_download(job).await,
             "meeting_notes" => self.run_meeting_notes(job).await,
             twin::JOB_TWIN_REPLY => self.run_twin_reply_job(job).await,
+            twin::JOB_TWIN_REDRAFT => self.run_twin_redraft_job(job).await,
             _ => Err(WorkspaceError::new("validation", "Unsupported job type.")),
         }
     }

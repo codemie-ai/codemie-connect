@@ -412,6 +412,8 @@ pub struct EffectsInput<'a> {
     pub offered: &'a [MergedPlaybook],
     /// Plugins whose on, non-private layer gave no answer.
     pub silent: &'a [String],
+    /// Plugins whose on, non-private layer answered.
+    pub answered: &'a [String],
 }
 
 /// How the playbook in play shapes a Twin reply: the confidence it needs, whether its lines
@@ -441,8 +443,9 @@ fn no_pack_reason(pack: Option<&SkillPackStatus>, readiness: &pack::PackReadines
 /// full pack whenever the pack resolves, whatever the built-in layer's on state; a prefixed id
 /// counts only when it was offered, as the max with the rule's own threshold. The holds: the
 /// built-in layer on but not set up or unavailable, a bare pin with no pack to read it from
-/// (all three `vault_unavailable`), a pinned plugin layer that gave no answer, and no voice
-/// from any layer (an empty pack sends with the rule's values, as before).
+/// (all three `vault_unavailable`), a pinned plugin layer that gave no answer or answered
+/// without the pinned playbook, and no voice from any layer (an empty pack sends with the
+/// rule's values, as before).
 fn playbook_effects(inp: &EffectsInput) -> PlaybookEffects {
     let resolved = inp.pack.filter(|_| {
         matches!(
@@ -496,8 +499,18 @@ fn playbook_effects(inp: &EffectsInput) -> PlaybookEffects {
     let hold = if vault_unavailable {
         Some(no_pack_reason(inp.pack, inp.readiness))
     } else if let PlaybookRef::Plugin { plugin, slug } = &pin {
-        (plugin_part(&pin).is_none() && inp.silent.contains(plugin))
-            .then(|| format!("The pinned playbook {plugin}:{slug} gave no answer"))
+        if plugin_part(&pin).is_some() {
+            None
+        } else if inp.silent.contains(plugin) {
+            Some(format!(
+                "The pinned playbook {plugin}:{slug} gave no answer"
+            ))
+        } else {
+            // Its layer answered but no longer offers it (renamed or removed).
+            inp.answered
+                .contains(plugin)
+                .then(|| format!("The pinned playbook {plugin}:{slug} is no longer offered"))
+        }
     } else {
         None
     };
@@ -1379,7 +1392,7 @@ impl DispatchSurface {
         }
     }
 
-    fn to_target_json(&self) -> Value {
+    pub(in crate::workspace) fn to_target_json(&self) -> Value {
         match self {
             Self::Chat { chat_id } => json!({ "kind": "chat", "chatId": chat_id }),
             Self::Channel {
@@ -2183,6 +2196,110 @@ impl Core {
         Ok(count)
     }
 
+    /// One Twin draft of a reply to `source` under `rule`, written for the audience
+    /// `reply_all` gives it: the voice layers, the tool-free run, the offered citations and
+    /// the cleanup pass. It sends and decides nothing; a held reply switched to reply-all is
+    /// drafted again with it.
+    pub(in crate::workspace) async fn twin_redraft(
+        &self,
+        job: &Job,
+        w: &Workspace,
+        c: &Connection,
+        mut source: Record,
+        rule: &CommRule,
+        reply_all: Option<bool>,
+    ) -> Result<TwinModelOutput> {
+        let purpose = if is_mail_message(&source) {
+            Purpose::MailDraft
+        } else {
+            Purpose::ChatDraft
+        };
+        let (profile, model) = self.route(purpose).await?;
+        let started_run = if job.state == "running" {
+            Some(self.start_run(job, &profile, &model)?)
+        } else {
+            None
+        };
+        let cancel = started_run
+            .as_ref()
+            .map_or_else(|| self.ai_cancel.child_token(), |s| s.cancel.clone());
+        let time_zone = self.repo()?.settings()?.time_zone;
+        let window: Vec<Record> = {
+            let r = self.repo()?;
+            prompts::draft_window(&r, w, c, &source)?
+        };
+        let texts: FullTexts = self
+            .full_mail_texts(c, &window, &cancel, MAIL_READ_DEADLINE)
+            .await?;
+        let full_trigger_text = trigger_text(&texts, &source);
+        if !full_trigger_text.is_empty() && is_mail_message(&source) {
+            source.data["text"] = prompts::cap_chars(&full_trigger_text, MAX_MESSAGE_CHARS).into();
+        }
+        let mut ctx: PromptInput = {
+            let r = self.repo()?;
+            let reading = Reading {
+                now: now(),
+                zone: &time_zone,
+                texts: &texts,
+            };
+            prompts::draft_context(&r, w, &source, c, &DraftOptions::default(), &reading)?
+        };
+        let audience = self.reply_audience(c, &source, reply_all)?;
+        let voice = self
+            .assemble_voice(VoiceRequest {
+                purpose: VoicePurpose::Twin,
+                workspace: w,
+                account: c,
+                source: &source,
+                rule: Some(rule),
+                pin: parse_playbook_ref(&rule.playbook),
+                texts: &texts,
+                thread: &window,
+                window: &ctx.message_ids,
+                audience,
+                cancel: &cancel,
+            })
+            .await?;
+        if let Some(rendered) = &voice.rendered {
+            ctx.input["voice"] = rendered.voice.as_str().into();
+            if let Some(facts) = &rendered.facts {
+                ctx.input["facts"] = facts.as_str().into();
+            }
+        }
+        let spec = RunSpec {
+            purpose: wire_name(purpose),
+            profile_id: profile.id.clone(),
+            model,
+            system: prompts::TWIN_REPLY_SYSTEM.into(),
+            input: ctx.input,
+            schema: Some(prompts::schema(prompts::TWIN_REPLY_SCHEMA)),
+            timeout: TWIN_TIMEOUT,
+            cap_usd: None,
+            staging_root: self.paths.ensure_staging()?,
+            folder: None,
+            images: Vec::new(),
+        };
+        let started_at = Instant::now();
+        let ledger_spec = spec.clone();
+        let run_res = self
+            .runner
+            .run(spec, &profile, cancel.clone(), Box::new(|_| {}))
+            .await;
+        self.record_ai_run(&ledger_spec, &run_res, started_at.elapsed(), Some(&job.id));
+        let mut output = parse_twin_model_outcome(&run_res?)
+            .ok_or_else(|| AiError::new(ErrorClass::InvalidOutput))?;
+        keep_offered(&mut output, &voice.merged.offered);
+        let cleaned = clean_reply(
+            &mut output,
+            Channel::of(&source).unwrap_or(Channel::Teams),
+            &voice.merged.never,
+        );
+        let used = (output.playbook_used != DEFAULT_PLAYBOOK).then(|| output.playbook_used.clone());
+        output.voice = Some(voice.voice_provenance(&used, &cleaned));
+        drop_acknowledgement(&mut output, &source);
+        Ok(output)
+    }
+
     pub(in crate::workspace) async fn run_twin_reply_job(&self, job: &Job) -> Result<String> {
         let outcome = self.execute_twin_job(job).await?;
         Ok(match outcome {
@@ -2590,6 +2707,7 @@ impl Core {
             voice_given: voice.voice_given,
             offered: &offered,
             silent: &voice.silent,
+            answered: &voice.answered,
         });
         // The gate, the activity and the inspector use the playbook's threshold when it is higher.
         rule.confidence_threshold = rule.confidence_threshold.max(effects.threshold);
@@ -6621,6 +6739,104 @@ mod tests {
         );
     }
 
+    /// CR-005: a pinned plugin playbook its on layer answered without (renamed or removed)
+    /// holds, as a silent layer does.
+    #[tokio::test]
+    async fn a_pinned_plugin_playbook_its_layer_no_longer_offers_holds() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        pin_fallback_rule(&core, "knowledge:strict");
+        twin_layers(&core, Ok(json!({"style": "Short."})), true, true);
+        let outcome = twin_dm(&core, &runner, &graph, confident_send("Yes, it is green.")).await;
+        assert_eq!(outcome, TwinOutcome::HeldForApproval);
+        assert_eq!(core.sent_graph_posts().len(), 0);
+        let reason = first_approval(&core).data["holdReason"].clone();
+        assert!(
+            reason.as_str().unwrap().contains("knowledge:strict"),
+            "{reason}"
+        );
+    }
+
+    /// CR-006: the Twin's examples audience for Teams, through Core: a chat the catalog lists
+    /// as one-to-one gets the user's own messages to that person, a group chat gets none.
+    #[tokio::test]
+    async fn twin_teams_examples_only_in_a_one_on_one_chat() {
+        for (chat_type, expected) in [("oneOnOne", 1), ("group", 0)] {
+            let _clock = pin_now(TWIN_TEST_NOW);
+            let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Draft);
+            let real_now = chrono::Utc::now().timestamp();
+            let members = json!([{"userId": "me-id"}, {"userId": "peer-samir"}]);
+            {
+                let mut r = core.repo().unwrap();
+                r.put_record(&Record {
+                    id: "chats".into(),
+                    kind: "catalog".into(),
+                    connection_id: Some(ACCT.into()),
+                    workspace_id: None,
+                    source: "catalog".into(),
+                    revision: id(),
+                    updated_at: 900,
+                    data: json!({"values": [
+                        {"id": "chat-samir", "chatType": chat_type, "members": members},
+                        {"id": "chat-samir-old", "chatType": "oneOnOne", "members": members},
+                    ]}),
+                })
+                .unwrap();
+                // The user's own earlier message to Samir, in another 1:1 chat.
+                r.put_record(&Record {
+                    id: "mine-old".into(),
+                    kind: "message".into(),
+                    connection_id: Some(ACCT.into()),
+                    workspace_id: None,
+                    source: "chat:chat-samir-old".into(),
+                    revision: "rev-mine-old".into(),
+                    updated_at: real_now - 100,
+                    data: json!({"providerId": "mine-old", "channel": "chat",
+                        "chatType": "oneOnOne", "chatId": "chat-samir-old",
+                        "conversationId": "chat:chat-samir-old", "title": "Samir Patel",
+                        "from": "Taylor Reed", "fromId": "me-id", "isMine": true,
+                        "at": real_now - 100, "text": "EXAMPLE-TEXT sure, on it"}),
+                })
+                .unwrap();
+                r.put_record(&Record {
+                    id: "layers".into(),
+                    kind: KIND_VOICE_LAYERS.into(),
+                    connection_id: None,
+                    workspace_id: Some("personal".into()),
+                    source: "local".into(),
+                    revision: id(),
+                    updated_at: 900,
+                    data: json!({"layers": [
+                        {"key": "builtin", "on": true},
+                        {"key": "examples", "on": true},
+                    ], "seen": true}),
+                })
+                .unwrap();
+            }
+            let outcome =
+                twin_dm(&core, &runner, &graph, confident_send("Yes, it is green.")).await;
+            assert_eq!(outcome, TwinOutcome::DraftSaved, "{chat_type}");
+            let activity = core
+                .repo()
+                .unwrap()
+                .local_records("personal", KIND_TWIN_ACTIVITY)
+                .unwrap()
+                .into_iter()
+                .find(|a| a.data["outcome"] == "draft_saved")
+                .unwrap();
+            assert_eq!(
+                activity.data["provenance"]["voice"]["examples"], expected,
+                "{chat_type}: {}",
+                activity.data
+            );
+            let voice = runner.calls()[0].input["voice"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            assert_eq!(voice.contains("EXAMPLE-TEXT"), expected == 1, "{chat_type}");
+        }
+    }
+
     #[tokio::test]
     async fn the_twin_holds_without_a_voice_and_sends_on_a_plugin_voice() {
         let _clock = pin_now(TWIN_TEST_NOW);
@@ -6826,6 +7042,7 @@ mod tests {
             voice_given: crate::workspace::voice::pipeline::voice_given(&merged),
             offered: &offered,
             silent: &[],
+            answered: &[],
         });
         shape_lines(&mut output.messages, false, effects.single);
         if effects.vault_unavailable {
@@ -6898,6 +7115,7 @@ mod tests {
             voice_given,
             offered,
             silent,
+            answered: &[],
         })
     }
 
@@ -7022,6 +7240,25 @@ mod tests {
         assert_eq!(
             e.hold.as_deref(),
             Some("The pinned playbook knowledge:strict gave no answer")
+        );
+        assert!(!e.vault_unavailable);
+        // CR-005: on, it answered, but no longer offers the pinned playbook: held too.
+        let pack = replay_pack(SkillMode::Standalone, true);
+        let answered = ["knowledge".to_string()];
+        let e = playbook_effects(&EffectsInput {
+            pack: Some(&pack),
+            rule: &rule,
+            readiness: &ready,
+            played: "auto",
+            builtin: &BuiltinStatus::Used,
+            voice_given: true,
+            offered: &[],
+            silent: &[],
+            answered: &answered,
+        });
+        assert_eq!(
+            e.hold.as_deref(),
+            Some("The pinned playbook knowledge:strict is no longer offered")
         );
         assert!(!e.vault_unavailable);
     }

@@ -142,7 +142,7 @@ test('Teams sender fields ask for names, because Teams messages carry no address
   assert.equal(fieldForError('"x" is not an email address, a domain such as epam.com or a name as Teams shows it.'), 'auto-senders');
 });
 
-test('the vault and extra-folder settings show only on report automations', () => {
+test('the vault and extra-folder settings show on every automation that neither replies nor posts', () => {
   const ctx = { zone: 'Europe/Kyiv', ai: AI };
   const base = draftFromAutomation({ ...TEMPLATES[0].automation, read: { ...TEMPLATES[0].automation.read, knowledgeVault: true, extraRefDirs: ['/work/notes'] } });
   const hiddenVault = /<div hidden>(?:(?!<\/div>)[^])*data-read="knowledgeVault"/;
@@ -166,6 +166,18 @@ test('the vault and extra-folder settings show only on report automations', () =
     // Hidden, the boxes stay in the form, so what was saved is kept.
     assert.match(html, /<div hidden>(?:(?!<\/div>)[^])*value="knowledgeVault" checked data-read="knowledgeVault"/, reply);
     assert.match(html, /name="auto-ref-dir" value="\/work\/notes"/, reply);
+  }
+  // As native's writes_reply_or_post decides: an automation that neither replies nor posts reads
+  // its folders, report or not. A post with no target posts nothing, and a reply or a reply draft
+  // on a trigger that is not a message answers nothing.
+  const plain = unescape(automationEditor({ ...base, reply: 'off', deliver: { ...base.deliver, report: false } }, ctx));
+  assert.ok(vaultShown(plain), 'neither replies nor posts');
+  assert.match(plain, folderHint);
+  const untargeted = unescape(automationEditor({ ...base, reply: 'post', postTarget: '  ', deliver: { ...base.deliver, report: false } }, ctx));
+  assert.ok(vaultShown(untargeted), 'a post with no target');
+  for (const reply of ['draft', 'reply']) {
+    const scheduled = unescape(automationEditor({ ...base, reply, deliver: { ...base.deliver, report: false } }, ctx));
+    assert.ok(vaultShown(scheduled), `${reply} on a schedule`);
   }
 });
 

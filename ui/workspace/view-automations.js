@@ -1744,8 +1744,10 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
   const action = writeAction(draft, message);
   const replying = action === 'draft' || action === 'reply';
   // A reply or post (not a report) is written in your voice from the reply layers and reads no
-  // folders, so the vault and the extra reference folders show only where they are read.
-  const readsFolders = !!draft.deliver?.report || action === 'off';
+  // folders, so the vault and the extra reference folders show only where they are read: as
+  // native's writes_reply_or_post decides, a post counts only with a target.
+  const posts = action === 'post' && !!String(draft.postTarget || '').trim();
+  const readsFolders = !!draft.deliver?.report || !(posts || replying);
   const provider = providerLabel(effectiveProfile(draft, ai), ai?.profiles || []);
   const readBox = (key, shown = true, label = READS[key]) => {
     const [text, hint] = label;
