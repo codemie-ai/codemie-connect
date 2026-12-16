@@ -311,20 +311,22 @@ fn ground(
         ..
     } = &mut a.trigger
     {
-        let mut i = 0;
+        // Channels not in the editor's list are dropped and named in one hint for the field, so
+        // an emptied list never silently means every channel.
+        let mut unknown = Vec::new();
         channels.retain(|c| {
             let known = chats.contains(c);
             if !known {
-                out.push(Unresolved {
-                    field: "channels",
-                    index: Some(i),
-                    part: None,
-                    hint: format!("Description named a channel that isn't in your list: {c}"),
-                });
+                unknown.push(c.clone());
             }
-            i += 1;
             known
         });
+        if !unknown.is_empty() {
+            out.push(unlisted(
+                "channels",
+                format!("Description said: {}", unknown.join(", ")),
+            ));
+        }
         for (i, s) in senders.iter_mut().enumerate() {
             let domain = s.starts_with('@') || (!s.contains('@') && looks_like_domain(s));
             let resolved = if domain {
@@ -1002,6 +1004,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unknown_channel_names_are_one_unresolved_channels_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut output = budget_output();
+        output["trigger"] = json!({"kind": "event", "event": "channel_message",
+            "senders": [], "channels": ["Client Support", "Acme Delivery"], "keywords": []});
+        fake.push_json(output);
+        let core = core_with(fake.clone(), dir.path());
+
+        let out = core
+            .request(describe(json!({
+                "description": "Watch the Teams channels Client Support and Acme Delivery",
+                "checks": [], "chats": [],
+            })))
+            .await
+            .unwrap();
+        assert!(
+            out["automation"]["trigger"]
+                .get("channels")
+                .is_none_or(|c| c == &json!([])),
+            "{out}"
+        );
+        let channels: Vec<&Value> = out["unresolved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|u| u["field"] == "channels")
+            .collect();
+        assert_eq!(channels.len(), 1, "one hint for the field: {channels:?}");
+        assert_eq!(
+            channels[0]["hint"],
+            "Description said: Client Support, Acme Delivery"
+        );
+        assert!(
+            prompts::DESCRIBE_SYSTEM.contains("\"channels\""),
+            "the builder is told to put named channels in \"channels\""
+        );
+    }
+
+    #[tokio::test]
     async fn teams_names_and_channels_are_grounded() {
         let dir = tempfile::tempdir().unwrap();
         let fake = Arc::new(FakeRunner::new(vec![]));
@@ -1027,7 +1069,7 @@ mod tests {
         let out = core.request(describe(data)).await.unwrap();
         assert_eq!(out["automation"]["trigger"]["channels"], json!(["chan-a"]));
         assert!(
-            fields_of(&out).contains(&("channels".into(), Some(1))),
+            fields_of(&out).contains(&("channels".into(), None)),
             "{}",
             out["unresolved"]
         );
