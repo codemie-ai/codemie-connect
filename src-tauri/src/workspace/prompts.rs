@@ -157,12 +157,23 @@ pub const DRAFT_SYSTEM_MAIL: &str = concat!(
     draft_output!(),
 );
 
-/// Added to the Outlook draft system text when Settings holds a signature: Connect appends it to
-/// the reply on send, so the draft must not sign off itself.
+/// Added to the system text of an Outlook reply (an Inbox draft, a Reply Twin reply, an
+/// automation's reply draft) when Settings holds a signature: Connect appends it to the reply on
+/// send, so the reply must not sign off itself.
 pub const MAIL_SIGNATURE_RULE: &str = concat!(
     "\nSignature:\n",
-    "- Connect appends the user's saved email signature to the reply when it is sent. This replaces the closing rule above: end the reply with its last sentence, with no sign-off line (such as \"Best regards\" or \"Thanks\") and no name after it.\n",
+    "- Connect appends the user's saved email signature to the reply when it is sent. This replaces any closing or sign-off rule above and any sign-off habit in <voice>: end the reply with its last sentence, with no sign-off line (such as \"Best regards\" or \"Thanks\") and no name after it.\n",
 );
+
+/// `system` with [`MAIL_SIGNATURE_RULE`] added when the reply is an Outlook one (`mail`) and the
+/// saved signature (`mailSignature`) is not empty.
+pub fn signed_system(system: &str, mail: bool, mail_signature: &str) -> String {
+    let mut system = system.to_string();
+    if mail && !mail_signature.trim().is_empty() {
+        system.push_str(MAIL_SIGNATURE_RULE);
+    }
+    system
+}
 
 /// System prompt for Teams replies.
 pub const DRAFT_SYSTEM_TEAMS: &str = concat!(
@@ -438,11 +449,7 @@ impl Channel {
     /// [`Self::draft_system`] given the saved Outlook signature (`mailSignature`): when there is
     /// one, the send appends it, so an Outlook draft ends without a sign-off or name.
     pub fn draft_system_signed(self, mail_signature: &str) -> String {
-        let mut system = self.draft_system().to_string();
-        if self == Self::Mail && !mail_signature.trim().is_empty() {
-            system.push_str(MAIL_SIGNATURE_RULE);
-        }
-        system
+        signed_system(self.draft_system(), self == Self::Mail, mail_signature)
     }
 }
 
@@ -1813,6 +1820,18 @@ mod tests {
             Channel::Teams.draft_system_signed("<div>Alex Taylor</div>"),
             DRAFT_SYSTEM_TEAMS,
             "Teams replies carry no signature"
+        );
+        assert_eq!(
+            signed_system(TWIN_REPLY_SYSTEM, false, "<div>Alex</div>"),
+            TWIN_REPLY_SYSTEM
+        );
+        assert_eq!(
+            signed_system(AUTOMATION_SYSTEM, true, ""),
+            AUTOMATION_SYSTEM
+        );
+        assert_eq!(
+            signed_system(AUTOMATION_SYSTEM, true, "<div>Alex</div>"),
+            format!("{AUTOMATION_SYSTEM}{MAIL_SIGNATURE_RULE}")
         );
     }
 

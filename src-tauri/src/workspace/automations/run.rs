@@ -1072,11 +1072,20 @@ impl Core {
         } else {
             (prompts::AUTOMATION_SYSTEM, prompts::AUTOMATION_SCHEMA)
         };
+        // An Outlook reply draft goes out with the saved signature: it must not sign off itself.
+        let replies_to_mail = !a.deliver.report
+            && wants_draft
+            && message.is_some_and(|m| m.data["channel"] == "mail");
+        let system_prompt = prompts::signed_system(
+            system_prompt,
+            replies_to_mail,
+            &self.repo()?.settings()?.mail_signature,
+        );
         let spec = RunSpec {
             purpose: wire_name(Purpose::Automation),
             profile_id: profile.id.clone(),
             model: model.clone(),
-            system: system_prompt.into(),
+            system: system_prompt,
             input: input.clone(),
             schema: Some(prompts::schema(schema_str)),
             timeout: AUTOMATION_TIMEOUT,
@@ -2623,6 +2632,54 @@ mod tests {
 
     /// CR-001: the reply draft a reply automation saves goes through the cleanup pass, and
     /// the run's `provenance.voice` names what it changed and flagged.
+    /// With a saved signature an automation's Outlook reply draft is told not to sign off, as the
+    /// Inbox's own drafts are: the send appends the signature.
+    #[tokio::test]
+    async fn with_a_saved_signature_an_automations_outlook_draft_is_told_not_to_sign_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![
+            Ok(reply_answer()),
+            Ok(reply_answer()),
+        ]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        ann_writes(&core, &graph).await;
+        assert_eq!(run_next(&core).await.state, "succeeded");
+        assert_eq!(
+            fake.calls()[0].system,
+            AUTOMATION_SYSTEM,
+            "no signature: unchanged"
+        );
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.mail_signature = "<div>Taylor Reed</div>".into();
+            r.settings_update(&s).unwrap();
+        }
+        let job = core
+            .repo()
+            .unwrap()
+            .jobs()
+            .unwrap()
+            .into_iter()
+            .find(|j| j.kind == "automation_run")
+            .unwrap();
+        let mut again = job.clone();
+        again.id = crate::workspace::models::id();
+        again.key = format!("{}-again", job.key);
+        again.state = "queued".into();
+        again.due_at = now();
+        again.attempts = 0;
+        again.lease_until = None;
+        again.result = None;
+        core.repo().unwrap().enqueue(&again).unwrap();
+        assert_eq!(run_next(&core).await.state, "succeeded");
+        let system = &fake.calls()[1].system;
+        assert!(system.starts_with(AUTOMATION_SYSTEM));
+        assert!(system.ends_with(prompts::MAIL_SIGNATURE_RULE));
+    }
+
     #[tokio::test]
     async fn draft_reply_automation_saves_the_cleaned_draft() {
         let dir = tempfile::tempdir().unwrap();

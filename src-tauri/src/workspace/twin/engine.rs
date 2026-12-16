@@ -2274,7 +2274,7 @@ impl Core {
             purpose: wire_name(purpose),
             profile_id: profile.id.clone(),
             model,
-            system: prompts::TWIN_REPLY_SYSTEM.into(),
+            system: self.twin_system(&source)?,
             input: ctx.input,
             schema: Some(prompts::schema(prompts::TWIN_REPLY_SCHEMA)),
             timeout: TWIN_TIMEOUT,
@@ -2302,6 +2302,16 @@ impl Core {
         output.voice = Some(voice.voice_provenance(&used, &cleaned));
         drop_acknowledgement(&mut output, &source);
         Ok(output)
+    }
+
+    /// The Twin's system text for a reply to `source`: an Outlook reply goes out with the saved
+    /// signature, so it is told not to sign off.
+    fn twin_system(&self, source: &Record) -> Result<String> {
+        Ok(prompts::signed_system(
+            prompts::TWIN_REPLY_SYSTEM,
+            is_mail_message(source),
+            &self.repo()?.settings()?.mail_signature,
+        ))
     }
 
     pub(in crate::workspace) async fn run_twin_reply_job(&self, job: &Job) -> Result<String> {
@@ -2660,7 +2670,7 @@ impl Core {
             purpose: wire_name(purpose),
             profile_id: profile.id.clone(),
             model: model.clone(),
-            system: prompts::TWIN_REPLY_SYSTEM.into(),
+            system: self.twin_system(&source)?,
             input: ctx.input.clone(),
             schema: Some(prompts::schema(prompts::TWIN_REPLY_SCHEMA)),
             timeout: TWIN_TIMEOUT,
@@ -4612,6 +4622,35 @@ mod tests {
             .record("decision", "mail-done-1", Some(ACCT), Some("personal"))
             .unwrap();
         assert_eq!(decision.data["lifecycle"], "archived");
+    }
+
+    /// With a saved signature the Twin's Outlook reply is told not to sign off: the send appends
+    /// the signature. Its Teams replies are unchanged.
+    #[tokio::test]
+    async fn with_a_saved_signature_the_twins_outlook_reply_is_told_not_to_sign_off() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.mail_signature = "<div>Taylor Reed</div>".into();
+            r.settings_update(&s).unwrap();
+        }
+        seed_inbound_mail(
+            &core,
+            "mail-sig-1",
+            "Can you confirm the freeze window?",
+            1000,
+        );
+        runner.push_json(json!({
+            "decision": "skip", "messages": [], "confidence": 0.9, "playbookUsed": "auto",
+            "language": "en", "why": "Nothing to answer.", "riskFlags": [], "citations": []
+        }));
+        answer_mail_trigger(&graph, "mail-sig-1", plain_small_group_mail());
+        core.run_next_twin_job().await.unwrap();
+        let system = runner.calls().last().unwrap().system.clone();
+        assert!(system.starts_with(prompts::TWIN_REPLY_SYSTEM));
+        assert!(system.ends_with(prompts::MAIL_SIGNATURE_RULE), "{system}");
     }
 
     #[tokio::test]
