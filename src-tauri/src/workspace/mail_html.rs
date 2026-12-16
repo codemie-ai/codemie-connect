@@ -98,7 +98,7 @@ pub fn not_among(mentioned: &[Value], recipients: &[Value]) -> Vec<Value> {
     mentioned.iter().filter(|m| !has(m)).cloned().collect()
 }
 
-fn escape(s: &str) -> String {
+pub(super) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -293,7 +293,7 @@ const LAYOUT_ATTRS: &[&str] = &[
 ];
 
 #[derive(Debug)]
-enum Node {
+pub(super) enum Node {
     Text(String),
     Element {
         name: String,
@@ -320,7 +320,7 @@ fn safe_style(style: &str) -> bool {
     .any(|bad| squeezed.contains(bad))
 }
 
-fn safe_url(url: &str, schemes: &[&str]) -> bool {
+pub(super) fn safe_url(url: &str, schemes: &[&str]) -> bool {
     let lower = url.trim().to_lowercase();
     schemes.iter().any(|s| lower.starts_with(s)) && !url.contains(['<', '>'])
 }
@@ -376,7 +376,7 @@ fn walk(n: &NodeRef, out: &mut Vec<Node>) {
 
 /// Whether a node shows nothing: blank text (non-breaking spaces too), `<br>`, or a block of
 /// only such nodes. A picture or a table always shows.
-fn blank(n: &Node) -> bool {
+pub(super) fn blank(n: &Node) -> bool {
     match n {
         Node::Text(t) => t.chars().all(|c| c.is_whitespace() || c == '\u{a0}'),
         Node::Element { name, children, .. } => match name.as_str() {
@@ -387,7 +387,7 @@ fn blank(n: &Node) -> bool {
     }
 }
 
-fn trim(nodes: &mut Vec<Node>, front: bool) {
+pub(super) fn trim(nodes: &mut Vec<Node>, front: bool) {
     loop {
         let edge = if front { nodes.first() } else { nodes.last() };
         match edge {
@@ -413,7 +413,7 @@ fn trim(nodes: &mut Vec<Node>, front: bool) {
     }
 }
 
-fn render(nodes: &[Node], out: &mut String) {
+pub(super) fn render(nodes: &[Node], out: &mut String) {
     for n in nodes {
         match n {
             Node::Text(t) => out.push_str(&escape(t).replace('\u{a0}', "&nbsp;")),
@@ -428,7 +428,7 @@ fn render(nodes: &[Node], out: &mut String) {
                     out.push_str(&format!(r#" {k}="{}""#, escape(v)));
                 }
                 out.push('>');
-                if matches!(name.as_str(), "br" | "img") {
+                if matches!(name.as_str(), "br" | "img" | "hr") {
                     continue;
                 }
                 render(children, out);

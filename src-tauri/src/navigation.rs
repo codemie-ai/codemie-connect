@@ -27,10 +27,65 @@ pub fn allowed(url: &Url) -> bool {
     }
 }
 
-/// A plugin that refuses (and logs) every navigation of any webview that leaves the app.
+/// The scheme of a link in an Outlook message the Inbox shows (`workspace::message_html`). The
+/// message is drawn in a frame that runs no script, so the window can't catch a click on its
+/// links; each link opens a new window (`target="_blank"`) instead, which reaches this guard as a
+/// navigation to `connect-link://open?k=<key>&u=<address>`. The guard opens the address in the
+/// browser and refuses the navigation. The key is this run's own, known only to Connect's page
+/// (plugin frames are other origins and get no message HTML), so no other frame can open links
+/// this way: a plugin's link still goes through Connect's confirmation (`open_link`).
+pub const LINK_SCHEME: &str = "connect-link";
+
+/// This run's key for [`LINK_SCHEME`] links.
+fn link_key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| uuid::Uuid::new_v4().simple().to_string())
+}
+
+/// The [`LINK_SCHEME`] link that opens `target` (an `https`, `http` or `mailto` address).
+pub fn link_href(target: &str) -> String {
+    let mut link = Url::parse(&format!("{LINK_SCHEME}://open")).expect("a valid link");
+    link.query_pairs_mut()
+        .append_pair("k", link_key())
+        .append_pair("u", target);
+    link.into()
+}
+
+/// The address a [`LINK_SCHEME`] link opens: only with this run's key, and only an `https`,
+/// `http` or `mailto` address without a user name or password.
+pub fn link_target(url: &Url) -> Option<String> {
+    if url.scheme() != LINK_SCHEME || url.host_str() != Some("open") {
+        return None;
+    }
+    let pair = |name: &str| {
+        url.query_pairs()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+    };
+    if pair("k").as_deref() != Some(link_key()) {
+        return None;
+    }
+    let target = Url::parse(&pair("u")?).ok()?;
+    (matches!(target.scheme(), "https" | "http" | "mailto")
+        && target.username().is_empty()
+        && target.password().is_none())
+    .then(|| target.into())
+}
+
+/// A plugin that refuses (and logs) every navigation of any webview that leaves the app; a
+/// message's link ([`LINK_SCHEME`]) opens in the browser instead.
 pub fn guard<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new("navigation-guard")
         .on_navigation(|_, url| {
+            if let Some(target) = link_target(url) {
+                // `open` waits for Launch Services: off the main thread, which asks this.
+                std::thread::spawn(move || {
+                    if let Err(e) = crate::workspace::graph::launch_url(&target) {
+                        log::warn!("navigation: a message link didn't open ({})", e.code);
+                    }
+                });
+                return false;
+            }
             let ok = allowed(url);
             if !ok {
                 log::warn!(
@@ -79,6 +134,36 @@ mod tests {
             "about:srcdoc",
         ]) {
             assert!(!ok(outside), "{outside}");
+        }
+    }
+
+    #[test]
+    fn a_message_link_opens_its_address_only_with_this_runs_key() {
+        let target = |u: &str| link_target(&Url::parse(u).unwrap());
+        let href = link_href("https://example.test/plan?a=1&b=2#x");
+        assert!(href.starts_with("connect-link://open?k="), "{href}");
+        assert_eq!(
+            target(&href).as_deref(),
+            Some("https://example.test/plan?a=1&b=2#x")
+        );
+        assert_eq!(
+            target(&link_href("mailto:ann@example.test")).as_deref(),
+            Some("mailto:ann@example.test")
+        );
+        // Never navigated, whatever it carries.
+        assert!(!allowed(&Url::parse(&href).unwrap()));
+        for refused in [
+            link_href("javascript:alert(1)"),
+            link_href("file:///etc/passwd"),
+            link_href("tauri://localhost/index.html"),
+            link_href("https://user:pw@example.test/"),
+            link_href("not a url"),
+            "connect-link://open?k=guess&u=https%3A%2F%2Fexample.test".into(),
+            "connect-link://open?u=https%3A%2F%2Fexample.test".into(),
+            href.replace("://open?", "://other?"),
+            "https://example.test/".into(),
+        ] {
+            assert_eq!(target(&refused), None, "{refused}");
         }
     }
 

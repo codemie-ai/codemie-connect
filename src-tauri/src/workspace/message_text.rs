@@ -2,11 +2,14 @@
 //! characters); the message's own text (`uniqueBody`, without the quoted thread) is read on
 //! demand, once, and kept as a `message_text` record beside the message: keyed by the message's
 //! id and account, with the message's revision (its `changeKey`) when it was read, so a sync
-//! never overwrites it and a changed message is read again. It is message text like the synced
-//! preview, never a token. The reading pane shows it whole (`message_text` operation); drafts
-//! and summaries give Claude [`for_ai`]'s trimmed copy.
+//! never overwrites it and a changed message is read again. The reading pane also reads the
+//! message's own HTML once and keeps it in the same record (`html`). It is message text like the
+//! synced preview, never a token. The reading pane shows the short text ([`for_ai`]) and the
+//! short HTML (`message_html`, `message_text` operation); drafts and summaries give Claude
+//! [`for_ai`]'s trimmed copy.
 use super::{
     ai_jobs::{body_text, mail_body_url},
+    message_html,
     models::*,
     repository::{self, Repository},
     Core,
@@ -17,19 +20,30 @@ use serde_json::{json, Value};
 /// a synced one (`repository::visible_where`) and `changes_since` skips its log rows.
 pub const KIND: &str = "message_text";
 
-/// The stored text of `message`, when it was read from the message as it is now.
-pub(super) fn stored(r: &Repository, message: &Record) -> Option<String> {
-    let kept = r
-        .record(KIND, &message.id, message.connection_id.as_deref(), None)
-        .ok()?;
-    (kept.revision == message.revision)
-        .then(|| kept.data["text"].as_str().map(String::from))
-        .flatten()
+/// The stored record of `message`, when it was read from the message as it is now.
+fn kept(r: &Repository, message: &Record) -> Option<Record> {
+    r.record(KIND, &message.id, message.connection_id.as_deref(), None)
+        .ok()
+        .filter(|kept| kept.revision == message.revision)
 }
 
-/// Keeps `text` as the full text of `message` as it is now. No revision bump: no view shows
-/// the record, and the window asks for it.
-pub(super) fn store(r: &mut Repository, message: &Record, text: &str) -> Result<()> {
+/// The stored text of `message`, when it was read from the message as it is now.
+pub(super) fn stored(r: &Repository, message: &Record) -> Option<String> {
+    kept(r, message)?.data["text"].as_str().map(String::from)
+}
+
+/// The stored HTML of `message`, when it was read from the message as it is now; empty when it
+/// was read and has none to draw.
+pub(super) fn stored_html(r: &Repository, message: &Record) -> Option<String> {
+    kept(r, message)?.data["html"].as_str().map(String::from)
+}
+
+/// Keeps `value` as the `field` (`text` or `html`) of `message` as it is now, beside the other
+/// field read from the same revision. No revision bump: no view shows the record, and the window
+/// asks for it.
+fn store_field(r: &mut Repository, message: &Record, field: &str, value: &str) -> Result<()> {
+    let mut data = kept(r, message).map_or_else(|| json!({}), |k| k.data);
+    data[field] = json!(value);
     r.put_record_unversioned(&Record {
         id: message.id.clone(),
         kind: KIND.into(),
@@ -38,8 +52,31 @@ pub(super) fn store(r: &mut Repository, message: &Record, text: &str) -> Result<
         source: KIND.into(),
         revision: message.revision.clone(),
         updated_at: now(),
-        data: json!({ "text": text }),
+        data,
     })
+}
+
+/// Keeps `text` as the full text of `message` as it is now.
+pub(super) fn store(r: &mut Repository, message: &Record, text: &str) -> Result<()> {
+    store_field(r, message, "text", text)
+}
+
+/// Keeps `html` as the HTML of `message` as it is now (empty: it has none to draw).
+pub(super) fn store_html(r: &mut Repository, message: &Record, html: &str) -> Result<()> {
+    store_field(r, message, "html", html)
+}
+
+/// The HTML of a `uniqueBody` answer read as HTML; empty when Microsoft answered with text or
+/// the HTML is too long to draw.
+fn body_html(answer: &Value) -> String {
+    let body = &answer["uniqueBody"];
+    let html = body["contentType"]
+        .as_str()
+        .is_some_and(|t| t.eq_ignore_ascii_case("html"));
+    match body["content"].as_str() {
+        Some(content) if html && content.len() <= message_html::HTML_MAX => content.to_string(),
+        _ => String::new(),
+    }
 }
 
 impl Core {
@@ -71,9 +108,48 @@ impl Core {
         Ok(text)
     }
 
-    /// `message_text {sourceId}` (read-only): the short text ([`for_ai`]) of an Outlook message in the active
-    /// workspace, `{text}`; `text` is null when the message has none to read. Fails like a
-    /// Graph read when Microsoft can't be reached; the window then keeps the preview.
+    /// The HTML of the Outlook message `message`: the stored one, else read from Microsoft now
+    /// and stored. `None` when it has none or it could not be read (the pane shows the text).
+    async fn message_full_html(&self, c: &Connection, message: &Record) -> Option<String> {
+        if !message_html::SUPPORTED {
+            return None;
+        }
+        if let Some(html) = self.repo().ok().and_then(|r| stored_html(&r, message)) {
+            return Some(html).filter(|h| !h.is_empty());
+        }
+        let provider_id = message.data["providerId"]
+            .as_str()
+            .filter(|p| !p.is_empty())?;
+        let answer = match self
+            .graph_reads
+            .get_html(self, c, &mail_body_url(provider_id))
+            .await
+        {
+            Ok(answer) => answer,
+            Err(e) => {
+                log::warn!(
+                    "inbox: message HTML unavailable ({}), showing its text",
+                    e.code
+                );
+                return None;
+            }
+        };
+        let html = body_html(&answer);
+        if let Err(e) = self
+            .repo()
+            .and_then(|mut r| store_html(&mut r, message, &html))
+        {
+            log::warn!("inbox: message HTML not kept ({})", e.code);
+        }
+        Some(html).filter(|h| !h.is_empty())
+    }
+
+    /// `message_text {sourceId}` (read-only): an Outlook message in the active workspace as the
+    /// reading pane shows it, `{text, html}`: its short text ([`for_ai`]), null when it has none
+    /// to read, and its short HTML (`message_html::reading_html`: safe formatting, no signature,
+    /// disclaimer or pictures, links that open in the browser), null when there is none to draw
+    /// or it could not be read. Fails like a Graph read when the text can't be read; the window
+    /// then keeps the preview.
     pub(super) async fn message_text(&self, req: &Request) -> Result<Value> {
         let (w, c) = self.active_workspace(req, true)?;
         let c = c.ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft."))?;
@@ -89,9 +165,14 @@ impl Core {
                 "This message is not available in this workspace.",
             ));
         }
-        let text = self.message_full_text(&c, &message).await?;
+        let (text, html) = tokio::join!(
+            self.message_full_text(&c, &message),
+            self.message_full_html(&c, &message)
+        );
+        let text = text?;
+        let html = html.and_then(|h| message_html::reading_html(&h, &crate::navigation::link_href));
         // The reading pane shows the short text: no signature, disclaimer or link targets.
-        Ok(json!({ "text": text.as_deref().map(for_ai) }))
+        Ok(json!({ "text": text.as_deref().map(for_ai), "html": html }))
     }
 }
 
@@ -105,18 +186,20 @@ pub fn for_ai(text: &str) -> String {
         .lines()
         .filter(|l| !is_sent_from(l) && !is_image_placeholder(l))
         .collect();
-    let lines = &lines[..disclaimer_start(&lines).unwrap_or(lines.len())];
-    let base = joined(lines);
-    let Some(cut) = signature_start(lines) else {
-        return base;
-    };
-    let kept = joined(&lines[..cut]);
-    // A signature often outweighs a short message, so any cut that leaves words is kept; only a
-    // mail that is all closing ("Thanks!\nBob") stays as it is.
-    if weight(&kept) == 0 {
-        base
-    } else {
-        kept
+    joined(&lines[..kept_lines(&lines)])
+}
+
+/// How many of a message's `lines` (without "Sent from…" lines and image placeholders) are its
+/// own text: the lines before a legal disclaimer, and before the signature unless the cut would
+/// leave nothing. [`for_ai`] and the reading pane's HTML (`message_html`) cut at it.
+pub(super) fn kept_lines(lines: &[&str]) -> usize {
+    let end = disclaimer_start(lines).unwrap_or(lines.len());
+    let lines = &lines[..end];
+    match signature_start(lines) {
+        // A signature often outweighs a short message, so any cut that leaves words is kept; only
+        // a mail that is all closing ("Thanks!\nBob") stays as it is.
+        Some(cut) if weight(&joined(&lines[..cut])) > 0 => cut,
+        _ => end,
     }
 }
 
@@ -147,7 +230,7 @@ fn without_link_targets(text: &str) -> String {
 }
 
 /// An inline image's placeholder line, "[cid:image002.png@01DC…]".
-fn is_image_placeholder(line: &str) -> bool {
+pub(super) fn is_image_placeholder(line: &str) -> bool {
     let t = line.trim();
     t.starts_with("[cid:") && t.ends_with(']')
 }
@@ -247,7 +330,7 @@ const DISCLAIMERS: &[&str] = &[
 ];
 
 /// "Sent from my iPhone", "Get Outlook for iOS" and the like, in English, Russian and Ukrainian.
-fn is_sent_from(line: &str) -> bool {
+pub(super) fn is_sent_from(line: &str) -> bool {
     let t = line.trim().to_lowercase();
     let short = t.split_whitespace().count() <= 8;
     short

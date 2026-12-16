@@ -16,6 +16,7 @@ pub(crate) mod markdown;
 pub mod meeting_alert;
 pub mod meetings;
 pub mod menu_bar;
+mod message_html;
 pub(crate) mod message_text;
 pub mod models;
 mod org;

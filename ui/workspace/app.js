@@ -16,7 +16,8 @@ import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './do
 import { attachDock } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
 import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread } from './view-inbox.js';
-import { createMessageTexts } from './message-text.js';
+import { createMessageTexts, frameHtml } from './message-text.js';
+import { fillMailFrames, refitMailFrames } from './mail-frame.js';
 import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
   anyVoiceLayerOn, withSkillOption, claudeText,
@@ -143,6 +144,7 @@ let terminalDock = null;
 /** The meeting the Meetings page shows, as plugins' call slots get it (Echo's call), or null. */
 let pluginCall = null;
 let lastPluginTheme = '';
+let lastMailTheme = '';
 const drawnWidgets = new Map();
 // Settings → CodeMie: the CLI state behind it, "What CodeMie ran", the guided-setup session
 // (`codemie setup` in a headless PTY) and the controller that owns actions, sheet and banners.
@@ -290,6 +292,11 @@ function applyTheme(theme) {
   }
   const legacyToggle = document.getElementById('theme-toggle-input');
   if (legacyToggle) legacyToggle.checked = resolved === 'dark';
+  // Messages' frames take the new theme's colours.
+  if (resolved !== lastMailTheme) {
+    lastMailTheme = resolved;
+    drawMailFrames();
+  }
 }
 
 // ---------------------------------------------------------------- shell
@@ -566,6 +573,9 @@ async function render() {
   const freshReply = document.getElementById('reply-body');
   if (freshReply !== keepReply && unsavedReply && freshReply?.closest('form')?.dataset.key === unsavedReply.key) freshReply.value = unsavedReply.text;
   syncReplyBox(freshReply);
+  // Messages' own HTML is written into its frames now that they are in the page, before the
+  // scroll is put back, so each frame has its height first.
+  if (state.route === 'inbox' && drawMailFrames()) queueMicrotask(() => render().catch(fail));
   for (const menu of openMenus) root.querySelector(`details[data-menu="${CSS.escape(menu)}"]`)?.setAttribute('open', '');
   if (state.route === 'inbox') rememberDraftBaseline(s);
   restoreScroll(saved);
@@ -1286,6 +1296,13 @@ const replySkillStatus = async () => {
   if (!state.voice.layers) await store.query('voice_layers', {}).then(a => { if (Array.isArray(a?.layers)) state.voice.layers = a.layers; }, () => {});
   return anyVoiceLayerOn(state.voice.layers);
 };
+/** Writes the reader's message frames (mail-frame.js). A frame that could not be written shows
+ *  its message's text from then on; true when one could not, so the page is drawn again. */
+function drawMailFrames() {
+  const failed = fillMailFrames(root, key => frameHtml(state.messageTexts, key));
+  for (const key of failed) if (state.messageTexts[key]) state.messageTexts[key].htmlFailed = true;
+  return failed.length > 0;
+}
 const messageTexts = createMessageTexts({ texts: state.messageTexts, query: (op, data) => store.query(op, data), render: () => render().catch(fail) });
 const inboxMessage = s => (state.route === 'inbox' && state.selectedMessage ? s.records.find(r => r.kind === 'message' && r.id === state.selectedMessage) : null);
 
@@ -3103,6 +3120,7 @@ window.addEventListener('blur', released);
 document.addEventListener('dragstart', released, true);
 window.addEventListener('resize', placeDraftPopover);
 window.addEventListener('resize', measureToday);
+window.addEventListener('resize', () => refitMailFrames(root));
 document.addEventListener('scroll', placeDraftPopover, true);
 // Enter in "What should change?" revises the draft, as its Revise button does.
 document.addEventListener('keydown', ev => {

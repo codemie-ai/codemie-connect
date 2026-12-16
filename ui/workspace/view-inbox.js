@@ -17,7 +17,8 @@ import {
 import { summaryOffered, askDue, addedAsks, askCommitmentId } from './summary-state.js';
 import { PILL_MODES, autopilotArmed, conversationTarget, mailRecipientCount, replyAllDefault, ruleForConversation } from './twin-model.js';
 import { THIS_COMPUTER } from './platform.js';
-import { bubbleText } from './message-text.js';
+import { bubbleText, textKey } from './message-text.js';
+import { mailFrame } from './mail-frame.js';
 import { menu, dotsSummary } from './view-meeting-tabs.js';
 
 const LANE_TONE = { critical: 'error', reply: 'info', waiting: 'warning', fyi: 'neutral', low: 'neutral', decisions: 'purple' };
@@ -232,10 +233,12 @@ export function snoozeUntil(preset, nowMs = Date.now()) {
 /** The messages the reader shows for `m`, newest first: the last 12 of its conversation. */
 export const readerThread = (s, m) => conversation(s, m).slice(-12).reverse();
 
-/** A bubble's text: an Outlook message's full text once native read it, else its preview with
- *  a note saying the full text is on its way or could not be read. */
+/** A bubble's text: an Outlook message's short HTML in a frame that runs nothing (mail-frame.js)
+ *  once native read it, else its full text, else its preview with a note saying the full text is
+ *  on its way or could not be read. */
 function bubbleBody(t, texts) {
-  const { text, note } = bubbleText(t, texts);
+  const { text, note, html } = bubbleText(t, texts);
+  if (html) return `<div class="ws-bubble-body ws-bubble-html">${mailFrame(textKey(t))}</div>`;
   const shown = e(text || '(No preview available — open the original for full content.)');
   const hint = note === 'loading' ? 'Loading the message…'
     : note === 'failed' ? 'Showing the preview only' : '';

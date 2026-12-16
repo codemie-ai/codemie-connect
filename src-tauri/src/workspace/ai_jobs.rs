@@ -117,6 +117,16 @@ pub(super) trait GraphReads: Send + Sync {
         c: &'a Connection,
         url: &'a str,
     ) -> BoxFuture<'a, Result<Value>>;
+    /// [`GraphReads::get`] with message bodies as HTML, not text (the reading pane's HTML).
+    /// Doubles that don't answer it fail it as offline.
+    fn get_html<'a>(
+        &'a self,
+        _core: &'a Core,
+        _c: &'a Connection,
+        _url: &'a str,
+    ) -> BoxFuture<'a, Result<Value>> {
+        Box::pin(async { Err(WorkspaceError::new("offline", "No HTML read.")) })
+    }
     /// A read whose answer is text (a transcript's WebVTT).
     fn get_text<'a>(
         &'a self,
@@ -159,6 +169,14 @@ impl GraphReads for LiveGraph {
         url: &'a str,
     ) -> BoxFuture<'a, Result<Value>> {
         Box::pin(core.graph_get_prefer(c, url, graph::PREFER_TEXT_BODY))
+    }
+    fn get_html<'a>(
+        &'a self,
+        core: &'a Core,
+        c: &'a Connection,
+        url: &'a str,
+    ) -> BoxFuture<'a, Result<Value>> {
+        Box::pin(core.graph_get_prefer(c, url, graph::PREFER_HTML_BODY))
     }
     fn get_text<'a>(
         &'a self,
@@ -322,6 +340,14 @@ impl FakeGraph {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+impl FakeGraph {
+    /// The key an HTML read of `url` ([`GraphReads::get_html`]) is answered and recorded under.
+    pub(crate) fn html_read(url: &str) -> String {
+        format!("html:{url}")
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
 impl GraphReads for FakeGraph {
     fn get<'a>(
         &'a self,
@@ -339,6 +365,21 @@ impl GraphReads for FakeGraph {
                     .unwrap_or_else(|_| panic!("the read of {url} was never released"))
                     .ok();
             }
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            answer.unwrap_or_else(|| Err(WorkspaceError::new("offline", "No synthetic answer.")))
+        })
+    }
+    /// Answered and recorded under [`FakeGraph::html_read`]`(url)`.
+    fn get_html<'a>(
+        &'a self,
+        _core: &'a Core,
+        _c: &'a Connection,
+        url: &'a str,
+    ) -> BoxFuture<'a, Result<Value>> {
+        let (answer, delay) = self.reply_json(&Self::html_read(url));
+        Box::pin(async move {
             if let Some(delay) = delay {
                 tokio::time::sleep(delay).await;
             }
@@ -3848,6 +3889,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "messages' HTML is drawn on macOS only (message_html::SUPPORTED)"
+    )]
     async fn the_reading_pane_reads_a_messages_full_text_once() {
         let dir = tempfile::tempdir().unwrap();
         let graph = Arc::new(FakeGraph::default());
@@ -3874,13 +3919,58 @@ mod tests {
             }
         };
         let revision = core.repo().unwrap().revision().unwrap();
+        graph.answer(
+            &FakeGraph::html_read(&body_url("m3")),
+            json!({"uniqueBody": {"contentType": "html", "content": "<html><head><style>p{}</style></head><body><div><p class=MsoNormal>The one from <b>Monday</b>. Can you send it by <a href=\"https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.com%2Fq3&amp;data=05\" onclick=\"x()\">Friday</a>?</p><p class=MsoNormal>&nbsp;</p><p class=MsoNormal>Best regards,</p><p class=MsoNormal>Ann Lee</p><p class=MsoNormal>Finance | +1 555 0100</p><img src=\"https://tracker.example/t.gif\"></div></body></html>"}}),
+        );
         let answer = ask("m3").await.unwrap();
         assert_eq!(
-            answer,
-            json!({"text": "The one from Monday. Can you send it by Friday?"})
+            answer["text"],
+            "The one from Monday. Can you send it by Friday?"
+        );
+        // The message's own HTML, short and safe; its link opens in the browser
+        // (`navigation::LINK_SCHEME`), never in the window.
+        let html = answer["html"].as_str().unwrap();
+        let link = crate::navigation::link_href("https://example.com/q3");
+        assert_eq!(
+            html,
+            format!(
+                "<div><p>The one from <b>Monday</b>. Can you send it by <a href=\"{}\" title=\"https://example.com/q3\" target=\"_blank\" rel=\"noopener noreferrer\">Friday</a>?</p></div>",
+                link.replace('&', "&amp;")
+            )
         );
         assert_eq!(ask("m3").await.unwrap(), answer);
-        assert_eq!(graph.calls(), [body_url("m3")], "read once");
+        assert_eq!(
+            graph.calls(),
+            [body_url("m3"), FakeGraph::html_read(&body_url("m3"))],
+            "read once"
+        );
+        // Kept beside the text: a draft's read of the text leaves the HTML in place.
+        {
+            let mut r = core.repo().unwrap();
+            let m3 = r.record("message", "m3", Some(ACCT), None).unwrap();
+            message_text::store(
+                &mut r,
+                &m3,
+                "The one from Monday. Can you send it by Friday?",
+            )
+            .unwrap();
+            assert!(message_text::stored_html(&r, &m3)
+                .unwrap()
+                .contains("tracker.example"));
+        }
+        assert_eq!(ask("m3").await.unwrap(), answer);
+        assert_eq!(graph.calls().len(), 2, "still read once");
+        // No HTML to read (or Microsoft answers with text): the text alone, the HTML asked once.
+        graph.answer(
+            &FakeGraph::html_read(&body_url("m2")),
+            json!({"uniqueBody": {"contentType": "text", "content": "Plain"}}),
+        );
+        let plain = ask("m2").await.unwrap();
+        assert!(plain["text"].is_string());
+        assert_eq!(plain["html"], Value::Null);
+        ask("m2").await.unwrap();
+        assert_eq!(graph.calls().len(), 4, "an empty HTML is kept as read");
         assert_eq!(
             core.repo().unwrap().revision().unwrap(),
             revision,
@@ -3892,6 +3982,15 @@ mod tests {
             WorkspaceError::new("offline", "Microsoft 365 can't be reached."),
         );
         assert_eq!(ask("m1").await.unwrap_err().code, "offline");
+        // The HTML alone can't be read (no answer for it here): the text, without HTML.
+        graph.answer(
+            &body_url("m1"),
+            json!({"uniqueBody": {"contentType": "text", "content": "Hi there"}}),
+        );
+        assert_eq!(
+            ask("m1").await.unwrap(),
+            json!({"text": "Hi there", "html": null})
+        );
         // Teams messages and unknown ids are not read.
         put(&core, teams("t1", BASE, "Can you join at 10?"));
         assert_eq!(ask("t1").await.unwrap_err().code, "permission_required");
