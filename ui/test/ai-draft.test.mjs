@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import {
   applyDraftResult, restoreText, claudeCheck, replyBox, runningLabel, anyVoiceLayerOn, provenanceLabel, modelLabel, providerLabel, reconcile, answer,
   draftError, choicesIn, gapsIn, chooseOption, unfinishedParts, draftChoices, readOptions, pickOption, draftRequest, defaultOptions,
-  replySkillReady, withSkillOption, optionsSummary, wordDiff, QUICK_REVISIONS, claudeText,
+  replySkillReady, withSkillOption, optionsSummary, wordDiff, claudeText,
 } from '../workspace/draft-state.js';
 import { draftJob, latestDraft, draftKeyOf, decisions, conversation } from '../workspace/selectors.js';
 import { REBASE_SAFE } from '../workspace/store.js';
@@ -165,7 +165,7 @@ test('draft_result_fills_empty_box_and_shows_provenance', () => {
   assert.match(provenance, /<ul id="draft-context"[^>]*hidden/, 'Context is closed until asked for');
   assert.match(provenance, /Jordan Lee/, 'Context lists the sender of each message used');
   assert.match(view(s, { drafts: { 'chat:chat:chat-jordan': { contextOpen: true } } }), /<ul id="draft-context"(?![^>]*hidden)/);
-  assert.match(html, /data-action="ai-draft-regenerate"/);
+  assert.doesNotMatch(html, /ai-draft-regenerate|Start over/, 'Draft with AI drafts afresh; there is no second button for it');
   assert.match(html, /Can you join the call at 11:00\?/, 'questions are shown under the box');
   assert.match(html, /Choose an option in brackets before sending/);
   assert.match(html, /data-action="ai-draft-choice"[^>]*data-option="Yes, 11:00 works for me"/);
@@ -233,7 +233,6 @@ test('a draft is revised in place: the request carries the box text and the chan
   assert.equal('revise' in draftRequest(m, defaultOptions('chat'), '', { text: 'Hi', change: '  ' }), false, 'no change, no revision');
   assert.equal('revise' in draftRequest(m, defaultOptions('chat')), false);
   assert.equal(optionsSummary({ intent: 'decline', tone: 'formal', length: 'detailed' }, 'mail'), 'Decline politely · Formal · Detailed');
-  assert.ok(QUICK_REVISIONS.every(([label, change]) => label && change.endsWith('.')));
 
   // The result of a revision fills the box and offers Undo revision with the text it started from.
   const ai = { revision: 'r9', data: { text: 'Hi Jordan, Thursday works.' } };
@@ -263,10 +262,9 @@ test('a draft is revised in place: the request carries the box text and the chan
   const html = view(s, { drafts: { 'chat:chat:chat-jordan': { seen: 'r9', baseline: draft.data.text, restore: { previous: 'Hi Jordan, I can do it this week.', revision: true }, reviseText: 'mention the room' } } });
   assert.match(html, /<input id="draft-revise"[^>]*value="mention the room"/);
   assert.match(html, /class="ws-draft-revise-row"[^]*?data-action="ai-draft-revise"/);
-  assert.equal((html.match(/data-action="ai-draft-revise" data-id="c-reply-1" data-change="/g) || []).length, QUICK_REVISIONS.length);
+  assert.doesNotMatch(html, /data-change="/, 'no quick-change chips: say what should change and Revise');
   assert.match(html, /data-action="ai-draft-restore"[^>]*>(?:(?!<\/button>).)*Undo revision/);
   assert.match(html, /<del>I can do it this week\.<\/del><ins>Thursday works\.<\/ins>/);
-  assert.match(html, /data-action="ai-draft-regenerate"[^>]*>(?:(?!<\/button>).)*Start over/);
 });
 
 test('each_error_class_shows_its_sentence_and_action', () => {
@@ -655,7 +653,7 @@ test('checkbox_hidden_when_no_layer_on', () => {
 
 test('voice_line_and_context_list', () => {
   const html = provenanceHtml(voiceDraft(), { drafts: { 'chat:chat:chat-jordan': { contextOpen: true } } });
-  assert.match(html, /<span class="ws-draft-voice-line">Voice: Knowledge · Reply skill \(folder\) · Your messages<\/span>/);
+  assert.doesNotMatch(html, /ws-draft-voice-line/, 'the layers are listed in Context, not on a line of their own');
   const list = (html.match(/<ul id="draft-voice-context"[\s\S]*?<\/ul>/)?.[0] || '').replace(/<\/?(strong|li)>/g, ' ');
   assert.match(list, /1\. Knowledge[^<]*style, rules:1, facts:1, never:2[^<]*12 ms/);
   assert.match(list, /3\. Projects[^<]*skipped: error/);

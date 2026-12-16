@@ -1222,7 +1222,6 @@ ul.ws-draft-cites{margin:0;padding:0;list-style:none;min-width:0}
 .ws-draft-revise-row .ws-input{flex:1;min-width:0}
 .ws-draft-revise-icon{display:grid;color:var(--ws-purple)}
 .ws-draft-revise-icon .ws-icon{width:15px;height:15px}
-.ws-draft-quick{display:flex;gap:6px;flex-wrap:wrap}
 .ws-draft-changes summary{cursor:pointer;color:var(--ws-muted);font-size:12px}
 .ws-draft-diff{margin:6px 0 0;white-space:pre-wrap;font-size:13px;line-height:21px;overflow-wrap:anywhere}
 .ws-draft-diff ins{text-decoration:none;background:color-mix(in srgb,var(--ws-green) 20%,transparent);border-radius:3px}

@@ -11,7 +11,7 @@ import { listTitle } from './view-today.js';
 import { decisionCount } from './updates-model.js';
 import {
   INTENTS, TONES, LENGTHS, MAX_INSTRUCTIONS, replyBox, runningLabel, provenanceLabel, draftError, draftChoices, draftGaps, claudeAvailable, providerLabel,
-  profileName, modelLabel, optionsSummary, QUICK_REVISIONS, wordDiff, claudeText,
+  profileName, modelLabel, optionsSummary, wordDiff, claudeText,
 } from './draft-state.js';
 
 import { summaryOffered, askDue, addedAsks, askCommitmentId } from './summary-state.js';
@@ -446,10 +446,10 @@ function replyForm(s, m, zone, state) {
       ${box.confirm ? confirmRow(m, box.confirm) : ''}
       <textarea id="reply-body" class="ws-textarea" name="body" maxlength="20000" placeholder="${isChat ? 'Write a Teams reply…' : followUp ? 'Write a follow-up…' : 'Write a reply…'}" ${unavailable ? 'disabled' : ''}>${e(box.text)}</textarea>
       ${showAi ? reviseBar(m, ai, ui, running, box.text) : ''}
-      ${showAi ? provenanceRow(s, m, ai, ui, zone, running) : ''}
+      ${showAi ? provenanceRow(s, m, ai, ui, zone) : ''}
       ${todoPanel(box.text, claudeText(ai, ui), showAi ? ai.data.questions : [])}
       <div class="ws-reply-actions">
-        <span class="ws-muted ws-hint">${canSend ? 'You review every reply before it is sent.' : sendOffHint(s, isChat)}</span>
+        <span class="ws-muted ws-hint">${canSend ? '' : sendOffHint(s, isChat)}</span>
         <span class="ws-actions">
           ${button('Save draft', { action: 'draft-save', attrs: { 'data-id': m.id } })}
           ${canSend ? '' : button('Copy reply', { action: 'reply-copy', iconName: 'copy', title: `Copy the reply to paste it in ${isChat ? 'Teams' : 'Outlook'}`, attrs: { 'data-id': m.id } })}
@@ -621,12 +621,11 @@ function reviseBar(m, ai, ui, running, text) {
         <input id="draft-revise" class="ws-input" type="text" maxlength="${MAX_INSTRUCTIONS}" value="${e(ui.reviseText || '')}" placeholder="What should change? e.g. shorter, mention Thursday" aria-label="What should change in the draft" ${running ? 'disabled' : ''}>
         ${button(running ? 'Revising…' : 'Revise', { action: 'ai-draft-revise', variant: 'magic', iconName: running ? 'spark' : 'edit', disabled: running, className: running ? 'ws-busy' : '', title: 'Revise the draft in the box (⌘↵ or Ctrl+Enter)', attrs: id })}
       </div>
-      <div class="ws-draft-quick">${QUICK_REVISIONS.map(([label, change]) => `<button type="button" class="ws-draft-chip" data-action="ai-draft-revise" data-id="${e(m.id)}" data-change="${e(change)}"${running ? ' disabled' : ''}>${e(label)}</button>`).join('')}</div>
       ${changed && changed.some(p => p.op !== 'same') ? `<details class="ws-draft-changes" open><summary>What changed</summary><p class="ws-draft-diff">${changed.map(p => (p.op === 'same' ? e(p.text) : `<${p.op}>${e(p.text)}</${p.op}>`)).join('')}</p></details>` : ''}
     </div>`;
 }
 
-function provenanceRow(s, m, ai, ui, zone, running) {
+function provenanceRow(s, m, ai, ui, zone) {
   const p = ai.data.provenance || {};
   const options = ai.data.options || {};
   const twin = options.twin === true;
@@ -638,7 +637,6 @@ function provenanceRow(s, m, ai, ui, zone, running) {
     : `<li class="ws-muted">${icon('info')}A message no longer in Connect</li>`)).join('');
   const open = !!ui.contextOpen;
   const voice = !twin && p.voice && typeof p.voice === 'object' ? p.voice : null;
-  const used_layers = voice ? (voice.layers || []).filter(l => !l.skipped).map(l => l.name) : [];
   const original = typeof options.original === 'string' && options.original ? options.original : '';
   const phrases = (Array.isArray(ai.data.riskFlags) ? ai.data.riskFlags : []).filter(f => typeof f === 'string' && f.startsWith('never_phrase:')).map(f => f.slice('never_phrase:'.length));
   const showOriginal = !!ui.showOriginal;
@@ -650,10 +648,8 @@ function provenanceRow(s, m, ai, ui, zone, running) {
         <span class="ws-draft-provenance-actions">
           ${original ? button(showOriginal ? 'Hide original' : 'Show original', { action: 'ai-draft-original', variant: 'ghost', size: 'sm', iconName: 'eye', title: 'The draft as Claude wrote it, before cleanup', attrs: { 'data-key': draftKeyOf(m), 'aria-expanded': String(showOriginal), 'aria-controls': 'draft-original' } }) : ''}
           ${ui.restore ? `<span class="ws-draft-restore">${button(ui.restore.revision ? 'Undo revision' : 'Restore my text', { action: 'ai-draft-restore', variant: 'ghost', size: 'sm', iconName: 'reply', title: 'Put back the text you had before the draft. Changes you made to the draft are discarded.', attrs: { 'data-id': m.id } })}${button('', { action: 'ai-draft-forget', variant: 'ghost', size: 'sm', iconName: 'close', title: 'Keep the draft and stop offering to restore your text', attrs: { 'data-id': m.id } })}</span>` : ''}
-          ${button('Start over', { action: 'ai-draft-regenerate', variant: 'ghost', size: 'sm', iconName: 'refresh', title: 'Draft again from scratch with the same options', disabled: running, attrs: { 'data-id': m.id } })}
         </span>
       </div>
-      ${voice && used_layers.length ? `<span class="ws-draft-voice-line">Voice: ${e(used_layers.join(' · '))}</span>` : ''}
       ${phrases.map(ph => `<p class="ws-draft-flag" role="status">${icon('alert')}Contains a phrase you never use: ${e(ph)}</p>`).join('')}
       ${skill || voice ? skillCitations(options) : ''}
       ${original ? `<pre id="draft-original" class="ws-draft-original"${showOriginal ? '' : ' hidden'}>${e(original)}</pre>` : ''}

@@ -97,9 +97,6 @@ export function optionsSummary(options, channel) {
   return [name(INTENTS, o.intent), name(TONES, o.tone), name(LENGTHS, o.length)].join(' · ');
 }
 
-/** Quick changes offered under a draft; each is sent as the change request. */
-export const QUICK_REVISIONS = [['Shorter', 'Make it shorter.'], ['More formal', 'Make it more formal.'], ['Friendlier', 'Make it friendlier.'], ['Fix grammar', 'Fix grammar and spelling only.']];
-
 /**
  * What a revision changed, word by word: `[{ op: 'same'|'del'|'ins', text }]`, whitespace kept
  * with the word before it. Null when either text is too long to compare cheaply.

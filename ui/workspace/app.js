@@ -2655,11 +2655,6 @@ async function handle(action, el, ev) {
         if (err?.code !== 'conflict') throw err;
       }
       return;
-    case 'ai-draft-regenerate': {
-      const m = getRecord('message', id);
-      const options = latestDraft(s, draftKeyOf(m))?.data.options || rememberedOptions(m.data.channel);
-      return startDraft(m, options, options.instructions);
-    }
     case 'ai-draft-retry': case 'ai-draft-choose': {
       const request = s.jobs.find(j => j.id === id)?.payload?.request || {};
       if (action === 'ai-draft-choose' && !(await ensureClaudeChoice())) return;
