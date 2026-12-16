@@ -24,7 +24,7 @@ const LANE_TONE = { critical: 'error', reply: 'info', waiting: 'warning', fyi: '
 
 /** Filtered messages for the list, newest first (Teams chats are collapsed by the caller). */
 export function filteredMessages(s, state) {
-  const all = visibleMessages(s, { archived: state.showArchived, snoozed: state.showSnoozed });
+  const all = visibleMessages(s, { archived: state.showArchived, snoozed: state.showSnoozed, waiting: true });
   const q = state.search.trim().toLowerCase();
   return all.filter(m => (state.channel === 'all' || (m.data.channel === 'chat' ? 'chat' : 'mail') === state.channel)
     && (!q || [m.data.title, messageText(m.data), m.data.from, m.data.fromAddress].some(v => String(v || '').toLowerCase().includes(q))));

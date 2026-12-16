@@ -9,7 +9,8 @@ import {
 import {
   dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate,
 } from '../workspace/format.js';
-import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable } from '../workspace/selectors.js';
+import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable, visibleMessages } from '../workspace/selectors.js';
+const visibleMessagesOf = s => visibleMessages(s).map(m => m.id);
 import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm, recipientLine, visibleLanes } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
 import { PRESETS } from '../workspace/today-grid.js';
@@ -779,6 +780,23 @@ test('a thread you answered last leaves every lane, the counts and Today until s
   ]);
   assert.deepEqual(filteredMessages(back, base).map(m => m.id), ['m4', 'm1']);
   assert.deepEqual(attentionMessages(back).map(m => m.id), ['m4', 'm1']);
+});
+
+test('a thread you track as Waiting stays in the Waiting tab after your reply, and only there', () => {
+  const s = threadSnapshot([
+    ['m1', { lane: 'waiting', at: 100, threadAnswered: true }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true, threadAnswered: true }],
+    ['c1', { lane: 'reply', at: 90, threadAnswered: true }],
+  ]);
+  const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
+  assert.deepEqual(filteredMessages(s, base).map(m => m.id), ['m1'], 'your reply is what Waiting waits on');
+  const html = inboxSections(s, ctx({ lane: 'waiting', selectedMessage: 'm1' }));
+  assert.match(html['inbox-list'], /data-lane="waiting"[^>]*>Waiting<span class="ws-count">1<\/span>/);
+  assert.match(html['inbox-reader'], /data-message-id="m1"/);
+  // Nowhere else: no attention, Today or other lane.
+  assert.deepEqual(attentionMessages(s), []);
+  assert.equal(todayModel(s, new Set()).attention.length, 0);
+  assert.deepEqual(visibleMessagesOf(s), [], 'the shared list (Today, menu bar) still hides it');
 });
 
 // ---------------------------------------------------------------- views
