@@ -2023,7 +2023,8 @@ mod tests {
             .ask_reply_source("styler", "style", json!({}), soon(5000))
             .await;
         assert_eq!(during, Err(AskError::NotLoaded));
-        assert!(started.elapsed() < Duration::from_millis(500));
+        // Well under the 5 s deadlines it would otherwise wait out; room for a busy CI machine.
+        assert!(started.elapsed() < Duration::from_millis(2_500));
         drop(pending);
         assert_eq!(
             c.ask_reply_source("styler", "style", json!({}), soon(5000))

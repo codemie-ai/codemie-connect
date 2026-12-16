@@ -3070,8 +3070,10 @@ mod tests {
         );
         let started = Instant::now();
         draft_m3(&core, json!({})).await;
+        // The slow source never answers: any bound proves the 3.5 s deadline let the draft go
+        // ahead. Wide enough for a busy Windows runner (5.6 s seen there).
         assert!(
-            started.elapsed() < Duration::from_millis(5_000),
+            started.elapsed() < Duration::from_secs(12),
             "{:?}",
             started.elapsed()
         );

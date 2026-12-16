@@ -420,8 +420,9 @@ mod tests {
                 &CancellationToken::new(),
             )
             .await;
+        // Well under the 3.5 s gather deadline; room for a busy CI machine.
         assert!(
-            start.elapsed() < Duration::from_millis(500),
+            start.elapsed() < Duration::from_millis(2_000),
             "{:?}",
             start.elapsed()
         );
