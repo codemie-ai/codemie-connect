@@ -55,6 +55,7 @@ CodeMie Connect is a Tauri v2 desktop app: the window (`ui/`, plain ES modules, 
 |---|---|
 | `app.js` | Controller: routing, shell (sidebar profile, sync status), actions, forms, notes autosave, live minute re-render; delegates `cm-*` actions to `codemie/controller.js` |
 | `codemie/` | Settings → CodeMie (Overview, Profiles, Coding agents, Connected apps, Health), the guided setup sheet and the Today setup card: `service.js` (CLI state and every CLI/native call, logged in "What CodeMie ran"), `model.js` (pure derivations), `setup-session.js` (answers `codemie setup` through `setup-driver.js`), pure `view-*.js` renderers, `controller.js` |
+| `morph.js` | How `render()` draws: the new shell and page are parsed off the page and drawn over it with `morphChildren`, which keeps every node whose tag and attributes are the same (hover, the pointer, focus, scroll, animations and pictures survive a background redraw) and changes texts in place. An element whose attributes a script changed is replaced; fields, frames, `contenteditable` and templates are always drawn anew |
 | `store.js` | Serialized mutations against native revisions; `escapeHtml` |
 | `calendar-model.js` | Pure calendar geometry: view days, coverage, event spans in the workspace zone, overlap columns, free slots |
 | `format.js` | Zone-aware date/time labels, initials, avatar colours (numbers < 1e11 are epoch seconds, else ms) |

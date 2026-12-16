@@ -344,6 +344,10 @@ impl PopupWindow for AppWindow {
         open_window(&self.0).map_err(|e| e.to_string())
     }
     fn close(&self) {
+        // Not while Connect is the active app only because of a click on the popup: macOS would
+        // bring the main window forward until the person's app or Teams came back.
+        #[cfg(target_os = "macos")]
+        mac::wait_until_away(&self.0);
         if let Some(w) = self.0.get_webview_window(LABEL) {
             let _ = w.destroy();
         }
@@ -1205,6 +1209,51 @@ mod mac {
     };
     use objc2_core_graphics::{kCGNullWindowID, CGWindowListCopyWindowInfo, CGWindowListOption};
     use objc2_foundation::{ns_string, NSArray, NSDictionary, NSNumber, NSString};
+    use std::time::{Duration, Instant};
+    use tauri::Manager;
+
+    /// How long a closing popup waits, at most, for another app to come forward.
+    const AWAY_WAIT: Duration = Duration::from_millis(1_500);
+    /// How often it looks meanwhile.
+    const AWAY_LOOK: Duration = Duration::from_millis(15);
+
+    /// Whether Connect is the active app. `NSRunningApplication` answers from any thread.
+    fn connect_active() -> bool {
+        NSRunningApplication::currentApplication().isActive()
+    }
+
+    /// The popup is about to close. A click on it made Connect the active app; when the person
+    /// came from another app (its window is in front of Connect's), AppKit would hand the key
+    /// window to Connect's main window the moment the popup goes, bringing it forward until that
+    /// app (which Close gives the keyboard back to) or Teams (after Join) comes back. So the
+    /// popup turns invisible at once and is left to close once Connect isn't the active app, for
+    /// [`AWAY_WAIT`] at most. Runs on the popup's worker, never the main thread: the activation
+    /// it waits for happens there.
+    pub fn wait_until_away(app: &tauri::AppHandle) {
+        if !connect_active() || app_before_click().is_none() {
+            return;
+        }
+        if let Some(w) = app.get_webview_window(super::LABEL) {
+            let window = w.clone();
+            let _ = w.run_on_main_thread(move || fade_out(&window));
+        }
+        let until = Instant::now() + AWAY_WAIT;
+        while connect_active() && Instant::now() < until {
+            std::thread::sleep(AWAY_LOOK);
+        }
+    }
+
+    /// Hides the popup without ordering it out: that would hand the key window on too.
+    fn fade_out(window: &tauri::WebviewWindow) {
+        let Ok(ptr) = window.ns_window() else { return };
+        if ptr.is_null() {
+            return;
+        }
+        // SAFETY: as in `float`: the window's live NSWindow, on the main thread.
+        let ns: &NSWindow = unsafe { &*ptr.cast::<NSWindow>() };
+        ns.setAlphaValue(0.0);
+        ns.setIgnoresMouseEvents(true);
+    }
 
     /// The app whose window was in front before a click on the popup made Connect active: the
     /// owner of the frontmost normal window on screen (the popup floats above them, so it isn't
