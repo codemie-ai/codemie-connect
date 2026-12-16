@@ -55,7 +55,7 @@ export function visibleLanes(saved, counts, current) {
   return laneLayout(saved).filter(x => x.shown && (!x.hideEmpty || counts[x.key] > 0 || x.key === current));
 }
 
-/** The lane the Inbox opens on: the chosen one while it is shown, else the first shown. */
+/** The lane the Inbox shows: `lane` while it is shown, else (and at start, with none) the first shown. */
 export function effectiveLane(saved, lane) {
   const shown = laneLayout(saved).filter(x => x.shown).map(x => x.key);
   return shown.includes(lane) ? lane : shown[0];

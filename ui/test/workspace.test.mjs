@@ -1100,6 +1100,9 @@ test('Inbox lanes follow the saved order and hide hidden ones; the dialog saves 
   // A hidden current lane falls back to the first shown one.
   assert.equal(effectiveLane(saved, 'low'), 'critical');
   assert.equal(effectiveLane(saved, 'fyi'), 'fyi');
+  // The Inbox opens on the first tab in the user's order.
+  assert.equal(effectiveLane(saved), 'critical');
+  assert.equal(effectiveLane(null), 'reply');
   // The tab strip draws only shown lanes, in order.
   const s = buildSnapshot(Date.now(), { photo: false });
   const list = inboxSections(s, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, lanePrefs: saved, ai: {} }, auth: {}, banners: '' })['inbox-list'];

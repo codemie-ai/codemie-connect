@@ -100,7 +100,7 @@ const store = invoke ? createStore(watched, { optimistic: OPTIMISTIC, deltas: tr
 const state = {
   route: 'today', settingsTab: 'general', settingsQuery: '',
   calendarMode: localPref('codemie.calendar.mode', 'week'), calendarDate: new Date(),
-  lanePrefs: localJson('codemie.inbox.lanes', null), lane: effectiveLane(localJson('codemie.inbox.lanes', null), 'reply'), channel: 'all', search: '', showArchived: false, showSnoozed: false, inboxLimit: 200, selectedMessage: null, selectedKey: null,
+  lanePrefs: localJson('codemie.inbox.lanes', null), lane: effectiveLane(localJson('codemie.inbox.lanes', null)), channel: 'all', search: '', showArchived: false, showSnoozed: false, inboxLimit: 200, selectedMessage: null, selectedKey: null,
   // The composer's Reply all choice ({id, all}) for the message open, when the person made one.
   replyAllChoice: null,
   appVersion: '', updateStatus: '', updateBusy: false,
