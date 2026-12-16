@@ -1835,6 +1835,14 @@ test('no tab of the hub carries an address the window could follow', () => {
   for (const [tab] of AUTOMATION_TABS) assert.doesNotMatch(panel(s, tab, ui), /<a\s[^>]*href=/i, tab);
 });
 
+test('unresolved_channels_are_highlighted_with_hint', () => {
+  const draft = draftFromAutomation(v2({ ...WORKFLOWS.channel, channels: [] }));
+  const editor = { ...newEditorState(), unresolved: [{ field: 'channels', hint: 'Description said: Client Support, Acme Delivery' }] };
+  const html = unescape(automationEditor(draft, { zone: 'UTC', ai: AI, editor }));
+  assert.match(tagWith(html, 'id="auto-channels"'), /data-unresolved="true"/);
+  assert.match(stepOf(html, 'match'), /id="auto-channels-unresolved"[^>]*>.*Description said: Client Support, Acme Delivery/s);
+});
+
 test('read_summary_uses_the_records_day_counts', () => {
   const draft = draftFromAutomation(v2(WORKFLOWS.mail, { read: { ...READ_OFF, mailFromSenderDays: 30, tasksCompletedDays: 14 } }));
   const html = unescape(automationEditor(draft, { zone: 'UTC', ai: AI, editor: newEditorState() }));
