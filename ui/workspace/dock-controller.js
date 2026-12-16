@@ -18,6 +18,20 @@ const pageTitle = (page, def) => def.title || `${page.charAt(0).toUpperCase()}${
  * drop is drawn; `locked()` says the layouts are locked and `nudge()` says so (with Unlock);
  * `pin(widget)` puts a widget on Today and `onToday(widget)` tells whether Today shows it.
  */
+/** Fades the right edge of each section's tab strip that has more tabs past it, and keeps an
+ *  overflowing strip's selected tab in view, so a narrow window never cuts a tab off unseen. */
+export function markTabOverflow(root) {
+  for (const tabs of root?.querySelectorAll?.('.ws-pane-tabs') || []) {
+    const more = () => tabs.classList.toggle('ws-pane-tabs-more', tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1);
+    if (tabs.scrollWidth > tabs.clientWidth) tabs.querySelector('.ws-dock-tab[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    more();
+    if (!tabs.dataset?.fade && tabs.addEventListener) {
+      tabs.dataset.fade = '1';
+      tabs.addEventListener('scroll', more, { passive: true });
+    }
+  }
+}
+
 export function attachDock(doc, {
   defs, layouts, render, toast = () => {}, announce = () => {}, dragging = () => {}, locked = () => false,
   nudge = () => toast('Layouts are locked', 'info'), pin = async () => {}, onToday = () => false,

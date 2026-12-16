@@ -13,7 +13,7 @@ import { today, drawnGrid, tileDefs } from './view-today.js';
 import { createTodayController, attachTodayDrag, newTodayView } from './today-controller.js';
 import { GRID, todayOf } from './today-grid.js';
 import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './dock-model.js';
-import { attachDock } from './dock-controller.js';
+import { attachDock, markTabOverflow } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
 import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread } from './view-inbox.js';
 import { markDone } from './inbox-done.js';
@@ -588,6 +588,7 @@ async function render() {
     }
   }
   placeDraftPopover();
+  markTabOverflow(root);
   syncLaneEdges(true);
   // Plugins' call slots follow the meeting the Meetings page shows (Echo's call page), told when
   // it changes.
@@ -3159,6 +3160,7 @@ document.addEventListener('mouseup', released, true);
 window.addEventListener('blur', released);
 document.addEventListener('dragstart', released, true);
 window.addEventListener('resize', placeDraftPopover);
+window.addEventListener('resize', () => markTabOverflow(root));
 window.addEventListener('resize', measureToday);
 window.addEventListener('resize', () => refitMailFrames(root));
 document.addEventListener('scroll', placeDraftPopover, true);
