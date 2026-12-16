@@ -16,7 +16,7 @@ import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './do
 import { attachDock } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
 import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread } from './view-inbox.js';
-import { createMessageTexts, frameHtml } from './message-text.js';
+import { createMessageTexts, frameHtml, textKey } from './message-text.js';
 import { fillMailFrames, refitMailFrames } from './mail-frame.js';
 import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
@@ -607,9 +607,11 @@ async function render() {
     meetingsUi.load().catch(fail);
   }
   if (state.route === 'settings' && state.settingsTab.startsWith('meetings-')) meetingsSettingsUi.load().catch(fail);
-  // The reader's Outlook messages come with their preview; their full text follows.
+  // The reader's Outlook messages come with their preview; their full text follows. The tab's
+  // first rows read ahead, so a message opened from them shows whole at once.
   const reading = inboxMessage(s);
-  if (reading && store) messageTexts.want(readerThread(s, reading));
+  if (reading && store) messageTexts.want(readerThread(s, reading), { first: true });
+  if (state.route === 'inbox' && store) messageTexts.want(filteredMessages(s, state).filter(m => m.data.lane === state.lane).slice(0, READ_AHEAD));
   lastDraftSignature = draftSignature(s);
   renderSheet();
   hideTip();
@@ -1303,7 +1305,15 @@ function drawMailFrames() {
   for (const key of failed) if (state.messageTexts[key]) state.messageTexts[key].htmlFailed = true;
   return failed.length > 0;
 }
-const messageTexts = createMessageTexts({ texts: state.messageTexts, query: (op, data) => store.query(op, data), render: () => render().catch(fail) });
+/** How many of the Inbox tab's first rows have their full text read before they are opened. */
+const READ_AHEAD = 15;
+/** Draws again for an answer the reader shows; one read ahead for the list waits until opened. */
+const showsText = key => {
+  const s = snap();
+  const reading = s && inboxMessage(s);
+  return !!reading && readerThread(s, reading).some(m => textKey(m) === key);
+};
+const messageTexts = createMessageTexts({ texts: state.messageTexts, query: (op, data) => store.query(op, data), render: key => { if (showsText(key)) render().catch(fail); } });
 const inboxMessage = s => (state.route === 'inbox' && state.selectedMessage ? s.records.find(r => r.kind === 'message' && r.id === state.selectedMessage) : null);
 
 /** What re-renders the open reply box even while the user types in it: its draft job and draft. */

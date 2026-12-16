@@ -36,7 +36,7 @@ export const frameHtml = (texts, key) => {
 /**
  * Asks native for the full texts the reader shows, `atOnce` at a time, writing each answer into
  * `texts` (`{state: 'loading' | 'ready' | 'none' | 'failed', text?}` by {@link textKey}) and
- * rendering again. A text is asked for once per session.
+ * calling `render(key)` with each answer's key. A text is asked for once per session.
  */
 export function createMessageTexts({ texts, query, render, atOnce = 3 }) {
   const queue = [];
@@ -54,19 +54,31 @@ export function createMessageTexts({ texts, query, render, atOnce = 3 }) {
         }, () => { texts[key] = { state: 'failed' }; })
         .finally(() => {
           running -= 1;
-          render();
+          render(key);
           pump();
         });
     }
   }
   return {
-    /** Asks for the full text of each of `messages` not asked for yet. */
-    want(messages) {
+    /**
+     * Asks for the full text of each of `messages` not asked for yet. `first`: they go ahead of
+     * those still waiting (the message being read before the list's rows read ahead).
+     */
+    want(messages, { first = false } = {}) {
+      const ahead = [];
       for (const m of messages) {
-        if (!wantsFullText(m) || texts[textKey(m)]) continue;
-        texts[textKey(m)] = { state: 'loading' };
-        queue.push(m);
+        if (!wantsFullText(m)) continue;
+        const key = textKey(m);
+        if (texts[key]) {
+          // Still waiting: a message being read moves to the front.
+          const at = first ? queue.findIndex(x => textKey(x) === key) : -1;
+          if (at >= 0) ahead.push(...queue.splice(at, 1));
+          continue;
+        }
+        texts[key] = { state: 'loading' };
+        (first ? ahead : queue).push(m);
       }
+      queue.unshift(...ahead);
       pump();
     },
   };

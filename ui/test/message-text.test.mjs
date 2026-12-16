@@ -40,6 +40,31 @@ test('the full text of an Outlook message is asked for once, and a changed messa
   assert.equal(asked.length, 2, 'a changed message is read again');
 });
 
+test('the message being read goes ahead of the rows read ahead, and each answer names its message', async () => {
+  const texts = {};
+  const pending = [];
+  const rendered = [];
+  const loader = createMessageTexts({
+    texts, atOnce: 1,
+    query: (_op, data) => new Promise(resolve => pending.push({ id: data.sourceId, resolve })),
+    render: key => rendered.push(key),
+  });
+  loader.want(['r1', 'r2', 'r3'].map(id => mail(id)));
+  assert.deepEqual(pending.map(p => p.id), ['r1']);
+  loader.want([mail('r3'), mail('open')], { first: true });
+  pending[0].resolve({ text: 'one' });
+  await settle();
+  assert.deepEqual(pending.map(p => p.id), ['r1', 'r3'], 'a waiting row being read moves to the front');
+  pending[1].resolve({ text: 'three' });
+  await settle();
+  assert.deepEqual(pending.map(p => p.id), ['r1', 'r3', 'open']);
+  assert.deepEqual(rendered, [textKey(mail('r1')), textKey(mail('r3'))]);
+});
+
+test('the message frame draws text smoothed like the app, not heavier', () => {
+  assert.match(mailDocument('<p>Hi</p>', {}), /-webkit-font-smoothing:antialiased/);
+});
+
 test('a failed read keeps the preview with a note, and reads go a few at a time', async () => {
   const texts = {};
   const pending = [];

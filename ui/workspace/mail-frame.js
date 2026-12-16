@@ -64,7 +64,7 @@ html.dark a,html.dark a *{color:${css(look.link) || '#7FB6FF'}!important}` : '';
     + `<meta http-equiv="Content-Security-Policy" content="${MAIL_FRAME_CSP}"><meta name="referrer" content="no-referrer">`
     + `<style>${look.fontUrl ? `@font-face{font-family:Geist;src:url("${css(look.fontUrl).replace(/"/g, '')}") format('truetype');font-weight:100 900}` : ''}
 html{overflow-x:auto;overflow-y:hidden;color-scheme:${look.dark ? 'dark' : 'light'}}
-html,body{margin:0;padding:0;background:transparent}
+html,body{margin:0;padding:0;background:transparent;-webkit-font-smoothing:antialiased}
 body{font-family:${css(look.font) || 'Arial, Helvetica, sans-serif'};font-size:14px;line-height:22px;color:${css(look.color) || 'inherit'};overflow-wrap:anywhere}
 p{margin:0}
 a{color:${css(look.link) || '#007AFF'}}
