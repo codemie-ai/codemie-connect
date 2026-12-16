@@ -1765,3 +1765,12 @@ test('no tab of the hub carries an address the window could follow', () => {
   const ui = { digest: { data: digest }, pack: { data: pack }, inspector: { eventId: 'act-jordan-1', answer: inspect }, runs: { items: automationContract().runsPage.first.runs, next: null } };
   for (const [tab] of AUTOMATION_TABS) assert.doesNotMatch(panel(s, tab, ui), /<a\s[^>]*href=/i, tab);
 });
+
+test('read_summary_uses_the_records_day_counts', () => {
+  const draft = draftFromAutomation(v2(WORKFLOWS.mail, { read: { ...READ_OFF, mailFromSenderDays: 30, tasksCompletedDays: 14 } }));
+  const html = unescape(automationEditor(draft, { zone: 'UTC', ai: AI, editor: newEditorState() }));
+  const summary = stepOf(html, 'read').match(/<span class="ws-auto-step-what">([^<]*)<\/span>/)?.[1] || '';
+  assert.match(summary, /The sender’s mail from the last 30 days/);
+  assert.doesNotMatch(summary, /last 7 days/);
+  assert.match(summary, /Tasks completed in the last 14 days/);
+});

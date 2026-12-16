@@ -1987,9 +1987,16 @@ export function triggerContext(draft) {
   return match === 'Everything it sees' ? when : `${when} · ${match}`;
 }
 
+/** A read box's label and hint, with the draft's own day counts where the box has one. */
+function readLabel(draft, key) {
+  if (key === 'senderMail') return [`The sender’s mail from the last ${draft.senderDays || 7} days`, READS.senderMail[1]];
+  if (key === 'tasksCompleted') return [draft.completedDays && draft.completedDays !== 7 ? `Tasks completed in the last ${draft.completedDays} days` : READS.tasksCompleted[0], READS.tasksCompleted[1]];
+  return READS[key];
+}
+
 function readSummary(draft, event) {
   const applies = key => (key !== 'triggerConversation' || !!event) && (key !== 'senderMail' || MESSAGE_EVENTS.has(event));
-  const parts = READ_KEYS.filter(key => draft.read?.[key] && applies(key)).map(key => READS[key][0]);
+  const parts = READ_KEYS.filter(key => draft.read?.[key] && applies(key)).map(key => readLabel(draft, key)[0]);
   const chats = (draft.chats || []).length;
   const folders = (draft.extraRefDirs || []).length;
   if (chats) parts.push(plural(chats, 'Teams chat'));
@@ -2144,8 +2151,6 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
     message_flagged: ['Only from (optional)', 'Addresses, domains or Teams names. Leave it empty for every flagged message.', 'name@example.com, Ann Lee'],
   }[event] || ['From', '', ''];
   const triggerLabel = FAMILY_OF[event] === 'meeting' ? READS.meeting : event === 'task_overdue' ? READS.task : READS.triggerConversation;
-  const senderLabel = [`The sender’s mail from the last ${draft.senderDays || 7} days`, READS.senderMail[1]];
-  const completedLabel = [draft.completedDays && draft.completedDays !== 7 ? `Tasks completed in the last ${draft.completedDays} days` : READS.tasksCompleted[0], READS.tasksCompleted[1]];
   const scopes = SCOPES[event];
   const count = draft.prompt.length;
   const step = (key, options) => stepCard(key, { editor, error, ...options });
@@ -2193,7 +2198,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
       <p class="ws-muted ws-hint ws-auto-privacy">${icon('lock')}<span>Claude reads only what you tick. Each run sends it to ${e(provider)}.</span></p>
       <div class="ws-auto-reads">
         ${readBox('triggerConversation', !!event, triggerLabel)}
-        ${readBox('senderMail', message, senderLabel)}
+        ${readBox('senderMail', message, readLabel(draft, 'senderMail'))}
         ${readBox('calendarToday')}
         ${readBox('calendarWeek')}
         ${readBox('calendarPrep')}
@@ -2202,7 +2207,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
         ${readBox('overnightMessages')}
         ${readBox('commitmentsNotes')}
         ${readBox('tasksDue')}
-        ${readBox('tasksCompleted', true, completedLabel)}
+        ${readBox('tasksCompleted', true, readLabel(draft, 'tasksCompleted'))}
         ${readBox('twinActivity')}
         ${readBox('knowledgeVault')}
       </div>
