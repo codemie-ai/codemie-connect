@@ -1,5 +1,5 @@
 {
-  "_comment": "Records that the Inbox needs-you count must agree on: attentionMessages (ui/workspace/selectors.js) and inbox::attention_count (src-tauri). Counted: critical-open, reply-mail, reply-snooze-ended, chat-a, chat-b (its critical), chat:empty-e, chat:empty-f.",
+  "_comment": "Records that the Inbox needs-you count must agree on: attentionMessages (ui/workspace/selectors.js) and inbox::attention_count (src-tauri). Counted: critical-open, reply-mail, reply-snooze-ended, chat-a, chat-b (its critical), chat:empty-e, chat:empty-f. Not counted: your own messages (isMine) and threads you answered last (threadAnswered).",
   "records": [
     {
       "id": "critical-open",
@@ -267,6 +267,54 @@
         "lane": "waiting",
         "at": 116,
         "text": "Hello"
+      }
+    },
+    {
+      "id": "reply-mine",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:reply-mine",
+      "revision": "rev-reply-mine",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "reply",
+        "at": 117,
+        "text": "Hello",
+        "isMine": true
+      }
+    },
+    {
+      "id": "reply-answered",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:reply-answered",
+      "revision": "rev-reply-answered",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "reply",
+        "at": 118,
+        "text": "Hello",
+        "threadAnswered": true
+      }
+    },
+    {
+      "id": "critical-answered",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:critical-answered",
+      "revision": "rev-critical-answered",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "critical",
+        "at": 119,
+        "text": "Hello",
+        "threadAnswered": true
       }
     },
     {

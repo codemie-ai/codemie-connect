@@ -2525,7 +2525,12 @@ async function handle(action, el, ev) {
     case 'message-archive': {
       const m = getRecord('message', id);
       const restore = m?.data.lifecycle === 'archived';
-      await decideRow(id, { action: restore ? 'restore' : 'archive' });
+      // Native marks the message's whole thread done (or back), so one request covers the row.
+      try {
+        await store.mutate('inbox_decision', { id, action: restore ? 'restore' : 'archive' });
+      } finally {
+        if (!modalOpen()) await render();
+      }
       return toast(restore ? 'Moved back to the Inbox.' : 'Marked done.', 'success');
     }
     // Every message the tab shows, archived in one write; Undo restores exactly what changed.

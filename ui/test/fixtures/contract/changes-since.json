@@ -179,6 +179,7 @@
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "Can you review the Q3 budget?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -211,6 +212,7 @@
             "responseSourceId": "m4",
             "snoozedUntil": null,
             "text": "Sure, which version?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -243,6 +245,7 @@
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "The one from Monday.",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -275,6 +278,7 @@
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "Any news?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -575,6 +579,7 @@
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "Can you review the Q3 budget?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -607,6 +612,7 @@
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "Sure, which version?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -639,6 +645,7 @@
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "The one from Monday.",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -922,6 +929,7 @@
           "responseSourceId": null,
           "snoozedUntil": null,
           "text": "Any news?",
+          "threadAnswered": false,
           "title": "Q3 budget",
           "to": [
             {
@@ -954,6 +962,7 @@
           "responseSourceId": null,
           "snoozedUntil": null,
           "text": "Can you review the Q3 budget?",
+          "threadAnswered": false,
           "title": "Q3 budget",
           "to": [
             {
@@ -986,6 +995,7 @@
           "responseSourceId": "m4",
           "snoozedUntil": null,
           "text": "Sure, which version?",
+          "threadAnswered": false,
           "title": "Q3 budget",
           "to": [
             {
@@ -1018,6 +1028,7 @@
           "responseSourceId": null,
           "snoozedUntil": null,
           "text": "The one from Monday.",
+          "threadAnswered": false,
           "title": "Q3 budget",
           "to": [
             {

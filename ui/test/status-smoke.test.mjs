@@ -44,11 +44,11 @@ test('the first sync is over once a sync that started with the run finished', ()
 test('the counts are what Today and Inbox show, and carry no message text', () => {
   const s = snapshot();
   const c = counts(s, { nowMs: NOW });
-  // One row per Teams chat: Jordan's two messages are one reply.
-  assert.deepEqual(c.inbox, { reply: 4, critical: 1, waiting: 0, fyi: 4, low: 1, decisions: 0 });
+  // One row per Teams chat: Jordan's two messages are one reply. Your own mail is no row.
+  assert.deepEqual(c.inbox, { reply: 4, critical: 1, waiting: 0, fyi: 3, low: 1, decisions: 0 });
   assert.equal(c.needsReply, 4);
   assert.equal(c.critical, 1);
-  assert.deepEqual(c.messages, { mail: 8, chat: 3 });
+  assert.deepEqual(c.messages, { mail: 7, chat: 3 });
   assert.equal(c.todayEvents.allDay, 1);
   assert.ok(c.todayEvents.timed >= 4);
   assert.deepEqual(c.automations, { total: 0, on: 0 });

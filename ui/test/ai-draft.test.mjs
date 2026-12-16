@@ -76,8 +76,7 @@ test('reply_box_offers_draft_with_ai_or_set_up_claude', () => {
   assert.match(unknown, /data-action="ai-draft-options"/, 'offered until detection says nothing is ready');
 
   const own = view(s, { lane: 'fyi', selectedMessage: 'm-thread-mine' });
-  assert.match(own, /data-message-id="m-thread-mine"/);
-  assert.match(own, /data-action="ai-draft-options"/, 'your own mail is followed up');
+  assert.doesNotMatch(own, /data-message-id="m-thread-mine"/, 'your own mail is no Inbox row, so it never opens');
 
   const opts = { ...defaultOptions('chat'), intent: 'propose_times', tone: 'friendly', includeFreeTimes: true };
   // The panel opens on one box; the options wait behind More options, summed up in a line.
@@ -464,9 +463,8 @@ test('the reading pane shows the Reply Twin rule of the conversation as a pill w
   ruleRecord(s, 'rule-dm-jordan').data.playbook = '<img src=x onerror=alert(1)>';
   assert.doesNotMatch(pillOf(view(s)), /<img/);
   assert.match(pillOf(view(s)), /&lt;img src=x/);
-  // Your own Outlook mail is not answered: no pill.
+  // Your own Outlook mail is not answered, nor an Inbox row: no pill.
   assert.equal(pillOf(view(s, { lane: 'fyi', selectedMessage: 'm-thread-mine' })), '');
-  assert.match(view(s, { lane: 'fyi', selectedMessage: 'm-thread-mine' }), /data-message-id="m-thread-mine"/);
 });
 
 test('Outlook mail to several people offers Reply all in the composer, as native would choose it', () => {
@@ -501,22 +499,12 @@ test('Outlook mail to several people offers Reply all in the composer, as native
   assert.equal(choice(mail()), '');
 });
 
-test('your own Outlook mail is followed up: Draft with AI, no Reply all choice, sent to its To and Cc without you', () => {
+test('your own Outlook mail is no Inbox row, so no follow-up box opens; a message sent to you gets a reply', () => {
   const s = snapshot();
   s.connection.enabled.push('mail_send');
-  const m = message(s, 'm-thread-mine');
-  m.data.to = [{ emailAddress: { name: 'Priya Natarajan', address: 'priya.n@example.test' } }];
-  m.data.cc = [{ emailAddress: { name: 'Sam <Okafor>', address: 'sam.okafor@example.test' } }, { emailAddress: { name: 'Taylor Morgan', address: s.connection.email.toUpperCase() } }];
   const html = view(s, { lane: 'fyi', selectedMessage: 'm-thread-mine' });
-  const head = html.match(/<div class="ws-reply-head">[^]*?<\/div>/)?.[0] || '';
-  assert.match(head, />Your follow-up</);
-  assert.match(head, /data-action="ai-draft-options"/);
-  assert.doesNotMatch(html, /data-action="inbox-reply-all"/, 'who it goes to is fixed');
-  assert.match(html, /placeholder="Write a follow-up…"/);
-  assert.match(html, /<p class="ws-muted ws-hint">Goes to Priya Natarajan, Sam &lt;Okafor&gt;<\/p>/, 'escaped, never to you');
-  // Without Send allowed there is nobody it goes to from here: no line.
-  s.connection.enabled = s.connection.enabled.filter(c => c !== 'mail_send');
-  assert.doesNotMatch(view(s, { lane: 'fyi', selectedMessage: 'm-thread-mine' }), />Goes to /);
+  assert.doesNotMatch(html, /data-message-id="m-thread-mine"/);
+  assert.doesNotMatch(html, />Your follow-up</);
   // A message someone sent you stays a reply.
   s.connection.enabled.push('mail_send');
   const inbound = view(s, { selectedMessage: 'm-reply-1' });
@@ -716,9 +704,9 @@ test('today_draft_reply_opens_inbox_and_starts_draft', () => {
   assert.ok(actions.some(a => /data-id="m-reply-1"/.test(a) && /data-key="m-reply-1"/.test(a)));
   assert.match(html, /data-action="draft-reply"[^>]*aria-label="Draft reply to Jordan Lee"/, 'the accessible name contains the visible label');
   assert.equal((today(s, ctx({ status: 'ready', ...aiStatus('none') })).match(/data-action="draft-reply"/g) || []).length, 0, 'not offered when no Claude is ready');
-  // Your own Outlook message is offered a follow-up, named as one.
+  // Your own Outlook message is not something that needs you: no row, so no Draft reply.
   message(s, 'm-reply-1').data.isMine = true;
-  assert.match(today(s, ctx({ status: 'ready', ...aiStatus('both') })), /data-action="draft-reply" data-id="m-reply-1"[^>]*aria-label="Draft a follow-up"/);
+  assert.doesNotMatch(today(s, ctx({ status: 'ready', ...aiStatus('both') })), /data-action="draft-reply" data-id="m-reply-1"/);
   message(s, 'm-reply-1').data.isMine = false;
 
   const remembered = readOptions('{"intent":"propose_times","tone":"friendly","length":"short","includeFreeTimes":true}', 'chat');

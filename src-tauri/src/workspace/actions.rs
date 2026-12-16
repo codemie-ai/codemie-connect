@@ -136,6 +136,38 @@ fn forget_sent_drafts(
     Ok(())
 }
 
+/// A reply that went out answers its conversation: every message of the source's thread is
+/// marked done in the workspace it was sent from, as Done on one of them does.
+fn mark_answered_thread_done(
+    r: &mut repository::Repository,
+    c: &Connection,
+    wid: &str,
+    action: &Record,
+) -> Result<()> {
+    if !matches!(
+        action.data["kind"].as_str(),
+        Some("mail_reply" | "chat_reply" | "channel_reply")
+    ) {
+        return Ok(());
+    }
+    let Some(sid) = action.data["sourceId"].as_str() else {
+        return Ok(());
+    };
+    let w = r.workspace(wid)?;
+    let mut items = r.account_workspace_records(&c.id, wid)?;
+    super::inbox::project_all(r, &w, Some(c), &mut items)?;
+    let Some(source) = items.iter().find(|m| m.kind == "message" && m.id == sid) else {
+        return Ok(());
+    };
+    let mut done = std::collections::HashSet::new();
+    let writes =
+        super::thread_lifecycle(&items, source, c, &w, &"archived".into(), false, &mut done);
+    if !writes.is_empty() {
+        r.put_records(&writes)?;
+    }
+    Ok(())
+}
+
 /// What an action whose request may have reached Microsoft says.
 const MAYBE_SENT: &str = "The request may have reached Microsoft. Check Outlook or Teams before preparing another action; this action will not retry automatically.";
 
@@ -686,6 +718,13 @@ impl Core {
         ) {
             if let Err(e) = forget_sent_drafts(&mut r, &c, &wid, &action) {
                 log::warn!("Send {}: its draft was kept: {}", action.id, e.message);
+            }
+            if let Err(e) = mark_answered_thread_done(&mut r, &c, &wid, &action) {
+                log::warn!(
+                    "Send {}: its thread was not marked done: {}",
+                    action.id,
+                    e.message
+                );
             }
         }
         action.updated_at = now();
@@ -1511,6 +1550,117 @@ mod tests {
         let drift = settled(&core, &c, &prepared).await;
         assert_eq!(drift.data["state"], "rejected");
         assert_eq!(core.sent_graph_posts().len(), 1, "nothing more was sent");
+    }
+
+    /// A reply that went out answers its conversation: Connect marks the whole thread done. One
+    /// that was not sent marks nothing.
+    #[tokio::test]
+    async fn a_reply_that_went_out_marks_its_thread_done_and_one_that_did_not_marks_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        let read = |provider: &str| {
+            graph::endpoint(&format!(
+                "/me/messages/{provider}?$select=id,subject,from,replyTo,changeKey"
+            ))
+        };
+        let sam = json!({"emailAddress": {"name": "Sam Park", "address": "sam@example.test"}});
+        let message = |provider: &str| json!({"id": provider, "subject": "Rollout", "from": sam, "replyTo": [], "changeKey": "ck-1"});
+        fake_graph.answer(&read("prov-in"), message("prov-in"));
+        fake_graph.answer(&read("prov-moved"), message("prov-moved"));
+        let core = crate::workspace::test_core_with_graph(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake_graph.clone(),
+        );
+        let c = Connection {
+            id: "conn-1".into(),
+            account_key: "acct-1".into(),
+            display_name: "Alex Taylor".into(),
+            email: "me@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec!["Mail.Read".into(), "Mail.Send".into()],
+            enabled: vec!["mail".into(), "mail_send".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        {
+            let mut r = core.repo().unwrap();
+            r.save_connection(&c).unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = Some(c.id.clone());
+            r.settings_update(&s).unwrap();
+            r.auto_bind(&c.id).unwrap();
+            for (id, provider, conversation, at) in [
+                ("in-0", "prov-old", "conv-r", 90),
+                ("in-1", "prov-in", "conv-r", 100),
+                ("other", "prov-other", "conv-o", 95),
+                ("moved", "prov-moved", "conv-m", 80),
+                ("moved-0", "prov-moved-0", "conv-m", 70),
+            ] {
+                r.put_record(&Record {
+                    id: id.into(),
+                    kind: "message".into(),
+                    connection_id: Some(c.id.clone()),
+                    workspace_id: None,
+                    source: "mail:inbox".into(),
+                    revision: "rev-1".into(),
+                    updated_at: at,
+                    data: json!({"providerId": provider, "channel": "mail", "isMine": false,
+                        "from": "Sam Park", "fromAddress": "sam@example.test", "at": at,
+                        "conversationId": conversation, "title": "Rollout", "text": "Can you check?"}),
+                })
+                .unwrap();
+            }
+        }
+        let lifecycle = |id: &str| {
+            core.repo()
+                .unwrap()
+                .record("decision", id, Some(&c.id), Some("personal"))
+                .ok()
+                .map(|d| d.data["lifecycle"].clone())
+        };
+        let send = |source: &str| {
+            let core = core.clone();
+            let source = source.to_string();
+            async move {
+                core.request(crate::workspace::ai::tests::mutation(
+                    &core,
+                    Operation::ActionPrepare,
+                    json!({"kind": "mail_reply", "sourceId": source, "body": "Done."}),
+                ))
+                .await
+                .unwrap()
+            }
+        };
+        let confirm = |prepared: &Value| {
+            crate::workspace::ai::tests::mutation(
+                &core,
+                Operation::ActionConfirm,
+                json!({"actionId": prepared["actionId"], "nonce": prepared["nonce"]}),
+            )
+        };
+
+        // Refused at Send (the message changed since the review): nothing is marked done.
+        let prepared = send("moved").await;
+        let mut moved = message("prov-moved");
+        moved["changeKey"] = "ck-2".into();
+        fake_graph.answer(&read("prov-moved"), moved);
+        core.request(confirm(&prepared)).await.unwrap();
+        let refused = settled(&core, &c, &prepared).await;
+        assert_eq!(refused.data["state"], "rejected");
+        assert_eq!((lifecycle("moved"), lifecycle("moved-0")), (None, None));
+
+        // Sent: every message of its conversation is done, and only those.
+        let prepared = send("in-1").await;
+        core.request(confirm(&prepared)).await.unwrap();
+        let sent = settled(&core, &c, &prepared).await;
+        assert_eq!(sent.data["state"], "accepted", "{}", sent.data["message"]);
+        assert_eq!(lifecycle("in-1"), Some(json!("archived")));
+        assert_eq!(lifecycle("in-0"), Some(json!("archived")));
+        assert_eq!(lifecycle("other"), None);
     }
 
     /// Following up your own message, a mention of someone not on it joins its To.

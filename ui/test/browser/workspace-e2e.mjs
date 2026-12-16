@@ -229,6 +229,8 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
   const emit = name => setTimeout(() => (listeners[name] || []).forEach(fn => fn({ payload: {} })), 10);
   const active = wid => s.workspaces.find(w => w.id === (wid || s.settings.activeWorkspace));
   const find = (kind, id) => s.records.find(r => r.kind === kind && r.id === id);
+  // A message's thread (native `inbox::thread_key`): its conversation, or the message alone.
+  const thread = m => (m.data.conversationId ? s.records.filter(r => r.kind === 'message' && r.data.conversationId === m.data.conversationId) : [m]);
   const fail = (code, message, cls) => { throw cls ? { code, message, class: cls } : { code, message }; };
   // A refused field, as WorkspaceError carries it (`field`), so the UI can show it there.
   const refuse = (field, message) => { throw { code: 'validation', message, field }; };
@@ -369,8 +371,9 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     inbox_decision: d => {
       const m = find('message', d.id);
       if (d.action === 'lane') m.data.lane = d.lane;
-      if (d.action === 'archive') m.data.lifecycle = 'archived';
-      if (d.action === 'restore') m.data.lifecycle = 'open';
+      // As native: Done and Restore apply to the message's whole thread.
+      if (d.action === 'archive') for (const x of thread(m)) x.data.lifecycle = 'archived';
+      if (d.action === 'restore') for (const x of thread(m)) x.data.lifecycle = 'open';
       if (d.action === 'snooze') m.data.snoozedUntil = d.until;
       if (d.action === 'acknowledge' || d.acknowledge) m.data.acknowledgedAt = now();
       return { saved: true };
@@ -382,10 +385,18 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       const target = d.action === 'archive' ? 'archived' : 'open';
       for (const id of new Set(d.ids)) {
         const m = find('message', id);
-        if (!m) skipped.push({ id, code: 'not_found' });
-        else if (d.action === 'archive' && m.data.lane === 'critical') skipped.push({ id, code: 'review_required' });
-        else if ((m.data.lifecycle || 'open') === target) skipped.push({ id, code: 'unchanged' });
-        else { m.data.lifecycle = target; changed.push(id); }
+        if (!m) { skipped.push({ id, code: 'not_found' }); continue; }
+        if (d.action === 'archive' && m.data.lane === 'critical') { skipped.push({ id, code: 'review_required' }); continue; }
+        if (!changed.includes(id)) {
+          if ((m.data.lifecycle || 'open') === target) skipped.push({ id, code: 'unchanged' });
+          else { m.data.lifecycle = target; changed.push(id); }
+        }
+        // The rest of its thread, critical messages left for their review.
+        for (const x of thread(m)) {
+          if (changed.includes(x.id) || (x.data.lifecycle || 'open') === target || (d.action === 'archive' && x.data.lane === 'critical')) continue;
+          x.data.lifecycle = target;
+          changed.push(x.id);
+        }
       }
       return { changed, skipped };
     },

@@ -19,11 +19,16 @@ export const LANES = [
 ];
 export const laneLabel = lane => LANES.find(([key]) => key === lane)?.[1] || 'Inbox';
 
+/**
+ * The messages Inbox lists, newest first. A conversation is the unit: your own messages are never
+ * rows (the conversation view still shows them), and a thread whose newest message is yours
+ * (`threadAnswered`, set by native's projection) leaves the open lanes until someone writes again.
+ */
 export function visibleMessages(s, { archived = false, snoozed = false } = {}) {
   const now = Date.now() / 1000;
   return records(s, 'message')
-    .filter(r => !r.data.deleted
-      && (archived ? r.data.lifecycle === 'archived' : r.data.lifecycle !== 'archived')
+    .filter(r => !r.data.deleted && !r.data.isMine
+      && (archived ? r.data.lifecycle === 'archived' : r.data.lifecycle !== 'archived' && !r.data.threadAnswered)
       && (snoozed || !(r.data.snoozedUntil > now)))
     .sort((a, b) => (b.data.at || 0) - (a.data.at || 0));
 }

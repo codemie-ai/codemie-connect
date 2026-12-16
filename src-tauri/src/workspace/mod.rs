@@ -2208,17 +2208,19 @@ impl Core {
         let (w, c) = self.active_workspace(req, true)?;
         let c = c.ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft."))?;
         let rid = required(&req.data, "id", 2000)?;
-        let source = {
+        let items = {
             let r = self.repo()?;
             let mut items = r.account_workspace_records(&c.id, &w.id)?;
             inbox::project(&r, &w, Some(&c), &mut items)?;
             items
-                .into_iter()
-                .find(|r| r.kind == "message" && r.id == rid)
-                .ok_or_else(|| {
-                    WorkspaceError::new("not_found", "Inbox item is no longer available.")
-                })?
         };
+        let source = items
+            .iter()
+            .find(|r| r.kind == "message" && r.id == rid)
+            .cloned()
+            .ok_or_else(|| {
+                WorkspaceError::new("not_found", "Inbox item is no longer available.")
+            })?;
         inbox_source_check(&source, &c, &w)?;
         let action = required(&req.data, "action", 30)?;
         let existing = self
@@ -2284,6 +2286,22 @@ impl Core {
                 ))
             }
         }
+        // Done, and its undo, apply to the whole thread: no message of it is left in the Inbox.
+        let siblings = match action {
+            "archive" | "restore" => {
+                let mut done = std::collections::HashSet::from([rid.to_string()]);
+                thread_lifecycle(
+                    &items,
+                    &source,
+                    &c,
+                    &w,
+                    &data["lifecycle"],
+                    false,
+                    &mut done,
+                )
+            }
+            _ => Vec::new(),
+        };
         let r = Record {
             id: rid.into(),
             kind: "decision".into(),
@@ -2294,7 +2312,9 @@ impl Core {
             updated_at: now(),
             data,
         };
-        self.repo()?.put_record(&r)?;
+        let mut writes = vec![r];
+        writes.extend(siblings);
+        self.repo()?.put_records(&writes)?;
         if action == "acknowledge" || req.data["acknowledge"].as_bool() == Some(true) {
             self.acknowledge_incident(&c.id, source.data["incidentId"].as_str().unwrap_or(rid))?;
         }
@@ -2346,6 +2366,8 @@ impl Core {
             .map(|r| (r.id.as_str(), r))
             .collect();
         let (mut changed, mut skipped, mut writes) = (Vec::new(), Vec::new(), Vec::new());
+        // Every id the request has written, so a thread asked for twice is written once.
+        let mut done = std::collections::HashSet::new();
         for rid in ids_in_order {
             let Some(source) = messages.get(rid) else {
                 skipped.push(json!({"id":rid,"code":"not_found"}));
@@ -2359,25 +2381,41 @@ impl Core {
                 skipped.push(json!({"id":rid,"code":"review_required"}));
                 continue;
             }
-            let mut data = decisions.get(rid).map(|r| r.data.clone()).unwrap_or_else(
-                || json!({"lane":null,"lifecycle":"open","snoozedUntil":null,"sourceRevision":source.revision}),
-            );
-            if data["lifecycle"] == lifecycle {
-                skipped.push(json!({"id":rid,"code":"unchanged"}));
-                continue;
+            if !done.contains(rid) {
+                let mut data = decisions.get(rid).map(|r| r.data.clone()).unwrap_or_else(
+                    || json!({"lane":null,"lifecycle":"open","snoozedUntil":null,"sourceRevision":source.revision}),
+                );
+                if data["lifecycle"] == lifecycle {
+                    skipped.push(json!({"id":rid,"code":"unchanged"}));
+                } else {
+                    data["lifecycle"] = lifecycle.into();
+                    writes.push(Record {
+                        id: rid.into(),
+                        kind: "decision".into(),
+                        connection_id: Some(c.id.clone()),
+                        workspace_id: Some(w.id.clone()),
+                        source: source.source.clone(),
+                        revision: id(),
+                        updated_at: now(),
+                        data,
+                    });
+                    changed.push(rid.to_string());
+                }
+                done.insert(rid.to_string());
             }
-            data["lifecycle"] = lifecycle.into();
-            writes.push(Record {
-                id: rid.into(),
-                kind: "decision".into(),
-                connection_id: Some(c.id.clone()),
-                workspace_id: Some(w.id.clone()),
-                source: source.source.clone(),
-                revision: id(),
-                updated_at: now(),
-                data,
-            });
-            changed.push(rid.to_string());
+            // The rest of its thread, as Done on one message does; critical ones keep their review.
+            for sibling in thread_lifecycle(
+                &items,
+                source,
+                &c,
+                &w,
+                &Value::from(lifecycle),
+                true,
+                &mut done,
+            ) {
+                changed.push(sibling.id.clone());
+                writes.push(sibling);
+            }
         }
         if !writes.is_empty() {
             repo.put_records(&writes)?;
@@ -3508,6 +3546,57 @@ fn set_tray_icon(
 #[cfg(any(test, feature = "test-support"))]
 use std::path::Path;
 
+/// The `decision` writes that give the other messages of `source`'s thread
+/// ([`inbox::thread_key`]) in `items` (projected) the lifecycle `lifecycle` (`archived` or
+/// `open`), each keeping the rest of its decision: Done, and its undo, apply to a whole
+/// conversation. Left out: messages already written (`done`, which gains the ones returned),
+/// not selected, already there, and with `keep_critical`, critical ones being archived.
+fn thread_lifecycle(
+    items: &[Record],
+    source: &Record,
+    c: &Connection,
+    w: &Workspace,
+    lifecycle: &Value,
+    keep_critical: bool,
+    done: &mut std::collections::HashSet<String>,
+) -> Vec<Record> {
+    let thread = inbox::thread_key(source);
+    let archive = lifecycle == "archived";
+    let siblings: Vec<&Record> = items
+        .iter()
+        .filter(|m| {
+            m.kind == "message"
+                && !done.contains(&m.id)
+                && inbox::thread_key(m) == thread
+                && inbox_source_check(m, c, w).is_ok()
+                && (m.data["lifecycle"] == "archived") != archive
+                && !(archive && keep_critical && m.data["lane"] == "critical")
+        })
+        .collect();
+    siblings
+        .into_iter()
+        .map(|m| {
+            done.insert(m.id.clone());
+            let mut data = items
+                .iter()
+                .find(|d| d.kind == "decision" && d.id == m.id)
+                .map(|d| d.data.clone())
+                .unwrap_or_else(|| json!({"lane":null,"lifecycle":"open","snoozedUntil":null,"sourceRevision":m.revision}));
+            data["lifecycle"] = lifecycle.clone();
+            Record {
+                id: m.id.clone(),
+                kind: "decision".into(),
+                connection_id: Some(c.id.clone()),
+                workspace_id: Some(w.id.clone()),
+                source: m.source.clone(),
+                revision: id(),
+                updated_at: now(),
+                data,
+            }
+        })
+        .collect()
+}
+
 /// Whether an Inbox message's source is permitted for the account and selected in the
 /// workspace; `permission_required` when not.
 fn inbox_source_check(source: &Record, c: &Connection, w: &Workspace) -> Result<()> {
@@ -4576,6 +4665,125 @@ mod tests {
             assert_eq!(err.code, "validation", "{action}");
         }
         assert_eq!(lifecycle(&core, "m-1"), None);
+    }
+
+    /// [`bulk_core`] plus a thread `conv-t`: Sam's `t-1`, your reply `t-2`, Sam's `t-3` and a
+    /// critical `t-crit`.
+    fn thread_core(dir: &Path) -> Arc<Core> {
+        let core = bulk_core(dir);
+        let mut r = core.repo().unwrap();
+        for (id, at, mine) in [
+            ("t-1", 300, false),
+            ("t-2", 310, true),
+            ("t-3", 320, false),
+            ("t-crit", 290, false),
+        ] {
+            r.put_record(&Record {
+                id: id.into(),
+                kind: "message".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: None,
+                source: "mail:inbox".into(),
+                revision: "1".into(),
+                updated_at: at,
+                data: json!({"channel":"mail","title":"Q3 budget","text":"Numbers attached","from":"Sam Park","fromId":"u-2","isMine":mine,"at":at,"conversationId":"conv-t"}),
+            })
+            .unwrap();
+        }
+        r.put_record(&Record {
+            id: "t-crit".into(),
+            kind: "decision".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: Some("personal".into()),
+            source: "mail:inbox".into(),
+            revision: "1".into(),
+            updated_at: 150,
+            data: json!({"lane":"critical","lifecycle":"open","snoozedUntil":null}),
+        })
+        .unwrap();
+        drop(r);
+        core
+    }
+
+    async fn decide(core: &Arc<Core>, id: &str, action: &str) -> Result<Value> {
+        core.request(mutation(
+            core,
+            Operation::InboxDecision,
+            json!({"id": id, "action": action}),
+        ))
+        .await
+    }
+
+    fn lifecycles(core: &Core, ids: &[&str]) -> Vec<Option<String>> {
+        ids.iter().map(|id| lifecycle(core, id)).collect()
+    }
+
+    #[tokio::test]
+    async fn marking_a_message_done_marks_its_whole_thread_done_and_restore_brings_it_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = thread_core(dir.path());
+        let thread = ["t-1", "t-2", "t-3", "t-crit"];
+        decide(&core, "t-3", "archive").await.unwrap();
+        assert_eq!(
+            lifecycles(&core, &thread),
+            vec![Some("archived".to_string()); 4]
+        );
+        assert_eq!(lifecycle(&core, "m-1"), None, "another thread stays");
+        // The critical one keeps its lane: only its lifecycle changed.
+        let crit = core
+            .repo()
+            .unwrap()
+            .record("decision", "t-crit", Some("acct"), Some("personal"))
+            .unwrap();
+        assert_eq!(crit.data["lane"], "critical");
+        decide(&core, "t-1", "restore").await.unwrap();
+        assert_eq!(
+            lifecycles(&core, &thread),
+            vec![Some("open".to_string()); 4]
+        );
+        // Another conversation is another thread.
+        decide(&core, "m-2", "archive").await.unwrap();
+        assert_eq!(lifecycle(&core, "m-2").as_deref(), Some("archived"));
+        assert_eq!(
+            lifecycles(&core, &["m-1", "m-3", "t-1"]),
+            vec![None, None, Some("open".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn mark_all_done_marks_each_rows_thread_done_and_undo_restores_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = thread_core(dir.path());
+        let reply = bulk(&core, &["t-3", "t-1", "m-1"], "archive")
+            .await
+            .unwrap();
+        let mut changed: Vec<&str> = reply["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(changed[0], "t-3", "the asked-for message first");
+        changed.sort();
+        assert_eq!(changed, vec!["m-1", "t-1", "t-2", "t-3"]);
+        assert_eq!(
+            reply["skipped"],
+            json!([]),
+            "a thread's other messages are not skipped ids"
+        );
+        assert_eq!(
+            lifecycle(&core, "t-crit").as_deref(),
+            Some("open"),
+            "a critical message still needs its review"
+        );
+        let undo = bulk(&core, &["t-3", "t-1", "t-2", "m-1"], "restore")
+            .await
+            .unwrap();
+        assert_eq!(undo["changed"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            lifecycles(&core, &["t-1", "t-2", "t-3", "m-1"]),
+            vec![Some("open".to_string()); 4]
+        );
     }
 
     /// Regenerate with `UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures`.

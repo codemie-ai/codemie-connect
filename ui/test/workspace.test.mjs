@@ -728,7 +728,57 @@ test('inbox filters by channel and search without changing lanes', () => {
   const s = buildSnapshot(Date.now(), { photo: false });
   const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
   assert.equal(filteredMessages(s, { ...base, channel: 'chat' }).every(m => m.data.channel === 'chat'), true);
-  assert.deepEqual(filteredMessages(s, { ...base, search: 'roadmap' }).map(m => m.id).sort(), ['m-reply-1', 'm-thread-mine']);
+  assert.deepEqual(filteredMessages(s, { ...base, search: 'roadmap' }).map(m => m.id), ['m-reply-1'], 'your own message is no row');
+});
+
+/** A snapshot whose messages are `list` (`[id, data]`), projected as native sends them. */
+function threadSnapshot(list) {
+  const s = buildSnapshot(Date.parse('2026-11-16T12:00:00Z'), { photo: false });
+  const chat = id => String(id).startsWith('c');
+  s.records = s.records.filter(r => r.kind !== 'message').concat(list.map(([id, data]) => ({
+    id, kind: 'message', source: chat(id) ? 'chat:chat-g' : 'mail:inbox', connectionId: 'x', workspaceId: null, revision: id,
+    data: { channel: chat(id) ? 'chat' : 'mail', conversationId: chat(id) ? 'chat:chat-g' : 'conv-1', title: 'Q3 budget', text: 'Hello', from: 'Ann Lee', lifecycle: 'open', isMine: false, threadAnswered: false, ...data },
+  })));
+  return s;
+}
+
+test('your own messages are never Inbox rows, in any lane or tab, but stay in the conversation', () => {
+  const s = threadSnapshot([
+    ['m1', { lane: 'reply', at: 100 }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true }],
+    ['m3', { lane: 'reply', at: 50, isMine: true, lifecycle: 'archived' }],
+    ['c1', { lane: 'reply', at: 90 }],
+    ['c2', { lane: 'reply', at: 300, isMine: true }],
+  ]);
+  const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
+  assert.deepEqual(filteredMessages(s, base).map(m => m.id), ['m1', 'c1']);
+  assert.deepEqual(filteredMessages(s, { ...base, showArchived: true }).map(m => m.id), [], 'nor in Done');
+  assert.deepEqual(collapseChats(filteredMessages(s, base)).items.map(m => m.id), ['m1', 'c1'], 'the chat row is its newest message from someone else');
+  assert.deepEqual(conversation(s, s.records.find(r => r.id === 'm1')).map(m => m.id), ['m3', 'm1', 'm2']);
+});
+
+test('a thread you answered last leaves every lane, the counts and Today until someone writes again', () => {
+  const answered = threadSnapshot([
+    ['m1', { lane: 'reply', at: 100, threadAnswered: true }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true, threadAnswered: true }],
+    ['c1', { lane: 'critical', at: 90, threadAnswered: true }],
+    ['c2', { lane: 'reply', at: 95, threadAnswered: true }],
+    ['c3', { lane: 'reply', at: 96, isMine: true, threadAnswered: true }],
+  ]);
+  const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
+  assert.deepEqual(filteredMessages(answered, base), []);
+  assert.deepEqual(attentionMessages(answered), []);
+  assert.equal(todayModel(answered, new Set()).attention.length, 0);
+  const html = inboxSections(answered, ctx({ lane: 'reply', selectedMessage: null }))['inbox-list'];
+  assert.doesNotMatch(html, /class="ws-count"/, 'no lane counts');
+  // Ann wrote again: native projects the thread as not answered, and it comes back.
+  const back = threadSnapshot([
+    ['m1', { lane: 'reply', at: 100 }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true }],
+    ['m4', { lane: 'reply', at: 300 }],
+  ]);
+  assert.deepEqual(filteredMessages(back, base).map(m => m.id), ['m4', 'm1']);
+  assert.deepEqual(attentionMessages(back).map(m => m.id), ['m4', 'm1']);
 });
 
 // ---------------------------------------------------------------- views
