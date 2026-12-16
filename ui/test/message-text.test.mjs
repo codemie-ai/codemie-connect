@@ -66,12 +66,12 @@ test('the reader shows the full text when it arrived, the preview with a note un
   const state = { lane: 'reply', channel: 'all', search: '', inboxLimit: 200, selectedMessage: m.id, ai: {}, messageTexts: {} };
   const reader = () => inboxSections(s, { state, auth: {}, banners: '' })['inbox-reader'];
   assert.match(reader(), /Please approve the Q3 budget by Friday\. Approve/);
-  assert.match(reader(), /Loading the full message…/);
+  assert.match(reader(), /Loading the message…/);
   state.messageTexts[textKey(m)] = { state: 'failed' };
   assert.match(reader(), /Showing the preview only/);
   assert.match(reader(), /Open in Outlook/, 'the original stays one click away');
   state.messageTexts[textKey(m)] = { state: 'ready', text: 'Hi Taylor,\n\nPlease approve the Q3 budget by Friday. Approved items: <b>A</b>, B.\n\nThanks' };
   const html = reader();
   assert.match(html, /Approved items: &lt;b&gt;A&lt;\/b&gt;, B\.\n\nThanks/, 'escaped, line breaks kept');
-  assert.doesNotMatch(html, /Loading the full message|Showing the preview only/);
+  assert.doesNotMatch(html, /Loading the message|Showing the preview only/);
 });

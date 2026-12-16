@@ -237,7 +237,7 @@ export const readerThread = (s, m) => conversation(s, m).slice(-12).reverse();
 function bubbleBody(t, texts) {
   const { text, note } = bubbleText(t, texts);
   const shown = e(text || '(No preview available — open the original for full content.)');
-  const hint = note === 'loading' ? 'Loading the full message…'
+  const hint = note === 'loading' ? 'Loading the message…'
     : note === 'failed' ? 'Showing the preview only' : '';
   return `<div class="ws-bubble-body">${shown}</div>${hint ? `<p class="ws-bubble-note">${note === 'failed' ? icon('info') : ''}${e(hint)}</p>` : ''}`;
 }

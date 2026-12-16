@@ -71,7 +71,7 @@ impl Core {
         Ok(text)
     }
 
-    /// `message_text {sourceId}` (read-only): the full text of an Outlook message in the active
+    /// `message_text {sourceId}` (read-only): the short text ([`for_ai`]) of an Outlook message in the active
     /// workspace, `{text}`; `text` is null when the message has none to read. Fails like a
     /// Graph read when Microsoft can't be reached; the window then keeps the preview.
     pub(super) async fn message_text(&self, req: &Request) -> Result<Value> {
@@ -90,32 +90,68 @@ impl Core {
             ));
         }
         let text = self.message_full_text(&c, &message).await?;
-        Ok(json!({ "text": text }))
+        // The reading pane shows the short text: no signature, disclaimer or link targets.
+        Ok(json!({ "text": text.as_deref().map(for_ai) }))
     }
 }
 
-/// A message's text as Claude is given it for drafts and summaries: without its signature (from
-/// the first clear signature marker to the end) and without "Sent from…" lines and legal
-/// disclaimers. When cutting the signature would take more than [`MAX_CUT`] of what is left,
-/// only the disclaimers and "Sent from…" lines go, so a short "Regards, X" mail keeps its words.
+/// A message's short text, as the reading pane shows it and Claude is given it for drafts and
+/// summaries: without link targets, image placeholders, "Sent from…" lines, legal disclaimers
+/// and the signature (from the first clear signature marker to the end). A mail that is nothing
+/// but a closing keeps it, so it never reads empty.
 pub fn for_ai(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().filter(|l| !is_sent_from(l)).collect();
+    let text = without_link_targets(text);
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| !is_sent_from(l) && !is_image_placeholder(l))
+        .collect();
     let lines = &lines[..disclaimer_start(&lines).unwrap_or(lines.len())];
     let base = joined(lines);
     let Some(cut) = signature_start(lines) else {
         return base;
     };
     let kept = joined(&lines[..cut]);
-    let (all, left) = (weight(&base), weight(&kept));
-    if all == 0 || (all - left) as f64 > MAX_CUT * all as f64 {
+    // A signature often outweighs a short message, so any cut that leaves words is kept; only a
+    // mail that is all closing ("Thanks!\nBob") stays as it is.
+    if weight(&kept) == 0 {
         base
     } else {
         kept
     }
 }
 
-/// The largest share of a message a signature cut may take.
-const MAX_CUT: f64 = 0.6;
+/// Outlook's text of a link keeps its target after it in angle brackets ("Teams<https://…>",
+/// "+49 171<tel:+49171>", "ann@x.com<mailto:ann@x.com>"); the targets are noise to a reader and
+/// to Claude alike, so they go and the link's own text stays.
+fn without_link_targets(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('<') {
+        let after = &rest[i + 1..];
+        let scheme = ["https://", "http://", "mailto:", "tel:"]
+            .iter()
+            .any(|p| after.len() >= p.len() && after[..p.len()].eq_ignore_ascii_case(p));
+        match after.find('>') {
+            Some(end) if scheme && !after[..end].contains(char::is_whitespace) => {
+                out.push_str(rest[..i].trim_end_matches(' '));
+                rest = &after[end + 1..];
+            }
+            _ => {
+                out.push_str(&rest[..=i]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// An inline image's placeholder line, "[cid:image002.png@01DC…]".
+fn is_image_placeholder(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with("[cid:") && t.ends_with(']')
+}
+
 /// Words a line after a closing may hold and still be a name, title or contact line.
 const SIGNATURE_LINE_WORDS: usize = 8;
 /// Lines a signature after a closing may hold.
@@ -233,29 +269,73 @@ fn disclaimer_start(lines: &[&str]) -> Option<usize> {
     (1..lines.len()).find(|&i| {
         let t = lines[i].trim().trim_start_matches(['*', '_', '-', ' ']);
         let t = t.to_lowercase();
-        lines[i - 1].trim().is_empty()
-            && lines[..i].iter().any(|l| !l.trim().is_empty())
-            && DISCLAIMERS.iter().any(|d| t.starts_with(d))
+        // A short heading ("CONFIDENTIALITY CAUTION AND DISCLAIMER") starts a notice wherever it
+        // stands; a sentence-like opening only at the start of a paragraph.
+        let heading = t.split_whitespace().count() <= 8
+            && (t.contains("disclaimer") || t.starts_with("confidential"));
+        lines[..i].iter().any(|l| !l.trim().is_empty())
+            && (heading
+                || (lines[i - 1].trim().is_empty() && DISCLAIMERS.iter().any(|d| t.starts_with(d))))
     })
 }
 
 /// Where the signature begins: a "--" delimiter line, or a closing line followed only by short
 /// name, title and contact lines.
 fn signature_start(lines: &[&str]) -> Option<usize> {
+    let after = |i: usize| -> Vec<&str> {
+        lines[i..]
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect()
+    };
     (0..lines.len()).find(|&i| {
         let t = lines[i].trim();
         if t == "--" || t == "—" || t == "__" {
             return true;
         }
-        is_closing(t) && {
-            let after: Vec<&str> = lines[i + 1..]
-                .iter()
-                .map(|l| l.trim())
-                .filter(|l| !l.is_empty())
-                .collect();
-            after.len() <= SIGNATURE_LINES && after.iter().all(|l| is_signature_line(l))
+        if is_closing(t) {
+            let rest = after(i + 1);
+            return rest.len() <= SIGNATURE_LINES && rest.iter().all(|l| is_signature_line(l));
         }
+        // No closing: a paragraph that opens with a name and holds only short name, title and
+        // contact lines to the end, with at least two contact details in it.
+        let block = after(i);
+        i > 0
+            && lines[i - 1].trim().is_empty()
+            && lines[..i].iter().any(|l| !l.trim().is_empty())
+            && is_name_line(t)
+            && (3..=SIGNATURE_LINES + 1).contains(&block.len())
+            && block.iter().all(|l| is_signature_line(l))
+            && block.iter().filter(|l| is_contact_line(l)).count() >= 2
     })
+}
+
+/// A line that could be a person's name: one to four words, each starting with a capital letter
+/// ("Ann Lee", "ILYA BOYKO"), no sentence punctuation.
+fn is_name_line(line: &str) -> bool {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    (1..=4).contains(&words.len())
+        && !line.ends_with(['.', '?', '!', ':'])
+        && words
+            .iter()
+            .all(|w| w.chars().next().is_some_and(char::is_uppercase))
+}
+
+/// A line with a phone, address, link or the label of one.
+fn is_contact_line(line: &str) -> bool {
+    let l = line.to_lowercase();
+    let digits = line.chars().filter(char::is_ascii_digit).count();
+    digits >= 7
+        || l.contains('@')
+        || l.contains("www.")
+        || l.contains(".com")
+        || [
+            "office", "cell", "mobile", "phone", "tel", "email", "e-mail", "linkedin", "teams",
+            "timezone", "skype",
+        ]
+        .iter()
+        .any(|k| l.contains(k))
 }
 
 /// A closing line: one of [`CLOSINGS`] alone, or with a comma and a short name ("Regards, Ann").
@@ -312,6 +392,28 @@ pub(super) fn prune_orphans(db: &rusqlite::Connection) -> rusqlite::Result<usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_contact_block_link_targets_and_a_caution_banner_go() {
+        let mail = "Hi Nikita,\n\nPlease approve the budget for ABCD-EFGH, details in the deck<https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.com&data=05>.\n\nThanks,\nIlya\n\nILYA BOYKO\nSenior Solution Architect\n\nOffice:  +49 69 332-961-44x316250<tel:+496933296144;ext=x316250>    Cell:  +49 171 3138 204<tel:+491713138204>\nEmail:  ilya@example.com<mailto:ilya@example.com>\nMicrosoft Teams:  Call On Teams<https://teams.microsoft.com/l/chat/0/0?users=ilya@example.com>\nLinkedIn<https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fwww.linkedin.com&data=05%7C02>\nWiesbaden, 65183, Germany\nTimezone: (UTC+02:00)\n\nexample.com<https://eur01.safelinks.protection.outlook.com/?url=http%3A%2F%2Fwww.example.com&data=05>\n\n[cid:image002.png@01DCC6A7.02B92B40]\n\nCONFIDENTIALITY CAUTION AND DISCLAIMER\n\nThis message is intended only for the use of the individual(s) or entity(ies) to which it is addressed.";
+        let short = for_ai(mail);
+        assert_eq!(
+            short,
+            "Hi Nikita,\n\nPlease approve the budget for ABCD-EFGH, details in the deck."
+        );
+        // Without a closing line, a block of name, title and contacts at the end still goes.
+        let no_closing = "Can you check the numbers today?\n\nIlya Boyko\nSenior Solution Architect\nOffice: +49 69 332 961 44\nEmail: ilya@example.com";
+        assert_eq!(for_ai(no_closing), "Can you check the numbers today?");
+    }
+
+    #[test]
+    fn a_reply_with_a_mention_and_an_address_block_signature_is_short() {
+        let mail = "Hi Mikhail,\n\nThanks for the approval!\n\n@Oleksandr Taruraiev<mailto:oleksandr@example.com> pls proceed\n\nNikita Levyankov\nSenior AI Technology Manager\nSeimyniskiu str. 19     Vilnius     Lithuania     Office Timezone: (UTC+03:00)\nWorking Remotely     Timezone: (UTC+03:00)\nMicrosoft Teams<https://teams.microsoft.com/l/chat/0/0?users=nikita@example.com>\nEXAMPLE.COM <http://www.example.com/>\nconfidentiality caution and disclaimer\nThis message is intended only for the use of the individual(s) or entity(ies) to which it is addressed.";
+        assert_eq!(
+            for_ai(mail),
+            "Hi Mikhail,\n\nThanks for the approval!\n\n@Oleksandr Taruraiev pls proceed"
+        );
+    }
 
     #[test]
     fn an_english_signature_with_title_and_contacts_is_cut() {
