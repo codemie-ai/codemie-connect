@@ -792,7 +792,8 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
             keyword_scope,
         } => {
             let from_people = matches!(event, EventKind::MailFrom | EventKind::ChatFrom);
-            if from_people && senders.is_empty() {
+            // An empty list is waved through when its first slot is known to be unresolved.
+            if from_people && senders.is_empty() && !slot_skipped(skip, "senders", 0, None) {
                 return Err(invalid_at(
                     "senders",
                     "Add at least one sender or domain for this trigger.",
