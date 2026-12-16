@@ -1,5 +1,5 @@
 //! Outward actions require a short-lived, content-bound native review record.
-use super::{graph, models::*, repository, schedules, Core};
+use super::{graph, mail_html, models::*, repository, schedules, Core};
 use serde_json::{json, Value};
 use std::sync::Arc;
 fn segment(s: &str) -> String {
@@ -178,19 +178,27 @@ pub(super) fn reply_recipients(message: &Value) -> Vec<Value> {
 }
 
 fn reply_all_recipients(message: &Value, me_email: &str) -> Vec<Value> {
+    let (to, cc) = reply_all_to_and_cc(message, me_email);
+    to.into_iter().chain(cc).collect()
+}
+
+/// Reply all's To (the sender or `replyTo`, then the message's To) and Cc, each address once and
+/// the user's own left out, as Outlook addresses it.
+fn reply_all_to_and_cc(message: &Value, me_email: &str) -> (Vec<Value>, Vec<Value>) {
     let me = me_email.trim();
     let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
+    let mut to = Vec::new();
     for entry in reply_recipients(message) {
         if let Some(addr) = recipient_email(&entry) {
             if seen.insert(addr.to_ascii_lowercase()) {
-                out.push(entry);
+                to.push(entry);
             }
         } else {
-            out.push(entry);
+            to.push(entry);
         }
     }
-    for key in ["toRecipients", "ccRecipients"] {
+    let mut cc = Vec::new();
+    for (key, out) in [("toRecipients", &mut to), ("ccRecipients", &mut cc)] {
         if let Some(list) = message[key].as_array() {
             for entry in list {
                 if let Some(addr) = recipient_email(entry) {
@@ -201,7 +209,7 @@ fn reply_all_recipients(message: &Value, me_email: &str) -> Vec<Value> {
             }
         }
     }
-    out
+    (to, cc)
 }
 
 /// Who a follow-up to the user's own Outlook message goes to: its To and its Cc, each address
@@ -347,15 +355,22 @@ impl Core {
                             "This message has no other recipients to follow up with.",
                         ));
                     }
-                    let recipients: Vec<Value> = to.iter().chain(&cc).cloned().collect();
+                    let (mut to, cc) = (to, cc);
+                    let mut recipients: Vec<Value> = to.iter().chain(&cc).cloned().collect();
                     for r in &recipients {
                         address(r["emailAddress"]["address"].as_str().unwrap_or(""))?;
                     }
+                    let composed = self
+                        .mail_format(&source.data, &c.email, &recipients)
+                        .compose(text);
+                    let mentioned = mail_html::not_among(&composed.mentioned, &recipients);
+                    to.extend(mentioned.iter().cloned());
+                    recipients.extend(mentioned.iter().cloned());
                     (
                         "mail_send",
                         mail_reply_endpoint(provider_id, true),
-                        json!({"comment":text,"message":{"toRecipients":to,"ccRecipients":cc}}),
-                        json!({"title":message["subject"],"recipients":recipients,"replyAll":true,"followUp":true,"body":text,"sourceId":rid,"providerRevision":message["changeKey"]}),
+                        json!({"comment":composed.html,"message":{"toRecipients":to,"ccRecipients":cc}}),
+                        json!({"title":message["subject"],"recipients":recipients,"mentioned":mentioned,"replyAll":true,"followUp":true,"body":text,"sourceId":rid,"providerRevision":message["changeKey"]}),
                     )
                 } else if kind == "mail_reply" {
                     let reply_all_override = match req.data.get("replyAll") {
@@ -380,19 +395,37 @@ impl Core {
                     ));
                     graph::validate_graph_url(&msg_url)?;
                     let message = self.graph_reads.get(self, &c, &msg_url).await?;
-                    let recipients = if use_reply_all {
-                        reply_all_recipients(&message, &c.email)
+                    let (to, cc) = if use_reply_all {
+                        reply_all_to_and_cc(&message, &c.email)
                     } else {
-                        reply_recipients(&message)
+                        (reply_recipients(&message), Vec::new())
                     };
+                    let mut recipients: Vec<Value> = to.iter().chain(&cc).cloned().collect();
                     for to in &recipients {
                         address(to["emailAddress"]["address"].as_str().unwrap_or(""))?;
                     }
+                    let composed = self
+                        .mail_format(&source.data, &c.email, &recipients)
+                        .compose(text);
+                    // Someone mentioned who is not on the reply is added to its To; Graph's
+                    // `toRecipients` replaces the reply's To, so it lists everyone (Cc kept).
+                    let mentioned = mail_html::not_among(&composed.mentioned, &recipients);
+                    let body = if mentioned.is_empty() {
+                        json!({"comment":composed.html})
+                    } else {
+                        let to: Vec<Value> = to.iter().chain(&mentioned).cloned().collect();
+                        let mut message = json!({"toRecipients":to});
+                        if use_reply_all {
+                            message["ccRecipients"] = json!(cc);
+                        }
+                        json!({"comment":composed.html,"message":message})
+                    };
+                    recipients.extend(mentioned.iter().cloned());
                     (
                         "mail_send",
                         mail_reply_endpoint(provider_id, use_reply_all),
-                        json!({"comment":text}),
-                        json!({"title":message["subject"],"recipients":recipients,"replyAll":use_reply_all,"body":text,"sourceId":rid,"providerRevision":message["changeKey"]}),
+                        body,
+                        json!({"title":message["subject"],"recipients":recipients,"mentioned":mentioned,"replyAll":use_reply_all,"body":text,"sourceId":rid,"providerRevision":message["changeKey"]}),
                     )
                 } else if kind == "channel_reply" {
                     let is_channel = source.data["channel"] == "chat"
@@ -705,7 +738,7 @@ impl Core {
             ));
             graph::validate_graph_url(&fresh_url)?;
             let fresh = self.graph_reads.get(self, c, &fresh_url).await?;
-            let recipients = if review["followUp"] == true {
+            let mut recipients: Vec<Value> = if review["followUp"] == true {
                 let (to, cc) = follow_up_recipients(&fresh, &c.email);
                 to.into_iter().chain(cc).collect()
             } else if use_reply_all {
@@ -713,6 +746,15 @@ impl Core {
             } else {
                 reply_recipients(&fresh)
             };
+            // The people the reply mentions were added at the review; one of them on the message
+            // now counts twice, so that change is caught too.
+            recipients.extend(
+                review["mentioned"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+            );
             if fresh["changeKey"] != review["providerRevision"]
                 || json!(recipients) != review["recipients"]
             {
@@ -1267,8 +1309,12 @@ mod tests {
         );
         assert_eq!(
             action.data["body"],
-            json!({"comment": "Any news?",
+            json!({"comment": mail_html::compose("Any news?", &[], "").html,
                 "message": {"toRecipients": [casey], "ccRecipients": [robin]}})
+        );
+        assert_eq!(
+            action.data["review"]["body"], "Any news?",
+            "the review keeps the text"
         );
         assert_eq!(action.data["review"]["recipients"], json!([casey, robin]));
         assert_eq!(action.data["review"]["replyAll"], true);
@@ -1297,6 +1343,258 @@ mod tests {
             e.message,
             "This message has no other recipients to follow up with."
         );
+    }
+
+    /// A reply is sent as Outlook HTML with the saved signature; an `@Full Name` of someone on
+    /// the message becomes a real mention, and someone not on the reply is added to its To, in
+    /// the review too, so Send's check with Microsoft still passes and still sees a real change.
+    #[tokio::test]
+    async fn a_mail_reply_is_html_with_your_signature_and_real_mentions() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        let to_sender =
+            graph::endpoint("/me/messages/prov-in?$select=id,subject,from,replyTo,changeKey");
+        let to_all = graph::endpoint(
+            "/me/messages/prov-in?$select=id,subject,from,replyTo,toRecipients,ccRecipients,changeKey",
+        );
+        let me = json!({"emailAddress": {"name": "Alex", "address": "me@example.test"}});
+        let sam = json!({"emailAddress": {"name": "Sam Park", "address": "sam@example.test"}});
+        let casey =
+            json!({"emailAddress": {"name": "Casey Jones", "address": "casey@example.test"}});
+        let robin = json!({"emailAddress": {"name": "Robin Lee", "address": "robin@example.test"}});
+        // On the copy Connect keeps, no longer on the message.
+        let jordan =
+            json!({"emailAddress": {"name": "Jordan Wu", "address": "jordan@example.test"}});
+        let message = json!({"id": "prov-in", "subject": "Rollout", "from": sam, "replyTo": [],
+            "toRecipients": [me, robin], "ccRecipients": [casey], "changeKey": "ck-1"});
+        fake_graph.answer(&to_sender, message.clone());
+        fake_graph.answer(&to_all, message.clone());
+        let core = crate::workspace::test_core_with_graph(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake_graph.clone(),
+        );
+        let c = Connection {
+            id: "conn-1".into(),
+            account_key: "acct-1".into(),
+            display_name: "Alex Taylor".into(),
+            email: "me@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec!["Mail.Read".into(), "Mail.Send".into()],
+            enabled: vec!["mail".into(), "mail_send".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        {
+            let mut r = core.repo().unwrap();
+            r.save_connection(&c).unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = Some(c.id.clone());
+            s.mail_signature = "<div>Alex Taylor</div>".into();
+            r.settings_update(&s).unwrap();
+            r.auto_bind(&c.id).unwrap();
+            r.put_record(&Record {
+                id: "in-1".into(),
+                kind: "message".into(),
+                connection_id: Some(c.id.clone()),
+                workspace_id: None,
+                source: "mail:inbox".into(),
+                revision: "rev-1".into(),
+                updated_at: 100,
+                data: json!({"providerId": "prov-in", "channel": "mail", "isMine": false,
+                    "from": "Sam Park", "fromAddress": "sam@example.test",
+                    "to": [me, robin], "cc": [casey, jordan]}),
+            })
+            .unwrap();
+        }
+        let prepare = |body: &str, reply_all: bool| {
+            crate::workspace::ai::tests::mutation(
+                &core,
+                Operation::ActionPrepare,
+                json!({"kind": "mail_reply", "sourceId": "in-1", "body": body, "replyAll": reply_all}),
+            )
+        };
+        let confirm = |prepared: &Value| {
+            crate::workspace::ai::tests::mutation(
+                &core,
+                Operation::ActionConfirm,
+                json!({"actionId": prepared["actionId"], "nonce": prepared["nonce"]}),
+            )
+        };
+        let text = "Thanks Sam.\n\n@casey jones can you check?\n@Nobody Here too";
+
+        // Reply to sender: Casey is mentioned and added to To, beside Sam.
+        let prepared = core.request(prepare(text, false)).await.unwrap();
+        let action = stored(&core, &c, &prepared);
+        assert_eq!(
+            action.data["url"],
+            "https://graph.microsoft.com/v1.0/me/messages/prov-in/reply"
+        );
+        let html = action.data["body"]["comment"].as_str().unwrap().to_string();
+        let para = r#"<div style="font-family:Aptos,Calibri,Arial,Helvetica,sans-serif;font-size:12pt;color:rgb(0,0,0)">"#;
+        assert!(html.starts_with(&format!("{para}Thanks Sam.</div><div><br></div>{para}<a href=\"mailto:casey@example.test\" id=\"OWAAM")), "{html}");
+        assert!(
+            html.contains(">@casey jones</a> can you check?<br>@Nobody Here too</div>"),
+            "{html}"
+        );
+        assert!(html.ends_with(
+            r#"<div><br></div><div id="connect-signature"><div>Alex Taylor</div></div>"#
+        ));
+        assert_eq!(
+            action.data["body"]["message"],
+            json!({"toRecipients": [sam, casey]})
+        );
+        assert_eq!(action.data["review"]["body"], text);
+        assert_eq!(action.data["review"]["recipients"], json!([sam, casey]));
+        assert_eq!(action.data["review"]["mentioned"], json!([casey]));
+        assert_eq!(prepared["review"]["recipients"], json!([sam, casey]));
+        core.request(confirm(&prepared)).await.unwrap();
+        let sent = settled(&core, &c, &prepared).await;
+        assert_eq!(sent.data["state"], "accepted", "{}", sent.data["message"]);
+        let posts = core.sent_graph_posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].body["comment"], html);
+        assert_eq!(
+            posts[0].body["message"]["toRecipients"],
+            json!([sam, casey])
+        );
+
+        // Reply all: Casey is already on it, so the reply is addressed as Outlook would.
+        let prepared = core.request(prepare(text, true)).await.unwrap();
+        let action = stored(&core, &c, &prepared);
+        assert!(action.data["body"]["comment"]
+            .as_str()
+            .unwrap()
+            .contains("OWAAM"));
+        assert!(
+            action.data["body"].get("message").is_none(),
+            "{}",
+            action.data["body"]
+        );
+        assert_eq!(
+            action.data["review"]["recipients"],
+            json!([sam, robin, casey])
+        );
+        assert_eq!(action.data["review"]["mentioned"], json!([]));
+
+        // Mentions of people Reply all already addresses add nobody.
+        let prepared = core
+            .request(prepare("@Robin Lee and @Sam Park", true))
+            .await
+            .unwrap();
+        assert_eq!(
+            stored(&core, &c, &prepared).data["body"].get("message"),
+            None
+        );
+        // Someone known only from the stored copy joins To; Cc stays Cc.
+        let prepared = core.request(prepare("@Jordan Wu FYI", true)).await.unwrap();
+        let action = stored(&core, &c, &prepared);
+        assert_eq!(
+            action.data["body"]["message"],
+            json!({"toRecipients": [sam, robin, jordan], "ccRecipients": [casey]})
+        );
+        assert_eq!(
+            action.data["review"]["recipients"],
+            json!([sam, robin, casey, jordan])
+        );
+
+        // A real change since the review is still caught: Sam now asks replies to go elsewhere.
+        let prepared = core.request(prepare(text, false)).await.unwrap();
+        let mut moved = message.clone();
+        moved["replyTo"] =
+            json!([{"emailAddress": {"name": "Desk", "address": "desk@example.test"}}]);
+        fake_graph.answer(&to_sender, moved);
+        core.request(confirm(&prepared)).await.unwrap();
+        let drift = settled(&core, &c, &prepared).await;
+        assert_eq!(drift.data["state"], "rejected");
+        assert_eq!(core.sent_graph_posts().len(), 1, "nothing more was sent");
+    }
+
+    /// Following up your own message, a mention of someone not on it joins its To.
+    #[tokio::test]
+    async fn a_follow_up_adds_a_mentioned_person_to_its_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        let read = graph::endpoint(
+            "/me/messages/prov-own?$select=id,subject,from,replyTo,toRecipients,ccRecipients,changeKey",
+        );
+        let me = json!({"emailAddress": {"name": "Alex", "address": "me@example.test"}});
+        let casey = json!({"emailAddress": {"name": "Casey", "address": "casey@example.test"}});
+        let jordan =
+            json!({"emailAddress": {"name": "Jordan Wu", "address": "jordan@example.test"}});
+        fake_graph.answer(
+            &read,
+            json!({"id": "prov-own", "subject": "Sync", "from": me, "replyTo": [],
+                "toRecipients": [casey], "ccRecipients": [], "changeKey": "ck-1"}),
+        );
+        let core = crate::workspace::test_core_with_graph(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake_graph.clone(),
+        );
+        let c = Connection {
+            id: "conn-1".into(),
+            account_key: "acct-1".into(),
+            email: "me@example.test".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec!["Mail.Read".into(), "Mail.Send".into()],
+            enabled: vec!["mail".into(), "mail_send".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        {
+            let mut r = core.repo().unwrap();
+            r.save_connection(&c).unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = Some(c.id.clone());
+            r.settings_update(&s).unwrap();
+            r.auto_bind(&c.id).unwrap();
+            // Jordan was on an earlier copy the record keeps, not on the message now.
+            r.put_record(&Record {
+                id: "own-1".into(),
+                kind: "message".into(),
+                connection_id: Some(c.id.clone()),
+                workspace_id: None,
+                source: "mail:sent".into(),
+                revision: "rev-1".into(),
+                updated_at: 100,
+                data: json!({"providerId": "prov-own", "channel": "mail", "isMine": true,
+                    "from": "Alex", "fromAddress": "me@example.test", "to": [casey], "cc": [jordan]}),
+            })
+            .unwrap();
+        }
+        let prepared = core
+            .request(crate::workspace::ai::tests::mutation(
+                &core,
+                Operation::ActionPrepare,
+                json!({"kind": "mail_reply", "sourceId": "own-1", "body": "@Jordan Wu any news?"}),
+            ))
+            .await
+            .unwrap();
+        let action = stored(&core, &c, &prepared);
+        assert_eq!(
+            action.data["body"]["message"],
+            json!({"toRecipients": [casey, jordan], "ccRecipients": []})
+        );
+        assert!(action.data["body"]["comment"]
+            .as_str()
+            .unwrap()
+            .contains(r#"<a href="mailto:jordan@example.test" id="OWAAM"#));
+        assert_eq!(action.data["review"]["recipients"], json!([casey, jordan]));
+        core.request(crate::workspace::ai::tests::mutation(
+            &core,
+            Operation::ActionConfirm,
+            json!({"actionId": prepared["actionId"], "nonce": prepared["nonce"]}),
+        ))
+        .await
+        .unwrap();
+        let sent = settled(&core, &c, &prepared).await;
+        assert_eq!(sent.data["state"], "accepted", "{}", sent.data["message"]);
     }
 
     #[tokio::test]

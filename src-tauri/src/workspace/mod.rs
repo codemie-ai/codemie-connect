@@ -11,6 +11,7 @@ mod curl;
 pub mod geometry;
 pub mod graph;
 pub mod inbox;
+mod mail_html;
 pub(crate) mod markdown;
 pub mod meeting_alert;
 pub mod meetings;
@@ -2152,6 +2153,9 @@ impl Core {
                 *target = v.into();
             }
         }
+        if let Some(v) = data.get("mailSignature") {
+            s.mail_signature = mail_html::signature_setting(v)?;
+        }
         if let Some(v) = data["clientId"].as_str() {
             s.client_id = v.into();
         }
@@ -3723,6 +3727,42 @@ mod tests {
         assert_eq!(core.repo().unwrap().settings().unwrap().sync_every_min, 5);
         assert_eq!(core.request(set(3)).await.unwrap_err().code, "validation");
         assert_eq!(core.repo().unwrap().settings().unwrap().sync_every_min, 5);
+    }
+
+    #[tokio::test]
+    async fn settings_update_keeps_a_sanitized_outlook_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            ready(),
+        );
+        let set = |v: Value| {
+            mutation(
+                &core,
+                Operation::SettingsUpdate,
+                json!({ "mailSignature": v }),
+            )
+        };
+        let signature = || core.repo().unwrap().settings().unwrap().mail_signature;
+        core.request(set(json!(
+            "<p>&nbsp;</p><div onclick=\"x()\">Alex</div><script>x</script>"
+        )))
+        .await
+        .unwrap();
+        assert_eq!(signature(), "<div>Alex</div>");
+        let e = core
+            .request(set(json!("a".repeat(20_001))))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "validation");
+        assert_eq!(
+            signature(),
+            "<div>Alex</div>",
+            "a refused signature changes nothing"
+        );
+        core.request(set(json!(""))).await.unwrap();
+        assert_eq!(signature(), "");
     }
 
     #[tokio::test]

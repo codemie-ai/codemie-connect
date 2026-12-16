@@ -9,6 +9,7 @@ use crate::workspace::ai::wire_name;
 use crate::workspace::ai_jobs::{
     ai_draft_record, provenance, stored_job, DraftOf, MAIL_READ_DEADLINE,
 };
+use crate::workspace::mail_html::MailFormat;
 use crate::workspace::models::{
     id, now, Connection, Job, Purpose, Record, Result, Workspace, WorkspaceError,
 };
@@ -1359,23 +1360,25 @@ impl DispatchSurface {
         }
     }
 
-    pub(in crate::workspace) fn post_body(&self, text: &str) -> Value {
+    /// A mail's text goes out as Outlook-style HTML with the saved signature and mentions of the
+    /// people `mail` knows (`mail_html`); the Twin never adds recipients for a mention.
+    pub(in crate::workspace) fn post_body(&self, text: &str, mail: &MailFormat) -> Value {
         match self {
             Self::Chat { .. } | Self::Channel { .. } => {
                 json!({ "body": { "contentType": "text", "content": text } })
             }
-            Self::Mail { .. } => json!({ "comment": text }),
+            Self::Mail { .. } => json!({ "comment": mail.compose(text).html }),
         }
     }
 
     /// Outbound payload for an automatic reply (`gate_and_dispatch`). Marks outgoing mail as
     /// automatic via RFC 3834 `Auto-Submitted: auto-replied` and Exchange `X-Auto-Response-Suppress: All`
     /// under MAPI `PS_INTERNET_HEADERS`, preventing two auto-responders from looping.
-    pub(in crate::workspace) fn post_auto_body(&self, text: &str) -> Value {
+    pub(in crate::workspace) fn post_auto_body(&self, text: &str, mail: &MailFormat) -> Value {
         match self {
-            Self::Chat { .. } | Self::Channel { .. } => self.post_body(text),
+            Self::Chat { .. } | Self::Channel { .. } => self.post_body(text, mail),
             Self::Mail { .. } => json!({
-                "comment": text,
+                "comment": mail.compose(text).html,
                 "message": {
                     "singleValueExtendedProperties": [
                         {
@@ -3169,6 +3172,7 @@ impl Core {
         // Counted for the whole burst, pre-send checks included: a data-folder change is refused
         // meanwhile, so it cannot cut a reply off part-way.
         let _sending = self.begin_twin_send()?;
+        let mail = self.mail_format(&g.source.data, &g.c.email, &[]);
         for (idx, line) in output.messages.iter().enumerate() {
             if idx > 0 {
                 let pause_ms = self.twin_burst_pause_ms.load(Ordering::Relaxed);
@@ -3390,7 +3394,7 @@ impl Core {
             }
 
             let op_id = deterministic_request_uuid(&g.job.id, idx);
-            let post_body = g.surface.post_auto_body(line);
+            let post_body = g.surface.post_auto_body(line, &mail);
             match self
                 .graph_reads
                 .post(
@@ -5058,6 +5062,51 @@ mod tests {
         assert_eq!(
             surface.mail_trigger_url().unwrap(),
             "https://graph.microsoft.com/v1.0/me/messages/p-1?$select=internetMessageHeaders,toRecipients,ccRecipients"
+        );
+    }
+
+    /// The Twin's mail goes out as Outlook HTML with the signature and real mentions, its
+    /// automatic headers kept, and never with recipients a mention would add; Teams stays text.
+    #[test]
+    fn the_twins_mail_is_outlook_html_with_signature_and_mentions() {
+        let mail = DispatchSurface::Mail {
+            provider_id: "p-1".into(),
+            conversation_id: "c-1".into(),
+            reply_all: true,
+        };
+        let format = MailFormat {
+            signature: "<div>Alex</div><script>x</script>".into(),
+            people: vec![
+                json!({"emailAddress": {"name": "Dana Chen", "address": "dana@example.test"}}),
+            ],
+        };
+        let text = "@Dana Chen <ok>\nthanks";
+        for body in [
+            mail.post_body(text, &format),
+            mail.post_auto_body(text, &format),
+        ] {
+            let html = body["comment"].as_str().unwrap();
+            assert!(
+                html.starts_with(r#"<div style="font-family:Aptos"#),
+                "{html}"
+            );
+            assert!(html.contains(r#"<a href="mailto:dana@example.test" id="OWAAM"#));
+            assert!(html.contains("&lt;ok&gt;<br>thanks</div>"));
+            assert!(html
+                .ends_with(r#"<div><br></div><div id="connect-signature"><div>Alex</div></div>"#));
+            assert!(body["message"]["toRecipients"].is_null());
+        }
+        assert_eq!(
+            mail.post_auto_body(text, &format)["message"]["singleValueExtendedProperties"][0]
+                ["value"],
+            "auto-replied"
+        );
+        let chat = DispatchSurface::Chat {
+            chat_id: "19:x".into(),
+        };
+        assert_eq!(
+            chat.post_body(text, &format),
+            json!({"body": {"contentType": "text", "content": text}})
         );
     }
 

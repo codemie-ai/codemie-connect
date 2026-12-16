@@ -281,6 +281,9 @@ pub struct Settings {
     pub meetings: super::meetings::model::MeetingSettings,
     /// Settings › General › Menu bar.
     pub menu_bar: super::menu_bar::MenuBarSettings,
+    /// Settings › Microsoft 365 › Outlook signature: sanitized HTML added to replies sent from
+    /// Connect (`mail_html`), as Graph adds none; empty adds nothing.
+    pub mail_signature: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -307,6 +310,7 @@ impl Default for Settings {
             ai: AiSettings::default(),
             meetings: Default::default(),
             menu_bar: Default::default(),
+            mail_signature: String::new(),
         }
     }
 }

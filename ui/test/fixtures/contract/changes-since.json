@@ -305,6 +305,7 @@
         "criticalRepeat": true,
         "focusUntil": null,
         "launchAtLogin": false,
+        "mailSignature": "",
         "meetingPopup": false,
         "meetingPopupMin": 0,
         "meetings": {
@@ -668,6 +669,7 @@
         "criticalRepeat": true,
         "focusUntil": null,
         "launchAtLogin": false,
+        "mailSignature": "",
         "meetingPopup": false,
         "meetingPopupMin": 0,
         "meetings": {
@@ -1058,6 +1060,7 @@
       "criticalRepeat": true,
       "focusUntil": null,
       "launchAtLogin": false,
+      "mailSignature": "",
       "meetingPopup": false,
       "meetingPopupMin": 0,
       "meetings": {

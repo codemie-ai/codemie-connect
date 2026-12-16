@@ -1842,6 +1842,7 @@ impl Core {
 
         let post_url = surface.post_url();
         let mut sent_messages = Vec::new();
+        let mail = self.mail_format(&source.data, &c.email, &[]);
         let outcome: Result<()> = async {
             for (idx, line) in messages.iter().enumerate() {
                 if idx > 0 {
@@ -1897,7 +1898,7 @@ impl Core {
                 }
 
                 let op_id = deterministic_request_uuid(&op_seed, idx);
-                let body = surface.post_body(line);
+                let body = surface.post_body(line, &mail);
                 match self
                     .graph_reads
                     .post(&self, &c, &post_url, &body, &op_id, &w.id, &policy)
@@ -2565,7 +2566,8 @@ impl Core {
         let op_seed = req.operation_id.as_deref().unwrap_or(event_id);
         let op_id = deterministic_request_uuid(op_seed, 0);
         let post_url = surface.post_url();
-        let post_body = surface.post_body(&body);
+        let mail = self.mail_format(&source.data, &c.email, &[]);
+        let post_body = surface.post_body(&body, &mail);
         let resp = self
             .graph_reads
             .post(self, &c, &post_url, &post_body, &op_id, &w.id, &policy)
@@ -5260,6 +5262,12 @@ mod tests {
         assert_eq!(held.data["provenance"]["voice"]["examples"], 0);
 
         // Approving reply-all now sends the fresh draft to everyone: no loop on the same hold.
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.mail_signature = "<p>&nbsp;</p><div>Alex Taylor</div>".into();
+            r.settings_update(&s).unwrap();
+        }
         graph.answer(
             "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-2'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft",
             json!({"value": []}),
@@ -5277,7 +5285,14 @@ mod tests {
         let posts = core.sent_graph_posts();
         assert_eq!(posts.len(), 1);
         assert!(posts[0].url.ends_with("/me/messages/prov-mail-2/replyAll"));
-        assert_eq!(posts[0].body["comment"], "Hi all, confirmed for Thursday.");
+        // Sent as Outlook HTML with the saved signature.
+        assert_eq!(
+            posts[0].body["comment"],
+            concat!(
+                r#"<div style="font-family:Aptos,Calibri,Arial,Helvetica,sans-serif;font-size:12pt;color:rgb(0,0,0)">Hi all, confirmed for Thursday.</div>"#,
+                r#"<div><br></div><div id="connect-signature"><div>Alex Taylor</div></div>"#
+            )
+        );
     }
 
     /// CR-003: a reply drafted with none of the user's own messages carries no 1:1 text, so its
@@ -5542,7 +5557,8 @@ mod tests {
             .ends_with("/me/messages/prov-mail-1/replyAll"));
         assert_eq!(
             core.sent_graph_posts()[0].body["comment"],
-            "Hi Dana,\n\nConfirmed for Thursday."
+            crate::workspace::mail_html::compose("Hi Dana,\n\nConfirmed for Thursday.", &[], "")
+                .html
         );
 
         // since_last_seen includes the newly resolved mail activity and excludes act-halted from t0 - 120
