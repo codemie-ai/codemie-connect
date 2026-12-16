@@ -43,7 +43,9 @@ impl LayerCaps {
             style: 1_500,
             person: 3_000,
             person_about: 600,
-            playbooks: 1_500,
+            // Room for one plugin playbook whole (a source's procedure is often 2-3k): the
+            // best-matching offered one goes whole, the rest as previews.
+            playbooks: 4_000,
             playbook_preview: 300,
             rules: 1_200,
             facts: FACTS_BUDGET,
@@ -535,6 +537,7 @@ pub fn merge(mut layers: Vec<LayerInput>, pinned: PlaybookRef) -> Merged {
                 });
             }
         }
+        let mut offered_whole = false;
         for (mut p, id) in parts.playbooks.into_iter().zip(ids) {
             if !seen_ids.insert(id.clone()) {
                 continue;
@@ -569,7 +572,18 @@ pub fn merge(mut layers: Vec<LayerInput>, pinned: PlaybookRef) -> Merged {
                     });
                 }
                 false => {
-                    let markdown = cut_text(&p.markdown, caps.playbook_preview);
+                    // A plugin layer's first offered playbook (its best match) goes whole when it
+                    // fits, so the model can follow it; the others stay previews, leaving room for
+                    // rules and examples. The built-in layer keeps its previews as they were.
+                    let whole = caps.shared
+                        && !offered_whole
+                        && chars(&p.markdown) <= meter.room(Part::Playbooks, &caps);
+                    offered_whole |= whole;
+                    let markdown = if whole {
+                        p.markdown.clone()
+                    } else {
+                        cut_text(&p.markdown, caps.playbook_preview)
+                    };
                     if markdown != p.markdown {
                         cut.push(Part::Playbooks.name());
                     }
@@ -724,6 +738,54 @@ mod tests {
             delivery: "single".into(),
             markdown: "p".repeat(len),
         }
+    }
+
+    #[test]
+    fn auto_plugin_best_playbook_goes_whole_the_rest_previews() {
+        let a = plugin(
+            "Knowledge",
+            "knowledge",
+            1,
+            LayerParts {
+                playbooks: vec![playbook("budget", 2_534), playbook("other", 2_000)],
+                ..LayerParts::default()
+            },
+        );
+        let m = merge(vec![a], PlaybookRef::Auto);
+        let pbs = &layer(&m, "Knowledge").playbooks;
+        assert_eq!(
+            pbs[0].part.markdown.chars().count(),
+            2_534,
+            "the first is whole"
+        );
+        assert!(
+            pbs[1].part.markdown.chars().count() <= 300,
+            "the next falls back to a preview"
+        );
+        let pinned = merge(
+            vec![plugin(
+                "Knowledge",
+                "knowledge",
+                1,
+                LayerParts {
+                    playbooks: vec![playbook("budget", 2_534)],
+                    ..LayerParts::default()
+                },
+            )],
+            PlaybookRef::Plugin {
+                plugin: "knowledge".into(),
+                slug: "budget".into(),
+            },
+        );
+        assert_eq!(
+            layer(&pinned, "Knowledge").playbooks[0]
+                .part
+                .markdown
+                .chars()
+                .count(),
+            2_534,
+            "a pinned plugin playbook is whole"
+        );
     }
 
     fn playbook(slug: &str, len: usize) -> PlaybookPart {
@@ -1001,8 +1063,12 @@ mod tests {
             .iter()
             .map(|p| p.part.markdown.chars().count())
             .sum();
-        assert!(pb <= 1_500, "{pb}");
-        assert!(la.playbooks.iter().all(|p| p.part.markdown.ends_with('…')));
+        assert!(pb <= 4_000, "{pb}");
+        // The first offered goes whole, the rest are previews (300, cut with "…").
+        assert!(la
+            .playbooks
+            .iter()
+            .all(|p| p.part.markdown.chars().count() == 600 || p.part.markdown.ends_with('…')));
 
         let rule_chars: usize = la.rules.iter().map(|r| r.text.chars().count()).sum();
         assert!(rule_chars <= 1_200);
@@ -1018,7 +1084,8 @@ mod tests {
         assert_eq!(la.facts.len(), 4);
         assert!(layer(&m, "B").facts.is_empty());
 
-        assert_eq!(m.examples.len(), 3);
+        // The best playbook whole leaves room for two of the four examples in this full budget.
+        assert_eq!(m.examples.len(), 2);
 
         let voice: usize = s.chars().count()
             + w.chars().count()
