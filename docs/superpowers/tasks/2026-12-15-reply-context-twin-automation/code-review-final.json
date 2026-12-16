@@ -1,0 +1,993 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "user accepted security/breaking-change flags; continue"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "full profile: 27 findings, 7 blocking (CR-001..007, 2 critical); oversized diff forces low confidence; CR-003/005/007 need decisions"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "user: fix all 7 (CR-001..007); CR-003 redraft automatically on reply-all switch (immediate if 0 examples); CR-005 hold a pinned plugin playbook the plugin no longer offers; CR-007 folder settings shown wherever backend reads folders (neither replies nor posts), spec updated"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "targeted verifier: CR-001..CR-007 resolved, no new findings, confidence high"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "user accepted security/breaking-change flags; continue"
+    }
+  ],
+  "reviewed_head": "46f33eef16eda57c5883e314222e739938e0a8f7",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted re-check of fix commit 46f33eef (HEAD): all 7 blocking findings resolved - 4 code findings confirmed in current source with new tests, 3 decision findings (CR-003, CR-005, CR-007) carry recorded user decisions, all implemented. Not re-graded: the new twin_redraft job is outside the AI-job concurrency limit in repository.rs claim SQL (fixer-noted, not a prior finding; Stage 7 / next review to weigh).",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security",
+    "data-contract",
+    "high-blast-radius",
+    "breaking-change",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 3,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 376,
+      "title": "Saved-draft cleanup pass has no test",
+      "problem": "regression-gap: the new cleanup on a reply-draft automation's saved text (ReplyPlan::SaveDraft, text.clone_from(&cleaned.text)) is never observed by a test. The only draftReply test (event_run_with_draft_reply_creates_draft_never_action, run.rs:2552) uses text cleanup leaves unchanged, and the only never-list automation test exercises the Gate arm.",
+      "impact": "Draft replies saved by reply automations (the ai:<msg> draft record) could keep em dashes and never-list phrases while provenance claims cleanup ran, and no test would fail.",
+      "recommendation": "Add a draftReply automation test (like event_run_with_draft_reply_creates_draft_never_action at run.rs:2552) whose model draft holds an em dash and a never-list phrase from a voice layer; assert the stored draft text is cleaned and run.data.provenance.voice names the change.",
+      "status": "resolved",
+      "check_notes": "run.rs test draft_reply_automation_saves_the_cleaned_draft asserts saved ai:m1 draft has no em dash and provenance.voice cleaned/flagged.",
+      "fix": {
+        "change": "Test only: a draftReply automation whose never-list names em-dash and kindly saves the cleaned draft and records cleaned/flagged in provenance.voice",
+        "test": "automations::run::tests::draft_reply_automation_saves_the_cleaned_draft"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/twin/digest.rs",
+      "line": 400,
+      "title": "Resolved-approval voice provenance untested",
+      "problem": "regression-gap: output_from_event now carries the held reply's provenance.voice into the activity written when an approval is resolved, but no digest.rs test asserts provenance.voice; inspect_lists_new_and_old_citations runs approve_send and checks only outcome and kbExcerpts.",
+      "impact": "Activity records written by approve_send, draft_only and the other dispatch paths (digest.rs:1476, 1568, 1750, 1810, 1841) could silently lose the record of what shaped the sent reply.",
+      "recommendation": "In a digest approval-resolve test, seed the approval with data.provenance.voice, resolve with approve_send and draft_only, and assert the resulting twin_activity carries data.provenance.voice equal to the approval's.",
+      "status": "resolved",
+      "check_notes": "digest.rs test resolved_approval_activity_keeps_voice_provenance asserts provenance.voice on approved_sent and downgraded_to_draft activities.",
+      "fix": {
+        "change": "Test only: approve_send and draft_only activities carry the approval's provenance.voice",
+        "test": "twin::digest::tests::resolved_approval_activity_keeps_voice_provenance"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/twin/digest.rs",
+      "line": 1161,
+      "title": "Reply-all switch holds with no redraft path",
+      "problem": "widened = !drafted.reply_all() && reply_all_override == Some(true) holds the approval via hold_for_fresh_draft (digest.rs:1254), but nothing in the code produces the fresh draft: the approval stays pending with the same non-reply-all dispatchTarget, so approving with replyAll again hits the same conflict. The hold also fires when the draft used zero examples.",
+      "impact": "Reply-all is unreachable for any held reply drafted to the sender alone; the user can only send 1:1 or dismiss, even when no 1:1 example text was used.",
+      "recommendation": "Decide with the spec owner how a held reply gets its fresh draft after a reply-all switch (a redraft operation, or a hold that clears once the user confirms), and whether a reply drafted with zero examples (provenance.voice.examples == 0) needs the hold at all; then implement that path and test it.",
+      "status": "decided",
+      "check_notes": "Decision: redraft automatically (rationale recorded). Implemented via twin_redraft job + zero-example bypass, tested; job kind absent from AI concurrency SQL.",
+      "fix": {
+        "change": "Reply-all switch with examples queues a twin_redraft job (redraftPending) that redrafts for everyone and rewrites the approval to a reply-all target; examples == 0 sends at once; approving again while pending returns a conflict and queues nothing",
+        "test": "twin::digest::tests::approval_switch_to_reply_all_holds_for_fresh_draft, reply_all_switch_of_a_draft_without_examples_sends_at_once"
+      },
+      "decision": {
+        "outcome": "Redraft automatically: a sender-only approved Twin reply switched to reply-all queues a fresh Twin draft for the whole audience (no own-message examples) and the approval waits for it; a draft with provenance.voice.examples == 0 switches at once; approving reply-all again on a held approval does not loop.",
+        "rationale": "The user chose automatic redraft so reply-all stays reachable without leaking 1:1 example text; a zero-example draft carries no 1:1 text, so holding it buys nothing."
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/twin/digest.rs",
+      "line": 2213,
+      "title": "Automation run citations never reach the inspector",
+      "problem": "Spec item 8 names inspect_automation_run as a reader of the stored citation type, but it is unchanged: it builds kbExcerpts only from d[\"sources\"] (digest.rs:2213-2224) and never reads the citations field that run.rs now writes.",
+      "impact": "Spec item 8 is partially unmet: the {source,title} citations recorded on reply/post automation runs are never shown in the run inspector.",
+      "recommendation": "Make inspect_automation_run read d[\"citations\"] through StoredCitation and citation_view (as twin_event_inspect does at digest.rs:2097-2103), falling back to d[\"sources\"] for older runs, and add a test.",
+      "status": "resolved",
+      "check_notes": "inspect_automation_run now reads d[citations] via StoredCitation/citation_view with sources fallback; test covers both.",
+      "fix": {
+        "change": "inspect_automation_run reads data.citations through StoredCitation/citation_view, falling back to data.sources when a run has no citations field",
+        "test": "twin::digest::tests::inspect_automation_run_lists_citations_and_old_sources"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/twin/engine.rs",
+      "line": 497,
+      "title": "Pinned plugin playbook unanswered still auto-sends",
+      "problem": "playbook_effects holds a pinned <plugin>:<slug> only when plugin_part(&pin) is none AND inp.silent contains the plugin. A layer that is on and answered but no longer offers the pinned playbook (renamed or removed) is not silent, so there is no hold. Spec item 4 covers a silent layer and an off/private/uninstalled one, not this case.",
+      "impact": "An explicitly pinned playbook can silently stop applying: the Twin auto-sends on the rule's own threshold and delivery instead of the stricter plugin values.",
+      "recommendation": "Decide with the spec owner whether a pinned <plugin>:<slug> that its on layer answered without (playbook renamed or removed) holds like a silent layer; today only a silent layer holds (inp.silent), so the reply auto-sends on the rule's own threshold and delivery. If it should hold, drop the inp.silent condition for an on, non-private layer and add a test.",
+      "status": "decided",
+      "check_notes": "Decision: hold (rationale recorded). playbook_effects holds when an answered layer no longer offers the pin; unit and Twin tests added.",
+      "fix": {
+        "change": "VoiceAssembly and EffectsInput carry answered plugins; a pinned plugin playbook its answering layer no longer offers holds",
+        "test": "twin::engine::tests::a_pinned_plugin_playbook_its_layer_no_longer_offers_holds, pin_of_off_layer_uses_rule_values"
+      },
+      "decision": {
+        "outcome": "Hold it, like a silent plugin layer: a pinned <plugin>:<slug> that its on, non-private layer answered without offering holds the reply.",
+        "rationale": "The user chose the stricter path: an explicitly pinned playbook must not silently stop applying; the frozen replay fixture is unchanged because its cases pin no plugin playbook."
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/voice/pipeline.rs",
+      "line": 195,
+      "title": "Teams examples audience through Core untested",
+      "problem": "regression-gap: Core::reply_audience and chat_entry, which every reply path uses to decide whether Your messages examples go in, are verified at Core level only for mail; examples_only_for_exact_one_person calls audience_for_reply directly with a hand-built catalog entry.",
+      "impact": "Manual drafts (ai_jobs.rs), Twin replies (engine.rs) and reply automations (run.rs) could silently treat every Teams reply as Unknown (no examples) or a group chat as one person (1:1 text leaks into a group), and nothing would fail.",
+      "recommendation": "Add a draft- or Twin-level test with the examples layer on: a 1:1 Teams chat present in the chats catalog as oneOnOne gets the sent example (provenance.voice.examples == 1); the same message in a group chat gets none (examples == 0).",
+      "status": "resolved",
+      "check_notes": "engine.rs test twin_teams_examples_only_in_a_one_on_one_chat runs Core reply path: oneOnOne examples 1, group 0.",
+      "fix": {
+        "change": "Test only: Twin job with the examples layer on gets the user's example in a catalog oneOnOne Teams chat and none in a group chat",
+        "test": "twin::engine::tests::twin_teams_examples_only_in_a_one_on_one_chat"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "ui/workspace/view-automations.js",
+      "line": 1748,
+      "title": "Folder settings shown beyond report automations",
+      "problem": "Spec item 3 says the editor shows the vault and extra-folder settings only on report automations; the code sets readsFolders = !!draft.deliver?.report || action === 'off', so non-report automations that neither reply nor post show them too. The backend rule (writes_reply_or_post, run.rs:328) also differs: a draft/reply action that does not reply to a message hides the settings while the backend still mounts the folder.",
+      "impact": "Spec item 3 is partially unmet, and the editor can show or hide folder settings that the run then does or does not read.",
+      "recommendation": "Decide with the spec owner: restrict the vault and extra-folder settings to report automations as spec item 3 says, or widen the criterion to every automation that neither replies nor posts; then make readsFolders mirror writes_reply_or_post (automations/run.rs:328) so the editor and the backend agree.",
+      "status": "decided",
+      "check_notes": "Decision: match the backend (rationale recorded). readsFolders now = report || !(post-with-target || replying); UI test widened.",
+      "fix": {
+        "change": "readsFolders mirrors writes_reply_or_post negated (a post counts only with a target); spec item 3 and AC3 reworded",
+        "test": "ui/test/automations.test.mjs: the vault and extra-folder settings show on every automation that neither replies nor posts"
+      },
+      "decision": {
+        "outcome": "Match the backend: the editor shows the vault and extra-folder settings wherever the backend still reads folders, i.e. readsFolders mirrors writes_reply_or_post negated; spec item 3 and AC3 now say every automation that neither replies nor posts.",
+        "rationale": "The user chose agreement between editor and run over the report-only wording, so the settings shown are the settings the run reads."
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/manager.rs",
+      "line": 298,
+      "title": "Reload clearing the playbooks cache untested",
+      "problem": "regression-gap: forget_plugin_playbooks at the end of PluginManager reload is only tested by calling the Core method directly (voice/playbooks.rs:387).",
+      "impact": "If the hook moves off the reload path, a same-install plugin keeps serving its old listing to the picker; workaround: the picker refreshes a listing older than 5 minutes on open.",
+      "recommendation": "Add a PluginManager reload test that primes the playbooks cache, reloads, and asserts the next playbooks read asks list_playbooks again.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 377,
+      "title": "Saved draft uses Teams cleanup fallback",
+      "problem": "give_voice cleans a SaveDraft with Channel::Teams when there is no trigger message or Channel::of fails, and a never-list phrase in a saved draft is recorded only in provenance, with no risk flag.",
+      "impact": "Narrow trigger: a draft-reply run with no resolvable message (e.g. Run now) is cleaned with Teams rules; a saved draft is never auto-sent, so the user still reviews it.",
+      "recommendation": "Derive the channel from the automation's target when there is no message, and surface flagged never-list phrases on the saved draft.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 995,
+      "title": "Voice run without voice loses vault",
+      "problem": "voice_run comes from settings alone; when automation_voice returns None (no account, unparseable postTarget, no trigger message) the run still drops its vault folder and extra reference dirs, so it runs with neither voice nor folder.",
+      "impact": "Narrow trigger: a reply/post automation started without a message or account writes without the user's voice or vault; the unparseable-target case fails at plan_reply anyway.",
+      "recommendation": "Keep the folder behaviour (or skip the run) when voice_run is true but automation_voice returned None.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 1337,
+      "title": "Run records voice when nothing recorded",
+      "problem": "Automation runs write citations and provenance.voice whenever a voice assembly exists, ignoring VoiceAssembly.recorded; the manual draft path keeps it only when recorded. The Twin sets model_output.voice the same way.",
+      "impact": "No behaviour consequence today: run records can carry a voice block whose only row is the built-in layer 'not ready', unlike manual drafts.",
+      "recommendation": "Gate the provenance write on voice.recorded, as draft_voice does, or document that runs always record it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/prompts.rs",
+      "line": 1066,
+      "title": "Playbook citation kept under any source",
+      "problem": "citation_offered accepts a playbook citation when p == title whatever source says, so {source: 'Knowledge', title: 'strict'} is kept even if Knowledge never offered strict.",
+      "impact": "Narrow trigger: the model must cite a bare playbook slug under the wrong source; the citation is then stored and shown under that wrong source.",
+      "recommendation": "Match a bare playbook only with the built-in layer's source name, and a prefixed one only as <source>:<title>.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/prompts.rs",
+      "title": "Prompt test substring checks are fragile",
+      "problem": "the_twin_prompt_reads_the_voice_layers_and_no_files asserts TWIN_REPLY_SYSTEM contains neither 'path' nor 'twin' as plain substrings.",
+      "impact": "No behaviour consequence: an unrelated word such as 'pathway' added to the prompt fails the test.",
+      "recommendation": "Assert the absence of the specific removed instructions (file paths, mount wording) instead of bare substrings.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/digest.rs",
+      "line": 1040,
+      "title": "Reply-all hold discards edited lines",
+      "problem": "hold_for_fresh_draft saves only holdReason; the request's editedMessages (read at digest.rs:1118) are not persisted, though the hold message says the drafted lines stay.",
+      "impact": "Workaround is cheap: the stored draft lines do stay, so the user re-enters any edits made before switching to reply-all.",
+      "recommendation": "Persist editedMessages on the held approval, or say in the hold message that edits were not kept.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/digest.rs",
+      "line": 1040,
+      "title": "Reply-all hold write skips state lock",
+      "problem": "hold_for_fresh_draft reads the approval, checks status pending and writes it back without TWIN_STATE_LOCK (used by other resolve paths at digest.rs:1669) or a revision check.",
+      "impact": "Rare sequence, reachability unconfirmed: a concurrent resolve claiming the approval between the read and put_record could be reverted to pending.",
+      "recommendation": "Take TWIN_STATE_LOCK (or a revision-checked write) around the read-modify-write.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/digest.rs",
+      "line": 1158,
+      "title": "Widened check baseline may differ from draft",
+      "problem": "widened is computed against dispatchTarget, else resolve_dispatch_surface(&source) at approval time, while the examples were filtered with reply_audience at draft time; if recipients changed, the two baselines can differ.",
+      "impact": "Narrow trigger, reachability unconfirmed: an approval with no stored dispatchTarget whose recipients changed since drafting.",
+      "recommendation": "Store the draft-time audience (or reply-all flag) on the approval and compute widened from it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/digest.rs",
+      "line": 2101,
+      "title": "Old citations without excerpt dropped",
+      "problem": "StoredCitation::Path requires a string excerpt (engine.rs:71, no serde default); the removed inspector mapping accepted any entry with a non-empty path, excerpt optional.",
+      "impact": "Narrow trigger, reachability unconfirmed: older records whose citation or kbExcerpts entries lack or null the excerpt now show no knowledge excerpts.",
+      "recommendation": "Give Path.excerpt #[serde(default)] (and accept null), or fall back to the old path-only mapping.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/engine.rs",
+      "line": 97,
+      "title": "TwinModelOutput voice lost on serde round-trip",
+      "problem": "TwinModelOutput.voice is #[serde(skip)]; only output_from_event rebuilds it from provenance.voice.",
+      "impact": "Reachability unconfirmed: any other path that stores and reloads a TwinModelOutput through serde would drop the voice provenance; none was found.",
+      "recommendation": "Confirm no other round-trip exists, or rebuild voice wherever a stored output is reloaded.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/engine.rs",
+      "line": 573,
+      "title": "Hallucinated bare slug recorded as used",
+      "problem": "keep_offered keeps any bare playbookUsed slug unvalidated; on automations give_voice records it in provenance.voice.playbook.",
+      "impact": "No behaviour consequence: the automation gate ignores it, but provenance can name a playbook that does not exist.",
+      "recommendation": "Record a bare slug in provenance only when the pack resolves it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/engine.rs",
+      "line": 7146,
+      "title": "Replay fixture not run through Twin job",
+      "problem": "twin_send_decisions_replay calls playbook_effects and keep_offered over a synthetic built-in-only merge, not run_next_twin_job, so the job's wiring of effects is checked only by the separate job-level tests.",
+      "impact": "Narrow: a regression in how the job applies effects.threshold or delivery would pass the replay; job-level tests (ac6, the_twin_holds_without_a_voice_and_sends_on_a_plugin_voice) cover part of it.",
+      "recommendation": "Replay a sample of fixture cases through the Twin job with only the built-in layer on.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/engine.rs",
+      "title": "Pre-run and current rule mixed mid-run",
+      "problem": "playbook_effects reads pre_run_rule for threshold, delivery and holds, while the gate applies rule.confidence_threshold.max(effects.threshold) on the re-read rule.",
+      "impact": "Rare sequence: a rule edited mid-run sends with the old delivery shape and the new threshold; the threshold side stays the stricter of the two.",
+      "recommendation": "Use one rule snapshot for both effects and gate, or document which wins.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/voice/layers.rs",
+      "line": 321,
+      "title": "Source renames shift with layer order",
+      "problem": "distinct_names suffixes the later of two clashing source layers, so reordering layers or installing a plugin can rename an existing source (e.g. 'Team notes (f)'); facts, citations and provenance key on the display name.",
+      "impact": "Narrow trigger: two sources with the same display name; older citations then stop matching the current name.",
+      "recommendation": "Derive the suffix from the stable plugin/source id, not from layer order.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/voice/merge.rs",
+      "line": 203,
+      "title": "Plugin threshold not range-checked",
+      "problem": "Plugin playbook confidence_threshold is taken as-is (map(|t| t as f32)); with the max across layers, a plugin value above 1.0 applies to a shared playbook id.",
+      "impact": "Narrow trigger, safe direction: such a plugin blocks auto-send for that playbook, and the reply waits for approval.",
+      "recommendation": "Clamp plugin thresholds to 0.0..=1.0 (or reject out-of-range values) when reading the answer.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/voice/pipeline.rs",
+      "line": 390,
+      "title": "Examples-layer storage error fails the reply",
+      "problem": "The Examples branch of assemble_voice propagates self.repo()? and r.scope_of(w, c)?, so a storage or scope error aborts the whole Twin job, automation run or manual draft, while a built-in layer error is skipped (CR-021 behaviour).",
+      "impact": "Narrow trigger, reachability unconfirmed: needs a repository or scope error at that point.",
+      "recommendation": "Skip the examples layer with an 'error' row on failure, as the built-in layer does.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/voice/playbooks.rs",
+      "line": 118,
+      "title": "Stale listing re-cached after reload",
+      "problem": "plugin_playbooks inserts fresh listings after join_all; a listing in flight when forget_plugin_playbooks runs is re-inserted after the clear, and install/enable paths that skip the reload loop rely on the install-identity match.",
+      "impact": "Rare sequence: the picker serves the pre-reload listing until the next reload, or for up to 5 minutes on open.",
+      "recommendation": "Record a reload generation and insert only if it is unchanged since the listing started.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/voice/playbooks.rs",
+      "line": 122,
+      "title": "Plugins listed after the 50 cap",
+      "problem": "plugin_playbooks asks every plugin for its listing even after the 50-entry room is spent, using each plugin's worker and 1s deadline for discarded results.",
+      "impact": "No realistic user impact today: only with many plugins whose listings exceed 50 entries; the shared worker may delay a concurrent reply gather.",
+      "recommendation": "Stop asking once room reaches 0, or cap per plugin before calling.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 774,
+      "title": "New rule dialog misses plugin playbooks",
+      "problem": "openNewRule renders the dialog with ui().playbooks.data before loadPlugins resolves; loadPlugins then calls show(), which does not re-render the modal body.",
+      "impact": "Workaround: plugin playbook groups appear once any field changes (refreshRuleForm), or on reopening the dialog.",
+      "recommendation": "After loadPlugins resolves, call refreshRuleForm on the open rule dialog.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src-tauri/src/workspace/voice/pipeline.rs",
+      "line": 310,
+      "title": "Voice gather sends no recipient verdict",
+      "problem": "assemble_voice gathers with Recipients::Chat { verdict: None }, so ExternalRecipient/OrgUnknown checks never run and organisation-only facts can reach an auto-sent reply to an outside domain.",
+      "preexisting": "The 2a gather already passed no verdict; the task text scopes Recipients and the Send recheck to 2c."
+    },
+    {
+      "id": "DF-002",
+      "severity": "major",
+      "file": "src-tauri/src/workspace/twin/engine.rs",
+      "line": 470,
+      "title": "Unknown bare-slug pin sends on rule values",
+      "problem": "A rule pinned to a bare slug the pack no longer has (fixture case pin:no-such-playbook) sends with the rule's own threshold and delivery instead of holding.",
+      "preexisting": "effective_threshold is unchanged and the task requires exact parity with today's decisions (fixture 9c29c9df)."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Item 1: one shared voice pipeline called by manual drafts, the Twin job and reply/post automations",
+      "status": "pass",
+      "notes": "voice/pipeline.rs Core::assemble_voice; called from ai_jobs.rs, twin/engine.rs, automations/run.rs"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 1: build_ask accepts twin and automation purposes; pin fixed before the run",
+      "status": "pass",
+      "notes": "voice/ask.rs Purpose; engine.rs pre_run_rule"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 1: report automations (REPORT_WORKFLOW_SYSTEM) unchanged",
+      "status": "pass",
+      "notes": "writes_reply_or_post false on report; test report_automation_keeps_folder"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 1: one pack::readiness function replaces the Twin, draft and automation checks",
+      "status": "pass",
+      "notes": "twin/pack.rs readiness; test readiness_maps_every_pack_state"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 1: typed built-in status and voice_given; no decision reads a provenance string",
+      "status": "pass",
+      "notes": "pipeline.rs BuiltinStatus, VoiceAssembly.voice_given"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 2: Twin run tool-free; input carries <voice>/<facts>; twin and kbHits removed",
+      "status": "pass",
+      "notes": "test twin_run_is_tool_free_with_voice_input"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 2: TWIN_REPLY_SYSTEM takes the model rules and keeps the 279 clause",
+      "status": "pass",
+      "notes": "prompts.rs voice_data_rule!; prompt tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 2: a phrase match becomes a Twin riskFlags entry that holds the auto-send",
+      "status": "pass",
+      "notes": "engine.rs clean_reply never_phrase; test present"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 2: the Twin follows the workspace layer list with no per-run switch",
+      "status": "pass",
+      "notes": "assemble_voice called unconditionally on the Twin path"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 3: reply/post automations get voice/facts, cleanup, citations, provenance.voice; AUTOMATION_SYSTEM has the 279 clause",
+      "status": "pass",
+      "notes": "run.rs give_voice; test automation_prompt_has_279_clause"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 3: gate stays workflow_comm_rule; model playbook shapes wording only",
+      "status": "pass",
+      "notes": "test automation_gate_ignores_named_playbook"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 3: never-list phrases join workflow riskFlags and hold",
+      "status": "pass",
+      "notes": "test automation_never_list_phrase_holds"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 3: a settings predicate checked before the run decides reply/post",
+      "status": "pass",
+      "notes": "run.rs writes_reply_or_post"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 3: a post with no trigger message asks with person null, no examples, postTarget channel",
+      "status": "pass",
+      "notes": "test post_without_trigger_asks_person_null"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 3: automations pass the pin auto",
+      "status": "pass",
+      "notes": "automation_voice PlaybookRef::Auto"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 3: on reply/post automations the vault asks the built-in layer; extra folders dropped",
+      "status": "pass",
+      "notes": "test reply_automation_with_vault_mounts_nothing"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 3: the automation editor shows vault and extra-folder settings only on report automations",
+      "status": "partial",
+      "notes": "view-automations.js:1748 readsFolders = report || action === 'off'; see CR-007"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 4: one pure function computes threshold, single delivery and vault_unavailable",
+      "status": "pass",
+      "notes": "engine.rs playbook_effects"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 4: bare slug looked up in the full pack; unresolved bare pin holds",
+      "status": "pass",
+      "notes": "tests ac4_*, ac5_bare_pin_holds_with_the_builtin_layer_off"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 4: prefixed <plugin>:<slug> counts only when offered; threshold applied as max",
+      "status": "pass",
+      "notes": "merge.rs PlaybookPart.confidence_threshold; keep_offered"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 4: two layers offering one prefixed id: top layer's part, highest threshold",
+      "status": "pass",
+      "notes": "test duplicate_prefixed_id_uses_top_layer_and_max_threshold"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 4: pinned plugin layer on but silent holds; off, private or uninstalled uses rule values",
+      "status": "pass",
+      "notes": "playbook_effects hold on inp.silent; layer answering without the pin is CR-005"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 5: voice_given = style, person.writing, playbook or rule; examples or facts alone are not",
+      "status": "pass",
+      "notes": "pipeline.rs voice_given; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 5: Twin holds on Unavailable or no voice; Empty sends; built-in off with plugin voice sends",
+      "status": "pass",
+      "notes": "test ac6_holds_without_a_voice_or_with_an_unavailable_builtin_layer"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 6: picker offers auto, pack and plugin playbooks grouped by plugin; stores auto, slug or <plugin>:<slug>",
+      "status": "pass",
+      "notes": "view-automations.js playbookSelect; UI tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 6: plugin playbooks from on, non-private layers; caller check; max 50; cached; contract fixture",
+      "status": "pass",
+      "notes": "voice/playbooks.rs; plugin-playbooks.json"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 7: one audience value before the run; examples only when audience is exactly the person",
+      "status": "pass",
+      "notes": "examples.rs Audience; Core::reply_audience; Teams path untested at Core level (CR-006)"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 7: an approval switching a held reply to reply-all holds it for a fresh draft",
+      "status": "pass",
+      "notes": "digest.rs widened + hold_for_fresh_draft; no redraft path exists (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 8: one stored citation type reads {source,title} and {path,excerpt}; one view function",
+      "status": "pass",
+      "notes": "engine.rs StoredCitation + citation_view"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 8: readers are output_from_event, twin_event_inspect and inspect_automation_run",
+      "status": "partial",
+      "notes": "inspect_automation_run (digest.rs:2213) still reads d.sources only; see CR-004"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 8: automation run records carry citations in a citations field",
+      "status": "pass",
+      "notes": "run.rs record.data.citations; fixtures updated"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 8: Twin inspector and approval UI show source and title",
+      "status": "pass",
+      "notes": "twin-model.js, view-reports.js; UI test"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 9 CR-020: the gather honours the run's cancel token",
+      "status": "pass",
+      "notes": "test cr020_no_plugin_call_after_cancel"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 9 CR-021: a built-in layer error skips that layer and the Twin holds",
+      "status": "pass",
+      "notes": "test cr021_builtin_error_skips_layer"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 9 CR-022: one-reply rule back in manual-draft prompts; Twin keeps 1-3 lines",
+      "status": "pass",
+      "notes": "test cr022_manual_draft_prompt_has_one_reply_rule"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 9 CR-028: phrase flags match whole words only",
+      "status": "pass",
+      "notes": "test cr028_phrase_matches_whole_words_only"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 9 CR-030: layer names are reserved and unique",
+      "status": "pass",
+      "notes": "test cr030_layer_names_reserved_and_unique"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 10: contract fixtures regenerated (twin-approvals, twin-inspect, digest, automation-run-*, playbooks)",
+      "status": "pending-stage-7",
+      "notes": "some fixtures unchanged in the diff; contract fixture tests must show they are current"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: item 4 function extracted from today's code, replay fixture recorded against it, new Twin path reproduces it",
+      "status": "pass",
+      "notes": "fixture recorded in 9c29c9df (no-behaviour extraction); one line changed in f3acc22c per CR-021"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: automation decisions stay 0.85 / one message / workflow apart from never-list holds",
+      "status": "pass",
+      "notes": "tests automation_gate_ignores_named_playbook, automation_never_list_phrase_holds"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: Twin and reply/post runs folder None with voice/facts; report automations keep their folder",
+      "status": "pass",
+      "notes": "tests twin_run_is_tool_free_with_voice_input, reply_automation_with_vault_mounts_nothing"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: bare playbookUsed outside the offered 12 raises threshold; unoffered prefixed is dropped",
+      "status": "pass",
+      "notes": "test ac4_bare_slug_outside_offered_raises_threshold_and_unoffered_prefixed_is_dropped"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: plugin playbook threshold holds; single delivery joins; bare pin holds with built-in off; pinned timeout holds",
+      "status": "pass",
+      "notes": "ac5_* tests, a_pinned_plugin_layer_that_times_out_holds"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: Twin holds on Unavailable and on no voice; sends with plugin voice or an empty pack",
+      "status": "pass",
+      "notes": "ac6 test and the_twin_holds_without_a_voice_and_sends_on_a_plugin_voice"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: never-list phrase holds a Twin auto-send; a phrase inside a longer word does not flag",
+      "status": "pass",
+      "notes": "tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: examples only when the audience is exactly the person on manual, Twin and automation runs",
+      "status": "pass",
+      "notes": "test examples_only_for_exact_one_person"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: picker shows auto, pack and plugin playbooks; <plugin>:<slug> round-trips; off/private pin uses rule values",
+      "status": "pass",
+      "notes": "UI picker tests; pin_of_off_layer_uses_rule_values"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: Twin inspector and approve-send list new citations by source/title and old ones as before",
+      "status": "pass",
+      "notes": "test inspect_lists_new_and_old_citations"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: CR-020, CR-021, CR-022, CR-028, CR-030 each have a test that fails before the fix",
+      "status": "pending-stage-7",
+      "notes": "tests present; fail-before is runtime evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: private sources never asked; no token or secret in snapshot or webview; no forbidden name",
+      "status": "pass",
+      "notes": "gather bars private sources; playbooks answer carries display fields only"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: citations {source,title}, max 6, offered only; cleanup runs; records carry provenance.voice; 279 clause asserted",
+      "status": "pass",
+      "notes": "keep_offered caps at MAX_DRAFT_CITATIONS; tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no extra Claude run per reply and no tools on any reply run",
+      "status": "pass",
+      "notes": "assemble_voice runs no Claude"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to automation send decisions or voice on report automations",
+      "status": "pass",
+      "notes": "workflow gate untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: 2c items not done here",
+      "status": "pass",
+      "notes": "gather still Recipients::Chat { verdict: None } (deferred DF-001)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Move Twin and automation runs onto the voice layers used by manual drafts",
+      "status": "pass",
+      "notes": "spec items 1-3 and 8"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Add the playbook picker (auto; playbookUsed bare vs <plugin>:<slug>)",
+      "status": "pass",
+      "notes": "view-automations.js playbookSelect; voice/playbooks.rs"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Preserve effective_threshold and playbook_says_single exactly, proven by a replay fixture",
+      "status": "pass",
+      "notes": "Twin fixture from 9c29c9df; automation parity proven by spec AC2 tests per spec.md:84"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Still non-private sources only",
+      "status": "pass",
+      "notes": "gather bars private sources; picker filters private layers"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Revisit the open risk that Your messages examples carry 1:1 text into a reply-all",
+      "status": "pass",
+      "notes": "Audience gating and reply-all approval hold"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Consider the 2a fix-later findings CR-020, CR-021, CR-022, CR-028, CR-030",
+      "status": "pass",
+      "notes": "all five addressed with tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Do not use feat/workspace-next code, only ideas",
+      "status": "na",
+      "notes": "process step: code provenance cannot be judged from the diff"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Never use the name of the user's other app in any tracked file, comment, test, fixture, doc or commit",
+      "status": "pass",
+      "notes": "no occurrence in the diff"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Never write to the personal knowledge base or the two wikis",
+      "status": "pass",
+      "notes": "no such write in the diff"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Do not push or open PRs without asking",
+      "status": "na",
+      "notes": "process step: a git action, not a code change"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "git-workflow.md R1: all 11 subjects in be1e238..HEAD are Conventional Commits with type-enum types (feat, fix, refactor) and optional scopes (twin, voice, automations); longest subject 89 chars, within the 100-char limit. R2 Jira key applies to the PR title only, not adjudicable on working-branch commits"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": ".ai-run/guides/standards/code-quality.md is absent from the repo and no ref was passed; absent standard, not adjudicated"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": ".ai-run/guides/security/security-practices.md is absent from the repo and no ref was passed; spot checks found no concrete issue: added log lines carry no credentials, the new plugin playbook picker in ui/workspace/view-automations.js escapes plugin names, slugs and labels before innerHTML, and voice/playbooks.rs lists only on, non-private layers with no path built from plugin input"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Oversized diff (~600 KB): the four lenses saw hunks only and triage read windows around each candidate, so code between findings is unreviewed; spec items 3 and 8 are partial (CR-007, CR-004) and three decision_needed items remain (CR-003 reply-all hold has no redraft path, CR-005 pinned plugin playbook, CR-007). 27 findings (7 blocking, 20 advisory); 2 deferred to code-review-deferred.local.md (2a gather sends no recipient verdict, scoped to 2c; unknown bare-slug pin sends on rule values, kept for parity); 7 dismissed, incl. the AC1 replay-provenance claim (fixture recorded in 9c29c9df). Standards: commit-format pass; code-quality and security guides are absent, not a gap.",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "data-contract",
+      "high-blast-radius",
+      "breaking-change",
+      "public-api"
+    ]
+  }
+}

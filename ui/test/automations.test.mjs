@@ -142,6 +142,45 @@ test('Teams sender fields ask for names, because Teams messages carry no address
   assert.equal(fieldForError('"x" is not an email address, a domain such as epam.com or a name as Teams shows it.'), 'auto-senders');
 });
 
+test('the vault and extra-folder settings show on every automation that neither replies nor posts', () => {
+  const ctx = { zone: 'Europe/Kyiv', ai: AI };
+  const base = draftFromAutomation({ ...TEMPLATES[0].automation, read: { ...TEMPLATES[0].automation.read, knowledgeVault: true, extraRefDirs: ['/work/notes'] } });
+  const hiddenVault = /<div hidden>(?:(?!<\/div>)[^])*data-read="knowledgeVault"/;
+  const vaultShown = html => !hiddenVault.test(html) && /data-read="knowledgeVault"/.test(html);
+  const folderHint = /Also reads 1 reference folder/;
+  // A report keeps its vault and its folders, even when it also posts.
+  for (const reply of ['off', 'post']) {
+    const report = unescape(automationEditor({ ...base, reply, postTarget: 'chat:19:team', deliver: { ...base.deliver, report: true } }, ctx));
+    assert.ok(vaultShown(report), reply);
+    assert.match(report, folderHint, reply);
+  }
+  // A post, or a reply to a message, reads the voice layers instead: both settings hide.
+  const post = unescape(automationEditor({ ...base, reply: 'post', postTarget: 'chat:19:team', deliver: { ...base.deliver, report: false } }, ctx));
+  assert.ok(!vaultShown(post));
+  assert.doesNotMatch(post, folderHint);
+  const event = draftFromAutomation(automationContract().automation.event.data);
+  for (const reply of ['draft', 'reply']) {
+    const html = unescape(automationEditor({ ...event, reply, read: { ...event.read, knowledgeVault: true }, extraRefDirs: ['/work/notes'], deliver: { ...event.deliver, report: false } }, ctx));
+    assert.ok(!vaultShown(html), reply);
+    assert.doesNotMatch(html, folderHint, reply);
+    // Hidden, the boxes stay in the form, so what was saved is kept.
+    assert.match(html, /<div hidden>(?:(?!<\/div>)[^])*value="knowledgeVault" checked data-read="knowledgeVault"/, reply);
+    assert.match(html, /name="auto-ref-dir" value="\/work\/notes"/, reply);
+  }
+  // As native's writes_reply_or_post decides: an automation that neither replies nor posts reads
+  // its folders, report or not. A post with no target posts nothing, and a reply or a reply draft
+  // on a trigger that is not a message answers nothing.
+  const plain = unescape(automationEditor({ ...base, reply: 'off', deliver: { ...base.deliver, report: false } }, ctx));
+  assert.ok(vaultShown(plain), 'neither replies nor posts');
+  assert.match(plain, folderHint);
+  const untargeted = unescape(automationEditor({ ...base, reply: 'post', postTarget: '  ', deliver: { ...base.deliver, report: false } }, ctx));
+  assert.ok(vaultShown(untargeted), 'a post with no target');
+  for (const reply of ['draft', 'reply']) {
+    const scheduled = unescape(automationEditor({ ...base, reply, deliver: { ...base.deliver, report: false } }, ctx));
+    assert.ok(vaultShown(scheduled), `${reply} on a schedule`);
+  }
+});
+
 test('editor_validates_and_hides_draft_reply_for_schedules', () => {
   const ctx = { zone: 'Europe/Kyiv', ai: AI };
   // A schedule: weekday chips, a time in the workspace zone, catch-up; no reply.
@@ -905,6 +944,36 @@ test('Reports & Briefings renders the reader, the report chosen and the newest b
   assert.match(tagWith(html, 'data-action="select-report"[^>]*data-id="run-report-daily"'), /aria-current="true"/);
   const weekly = panel(s, 'reports', { report: 'run-report-weekly' });
   assert.match(tagWith(weekly, 'data-action="select-report"[^>]*data-id="run-report-weekly"'), /aria-current="true"/);
+});
+
+const pluginPlaybooks = JSON.parse(readFileSync(new URL('./fixtures/contract/plugin-playbooks.json', import.meta.url), 'utf8'));
+
+test('Communication Rules: the playbook picker lists auto, the pack playbooks, then one group per plugin', () => {
+  const s = twinSnapshot();
+  const { pack } = twinContract();
+  const html = panel(s, 'rules', { pack: { data: pack }, playbooks: { data: pluginPlaybooks } });
+  const row = html.slice(html.indexOf('data-rule-row="rule-dm-jordan"'));
+  const picker = row.slice(row.indexOf('data-field="playbook"') - 200).match(/<select[^>]*data-field="playbook"[^>]*>[^]*?<\/select>/)[0];
+  const values = [...picker.matchAll(/<option value="([^"]*)"/g)].map(m => m[1]);
+  assert.deepEqual(values, ['auto', ...pack.playbooks.map(p => p.slug), 'styler:styler-0', 'styler:styler-1', 'notes:notes-0']);
+  assert.deepEqual([...picker.matchAll(/<optgroup label="([^"]*)"/g)].map(m => m[1]), ['styler', 'notes']);
+  assert.match(picker, /<optgroup label="styler">[^]*styler:styler-1[^]*<\/optgroup>\s*<optgroup label="notes">/);
+  // The new rule dialog offers the same groups.
+  const form = ruleForm({}, { s, pack, playbooks: pluginPlaybooks });
+  assert.match(form, /<optgroup label="notes"><option value="notes:notes-0"/);
+});
+
+test('Communication Rules: a stored plugin pin is selected; a pin missing from the listing stays, labelled unavailable', () => {
+  const s = twinSnapshot();
+  const { pack } = twinContract();
+  const withPin = pin => {
+    const snap = structuredClone(s);
+    snap.records.find(r => r.kind === 'comm_rule' && r.id === 'rule-dm-jordan').data.playbook = pin;
+    return panel(snap, 'rules', { pack: { data: pack }, playbooks: { data: pluginPlaybooks } });
+  };
+  assert.match(withPin('styler:styler-1'), /<option value="styler:styler-1" selected>/);
+  const gone = withPin('gone:old-one');
+  assert.match(gone, /<option value="gone:old-one" selected>gone:old-one \(unavailable\)<\/option>/);
 });
 
 test('Communication Rules: the matrix by kind, inline fields and the latest activity', () => {

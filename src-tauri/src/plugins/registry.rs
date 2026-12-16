@@ -237,6 +237,10 @@ pub struct Installed {
     /// folder) asks again too.
     #[serde(default)]
     pub agreed_text: BTreeMap<String, String>,
+    /// Sheet keys the user switched off after agreeing (`set_grant`). They stay in `agreed`, but
+    /// `Granted::of` leaves them out, and install, update and enable keep the list.
+    #[serde(default)]
+    pub withdrawn: Vec<String>,
     /// Pinned shared-value namespace from the marketplace at install time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
@@ -505,6 +509,7 @@ mod tests {
                                 enabled: true,
                                 agreed: vec![],
                                 agreed_text: BTreeMap::new(),
+                                withdrawn: Vec::new(),
                                 namespace: None,
                                 installed_at: now(),
                             },
@@ -596,6 +601,24 @@ mod tests {
     }
 
     #[test]
+    fn a_registry_written_before_withdrawn_existed_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = PluginPaths::new(dir.path(), dir.path());
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::fs::write(
+            paths.registry(),
+            r#"{"format": 1, "installed": {"hello": {"version": "1.0.0", "market": "m",
+                "source": "s", "hash": "h", "enabled": true, "agreed": ["network"],
+                "installed_at": "2026-01-01T00:00:00Z"}}}"#,
+        )
+        .unwrap();
+        let reg = Registry::load(&paths).unwrap();
+        let hello = &reg.installed["hello"];
+        assert!(hello.withdrawn.is_empty());
+        assert_eq!(hello.agreed, vec!["network"]);
+    }
+
+    #[test]
     fn stale_tmp_entries_are_swept_the_first_time_the_lock_is_taken() {
         let dir = tempfile::tempdir().unwrap();
         let paths = PluginPaths::new(dir.path(), dir.path());
@@ -629,6 +652,7 @@ mod tests {
             enabled,
             agreed: vec![],
             agreed_text: BTreeMap::new(),
+            withdrawn: Vec::new(),
             namespace: None,
             installed_at: now(),
         };

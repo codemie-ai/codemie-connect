@@ -217,6 +217,9 @@ function outputItems(items) {
     </div>`;
 }
 
+// A citation names its source and title (`{source, title}`) or, in older records, a file path.
+const kbLabel = k => (k.source ? `${k.source}${k.title ? ` — ${k.title}` : ''}` : k.path);
+
 /**
  * The slide-over Thread & Reply Inspector for `inspectorView`'s view-model: why the Twin acted
  * (playbook, confidence, reasoning, risk flags, the excerpts it read), the conversation in order
@@ -247,12 +250,12 @@ export function renderThreadInspector(vm = {}) {
       </header>
       ${vm.why ? `<p class="ws-drawer-why-text">${e(vm.why)}</p>` : ''}
       ${flags.length ? `<div class="ws-drawer-flags">${flags.map(f => badge(f, 'warning', 'alert')).join('')}</div>` : ''}
-      ${kb.length && !run ? `<div class="ws-drawer-kb"><span class="ws-field-label">Knowledge &amp; style excerpts</span>${kb.map(k => `<blockquote class="ws-drawer-kb-item"><code>${e(k.path)}</code>${k.excerpt ? `<p>“${e(k.excerpt)}”</p>` : ''}</blockquote>`).join('')}</div>` : ''}
+      ${kb.length && !run ? `<div class="ws-drawer-kb"><span class="ws-field-label">Knowledge &amp; style excerpts</span>${kb.map(k => `<blockquote class="ws-drawer-kb-item"><code>${e(kbLabel(k))}</code>${k.excerpt ? `<p>“${e(k.excerpt)}”</p>` : ''}</blockquote>`).join('')}</div>` : ''}
     </section>`;
   // A run's output comes before what it read: a brief reads dozens of sources, folded here.
   const onlyOutput = run && thread.every(m => m.tag?.[0] === 'Workflow output');
   const heading = !run ? 'Conversation and exact reply' : onlyOutput ? 'Output' : 'Conversation and output';
-  const sources = run && kb.length ? `<section class="ws-drawer-sec"><details class="ws-drawer-kb ws-drawer-sources"><summary class="ws-field-label">${icon('chevron-down')}<span>Sources read (${kb.length})</span></summary>${kb.map(k => `<blockquote class="ws-drawer-kb-item"><code>${e(k.path)}</code></blockquote>`).join('')}</details></section>` : '';
+  const sources = run && kb.length ? `<section class="ws-drawer-sec"><details class="ws-drawer-kb ws-drawer-sources"><summary class="ws-field-label">${icon('chevron-down')}<span>Sources read (${kb.length})</span></summary>${kb.map(k => `<blockquote class="ws-drawer-kb-item"><code>${e(kbLabel(k))}</code></blockquote>`).join('')}</details></section>` : '';
   const timeline = `<section class="ws-drawer-sec">
       <header class="ws-drawer-sec-head"><h3>${icon(run ? 'automations' : 'chat')}<span>${heading}</span></h3><span class="ws-muted ws-hint">${thread.length} message${thread.length === 1 ? '' : 's'}</span></header>
       <ol class="ws-tl-list">${thread.map(m => {

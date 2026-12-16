@@ -29,23 +29,30 @@ export function sanitizeOptions(raw, channel) {
   const out = { ...base };
   for (const field of ['intent', 'tone', 'length']) if (valid(field, o[field])) out[field] = o[field];
   out.includeFreeTimes = typeof o.includeFreeTimes === 'boolean' ? o.includeFreeTimes : out.intent === 'propose_times';
-  if (typeof o.useSkill === 'boolean') out.useSkill = o.useSkill;
+  // `useSkill` is the name older remembered options used.
+  const voice = typeof o.useVoice === 'boolean' ? o.useVoice : o.useSkill;
+  if (typeof voice === 'boolean') out.useVoice = voice;
   return out;
 }
 
 /** Whether native would draft with the Reply skill pack (`skill_pack_status.draftSkillReady`, spec 5.2). */
 export const replySkillReady = pack => pack?.draftSkillReady === true;
 
+/** Whether any voice layer is on (`voice_layers`); null while the list is unread. Connect
+ *  defaults is always on and gives no voice, so it never counts. */
+export const anyVoiceLayerOn = layers => (Array.isArray(layers) ? layers.some(l => l.on === true && l.key !== 'defaults') : null);
+
 /**
- * Options with "Use my Reply skill & voice" (`useSkill`). `ready` true shows the box: on unless
+ * Options with "Use my voice" (`useVoice`). `ready` true shows the box: on unless
  * the user turned it off. `ready` false (no pack to follow) keeps the choice out of the request.
  * `ready` null (the status could not be read) sends only a remembered "off", so a failed read
  * never turns the skill on against the user's choice.
  */
 export function withSkillOption(options, ready) {
-  const { useSkill, ...rest } = options;
-  if (ready === true) return { ...rest, useSkill: useSkill !== false };
-  return ready === null && useSkill === false ? { ...rest, useSkill } : rest;
+  const { useVoice, useSkill, ...rest } = options;
+  const chosen = useVoice ?? useSkill;
+  if (ready === true) return { ...rest, useVoice: chosen !== false };
+  return ready === null && chosen === false ? { ...rest, useVoice: false } : rest;
 }
 
 /** Remembered options: the JSON string kept in `localStorage` (or null). */
@@ -67,7 +74,7 @@ export function pickOption(options, field, value) {
 export function draftRequest(message, options, instructions = '', revise = null) {
   const o = sanitizeOptions(options, message.data.channel);
   const request = { sourceId: message.id, intent: o.intent, tone: o.tone, length: o.length, includeFreeTimes: o.includeFreeTimes };
-  if (typeof o.useSkill === 'boolean') request.useSkill = o.useSkill;
+  if (typeof o.useVoice === 'boolean') request.useVoice = o.useVoice;
   const text = String(instructions || '').trim().slice(0, MAX_INSTRUCTIONS);
   if (text) request.instructions = text;
   // Revise: Claude changes only what `change` asks in `text`, the box's current draft.
@@ -89,9 +96,6 @@ export function optionsSummary(options, channel) {
   const name = (list, v) => list.find(([k]) => k === v)?.[1] || v;
   return [name(INTENTS, o.intent), name(TONES, o.tone), name(LENGTHS, o.length)].join(' · ');
 }
-
-/** Quick changes offered under a draft; each is sent as the change request. */
-export const QUICK_REVISIONS = [['Shorter', 'Make it shorter.'], ['More formal', 'Make it more formal.'], ['Friendlier', 'Make it friendlier.'], ['Fix grammar', 'Fix grammar and spelling only.']];
 
 /**
  * What a revision changed, word by word: `[{ op: 'same'|'del'|'ins', text }]`, whitespace kept

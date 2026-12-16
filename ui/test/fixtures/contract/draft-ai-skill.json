@@ -7,9 +7,14 @@
     "draftKey": "m3",
     "options": {
       "citations": [
-        "playbooks/formal-stakeholders.md",
-        "SKILL.md",
-        "context/about-me.md"
+        {
+          "source": "Reply skill (folder)",
+          "title": "formal-stakeholders"
+        },
+        {
+          "source": "Reply skill (folder)",
+          "title": "close-teammates"
+        }
       ],
       "includeFreeTimes": false,
       "intent": "reply",
@@ -17,7 +22,7 @@
       "playbookUsed": "formal-stakeholders",
       "skill": true,
       "tone": "formal",
-      "useSkill": true
+      "useVoice": true
     },
     "provenance": {
       "at": 1795000500,
@@ -30,7 +35,29 @@
       ],
       "model": "claude-sonnet-4-5",
       "partialText": false,
-      "profile": "claude"
+      "profile": "claude",
+      "voice": {
+        "cleaned": [],
+        "cut": [],
+        "examples": 0,
+        "facts": [],
+        "flagged": [],
+        "layers": [
+          {
+            "ms": 12,
+            "name": "Reply skill (folder)",
+            "parts": [
+              "style",
+              "rule",
+              "notes:2",
+              "playbooks:4"
+            ],
+            "plugin": null,
+            "rank": 1
+          }
+        ],
+        "playbook": "formal-stakeholders"
+      }
     },
     "questions": [],
     "sourceId": "m3",

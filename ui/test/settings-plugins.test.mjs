@@ -548,3 +548,48 @@ test('refreshing an existing marketplace that asks for sign-in offers Use my git
     ['market_refresh', { market: 'acme', useGitSignin: true }],
   ]);
 });
+
+test('text switch sends set_grant and retries with consent', async () => {
+  const off = contract('plugins-set-grant-off');
+  const needs = contract('plugins-set-grant-needs-consent');
+  const KEY = 'replyContext.text';
+  const on = { ...off, withdrawn: [] };
+  // Without the grant in its sheet there is no switch.
+  assert.doesNotMatch(installedDetail(readyUi(), 'standup', null), /plugin-reply-text/);
+  // On until withdrawn, off after.
+  assert.match(installedDetail(readyUi({ installed: [on] }), 'writer', null), /Reads the message you(’|')re replying to/);
+  assert.match(installedDetail(readyUi({ installed: [on] }), 'writer', null), /<input[^>]* checked[^>]*data-action="plugin-reply-text"/);
+  assert.doesNotMatch(installedDetail(readyUi({ installed: [off] }), 'writer', null), /<input[^>]* checked[^>]*data-action="plugin-reply-text"/);
+
+  const calls = [];
+  let modal;
+  let list = [on];
+  const c = createPluginsController({
+    request: async (op, data) => {
+      calls.push([op, data]);
+      if (op === 'set_grant') {
+        if (!data.on) { list = [off]; return off; }
+        if (!data.agreed) return needs;
+        list = [on];
+        return on;
+      }
+      if (op === 'installed') return list;
+      if (op === 'catalog') return contract('plugins-catalog');
+      return [];
+    },
+    render: () => {}, toast: () => {},
+    openModal: opts => { modal = opts; return { querySelector: () => ({}), querySelectorAll: () => [], addEventListener() {} }; },
+  });
+  await c.handle('plugin-reply-text', { dataset: { pluginId: 'writer' }, checked: false });
+  assert.deepEqual(calls.find(([op]) => op === 'set_grant')[1], { id: 'writer', key: KEY, on: false });
+
+  await c.handle('plugin-reply-text', { dataset: { pluginId: 'writer' }, checked: true });
+  assert.equal(modal.submit, 'Turn on');
+  // Asked again because the user switched it off, not because the plugin's sheet changed.
+  assert.equal(modal.title, `Let ${needs.name} read the message you’re replying to?`);
+  assert.doesNotMatch(String(modal.subtitle || ''), /asks for something new/);
+  assert.doesNotMatch(String(modal.body || ''), /permission sheet changed/);
+  assert.match(String(modal.body || ''), /You switched this off/);
+  await modal.onSubmit({ getAll: () => needs.lines.map(l => l.key) });
+  assert.deepEqual(calls.filter(([op]) => op === 'set_grant').pop()[1], { id: 'writer', key: KEY, on: true, agreed: [KEY], sheetHash: needs.sheetHash });
+});

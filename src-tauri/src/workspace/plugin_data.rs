@@ -8,6 +8,7 @@
 //! `plugin_item` (inbox items, deliveries, held messages) and `plugin_widget` (widget data, work
 //! rows). Each one's id starts with `<plugin>:` and its data names the `plugin`.
 use super::ai::{resolve_route, unready_error, wire_name};
+use super::reply_context::validate::PlaybookItem;
 use super::{graph, models::*, Core};
 use crate::ai::command::{FolderRun, RunSpec};
 use crate::ai::stream::{AiError, ErrorClass};
@@ -23,6 +24,18 @@ pub trait EventSink: Send + Sync {
     fn hears(&self, _event: &str) -> bool {
         true
     }
+}
+
+/// One reply-context source as the plugin host lists it now. Carries no token or secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplySourceInfo {
+    pub plugin: String,
+    pub source: String,
+    pub name: String,
+    /// `None` when the host can't tell (counts as private).
+    pub private: Option<bool>,
+    /// The registry's install identity: install time and version.
+    pub install: String,
 }
 
 /// Async command hook into `PluginManager::call` (registered via a `Weak<PluginManager>` so `Core`
@@ -43,10 +56,52 @@ pub trait PluginCaller: Send + Sync {
         0
     }
 
+    /// Asks one reply-context source of `plugin` by `deadline`. `ask.text` is sent only while
+    /// the plugin's current installed record grants it. A plugin that isn't loaded, or while a
+    /// reload is pending, answers `NotLoaded` at once; a call still queued at the deadline never
+    /// starts, and one already started is left to the host's own limit.
+    fn ask_reply_source(
+        &self,
+        _plugin: &str,
+        _source_id: &str,
+        _ask: Value,
+        _deadline: Instant,
+    ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, AskError>> {
+        Box::pin(async { Err(AskError::NotLoaded) })
+    }
+
+    /// The reply-context sources of the loaded plugins, now (never cached).
+    fn reply_sources(&self) -> Vec<ReplySourceInfo> {
+        Vec::new()
+    }
+
+    /// The plugin's `playbooks()` listing, validated, asked by `deadline` under the same rules.
+    /// The host never caches it; the picker's read (`voice::playbooks`) does. A plugin without
+    /// `playbooks` lists none.
+    fn list_playbooks(
+        &self,
+        _plugin: &str,
+        _deadline: Instant,
+    ) -> futures_util::future::BoxFuture<'static, std::result::Result<Vec<PlaybookItem>, AskError>>
+    {
+        Box::pin(async { Err(AskError::NotLoaded) })
+    }
+
     /// The Connect features plugins turn on (`plugins::features`).
     fn features(&self) -> std::collections::BTreeSet<String> {
         std::collections::BTreeSet::new()
     }
+}
+
+/// Why a reply-context ask got no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskError {
+    /// Not answered by its deadline.
+    Timeout,
+    /// The plugin failed or refused: why.
+    Error(String),
+    /// The plugin isn't loaded, or a reload is pending.
+    NotLoaded,
 }
 
 /// A meeting is told this long before it starts.

@@ -9,7 +9,8 @@ import {
 import {
   dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate,
 } from '../workspace/format.js';
-import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable } from '../workspace/selectors.js';
+import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable, visibleMessages } from '../workspace/selectors.js';
+const visibleMessagesOf = s => visibleMessages(s).map(m => m.id);
 import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm, recipientLine, visibleLanes } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
 import { PRESETS } from '../workspace/today-grid.js';
@@ -728,7 +729,74 @@ test('inbox filters by channel and search without changing lanes', () => {
   const s = buildSnapshot(Date.now(), { photo: false });
   const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
   assert.equal(filteredMessages(s, { ...base, channel: 'chat' }).every(m => m.data.channel === 'chat'), true);
-  assert.deepEqual(filteredMessages(s, { ...base, search: 'roadmap' }).map(m => m.id).sort(), ['m-reply-1', 'm-thread-mine']);
+  assert.deepEqual(filteredMessages(s, { ...base, search: 'roadmap' }).map(m => m.id), ['m-reply-1'], 'your own message is no row');
+});
+
+/** A snapshot whose messages are `list` (`[id, data]`), projected as native sends them. */
+function threadSnapshot(list) {
+  const s = buildSnapshot(Date.parse('2026-11-16T12:00:00Z'), { photo: false });
+  const chat = id => String(id).startsWith('c');
+  s.records = s.records.filter(r => r.kind !== 'message').concat(list.map(([id, data]) => ({
+    id, kind: 'message', source: chat(id) ? 'chat:chat-g' : 'mail:inbox', connectionId: 'x', workspaceId: null, revision: id,
+    data: { channel: chat(id) ? 'chat' : 'mail', conversationId: chat(id) ? 'chat:chat-g' : 'conv-1', title: 'Q3 budget', text: 'Hello', from: 'Ann Lee', lifecycle: 'open', isMine: false, threadAnswered: false, ...data },
+  })));
+  return s;
+}
+
+test('your own messages are never Inbox rows, in any lane or tab, but stay in the conversation', () => {
+  const s = threadSnapshot([
+    ['m1', { lane: 'reply', at: 100 }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true }],
+    ['m3', { lane: 'reply', at: 50, isMine: true, lifecycle: 'archived' }],
+    ['c1', { lane: 'reply', at: 90 }],
+    ['c2', { lane: 'reply', at: 300, isMine: true }],
+  ]);
+  const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
+  assert.deepEqual(filteredMessages(s, base).map(m => m.id), ['m1', 'c1']);
+  assert.deepEqual(filteredMessages(s, { ...base, showArchived: true }).map(m => m.id), [], 'nor in Done');
+  assert.deepEqual(collapseChats(filteredMessages(s, base)).items.map(m => m.id), ['m1', 'c1'], 'the chat row is its newest message from someone else');
+  assert.deepEqual(conversation(s, s.records.find(r => r.id === 'm1')).map(m => m.id), ['m3', 'm1', 'm2']);
+});
+
+test('a thread you answered last leaves every lane, the counts and Today until someone writes again', () => {
+  const answered = threadSnapshot([
+    ['m1', { lane: 'reply', at: 100, threadAnswered: true }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true, threadAnswered: true }],
+    ['c1', { lane: 'critical', at: 90, threadAnswered: true }],
+    ['c2', { lane: 'reply', at: 95, threadAnswered: true }],
+    ['c3', { lane: 'reply', at: 96, isMine: true, threadAnswered: true }],
+  ]);
+  const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
+  assert.deepEqual(filteredMessages(answered, base), []);
+  assert.deepEqual(attentionMessages(answered), []);
+  assert.equal(todayModel(answered, new Set()).attention.length, 0);
+  const html = inboxSections(answered, ctx({ lane: 'reply', selectedMessage: null }))['inbox-list'];
+  assert.doesNotMatch(html, /class="ws-count"/, 'no lane counts');
+  // Ann wrote again: native projects the thread as not answered, and it comes back.
+  const back = threadSnapshot([
+    ['m1', { lane: 'reply', at: 100 }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true }],
+    ['m4', { lane: 'reply', at: 300 }],
+  ]);
+  assert.deepEqual(filteredMessages(back, base).map(m => m.id), ['m4', 'm1']);
+  assert.deepEqual(attentionMessages(back).map(m => m.id), ['m4', 'm1']);
+});
+
+test('a thread you track as Waiting stays in the Waiting tab after your reply, and only there', () => {
+  const s = threadSnapshot([
+    ['m1', { lane: 'waiting', at: 100, threadAnswered: true }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true, threadAnswered: true }],
+    ['c1', { lane: 'reply', at: 90, threadAnswered: true }],
+  ]);
+  const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
+  assert.deepEqual(filteredMessages(s, base).map(m => m.id), ['m1'], 'your reply is what Waiting waits on');
+  const html = inboxSections(s, ctx({ lane: 'waiting', selectedMessage: 'm1' }));
+  assert.match(html['inbox-list'], /data-lane="waiting"[^>]*>Waiting<span class="ws-count">1<\/span>/);
+  assert.match(html['inbox-reader'], /data-message-id="m1"/);
+  // Nowhere else: no attention, Today or other lane.
+  assert.deepEqual(attentionMessages(s), []);
+  assert.equal(todayModel(s, new Set()).attention.length, 0);
+  assert.deepEqual(visibleMessagesOf(s), [], 'the shared list (Today, menu bar) still hides it');
 });
 
 // ---------------------------------------------------------------- views
@@ -1032,6 +1100,9 @@ test('Inbox lanes follow the saved order and hide hidden ones; the dialog saves 
   // A hidden current lane falls back to the first shown one.
   assert.equal(effectiveLane(saved, 'low'), 'critical');
   assert.equal(effectiveLane(saved, 'fyi'), 'fyi');
+  // The Inbox opens on the first tab in the user's order.
+  assert.equal(effectiveLane(saved), 'critical');
+  assert.equal(effectiveLane(null), 'reply');
   // The tab strip draws only shown lanes, in order.
   const s = buildSnapshot(Date.now(), { photo: false });
   const list = inboxSections(s, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, lanePrefs: saved, ai: {} }, auth: {}, banners: '' })['inbox-list'];

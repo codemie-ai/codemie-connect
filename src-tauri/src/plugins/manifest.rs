@@ -30,7 +30,13 @@ pub const ENGINE: &str = "1.0";
 /// as needing a newer Connect instead of installing and failing.
 pub const ECHO_COMPAT: &str = "0.10.7";
 /// The optional features (`requires`, PLUGIN-ENGINE.md §6) Connect has.
-const FEATURES: [&str; 4] = ["work", "deliver", "deliver_provider", "echo"];
+const FEATURES: [&str; 5] = [
+    "work",
+    "deliver",
+    "deliver_provider",
+    "echo",
+    "reply_context",
+];
 const SETTING_KINDS: [&str; 4] = ["string", "bool", "folder", "secret"];
 /// The kinds of widget Echo draws (and Connect's Today draws) for a plugin.
 pub const WIDGET_KINDS: [&str; 8] = [
@@ -164,6 +170,8 @@ pub struct Manifest {
     pub echo: Option<VersionReq>,
     /// The optional features it can't work without.
     pub requires: Vec<String>,
+    /// The roles it fills for Connect (`reply-context`); validated, never a gate.
+    pub provides: Vec<String>,
     pub summary: String,
     pub uses: Map<String, Value>,
     pub settings: Vec<SettingDef>,
@@ -189,6 +197,8 @@ struct Raw {
     echo: Option<Value>,
     #[serde(default)]
     requires: Vec<String>,
+    #[serde(default)]
+    provides: Vec<String>,
     #[serde(default)]
     summary: String,
     #[serde(default)]
@@ -299,6 +309,15 @@ pub fn parse_manifest(dir: &Path) -> Result<Manifest, ManifestError> {
             "\"requires\" lists at most 16 feature names (a-z, _)".into(),
         ));
     }
+    if raw.provides.len() > 8
+        || raw.provides.iter().any(|r| {
+            !(1..=40).contains(&r.len()) || !r.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+        })
+    {
+        return Err(ManifestError::Invalid(
+            "\"provides\" lists at most 8 role names (a-z, -)".into(),
+        ));
+    }
     let has_dashboards = !raw.dashboards.is_empty();
     for w in &mut raw.widgets {
         if !WIDGET_KINDS.contains(&w.kind.as_str()) {
@@ -348,6 +367,7 @@ pub fn parse_manifest(dir: &Path) -> Result<Manifest, ManifestError> {
             .and_then(Value::as_str)
             .and_then(|t| parse_min_req("echo", t).ok()),
         requires: raw.requires,
+        provides: raw.provides,
         summary: raw.summary,
         uses: raw.uses,
         settings: raw.settings,
@@ -664,11 +684,17 @@ pub fn check_compat(m: &Manifest) -> Result<(), ManifestError> {
         .filter(|f| !FEATURES.contains(&f.as_str()))
         .cloned()
         .collect();
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(ManifestError::Lacking(missing))
+    if !missing.is_empty() {
+        return Err(ManifestError::Lacking(missing));
     }
+    if m.provides.iter().any(|r| r == "reply-context")
+        && !(m.requires.iter().any(|f| f == "reply_context") && m.uses.contains_key("replyContext"))
+    {
+        return Err(ManifestError::Invalid(
+            "providing \"reply-context\" needs requires \"reply_context\" and uses \"replyContext\"".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -944,6 +970,48 @@ mod tests {
             with("requires", json!(["Threads!"])),
             Err(ManifestError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn provides_reply_context_needs_requires_and_uses() {
+        let with = |provides: Value, requires: Value, uses: Value| {
+            let mut j = base();
+            j["provides"] = provides;
+            j["requires"] = requires;
+            j["uses"] = uses;
+            let d = package(j);
+            parse_manifest(d.path()).and_then(|m| check_compat(&m))
+        };
+        let rc = json!(["reply-context"]);
+        let req = json!(["reply_context"]);
+        let uses = json!({"replyContext": true});
+        assert!(with(rc.clone(), req.clone(), uses.clone()).is_ok());
+        assert!(matches!(
+            with(rc.clone(), json!([]), uses.clone()),
+            Err(ManifestError::Invalid(_))
+        ));
+        assert!(matches!(
+            with(rc.clone(), req.clone(), json!({})),
+            Err(ManifestError::Invalid(_))
+        ));
+        assert!(matches!(
+            with(json!(["Bad_Role"]), req.clone(), uses.clone()),
+            Err(ManifestError::Invalid(_))
+        ));
+        let nine: Vec<String> = (0..9)
+            .map(|i| format!("role-{}", "a".repeat(i + 1)))
+            .collect();
+        assert!(matches!(
+            with(json!(nine), req.clone(), uses.clone()),
+            Err(ManifestError::Invalid(_))
+        ));
+        // The old feature name stays unknown.
+        assert_eq!(
+            with(json!([]), json!(["reply_context_provider"]), json!({})).unwrap_err(),
+            ManifestError::Lacking(vec!["reply_context_provider".into()])
+        );
+        // Another role needs nothing.
+        assert!(with(json!(["other"]), json!([]), json!({})).is_ok());
     }
 
     #[test]

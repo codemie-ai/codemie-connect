@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "branch": "feat/reply-context-plugins",
+  "head": "37e7c4d5dd03e919adb942aad5f62c26b1e448aa",
+  "runner": "custom",
+  "started_at": "2026-12-15T07:39:42Z",
+  "completed_at": "2026-12-15T07:48:26Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3029,
+      "command": "make fmt-check",
+      "exit_code": 0,
+      "notes": "cargo not on the subagent shell PATH; ran with ~/.cargo/bin prepended, command unchanged; also covers CI cargo fmt --check"
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 18777,
+      "command": "make lint",
+      "exit_code": 0,
+      "notes": "also covers CI cargo clippy -D warnings"
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 135644,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "JS half passed (1390 tests, 0 fail; knowledge.css check self-skipped: CONNECT_ECHO_PLUGINS_DIR unset). cargo test --lib: 1291 passed, 17 failed (process/pty spawning in commands::runner/terminal/pathman, timing in plugins::host, plugins::manager::unloading_a_plugin_kills_its_runs, updates scheduler); integration test targets in src-tauri/tests did not run after the lib failure. Run under the agent sandbox; may be environment-related, not judged here. Skip-if condition does not apply (it describes per-test self-skips). No Auto-fix defined."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 270561,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Skip-if not taken: tests did not verify the change. 'Done. All assertions passed.' Covers CI tauri build --bundles app dmg --no-sign. Staging may touch assets/codemie-cli tracked files (none modified)."
+    },
+    {
+      "id": "secrets",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml",
+      "notes": "gitleaks not installed locally ('gitleaks not found'); install gitleaks and run 'gitleaks detect --config .gitleaks.toml' to run locally. Still owed to CI."
+    },
+    {
+      "id": "pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": "shared commit-lint workflow on PR title",
+      "notes": "needs an open PR title; settle in CI (or npx commitlint on the intended title)"
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CodeQL over GitHub Actions workflows",
+      "notes": "GitHub-hosted CodeQL; no workflow files changed in this diff"
+    },
+    {
+      "id": "windows-build",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".\\build-installer.ps1",
+      "notes": "Lint & Tests (Windows) job needs a Windows runner; only CI can settle it"
+    }
+  ],
+  "failures": {
+    "test": "\n---- plugins::host::tests::a_faulted_plugin_starts_again_on_its_own_and_its_timers_resume stdout ----\n\nthread 'plugins::host::tests::a_faulted_plugin_starts_again_on_its_own_and_its_timers_resume' (71454369) panicked at src/plugins/host/mod.rs:1327:17:\nthe timer didn't resume\n\n---- commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe' (71445322) panicked at src/commands/runner.rs:508:9:\nwaited for the descendant\n\n---- plugins::manager::tests::unloading_a_plugin_kills_its_runs stdout ----\n\nthread 'plugins::manager::tests::unloading_a_plugin_kills_its_runs' (71457916) panicked at src/plugins/manager.rs:1507:9:\nexpected waiting call to reject, got Ok(Object {\"status\": Null, \"stderr\": String(\"/private/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/T/.tmpurh3T8/plugins/installed/reader/1.0.0/agent/skills/reader/scripts/hold.sh: line 4: 48747 Killed: 9               sleep 30\\n\"), \"stdout\": String(\"\")})\n\n---- commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe' (71444792) panicked at src/commands/runner.rs:478:9:\nwaited for the descendant\n\n---- updates::tests::a_panicking_round_ends_and_the_schedule_goes_on stdout ----\n\nthread 'updates::tests::a_panicking_round_ends_and_the_schedule_goes_on' (71462681) panicked at src/updates/mod.rs:1495:18:\nthe waiter got an answer: Elapsed(())\n\n\nfailures:\n    commands::pathman::tests::resolve_shell_path_captures_real_login_shell_path\n    commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::capture_kills_the_process_group_at_the_limit\n    commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last\n    commands::terminal::tests::a_program_that_is_not_there_ends_with_127\n    commands::terminal::tests::a_session_runs_in_its_folder_and_keeps_what_it_printed\n    commands::terminal::tests::a_session_starts_quietly_with_the_login_environment_and_no_parent_session\n    commands::terminal::tests::closing_a_running_session_ends_its_program\n    commands::terminal::tests::starting_again_goes_on_with_the_resume_words_in_a_fresh_output\n    commands::terminal::tests::typing_reaches_the_program_and_its_answer_comes_back\n    plugins::host::tests::a_faulted_plugin_starts_again_on_its_own_and_its_timers_resume\n    plugins::host::tests::a_job_flood_faults_only_its_plugin\n    plugins::host::tests::errors_are_read_within_the_plugins_time\n    plugins::host::tests::infinite_loop_is_interrupted_and_runtime_survives\n    plugins::manager::tests::unloading_a_plugin_kills_its_runs\n    updates::tests::a_panicking_round_ends_and_the_schedule_goes_on\n\ntest result: FAILED. 1291 passed; 17 failed; 10 ignored; 0 measured; 0 filtered out; finished in 120.63s\n\nerror: test failed, to rerun pass `--lib`\nmake: *** [test-rust] Error 101\n"
+  }
+}

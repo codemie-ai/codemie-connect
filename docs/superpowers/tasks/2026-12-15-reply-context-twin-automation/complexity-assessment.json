@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Move the Twin and automation reply runs onto the 2a voice layers (merge, budget, <voice>/<facts>, built-in Reply skill layer, own examples, cleanup, {source,title} citations, provenance.voice), add a grouped playbook picker (auto or <plugin>:<slug>), and prove with a replay fixture that effective_threshold and playbook_says_single send decisions stay the same, for non-private sources only.",
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 25,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base XL: two auto-send engines (Twin job and automation run), the 2a voice modules and draft_voice (a private manual-draft method that has to be generalised beyond draft/revise), system prompts, schemas and parsers, the plugin playbook listing (no production caller yet) and four UI views. The task touches multiple workflows (Twin, automation, manual drafts share the pipeline), which bumps it to XXL." },
+    { "dimension": "requirements_clarity", "reason": "The design spec and the 2a decisions pin most of the behaviour, but several decisions are still open. Does the Twin keep its mounted pack folder or become a tool-free <voice> run? 'Preserve automation decisions' only means the fixed 0.85/Single workflow rule. Plugin playbook confidenceThreshold is dropped before merge. vault_unavailable has no defined meaning when the built-in layer is off. The examples-leak risk deferred from 2a has to be revisited. Five fix-later review findings (CR-020/021/022/028/030) need a scope decision." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the 2a manual-draft voice pipeline. It does not cover auto-send. Manual drafts are reviewed before sending, while Twin and automation replies can go out unreviewed, so parity of threshold and delivery decisions, playbookUsed validation and prefixing (which silently change the effective_threshold lookup) and own-example audience leakage are uncovered security-sensitive gaps. No decision replay fixture exists: twin-rule-cases.json covers rule matching only. Base L, bumped to XL for the security and privacy exposure on unreviewed sends." },
+    { "dimension": "file_change_estimate", "reason": "About 13-15 modified files: twin/engine.rs, automations/run.rs, ai_jobs.rs, prompts.rs, twin/digest.rs, plugins/manager.rs, plugin_data.rs, lib.rs, several voice/* modules, and the view-automations, twin-model, view-reports and view-inbox UI files. Plus 2-4 new or regenerated contract fixtures (a new decision replay fixture, plus twin-approvals, twin-inspect and automation-run-*) across the Rust workspace, plugins and UI trees." },
+    { "dimension": "affected_layers", "reason": "Four layers: UI (grouped picker, citation readers), API (a new Tauri command or workspace op for listing plugin playbooks, with a contract fixture), Service (Twin and automation engines, voice merge) and External (plugin host replyContext.contribute, ClaudeRunner). No schema migration. The calibration example L/epmcdme-10401 scored 4 layers as XL, but only because of a config migration, which this task does not have, so it stays L." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL to XXL: affects multiple workflows (Twin auto-reply, automation auto-reply and the shared manual-draft voice pipeline)",
+    "Technical Risk bumped from L to XL: security/privacy concern, as own examples may carry 1:1 text into replies to outside recipients on unreviewed auto-sends, and the nearest pattern (manual drafts) has no recipient-audience check"
+  ],
+  "split_recommendation": null
+}

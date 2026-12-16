@@ -358,6 +358,84 @@ mod tests {
         assert_eq!(c.snapshot_features().await, json!([]));
     }
 
+    /// A reply-context plugin as the plugins repo publishes it: `plugin.json`, a `connect.min`
+    /// and no Connect feature. Reply context is an optional engine feature (`requires`), not a
+    /// `connect.features` id: it installs from a marketplace, and its `provide` registers.
+    #[tokio::test]
+    async fn reply_context_plugin_installs_from_plugin_json_and_provides() {
+        let manifest = json!({
+            "id": "voice-notes",
+            "name": "Voice Notes",
+            "version": "1.0.0",
+            "summary": "Adds your style notes to reply drafts.",
+            "icon": "icon.svg",
+            "main": "main.js",
+            "requires": ["reply_context"],
+            "provides": ["reply-context"],
+            "uses": {
+                "folders": {"what": "notes folders"},
+                "replyContext": {"text": true, "sent": true},
+            },
+            "connect": {"min": "3.1.0"},
+        })
+        .to_string();
+        let main = "export function apply(ctx) {\n  ctx.replyContext.provide({ sources: [{ id: 'style', name: 'Style' }], contribute: () => 'x' })\n}\n";
+        let d = tempfile::tempdir().unwrap();
+        write_package(d.path(), &manifest);
+        std::fs::write(d.path().join("main.js"), main).unwrap();
+        let m = parse_manifest(d.path()).unwrap();
+        assert_eq!(check(&m, "3.1.0"), Ok(()));
+        assert!(turns_on(&m).is_empty());
+        let c = Chain::new(&manifest);
+        std::fs::write(
+            c._dir
+                .path()
+                .join("market/plugins/voice-notes")
+                .join("main.js"),
+            main,
+        )
+        .unwrap();
+        let (inspect, _) = c.install("voice-notes");
+        let keys: Vec<&str> = inspect["sheet"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "folders",
+                "replyContext",
+                "replyContext.sent",
+                "replyContext.text"
+            ]
+        );
+        // Read-only folders by default (`"write": true` asks for more).
+        assert_eq!(
+            inspect["sheet"][0]["text"],
+            "Read files in the notes folders you choose"
+        );
+        c.manager.reload().await;
+        assert_eq!(
+            c.manager.loaded(),
+            ["voice-notes"],
+            "{:?}",
+            c.manager.problems()
+        );
+        assert_eq!(c.manager.services().reply_plugins(), ["voice-notes"]);
+        let ids: Vec<String> = c
+            .manager
+            .services()
+            .reply_sources("voice-notes")
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(ids, ["style"]);
+        // It turns no Connect feature on.
+        assert!(c.manager.features().is_empty());
+    }
+
     #[test]
     fn echo_fields_still_parse_with_connect_block() {
         let mut echo: Value = serde_json::from_str(MEETING_RECORDER).unwrap();

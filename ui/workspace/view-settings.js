@@ -1,7 +1,7 @@
 // Settings. Microsoft 365 is one sign-in: every source syncs automatically.
 import { escapeHtml as e } from './store.js';
 import { icon, microsoftLogo, teamsGlyph, outlookGlyph } from './icons.js';
-import { avatar, badge, button, card, emptyState, field, select, settingRow, toggle, textInput, spinner } from './ui.js';
+import { avatar, badge, button, card, emptyState, field, select, settingRow, toggle, textArea, textInput, spinner } from './ui.js';
 import { records, syncShown, SYNC_EVERY, sourceCounts, chatCatalog, connectionState, tasksDueJob, retryable } from './selectors.js';
 import { calendarCatalog } from './calendar-model.js';
 import { formatDateTime, agoLabel } from './format.js';
@@ -9,6 +9,7 @@ import { aiPanel } from './settings-ai.js';
 import { storageCard } from './settings-storage.js';
 import { pluginsPage } from './settings-plugins.js';
 import { layoutPanel } from './settings-layout.js';
+import { voicePanel } from './settings-voice.js';
 import { meetingsSettingsHeader, meetingsSettingsPanel, newMeetingsSettingsView, TAB_TEXT as MEETINGS_TAB_TEXT } from './view-settings-meetings.js';
 import { MOD_THEN_SHIFT, THIS_COMPUTER, MENU_BAR, OS_NAME, IS_WINDOWS } from './platform.js';
 import { agentUpdates, agentsManaged, cliBusyText, cliFacts, decisionCount, failureText, newerApp, unsignedText } from './updates-model.js';
@@ -22,6 +23,7 @@ export const SETTINGS_TABS = [
   ['', 'layout', 'Layout', 'layout'],
   ['', 'notifications', 'Notifications', 'bell'],
   ['', 'queues', 'Rules & schedules', 'sliders'],
+  ['', 'replies', 'Replies', 'reply'],
   ['', 'privacy', 'Data & privacy', 'shield'],
   ['', 'plugins', 'Plugins', 'puzzle'],
   ['Meetings', 'meetings-transcripts', 'Transcripts & folders', 'transcript'],
@@ -70,6 +72,7 @@ const TAB_DESCRIPTIONS = {
   appearance: 'Choose how CodeMie Connect looks on your desktop.',
   notifications: 'Desktop reminders, the meeting popup, critical alerts and quiet hours.',
   queues: 'Critical keywords and scheduled reminders.',
+  replies: 'Which sources shape the voice of your drafted replies, and in what order.',
   privacy: 'What is stored on this device and how to remove it.',
   activity: 'Background work: synchronization, reminders and drafts.',
   updates: 'Version information and application updates.',
@@ -87,6 +90,7 @@ export function settings(s, ctx) {
     microsoft: () => microsoftPanel(s, auth),
     appearance: () => appearancePanel(s),
     layout: () => layoutPanel(s, ctx.layout),
+    replies: () => voicePanel(ctx.voice),
     notifications: () => notificationsPanel(s),
     queues: () => queuesPanel(s),
     privacy: () => privacyPanel(s),
@@ -252,7 +256,18 @@ function microsoftPanel(s, auth) {
     body: `<p class="ws-muted ws-hint">Connect reads only by default. Turn on an action and Microsoft asks you to approve it once. Every action is shown for review before anything is sent.</p>
       ${WRITE_CAPS.map(([cap, title, text, ico]) => settingRow({ iconName: ico, title, text, control: toggle({ action: 'graph-permission', checked: c.enabled.includes(cap), attrs: { 'data-cap': cap, 'aria-label': title, disabled: needsLogin || pending } }) })).join('')}`,
   });
-  return account + synced + permissions + advancedRegistration(s);
+  return account + synced + permissions + signatureCard(s) + advancedRegistration(s);
+}
+
+/** The signature native adds to the Outlook replies Connect sends (`mailSignature`, HTML). */
+function signatureCard(s) {
+  return card({
+    title: 'Outlook signature', iconName: 'mail',
+    body: `<form class="ws-inline-form" data-form="mail-signature">
+        ${field('Outlook signature', textArea(s.settings.mailSignature || '', { name: 'mailSignature', rows: 6, maxlength: 20000, spellcheck: 'false', placeholder: '<div>Your name</div>' }), 'Paste your Outlook signature. Graph doesn’t add it to replies sent from Connect.')}
+        ${button('Save', { type: 'submit', variant: 'primary' })}
+      </form>`,
+  });
 }
 
 function sourceRow(glyph, title, text, enabled) {

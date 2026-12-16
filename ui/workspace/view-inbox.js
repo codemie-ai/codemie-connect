@@ -11,19 +11,21 @@ import { listTitle } from './view-today.js';
 import { decisionCount } from './updates-model.js';
 import {
   INTENTS, TONES, LENGTHS, MAX_INSTRUCTIONS, replyBox, runningLabel, provenanceLabel, draftError, draftChoices, draftGaps, claudeAvailable, providerLabel,
-  profileName, modelLabel, optionsSummary, QUICK_REVISIONS, wordDiff, claudeText,
+  profileName, modelLabel, optionsSummary, wordDiff, claudeText,
 } from './draft-state.js';
 
 import { summaryOffered, askDue, addedAsks, askCommitmentId } from './summary-state.js';
 import { PILL_MODES, autopilotArmed, conversationTarget, mailRecipientCount, replyAllDefault, ruleForConversation } from './twin-model.js';
 import { THIS_COMPUTER } from './platform.js';
+import { bubbleText, textKey } from './message-text.js';
+import { mailFrame } from './mail-frame.js';
 import { menu, dotsSummary } from './view-meeting-tabs.js';
 
 const LANE_TONE = { critical: 'error', reply: 'info', waiting: 'warning', fyi: 'neutral', low: 'neutral', decisions: 'purple' };
 
 /** Filtered messages for the list, newest first (Teams chats are collapsed by the caller). */
 export function filteredMessages(s, state) {
-  const all = visibleMessages(s, { archived: state.showArchived, snoozed: state.showSnoozed });
+  const all = visibleMessages(s, { archived: state.showArchived, snoozed: state.showSnoozed, waiting: true });
   const q = state.search.trim().toLowerCase();
   return all.filter(m => (state.channel === 'all' || (m.data.channel === 'chat' ? 'chat' : 'mail') === state.channel)
     && (!q || [m.data.title, messageText(m.data), m.data.from, m.data.fromAddress].some(v => String(v || '').toLowerCase().includes(q))));
@@ -53,7 +55,7 @@ export function visibleLanes(saved, counts, current) {
   return laneLayout(saved).filter(x => x.shown && (!x.hideEmpty || counts[x.key] > 0 || x.key === current));
 }
 
-/** The lane the Inbox opens on: the chosen one while it is shown, else the first shown. */
+/** The lane the Inbox shows: `lane` while it is shown, else (and at start, with none) the first shown. */
 export function effectiveLane(saved, lane) {
   const shown = laneLayout(saved).filter(x => x.shown).map(x => x.key);
   return shown.includes(lane) ? lane : shown[0];
@@ -228,12 +230,27 @@ export function snoozeUntil(preset, nowMs = Date.now()) {
   return Math.floor(d.getTime() / 1000);
 }
 
+/** The messages the reader shows for `m`, newest first: the last 12 of its conversation. */
+export const readerThread = (s, m) => conversation(s, m).slice(-12).reverse();
+
+/** A bubble's text: an Outlook message's short HTML in a frame that runs nothing (mail-frame.js)
+ *  once native read it, else its full text, else its preview with a note saying the full text is
+ *  on its way or could not be read. */
+function bubbleBody(t, texts) {
+  const { text, note, html } = bubbleText(t, texts);
+  if (html) return `<div class="ws-bubble-body ws-bubble-html">${mailFrame(textKey(t))}</div>`;
+  const shown = e(text || '(No preview available — open the original for full content.)');
+  const hint = note === 'loading' ? 'Loading the message…'
+    : note === 'failed' ? 'Showing the preview only' : '';
+  return `<div class="ws-bubble-body">${shown}</div>${hint ? `<p class="ws-bubble-note">${note === 'failed' ? icon('info') : ''}${e(hint)}</p>` : ''}`;
+}
+
 function reader(s, m, zone, state = {}) {
   const d = m.data;
   const isChat = d.channel === 'chat';
   const fullThread = conversation(s, m);
   // The reader's own copy, newest first under the reply box; `conversation()` stays oldest first.
-  const thread = fullThread.slice(-12).reverse();
+  const thread = readerThread(s, m);
   const unavailable = d.unavailable || d.deleted;
   const toLine = recipientLine(d.to, s.connection?.email);
   const archived = d.lifecycle === 'archived';
@@ -263,7 +280,7 @@ function reader(s, m, zone, state = {}) {
     ${replyForm(s, m, zone, state)}
     <div class="ws-thread">${thread.map(t => `<div class="ws-bubble${t.id === m.id ? ' ws-current' : ''}${t.data.isMine ? ' ws-mine' : ''}">
       <div class="ws-bubble-head">${avatar({ name: t.data.isMine ? (s.connection?.displayName || 'You') : t.data.from || '?', photo: t.data.isMine ? s.connection?.photo : null, size: 24, seed: t.data.fromAddress || t.data.fromId || t.data.from })}<strong>${e(t.data.isMine ? 'You' : t.data.from || 'Unknown')}</strong><time>${e(formatDateTime(t.data.at, zone))}</time></div>
-      <div class="ws-bubble-body">${e(messageText(t.data) || '(No preview available — open the original for full content.)')}</div>
+      ${bubbleBody(t, state.messageTexts)}
     </div>`).join('')}</div>
   </article>`;
 }
@@ -401,6 +418,18 @@ function twinPill(s, m) {
 
 // ---------------------------------------------------------------- reply box and drafts (DESIGN 6.4)
 
+/** Why Review & send is greyed out, with the one click that turns sending on (Microsoft asks
+ *  to approve it once). Signed out, the way back is to sign in again first. */
+function sendOffHint(s, isChat) {
+  const cap = isChat ? 'chat_send' : 'mail_send';
+  const where = isChat ? 'Teams' : 'Outlook';
+  const signedIn = s.connection?.status === 'connected';
+  const turnOn = signedIn
+    ? `<button type="button" class="ws-link" data-action="send-enable" data-cap="${cap}">Turn on sending</button>`
+    : 'Sign in to Microsoft 365 again, then turn on sending';
+  return `<span id="reply-send-off">Sending from Connect is off. ${turnOn} or reply in ${where}. Your draft stays on this device.</span>`;
+}
+
 function replyForm(s, m, zone, state) {
   const d = m.data;
   const isChat = d.channel === 'chat';
@@ -434,14 +463,15 @@ function replyForm(s, m, zone, state) {
       ${box.confirm ? confirmRow(m, box.confirm) : ''}
       <textarea id="reply-body" class="ws-textarea" name="body" maxlength="20000" placeholder="${isChat ? 'Write a Teams reply…' : followUp ? 'Write a follow-up…' : 'Write a reply…'}" ${unavailable ? 'disabled' : ''}>${e(box.text)}</textarea>
       ${showAi ? reviseBar(m, ai, ui, running, box.text) : ''}
-      ${showAi ? provenanceRow(s, m, ai, ui, zone, running) : ''}
+      ${showAi ? provenanceRow(s, m, ai, ui, zone) : ''}
       ${todoPanel(box.text, claudeText(ai, ui), showAi ? ai.data.questions : [])}
       <div class="ws-reply-actions">
-        <span class="ws-muted ws-hint">${canSend ? 'You review every reply before it is sent.' : `Drafts stay on this device. Send from ${isChat ? 'Teams' : 'Outlook'}, or allow replies in Settings → Microsoft 365.`}</span>
+        <span class="ws-muted ws-hint">${canSend ? '' : sendOffHint(s, isChat)}</span>
         <span class="ws-actions">
           ${button('Save draft', { action: 'draft-save', attrs: { 'data-id': m.id } })}
           ${canSend ? '' : button('Copy reply', { action: 'reply-copy', iconName: 'copy', title: `Copy the reply to paste it in ${isChat ? 'Teams' : 'Outlook'}`, attrs: { 'data-id': m.id } })}
-          ${canSend ? button('Review & send', { type: 'submit', variant: 'primary', iconName: 'reply', disabled: unavailable }) : d.url ? button(isChat ? 'Reply in Teams' : 'Reply in Outlook', { action: 'source', iconName: 'external', attrs: { 'data-kind': 'message', 'data-id': m.id } }) : ''}
+          ${!canSend && d.url ? button(isChat ? 'Reply in Teams' : 'Reply in Outlook', { action: 'source', iconName: 'external', attrs: { 'data-kind': 'message', 'data-id': m.id } }) : ''}
+          ${canSend ? button('Review & send', { type: 'submit', variant: 'primary', iconName: 'reply', disabled: unavailable }) : button('Review & send', { variant: 'primary', iconName: 'reply', disabled: true, title: `Sending from Connect is off: turn on ${isChat ? 'Reply in Teams' : 'Reply in Outlook'} first`, attrs: { 'aria-describedby': 'reply-send-off' } })}
         </span>
       </div>
       ${popover}
@@ -508,7 +538,7 @@ function draftPopover(m, state) {
         <span class="ws-field-label" id="draft-length-label">Length</span>${chips('length', LENGTHS, o.length)}
       </div>
       ${checkbox({ name: 'includeFreeTimes', label: 'Suggest times from my calendar', hint: 'Free slots of 30 min or more in your next 3 working days, 09:00–18:00.', action: 'ai-draft-free-times', checked: o.includeFreeTimes, attrs: { id: 'draft-free-times' } })}
-      ${pop.skillShown === true ? checkbox({ name: 'useSkill', label: 'Use my Reply skill & voice', hint: 'Your skill, playbooks, notes and knowledge-base matches go with the conversation, so the draft sounds like you.', action: 'ai-draft-skill', checked: o.useSkill, attrs: { id: 'draft-use-skill' } }) : ''}
+      ${pop.skillShown === true ? checkbox({ name: 'useVoice', label: 'Use my voice', hint: 'Your voice layers, playbooks, notes and knowledge-base matches go with the conversation, so the draft sounds like you.', action: 'ai-draft-voice', checked: o.useVoice, attrs: { id: 'draft-use-voice' } }) : ''}
     </div>` : ''}
     <div class="ws-draft-pop-foot">
       <button type="button" class="ws-draft-more-toggle" data-action="ai-draft-more" aria-expanded="${!!pop.more}">${pop.more ? 'Fewer options' : 'More options'}${icon(pop.more ? 'chevron-up' : 'chevron-down')}</button>
@@ -570,10 +600,30 @@ function skillLabel(options, p) {
   return ['Drafted with your Reply skill', String(options.playbookUsed || '').trim(), profileName(p.profile), modelLabel(p.model)].filter(Boolean).join(' · ');
 }
 
-/** The skill files a draft drew on, as plain text: never links. */
+/** One citation as chip text: a stored path string, or `{source, title}`. */
+function citationText(c) {
+  if (typeof c === 'string') return c.trim();
+  if (c && typeof c === 'object') return [c.source, c.title].filter(x => typeof x === 'string' && x.trim()).join(' · ');
+  return '';
+}
+
+/** The files and notes a draft drew on, as plain text: never links. */
 function skillCitations(options) {
-  const paths = (Array.isArray(options.citations) ? options.citations : []).filter(c => typeof c === 'string' && c.trim());
-  return paths.length ? `<ul class="ws-chips ws-draft-cites" aria-label="Files your Reply skill drew on">${paths.map(c => `<li class="ws-chip">${e(c)}</li>`).join('')}</ul>` : '';
+  const texts = (Array.isArray(options.citations) ? options.citations : []).map(citationText).filter(Boolean);
+  return texts.length ? `<ul class="ws-chips ws-draft-cites" aria-label="Files your Reply skill drew on">${texts.map(c => `<li class="ws-chip">${e(c)}</li>`).join('')}</ul>` : '';
+}
+
+/** What each voice layer gave, and what was left out or changed (`provenance.voice`), as list rows. */
+function voiceDetail(v, open) {
+  const li = (head, text) => `<li><strong>${e(head)}</strong> ${e(text)}</li>`;
+  const rows = (v.layers || []).map(l => li(`${l.rank}. ${l.name}`, l.skipped ? `skipped: ${l.skipped}` : [(l.parts || []).join(', '), Number.isFinite(l.ms) ? `${l.ms} ms` : ''].filter(Boolean).join(' · ')));
+  if (v.playbook) rows.push(li('Playbook', v.playbook));
+  if (v.examples) rows.push(li('Examples', String(v.examples)));
+  if (v.facts?.length) rows.push(li('Facts', v.facts.map(f => f.title).join(', ')));
+  if (v.cut?.length) rows.push(li('Cut', v.cut.map(c => `${c.layer} (${(c.parts || []).join(', ')})`).join(', ')));
+  if (v.cleaned?.length) rows.push(li('Cleaned', v.cleaned.join(', ')));
+  if (v.flagged?.length) rows.push(li('Flagged', v.flagged.join(', ')));
+  return `<ul id="draft-voice-context" class="ws-draft-context" aria-label="What shaped the draft's voice"${open ? '' : ' hidden'}>${rows.join('')}</ul>`;
 }
 
 /** Under a draft: say what should change and Claude revises the box's current text (your
@@ -588,12 +638,11 @@ function reviseBar(m, ai, ui, running, text) {
         <input id="draft-revise" class="ws-input" type="text" maxlength="${MAX_INSTRUCTIONS}" value="${e(ui.reviseText || '')}" placeholder="What should change? e.g. shorter, mention Thursday" aria-label="What should change in the draft" ${running ? 'disabled' : ''}>
         ${button(running ? 'Revising…' : 'Revise', { action: 'ai-draft-revise', variant: 'magic', iconName: running ? 'spark' : 'edit', disabled: running, className: running ? 'ws-busy' : '', title: 'Revise the draft in the box (⌘↵ or Ctrl+Enter)', attrs: id })}
       </div>
-      <div class="ws-draft-quick">${QUICK_REVISIONS.map(([label, change]) => `<button type="button" class="ws-draft-chip" data-action="ai-draft-revise" data-id="${e(m.id)}" data-change="${e(change)}"${running ? ' disabled' : ''}>${e(label)}</button>`).join('')}</div>
       ${changed && changed.some(p => p.op !== 'same') ? `<details class="ws-draft-changes" open><summary>What changed</summary><p class="ws-draft-diff">${changed.map(p => (p.op === 'same' ? e(p.text) : `<${p.op}>${e(p.text)}</${p.op}>`)).join('')}</p></details>` : ''}
     </div>`;
 }
 
-function provenanceRow(s, m, ai, ui, zone, running) {
+function provenanceRow(s, m, ai, ui, zone) {
   const p = ai.data.provenance || {};
   const options = ai.data.options || {};
   const twin = options.twin === true;
@@ -604,17 +653,24 @@ function provenanceRow(s, m, ai, ui, zone, running) {
     ? `<li>${avatar({ name: r.data.isMine ? (s.connection?.displayName || 'You') : r.data.from || '?', size: 20, seed: r.data.fromAddress || r.data.fromId || r.data.from })}<strong>${e(r.data.isMine ? 'You' : r.data.from || 'Unknown sender')}</strong><time>${e(formatDateTime(r.data.at, zone))}</time></li>`
     : `<li class="ws-muted">${icon('info')}A message no longer in Connect</li>`)).join('');
   const open = !!ui.contextOpen;
+  const voice = !twin && p.voice && typeof p.voice === 'object' ? p.voice : null;
+  const original = typeof options.original === 'string' && options.original ? options.original : '';
+  const phrases = (Array.isArray(ai.data.riskFlags) ? ai.data.riskFlags : []).filter(f => typeof f === 'string' && f.startsWith('never_phrase:')).map(f => f.slice('never_phrase:'.length));
+  const showOriginal = !!ui.showOriginal;
   return `<div class="ws-draft-provenance">
       <div class="ws-draft-provenance-row">
         <span class="ws-draft-source">${icon('spark')}<span>${e(label)}</span>
-          ${used.length ? `<button type="button" class="ws-draft-context-toggle" data-action="ai-draft-context" data-key="${e(draftKeyOf(m))}" aria-expanded="${open}" aria-controls="draft-context">Context${icon('chevron-down')}</button>` : ''}</span>
+          ${used.length || voice ? `<button type="button" class="ws-draft-context-toggle" data-action="ai-draft-context" data-key="${e(draftKeyOf(m))}" aria-expanded="${open}" aria-controls="draft-context">Context${icon('chevron-down')}</button>` : ''}</span>
         ${p.partialText ? `<span class="ws-draft-partial" title="Connect could read only the preview of some Outlook messages, so the draft may miss details.">${icon('info')}Preview text only</span>` : ''}
         <span class="ws-draft-provenance-actions">
+          ${original ? button(showOriginal ? 'Hide original' : 'Show original', { action: 'ai-draft-original', variant: 'ghost', size: 'sm', iconName: 'eye', title: 'The draft as Claude wrote it, before cleanup', attrs: { 'data-key': draftKeyOf(m), 'aria-expanded': String(showOriginal), 'aria-controls': 'draft-original' } }) : ''}
           ${ui.restore ? `<span class="ws-draft-restore">${button(ui.restore.revision ? 'Undo revision' : 'Restore my text', { action: 'ai-draft-restore', variant: 'ghost', size: 'sm', iconName: 'reply', title: 'Put back the text you had before the draft. Changes you made to the draft are discarded.', attrs: { 'data-id': m.id } })}${button('', { action: 'ai-draft-forget', variant: 'ghost', size: 'sm', iconName: 'close', title: 'Keep the draft and stop offering to restore your text', attrs: { 'data-id': m.id } })}</span>` : ''}
-          ${button('Start over', { action: 'ai-draft-regenerate', variant: 'ghost', size: 'sm', iconName: 'refresh', title: 'Draft again from scratch with the same options', disabled: running, attrs: { 'data-id': m.id } })}
         </span>
       </div>
-      ${skill ? skillCitations(options) : ''}
+      ${phrases.map(ph => `<p class="ws-draft-flag" role="status">${icon('alert')}Contains a phrase you never use: ${e(ph)}</p>`).join('')}
+      ${skill || voice ? skillCitations(options) : ''}
+      ${original ? `<pre id="draft-original" class="ws-draft-original"${showOriginal ? '' : ' hidden'}>${e(original)}</pre>` : ''}
+      ${voice ? voiceDetail(voice, open) : ''}
       <ul id="draft-context" class="ws-draft-context" aria-label="Messages the draft was written from"${open ? '' : ' hidden'}>${items}</ul>
     </div>`;
 }

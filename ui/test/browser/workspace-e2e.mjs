@@ -66,7 +66,7 @@ await mkdir(OUT, { recursive: true });
 
 // ---------------------------------------------------------------- mocked native bridge
 
-function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFail, draft: mailDraft, draftChat: chatDraft, jobFailed: jobTemplate, summary: summaryTemplate, storage, unavailable, location: locationInit, checks, automation: automationTemplates, plugins: pluginInit, frameBase, codemie = 'ready', folders: folderInit = {}, notesJob = null, glossaryText = '', analytics = null, twin, updates = null, updatesStatus = null }) {
+function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFail, draft: mailDraft, draftChat: chatDraft, jobFailed: jobTemplate, summary: summaryTemplate, storage, unavailable, location: locationInit, checks, automation: automationTemplates, plugins: pluginInit, frameBase, codemie = 'ready', folders: folderInit = {}, notesJob = null, glossaryText = '', analytics = null, twin, updates = null, updatesStatus = null, voiceLayers = null }) {
   // Connect's window only: a plugin frame gets nothing of the native bridge.
   if (window.top !== window) return;
   // ---- CodeMie CLI, mocked by scenario: 'fresh' (nothing set up), 'ready', 'expired' (signed out).
@@ -229,6 +229,8 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
   const emit = name => setTimeout(() => (listeners[name] || []).forEach(fn => fn({ payload: {} })), 10);
   const active = wid => s.workspaces.find(w => w.id === (wid || s.settings.activeWorkspace));
   const find = (kind, id) => s.records.find(r => r.kind === kind && r.id === id);
+  // A message's thread (native `inbox::thread_key`): its conversation, or the message alone.
+  const thread = m => (m.data.conversationId ? s.records.filter(r => r.kind === 'message' && r.data.conversationId === m.data.conversationId) : [m]);
   const fail = (code, message, cls) => { throw cls ? { code, message, class: cls } : { code, message }; };
   // A refused field, as WorkspaceError carries it (`field`), so the UI can show it there.
   const refuse = (field, message) => { throw { code: 'validation', message, field }; };
@@ -369,8 +371,9 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     inbox_decision: d => {
       const m = find('message', d.id);
       if (d.action === 'lane') m.data.lane = d.lane;
-      if (d.action === 'archive') m.data.lifecycle = 'archived';
-      if (d.action === 'restore') m.data.lifecycle = 'open';
+      // As native: Done and Restore apply to the message's whole thread.
+      if (d.action === 'archive') for (const x of thread(m)) x.data.lifecycle = 'archived';
+      if (d.action === 'restore') for (const x of thread(m)) x.data.lifecycle = 'open';
       if (d.action === 'snooze') m.data.snoozedUntil = d.until;
       if (d.action === 'acknowledge' || d.acknowledge) m.data.acknowledgedAt = now();
       return { saved: true };
@@ -382,10 +385,18 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       const target = d.action === 'archive' ? 'archived' : 'open';
       for (const id of new Set(d.ids)) {
         const m = find('message', id);
-        if (!m) skipped.push({ id, code: 'not_found' });
-        else if (d.action === 'archive' && m.data.lane === 'critical') skipped.push({ id, code: 'review_required' });
-        else if ((m.data.lifecycle || 'open') === target) skipped.push({ id, code: 'unchanged' });
-        else { m.data.lifecycle = target; changed.push(id); }
+        if (!m) { skipped.push({ id, code: 'not_found' }); continue; }
+        if (d.action === 'archive' && m.data.lane === 'critical') { skipped.push({ id, code: 'review_required' }); continue; }
+        if (!changed.includes(id)) {
+          if ((m.data.lifecycle || 'open') === target) skipped.push({ id, code: 'unchanged' });
+          else { m.data.lifecycle = target; changed.push(id); }
+        }
+        // The rest of its thread, critical messages left for their review.
+        for (const x of thread(m)) {
+          if (changed.includes(x.id) || (x.data.lifecycle || 'open') === target || (d.action === 'archive' && x.data.lane === 'critical')) continue;
+          x.data.lifecycle = target;
+          changed.push(x.id);
+        }
       }
       return { changed, skipped };
     },
@@ -440,6 +451,8 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     export: () => ({ version: 1, workspaces: [], records: [] }),
     ai_status: () => ({ profiles: clone(ai.profiles), settings: clone(ai.settings) }),
     ai_usage: () => clone(usage),
+    // Read-only: an Outlook message's full text (message_text.rs); the mock keeps only previews.
+    message_text: d => ({ text: s.records.find(r => r.kind === 'message' && r.id === d.sourceId)?.data.text ?? null }),
     // ---- Analytics (contract fixtures from the checks): the CLI's answers as the page's operations return them.
     ...(analytics ? analyticsOps() : {}),
     ai_settings_save: d => {
@@ -664,6 +677,14 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       if (window.__packDelay) await new Promise(r => setTimeout(r, window.__packDelay));
       if (window.__packFail) throw { code: 'permission_required', message: 'Skill pack root is unavailable.' };
       return pack;
+    },
+    // The layer list (`voice-layers.json`). `__voiceDelay` (ms) makes the read slow, `__voiceFail`
+    // makes it fail, `__voiceOff` turns every layer but Connect defaults off.
+    voice_layers: async () => {
+      if (window.__voiceDelay) await new Promise(r => setTimeout(r, window.__voiceDelay));
+      if (window.__voiceFail) throw { code: 'storage', message: 'The layer list is unavailable.' };
+      const layers = clone(voiceLayers?.layers || []);
+      return { layers: window.__voiceOff ? layers.map(l => (l.key === 'defaults' ? l : { ...l, on: false })) : layers };
     },
     skill_learn_voice: d => ({ slug: d.slug, draftMarkdown: '---\nname: Close teammates\n---\nShort and direct.', sampleCount: 12 }),
     // Like native (`twin/digest.rs`): `approve_send` claims the approval as `dispatching` and
@@ -1771,7 +1792,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         const op = ops[r.op];
         if (!op) throw { code: 'validation', message: `Mock does not implement ${r.op}` };
         const result = await op(r.data || {}, r.workspaceId);
-        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
+        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'voice_layers', 'message_text'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
         return clone(result);
       },
     },
@@ -1874,9 +1895,9 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   if (pluginRecords) connected.records.push(...pluginRecords(now));
   if (workspace) Object.assign(connected.workspaces.find(w => w.id === connected.settings.activeWorkspace), workspace);
   const snapshot = start === 'connected' ? connected : buildSnapshot(now, { connected: false, theme, zone: 'Europe/Kyiv' });
-  const { testOk, testFail, draft, draftChat, jobFailed, summary, updatesStatus } = contractFixtures();
+  const { testOk, testFail, draft, draftChat, jobFailed, summary, updatesStatus, voiceLayers } = contractFixtures();
   const checks = Object.fromEntries(CHECKS.map(name => [name, folderCheck(name)]));
-  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation: automationContract(), plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, twin: twinAnswers, updates, updatesStatus })})`);
+  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation: automationContract(), plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, twin: twinAnswers, updates, updatesStatus, voiceLayers })})`);
   // Preferences Connect keeps in the window's localStorage (e.g. CodeMie setup already introduced).
   if (localPrefs) await page.addInitScript(prefs => { if (window.top === window) for (const [k, v] of Object.entries(prefs)) localStorage.setItem(k, v); }, localPrefs);
   await page.goto(base + hash);
@@ -2373,7 +2394,7 @@ for (const theme of ['dark', 'light']) {
     await page.waitForSelector('#draft-options [data-draft-intent="propose_times"]');
     await page.click('[data-draft-intent="propose_times"]');
     assert(await page.locator('#draft-free-times').isChecked(), 'Propose times suggests free times');
-    assert(await page.locator('#draft-use-skill').isChecked(), 'a set-up Reply skill is used by default');
+    assert(await page.locator('#draft-use-voice').isChecked(), 'a voice layer that is on is used by default');
     await page.click('[data-draft-tone="friendly"]');
     await page.fill('#draft-instructions', 'Offer Thursday or Friday afternoon');
     await shot(page, `${theme}-draft-options`);
@@ -2381,9 +2402,9 @@ for (const theme of ['dark', 'light']) {
     await page.click('#draft-options [data-action="ai-draft"]');
     await page.waitForSelector('.ws-draft-running');
     const call = await lastCall(page, 'ai_draft');
-    assert(call.sourceId === 'c-reply-1' && call.intent === 'propose_times' && call.tone === 'friendly' && call.includeFreeTimes === true && call.useSkill === true && call.instructions === 'Offer Thursday or Friday afternoon', JSON.stringify(call));
+    assert(call.sourceId === 'c-reply-1' && call.intent === 'propose_times' && call.tone === 'friendly' && call.includeFreeTimes === true && call.useVoice === true && call.instructions === 'Offer Thursday or Friday afternoon', JSON.stringify(call));
     const remembered = await page.evaluate(() => JSON.parse(localStorage.getItem('codemie.draft.options.chat')));
-    assert(remembered.intent === 'propose_times' && remembered.tone === 'friendly' && remembered.useSkill === true && !('instructions' in remembered), JSON.stringify(remembered));
+    assert(remembered.intent === 'propose_times' && remembered.tone === 'friendly' && remembered.useVoice === true && !('instructions' in remembered), JSON.stringify(remembered));
     await page.waitForSelector('.ws-draft-running:has-text("Drafting with Claude Code · Sonnet 4.5")', { timeout: 4000 });
     await page.waitForTimeout(2100);
     assert(/\d+ s/.test(await text(page, '.ws-draft-running')), 'elapsed seconds');
@@ -2607,14 +2628,15 @@ for (const theme of ['dark', 'light']) {
     await action.click();
     await page.waitForSelector('.ws-read[data-message-id="c-reply-2"] .ws-draft-running');
     const call = await lastCall(page, 'ai_draft');
-    assert(call.sourceId === 'c-reply-2' && call.intent === 'propose_times' && call.tone === 'friendly' && call.useSkill === true, `remembered options not used ${JSON.stringify(call)}`);
+    assert(call.sourceId === 'c-reply-2' && call.intent === 'propose_times' && call.tone === 'friendly' && call.useVoice === true, `remembered options not used ${JSON.stringify(call)}`);
     await page.evaluate(() => window.__finishDraft({ outcome: 'ok' }));
     await page.waitForSelector('.ws-read[data-message-id="c-reply-2"] .ws-draft-provenance', { timeout: 5000 });
   });
 
-  await check(`${theme}: Draft with AI opens only for the message still selected, and a failed skill read keeps "off"`, async () => {
-    // The skill status takes a moment to read; the user moves to another message meanwhile.
-    await page.evaluate(() => { window.__packDelay = 800; });
+  await check(`${theme}: Draft with AI opens only for the message still selected, and a failed layer read keeps "off"`, async () => {
+    // The layer list takes a moment to read (plugins reloaded, so it is read again); the user
+    // moves to another message meanwhile.
+    await page.evaluate(() => { window.__voiceDelay = 800; window.__emitNative('plugins:reloaded', {}); });
     await page.click('.ws-read[data-message-id="c-reply-2"] [data-action="ai-draft-options"]');
     await page.click('.ws-inbox-row[data-id="c-reply-1"]');
     await page.waitForSelector('.ws-read[data-message-id="c-reply-1"]');
@@ -2624,21 +2646,33 @@ for (const theme of ['dark', 'light']) {
     // with AI on c-reply-1 must open at once. The read fails: no box, and the user's remembered
     // "off" still goes with the request.
     await page.evaluate(() => {
-      window.__packDelay = 0;
-      window.__packFail = true;
+      window.__voiceDelay = 0;
+      window.__voiceFail = true;
+      window.__emitNative('plugins:reloaded', {});
       localStorage.setItem('codemie.draft.options.chat', JSON.stringify({ intent: 'reply', tone: 'neutral', length: 'short', includeFreeTimes: false, useSkill: false }));
     });
     await openOptions(page);
     await page.click('#draft-options [data-action="ai-draft-more"]');
     await page.waitForSelector('#draft-options [data-draft-intent]');
-    assert(await page.locator('#draft-use-skill').count() === 0, 'the box is offered without a status');
+    assert(await page.locator('#draft-use-voice').count() === 0, 'the box is offered without a status');
     await plan(page, { outcome: 'hold' });
     await page.click('#draft-options [data-action="ai-draft"]');
     await page.waitForSelector('.ws-read[data-message-id="c-reply-1"] .ws-draft-running');
     const call = await lastCall(page, 'ai_draft');
-    assert(call.sourceId === 'c-reply-1' && call.useSkill === false, `a failed read turned the skill on ${JSON.stringify(call)}`);
-    await page.evaluate(() => { window.__packFail = false; window.__finishDraft({ outcome: 'ok' }); });
+    assert(call.sourceId === 'c-reply-1' && call.useVoice === false, `a failed read turned the voice on ${JSON.stringify(call)}`);
+    await page.evaluate(() => { window.__voiceFail = false; window.__finishDraft({ outcome: 'ok' }); });
     await page.waitForSelector('.ws-read[data-message-id="c-reply-1"] .ws-draft-running', { state: 'detached', timeout: 5000 });
+  });
+
+  await check(`${theme}: Use my voice is not offered when only Connect defaults is on`, async () => {
+    await page.evaluate(() => { window.__voiceOff = true; window.__emitNative('plugins:reloaded', {}); });
+    await openOptions(page);
+    await page.click('#draft-options [data-action="ai-draft-more"]');
+    await page.waitForSelector('#draft-options [data-draft-intent]');
+    assert(await page.locator('#draft-use-voice').count() === 0, 'the box is offered though only Connect defaults is on');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#draft-options', { state: 'detached' });
+    await page.evaluate(() => { window.__voiceOff = false; window.__emitNative('plugins:reloaded', {}); });
   });
 
   await check(`${theme}: ai draft no page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
