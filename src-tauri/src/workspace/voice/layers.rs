@@ -3,8 +3,9 @@
 //! Settings and the draft read the list only through it; only `voice_layers_set` writes it.
 //!
 //! The reader writes nothing. A source entry reads off, with a banner, whenever its plugin or
-//! source is missing from the listing, or its stored install identity or private value differs
-//! from the listing's; saving the list stores both again from the listing.
+//! source is missing from the listing, or it was reinstalled (its stored install time differs;
+//! an update keeps it) or its private value differs from the listing's. Saving the list stores
+//! both again from the listing.
 use super::super::models::{id, now, Record, Request, Result, WorkspaceError};
 use super::super::plugin_data::ReplySourceInfo;
 use super::super::reply_context::UseFor;
@@ -13,6 +14,14 @@ use super::super::Core;
 use serde_json::{json, Map, Value};
 
 pub const KIND_VOICE_LAYERS: &str = "voice_layers";
+
+/// Whether two install identities (`<installed_at>@<version>`) are one install: an update keeps
+/// `installed_at` and changes only the version, so it keeps the layer on; a reinstall does not.
+fn same_install(a: &str, b: &str) -> bool {
+    let when = |s: &str| s.split('@').next().unwrap_or_default().to_string();
+    when(a) == when(b)
+}
+
 const RECORD_ID: &str = "layers";
 const PERSONAL: &str = "personal";
 /// The most rows a saved list may hold.
@@ -235,7 +244,8 @@ fn join(stored: &Stored, listing: &[ReplySourceInfo]) -> Vec<Layer> {
             LayerKey::Source { plugin, source } => {
                 let live = listed(listing, plugin, source);
                 let current = live.is_some_and(|s| {
-                    s.install == e.install && private_of(s.private) == private_of(e.private)
+                    same_install(&s.install, &e.install)
+                        && private_of(s.private) == private_of(e.private)
                 });
                 Layer {
                     key: e.key.clone(),
@@ -774,6 +784,22 @@ mod tests {
             let l = find(&read(&core, std::slice::from_ref(&again)), &src("p", "a")).clone();
             assert!(!l.on && l.banner, "off until the user saves the list");
         }
+    }
+
+    #[test]
+    fn updated_plugin_entry_stays_on() {
+        let (_d, core) = core();
+        let a = info("p", "a", Some(false), "t1@1.0");
+        set(
+            &core,
+            &[a],
+            json!({"layers": [{"key": "source", "plugin": "p", "source": "a", "on": true}]}),
+        )
+        .unwrap();
+        // An update keeps the install time; only the version changes.
+        let updated = info("p", "a", Some(false), "t1@1.1");
+        let l = find(&read(&core, std::slice::from_ref(&updated)), &src("p", "a")).clone();
+        assert!(l.on && !l.banner, "an update is not a reinstall");
     }
 
     #[test]
