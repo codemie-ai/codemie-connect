@@ -1205,7 +1205,7 @@ ul.ws-draft-cites{margin:0;padding:0;list-style:none;min-width:0}
 .ws-draft-open-list{margin:0;padding:0;list-style:none;display:grid;gap:8px}
 .ws-draft-open-list code{height:auto;min-height:22px;white-space:pre-wrap;overflow-wrap:anywhere}
 /* The options popover, placed next to Draft with AI by the controller. */
-.ws-draft-pop{position:fixed;z-index:60;top:0;left:0;width:min(420px,calc(100vw - 24px));box-sizing:border-box;overflow:auto;display:grid;gap:12px;padding:14px 14px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card);box-shadow:var(--ws-shadow);font-size:13px;line-height:20px;animation:ws-pop-in .12s ease}
+.ws-draft-pop{position:fixed;z-index:60;top:0;left:0;width:min(420px,calc(100vw - 24px));box-sizing:border-box;overflow:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:14px 14px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card);box-shadow:var(--ws-shadow);font-size:13px;line-height:20px;animation:ws-pop-in .12s ease}
 @keyframes ws-pop-in{from{opacity:0;transform:translateY(-4px)}}
 .ws-draft-pop-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 /* Draft with AI: one click drafts; ▾ opens the panel. The two halves read as one button. */
@@ -1213,9 +1213,9 @@ ul.ws-draft-cites{margin:0;padding:0;list-style:none;min-width:0}
 .ws-split>.ws-btn:first-child{border-top-right-radius:0;border-bottom-right-radius:0}
 .ws-split>.ws-btn:last-child{border-top-left-radius:0;border-bottom-left-radius:0;border-left:1px solid rgba(255,255,255,.28);padding:0 6px}
 .ws-draft-more{display:grid;gap:12px;padding-top:12px;border-top:1px solid var(--ws-border)}
-.ws-draft-more-toggle{display:inline-flex;align-items:center;gap:4px;border:0;background:none;padding:0;color:var(--ws-link,var(--ws-accent));font:inherit;font-size:12px;cursor:pointer}
+.ws-draft-more-toggle{display:inline-flex;flex:none;align-items:center;gap:4px;white-space:nowrap;border:0;background:none;padding:0;color:var(--ws-link,var(--ws-accent));font:inherit;font-size:12px;cursor:pointer}
 .ws-draft-more-toggle .ws-icon{width:12px;height:12px}
-.ws-draft-summary{color:var(--ws-muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ws-draft-summary{flex:1 1 0;color:var(--ws-muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 /* Revise a draft in place: what should change, quick changes, and what the last revision changed. */
 .ws-draft-revise{display:grid;gap:8px;padding:10px;border:1px solid color-mix(in srgb,var(--ws-purple) 35%,var(--ws-border));border-radius:10px;background:color-mix(in srgb,var(--ws-purple) 6%,transparent)}
 .ws-draft-revise-row{display:flex;gap:8px;align-items:center}
@@ -1245,7 +1245,7 @@ ul.ws-draft-cites{margin:0;padding:0;list-style:none;min-width:0}
 .ws-draft-privacy{display:flex;align-items:flex-start;gap:6px;min-width:0;font-size:11px;line-height:15px;color:var(--ws-muted)}
 .ws-draft-privacy .ws-icon{width:12px;height:12px;margin-top:1px;flex-shrink:0}
 .ws-draft-pop-foot .ws-actions{flex-wrap:nowrap}
-.ws-draft-pop-foot .ws-actions{margin-left:auto}
+.ws-draft-pop-foot .ws-actions{flex:none;margin-left:auto}
 @media (max-width:1180px){.ws-draft-running-hint{display:none}}
 
 /* ------------------------------------------------------------------ Settings */
