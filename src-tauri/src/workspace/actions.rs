@@ -153,6 +153,17 @@ fn mark_answered_thread_done(
     let Some(sid) = action.data["sourceId"].as_str() else {
         return Ok(());
     };
+    mark_thread_done(r, c, wid, sid)
+}
+
+/// Marks every message of the thread of message `sid` done in workspace `wid`, as Done on one
+/// of them does: a reply that went out (from the Inbox or Reply Twin) answers its conversation.
+pub(in crate::workspace) fn mark_thread_done(
+    r: &mut repository::Repository,
+    c: &Connection,
+    wid: &str,
+    sid: &str,
+) -> Result<()> {
     let w = r.workspace(wid)?;
     let mut items = r.account_workspace_records(&c.id, wid)?;
     super::inbox::project_all(r, &w, Some(c), &mut items)?;

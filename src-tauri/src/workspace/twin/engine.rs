@@ -5,6 +5,7 @@
 use crate::ai::command::{RunSpec, NATIVE_ENV_REMOVE};
 use crate::ai::profiles::AiProfile;
 use crate::ai::stream::{AiError, ErrorClass, RunOutcome};
+use crate::workspace::actions::mark_thread_done;
 use crate::workspace::ai::wire_name;
 use crate::workspace::ai_jobs::{
     ai_draft_record, provenance, stored_job, DraftOf, MAIL_READ_DEADLINE,
@@ -3439,6 +3440,13 @@ impl Core {
                 output,
                 None,
             )?;
+            // Every line went out: the reply answers its thread, as an Inbox send does.
+            if let Err(e) = mark_thread_done(&mut r, g.c, &g.w.id, &source.id) {
+                log::warn!(
+                    "twin: the answered thread was not marked done: {}",
+                    e.message
+                );
+            }
         }
         Ok(GateResult::of(TwinOutcome::AutoSent {
             sent_lines: sent_messages.len(),
@@ -4561,6 +4569,49 @@ mod tests {
             .first()
             .and_then(|a| a.data["holdReason"].as_str().map(str::to_string));
         (outcome, core.sent_graph_posts().len(), reason)
+    }
+
+    /// A reply the Twin sent answers its conversation: the thread is marked done, as an Inbox
+    /// send does.
+    #[tokio::test]
+    async fn an_auto_sent_reply_marks_its_thread_done() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        seed_inbound_mail(
+            &core,
+            "mail-done-1",
+            "Can you confirm the freeze window?",
+            1000,
+        );
+        runner.push_json(json!({
+            "decision": "send",
+            "messages": ["Hi Dana,\n\nConfirmed: Thursday 18:00 UTC."],
+            "confidence": 0.95,
+            "playbookUsed": "formal-stakeholders",
+            "language": "en",
+            "why": "Confirmed freeze schedule.",
+            "riskFlags": [],
+            "citations": []
+        }));
+        answer_mail_trigger(&graph, "mail-done-1", plain_small_group_mail());
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-done-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft",
+            json!({"value": []}),
+        );
+        let outcome = core.run_next_twin_job().await.unwrap();
+        assert_eq!(
+            outcome,
+            TwinOutcome::AutoSent {
+                sent_lines: 1,
+                halted_mid_burst: false
+            }
+        );
+        let decision = core
+            .repo()
+            .unwrap()
+            .record("decision", "mail-done-1", Some(ACCT), Some("personal"))
+            .unwrap();
+        assert_eq!(decision.data["lifecycle"], "archived");
     }
 
     #[tokio::test]

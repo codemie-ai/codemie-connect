@@ -5,6 +5,7 @@
 use crate::ai::command::RunSpec;
 use crate::ai::stream::{AiError, ErrorClass, RunOutcome};
 use crate::plugins::services::claude::refuse_redirecting;
+use crate::workspace::actions::mark_thread_done;
 use crate::workspace::ai::wire_name;
 use crate::workspace::ai_jobs::draft_key;
 use crate::workspace::models::{
@@ -1984,6 +1985,13 @@ impl Core {
                         created_at: now(),
                     },
                 )?;
+                // Every line went out: the reply answers its thread, as an Inbox send does.
+                if let Err(e) = mark_thread_done(&mut r, &c, &w.id, &source.id) {
+                    log::warn!(
+                        "twin: the answered thread was not marked done: {}",
+                        e.message
+                    );
+                }
             }
             self.emit("workspace:changed");
             Ok(())
@@ -4343,6 +4351,13 @@ mod tests {
         settle_approval(&core, "ap-1").await;
         let sent = activity(&core, "approved_sent");
         assert_eq!(sent.data["provenance"]["voice"], voice, "{}", sent.data);
+        // The approved reply went out: its thread is marked done, as an Inbox send does.
+        let decision = core
+            .repo()
+            .unwrap()
+            .record("decision", "msg-trig-1", Some(ACCT), Some("personal"))
+            .unwrap();
+        assert_eq!(decision.data["lifecycle"], "archived");
 
         let (_dir2, core2, _runner2, _graph2) =
             test_core_with_held_approval("ap-draft", "chat-1", 1000);
