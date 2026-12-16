@@ -1073,7 +1073,10 @@ export function createAutomationsController({
   /** The `automation*`, `run-*` and `HUB_ACTIONS` actions. `el` is the control (its dataset, value, checked). */
   async function handle(action, el) {
     const id = el.dataset?.id;
-    el.closest?.('details')?.removeAttribute?.('open');
+    // A ⋯ menu closes once its item is chosen. An editor step card stays open: folding it would
+    // shrink the dialog and lose its scroll position before the editor re-renders.
+    const fold = el.closest?.('details');
+    if (!fold?.classList?.contains('ws-auto-step')) fold?.removeAttribute?.('open');
     const runs = ui().runs;
     const force = el.dataset?.force === 'true';
     switch (action) {

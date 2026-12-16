@@ -1032,6 +1032,24 @@ test('accepted_prompt_is_trimmed_to_4000', async () => {
   assert.equal(match[1].length, 4000, 'never over the 4,000-character cap Save enforces');
 });
 
+test('help_and_accept_keep_the_step_card_open_so_the_dialog_keeps_its_scroll', async () => {
+  // Folding the step that holds the field shrinks the dialog body, which clamps its scrollTop
+  // before the editor re-renders: the field the user was working on scrolls out of view.
+  const h = await openedEditor({ answers: { automation_help_write: { text: 'Suggested rewrite.' } } });
+  const form = editorForm({ 'auto-prompt': 'my own words' });
+  const step = { open: true, classList: { contains: c => c === 'ws-auto-step' }, removeAttribute(name) { if (name === 'open') this.open = false; } };
+  const inStep = dataset => control(dataset, { closest: sel => (sel === 'form' ? form : sel.startsWith('details') ? step : null) });
+  await h.ctl.handle('automation-help', inStep({ kind: 'prompt' }));
+  assert.equal(step.open, true, 'Help me write leaves its step card open');
+  await h.ctl.handle('automation-help-accept', inStep({ kind: 'prompt' }));
+  assert.equal(step.open, true, 'Accept leaves its step card open');
+  assert.match(form.body.innerHTML, /<textarea[^>]*id="auto-prompt"[^>]*>Suggested rewrite\.<\/textarea>/);
+  // A ⋯ menu still closes when one of its items is chosen.
+  const menu = { open: true, classList: { contains: () => false }, removeAttribute(name) { if (name === 'open') this.open = false; } };
+  await h.ctl.handle('automation-help-keep', control({ kind: 'prompt' }, { closest: sel => (sel === 'form' ? form : sel.startsWith('details') ? menu : null) }));
+  assert.equal(menu.open, false);
+});
+
 test('suggestion_discarded_on_rebuild', async () => {
   // Build clears any open (landed) suggestion.
   const h = await openedEditor({ answers: { automation_help_write: { text: 'Suggested rewrite.' }, automation_describe: describeFixture() } });
