@@ -227,6 +227,7 @@ impl Repository {
             [now() - AUTOMATION_RUN_RETENTION_DAYS * 86400],
         )?;
         prune_automation_runs(&db, None)?;
+        super::message_text::prune_orphans(&db)?;
         let mut repo = Self { db };
         let _ = repo.prune_changes(CHANGES_KEEP_REVISIONS, CHANGES_KEEP_SECS, now());
         // Earlier builds required manual binding and source picking. Best effort: never blocks opening.

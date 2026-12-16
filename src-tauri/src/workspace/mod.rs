@@ -16,6 +16,7 @@ pub(crate) mod markdown;
 pub mod meeting_alert;
 pub mod meetings;
 pub mod menu_bar;
+pub(crate) mod message_text;
 pub mod models;
 mod org;
 mod paths;
@@ -1452,6 +1453,10 @@ impl Core {
         }
         if req.op == Operation::MeetingText {
             return self.meeting_text(&req);
+        }
+        // Read-only: stores the text it reads beside the message, without a revision bump.
+        if req.op == Operation::MessageText {
+            return self.message_text(&req).await;
         }
         if req.op == Operation::MeetingSkills {
             return self.meeting_skills();

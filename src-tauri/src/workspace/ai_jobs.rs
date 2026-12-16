@@ -2,7 +2,7 @@
 //! conversation, running Claude on the purpose's route, and storing the draft or summary.
 use super::{
     ai::{chosen_profile, wire_name},
-    graph,
+    graph, message_text,
     models::*,
     new_job,
     prompts::{self, Channel, DraftOptions},
@@ -798,11 +798,13 @@ impl Core {
         self.emit("workspace:changed");
     }
 
-    /// The full text of the Outlook messages in `window`, read from Microsoft now and never
-    /// stored. Newest first, four at a time, until the newest messages fill the run's
-    /// character budget; reads still going after `deadline` are dropped. A message that was not
-    /// read (failed, late or beyond the budget) is left out: the run uses its preview and
-    /// flags the block as partial. Stop ends the reads.
+    /// The full text of the Outlook messages in `window`, as Claude is given it
+    /// ([`message_text::for_ai`]: no signature or disclaimer). A message's stored text is used
+    /// as it is; the others are read from Microsoft now and stored ([`message_text`]), newest
+    /// first, four at a time, until the newest messages fill the run's character budget; reads
+    /// still going after `deadline` are dropped. A message that was not read (failed, late or
+    /// beyond the budget) is left out: the run uses its preview and flags the block as partial.
+    /// Stop ends the reads.
     pub(super) async fn full_mail_texts(
         &self,
         c: &Connection,
@@ -811,21 +813,30 @@ impl Core {
         deadline: Duration,
     ) -> Result<prompts::FullTexts> {
         use futures_util::StreamExt;
-        let reads: Vec<(String, String)> = window
+        let mails: Vec<&Record> = window
             .iter()
             .rev()
             .filter(|m| m.data["channel"] == "mail")
-            .filter_map(|m| Some((m.id.clone(), m.data["providerId"].as_str()?.to_string())))
+            .filter(|m| m.data["providerId"].as_str().is_some())
             .collect();
         // `None`: still being read. `Some(None)`: could not be read.
-        let mut settled: Vec<Option<Option<String>>> = vec![None; reads.len()];
-        {
-            let provider_ids: Vec<String> = reads.iter().map(|(_, p)| p.clone()).collect();
-            let mut arriving = futures_util::stream::iter(provider_ids.into_iter().enumerate())
-                .map(|(i, provider_id)| async move {
+        let mut settled: Vec<Option<Option<String>>> = {
+            let r = self.repo()?;
+            mails
+                .iter()
+                .map(|m| message_text::stored(&r, m).map(Some))
+                .collect()
+        };
+        if !budget_filled(&settled) {
+            let unread: Vec<usize> = (0..mails.len()).filter(|&i| settled[i].is_none()).collect();
+            let mails = &mails;
+            let mut arriving = futures_util::stream::iter(unread)
+                .map(|i| async move {
+                    let m = mails[i];
+                    let provider_id = m.data["providerId"].as_str().unwrap_or("");
                     match self
                         .graph_reads
-                        .get(self, c, &mail_body_url(&provider_id))
+                        .get(self, c, &mail_body_url(provider_id))
                         .await
                     {
                         Ok(answer) => (i, body_text(&answer)),
@@ -841,6 +852,14 @@ impl Core {
                 .buffer_unordered(MAIL_READS_AT_ONCE);
             let reading = async {
                 while let Some((i, text)) = arriving.next().await {
+                    if let Some(text) = &text {
+                        let kept = self
+                            .repo()
+                            .and_then(|mut r| message_text::store(&mut r, mails[i], text));
+                        if let Err(e) = kept {
+                            log::warn!("ai: message text not kept ({})", e.code);
+                        }
+                    }
                     settled[i] = Some(text);
                     if budget_filled(&settled) {
                         break;
@@ -855,10 +874,13 @@ impl Core {
                 _ = cancel.cancelled() => return Err(AiError::new(ErrorClass::Cancelled).into()),
             }
         }
-        Ok(reads
+        if cancel.is_cancelled() {
+            return Err(AiError::new(ErrorClass::Cancelled).into());
+        }
+        Ok(mails
             .into_iter()
             .zip(settled)
-            .filter_map(|((id, _), text)| Some((id, text??)))
+            .filter_map(|(m, text)| Some((m.id.clone(), message_text::for_ai(&text??))))
             .collect())
     }
 
@@ -3719,13 +3741,161 @@ mod tests {
         let (blocks, summary) = summary_run_within(&core, &fake, Duration::from_secs(5)).await;
         assert!(blocks[2].contains("send it by Friday?") && !blocks[2].contains("partial"));
         assert_eq!(summary.data["provenance"]["partialText"], false);
-        // Past it, the source is its preview, flagged partial, never absent.
+        // Past it, the source is its preview, flagged partial, never absent (the text the first
+        // run kept is forgotten, so it is read again).
+        forget_texts(&core);
         graph.slow(&body_url("m3"), Duration::from_secs(5));
         let (blocks, summary) = summary_run_within(&core, &fake, Duration::from_millis(300)).await;
         assert_eq!(blocks.len(), 3);
         assert!(blocks[2].contains("The one from Monday. Can you…"));
         assert!(blocks[2].contains(" partial=\"true\""));
         assert_eq!(summary.data["provenance"]["partialText"], true);
+    }
+
+    fn forget_texts(core: &Core) {
+        core.repo()
+            .unwrap()
+            .db_for_tests()
+            .execute("DELETE FROM records WHERE kind='message_text'", [])
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_text_read_once_is_kept_and_a_changed_message_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(
+            dir.path(),
+            Arc::new(FakeRunner::new(vec![])),
+            ready(),
+            graph.clone(),
+        );
+        seed(&core);
+        budget_thread(&core, Some(&graph));
+        let window = |core: &Core| {
+            let r = core.repo().unwrap();
+            ["m1", "m2", "m3"]
+                .map(|id| r.record("message", id, Some(ACCT), None).unwrap())
+                .to_vec()
+        };
+        let read = |window: Vec<Record>| {
+            let core = core.clone();
+            async move {
+                core.full_mail_texts(
+                    &connection_of(&core),
+                    &window,
+                    &CancellationToken::new(),
+                    MAIL_READ_DEADLINE,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let first = read(window(&core)).await;
+        assert_eq!(
+            first["m3"],
+            "The one from Monday. Can you send it by Friday?"
+        );
+        assert_eq!(graph.calls().len(), 3);
+        // Kept beside the message: the next run reads nothing from Microsoft.
+        let again = read(window(&core)).await;
+        assert_eq!(again, first);
+        assert_eq!(graph.calls().len(), 3, "stored texts are reused");
+        // A sync of the message record leaves the stored text alone; a changed message (a new
+        // changeKey) is read again.
+        let mut m3 = mail(
+            "m3",
+            BASE + 120,
+            "Ann Lee",
+            false,
+            "The one from Monday. Can you…",
+        );
+        put(&core, m3.clone());
+        read(window(&core)).await;
+        assert_eq!(
+            graph.calls().len(),
+            3,
+            "same revision: still the stored text"
+        );
+        m3.revision = "v2".into();
+        put(&core, m3);
+        graph.answer(
+            &body_url("m3"),
+            json!({"uniqueBody": {"contentType": "text", "content": "Edited: by Thursday, please.\n\nBest regards,\nAnn Lee\nFinance"}}),
+        );
+        let edited = read(window(&core)).await;
+        assert_eq!(graph.calls().len(), 4);
+        assert_eq!(
+            edited["m3"], "Edited: by Thursday, please.",
+            "the signature is not Claude's"
+        );
+        // The stored text is whole; only Claude's copy is trimmed.
+        let r = core.repo().unwrap();
+        let m3 = r.record("message", "m3", Some(ACCT), None).unwrap();
+        assert!(message_text::stored(&r, &m3)
+            .unwrap()
+            .ends_with("Ann Lee\nFinance"));
+        // Never in a snapshot.
+        drop(r);
+        assert!(!core
+            .repo()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .records
+            .iter()
+            .any(|r| r.kind == message_text::KIND));
+    }
+
+    #[tokio::test]
+    async fn the_reading_pane_reads_a_messages_full_text_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(
+            dir.path(),
+            Arc::new(FakeRunner::new(vec![])),
+            ready(),
+            graph.clone(),
+        );
+        seed(&core);
+        budget_thread(&core, Some(&graph));
+        let ask = |id: &str| {
+            let core = core.clone();
+            let id = id.to_string();
+            async move {
+                core.request(Request {
+                    op: Operation::MessageText,
+                    workspace_id: Some("personal".into()),
+                    expected_revision: None,
+                    operation_id: None,
+                    data: json!({"sourceId": id}),
+                })
+                .await
+            }
+        };
+        let revision = core.repo().unwrap().revision().unwrap();
+        let answer = ask("m3").await.unwrap();
+        assert_eq!(
+            answer,
+            json!({"text": "The one from Monday. Can you send it by Friday?"})
+        );
+        assert_eq!(ask("m3").await.unwrap(), answer);
+        assert_eq!(graph.calls(), [body_url("m3")], "read once");
+        assert_eq!(
+            core.repo().unwrap().revision().unwrap(),
+            revision,
+            "a read, not a change"
+        );
+        // Microsoft can't be reached: an error, so the window keeps the preview.
+        graph.fail(
+            &body_url("m1"),
+            WorkspaceError::new("offline", "Microsoft 365 can't be reached."),
+        );
+        assert_eq!(ask("m1").await.unwrap_err().code, "offline");
+        // Teams messages and unknown ids are not read.
+        put(&core, teams("t1", BASE, "Can you join at 10?"));
+        assert_eq!(ask("t1").await.unwrap_err().code, "permission_required");
+        assert_eq!(ask("nope").await.unwrap_err().code, "not_found");
     }
 
     /// The draft, summary and failed-job shapes the UI (Tasks 8-9) builds against.

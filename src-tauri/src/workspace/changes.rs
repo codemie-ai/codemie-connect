@@ -191,7 +191,7 @@ impl Core {
             record_rows.retain(|c| {
                 !matches!(
                     c.kind.as_str(),
-                    "automation_state" | "twin_state" | "ai_run"
+                    "automation_state" | "twin_state" | "ai_run" | super::message_text::KIND
                 )
             });
             if record_rows.len() > MAX_RECORDS

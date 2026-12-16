@@ -144,6 +144,8 @@ pub enum Operation {
     MeetingRecordingDelete,
     MeetingDoc,
     MeetingText,
+    /// Read-only: the full text of an Outlook message, read once and stored (message_text.rs).
+    MessageText,
     MeetingTextSave,
     MeetingSkills,
     TemplateSave,

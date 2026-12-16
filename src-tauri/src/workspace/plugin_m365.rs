@@ -3,7 +3,6 @@
 //! never sent anything. A mail thread's messages are read in full from Microsoft through Connect's
 //! own sign-in, as an AI draft reads them, their synced preview standing in when a read fails.
 //! Signed out, each read says "Microsoft 365 isn't connected", which plugins match.
-use super::ai_jobs::{body_text, mail_body_url};
 use super::models::*;
 use super::Core;
 use serde_json::{json, Value};
@@ -245,7 +244,8 @@ impl Core {
     }
 
     /// `m365.mailThread(message)`: the conversation of a mail (by its Graph id), oldest first,
-    /// each message's text read in full from Microsoft (its preview when that fails).
+    /// each message's full text (stored, else read from Microsoft and kept: `message_text`), its
+    /// preview when that fails.
     pub(crate) async fn plugin_mail_thread(&self, message: &str) -> Result<Value> {
         let c = self.plugin_connection()?;
         let mail = self.plugin_messages("mail")?;
@@ -274,11 +274,7 @@ impl Core {
             let full = if provider.is_empty() {
                 None
             } else {
-                self.graph_reads
-                    .get(self, &c, &mail_body_url(provider))
-                    .await
-                    .ok()
-                    .and_then(|a| body_text(&a))
+                self.message_full_text(&c, m).await.ok().flatten()
             };
             let to: Vec<Value> = m.data["to"]
                 .as_array()
