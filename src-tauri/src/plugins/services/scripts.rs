@@ -1033,7 +1033,6 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    #[cfg(unix)]
     fn setup_plugin(
         env: &Env,
         scripts_uses: Value,
