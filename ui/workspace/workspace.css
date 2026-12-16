@@ -1704,8 +1704,11 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 /* ------------------------------------------------------------------ the Automations hub (spec 5.6)
    Approvals & Catch-up, Communication Rules, Workflows' templates, Voice & Knowledge and the Audit
    Log's Twin activity. Tokens only, so both themes follow; every grid can shrink to its section. */
-.ws-automations>.ws-page-heading>div:first-child{flex:1 1 320px;min-width:0}
-.ws-auto2-head-actions{justify-content:flex-end;flex-wrap:nowrap;flex-shrink:0}
+/* The heading wraps by its own content: when the title (at least 420 px) and the actions don't fit
+   on one line, the actions drop under it as one row, left-aligned; on a wide page they sit right. */
+.ws-automations>.ws-page-heading{flex-wrap:wrap;row-gap:14px}
+.ws-automations>.ws-page-heading>div:first-child{flex:1 1 420px;min-width:0}
+.ws-auto2-head-actions{justify-content:flex-start;flex-wrap:wrap;flex:0 1 auto}
 .ws-drawer.ws-auto2-drawer-still{animation:none}
 .ws-auto2-autopilot{display:inline-flex;align-items:center;height:32px;padding:0 12px 0 10px;border:1px solid var(--ws-border);border-radius:16px;background:var(--ws-card)}
 .ws-auto2-autopilot .ws-switch-label{font-size:13px;font-weight:600;color:var(--ws-muted);white-space:nowrap}
@@ -1872,13 +1875,10 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
   .ws-auto2-log-row{grid-template-columns:minmax(0,1fr) auto}
   .ws-auto2-log-row time{grid-column:1/-1}
 }
-/* Narrow: the actions move under the title as one left-aligned row, and tabs drop their icons. */
-@media (max-width:1100px){
-  .ws-automations .ws-page-heading{flex-wrap:wrap;align-items:flex-start;gap:12px}
-  .ws-auto2-head-actions{flex-wrap:wrap;justify-content:flex-start;width:100%}
-  .ws-automations .ws-dock-tab>.ws-icon{display:none}
-  .ws-automations .ws-dock-tab{padding:0 8px}
-}
+@media (max-width:1100px){.ws-automations .ws-page-heading{align-items:flex-start}}
+/* A narrow section's tabs drop their icons so more of them fit (the strip's own width decides). */
+.ws-pane{container:ws-pane/inline-size}
+@container ws-pane (max-width:860px){.ws-dock-tab>.ws-icon{display:none}.ws-dock-tab{padding:0 8px}}
 
 /* ------------------------------------------------------------------ plugins (DESIGN 7.3)
    Plugin frames live in a layer over the page (outside #workspace-app, which is redrawn); each
