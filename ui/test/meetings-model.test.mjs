@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   meetingState, meetingRows, meetingCounts, parseHash, meetingHash, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, quoteLine, viewLines, FILTERS,
-  readHidden, isHidden, seriesOf, listModel, listOrder, newMeetingsView, meetingItems, tabsOf, TABS, previewMeetingSet, previewMeetingDoc, previewRun, previewJobCancel,
+  readHidden, isHidden, seriesOf, listModel, listOrder, firstPick, newMeetingsView, meetingItems, tabsOf, TABS, previewMeetingSet, previewMeetingDoc, previewRun, previewJobCancel,
   catchUpLine, pickerGroups, inLane,
 } from '../workspace/meetings-model.js';
 import { dayKey } from '../workspace/format.js';
@@ -139,12 +139,14 @@ test('listModel puts the needs lane in a card and the rest in days', () => {
   assert.deepEqual(starts, [...starts].sort((a, b) => b - a), 'newest first');
   for (const id of needs) assert.ok(!days.includes(id), `${id} is only in the card`);
   assert.ok(days.includes('mtg-parnell'));
-  // Today's meetings still to come (ev-current is going on, ev-next later) come first, in their own group, soonest first.
+  // The meeting going on (ev-current) has its own group on top; today's still to come (ev-next
+  // later) come next, in their own group, soonest first.
+  assert.deepEqual(model.now.map(m => m.id), ['ev-current']);
   const [coming, ...past] = model.days;
   assert.equal(coming.key, 'coming');
   assert.equal(coming.label, 'Coming up');
   const ids = coming.items.map(m => m.id);
-  assert.ok(ids.includes('ev-current') && ids.includes('ev-next') && ids.indexOf('ev-current') < ids.indexOf('ev-next'), ids.join());
+  assert.ok(!ids.includes('ev-current') && ids.includes('ev-next'), ids.join());
   const soon = coming.items.map(m => m.start);
   assert.deepEqual(soon, [...soon].sort((a, b) => a - b), 'soonest first');
   for (const m of coming.items) assert.ok(m.state === 'upcoming' && dayKey(m.start, 'UTC') === dayKey(NOW, 'UTC'), m.id);
@@ -195,7 +197,11 @@ test('listOrder follows the screen', () => {
   const s = snapshot();
   const model = modelOf(s);
   const order = listOrder(model, view());
-  assert.deepEqual(order, [...model.needs.map(m => m.id), ...model.days.flatMap(d => d.items.map(m => m.id))]);
+  assert.deepEqual(order, [...model.now.map(m => m.id), ...model.needs.map(m => m.id), ...model.days.flatMap(d => d.items.map(m => m.id))]);
+  // Opened with nothing picked: the card's first, as before the Now group; the meeting on now
+  // when the card is folded.
+  assert.equal(firstPick(model, view()), model.needs[0].id);
+  assert.equal(firstPick(model, view({ needsFolded: true })), 'ev-current');
   const first = model.days[0];
   const folded = listOrder(model, view({ folded: { [first.key]: true } }));
   for (const m of first.items) assert.ok(!folded.includes(m.id), `${m.id} is folded away`);
@@ -575,16 +581,43 @@ test('an in-person meeting recorded in the room shows while it is on and waits f
     const s = { ...snapshot(), features: ['recording'] };
     return { ...s, records: [...s.records, ...room(end, parts)] };
   };
-  // On now and being recorded: upcoming, in Coming up (its row says Recording now).
+  // On now and being recorded: upcoming, in the Now group on top (its row says Recording now).
   const on = withRoom(NOW + HOUR, [{ stamp: 'a', start: 1, state: 'transcribing' }, { stamp: 'b', start: 2, state: 'recording' }]);
   assert.equal(meetingItems(on, NOW).find(m => m.id === 'room').state, 'upcoming');
-  const [coming] = modelOf(on).days;
-  assert.equal(coming.key, 'coming');
-  assert.ok(coming.items.some(m => m.id === 'room'), 'listed while it is on');
+  assert.ok(modelOf(on).now.some(m => m.id === 'room'), 'listed while it is on');
   // Over, with its transcript made on this computer: it waits for notes, as a saved transcript does.
   const over = meetingItems(withRoom(NOW - 60_000, [{ stamp: 'a', start: 1, state: 'ready' }]), NOW).find(m => m.id === 'room');
   assert.equal(over.state, 'downloaded');
   assert.ok(inLane(over, 'needs'));
   // Over and never recorded: not a Teams meeting, as before.
   assert.equal(meetingItems(withRoom(NOW - 60_000, []), NOW).find(m => m.id === 'room').state, 'offline');
+});
+
+test('on now: by the calendar times, not all-day, cancelled or declined; or being recorded, past its end too', () => {
+  const s = { ...snapshot(), features: ['recording'] };
+  const ev = (id, start, end, extra = {}) => ({ id, kind: 'event', data: { title: id, start: iso(start), end: iso(end), joinUrl: 'https://teams.microsoft.com/l/meetup-join/x', isOnlineMeeting: true, ...extra } });
+  s.records.push(
+    ev('on', NOW - 10 * 60_000, NOW + 20 * 60_000),
+    ev('all-day', NOW - HOUR, NOW + 5 * HOUR, { allDay: true }),
+    ev('cancelled', NOW - 10 * 60_000, NOW + 20 * 60_000, { cancelled: true }),
+    ev('declined', NOW - 10 * 60_000, NOW + 20 * 60_000, { response: 'declined' }),
+    ev('over', NOW - HOUR, NOW - 60_000),
+    ev('recorded', NOW - HOUR, NOW - 5 * 60_000),
+  );
+  s.recorder = { state: 'recording', meetingId: 'recorded', stamp: 'x', since: (NOW - HOUR) / 1000 };
+  const items = meetingItems(s, NOW);
+  const onNow = id => items.find(m => m.id === id)?.onNow;
+  assert.equal(onNow('on'), true);
+  for (const id of ['all-day', 'cancelled', 'declined', 'over']) assert.notEqual(onNow(id), true, id);
+  assert.equal(onNow('recorded'), true, 'a call still recorded after its end');
+  assert.equal(items.find(m => m.id === 'recorded').recording, true);
+  // The list: soonest first, only in All, and a hidden one only when hidden meetings show.
+  const model = modelOf(s);
+  assert.deepEqual(model.now.map(m => m.id), ['recorded', 'ev-current', 'on']);
+  for (const m of model.now) assert.ok(!model.days.some(d => d.items.includes(m)) && !model.needs.includes(m), `${m.id} once`);
+  assert.deepEqual(modelOf(s, { filter: 'upcoming' }).now, []);
+  assert.ok(!modelOf(s, { hidden: { ids: ['on'], series: [] } }).now.some(m => m.id === 'on'));
+  assert.ok(modelOf(s, { hidden: { ids: ['on'], series: [] }, showHidden: true }).now.some(m => m.id === 'on'));
+  // Without the recording feature the recorder names nothing.
+  assert.equal(meetingItems({ ...s, features: [] }, NOW).find(m => m.id === 'recorded').onNow, false);
 });

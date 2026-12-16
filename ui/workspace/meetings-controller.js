@@ -12,7 +12,7 @@ import { DEFAULT_FILTERS } from './tasks-model.js';
 import { quoted } from './tasks-controller.js';
 import { formatDate, formatTime } from './format.js';
 import {
-  TABS, callOfMeeting, catchUpLine, failedNotesJob, isHidden, laneFor, pickerGroups, lineAt, listModel, listOrder, meetingItems, meetingTasks, parseGlossary, quoteLine, readHidden, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf, viewLines,
+  TABS, callOfMeeting, catchUpLine, failedNotesJob, isHidden, laneFor, pickerGroups, lineAt, listModel, listOrder, firstPick, meetingItems, meetingTasks, parseGlossary, quoteLine, readHidden, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf, viewLines,
 } from './meetings-model.js';
 import { paneOf } from './dock-model.js';
 import { importBody, makeNotesBody } from './view-meetings.js';
@@ -271,7 +271,7 @@ export function createMeetingsController({
     const s = snap();
     const all = meetingItems(s, now());
     if (v().selected && all.some(m => m.id === v().selected)) return v().selected;
-    v().selected = order()[0] || null;
+    v().selected = firstPick(model(), v());
     return v().selected;
   }
 
