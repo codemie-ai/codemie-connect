@@ -824,6 +824,8 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-pane-strip{position:relative;display:flex;align-items:stretch;gap:2px;flex-shrink:0;height:42px;box-sizing:border-box;padding:0 4px 0 6px;border-bottom:1px solid var(--ws-border);background:var(--ws-card-2)}
 .ws-pane-tabs{display:flex;align-items:stretch;gap:2px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none}
 .ws-pane-tabs::-webkit-scrollbar{display:none}
+/* More tabs past the strip's edge: the edge fades (markTabOverflow), so a cut tab reads as more. */
+.ws-pane-tabs-more{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 40px),transparent)}
 .ws-dock-tab{position:relative;display:inline-flex;align-items:center;gap:7px;flex-shrink:0;padding:0 10px 0 8px;border:0;border-radius:8px 8px 0 0;background:none;color:var(--ws-muted);font-size:13px;font-weight:500;white-space:nowrap;cursor:grab;touch-action:none}
 .ws-dock-tab:hover{color:var(--ws-text);background:var(--ws-hover)}
 .ws-dock-tab:focus-visible{outline:2px solid var(--ws-focus);outline-offset:-2px}
@@ -1702,7 +1704,8 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 /* ------------------------------------------------------------------ the Automations hub (spec 5.6)
    Approvals & Catch-up, Communication Rules, Workflows' templates, Voice & Knowledge and the Audit
    Log's Twin activity. Tokens only, so both themes follow; every grid can shrink to its section. */
-.ws-auto2-head-actions{justify-content:flex-end}
+.ws-automations>.ws-page-heading>div:first-child{flex:1 1 320px;min-width:0}
+.ws-auto2-head-actions{justify-content:flex-end;flex-wrap:nowrap;flex-shrink:0}
 .ws-drawer.ws-auto2-drawer-still{animation:none}
 .ws-auto2-autopilot{display:inline-flex;align-items:center;height:32px;padding:0 12px 0 10px;border:1px solid var(--ws-border);border-radius:16px;background:var(--ws-card)}
 .ws-auto2-autopilot .ws-switch-label{font-size:13px;font-weight:600;color:var(--ws-muted);white-space:nowrap}
@@ -1869,7 +1872,13 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
   .ws-auto2-log-row{grid-template-columns:minmax(0,1fr) auto}
   .ws-auto2-log-row time{grid-column:1/-1}
 }
-@media (max-width:1100px){.ws-automations .ws-page-heading{flex-wrap:wrap;align-items:flex-start}}
+/* Narrow: the actions move under the title as one left-aligned row, and tabs drop their icons. */
+@media (max-width:1100px){
+  .ws-automations .ws-page-heading{flex-wrap:wrap;align-items:flex-start;gap:12px}
+  .ws-auto2-head-actions{flex-wrap:wrap;justify-content:flex-start;width:100%}
+  .ws-automations .ws-dock-tab>.ws-icon{display:none}
+  .ws-automations .ws-dock-tab{padding:0 8px}
+}
 
 /* ------------------------------------------------------------------ plugins (DESIGN 7.3)
    Plugin frames live in a layer over the page (outside #workspace-app, which is redrawn); each
