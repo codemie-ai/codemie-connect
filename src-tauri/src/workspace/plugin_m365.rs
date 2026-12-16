@@ -3,7 +3,6 @@
 //! never sent anything. A mail thread's messages are read in full from Microsoft through Connect's
 //! own sign-in, as an AI draft reads them, their synced preview standing in when a read fails.
 //! Signed out, each read says "Microsoft 365 isn't connected", which plugins match.
-use super::ai_jobs::{body_text, mail_body_url};
 use super::models::*;
 use super::Core;
 use serde_json::{json, Value};
@@ -12,6 +11,7 @@ use std::collections::BTreeMap;
 const SEARCH_LIMIT_MAX: usize = 50;
 const CHAT_MESSAGES_MAX: usize = 400;
 const THREAD_MAX: usize = 100;
+const SENT_TEXT_MAX: usize = 2000;
 
 fn not_connected() -> WorkspaceError {
     WorkspaceError::new(
@@ -24,6 +24,39 @@ fn iso(at: i64) -> String {
     chrono::DateTime::from_timestamp(at, 0)
         .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         .unwrap_or_default()
+}
+
+/// Which channel of own messages to read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SentChannel {
+    Mail,
+    Chat,
+    #[default]
+    All,
+}
+
+/// What `plugin_sent` narrows the user's own messages by: a person (mail address, matched
+/// against to and cc; Teams id, matched against the members of a one-to-one chat) and a chat.
+#[derive(Debug, Clone, Default)]
+pub struct SentFilter {
+    pub channel: SentChannel,
+    /// Lowercase.
+    pub address: Option<String>,
+    pub teams_id: Option<String>,
+    pub chat_id: Option<String>,
+}
+
+/// The user's own synced mail and chat messages a view of `scope` sees that match `f` and are
+/// not older than `since` (seconds), newest first, at most `limit`: a bounded query, never a
+/// scan under the lock.
+pub fn own_sent(
+    repo: &super::repository::Repository,
+    scope: &super::repository::SnapshotScope,
+    f: &SentFilter,
+    since: i64,
+    limit: usize,
+) -> Result<Vec<Record>> {
+    repo.visible_own_messages(scope, f, since, limit)
 }
 
 /// The words of `q`, each found (any case) in `text`.
@@ -51,6 +84,79 @@ impl Core {
             .into_iter()
             .filter(|r| r.data["channel"] == channel)
             .collect())
+    }
+
+    /// `replyContext.sent(filter)`: the user's own synced mail and chat messages (`isMine`),
+    /// newest first. `channel` is `mail`, `chat` (Teams chats and channel posts) or `all`;
+    /// `days` (1-180, default 90) and `limit` (1-200, default 100) are clamped; `person`
+    /// `{address, teamsId}` and `chatId` narrow it. Reads Connect's own records only, never
+    /// Microsoft; `to` holds names (the chat title for chats), never addresses.
+    pub(crate) fn plugin_sent(&self, filter: Value) -> Result<Value> {
+        self.plugin_connection()?;
+        let channel = filter["channel"].as_str().unwrap_or("all");
+        if !matches!(channel, "mail" | "chat" | "all") {
+            return Err(WorkspaceError::new(
+                "invalid",
+                "channel must be mail, chat or all",
+            ));
+        }
+        let days = filter["days"].as_i64().unwrap_or(90).clamp(1, 180);
+        let limit = filter["limit"].as_i64().unwrap_or(100).clamp(1, 200) as usize;
+        let since = chrono::Utc::now().timestamp() - days * 86_400;
+        let f = SentFilter {
+            channel: match channel {
+                "mail" => SentChannel::Mail,
+                "chat" => SentChannel::Chat,
+                _ => SentChannel::All,
+            },
+            address: filter["person"]["address"]
+                .as_str()
+                .map(|a| a.trim().to_lowercase())
+                .filter(|a| !a.is_empty()),
+            teams_id: filter["person"]["teamsId"]
+                .as_str()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty()),
+            chat_id: filter["chatId"]
+                .as_str()
+                .filter(|c| !c.is_empty())
+                .map(str::to_string),
+        };
+        let repo = self.repo()?;
+        let scope = repo.snapshot_scope()?;
+        let mine = own_sent(&repo, &scope, &f, since, limit)?;
+        drop(repo);
+        let messages: Vec<Value> = mine
+            .iter()
+            .map(|m| {
+                let d = &m.data;
+                let is_chat = d["channel"] == "chat";
+                let to: Vec<String> = if is_chat {
+                    vec![super::prompts::sanitize_line(
+                        d["title"].as_str().unwrap_or(""),
+                        200,
+                    )]
+                } else {
+                    d["to"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|r| r["emailAddress"]["name"].as_str())
+                        .map(|n| super::prompts::sanitize_line(n, 200))
+                        .filter(|n| !n.is_empty() && !n.contains('@'))
+                        .collect()
+                };
+                json!({
+                    "channel": d["channel"],
+                    "at": iso(d["at"].as_i64().unwrap_or(0)),
+                    "text": super::prompts::sanitize_text(d["text"].as_str().unwrap_or(""), SENT_TEXT_MAX),
+                    "subject": if is_chat { Value::Null } else { d["title"].clone() },
+                    "to": to,
+                    "chatType": if is_chat { d["chatType"].clone() } else { Value::Null },
+                })
+            })
+            .collect();
+        Ok(json!({"messages": messages}))
     }
 
     /// The user's local day of `at`, in the workspace's time zone.
@@ -138,7 +244,8 @@ impl Core {
     }
 
     /// `m365.mailThread(message)`: the conversation of a mail (by its Graph id), oldest first,
-    /// each message's text read in full from Microsoft (its preview when that fails).
+    /// each message's full text (stored, else read from Microsoft and kept: `message_text`), its
+    /// preview when that fails.
     pub(crate) async fn plugin_mail_thread(&self, message: &str) -> Result<Value> {
         let c = self.plugin_connection()?;
         let mail = self.plugin_messages("mail")?;
@@ -167,11 +274,7 @@ impl Core {
             let full = if provider.is_empty() {
                 None
             } else {
-                self.graph_reads
-                    .get(self, &c, &mail_body_url(provider))
-                    .await
-                    .ok()
-                    .and_then(|a| body_text(&a))
+                self.message_full_text(&c, m).await.ok().flatten()
             };
             let to: Vec<Value> = m.data["to"]
                 .as_array()
@@ -254,5 +357,51 @@ impl Core {
                 "text": m.data["text"], "files": [],
             })).collect::<Vec<_>>(),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::fake::FakeRunner;
+    use crate::workspace::plugin_data::tests::{seed, source};
+    use crate::workspace::test_core;
+    use std::sync::Arc;
+
+    fn mine(id: &str, at: i64, mail: bool) -> Record {
+        source(
+            id,
+            "message",
+            if mail { "mail:inbox" } else { "chat:19:x" },
+            at,
+            json!({"channel": if mail { "mail" } else { "chat" }, "text": id, "isMine": true,
+                "at": at, "chatId": "19:x", "to": []}),
+        )
+    }
+
+    #[test]
+    fn own_sent_is_bounded_and_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
+        seed(&core);
+        let now = chrono::Utc::now().timestamp();
+        {
+            let mut r = core.repo().unwrap();
+            for i in 0..50 {
+                r.put_record(&mine(&format!("m{i}"), now - 1000 + i * 10, i % 2 == 0))
+                    .unwrap();
+            }
+            let mut other = mine("theirs", now, true);
+            other.data["isMine"] = json!(false);
+            r.put_record(&other).unwrap();
+            r.put_record(&mine("old", now - 100_000, true)).unwrap();
+        }
+        let r = core.repo().unwrap();
+        let scope = r.snapshot_scope().unwrap();
+        let got = own_sent(&r, &scope, &SentFilter::default(), now - 5_000, 3).unwrap();
+        let ids: Vec<&str> = got.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["m49", "m48", "m47"]);
+        let all = own_sent(&r, &scope, &SentFilter::default(), now - 5_000, 500).unwrap();
+        assert_eq!(all.len(), 50, "not-mine and too-old messages are left out");
     }
 }

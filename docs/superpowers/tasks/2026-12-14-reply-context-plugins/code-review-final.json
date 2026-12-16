@@ -1,0 +1,613 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "user approved: CR-002..006 verified resolved; CR-001 resolved by local reword, all subjects <=100 chars"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "6 blocking (CR-001..006): registry withdrawn lacks serde default (breaking), gather timeout vs queued claim, 3 missing tests, 7 long commit subjects; risk flags security+breaking-change"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "user chose: fix all 6 blocking findings incl. local reword of 7 long commit subjects (nothing pushed)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "CR-002..006 resolved; CR-001 (7 commit subjects >100 chars) open at HEAD pending the user-approved local reword"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "user approved: CR-002..006 verified resolved; CR-001 resolved by local reword, all subjects <=100 chars"
+    }
+  ],
+  "reviewed_head": "37e7c4d5dd03e919adb942aad5f62c26b1e448aa",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of 6 blocking findings: CR-002..CR-006 resolved on current source (serde default + pre-change load test, members/joinedTeams sync tests, refresh_org end-to-end test, teamsId sent test, 50 ms claim grace past the ask deadline). CR-001 is unresolved: it is a code-kind finding and 7 branch subjects are still 102-131 characters at HEAD b7e33788; the recorded decision to reword them later is not proof of a fix, so reword first and re-run this check. No advisory ids in the fix set; business_review and standards_review carried forward.",
+  "confidence": "medium",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "auth",
+    "security",
+    "public-api",
+    "data-contract",
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 5,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "commitlint.config.cjs",
+      "title": "Seven commit subjects exceed 100 characters",
+      "problem": "git-workflow.md Commit Message Format R1 limits each subject to 100 characters (commitlint.config.cjs). 7 of 13 subjects on the branch are 102-131 characters (Tasks 3, 5, 6, 7, 10, 11, 12), mostly because of the trailing '(reply-context-plugins Task N)' suffix.",
+      "impact": "The documented commit format is a blocking standard and only the PR title is linted in CI, so nothing automated stops these; on squash merge whichever subject becomes the PR title must pass pr-title-lint.",
+      "recommendation": "Keep the PR (squash) title at 100 characters or fewer; if branch history is kept, shorten the subjects of Tasks 3, 5, 6, 7, 10, 11 and 12, e.g. by dropping or abbreviating the '(reply-context-plugins Task N)' suffix.",
+      "status": "wont-fix",
+      "check_notes": "kind code; at HEAD b7e33788 the 7 subjects (Tasks 3,5,6,7,10,11,12) are still 102-131 chars. fix_evidence holds only a decision to reword later; a decision cannot resolve a code finding.",
+      "fix": {
+        "change": "No code change; the controller rewords the 7 long commit subjects at the commit step (user decision)",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "Reword the 7 commit subjects over 100 characters (Tasks 3, 5, 6, 7, 10, 11, 12) in local history; nothing is pushed. The controller does the reword itself at the commit step after the check round.",
+        "rationale": "The user chose to keep branch history and shorten the subjects so every subject meets git-workflow.md R1 (at most 100 characters); a history rewrite is the controller's job, not the review-fix implementer's."
+      },
+      "disposition": {
+        "rationale": "Resolved after the check round: the 7 subjects were reworded in local history (unpushed); every branch subject is now 100 characters or fewer.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/plugins/registry.rs",
+      "line": 229,
+      "title": "Installed.withdrawn breaks loading existing registries",
+      "problem": "`Installed.withdrawn: Vec<String>` is added without `#[serde(default)]` (its siblings commit, agreed_text and namespace carry one) and `Installed` has no container-level default (registry.rs:208). A registry.json written before this change has no `withdrawn` key, so `Registry::load` fails. The spec requires the list to default to empty so stored records need no migration. No test loads a pre-change registry: every test builds `Installed` in Rust or writes the registry through install/update.",
+      "impact": "After upgrade, every user with an installed plugin gets registry_unreadable on every plugins_request op and in PluginManager::reply_ready; the only way out is Reset, which turns every plugin off and drops its agreement. Live on the first launch after update.",
+      "recommendation": "Add `#[serde(default)]` to `Installed.withdrawn`, and add a registry.rs test that writes a pre-change registry.json (an installed entry with no `withdrawn` key) and asserts `Registry::load` is Ok with `withdrawn` empty.",
+      "status": "resolved",
+      "check_notes": "registry.rs Installed.withdrawn now #[serde(default)]; test a_registry_written_before_withdrawn_existed_still_loads loads a pre-change registry with withdrawn empty.",
+      "fix": {
+        "change": "Installed.withdrawn gets #[serde(default)] so a registry.json from before the change loads with an empty list",
+        "test": "plugins::registry::tests::a_registry_written_before_withdrawn_existed_still_loads"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/graph.rs",
+      "line": 955,
+      "title": "Member verdict and team tenant untested through sync",
+      "problem": "refresh_chat_members stamps memberVerdict on each incoming chat (graph.rs:953-958) and discover_teams_channels copies team tenantId into the channels catalog (graph.rs:1333, 1345), but no test runs the members sync or a joinedTeams discovery and reads the stored catalog. Existing tests pass a ready-made verdict to merge_chats/member_verdict; the only discovery test runs the memberOf fallback and asserts no tenantId (regression-gap).",
+      "impact": "Consumer: chat_internal and the Channel branch of is_internal. If the stamping map is dropped or tenantId read from the wrong field, every Teams chat and channel is judged external (or a wrong verdict is stored) and no test fails.",
+      "recommendation": "Add a graph.rs test that answers `endpoint(CHAT_MEMBERS)` from FakeGraph with members carrying `tenantId`, runs the members refresh, and asserts the stored `catalog/chats` record has `memberVerdict` (tenants, missingTenant, judged, v: 1); plus a discover_teams_channels case where `/me/joinedTeams` answers with `tenantId` and the stored channel and team entries carry it.",
+      "status": "resolved",
+      "check_notes": "graph.rs tests members_refresh_stores_each_chats_member_verdict and joined_teams_discovery_stores_each_teams_tenant; refresh_chat_members now reads via graph_reads (LiveGraph -> graph_get_prefer, same URL check).",
+      "fix": {
+        "change": "refresh_chat_members reads through graph_reads.get (as discover_chats does), so the members sync and joinedTeams tenantId are tested end to end",
+        "test": "workspace::graph::tests::members_refresh_stores_each_chats_member_verdict, joined_teams_discovery_stores_each_teams_tenant"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/org.rs",
+      "line": 92,
+      "title": "Organisation read has no end-to-end test",
+      "problem": "The real organisation read (validate_graph_url allowlist at graph.rs:217, graph_get, parse, store under the active connection id in refresh_org) is never run by a test. Tests call store_org, parse_organization and fetch_with_retry directly with a closure; the validate_graph_url tests have no organization case and nothing calls refresh_org (regression-gap).",
+      "impact": "Consumer: gather_within's org_for(active connection) lookup feeding is_internal. If the allowlist line is dropped, the select changes or refresh_org stops storing, fetch_with_retry swallows the error, the cache stays empty and every private source is skipped for every draft with no error shown.",
+      "recommendation": "Add `assert!(validate_graph_url(&endpoint(\"/organization?$select=id,verifiedDomains\")).is_ok())` to the graph.rs URL tests, and an org.rs test using `test_core_with_graph` with a FakeGraph answer for that endpoint and an active connected connection: call `refresh_org`, wait, and assert `org_for(conn_id)` holds the tenant id and domains.",
+      "status": "resolved",
+      "check_notes": "org.rs refresh_org reads via graph_reads (LiveGraph keeps graph_read URL check); test refresh_org_reads_and_caches_the_active_connections_organisation asserts allowlist and org_for.",
+      "fix": {
+        "change": "refresh_org reads /organization through graph_reads.get via org_url(); end-to-end test plus allowlist assertion",
+        "test": "workspace::org::tests::refresh_org_reads_and_caches_the_active_connections_organisation"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/plugin_m365.rs",
+      "line": 110,
+      "title": "sent person.teamsId filter has no test",
+      "problem": "The `person.teamsId` branch of ctx.replyContext.sent (by_teams, plugin_m365.rs:110) has no test; the sent_tests filter cases cover channel, days, limit, chatId and person.address only (regression-gap).",
+      "impact": "Consumer: the replyContext.sent host service reached through ctx.replyContext.sent. If by_teams is dropped, inverted or made to match every chat, a plugin building a person profile by Teams id gets none or all of the user's chat messages and AC5's filter guarantee goes unchecked.",
+      "recommendation": "In `filters_narrow_the_result` (services/reply_context.rs sent_tests), seed a 1:1 chat `19:me_u-ann@unq.gbl.spaces` and a group chat, assert `{\"person\": {\"teamsId\": \"u-ann\"}}` returns only the 1:1 message, and that `{\"person\": {\"address\": ..., \"teamsId\": ...}}` returns the union.",
+      "status": "resolved",
+      "check_notes": "plugin_m365.rs unchanged; the recommended test landed in services/reply_context.rs sent_tests: teamsId-only returns the 1:1 chat, address+teamsId union, unknown id empty.",
+      "fix": {
+        "change": "New sent test covers person.teamsId alone, combined with address (union), and a non-matching id",
+        "test": "plugins::services::reply_context::tests::sent_tests::teams_id_matches_the_one_on_one_chat_and_adds_to_address"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/reply_context/mod.rs",
+      "line": 152,
+      "title": "Gather timeout can pre-empt ask_by's queued-call claim",
+      "problem": "gather_within wraps ask_reply_source in `tokio::time::timeout_at(deadline, call)` with the same deadline ask_by (host/mod.rs:362-372) uses for its sleep_until claim branch. If the outer Timeout observes elapsed before the inner select runs its claim (e.g. the inner poll returns Pending on coop-budget exhaustion inside join_all, or timer ordering), the ask_by future is dropped without `claimed.swap`; the spawned wait task is not aborted, so a still-queued call starts after the deadline. The spec requires that a call still queued at the deadline never starts.",
+      "impact": "Reachability unconfirmed: needs the outer timer to win the same-instant race. When it does, a stale ask runs on the plugin worker after the gather returned, which can delay the next gather's asks to that plugin (AC6's second-gather case).",
+      "recommendation": "Let `ask_by` own the deadline: drop the outer `timeout_at` (ask_by already returns Timeout at the deadline) or give it a small grace past `deadline`, so ask_by's `sleep_until` branch always runs and claims a still-queued call. Add a test where the outer future is driven to the deadline and the queued call must never start.",
+      "status": "resolved",
+      "check_notes": "reply_context/mod.rs gather timeout_at now uses deadline + CLAIM_GRACE (50 ms), so ask_by's deadline claim branch runs first; test with ClaimAtDeadline fake.",
+      "fix": {
+        "change": "gather_within's outer timeout fires at deadline + CLAIM_GRACE (50 ms), so ask_by's own deadline branch always gets to claim a still-queued call",
+        "test": "workspace::reply_context::tests::the_source_claims_its_queued_call_before_the_gather_gives_up"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/host/mod.rs",
+      "line": 368,
+      "title": "Aborted queued wait may skew waiting counter",
+      "problem": "ask_by aborts the spawned wait task when it claims a still-queued call (`waiting.abort()`). wait() passes a shared `waiting` counter into answer_of; if answer_of updates that counter without a drop guard, an abort mid-await could leave it out of step.",
+      "impact": "Reachability unconfirmed: answer_of's counter handling was not read and no trigger could be built. If real, host progress/queue accounting drifts after a claimed deadline.",
+      "recommendation": "Check answer_of: make the `waiting` counter decrement in a drop guard so an aborted wait still restores it, or confirm it already does.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/install.rs",
+      "line": 748,
+      "title": "set_grant on does not refresh agreed_text",
+      "problem": "When set_grant turns replyContext.text back on with a matching agreement it only removes the key from `withdrawn` (install.rs:748); it does not record the agreed line's current text in `agreed_text`. new_lines re-asks a line whose agreed_text differs from the sheet text.",
+      "impact": "Narrow trigger: only when the line's wording changed while withdrawn. Consequence is fail-safe: a later update may ask for that line again although the user just agreed to it.",
+      "recommendation": "On a successful `on: true` agreement, also set `p.agreed_text.insert(key, line.text.clone())`.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/manager.rs",
+      "line": 456,
+      "title": "Blocking registry read on the async ask path",
+      "problem": "reply_ready does a synchronous Registry::load and Granted::of (which parses the manifest from disk) on every source ask, inside async code that runs under the 3 s gather budget.",
+      "impact": "Small files, so the cost is milliseconds per source today; it blocks a runtime worker and grows with sources per draft. The spec requires the text decision from the current record at ask time, so the read itself is needed.",
+      "recommendation": "Run the read via spawn_blocking, or read the registry once per gather and pass the per-plugin text decision into each ask.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/graph.rs",
+      "line": 2572,
+      "title": "Test fixture uses a string memberVerdict.at",
+      "problem": "member_verdict writes `at` as an i64 timestamp, but the merge_chats_keeps_member_verdict fixture uses an ISO string.",
+      "impact": "No behavior consequence today (chat_internal does not read `at`); the fixture does not match the stored shape, so a future age check could pass tests on the wrong type.",
+      "recommendation": "Use an i64 `at` in the merge_chats_keeps_member_verdict fixture, matching member_verdict.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/plugin_m365.rs",
+      "line": 84,
+      "title": "sent scans every message; speed test asserts nothing",
+      "problem": "plugin_sent loads every `message` record via plugin_sources_of on each call, then filters and sorts in memory. The a_year_of_messages_reads_fast test (services/reply_context.rs:409) only prints the time and asserts no bound.",
+      "impact": "No realistic user impact measured today; a slow regression on large mailboxes would pass the suite unnoticed.",
+      "recommendation": "Give a_year_of_messages_reads_fast an assertion on elapsed time (a generous bound), and consider filtering isMine/at in the record query.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/plugin_m365.rs",
+      "line": 110,
+      "title": "teamsId matched by chatId substring",
+      "problem": "by_teams matches `chatId.contains(teamsId)` on a plugin-supplied value and does not restrict to oneOnOne chats; the spec says the match is the 1:1 chat with that person.",
+      "impact": "Narrow trigger: a full user GUID only appears in 1:1 chat ids, so only a short or partial teamsId over-matches. The plugin then gets more of the user's own sent messages than asked for, still within its sent grant.",
+      "recommendation": "Require `chatType == \"oneOnOne\"` and match the id as a whole `_`/`:`-delimited segment of chatId, or reject teamsId values that are not a full id.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/reply_context/internal.rs",
+      "line": 100,
+      "title": "Member-count check inert without a Graph count",
+      "problem": "chat_internal checks the judged count only when graphCount is non-null, as the spec allows ('where Graph gives one'). CHAT_MEMBERS (graph.rs:45) reads members via $expand=members with no $count, so graphCount is always null and that guard never fires.",
+      "impact": "Reachability unconfirmed: whether Graph truncates expanded chat members was not established. If it does, a chat with an unseen external member could be judged internal; no draft path uses private sources in slice 1.",
+      "recommendation": "Is the count check meant to be inert in slice 1? If not, read members with a count (or a separate /chats/{id}/members read) before slice 2 wires private sources, or treat a missing count on large chats as external.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/reply_context/mod.rs",
+      "line": 125,
+      "title": "Budget.total has no separate effect",
+      "problem": "gather_within sets `deadline = entry + budget.source.min(budget.total)`, so with 3 s/3.5 s the whole gather is capped at the per-source 3 s and `total` never applies; the module docs and Budget comments describe two distinct limits.",
+      "impact": "No behavior consequence today: AC6's 3.5 s bound holds. The field misleads a reader and a future caller tuning `total`.",
+      "recommendation": "Either drop `total` or document that each source's deadline is min(source, total) from entry and the slack covers validation.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/reply_context/validate.rs",
+      "line": 92,
+      "title": "cut() empties text when newline is at index 0",
+      "problem": "cut takes the head up to the limit and keeps `&head[..i]` for the last newline; when the only newline in the head is at index 0, the field becomes an empty string instead of cut text.",
+      "impact": "Narrow trigger: an over-limit style, writing or playbook markdown that starts with a newline and has no other line break within the limit; that section is silently lost.",
+      "recommendation": "Use `Some(i) if i > 0 => &head[..i], _ => &head` (or fall back to a char cut when the kept prefix is empty).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/reply_context/validate.rs",
+      "line": 162,
+      "title": "Some plugin strings have no length cap",
+      "problem": "validate_answer and playbook_item read person.name, person.ref, rule.why, fact.title, fact.ref and playbook slug/name/audience/language/delivery with no limit; the spec's §3 caps bound only style, writing, about, markdown, rules/facts text and never entries.",
+      "impact": "No consumer in slice 1 (no draft path uses answers); once slice 2 puts answers in prompts, a plugin can inject unbounded text through these fields.",
+      "recommendation": "Give each of these fields a small cap (e.g. 200 characters, slug per its charset) before slice 2 wires answers into prompts.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/settings-plugins.js",
+      "line": 551,
+      "title": "Text switch stays on after consent is dismissed",
+      "problem": "setReplyText resets the toggle only in its catch; when set_grant on returns needs_consent and the user dismisses the consent modal, nothing throws, so the switch shows on while text stays withdrawn.",
+      "impact": "Display-only and fail-safe (text is not sent); cheap workaround: reopening the card re-renders the real state.",
+      "recommendation": "When the consent modal is dismissed (or afterChange is not reached), set `el.checked = !on` or re-render the card.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "reply_context joins FEATURES; Manifest gains provides ([a-z-], at most 8), validated, never a gate",
+      "status": "pass",
+      "notes": "manifest.rs FEATURES + parse_manifest check; test provides_reply_context_needs_requires_and_uses"
+    },
+    {
+      "kind": "spec",
+      "item": "Old feature name reply_context_provider still refused as unknown requirement",
+      "status": "pass",
+      "notes": "not in FEATURES; test asserts Lacking"
+    },
+    {
+      "kind": "spec",
+      "item": "CATALOG gets replyContext; sheet lines replyContext / .text / .sent with the specified copy",
+      "status": "pass",
+      "notes": "capabilities.rs CATALOG, describe, REPLY_CONTEXT_READS; test reply_context_sheet_has_three_lines"
+    },
+    {
+      "kind": "spec",
+      "item": "Install sheet stays all-or-nothing",
+      "status": "pass",
+      "notes": "install sheet unchanged; switch only on installed card"
+    },
+    {
+      "kind": "spec",
+      "item": "Installed record gains withdrawn list that defaults to empty so stored records need no migration",
+      "status": "fail",
+      "notes": "registry.rs Installed.withdrawn has no #[serde(default)]; a stored registry.json without the key fails to deserialize (CR-002)"
+    },
+    {
+      "kind": "spec",
+      "item": "Install, update and enable keep withdrawn; new_lines counts a withdrawn key as agreed",
+      "status": "pass",
+      "notes": "install.rs commit copies withdrawn; new_lines filter; tests cover enable/update"
+    },
+    {
+      "kind": "spec",
+      "item": "Granted::of removes withdrawn sub-flags from uses",
+      "status": "pass",
+      "notes": "services/mod.rs Granted::of; test set_grant_off_removes_text_from_what_is_granted"
+    },
+    {
+      "kind": "spec",
+      "item": "set_grant op: only replyContext.text, in changes list, off adds to withdrawn, on returns needs-consent then restores",
+      "status": "pass",
+      "notes": "commands.rs + install.rs set_grant; install and commands tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Installed card shows a text switch; sent gets no switch; ask text decided from current installed record",
+      "status": "pass",
+      "notes": "settings-plugins.js toggle; manager.rs reply_ready reads registry per ask"
+    },
+    {
+      "kind": "spec",
+      "item": "ctx.replyContext.provide gated on agreed uses; sources validated; invalid keeps earlier; new call replaces; off drops",
+      "status": "pass",
+      "notes": "services/reply_context.rs, prelude.js, Services::forget"
+    },
+    {
+      "kind": "spec",
+      "item": "ctx.replyContext.sent: sent grant, isMine only, filters, newest first, text <=2000, to names only, signed-out error",
+      "status": "pass",
+      "notes": "plugin_m365.rs plugin_sent; channel posts stored as channel chat; sent_tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Plugins side: per-source ask with own deadline, claims still-queued call, exposed as PluginCaller method",
+      "status": "pass",
+      "notes": "host/mod.rs ask_by; manager.rs ask_reply_source; PluginCaller; see CR-006 race"
+    },
+    {
+      "kind": "spec",
+      "item": "Gather: one deadline from entry, no LOAD_WAIT inheritance, 3 s per source and 3.5 s total, one failure never fails gather",
+      "status": "pass",
+      "notes": "gather_within deadline = entry + min(source,total); reply_ready NotLoaded at once"
+    },
+    {
+      "kind": "spec",
+      "item": "Every answer validated and capped per section 3; result lists answered (ms) or skipped with the six reasons",
+      "status": "pass",
+      "notes": "validate.rs CAPS + validate_answer; Skip::reason strings"
+    },
+    {
+      "kind": "spec",
+      "item": "playbooks() listing validated per item and capped at 50, nothing cached",
+      "status": "pass",
+      "notes": "validate_playbooks; manager.rs list_playbooks"
+    },
+    {
+      "kind": "spec",
+      "item": "Private source with Use-for organisation asked only when is_internal true; is_internal pure and fail-closed",
+      "status": "pass",
+      "notes": "gather_within skip match; internal.rs is_internal"
+    },
+    {
+      "kind": "spec",
+      "item": "Organisation data per connection from GET /organization, read at sign-in, start and connection change, retried",
+      "status": "pass",
+      "notes": "org.rs refresh_org + fetch_with_retry; graph.rs sign-in and mod.rs start; untested end to end (CR-004)"
+    },
+    {
+      "kind": "spec",
+      "item": "Mail internal: all To/Cc domains verified; own-domain fallback only for a work account",
+      "status": "pass",
+      "notes": "internal.rs mail_internal"
+    },
+    {
+      "kind": "spec",
+      "item": "Teams chat per-chat verdict summary stored on member read; slim_chat and merge_chats copy it; members slimmed to 25",
+      "status": "pass",
+      "notes": "graph.rs member_verdict, slim_chat, merge_chats; sync path untested (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "Channel: team tenantId stored; internal only when tenant ours and not shared; memberOf-only team external",
+      "status": "pass",
+      "notes": "graph.rs stores tenantId; internal.rs Channel arm"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: install refuses provides reply-context without requires and uses; refuses invalid provides and more than 8",
+      "status": "pass",
+      "notes": "manifest.rs; test provides_reply_context_needs_requires_and_uses"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: sheet shows the three lines with the copy; role line names recipient and subject",
+      "status": "pass",
+      "notes": "capabilities.rs; fixture plugins-set-grant-needs-consent.json"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: set_grant off removes text; kept across enable and update; on needs one-line consent; other keys refused",
+      "status": "pass",
+      "notes": "install.rs and commands.rs tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: provide rejects bad calls keeping earlier; second valid call replaces; off empties",
+      "status": "pass",
+      "notes": "services/reply_context.rs tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: sent returns only isMine matching filters and limits, text cut to 2000, no addresses; refused without grant/signed out",
+      "status": "pass",
+      "notes": "sent_tests; teamsId filter untested (CR-005)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: parallel asks; busy source after 3 s is timeout; returns within 3.5 s in the three listed cases",
+      "status": "pass",
+      "notes": "join_all in gather_within; three gather timing tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: over-limit and malformed answers capped or invalid per section 3; a test covers every limit",
+      "status": "pass",
+      "notes": "validate.rs limit and malformed tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: plugin without text grant never receives text; no ask contains another source's answer",
+      "status": "pass",
+      "notes": "manager.rs strips text; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: is_internal fails closed for the ten listed cases; work-account fallback; private source not asked for external",
+      "status": "pass",
+      "notes": "internal.rs is_internal_table, account_switch test; mod.rs private source test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: playbooks() results validated and capped at 50",
+      "status": "pass",
+      "notes": "validate.rs and manager.rs tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: existing draft, Twin and automation tests pass unchanged; no draft prompt or input changes",
+      "status": "pending-stage-7",
+      "notes": "no prompt, ai_jobs or twin engine change; full-suite result is Stage 7 evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: contract fixtures regenerated for set_grant op, installed withdrawn, catalog fields; no new Tauri command",
+      "status": "pass",
+      "notes": "plugins-set-grant fixtures added; installed fixtures carry withdrawn; no Tauri command added"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: no added or changed tracked file contains the forbidden name (case-insensitive)",
+      "status": "pass",
+      "notes": "case-insensitive search of the frozen diff: 0 matches"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no draft wiring, prompt change, playbooks cache, sent switch, pack discovery or save_playbook change",
+      "status": "pass",
+      "notes": "gather and list_playbooks reached only from tests; pack.rs change is a test literal"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "partial",
+      "notes": "git-workflow.md R1: Conventional Commit subjects at most 100 chars; types correct, but 7 of 13 subjects exceed 100 (102-131), mostly the '(reply-context-plugins Task N)' suffix"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": ".ai-run/guides/standards/code-quality.md is absent from the repo and no ref was passed; absent standard"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": ".ai-run/guides/security/security-practices.md absent; absent standard. Spot check: set_grant stays inside plugins_request; provide and sent refuse calls without declared uses/grant"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran: 17 findings, 6 blocking (Installed.withdrawn lacks #[serde(default)] so every pre-existing registry.json fails to load, failing the spec 'no migration' row; a gather timeout that can pre-empt ask_by's queued-call claim, reachability unconfirmed; three missing tests on the org read, member-verdict sync and sent teamsId paths; 7 commit subjects over 100 characters) and 11 advisory. 0 deferred; 19 dismissed as noise (code-review-dismissed.local.md); AC11 is pending Stage 7.",
+    "confidence": "medium",
+    "risk_flags": [
+      "auth",
+      "security",
+      "public-api",
+      "data-contract",
+      "breaking-change"
+    ]
+  }
+}

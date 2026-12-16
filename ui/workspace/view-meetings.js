@@ -25,6 +25,8 @@ import {
   callKnSaved, dotsSummary, explainer, filesTab, makeNotesForm, meetingContext, menu, menuItems, notesTab, peopleList, plural, PAUSED, pausedFix, saveNextStep, tasksTab, tplChip, tplColor, transcriptTab,
 } from './view-meeting-tabs.js';
 import { FILE_MANAGER } from './platform.js';
+import { headChip, recordingNow, sourceMarks } from './view-meeting-sources.js';
+import { canRecordNow, recorderView } from './recorder-model.js';
 
 /** Meetings' sections (spec "Page sections"): the list, pinned to Today as "From your meetings"
  *  (the `meetings` widget), and the meeting's four tabs, `mtg-<tab>` for each of `TABS`. Who was
@@ -113,10 +115,22 @@ const shownState = m => (m.run?.kind === 'meeting_notes' ? 'processing' : m.run?
  *  transcripts are off never looks like work in progress. */
 function statusOf(m, mc) {
   if (m.run && m.run.kind !== 'transcript_check') return { tone: m.run.kind === 'meeting_notes' ? 'purple' : 'info', label: `${runText(m.run)}…` };
+  const rec = recStatus(m, mc);
+  if (rec) return rec;
   if (m.paused) return { tone: 'warning', label: PAUSED[m.paused].status };
   if (m.state === 'available' && mc.saveError) return mc.saveError.code === 'cancelled' ? { tone: 'muted', label: 'Saving stopped' } : { tone: 'error', label: 'Couldn’t get the transcript' };
   if (m.state === 'upcoming') return { tone: 'muted', label: m.live ? 'On now' : m.online ? (mc.tpl.auto ? 'Notes after the meeting' : 'Upcoming') : mc.d.location || 'In person' };
   return STATES[m.state] ? { tone: STATES[m.state].tone, label: STATES[m.state].label } : { tone: 'muted', label: m.state };
+}
+
+/** Where a meeting's recording stands while nothing else gave it a transcript (`recWait`):
+ *  recording, transcribing (how far, while its pass runs) or failed; null otherwise. */
+function recStatus(m, mc) {
+  if (!m.recWait || ['available', 'downloaded', 'ready', 'failed', 'blocked'].includes(m.state)) return null;
+  if (m.recWait === 'recording') return { tone: 'error', label: 'Recording now' };
+  if (m.recWait === 'failed') return { tone: 'error', label: 'Transcription failed' };
+  const r = mc.rec?.recorder;
+  return { tone: 'info', label: r?.state === 'transcribing' ? `Transcribing ${Math.floor(Number(r.progress || 0) * 100)}%` : 'Transcribing' };
 }
 
 /** A small pill with the state, as the event card shows it. */
@@ -237,12 +251,16 @@ function row(p, m, { withDay = false } = {}) {
   const hid = isHidden(m, p.v.hidden);
   const time = formatTime(m.start, p.zone);
   const when = withDay ? `${relDay(m.start, p.zone, p.now) || shortDay(m.start, p.zone)}, ${time}` : time;
+  const live = recordingNow(mc.rec);
   const cls = ['ws-mtg-row', on && 'ws-mtg-on', m.state === 'upcoming' && 'ws-mtg-future', hid && 'ws-mtg-hid'].filter(Boolean).join(' ');
   // In the Needs you card the status (why it's there) comes first, so a narrow list cuts the date, not the status.
   const at = `<span class="ws-mtg-row-time">${e(when)}</span>`;
-  const meta = withDay ? `${rowStatus(m, mc)}<i>·</i>${at}` : `${at}<i>·</i>${rowStatus(m, mc)}`;
+  // While recording is on: a call recorded now says so, and the sources it was transcribed from show.
+  const status = live ? '<span class="rec-row-status"><span class="rec-dot rec-dot-live" aria-hidden="true"></span>Recording now</span>' : rowStatus(m, mc);
+  const tags = mc.rec ? `${mc.r.adhoc ? '<span class="rec-tag">Ad-hoc call</span><i>·</i>' : ''}` : '';
+  const meta = withDay ? `${tags}${status}<i>·</i>${at}` : `${tags}${at}<i>·</i>${status}`;
   return `<button type="button" class="${cls}" role="option" aria-selected="${on}" data-action="meeting-select" data-id="${e(m.id)}">
-    <span class="ws-mtg-row-main"><strong>${mc.d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</strong><small>${hid ? '<span class="ws-mtg-hid-tag">Hidden</span><i>·</i>' : ''}${meta}</small></span>
+    <span class="ws-mtg-row-main"><strong>${mc.d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</strong><small>${hid ? '<span class="ws-mtg-hid-tag">Hidden</span><i>·</i>' : ''}${meta}${mc.rec ? sourceMarks(mc.rec) : ''}</small></span>
     ${m.run ? '<span class="ws-spinner ws-mtg-row-spin" role="status" aria-label="In progress"></span>' : ''}
   </button>`;
 }
@@ -339,9 +357,12 @@ function list(p) {
   const body = card || days ? `${caught}${card}${days}` : `${caught}<div class="ws-mtg-empty">${listEmpty(p)}</div>`;
   const off = s.connection && s.connection.status === 'connected' && !transcriptsAllowed(s);
   const search = v.searchOpen || v.q ? `<label class="ws-search">${icon('search')}<input id="meetings-search" type="search" placeholder="Search titles and people" value="${e(v.q)}" aria-label="Search meetings" autocomplete="off"></label>` : '';
+  // Record now (any call), a page action: while the feature is on and nothing records or waits
+  // for a call. A narrow list shows only its dot (the label goes, the tooltip stays).
+  const recordCall = canRecordNow(recorderView({ snapshot: s }, p.now)) ? '<button type="button" class="ws-btn ws-btn-secondary ws-btn-sm rec-call-btn" data-action="rec-record-any" title="Record a call" aria-label="Record a call"><span class="rec-dot rec-dot-red" aria-hidden="true"></span><span class="rec-call-label">Record a call</span></button>' : '';
   return `<section class="ws-mtg-list" aria-label="Meetings list">
     <header class="ws-mtg-list-head">
-      <div class="ws-mtg-list-title"><h1>Meetings</h1><span class="ws-actions">${button('', { action: 'meeting-search-open', iconName: 'search', variant: 'ghost', title: 'Search (/)', attrs: { 'aria-pressed': String(!!(v.searchOpen || v.q)) } })}${filterMenu}${moreMenu}</span></div>
+      <div class="ws-mtg-list-title"><h1>Meetings</h1><span class="ws-actions">${recordCall}${button('', { action: 'meeting-search-open', iconName: 'search', variant: 'ghost', title: 'Search (/)', attrs: { 'aria-pressed': String(!!(v.searchOpen || v.q)) } })}${filterMenu}${moreMenu}</span></div>
       ${search}
     </header>
     ${off ? `<div class="ws-mtg-off">${icon('info')}<span>Connect isn’t reading Teams transcripts yet.</span>${button('Turn on', { action: 'meeting-transcripts-on', variant: 'ghost', size: 'sm' })}${button('', { action: 'settings-tab', iconName: 'settings', variant: 'ghost', size: 'sm', title: 'Settings › Meetings › Transcripts & folders', attrs: { 'data-tab': 'meetings-transcripts' } })}</div>` : ''}
@@ -394,8 +415,9 @@ function meetingMenu(p, mc, slots = []) {
     m.ev ? ['Show in calendar', 'meeting-calendar', id, 'calendar'] : null,
     fromPlugins.length ? '-' : null,
     ...fromPlugins,
-    view ? '-' : null,
+    view || (mc.rec?.parts.length && !mc.rec.off) ? '-' : null,
     view ? [`Delete “${view.name}”…`, 'doc-delete', { ...id, 'data-doc': view.id }, 'trash', true] : null,
+    mc.rec?.parts.length && !mc.rec.off ? ['Delete recordings…', 'meeting-rec-delete', id, 'trash', true] : null,
   ]);
 }
 
@@ -470,7 +492,7 @@ function knHeaderPill(p, mc) {
 export function meetingHeader(p, m, mc = meetingContext(p, m)) {
   const { d } = mc;
   const rel = relDay(m.start, p.zone, p.now);
-  const where = m.online ? 'Teams' : d.location || 'In person';
+  const where = m.call ? 'Call' : m.online ? 'Teams' : d.location || 'In person';
   const when = `${rel || shortDay(m.start, p.zone)} · ${formatTime(m.start, p.zone)}–${formatTime(m.end, p.zone)} · ${where}`;
   const slots = slotsOf(p, m);
   const knPill = knHeaderPill(p, mc);
@@ -479,7 +501,7 @@ export function meetingHeader(p, m, mc = meetingContext(p, m)) {
   const hidden = isHidden(m, p.v.hidden) ? `<span class="ws-mtg-hid-note">${icon('eye-off')}<span>Hidden from the list</span><button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-unhide" data-id="${e(m.id)}">Show again</button></span>` : '';
   return `<div class="ws-mtg-meeting" data-meeting="${e(m.id)}">
     <header class="ws-mtg-head">
-      <div class="ws-mtg-head-title">${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${peopleStack(p, mc)}${hidden}</div></div><div class="ws-actions">${review}${knPill}${pluginChips(chipSlots)}${meetingMenu(p, mc, slots)}</div></div>
+      <div class="ws-mtg-head-title">${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${peopleStack(p, mc)}${hidden}</div></div><div class="ws-actions">${mc.rec ? headChip(p, mc.rec) : ''}${review}${knPill}${pluginChips(chipSlots)}${meetingMenu(p, mc, slots)}</div></div>
     </header>
     ${runLine(p, mc)}${pluginLines(slots, m)}
   </div>`;

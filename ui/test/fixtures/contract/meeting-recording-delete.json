@@ -1,0 +1,9 @@
+{
+  "call": {
+    "deleted": "meeting"
+  },
+  "parts": {
+    "count": 1,
+    "deleted": "parts"
+  }
+}

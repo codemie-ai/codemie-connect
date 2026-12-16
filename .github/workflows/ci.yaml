@@ -45,11 +45,31 @@ jobs:
       - name: Install Tauri CLI
         run: npm install -g @tauri-apps/cli@2.12.2 --no-audit --no-fund
 
+      # Only the downloaded archive is cached, keyed by its pinned SHA-256 (read from the staging
+      # script). With CI set (GitHub sets it) the script checks the archive's SHA-256 and extracts it
+      # again on every run, so nothing is built from a restored folder.
+      - name: Key the speech archive cache by its pinned SHA-256
+        id: speech-pin
+        run: echo "sha=$(grep -Eo '[0-9a-f]{64}' scripts/stage-speech.sh | sort | paste -sd- -)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the speech archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: assets/macos/speech-downloads
+          key: speech-macos-${{ steps.speech-pin.outputs.sha }}
+
+      - name: Stage the speech runtime
+        run: scripts/stage-speech.sh
+
+      # tauri.speech.macos.json puts the speech libraries in Contents/Frameworks.
       - name: Build macOS app and DMG
         working-directory: src-tauri
         env:
           CI: true
-        run: tauri build --bundles app dmg --no-sign
+        run: tauri build --bundles app dmg --no-sign --config tauri.speech.macos.json
+
+      - name: Check the speech runtime is in the app
+        run: scripts/check-speech-bundle.sh "src-tauri/target/release/bundle/macos/$(jq -r .productName src-tauri/tauri.conf.json).app"
 
       - name: Normalize filenames
         working-directory: src-tauri/target/release/bundle/dmg
@@ -110,6 +130,20 @@ jobs:
 
       - name: Run backend unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      # Only the downloaded archives (both builds) are cached, keyed by their pinned SHA-256s (read
+      # from the staging script). With CI set the script checks each archive's SHA-256 and extracts
+      # it again on every run, so build-installer.ps1 never builds from a restored folder.
+      - name: Key the speech archive cache by the pinned SHA-256s
+        id: speech-pin
+        shell: bash
+        run: echo "sha=$(grep -Eo '[0-9a-f]{64}' scripts/stage-speech.ps1 | sort | paste -sd- -)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the speech archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: assets/windows/speech-downloads
+          key: speech-windows-${{ steps.speech-pin.outputs.sha }}
 
       - name: Build and verify the NSIS installer
         shell: pwsh

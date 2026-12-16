@@ -66,7 +66,7 @@ await mkdir(OUT, { recursive: true });
 
 // ---------------------------------------------------------------- mocked native bridge
 
-function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFail, draft: mailDraft, draftChat: chatDraft, jobFailed: jobTemplate, summary: summaryTemplate, storage, unavailable, location: locationInit, checks, automation: automationTemplates, plugins: pluginInit, frameBase, codemie = 'ready', folders: folderInit = {}, notesJob = null, glossaryText = '', analytics = null, twin, updates = null, updatesStatus = null }) {
+function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFail, draft: mailDraft, draftChat: chatDraft, jobFailed: jobTemplate, summary: summaryTemplate, storage, unavailable, location: locationInit, checks, automation: automationTemplates, plugins: pluginInit, frameBase, codemie = 'ready', folders: folderInit = {}, notesJob = null, glossaryText = '', analytics = null, twin, updates = null, updatesStatus = null, voiceLayers = null }) {
   // Connect's window only: a plugin frame gets nothing of the native bridge.
   if (window.top !== window) return;
   // ---- CodeMie CLI, mocked by scenario: 'fresh' (nothing set up), 'ready', 'expired' (signed out).
@@ -175,8 +175,10 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     };
     return {
       analytics_status: () => { calls.push(['analytics_status', {}]); return clone(an.status); },
-      analytics_view: d => {
+      // `viewDelayMs` makes each read outlast a few frames (a check that watches the page while a read is on its way).
+      analytics_view: async d => {
         calls.push(['analytics_view', clone(d)]);
+        if (an.viewDelayMs) await new Promise(resolve => setTimeout(resolve, an.viewDelayMs));
         if (an.status.state === 'needs_cli') fail('needs_cli', 'Analytics needs a newer CodeMie CLI.');
         return clone(an.summary);
       },
@@ -227,6 +229,8 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
   const emit = name => setTimeout(() => (listeners[name] || []).forEach(fn => fn({ payload: {} })), 10);
   const active = wid => s.workspaces.find(w => w.id === (wid || s.settings.activeWorkspace));
   const find = (kind, id) => s.records.find(r => r.kind === kind && r.id === id);
+  // A message's thread (native `inbox::thread_key`): its conversation, or the message alone.
+  const thread = m => (m.data.conversationId ? s.records.filter(r => r.kind === 'message' && r.data.conversationId === m.data.conversationId) : [m]);
   const fail = (code, message, cls) => { throw cls ? { code, message, class: cls } : { code, message }; };
   // A refused field, as WorkspaceError carries it (`field`), so the UI can show it there.
   const refuse = (field, message) => { throw { code: 'validation', message, field }; };
@@ -326,8 +330,8 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       const removedJobs = [...jobsWas.keys()].filter(id => !jobsIs.has(id));
       const jobsAll = removedJobs.length > 0;
       const jobs = jobsAll ? now.snapshot.jobs : (now.snapshot.jobs || []).filter(j => jobsWas.get(j.id) !== JSON.stringify(j));
-      const { settings, workspaces, connection, available, meetingsRoot, noteTemplates } = now.snapshot;
-      return { reset: false, revision: now.snapshot.revision, scope: now.scope, records, removed, replace: [], jobs, removedJobs, jobsAll, settings, workspaces, connection, available, meetingsRoot, noteTemplates, authPending: now.authPending, authError: now.authError };
+      const { settings, workspaces, connection, available, meetingsRoot, noteTemplates, features, recorder } = now.snapshot;
+      return { reset: false, revision: now.snapshot.revision, scope: now.scope, records, removed, replace: [], jobs, removedJobs, jobsAll, settings, workspaces, connection, available, meetingsRoot, noteTemplates, ...(features ? { features } : {}), ...(recorder ? { recorder } : {}), authPending: now.authPending, authError: now.authError };
     },
     settings_update: d => {
       calls.push(['settings_update', clone(d)]);
@@ -367,8 +371,9 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     inbox_decision: d => {
       const m = find('message', d.id);
       if (d.action === 'lane') m.data.lane = d.lane;
-      if (d.action === 'archive') m.data.lifecycle = 'archived';
-      if (d.action === 'restore') m.data.lifecycle = 'open';
+      // As native: Done and Restore apply to the message's whole thread.
+      if (d.action === 'archive') for (const x of thread(m)) x.data.lifecycle = 'archived';
+      if (d.action === 'restore') for (const x of thread(m)) x.data.lifecycle = 'open';
       if (d.action === 'snooze') m.data.snoozedUntil = d.until;
       if (d.action === 'acknowledge' || d.acknowledge) m.data.acknowledgedAt = now();
       return { saved: true };
@@ -380,10 +385,18 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       const target = d.action === 'archive' ? 'archived' : 'open';
       for (const id of new Set(d.ids)) {
         const m = find('message', id);
-        if (!m) skipped.push({ id, code: 'not_found' });
-        else if (d.action === 'archive' && m.data.lane === 'critical') skipped.push({ id, code: 'review_required' });
-        else if ((m.data.lifecycle || 'open') === target) skipped.push({ id, code: 'unchanged' });
-        else { m.data.lifecycle = target; changed.push(id); }
+        if (!m) { skipped.push({ id, code: 'not_found' }); continue; }
+        if (d.action === 'archive' && m.data.lane === 'critical') { skipped.push({ id, code: 'review_required' }); continue; }
+        if (!changed.includes(id)) {
+          if ((m.data.lifecycle || 'open') === target) skipped.push({ id, code: 'unchanged' });
+          else { m.data.lifecycle = target; changed.push(id); }
+        }
+        // The rest of its thread, critical messages left for their review.
+        for (const x of thread(m)) {
+          if (changed.includes(x.id) || (x.data.lifecycle || 'open') === target || (d.action === 'archive' && x.data.lane === 'critical')) continue;
+          x.data.lifecycle = target;
+          changed.push(x.id);
+        }
       }
       return { changed, skipped };
     },
@@ -438,6 +451,8 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     export: () => ({ version: 1, workspaces: [], records: [] }),
     ai_status: () => ({ profiles: clone(ai.profiles), settings: clone(ai.settings) }),
     ai_usage: () => clone(usage),
+    // Read-only: an Outlook message's full text (message_text.rs); the mock keeps only previews.
+    message_text: d => ({ text: s.records.find(r => r.kind === 'message' && r.id === d.sourceId)?.data.text ?? null }),
     // ---- Analytics (contract fixtures from the checks): the CLI's answers as the page's operations return them.
     ...(analytics ? analyticsOps() : {}),
     ai_settings_save: d => {
@@ -676,6 +691,14 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       if (window.__packDelay) await new Promise(r => setTimeout(r, window.__packDelay));
       if (window.__packFail) throw { code: 'permission_required', message: 'Skill pack root is unavailable.' };
       return pack;
+    },
+    // The layer list (`voice-layers.json`). `__voiceDelay` (ms) makes the read slow, `__voiceFail`
+    // makes it fail, `__voiceOff` turns every layer but Connect defaults off.
+    voice_layers: async () => {
+      if (window.__voiceDelay) await new Promise(r => setTimeout(r, window.__voiceDelay));
+      if (window.__voiceFail) throw { code: 'storage', message: 'The layer list is unavailable.' };
+      const layers = clone(voiceLayers?.layers || []);
+      return { layers: window.__voiceOff ? layers.map(l => (l.key === 'defaults' ? l : { ...l, on: false })) : layers };
     },
     skill_learn_voice: d => ({ slug: d.slug, draftMarkdown: '---\nname: Close teammates\n---\nShort and direct.', sampleCount: 12 }),
     // Like native (`twin/digest.rs`): `approve_send` claims the approval as `dispatching` and
@@ -964,9 +987,13 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     },
     meeting_read: d => {
       if (!['transcript', 'files', 'file', 'doc'].includes(d.part)) fail('validation', 'Choose the transcript, the files, one file or a document.');
+      // A call recording now has no folder until its first part is transcribed (ops.rs).
+      const liveNow = d.part === 'transcript' && window.__liveRead?.[d.meetingId];
+      if (liveNow && meetingRec(d.meetingId) && !meetingRec(d.meetingId).data.folder) return { segments: [], live: liveNow };
       const [, f] = readable(d.meetingId);
       calls.push(['meeting_read', { meetingId: d.meetingId, part: d.part, name: d.name, docId: d.docId, version: d.version }]);
-      if (d.part === 'transcript') return { segments: f.segments };
+      // While a part records (a check's `window.__liveRead[meetingId]`), the read carries its live lines.
+      if (d.part === 'transcript') return window.__liveRead?.[d.meetingId] ? { segments: f.segments, live: window.__liveRead[d.meetingId] } : { segments: f.segments };
       if (d.part === 'files') return { files: f.files };
       if (d.part === 'file') return f.texts[d.name] !== undefined ? { text: f.texts[d.name] } : fail('not_found', 'That file isn’t in the meeting folder.');
       const text = f.docs[d.version ? `${d.docId}@${d.version}` : d.docId];
@@ -992,6 +1019,61 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         m.data.template = null;
       }
       return { queued: true, jobId: startNotes(m, { templateId: tpl.id, wishes: d.wishes, findTasks: d.findTasks, batch: d.batch }).id };
+    },
+    // Retry: the part's pass is queued again (`transcribing`).
+    meeting_recording_retry: d => {
+      calls.push(['meeting_recording_retry', clone(d)]);
+      const part = (meetingRec(d.meetingId)?.data.recordings || []).find(x => x.stamp === d.stamp);
+      if (!part) fail('not_found', 'This recording is no longer there.');
+      Object.assign(part, { state: 'transcribing', error: null });
+      touch(meetingRec(d.meetingId));
+      update();
+      return { queued: true };
+    },
+    // Delete recordings…: the parts go for good; an ad-hoc call left with none goes whole.
+    meeting_recording_delete: d => {
+      calls.push(['meeting_recording_delete', clone(d)]);
+      const m = meetingRec(d.meetingId);
+      const parts = m?.data.recordings || [];
+      const named = parts.filter(x => (d.stamps || []).includes(x.stamp));
+      if (!named.length || named.length !== new Set(d.stamps).size) fail('validation', 'Choose the parts to delete.');
+      if (named.some(x => x.state === 'recording')) fail('validation', 'Stop the recording first.');
+      if (named.some(x => x.state === 'transcribing')) fail('validation', 'Wait until this part is transcribed.');
+      m.data.recordings = parts.filter(x => !named.includes(x));
+      if (m.id.startsWith('call:') && !m.data.recordings.length) {
+        s.records = s.records.filter(r => r !== m);
+        update();
+        return { deleted: 'meeting' };
+      }
+      touch(m);
+      update();
+      return { deleted: 'parts', count: named.length };
+    },
+    recording_act: d => {
+      calls.push(['recording_act', clone(d)]);
+      if (d.action === 'stop') { s.recorder = { state: 'idle' }; s.revision++; emit('workspace:changed'); }
+      // Record now that can't tell which call this is (a check sets `__recChoose`): nothing starts,
+      // and native answers the choice; the pick comes back as `meetingId` or `asNew`.
+      if (d.action === 'record_any' && window.__recChoose && !d.meetingId && !d.asNew) {
+        const choose = window.__recChoose;
+        window.__recChoose = null;
+        return { recorder: clone(s.recorder), choose };
+      }
+      // Record now with no calendar meeting on: Zoom holds the mic, so native records into a new
+      // ad-hoc meeting named after it, and answers the recorder.
+      if (d.action === 'record_any') {
+        const stamp = '2026-12-13_140500';
+        const id = `call:${stamp}`;
+        const since = now();
+        if (!meetingRec(id)) {
+          const at = new Date(since * 1000).toISOString();
+          s.records.push({ id, kind: 'meeting', source: 'local', connectionId: null, workspaceId: 'personal', revision: crypto.randomUUID(), updatedAt: since, data: { eventId: id, title: 'Zoom call · 14:05', start: at, end: at, state: 'pending', adhoc: { people: [], anyCall: true }, transcriptIds: [], docs: [], recordings: [{ stamp, start: since, end: null, state: 'recording', error: null }] } });
+        }
+        s.recorder = { state: 'recording', stamp, meetingId: id, since, live: { mode: 'live' }, by: 'any' };
+        s.revision++; emit('workspace:changed');
+        return { recorder: clone(s.recorder) };
+      }
+      return { done: true };
     },
     meeting_set: d => {
       calls.push(['meeting_set', clone(d)]);
@@ -1342,7 +1424,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     { key: 'sessions', text: 'Give Claude skills of its own; let Claude read the folders you give it; tell Claude what it knows about the client or thread you have open; let Claude run its commands "search", "info", "links", "backlinks", "resolve", "tags", "where", "tasks", "unresolved" and "rename_plan" without asking', support: { status: 'unsupported' } },
     { key: 'claude', text: 'Ask Claude questions on your behalf', support: { status: 'partial', limit: 'In a folder you gave it, Claude works as in Echo; anywhere else it only answers, with no tools' } },
     { key: 'echo', text: 'Read the names of your clients, your threads’ names and stages, your calls, mail and chat, your calls’ minutes and transcripts, who the people in your mail and meetings are, your name and email address, whether a call is being recorded and your dictionary in Connect', support: { status: 'partial', limit: 'Connect has no clients or threads, so they read as empty' } },
-    { key: 'events', text: 'Know when a call’s transcript is ready, a call’s minutes are written and your mail, chat or calendar change. Never happen in Connect, which records no calls and keeps no threads: recording started, recording stopped', support: { status: 'supported' } },
+    { key: 'events', text: 'Know when a recording starts, a recording stops, a call’s transcript is ready, a call’s minutes are written and your mail, chat or calendar change. Calls and recordings are told while meeting recording is on', support: { status: 'supported' } },
     { key: 'folders', text: 'Read, and may write, move and delete files in the folders of notes (Knowledge vaults) you pick on this Mac — only those', support: { status: 'supported' } },
     { key: 'm365', text: 'Read your Microsoft 365 mail and Teams chats through Connect’s sign-in when it asks: it searches them and reads a mail thread or chat messages — it never sends', support: { status: 'supported' } },
     { key: 'network', text: 'Talk to the addresses you list in its setting “web_sites”, and fetch a web page from an address you type in Connect’s box when it asks', support: { status: 'supported' } },
@@ -1555,13 +1637,50 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     },
   };
   // A native event, as when the user clicks a notification.
-  window.__emitNative = (name, payload) => (listeners[name] || []).forEach(fn => fn({ payload }));
+  window.__emitNative = (name, payload) => {
+    // Live lines pushed to the window are also what a later read of the meeting answers.
+    const read = name === 'recording:live' && window.__liveRead?.[payload.meetingId];
+    if (read && read.stamp === payload.stamp) for (const l of payload.lines) if (!read.lines.some(x => x.n === l.n)) read.lines.push(l);
+    (listeners[name] || []).forEach(fn => fn({ payload }));
+  };
   // A background refresh, as the loop or a sync sends one (nothing in the snapshot changes).
   window.__refresh = () => { s.revision++; emit('workspace:changed'); };
   // A sync changes an event (e.g. Graph names its series): the window reads the new snapshot.
   window.__eventData = (id, data) => { const ev = s.records.find(r => r.kind === 'event' && r.id === id); Object.assign(ev.data, data); s.revision++; emit('workspace:changed'); };
   window.__setSummaryStale = value => { for (const r of s.records) if (r.kind === 'summary') r.data.stale = value; s.revision++; emit('workspace:changed'); };
   window.__bridgeCalls = calls;
+  // Meeting recording (a check's): the recorder as the snapshot carries it, the feature on, and a
+  // part being recorded in meeting `id`'s record; `recording_act` {stop} ends it.
+  window.__recorder = (recorder, id) => {
+    s.features = [...new Set([...(s.features || []), 'recording'])];
+    s.recorder = recorder;
+    const m = id && meetingRec(id);
+    if (m) {
+      const part = (m.data.recordings || []).find(p => p.stamp === recorder.stamp);
+      if (recorder.state === 'recording' && !part) m.data.recordings = [...(m.data.recordings || []), { stamp: recorder.stamp, start: recorder.since, state: 'recording' }];
+      touch(m);
+    }
+    s.revision++; emit('workspace:changed');
+  };
+  window.__liveRead = {};
+  // A check's recording part `stamp` of meeting `id` (a calendar meeting's record, made when
+  // missing, or an ad-hoc call's `call:<stamp>`), merged with `part`; the feature on.
+  window.__recPart = (id, stamp, part) => {
+    s.features = [...new Set([...(s.features || []), 'recording'])];
+    let m = meetingRec(id);
+    if (!m && id.startsWith('call:')) {
+      const at = new Date(Date.now() - 40 * 60_000).toISOString();
+      m = { id, kind: 'meeting', source: 'local', connectionId: null, workspaceId: 'personal', revision: crypto.randomUUID(), updatedAt: now(), data: { eventId: id, title: 'Call with Hannah Lee', start: at, end: new Date(Date.now() - 10 * 60_000).toISOString(), state: 'pending', adhoc: { people: ['Hannah Lee'] }, transcriptIds: [], docs: [], recordings: [] } };
+      s.records.push(m);
+    }
+    m = m || ensureMeeting(id);
+    const parts = m.data.recordings || (m.data.recordings = []);
+    const had = parts.find(x => x.stamp === stamp);
+    if (had) Object.assign(had, part);
+    else parts.push({ stamp, start: Math.floor(Date.now() / 1000) - 1800, ...part });
+    touch(m);
+    update();
+  };
   // What detection finds next time (Claude signed in or set up meanwhile).
   window.__setAiProfiles = profiles => { ai.profiles = profiles; };
   window.__TAURI__ = {
@@ -1687,7 +1806,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         const op = ops[r.op];
         if (!op) throw { code: 'validation', message: `Mock does not implement ${r.op}` };
         const result = await op(r.data || {}, r.workspaceId);
-        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'automation_describe'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
+        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'voice_layers', 'message_text', 'automation_describe'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
         return clone(result);
       },
     },
@@ -1790,12 +1909,12 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   if (pluginRecords) connected.records.push(...pluginRecords(now));
   if (workspace) Object.assign(connected.workspaces.find(w => w.id === connected.settings.activeWorkspace), workspace);
   const snapshot = start === 'connected' ? connected : buildSnapshot(now, { connected: false, theme, zone: 'Europe/Kyiv' });
-  const { testOk, testFail, draft, draftChat, jobFailed, summary, updatesStatus } = contractFixtures();
+  const { testOk, testFail, draft, draftChat, jobFailed, summary, updatesStatus, voiceLayers } = contractFixtures();
   const checks = Object.fromEntries(CHECKS.map(name => [name, folderCheck(name)]));
   // "✦ Build steps" (`automation_describe`, workflow-editor-ai task 7): the budget-flow answer
   // from the Rust contract fixture, kept with the other automation fixtures.
   const automation = { ...automationContract(), describe: JSON.parse(await readFile(new URL('../fixtures/contract/automation-describe.json', import.meta.url), 'utf8')) };
-  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation, plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, twin: twinAnswers, updates, updatesStatus })})`);
+  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation, plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, twin: twinAnswers, updates, updatesStatus, voiceLayers })})`);
   // Preferences Connect keeps in the window's localStorage (e.g. CodeMie setup already introduced).
   if (localPrefs) await page.addInitScript(prefs => { if (window.top === window) for (const [k, v] of Object.entries(prefs)) localStorage.setItem(k, v); }, localPrefs);
   await page.goto(base + hash);
@@ -2292,7 +2411,7 @@ for (const theme of ['dark', 'light']) {
     await page.waitForSelector('#draft-options [data-draft-intent="propose_times"]');
     await page.click('[data-draft-intent="propose_times"]');
     assert(await page.locator('#draft-free-times').isChecked(), 'Propose times suggests free times');
-    assert(await page.locator('#draft-use-skill').isChecked(), 'a set-up Reply skill is used by default');
+    assert(await page.locator('#draft-use-voice').isChecked(), 'a voice layer that is on is used by default');
     await page.click('[data-draft-tone="friendly"]');
     await page.fill('#draft-instructions', 'Offer Thursday or Friday afternoon');
     await shot(page, `${theme}-draft-options`);
@@ -2300,9 +2419,9 @@ for (const theme of ['dark', 'light']) {
     await page.click('#draft-options [data-action="ai-draft"]');
     await page.waitForSelector('.ws-draft-running');
     const call = await lastCall(page, 'ai_draft');
-    assert(call.sourceId === 'c-reply-1' && call.intent === 'propose_times' && call.tone === 'friendly' && call.includeFreeTimes === true && call.useSkill === true && call.instructions === 'Offer Thursday or Friday afternoon', JSON.stringify(call));
+    assert(call.sourceId === 'c-reply-1' && call.intent === 'propose_times' && call.tone === 'friendly' && call.includeFreeTimes === true && call.useVoice === true && call.instructions === 'Offer Thursday or Friday afternoon', JSON.stringify(call));
     const remembered = await page.evaluate(() => JSON.parse(localStorage.getItem('codemie.draft.options.chat')));
-    assert(remembered.intent === 'propose_times' && remembered.tone === 'friendly' && remembered.useSkill === true && !('instructions' in remembered), JSON.stringify(remembered));
+    assert(remembered.intent === 'propose_times' && remembered.tone === 'friendly' && remembered.useVoice === true && !('instructions' in remembered), JSON.stringify(remembered));
     await page.waitForSelector('.ws-draft-running:has-text("Drafting with Claude Code · Sonnet 4.5")', { timeout: 4000 });
     await page.waitForTimeout(2100);
     assert(/\d+ s/.test(await text(page, '.ws-draft-running')), 'elapsed seconds');
@@ -2526,14 +2645,15 @@ for (const theme of ['dark', 'light']) {
     await action.click();
     await page.waitForSelector('.ws-read[data-message-id="c-reply-2"] .ws-draft-running');
     const call = await lastCall(page, 'ai_draft');
-    assert(call.sourceId === 'c-reply-2' && call.intent === 'propose_times' && call.tone === 'friendly' && call.useSkill === true, `remembered options not used ${JSON.stringify(call)}`);
+    assert(call.sourceId === 'c-reply-2' && call.intent === 'propose_times' && call.tone === 'friendly' && call.useVoice === true, `remembered options not used ${JSON.stringify(call)}`);
     await page.evaluate(() => window.__finishDraft({ outcome: 'ok' }));
     await page.waitForSelector('.ws-read[data-message-id="c-reply-2"] .ws-draft-provenance', { timeout: 5000 });
   });
 
-  await check(`${theme}: Draft with AI opens only for the message still selected, and a failed skill read keeps "off"`, async () => {
-    // The skill status takes a moment to read; the user moves to another message meanwhile.
-    await page.evaluate(() => { window.__packDelay = 800; });
+  await check(`${theme}: Draft with AI opens only for the message still selected, and a failed layer read keeps "off"`, async () => {
+    // The layer list takes a moment to read (plugins reloaded, so it is read again); the user
+    // moves to another message meanwhile.
+    await page.evaluate(() => { window.__voiceDelay = 800; window.__emitNative('plugins:reloaded', {}); });
     await page.click('.ws-read[data-message-id="c-reply-2"] [data-action="ai-draft-options"]');
     await page.click('.ws-inbox-row[data-id="c-reply-1"]');
     await page.waitForSelector('.ws-read[data-message-id="c-reply-1"]');
@@ -2543,21 +2663,33 @@ for (const theme of ['dark', 'light']) {
     // with AI on c-reply-1 must open at once. The read fails: no box, and the user's remembered
     // "off" still goes with the request.
     await page.evaluate(() => {
-      window.__packDelay = 0;
-      window.__packFail = true;
+      window.__voiceDelay = 0;
+      window.__voiceFail = true;
+      window.__emitNative('plugins:reloaded', {});
       localStorage.setItem('codemie.draft.options.chat', JSON.stringify({ intent: 'reply', tone: 'neutral', length: 'short', includeFreeTimes: false, useSkill: false }));
     });
     await openOptions(page);
     await page.click('#draft-options [data-action="ai-draft-more"]');
     await page.waitForSelector('#draft-options [data-draft-intent]');
-    assert(await page.locator('#draft-use-skill').count() === 0, 'the box is offered without a status');
+    assert(await page.locator('#draft-use-voice').count() === 0, 'the box is offered without a status');
     await plan(page, { outcome: 'hold' });
     await page.click('#draft-options [data-action="ai-draft"]');
     await page.waitForSelector('.ws-read[data-message-id="c-reply-1"] .ws-draft-running');
     const call = await lastCall(page, 'ai_draft');
-    assert(call.sourceId === 'c-reply-1' && call.useSkill === false, `a failed read turned the skill on ${JSON.stringify(call)}`);
-    await page.evaluate(() => { window.__packFail = false; window.__finishDraft({ outcome: 'ok' }); });
+    assert(call.sourceId === 'c-reply-1' && call.useVoice === false, `a failed read turned the voice on ${JSON.stringify(call)}`);
+    await page.evaluate(() => { window.__voiceFail = false; window.__finishDraft({ outcome: 'ok' }); });
     await page.waitForSelector('.ws-read[data-message-id="c-reply-1"] .ws-draft-running', { state: 'detached', timeout: 5000 });
+  });
+
+  await check(`${theme}: Use my voice is not offered when only Connect defaults is on`, async () => {
+    await page.evaluate(() => { window.__voiceOff = true; window.__emitNative('plugins:reloaded', {}); });
+    await openOptions(page);
+    await page.click('#draft-options [data-action="ai-draft-more"]');
+    await page.waitForSelector('#draft-options [data-draft-intent]');
+    assert(await page.locator('#draft-use-voice').count() === 0, 'the box is offered though only Connect defaults is on');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#draft-options', { state: 'detached' });
+    await page.evaluate(() => { window.__voiceOff = false; window.__emitNative('plugins:reloaded', {}); });
   });
 
   await check(`${theme}: ai draft no page errors`, async () => assert(errors.length === 0, errors.join(' | ')));

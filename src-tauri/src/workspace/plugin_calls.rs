@@ -1,6 +1,7 @@
 //! Connect's meetings as Echo's calls, for plugins (`echo.read('calls' | 'source' | 'dictionary')`
-//! and the `minutes_written` / `transcribed` events, Echo 0.10's plugin API). Read-only, over the
-//! meetings the active workspace shows: a meeting with a saved folder is a call, named by its
+//! and the `minutes_written` / `transcribed` events, Echo 0.10's plugin API; while meeting recording
+//! is on, also `call_started`, `call_ended`, `recording_started` and `recording_stopped`).
+//! Read-only, over the meetings the active workspace shows: a meeting with a saved folder is a call, named by its
 //! folder (`call:<folder>`), its stamp the `YYYY-MM-DD_HHMMSS` its folder's name starts with (Echo's
 //! folder pattern), else the folder's name. Its minutes are the main notes document (`notes.md`),
 //! its action items the folder's `tasks.json`, its transcript `transcript.md`. Nothing in
@@ -222,6 +223,12 @@ fn revision(text: &str) -> String {
     crate::plugins::services::cas::sha_hex(text.as_bytes())[..16].to_string()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often plugins were told `transcribed` on this thread (tests).
+    pub(crate) static TRANSCRIBED_TOLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Core {
     /// The meetings the active workspace shows that have a saved folder, newest first.
     fn plugin_call_list(&self) -> Result<Vec<Call>> {
@@ -380,10 +387,16 @@ impl Core {
     }
 
     /// `echo.read('source', 'call:<folder, stamp or meeting:id>', {transcript, chat})`: the call
-    /// with its minutes; a call without them is `<title>: no minutes yet`.
+    /// with its minutes; a call without them is `<title>: no minutes yet`. A recorded part's
+    /// stamp (what `recording_started` and its `transcribed` name) is the meeting it was
+    /// recorded into.
     pub(crate) fn plugin_call_source(&self, id: &str, opts: &Value) -> Result<Value> {
         let name = id.strip_prefix("call:").unwrap_or(id);
         let calls = self.plugin_call_list()?;
+        let part_stamp = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'-' || b == b'_');
         let c = if let Some(mid) = name.strip_prefix("meeting:") {
             calls.iter().find(|c| c.event_id == mid)
         } else {
@@ -392,6 +405,11 @@ impl Core {
                 .find(|c| c.folder == name)
                 .or_else(|| calls.iter().find(|c| c.stamp == name))
                 .or_else(|| calls.iter().find(|c| c.event_id == name))
+                .or_else(|| {
+                    calls
+                        .iter()
+                        .find(|c| part_stamp && c.dir.join("recording").join(name).is_dir())
+                })
         }
         .ok_or_else(|| WorkspaceError::new("not_found", format!("no call {name}")))?;
         let text = read_bounded_utf8(&c.dir.join("notes.md"), TRANSCRIPT_MAX).ok_or_else(|| {
@@ -492,6 +510,8 @@ impl Core {
 
     /// Meeting `id`'s transcript was saved: plugins hear `transcribed`.
     pub(crate) fn tell_transcribed(&self, id: &str) {
+        #[cfg(test)]
+        TRANSCRIBED_TOLD.with(|n| n.set(n.get() + 1));
         if !self.heard("transcribed") {
             return;
         }
@@ -499,6 +519,57 @@ impl Core {
             self.tell(
                 "transcribed",
                 json!({"call": c.folder, "stamp": c.stamp, "ok": true}),
+            );
+        }
+    }
+
+    /// A recorded part's final pass ended (`transcribed`), its call named by its stamp as in
+    /// `recording_started`.
+    pub(crate) fn tell_recording_transcribed(&self, stamp: &str, ok: bool) {
+        #[cfg(test)]
+        TRANSCRIBED_TOLD.with(|n| n.set(n.get() + 1));
+        if self.heard("transcribed") {
+            self.tell(
+                "transcribed",
+                json!({"call": stamp, "stamp": stamp, "ok": ok}),
+            );
+        }
+    }
+
+    /// A Teams call started (`call_started`), keyed by its stamp, as Echo tells it.
+    pub(crate) fn tell_call_started(&self, stamp: &str) {
+        if self.heard("call_started") {
+            self.tell("call_started", json!({"app": "teams", "stamp": stamp}));
+        }
+    }
+
+    /// A Teams call ended (`call_ended`); `recording`: a part of it was being recorded then.
+    pub(crate) fn tell_call_ended(&self, stamp: &str, recording: bool) {
+        if self.heard("call_ended") {
+            self.tell(
+                "call_ended",
+                json!({"app": "teams", "stamp": stamp, "recording": recording, "next_call": false}),
+            );
+        }
+    }
+
+    /// A part started recording (`recording_started`). Its call is named by its stamp, the name
+    /// of its work folder (`<data>/recordings/<stamp>/`).
+    pub(crate) fn tell_recording_started(&self, stamp: &str, title: &str) {
+        if self.heard("recording_started") {
+            self.tell(
+                "recording_started",
+                json!({"call": stamp, "stamp": stamp, "title": title, "memo": false}),
+            );
+        }
+    }
+
+    /// A part stopped recording (`recording_stopped`), after `duration_s`, for `reason`.
+    pub(crate) fn tell_recording_stopped(&self, stamp: &str, duration_s: i64, reason: &str) {
+        if self.heard("recording_stopped") {
+            self.tell(
+                "recording_stopped",
+                json!({"call": stamp, "stamp": stamp, "duration_s": duration_s, "reason": reason}),
             );
         }
     }
@@ -608,6 +679,16 @@ mod tests {
             .unwrap();
         assert_eq!(by_meeting["id"], "call:2026-11-18_093000-atlas-sync");
         assert_eq!(by_meeting["vtt"], vtt);
+
+        // A part recorded later into the meeting is named by its own stamp.
+        std::fs::create_dir_all(meeting_dir.join("recording").join("2026-11-18_094512")).unwrap();
+        let by_part = core
+            .plugin_call_source("call:2026-11-18_094512", &json!({}))
+            .unwrap();
+        assert_eq!(by_part["id"], "call:2026-11-18_093000-atlas-sync");
+        assert!(core
+            .plugin_call_source("call:../2026-11-18_094512", &json!({}))
+            .is_err());
     }
 
     #[test]

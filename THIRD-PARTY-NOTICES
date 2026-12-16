@@ -1,0 +1,168 @@
+Third-party notices for CodeMie Connect
+
+Meeting recording adds the components below. Each is listed with its license. A component offered
+under MIT among other licenses is used under MIT; the MIT and ISC texts are at the end of this
+file, and apply with each component's copyright line. The Apache License 2.0 text ships with the
+app in licenses/nemo-speech/LICENSE and is at https://www.apache.org/licenses/LICENSE-2.0.
+
+--------------------------------------------------------------------------------
+windows (Rust crate) 0.62, Windows builds only
+Copyright (c) Microsoft Corporation.
+License: MIT OR Apache-2.0
+Source: https://github.com/microsoft/windows-rs
+Used for: detecting a Teams call from the capture sessions of Teams' processes (WASAPI).
+
+--------------------------------------------------------------------------------
+cpal (Rust crate) 0.18, macOS and Windows builds
+Copyright (c) the CPAL contributors (RustAudio).
+License: Apache-2.0
+Source: https://github.com/RustAudio/cpal
+Used for: recording the microphone, and on Windows the loopback of Teams' output device.
+
+--------------------------------------------------------------------------------
+dasp_sample (Rust crate) 0.11, macOS and Windows builds (through cpal)
+Copyright (c) mitchmindtree.
+License: MIT OR Apache-2.0
+Source: https://github.com/rustaudio/sample
+Used for: audio sample conversions inside cpal.
+
+--------------------------------------------------------------------------------
+hound (Rust crate) 3.5
+Copyright (c) Ruud van Asseldonk.
+License: Apache-2.0
+Source: https://github.com/ruuda/hound
+Used for: writing the recorded tracks as WAV files.
+
+--------------------------------------------------------------------------------
+ringbuf (Rust crate) 0.4
+Copyright (c) 2019 Alexey Gerasev.
+License: MIT OR Apache-2.0
+Source: https://github.com/agerasev/ringbuf
+Used for: the lock-free buffers the audio callbacks copy into.
+
+--------------------------------------------------------------------------------
+coreaudio-rs (Rust crate) 0.14, macOS builds only (through cpal)
+Copyright (c) 2015 mitchmindtree and yupferris.
+License: MIT OR Apache-2.0
+Source: https://github.com/RustAudio/coreaudio-rs
+Used for: Core Audio access inside cpal.
+
+--------------------------------------------------------------------------------
+mach2 (Rust crate) 0.6, macOS builds only (through cpal)
+Copyright (c) 2019 Nick Fitzgerald, 2021 Yuki Okushi.
+License: BSD-2-Clause OR MIT OR Apache-2.0
+Source: https://github.com/JohnTitor/mach2
+Used for: Mach time calls inside cpal.
+
+--------------------------------------------------------------------------------
+objc2-core-audio, objc2-core-audio-types, objc2-audio-toolbox, objc2-av-foundation (Rust crates)
+0.3, macOS builds only
+Copyright (c) Mads Marquart and the objc2 contributors.
+License: Zlib OR Apache-2.0 OR MIT
+Source: https://github.com/madsmtm/objc2
+Used for: the Core Audio process tap on Teams' audio, the microphone permission, and Core Audio
+access inside cpal.
+
+--------------------------------------------------------------------------------
+NeMo-Speech.cpp 0.3.1, prebuilt libraries: macOS in Contents/Frameworks, Windows in speech\ next
+to the app (the Vulkan build) and speech\cpu\ (the CPU build)
+Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+License: Apache-2.0
+Source: https://github.com/NVIDIA/NeMo-Speech.cpp
+Used for: transcribing meeting recordings and telling the voices apart, on this computer.
+NOTICE: "This product includes software developed by third parties. See THIRD_PARTY_NOTICES.md
+for applicable notices, attributions, and license terms."
+The release's LICENSE, NOTICE, THIRD_PARTY_NOTICES.md and third_party/ license texts ship in the
+app under licenses/nemo-speech/ (macOS: Contents/Resources/licenses/nemo-speech/). The libraries
+include, each under its own license given there: ggml and llama.cpp (MIT), cpp-httplib (MIT),
+Flashlight Text (MIT), miniaudio (MIT-0 / public domain), SentencePiece (Apache-2.0), OpenFst and
+Sparrowhawk (Apache-2.0), Protocol Buffers (BSD-3-Clause), RE2 (BSD-3-Clause); on Windows also
+Abseil (Apache-2.0) and utf8_range (MIT). KenLM (LGPL) is not in the libraries Connect ships.
+
+--------------------------------------------------------------------------------
+Microsoft Visual C++ runtime (msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll, vcomp140.dll),
+Windows builds only
+Copyright (c) Microsoft Corporation.
+License: Microsoft Visual Studio redistributable code, as shipped in NeMo-Speech.cpp's Windows
+release beside its libraries.
+Used for: the C++ and OpenMP runtime the speech libraries need.
+
+--------------------------------------------------------------------------------
+Speech models, downloaded on first use of Meeting Recorder (not part of the app)
+Parakeet TDT 0.6B v3 (nvidia/parakeet-tdt-0.6b-v3), speech recognition
+Streaming Sortformer 4spk v2 (nvidia/diar_streaming_sortformer_4spk-v2), speaker diarization
+Copyright (c) NVIDIA Corporation.
+License: CC-BY-4.0, https://creativecommons.org/licenses/by/4.0/
+Source: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+        https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2
+Connect downloads the q8_0 GGUF files published in these repositories for NeMo-Speech.cpp,
+pinned by revision and SHA-256, and does not change them.
+
+--------------------------------------------------------------------------------
+aec3 (Rust crate) 0.5
+Copyright (c) 2025, Angelos-Ermis Mangos (Rust port), MIT License.
+Copyright (c) 2011, The WebRTC project authors. All rights reserved. (derived WebRTC code)
+License: MIT OR BSD-3-Clause, with the WebRTC patent grant
+Source: https://github.com/RubyBit/aec3-rs
+Used for: removing the other side's voice from the microphone track of a recording made without
+headphones.
+The BSD-3-Clause license of the WebRTC code:
+  Redistribution and use in source and binary forms, with or without modification, are permitted
+  provided that the following conditions are met:
+  * Redistributions of source code must retain the above copyright notice, this list of
+    conditions and the following disclaimer.
+  * Redistributions in binary form must reproduce the above copyright notice, this list of
+    conditions and the following disclaimer in the documentation and/or other materials provided
+    with the distribution.
+  * Neither the name of Google nor the names of its contributors may be used to endorse or
+    promote products derived from this software without specific prior written permission.
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
+  IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+  FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+  CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+  SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+  THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+  OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+  POSSIBILITY OF SUCH DAMAGE.
+aec3 depends on rustfft 6.4, num-complex 0.4, num-integer 0.1, primal-check 0.3,
+strength_reduce 0.2 and transpose 0.2, each MIT OR Apache-2.0.
+
+--------------------------------------------------------------------------------
+libloading (Rust crate) 0.8
+Copyright (c) 2015, Simonas Kazlauskas
+License: ISC
+Source: https://github.com/nagisa/rust_libloading
+Used for: loading the speech libraries at first use.
+
+================================================================================
+MIT License (for each component above used under MIT, with its copyright line)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
+OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+================================================================================
+ISC License (libloading, with its copyright line)
+
+Permission to use, copy, modify, and/or distribute this software for any purpose with or without
+fee is hereby granted, provided that the above copyright notice and this permission notice appear
+in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
+SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
+AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
+NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.

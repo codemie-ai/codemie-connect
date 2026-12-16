@@ -99,7 +99,7 @@ pub fn write_plugin(dir: &Path, manifest: Value) {
     .unwrap();
 }
 
-/// Writes `<root>/echo-marketplace.json` listing `(id, source)`; the first one is featured.
+/// Writes `<root>/marketplace.json` listing `(id, source)`; the first one is featured.
 pub fn write_catalog(root: &Path, name: &str, entries: &[(&str, &str)]) {
     std::fs::create_dir_all(root).unwrap();
     let plugins: Vec<Value> = entries

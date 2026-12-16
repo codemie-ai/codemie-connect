@@ -8,6 +8,7 @@
 //! `plugin_item` (inbox items, deliveries, held messages) and `plugin_widget` (widget data, work
 //! rows). Each one's id starts with `<plugin>:` and its data names the `plugin`.
 use super::ai::{resolve_route, unready_error, wire_name};
+use super::reply_context::validate::PlaybookItem;
 use super::{graph, models::*, Core};
 use crate::ai::command::{FolderRun, RunSpec};
 use crate::ai::stream::{AiError, ErrorClass};
@@ -26,6 +27,18 @@ pub trait EventSink: Send + Sync {
     }
 }
 
+/// One reply-context source as the plugin host lists it now. Carries no token or secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplySourceInfo {
+    pub plugin: String,
+    pub source: String,
+    pub name: String,
+    /// `None` when the host can't tell (counts as private).
+    pub private: Option<bool>,
+    /// The registry's install identity: install time and version.
+    pub install: String,
+}
+
 /// Async command hook into `PluginManager::call` (registered via a `Weak<PluginManager>` so `Core`
 /// and `PluginManager` never form an `Arc` cycle).
 pub trait PluginCaller: Send + Sync {
@@ -38,17 +51,22 @@ pub trait PluginCaller: Send + Sync {
 
     /// Asks plugin `plugin`'s check `id` about `value` (spec Design 5), within 30 s counted from
     /// now. Every failure is an `Error` answer with its reason; `None` only when `cancel` fired.
+    /// A caller with no plugins answers that the plugin is not available.
     fn ask_check(
         &self,
-        plugin: &str,
-        id: &str,
-        value: &str,
-        cancel: tokio_util::sync::CancellationToken,
-    ) -> futures_util::future::BoxFuture<'static, Option<CheckAnswer>>;
+        _plugin: &str,
+        _id: &str,
+        _value: &str,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> futures_util::future::BoxFuture<'static, Option<CheckAnswer>> {
+        Box::pin(async { Some(CheckAnswer::error("the plugin is not available")) })
+    }
 
     /// The check `id` of plugin `plugin`, or `None` when the plugin isn't loaded, isn't approved
     /// for checks, its sheet didn't name `id`, or it didn't provide it.
-    fn check_defs(&self, plugin: &str, id: &str) -> Option<CheckDef>;
+    fn check_defs(&self, _plugin: &str, _id: &str) -> Option<CheckDef> {
+        None
+    }
 
     /// Stops all active plugin script subprocesses (for `quiesce` and `stop_background`).
     fn stop_scripts(&self) {}
@@ -57,6 +75,53 @@ pub trait PluginCaller: Send + Sync {
     fn active_scripts(&self) -> usize {
         0
     }
+
+    /// Asks one reply-context source of `plugin` by `deadline`. `ask.text` is sent only while
+    /// the plugin's current installed record grants it. A plugin that isn't loaded, or while a
+    /// reload is pending, answers `NotLoaded` at once; a call still queued at the deadline never
+    /// starts, and one already started is left to the host's own limit.
+    fn ask_reply_source(
+        &self,
+        _plugin: &str,
+        _source_id: &str,
+        _ask: Value,
+        _deadline: Instant,
+    ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, AskError>> {
+        Box::pin(async { Err(AskError::NotLoaded) })
+    }
+
+    /// The reply-context sources of the loaded plugins, now (never cached).
+    fn reply_sources(&self) -> Vec<ReplySourceInfo> {
+        Vec::new()
+    }
+
+    /// The plugin's `playbooks()` listing, validated, asked by `deadline` under the same rules.
+    /// The host never caches it; the picker's read (`voice::playbooks`) does. A plugin without
+    /// `playbooks` lists none.
+    fn list_playbooks(
+        &self,
+        _plugin: &str,
+        _deadline: Instant,
+    ) -> futures_util::future::BoxFuture<'static, std::result::Result<Vec<PlaybookItem>, AskError>>
+    {
+        Box::pin(async { Err(AskError::NotLoaded) })
+    }
+
+    /// The Connect features plugins turn on (`plugins::features`).
+    fn features(&self) -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::new()
+    }
+}
+
+/// Why a reply-context ask got no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskError {
+    /// Not answered by its deadline.
+    Timeout,
+    /// The plugin failed or refused: why.
+    Error(String),
+    /// The plugin isn't loaded, or a reload is pending.
+    NotLoaded,
 }
 
 /// A meeting is told this long before it starts.

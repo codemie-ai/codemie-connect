@@ -83,8 +83,8 @@ fn checked_id(id: &str) -> Result<()> {
     }
 }
 
-/// Judges a manifest: its id is the catalog's, its Echo range includes Connect's, its sheet can
-/// be read, and no line blocks it. A refusal's message is the sentence the UI shows.
+/// Judges a manifest: its id is the catalog's, its Echo range includes Connect's, Connect has
+/// the features it turns on (`features::check`), its sheet can be read, and no line blocks it. A refusal's message is the sentence the UI shows.
 pub fn admit(m: &Manifest, id: &str) -> Result<Vec<SheetLine>> {
     if m.id != id {
         return Err(refused(
@@ -93,6 +93,8 @@ pub fn admit(m: &Manifest, id: &str) -> Result<Vec<SheetLine>> {
         ));
     }
     check_compat(m).map_err(|e| WorkspaceError::new("incompatible", sentence(e)))?;
+    super::features::check(m, env!("CARGO_PKG_VERSION"))
+        .map_err(|e| WorkspaceError::new("incompatible", sentence(e)))?;
     let lines = sheet(m).map_err(|e| refused(id, e))?;
     if let Some(why) = lines.iter().find_map(|l| match l.support {
         Support::Blocking(why) => Some(why),
@@ -355,13 +357,13 @@ fn check_version(
     }
 }
 
-/// Lines the user hasn't agreed to: new keys, keys whose words changed, and `scripts` when a
+/// Lines the user hasn't agreed to (a withdrawn key counts as agreed): new keys, keys whose words changed, and `scripts` when a
 /// skill folder holding a declared script changed.
 fn new_lines(sheet: &[SheetLine], cur: &Installed, scripts_changed: bool) -> Vec<SheetLine> {
     sheet
         .iter()
         .filter(|l| {
-            !cur.agreed.contains(&l.key)
+            (!cur.agreed.contains(&l.key) && !cur.withdrawn.contains(&l.key))
                 || cur.agreed_text.get(&l.key).is_some_and(|t| t != &l.text)
                 || (scripts_changed && l.key == "scripts")
         })
@@ -596,6 +598,7 @@ fn commit(
             enabled: seen.is_none_or(|s| s.enabled),
             agreed,
             agreed_text,
+            withdrawn: seen.map(|s| s.withdrawn.clone()).unwrap_or_default(),
             namespace: pinned_namespace,
             installed_at: seen.map_or_else(now, |s| s.installed_at.clone()),
         },
@@ -681,6 +684,75 @@ pub fn enable(
     })
 }
 
+/// The one sheet key a user can switch off without uninstalling, in this slice.
+const WITHDRAWABLE: &str = "replyContext.text";
+
+/// Switches one sheet key of an installed plugin off (`on: false`, kept in `withdrawn`) or back
+/// on. Turning it on asks again for that one line: without an `agreement` (the key alone, with
+/// the hash of the sheet shown) it is `NeedsConsent` with just that line.
+pub fn set_grant(
+    paths: &PluginPaths,
+    id: &str,
+    key: &str,
+    on: bool,
+    agreement: Option<Agreement>,
+) -> Result<Outcome> {
+    checked_id(id)?;
+    if key != WITHDRAWABLE {
+        return Err(WorkspaceError::new(
+            "invalid",
+            format!("“{key}” can’t be switched off on its own."),
+        ));
+    }
+    Registry::update(paths, |r| {
+        let p = r.installed.get_mut(id).ok_or_else(|| not_installed(id))?;
+        let m = installed_manifest(paths, id, p).ok_or_else(|| {
+            WorkspaceError::new(
+                "refused",
+                format!("The files of “{id}” can’t be read. Remove it and install it again."),
+            )
+        })?;
+        let lines = sheet(&m).map_err(|e| refused(id, e))?;
+        let Some(line) = lines.iter().find(|l| l.key == key) else {
+            return Err(WorkspaceError::new(
+                "invalid",
+                format!("“{id}” doesn’t ask for “{key}”."),
+            ));
+        };
+        if !on {
+            if !p.withdrawn.iter().any(|k| k == key) {
+                p.withdrawn.push(key.to_string());
+                p.withdrawn.sort();
+            }
+        } else if p.withdrawn.iter().any(|k| k == key) {
+            let Some(given) = agreement else {
+                return Ok(Outcome::NeedsConsent {
+                    id: id.to_string(),
+                    name: m.name.clone(),
+                    version: p.version.clone(),
+                    lines: vec![line.clone()],
+                    sheet_hash: sheet_hash(&lines),
+                    sheet: lines,
+                });
+            };
+            if given.sheet_hash != sheet_hash(&lines) {
+                return Err(WorkspaceError::new(
+                    "changed",
+                    format!("The permission sheet of “{id}” changed. Look at it again before you agree."),
+                ));
+            }
+            if given.keys != [key.to_string()] {
+                return Err(WorkspaceError::new(
+                    "consent_required",
+                    format!("Agree to the line “{key}” to turn it back on for “{id}”."),
+                ));
+            }
+            p.withdrawn.retain(|k| k != key);
+        }
+        Ok(Outcome::Installed(id.to_string()))
+    })
+}
+
 /// Removes a plugin: its registry entry and `installed/<id>/`. With `delete_data`, also
 /// `<data root>/plugins/data/<id>/` and `<private root>/credentials/plugins/<id>/`, and nothing
 /// else; that works for a plugin removed earlier whose data was kept, too.
@@ -760,6 +832,7 @@ pub fn reset_registry(paths: &PluginPaths) -> Result<Reset> {
                 enabled: false,
                 agreed: Vec::new(),
                 agreed_text: BTreeMap::new(),
+                withdrawn: Vec::new(),
                 namespace: None,
                 installed_at: now(),
             },
@@ -908,7 +981,7 @@ mod tests {
         assert!(matches!(out, Outcome::Installed(ref id) if id == "hello"));
         let dir = env.paths.installed().join("hello/1.0.0");
         let files = [
-            "echo-plugin.json",
+            "plugin.json",
             "main.js",
             "client.js",
             "icon.svg",
@@ -976,8 +1049,9 @@ mod tests {
             ("nope", "hello", "not_found"),
             ("local", "other", "not_found"),
             ("local", "../x", "invalid"),
-            // The built-in marketplace isn't fetched until the user asks.
+            // The built-in marketplaces aren't fetched until the user asks.
             ("onetest", "github", "not_fetched"),
+            ("codemie", "meeting-recorder", "not_fetched"),
         ] {
             let e = install(&env.paths, market, id, NOTHING).unwrap_err();
             assert_eq!(e.code, code, "{market} {id}");
@@ -1047,7 +1121,7 @@ mod tests {
             (
                 "other-id",
                 "refused",
-                "“other-id” can’t be installed: its echo-plugin.json names it “someone-else”.".into(),
+                "“other-id” can’t be installed: its plugin.json names it “someone-else”.".into(),
             ),
         ];
         if cfg!(unix) {
@@ -1429,11 +1503,7 @@ mod tests {
         install_shown(&env, "plain").unwrap();
         // A copy whose files no longer pass is not taken back; nor are an older version, a
         // folder that isn't a version, an empty plugin folder or a stray file.
-        fs::write(
-            env.paths.installed().join("plain/1.0.0/echo-plugin.json"),
-            "{",
-        )
-        .unwrap();
+        fs::write(env.paths.installed().join("plain/1.0.0/plugin.json"), "{").unwrap();
         testkit::write_plugin(&env.paths.installed().join("hello/0.9.0"), hello("0.9.0"));
         fs::create_dir_all(env.paths.installed().join("hello/notes")).unwrap();
         fs::create_dir_all(env.paths.installed().join("empty")).unwrap();
@@ -1475,7 +1545,7 @@ mod tests {
             );
         }
         let reg = Registry::load(&env.paths).unwrap();
-        assert_eq!(reg.markets.len(), 1, "the built-in marketplace only");
+        assert_eq!(reg.markets.len(), 2, "the built-in marketplaces only");
         let p = &reg.installed["hello"];
         assert!(!p.enabled && p.agreed.is_empty() && p.market.is_empty());
         assert_eq!(
@@ -1654,6 +1724,180 @@ mod tests {
             update(&env.paths, "reader", None).unwrap(),
             Outcome::Installed(ref id) if id == "reader"
         ));
+    }
+
+    fn replier(version: &str) -> serde_json::Value {
+        let mut m = manifest("replier", version);
+        m["requires"] = json!(["reply_context"]);
+        m["provides"] = json!(["reply-context"]);
+        m["uses"] = json!({"replyContext": {"text": true, "sent": true}});
+        m
+    }
+
+    fn grants_text(env: &Env) -> bool {
+        let p = installed(env, "replier").unwrap();
+        let g = crate::plugins::services::Granted::of(&env.paths, "replier", &p).unwrap();
+        g.flag("replyContext", "text")
+    }
+
+    const TEXT: &str = "replyContext.text";
+
+    fn agree_to_shown(env: &Env) -> (Vec<String>, String) {
+        shown(env, "replier")
+    }
+
+    #[test]
+    fn set_grant_off_removes_text_from_what_is_granted() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[replier("1.0.0")]);
+        install_shown(&env, "replier").unwrap();
+        assert!(grants_text(&env));
+        set_grant(&env.paths, "replier", TEXT, false, None).unwrap();
+        assert_eq!(installed(&env, "replier").unwrap().withdrawn, [TEXT]);
+        assert!(!grants_text(&env));
+        let p = installed(&env, "replier").unwrap();
+        let g = crate::plugins::services::Granted::of(&env.paths, "replier", &p).unwrap();
+        assert!(g.flag("replyContext", "sent"));
+    }
+
+    #[test]
+    fn withdrawn_text_survives_enable_and_update() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[replier("1.0.0")]);
+        install_shown(&env, "replier").unwrap();
+        set_grant(&env.paths, "replier", TEXT, false, None).unwrap();
+
+        // Off, then on again with the whole sheet agreed to.
+        enable(&env.paths, "replier", false, None).unwrap();
+        Registry::update(&env.paths, |r| {
+            r.installed.get_mut("replier").unwrap().agreed.clear();
+            Ok(())
+        })
+        .unwrap();
+        let (keys, hash) = agree_to_shown(&env);
+        let agreement = Agreement {
+            keys: &keys,
+            sheet_hash: &hash,
+        };
+        enable(&env.paths, "replier", true, Some(agreement)).unwrap();
+        assert!(installed(&env, "replier").unwrap().enabled);
+        assert_eq!(installed(&env, "replier").unwrap().withdrawn, [TEXT]);
+        assert!(!grants_text(&env));
+
+        // An update that asks again, agreed to in full.
+        let mut m = replier("1.1.0");
+        m["uses"]["schedule"] = json!({});
+        testkit::write_plugin(&src(&env, "replier"), m);
+        let hash = match update(&env.paths, "replier", None).unwrap() {
+            Outcome::NeedsConsent {
+                lines, sheet_hash, ..
+            } => {
+                assert_eq!(keys_of(&lines), ["schedule"]);
+                sheet_hash
+            }
+            other => panic!("{other:?}"),
+        };
+        let (keys, _) = agree_to_shown(&env);
+        let agreement = Agreement {
+            keys: &keys,
+            sheet_hash: &hash,
+        };
+        update(&env.paths, "replier", Some(agreement)).unwrap();
+        let p = installed(&env, "replier").unwrap();
+        assert_eq!(p.version, "1.1.0");
+        assert!(p.agreed.iter().any(|k| k == TEXT));
+        assert_eq!(p.withdrawn, [TEXT]);
+        assert!(!grants_text(&env));
+    }
+
+    fn keys_of(lines: &[SheetLine]) -> Vec<String> {
+        keys(lines)
+    }
+
+    #[test]
+    fn new_lines_treats_a_withdrawn_key_as_agreed() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[replier("1.0.0")]);
+        install_shown(&env, "replier").unwrap();
+        let o = offer(&env.paths, &local(&env), "replier").unwrap();
+        let mut cur = installed(&env, "replier").unwrap();
+        cur.agreed.retain(|k| k != TEXT);
+        cur.agreed_text.remove(TEXT);
+        assert_eq!(keys(&new_lines(&o.sheet, &cur, false)), [TEXT]);
+        cur.withdrawn = vec![TEXT.into()];
+        assert!(new_lines(&o.sheet, &cur, false).is_empty());
+    }
+
+    #[test]
+    fn set_grant_on_asks_for_that_one_line_then_restores_it() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[replier("1.0.0")]);
+        install_shown(&env, "replier").unwrap();
+        set_grant(&env.paths, "replier", TEXT, false, None).unwrap();
+        let hash = match set_grant(&env.paths, "replier", TEXT, true, None).unwrap() {
+            Outcome::NeedsConsent {
+                lines,
+                sheet,
+                sheet_hash,
+                ..
+            } => {
+                assert_eq!(keys(&lines), [TEXT]);
+                assert_eq!(lines[0].text, "Reads the message you're replying to.");
+                assert_eq!(sheet_hash, sheet_hash_of(&sheet));
+                sheet_hash
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(!grants_text(&env));
+        let wrong = Agreement {
+            keys: &["replyContext".to_string()],
+            sheet_hash: &hash,
+        };
+        assert_eq!(
+            set_grant(&env.paths, "replier", TEXT, true, Some(wrong))
+                .unwrap_err()
+                .code,
+            "consent_required"
+        );
+        let stale = Agreement {
+            keys: &[TEXT.to_string()],
+            sheet_hash: "stale",
+        };
+        assert_eq!(
+            set_grant(&env.paths, "replier", TEXT, true, Some(stale))
+                .unwrap_err()
+                .code,
+            "changed"
+        );
+        let given = Agreement {
+            keys: &[TEXT.to_string()],
+            sheet_hash: &hash,
+        };
+        set_grant(&env.paths, "replier", TEXT, true, Some(given)).unwrap();
+        assert!(installed(&env, "replier").unwrap().withdrawn.is_empty());
+        assert!(grants_text(&env));
+    }
+
+    fn sheet_hash_of(sheet: &[SheetLine]) -> String {
+        sheet_hash(sheet)
+    }
+
+    #[test]
+    fn set_grant_refuses_other_keys_and_unknown_plugins() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[replier("1.0.0")]);
+        install_shown(&env, "replier").unwrap();
+        for key in ["replyContext.sent", "replyContext", "network", ""] {
+            let e = set_grant(&env.paths, "replier", key, false, None).unwrap_err();
+            assert_eq!(e.code, "invalid", "{key}");
+        }
+        assert!(installed(&env, "replier").unwrap().withdrawn.is_empty());
+        assert_eq!(
+            set_grant(&env.paths, "nope", TEXT, false, None)
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
     }
 
     #[test]

@@ -1,0 +1,112 @@
+{
+  "connectionId": "acct",
+  "data": {
+    "aiSuggested": true,
+    "channel": "mail",
+    "conversationKey": "mail:conv-1",
+    "draftKey": "m3",
+    "options": {
+      "citations": [
+        {
+          "source": "Knowledge",
+          "title": "Q3 limits"
+        },
+        {
+          "source": "Reply skill (folder)",
+          "title": "formal-stakeholders"
+        }
+      ],
+      "includeFreeTimes": false,
+      "intent": "reply",
+      "length": "short",
+      "original": "Hi Ann,\n\nKindly note the Q3 limit — 500 rpm.\n\nBest,\nTaylor",
+      "playbookUsed": "formal-stakeholders",
+      "skill": true,
+      "tone": "formal"
+    },
+    "provenance": {
+      "at": 1795000500,
+      "costUsd": 0.01,
+      "durationMs": 3000,
+      "messageIds": [
+        "m1",
+        "m2",
+        "m3"
+      ],
+      "model": "claude-sonnet-4-5",
+      "partialText": false,
+      "profile": "claude",
+      "voice": {
+        "cleaned": [
+          "em-dash"
+        ],
+        "cut": [],
+        "examples": 1,
+        "facts": [
+          {
+            "plugin": "knowledge",
+            "title": "Q3 limits"
+          }
+        ],
+        "flagged": [
+          "Kindly"
+        ],
+        "layers": [
+          {
+            "ms": 12,
+            "name": "Knowledge",
+            "parts": [
+              "style",
+              "rules:1",
+              "facts:1",
+              "never:2"
+            ],
+            "plugin": "knowledge",
+            "rank": 1
+          },
+          {
+            "ms": 12,
+            "name": "Reply skill (folder)",
+            "parts": [
+              "style",
+              "rule",
+              "notes:2",
+              "playbooks:4"
+            ],
+            "plugin": null,
+            "rank": 2
+          },
+          {
+            "name": "Projects",
+            "plugin": "projects",
+            "rank": 3,
+            "skipped": "error"
+          },
+          {
+            "ms": 12,
+            "name": "Your messages",
+            "parts": [
+              "examples:1"
+            ],
+            "plugin": null,
+            "rank": 4
+          }
+        ],
+        "playbook": "formal-stakeholders"
+      }
+    },
+    "questions": [],
+    "riskFlags": [
+      "never_phrase:Kindly"
+    ],
+    "sourceId": "m3",
+    "sourceRevision": "v1",
+    "text": "Hi Ann,\n\nKindly note the Q3 limit, 500 rpm.\n\nBest,\nTaylor"
+  },
+  "id": "ai:m3",
+  "kind": "draft",
+  "revision": "rev-1",
+  "source": "mail:inbox",
+  "updatedAt": 1795000500,
+  "workspaceId": "personal"
+}

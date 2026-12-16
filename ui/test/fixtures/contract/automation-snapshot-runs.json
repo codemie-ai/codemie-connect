@@ -142,6 +142,7 @@
     "data": {
       "automationId": "auto-reply",
       "automationName": "Draft replies to Ann",
+      "citations": [],
       "connectionId": "acct",
       "costUsd": 0.012,
       "delivered": [
@@ -172,6 +173,24 @@
         "title": "Reply drafted for Ann"
       },
       "profile": "claude",
+      "provenance": {
+        "voice": {
+          "cleaned": [],
+          "cut": [],
+          "examples": 0,
+          "facts": [],
+          "flagged": [],
+          "layers": [
+            {
+              "name": "Reply skill (folder)",
+              "plugin": null,
+              "rank": 1,
+              "skipped": "not ready"
+            }
+          ],
+          "playbook": null
+        }
+      },
       "sources": [
         {
           "at": 1794996400,

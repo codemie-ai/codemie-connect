@@ -658,6 +658,27 @@ test('reports: pick one, open one from Workflows, and turn its suggested tasks i
   assert.match(calls.toasts.at(-1)[0], /2 tasks added/);
 });
 
+test('a plugin playbook pick saves as <plugin>:<slug> through comm_rule_save', async () => {
+  const { ctl, calls } = hubHarness({ onMutate: (op, data) => ({ id: data.id }) });
+  await ctl.handle('rule-field', control({ id: 'rule-dm-jordan', field: 'playbook' }, { value: 'styler:styler-1' }));
+  assert.deepEqual(calls.mutate.at(-1)[0], 'comm_rule_save');
+  assert.equal(calls.mutate.at(-1)[1].playbook, 'styler:styler-1');
+  assert.equal(calls.mutate.at(-1)[1].id, 'rule-dm-jordan');
+});
+
+test('the rules tab and the new rule dialog read the plugin playbooks with opened: true', async () => {
+  const groups = JSON.parse(readFileSync(new URL('./fixtures/contract/plugin-playbooks.json', import.meta.url), 'utf8'));
+  const { ctl, state, calls } = hubHarness({ answers: { playbooks: groups, skill_pack_status: twinContract().pack }, visible: ['auto-rules'] });
+  await ctl.follow();
+  assert.deepEqual(calls.query.filter(([op]) => op === 'playbooks'), [['playbooks', { opened: true }]]);
+  assert.equal(state.automations.playbooks.data, groups);
+  await ctl.follow();
+  assert.equal(calls.query.filter(([op]) => op === 'playbooks').length, 1, 'read once while the tab stays');
+  await ctl.handle('open-new-rule', control());
+  assert.equal(calls.query.filter(([op]) => op === 'playbooks').length, 2, 'opening the dialog asks again; the backend refreshes only when stale');
+  assert.deepEqual(calls.query.filter(([op]) => op === 'playbooks').at(-1), ['playbooks', { opened: true }]);
+});
+
 test('the new rule dialog saves each kind; the channel list loads and asks for access when refused', async () => {
   let refused = true;
   const { ctl, calls, snapshot } = hubHarness({ onMutate: (op, data) => {

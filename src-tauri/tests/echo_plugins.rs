@@ -184,10 +184,8 @@ fn knowledge_installs_with_an_honest_sheet() {
     assert!(line("network")
         .text
         .ends_with("fetch one web page from an address you type in Connect's box"));
-    // Every event it hears that can happen in Connect is sent; recordings never happen there.
-    assert!(line("events").text.contains(
-        "Never happen in Connect, which records no calls and keeps no threads: recording_started, recording_stopped"
-    ));
+    // Every event it hears is sent, recordings too (while meeting recording is on).
+    assert!(!line("events").text.contains("Never happen"));
     assert_eq!(line("events").support, Support::Supported);
     assert!(line("echo").text.contains("your name and email address"));
     // Connect has no clients or threads; Claude outside a vault only answers.

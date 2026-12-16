@@ -35,6 +35,23 @@ function checkRow(row, cm) {
   return `<div class="cm-check" data-state="${state}">${icon(ico)}<div><strong>${e(row.label)}</strong>${row.detail ? `<span class="cm-check-note">· ${e(row.detail)}</span>` : ''}${fix}</div></div>`;
 }
 
+const REC_PERMS = { microphone: 'Microphone', system_audio: 'Call audio', accessibility: 'Accessibility' };
+
+/** Meeting recording's permissions that aren't allowed, each with its fix (`ui.recording`: the
+ *  setup status while a plugin turns recording on). Call audio on a Mac that only sound can
+ *  confirm shows as not confirmed, never as fine. */
+function recordingCard(status) {
+  const win = status?.platform === 'windows';
+  const missing = (status?.permissions || []).filter(p => (!win || p.id === 'microphone') && p.state !== 'granted' && p.state !== 'unsupported');
+  if (!missing.length) return '';
+  const rows = missing.map(p => {
+    const warn = p.id === 'accessibility' || p.state === 'unknown';
+    const note = p.state === 'unknown' ? 'not confirmed' : p.id === 'accessibility' ? 'off · optional' : 'off';
+    return `<div class="cm-check" data-state="${warn ? 'warn' : 'bad'}">${icon(warn ? 'alert' : 'close')}<div><strong>${e(REC_PERMS[p.id] || p.id)}</strong><span class="cm-check-note">· ${e(note)}</span><div class="cm-remedy${warn ? ' cm-remedy-warn' : ''}"><span><strong>What to do:</strong> ${e(p.fix || 'Allow it for CodeMie Connect.')}</span>${button('Open Recording settings', { action: 'settings-tab', variant: warn ? 'secondary' : 'primary', attrs: { 'data-tab': 'meetings-recording' } })}</div></div></div>`;
+  }).join('');
+  return card({ title: 'Meeting recording', iconName: 'mic', attrs: { style: 'margin-top:16px' }, body: `<div class="cm-health-group">${rows}</div>` });
+}
+
 export function healthPanel(cm, runLog, ui = {}) {
   const running = !!cm.busy.doctor;
   let body;
@@ -58,7 +75,7 @@ export function healthPanel(cm, runLog, ui = {}) {
     title: 'Checks', iconName: 'heart',
     actions: res ? `<span class="ws-muted ws-hint">${res.summary.passing} of ${res.summary.total} fine · checked at ${e(clock(res.checkedAt))}</span>` : '',
     body: error + body,
-  }) + ranCard(runLog, ui);
+  }) + recordingCard(ui.recording) + ranCard(runLog, ui);
 }
 
 /** "What CodeMie ran": newest first; a click shows the output. */

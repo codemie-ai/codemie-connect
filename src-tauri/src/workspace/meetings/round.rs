@@ -38,6 +38,19 @@ pub(super) const RETRYABLE: [&str; 4] = ["throttled", "offline", "provider", "ne
 /// How long after a meeting ended the round still tries a failed save of a found transcript.
 pub(super) const RETRY_FOR: i64 = 24 * 3600;
 
+/// A meeting with notes made from its recording alone, no Teams transcript yet: Teams' may
+/// still come within the check window, and its banner offers notes with both. Not once Teams
+/// refused it.
+fn teams_may_follow(m: &MeetingRecord) -> bool {
+    m.transcript_ids.is_empty()
+        && m.imported.is_none()
+        && !m.teams_blocked
+        && super::sources::has_ready(m)
+        && m.docs
+            .iter()
+            .any(|d| d.source.as_deref() == Some("recording"))
+}
+
 /// A Teams meeting worth asking Teams about: not declined, cancelled or all-day, with a join
 /// link, started at least 5 minutes ago and ended less than two hours ago. It is asked while it
 /// is still on too: Teams lists a transcript once the meeting ends, which may be early.
@@ -265,6 +278,7 @@ pub(crate) fn meetings_round_at(core: &Core, now: i64) -> Result<()> {
             json!({"meetingId": id, "title": m.title, "missed": m.missed}),
         ))?;
     }
+    let recording = core.feature_active("recording");
     let caught_up: HashSet<String> = missed_jobs
         .iter()
         .filter_map(|j| j.payload["meetingId"].as_str().map(String::from))
@@ -275,6 +289,7 @@ pub(crate) fn meetings_round_at(core: &Core, now: i64) -> Result<()> {
         .filter(|e| {
             meetings.get(&e.id).is_none_or(|(_, m)| {
                 matches!(m.state, MeetingState::Pending | MeetingState::Upcoming)
+                    || (recording && teams_may_follow(m))
             })
         })
         .filter(|e| !busy("transcript_check", &e.id))
@@ -365,10 +380,13 @@ pub(crate) fn meetings_round_at(core: &Core, now: i64) -> Result<()> {
         saves += 1;
     }
     // Notes by themselves: the meeting's own switch, a rule or the setting.
-    let auto = AutoNotes::read(&r, &c, &jobs)?;
+    let auto = AutoNotes::read(&r, &c, &jobs, recording)?;
     let mut waiting: Vec<(&String, &MeetingRecord)> = meetings
         .iter()
-        .filter(|(_, (_, m))| m.state == MeetingState::Downloaded)
+        .filter(|(_, (_, m))| {
+            m.state == MeetingState::Downloaded
+                || (recording && super::sources::has_ready(m) && m.docs.is_empty())
+        })
         .map(|(id, (_, m))| (id, m))
         .collect();
     waiting.sort_by(|a, b| b.1.end.cmp(&a.1.end).then_with(|| a.0.cmp(b.0)));

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { renderMeetingAlerts, startsLabel } from '../workspace/view-meeting-alert.js';
+import { renderMeetingAlerts, startsLabel, alertAction, hidesAt } from '../workspace/view-meeting-alert.js';
 import { settings, MEETING_POPUP_LEAD } from '../workspace/view-settings.js';
 import { buildSnapshot } from './fixtures/workspace-fixture.mjs';
 import { formatTime } from '../workspace/format.js';
@@ -9,6 +9,9 @@ import { formatTime } from '../workspace/format.js';
 // What `meeting_alert_state` answers, written by the Rust test
 // `the_round_reads_the_active_accounts_calendar_and_follows_the_setting`.
 const state = () => JSON.parse(readFileSync(new URL('./fixtures/contract/meeting-alert-state.json', import.meta.url), 'utf8'));
+// With recording on, written by `contract_fixture_meeting_alert_recording_state`: a meeting
+// offering Join & record, one waiting for its call, one you're in, and a Teams call on no calendar.
+const recordingState = () => JSON.parse(readFileSync(new URL('./fixtures/contract/meeting-alert-recording-state.json', import.meta.url), 'utf8'));
 const START = Date.parse('2026-12-10T10:00:00Z');
 const MIN = 60_000;
 
@@ -95,4 +98,100 @@ test('Settings › Notifications turns the meeting popup on (off by default) and
   assert.match(offHtml, /<select[^>]*data-action="meetings-settings-popup-lead"[^>]*disabled/);
   assert.match(offHtml, /<option value="5" selected>5 minutes before<\/option>/);
   assert.match(offHtml, /Turn on Keep running in the (menu bar|system tray) in General/);
+});
+
+// ---- Recording cards (spec §4), while a plugin turns the `recording` feature on.
+
+/** The card of `key` in `html`, up to the next card. */
+const cardOf = (html, key) => {
+  const from = html.indexOf(`<article class="ma-card" data-key="${key}"`);
+  assert.ok(from >= 0, `no card ${key}`);
+  const next = html.indexOf('<article', from + 1);
+  return html.slice(from, next < 0 ? undefined : next);
+};
+const buttons = card => [...card.matchAll(/<button [^>]*class="([^"]*)"[^>]*data-action="([^"]*)"[^>]*>(?:<svg[^]*?<\/svg>)?<span>([^<]*)<\/span>/g)]
+  .map(([, cls, action, label]) => [label.replace(/&amp;/g, '&'), action, cls.split(' ').find(c => c === 'ma-quiet' || /^ws-btn-(secondary|magic)$/.test(c))]);
+const actionsOf = card => card.slice(card.indexOf('class="ma-actions"'));
+
+test('three buttons fit 372 px: the faces move beside the title, Close goes quiet', () => {
+  const s = recordingState();
+  const html = renderMeetingAlerts(s, START);
+  const ask = cardOf(html, 'a@1796896800');
+  assert.deepEqual(buttons(actionsOf(ask)), [
+    ['Close', 'alert-close', 'ma-quiet'],
+    ['Join', 'alert-join', 'ws-btn-secondary'],
+    ['Join & record', 'alert-join-record', 'ws-btn-magic'],
+  ]);
+  assert.match(ask, /<div class="ma-title-row"><h1 class="ma-title"[^>]*>Weekly team sync<\/h1>\s*<span class="ma-people"/);
+  assert.doesNotMatch(actionsOf(ask), /ma-people/, 'no faces beside the three buttons');
+  // Set to Always: the line says so, and Join stays the main button.
+  const always = cardOf(renderMeetingAlerts({ ...s, alerts: [{ ...s.alerts[0], record: 'always' }] }, START), 'a@1796896800');
+  assert.match(always, /<p class="ma-line">.*<span>Recorded when you join<\/span>.*data-action="alert-dont-record" data-key="a@1796896800">Don’t record<\/button><\/p>/s);
+  assert.deepEqual(buttons(actionsOf(always)), [['Close', 'alert-close', 'ma-quiet'], ['Join', 'alert-join', 'ws-btn-magic']]);
+  // In its call: Record.
+  const inCall = cardOf(html, 'c@1796896800');
+  assert.match(inCall, /ma-when-call[^>]*>.*You’re in this call/s);
+  assert.deepEqual(buttons(actionsOf(inCall)), [['Close', 'alert-close', 'ma-quiet'], ['Record', 'alert-record', 'ws-btn-magic']]);
+  assert.match(html, /<span class="ma-count">3 meetings · 1 call<\/span>/);
+});
+
+test('waiting card shows Cancel', () => {
+  const waiting = cardOf(renderMeetingAlerts(recordingState(), START), 'b@1796896800');
+  assert.match(waiting, /<span class="ma-note"><span class="ma-armed" aria-hidden="true"><\/span><span>Recording starts when you join<\/span><\/span>/);
+  assert.deepEqual(buttons(actionsOf(waiting)), [['Cancel', 'alert-cancel', 'ws-btn-secondary']]);
+  assert.match(waiting, /ma-when-now[^>]*>.*Starting now/s, 'still says when it starts');
+});
+
+test('recording card shows the clock and Stop', () => {
+  const s = recordingState();
+  const since = START / 1000;
+  const rec = { ...s.alerts[0], phase: { state: 'recording', since } };
+  const html = cardOf(renderMeetingAlerts({ ...s, alerts: [rec] }, START + 3_000), rec.key);
+  assert.match(html, new RegExp(`ma-when-rec[^>]*><span class="ma-dot" aria-hidden="true"></span>Recording <span class="ma-tick" data-since="${since}">00:03</span>`));
+  assert.match(html, /<span class="ma-note"><span>Let people know you’re recording<\/span><\/span>/);
+  assert.deepEqual(buttons(actionsOf(html)), [['Stop', 'alert-stop', 'ws-btn-secondary']]);
+  // Without the reminder (Settings › Recording), the clock alone.
+  const quiet = cardOf(renderMeetingAlerts({ ...s, remindTell: false, alerts: [rec] }, START + 65_000), rec.key);
+  assert.match(quiet, /data-since="[0-9]+">01:05<\/span>/);
+  assert.doesNotMatch(quiet, /Let people know/);
+  assert.doesNotMatch(quiet, /ma-note/);
+});
+
+test("call card shows title and initials or 'Teams call · HH:MM'", () => {
+  const s = recordingState();
+  const call = s.alerts.find(a => a.kind === 'call');
+  const html = cardOf(renderMeetingAlerts(s, START + 2_000), call.key);
+  assert.match(html, /ma-when-call[^>]*>.*Call started/s);
+  assert.match(html, /<h1 class="ma-title" title="Call with Anna Koval">Call with Anna Koval<\/h1>/);
+  assert.match(html, /aria-label="In the call: Anna Koval"[^]*>AK<\/span>/);
+  assert.match(html, /<span>Not on your calendar<\/span>/);
+  assert.doesNotMatch(html, /Ann Lee/);
+  assert.match(html, /<p class="ma-ask">Record and transcribe on this computer\?<\/p>/);
+  assert.deepEqual(buttons(actionsOf(html)), [['Not now', 'alert-not-now', 'ws-btn-secondary'], ['Record', 'alert-record', 'ws-btn-magic']]);
+  // The window reader didn't read it: Connect's title, no faces.
+  const untitled = { ...call, title: 'Teams call · 10:00', people: [], attendees: 0 };
+  const plain = cardOf(renderMeetingAlerts({ ...s, alerts: [untitled] }, START + 2_000), call.key);
+  assert.match(plain, />Teams call · 10:00<\/h1>/);
+  assert.doesNotMatch(plain, /ma-people/);
+});
+
+test('with recording off every card is today’s', () => {
+  const html = renderMeetingAlerts(state(), START);
+  for (const piece of ['ma-title-row', 'ma-quiet', 'alert-join-record', 'alert-record', 'ma-line', 'ma-note', 'ma-ask']) {
+    assert.ok(!html.includes(piece), piece);
+  }
+  assert.deepEqual(buttons(actionsOf(html)), [['Close', 'alert-close', 'ws-btn-secondary'], ['Join', 'alert-join', 'ws-btn-magic']]);
+});
+
+test('a button says its action; cards that hide by themselves say when', () => {
+  assert.deepEqual(
+    ['alert-join', 'alert-close', 'alert-join-record', 'alert-record', 'alert-not-now', 'alert-cancel', 'alert-stop', 'alert-dont-record'].map(alertAction),
+    ['join', 'close', 'join_record', 'record', 'not_now', 'cancel', 'stop', 'dont_record'],
+  );
+  const s = recordingState();
+  // The call 120 s after it started; a recording 5 s after.
+  assert.equal(hidesAt(s), Date.parse('2026-12-10T10:00:02Z') + 120_000);
+  const rec = { ...s.alerts[0], phase: { state: 'recording', since: START / 1000 + 10 } };
+  assert.equal(hidesAt({ ...s, alerts: [...s.alerts, rec] }), START + 15_000);
+  assert.equal(hidesAt(state()), null, 'meeting cards wait for the calendar');
 });

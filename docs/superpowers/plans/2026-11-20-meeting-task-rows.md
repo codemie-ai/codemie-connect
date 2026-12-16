@@ -38,7 +38,7 @@
 - Produces: row classes `.ws-mtg-trow`, `.ws-mtg-trow-line`, `.ws-mtg-trow-meta`, `.ws-mtg-chip`, `.ws-mtg-chip-owner`, `.ws-mtg-chip-due`, `.ws-mtg-chip-warn`, `.ws-mtg-chip-status`, `details.ws-mtg-due[data-menu="due-<id>"]`.
 
 - [ ] **Step 1: Failing test** `tasks: two lines — owner and date chips, a date menu, no bare date field`:
-  render `mtg-philips` tasks tab; assert each `.ws-mtg-trow` has one `ws-mtg-trow-meta`; no `type="date"` outside `details.ws-mtg-due`; a task without `due` shows `Add date`; a task with `due` shows its `dueInfo` text in `ws-due-<tone>`; the menu holds `data-action="task-due-pick"` for Today/Tomorrow/Friday/Next week and `data-commit="task-due"`; "No date" only when due is set; owner select keeps `data-action="task-owner"`; review rows keep `task-dismiss` + `task-accept`, others `data-action="task-status"`; a low-confidence review task shows `Check owner`.
+  render `mtg-parnell` tasks tab; assert each `.ws-mtg-trow` has one `ws-mtg-trow-meta`; no `type="date"` outside `details.ws-mtg-due`; a task without `due` shows `Add date`; a task with `due` shows its `dueInfo` text in `ws-due-<tone>`; the menu holds `data-action="task-due-pick"` for Today/Tomorrow/Friday/Next week and `data-commit="task-due"`; "No date" only when due is set; owner select keeps `data-action="task-owner"`; review rows keep `task-dismiss` + `task-accept`, others `data-action="task-status"`; a low-confidence review task shows `Check owner`.
 - [ ] **Step 2:** `cd ui && node --test --test-name-pattern="two lines" test/workspace.test.mjs` → FAIL.
 - [ ] **Step 3:** Rewrite `row` and `ownerSelect` (chip = visible label + transparent select on top).
 - [ ] **Step 4:** Same command → PASS; `npm test` → all pass.

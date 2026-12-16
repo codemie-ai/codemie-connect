@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 25,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 37,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Adds a new workspace voice subsystem (layers, merge, render, ask, examples, cleanup — 7 new modules) and changes reply_context validation, the plugin reply_context service and manager, twin engine/selection/triage, ai_jobs, prompts, org, plugin_data/plugin_m365 and repository, plus the Settings Replies tab and the draft composer in the UI. That is several subsystems plus a new abstraction." },
+    { "dimension": "technical_risk", "reason": "Prompt assembly now merges user voice layers and plugin-supplied facts under a budget, filters to non-private sources only, adds {source,title} citations and voice provenance, and runs a text-rewriting cleanup pass on drafts. There is no exact precedent for the layer merge, and the privacy boundary on plugin sources is security-sensitive. The new contract fixtures and unit tests cover these paths, so rollback risk stays moderate." },
+    { "dimension": "file_change_estimate", "reason": "Diffstat shows 37 files changed with 6434 insertions and 583 deletions. About 12 files are new (the voice/* modules, 3 contract fixtures and settings-voice.js with its test) across src-tauri/src/{workspace,plugins} and ui/{workspace,test}." },
+    { "dimension": "affected_layers", "reason": "Covers UI (Settings Replies tab, composer citations and Show original), API (workspace_request responses and contract fixtures), Service (voice, twin, ai_jobs, prompts), Persistence (models and repository records for voice layers and provenance) and External (the plugin reply_context service feeding drafts run by Claude). This is the full stack plus an integration layer." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: security/privacy requirement (only non-private plugin sources may reach the draft prompt)"
+  ],
+  "split_recommendation": null
+}

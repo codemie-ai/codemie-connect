@@ -213,6 +213,21 @@ struct Entry {
     pause: Option<Duration>,
 }
 
+/// A call queued on a plugin's thread, waiting for its answer.
+struct Sent {
+    id: String,
+    name: String,
+    answer: oneshot::Receiver<Result<Value, HostError>>,
+    /// Set by whoever takes the call first: the plugin's thread to run it, or a caller that
+    /// gave up waiting.
+    claimed: Arc<AtomicBool>,
+    serial: u64,
+    waiting: Arc<AtomicUsize>,
+    progress: Arc<AtomicU64>,
+    sent_at: u64,
+    sent: Instant,
+}
+
 /// The plugins' host halves: one QuickJS runtime per plugin, each on its own thread, driven by
 /// messages. Callers wait for answers asynchronously, so a Tauri command may await them on the
 /// async runtime.
@@ -319,6 +334,45 @@ impl PluginHost {
         self.request(id, Kind::Provider, provider, args).await
     }
 
+    /// Asks one of the plugin's providers by `deadline`. A call still queued when the deadline
+    /// passes is claimed, so it never starts; one already started is left to finish under the
+    /// host's own limit (a caller is still waiting for it, out of sight, and stops the plugin
+    /// only as `request` would), and the plugin is not stopped for the deadline. A deadline
+    /// already past asks nothing.
+    pub async fn ask_by(
+        self: &Arc<Self>,
+        id: &str,
+        provider: &str,
+        args: Value,
+        deadline: Instant,
+    ) -> Result<Value, HostError> {
+        refuse_reentry()?;
+        let late = || {
+            HostError::new(
+                ErrorCode::Timeout,
+                format!("“{provider}” didn't answer by its deadline"),
+            )
+        };
+        if Instant::now() >= deadline {
+            return Err(late());
+        }
+        let sent = self.send(id, Kind::Provider, provider, args)?;
+        let claimed = sent.claimed.clone();
+        let host = Arc::clone(self);
+        let mut waiting = tokio::spawn(async move { host.wait(sent).await });
+        tokio::select! {
+            biased;
+            done = &mut waiting => done.unwrap_or_else(|_| Err(stopped(id))),
+            () = tokio::time::sleep_until(deadline.into()) => {
+                if !claimed.swap(true, Ordering::SeqCst) {
+                    // Still queued: claimed here, so it never starts.
+                    waiting.abort();
+                }
+                Err(late())
+            }
+        }
+    }
+
     async fn request(
         &self,
         id: &str,
@@ -327,32 +381,60 @@ impl PluginHost {
         args: Value,
     ) -> Result<Value, HostError> {
         refuse_reentry()?;
+        let sent = self.send(id, kind, name, args)?;
+        self.wait(sent).await
+    }
+
+    /// Queues a call on the plugin's thread.
+    fn send(&self, id: &str, kind: Kind, name: &str, args: Value) -> Result<Sent, HostError> {
         let (reply, answer) = oneshot::channel();
         let claimed = Arc::new(AtomicBool::new(false));
-        let (serial, waiting, progress, sent_at) = {
-            let mut plugins = self.plugins();
-            let Some(entry) = plugins.get_mut(id) else {
-                return Err(HostError::new(
-                    ErrorCode::NotFound,
-                    format!("no plugin “{id}” is loaded"),
-                ));
-            };
-            let worker = self.worker(entry)?;
-            worker.send(Msg::Call {
-                kind,
-                name: name.to_string(),
-                args,
-                reply,
-                claimed: claimed.clone(),
-            });
-            let progress = worker.progress.clone();
-            let sent_at = progress.load(Ordering::SeqCst);
-            (worker.serial, worker.waiting.clone(), progress, sent_at)
+        let mut plugins = self.plugins();
+        let Some(entry) = plugins.get_mut(id) else {
+            return Err(HostError::new(
+                ErrorCode::NotFound,
+                format!("no plugin “{id}” is loaded"),
+            ));
         };
-        let sent = Instant::now();
+        let worker = self.worker(entry)?;
+        worker.send(Msg::Call {
+            kind,
+            name: name.to_string(),
+            args,
+            reply,
+            claimed: claimed.clone(),
+        });
+        let progress = worker.progress.clone();
+        let sent_at = progress.load(Ordering::SeqCst);
+        Ok(Sent {
+            id: id.to_string(),
+            name: name.to_string(),
+            answer,
+            claimed,
+            serial: worker.serial,
+            waiting: worker.waiting.clone(),
+            progress,
+            sent_at,
+            sent: Instant::now(),
+        })
+    }
+
+    /// Waits for a queued call's answer under the call limit.
+    async fn wait(&self, sent: Sent) -> Result<Value, HostError> {
+        let Sent {
+            id,
+            name,
+            answer,
+            claimed,
+            serial,
+            waiting,
+            progress,
+            sent_at,
+            sent,
+        } = sent;
         match self.answer_of(answer, &waiting).await {
             Some(Ok(outcome)) => outcome,
-            Some(Err(_)) => Err(stopped(id)),
+            Some(Err(_)) => Err(stopped(&id)),
             None => {
                 let e = HostError::new(
                     ErrorCode::Timeout,
@@ -368,7 +450,7 @@ impl PluginHost {
                 let stuck = progress.load(Ordering::SeqCst) == sent_at
                     && sent.elapsed() >= self.limits.turn_max();
                 if started || stuck {
-                    self.stop_late(id, serial, &e);
+                    self.stop_late(&id, serial, &e);
                 }
                 Err(e)
             }
@@ -647,6 +729,16 @@ pub(in crate::plugins) mod tests {
                     .cloned()
                     .unwrap_or(Value::Null)),
                 "log" | "widgets.provide" | "deliver.provide" | "checks.provide" => Ok(Value::Null),
+                // Accepts a call unless its first source is `reject`; answers the source ids, as the real one.
+                "replyContext.provide" => {
+                    if args[0]["sources"][0]["id"] == "reject" {
+                        return Err(HostError::new(ErrorCode::PluginError, "refused"));
+                    }
+                    Ok(args[0]["sources"]
+                        .as_array()
+                        .map(|l| l.iter().map(|s| s["id"].clone()).collect())
+                        .unwrap_or_else(|| json!([plugin])))
+                }
                 // A slow service, or one stuck far past the call limit.
                 "system.which" => {
                     let ms = if args[0] == "stuck" { 6000 } else { 50 };
@@ -1326,6 +1418,82 @@ pub(in crate::plugins) mod tests {
     }
 
     #[tokio::test]
+    async fn reply_context_functions_are_replaced_only_after_the_host_accepts() {
+        let s = Setup::new(quick());
+        s.load(
+            "styler",
+            r#"
+            export function apply(ctx) {
+              const def = (extra) => ({
+                sources: [{ id: 'style', name: 'Style' }],
+                contribute: (ask, id) => `${id}:${ask.to}`,
+                ...extra,
+              })
+              ctx.command('first', () => ctx.replyContext.provide(def({ playbooks: () => [{ slug: 'p' }] })))
+              ctx.command('bare', () => ctx.replyContext.provide(def({})))
+              ctx.command('refused', () =>
+                ctx.replyContext.provide(def({ sources: [{ id: 'reject' }], contribute: () => 'new' })))
+              ctx.command('nofn', () => ctx.replyContext.provide({ sources: [] }))
+              ctx.command('self', () => ctx.replyContext.provide({ contribute: () => 'x' }))
+            }
+            "#,
+        )
+        .await;
+        s.call("styler", "first", Value::Null).await.unwrap();
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.source:style", json!({"to": "a"}))
+                .await,
+            Ok(json!("style:a"))
+        );
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.playbooks", Value::Null)
+                .await,
+            Ok(json!([{"slug": "p"}]))
+        );
+        // A refused call, or one without a function, changes nothing.
+        assert!(s.call("styler", "refused", Value::Null).await.is_err());
+        assert!(s.call("styler", "nofn", Value::Null).await.is_err());
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.source:style", json!({"to": "b"}))
+                .await,
+            Ok(json!("style:b"))
+        );
+        assert!(s
+            .host
+            .ask("styler", "replyContext.playbooks", Value::Null)
+            .await
+            .is_ok());
+        // An accepted call without `playbooks` clears the old one.
+        s.call("styler", "bare", Value::Null).await.unwrap();
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.playbooks", Value::Null)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+        // Omitted `sources`: the source is the plugin's own id.
+        s.call("styler", "self", Value::Null).await.unwrap();
+        assert!(s
+            .host
+            .ask("styler", "replyContext.source:styler", json!({}))
+            .await
+            .is_ok());
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.source:style", json!({}))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+    }
+
+    #[tokio::test]
     async fn providers_answer_the_host() {
         let s = Setup::new(quick());
         s.load(
@@ -1755,9 +1923,10 @@ pub(in crate::plugins) mod tests {
 
     #[tokio::test]
     async fn a_call_queued_behind_a_busy_turn_times_out_without_stopping_it() {
-        // An event's turn well within its budget, longer than a caller waits.
+        // An event's turn well within its budget (with room for a slow, busy CI machine), longer
+        // than a caller waits.
         let s = Setup::new(Limits {
-            slice: Duration::from_secs(1),
+            slice: Duration::from_secs(10),
             call: Duration::from_millis(200),
             ..Limits::default()
         });
@@ -1781,12 +1950,21 @@ pub(in crate::plugins) mod tests {
             .await
             .unwrap_err();
         assert_eq!(queued.code, ErrorCode::Timeout, "{queued}");
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        // The event's turn finished on the same thread, and the call that gave up never ran.
-        assert_eq!(
-            bounded(s.call("busy", "finished", Value::Null)).await,
-            Ok(json!(1))
-        );
+        // The event's turn finishes on the same thread: asked until it has (a call made while
+        // the turn still runs times out too), not after a fixed wait a slow machine overruns.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let finished = loop {
+            match bounded(s.call("busy", "finished", Value::Null)).await {
+                Err(e)
+                    if e.code == ErrorCode::Timeout && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                answer => break answer,
+            }
+        };
+        assert_eq!(finished, Ok(json!(1)));
+        // The call that gave up never ran.
         assert_eq!(
             bounded(s.call("busy", "ping", Value::Null)).await,
             Ok(json!(1))

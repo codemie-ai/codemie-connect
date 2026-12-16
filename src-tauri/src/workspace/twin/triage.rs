@@ -708,7 +708,7 @@ fn is_apostrophe(c: char) -> bool {
     matches!(c, '\'' | '\u{2019}' | '\u{02BC}' | '\u{2018}')
 }
 
-fn is_cyrillic_char(c: char) -> bool {
+pub(crate) fn is_cyrillic_char(c: char) -> bool {
     ('\u{0400}'..='\u{04FF}').contains(&c)
 }
 

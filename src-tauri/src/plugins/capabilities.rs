@@ -75,6 +75,7 @@ pub const CATALOG: &[(&str, Support)] = &[
     // Connect-only: not a key Echo defines. A plugin's own facts for outcome workflows
     // (`ctx.checks.provide`), named on the sheet in Connect's words.
     ("checks", Support::Supported),
+    ("replyContext", Support::Supported),
 ];
 
 pub fn support_of(key: &str) -> Option<Support> {
@@ -193,8 +194,9 @@ fn or_words(w: &[String]) -> String {
     }
 }
 
-/// The sheet for a manifest, one line per `uses` key: Blocking, Unsupported, Partial, then
-/// Supported, each alphabetical. An unknown key, or a value that can't be read, refuses it all.
+/// The sheet for a manifest: a line per Connect feature it turns on (`features`), then one per
+/// `uses` key: Blocking, Unsupported, Partial, then Supported, each alphabetical. An unknown
+/// key, or a value that can't be read, refuses it all.
 pub fn sheet(m: &Manifest) -> Result<Vec<SheetLine>, ManifestError> {
     let mut lines = m
         .uses
@@ -220,6 +222,22 @@ pub fn sheet(m: &Manifest) -> Result<Vec<SheetLine>, ManifestError> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // `replyContext` also states which of its two reads it asks for, one line each.
+    if let Some(v) = m.uses.get("replyContext") {
+        for (sub, text) in REPLY_CONTEXT_READS {
+            let on = flag(v, sub).map_err(|why| ManifestError::BadValue {
+                key: "replyContext".into(),
+                why,
+            })?;
+            if on {
+                lines.push(SheetLine {
+                    key: format!("replyContext.{sub}"),
+                    text: (*text).into(),
+                    support: Support::Supported,
+                });
+            }
+        }
+    }
     // What stops an install first, then what won't work, what works with limits, what works.
     let rank = |s: &Support| match s {
         Support::Blocking(_) => 0,
@@ -228,7 +246,17 @@ pub fn sheet(m: &Manifest) -> Result<Vec<SheetLine>, ManifestError> {
         Support::Supported => 3,
     };
     lines.sort_by(|a, b| (rank(&a.support), &a.key).cmp(&(rank(&b.support), &b.key)));
-    Ok(lines)
+    // Before them, the "Turns on" block: each Connect feature it turns on, in Connect's words.
+    let mut out: Vec<SheetLine> = super::features::turns_on(m)
+        .into_iter()
+        .map(|f| SheetLine {
+            key: super::features::sheet_key(f.id),
+            text: format!("{}: {}", f.label, f.sheet.join(" ")),
+            support: Support::Supported,
+        })
+        .collect();
+    out.extend(lines);
+    Ok(out)
 }
 
 /// A list of plain words from the manifest: at most `max` of them, each `ok` and not longer than
@@ -352,29 +380,41 @@ const EVENTS: &[(&str, &str)] = &[
     ("threads_changed", "a thread is renamed, merged or deleted"),
     ("shared_changed", "a value its plugins share changes"),
 ];
-/** The events Connect sends. */
+/** The events Connect sends (the call and recording ones while meeting recording is on). */
 const SENT: &[&str] = &[
     "meeting_soon",
+    "call_started",
+    "call_ended",
+    "recording_started",
+    "recording_stopped",
     "transcribed",
     "minutes_written",
     "sources_changed",
     "shared_changed",
 ];
-/** Events Echo defines for things Connect doesn't have: it records no calls and keeps no
- *  threads, so these never happen there. (`call_started`, `call_ended`: calls happen, but Connect
- *  doesn't watch them, so those are missed.) */
-const NEVER: &[&str] = &[
+/** The events Connect sends only while meeting recording is on. */
+const WHILE_RECORDING: &[&str] = &[
+    "call_started",
+    "call_ended",
     "recording_started",
     "recording_stopped",
-    "thread_synced",
-    "threads_changed",
 ];
+/** Events Echo defines for things Connect doesn't have: it keeps no threads, so these never
+ *  happen there. */
+const NEVER: &[&str] = &["thread_synced", "threads_changed"];
 /** What `m365.read` names mean. */
 const M365_READS: &[(&str, &str)] = &[("mail", "your Outlook mail"), ("chats", "Teams chats")];
+
+/** What `replyContext.text` and `replyContext.sent` mean, in the sheet's words. */
+const REPLY_CONTEXT_READS: &[(&str, &str)] = &[
+    ("text", "Reads the message you're replying to."),
+    ("sent", "Reads messages you sent."),
+];
 
 fn describe(key: &str, v: &Value) -> Result<String, String> {
     match key {
         "knowledge" => Ok("Read and edit your Knowledge vaults".into()),
+        "replyContext" => Ok("Helps write your replies: adds style, playbooks, rules and facts to drafts; sees who you're replying to and the subject".into()),
         "claude" => Ok("Ask Claude questions on your behalf".into()),
         "schedule" => Ok("Work on its own on a schedule while Connect is open".into()),
         "deliver" => {
@@ -590,9 +630,12 @@ fn describe(key: &str, v: &Value) -> Result<String, String> {
             if !known.is_empty() {
                 lines.push(format!("Know when {}", join_words(&known)));
             }
+            if on.iter().any(|o| WHILE_RECORDING.contains(&o.as_str())) {
+                lines.push("Calls and recordings are told while meeting recording is on".into());
+            }
             if !never.is_empty() {
                 lines.push(format!(
-                    "Never happen in Connect, which records no calls and keeps no threads: {}",
+                    "Never happen in Connect, which keeps no threads: {}",
                     never.join(", ")
                 ));
             }
@@ -715,6 +758,34 @@ mod tests {
     }
 
     #[test]
+    fn reply_context_sheet_has_three_lines() {
+        let m = manifest_with(json!({"replyContext": {"text": true, "sent": true}}));
+        let lines = sheet(&m).unwrap();
+        let got: Vec<(&str, &str)> = lines
+            .iter()
+            .map(|l| (l.key.as_str(), l.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("replyContext", "Helps write your replies: adds style, playbooks, rules and facts to drafts; sees who you're replying to and the subject"),
+                ("replyContext.sent", "Reads messages you sent."),
+                ("replyContext.text", "Reads the message you're replying to."),
+            ]
+        );
+        assert!(lines.iter().all(|l| l.support == Support::Supported));
+        // Sub-lines appear only when their flag is truthy.
+        let only = sheet(&manifest_with(
+            json!({"replyContext": {"text": true, "sent": false}}),
+        ))
+        .unwrap();
+        let keys: Vec<&str> = only.iter().map(|l| l.key.as_str()).collect();
+        assert_eq!(keys, vec!["replyContext", "replyContext.text"]);
+        let bare = sheet(&manifest_with(json!({"replyContext": {}}))).unwrap();
+        assert_eq!(bare.len(), 1);
+    }
+
+    #[test]
     fn sheet_marks_partial_unsupported_and_blocking() {
         let m = manifest_with(json!({
             "network": {"hosts": ["api.github.com", "github.com"]},
@@ -776,7 +847,7 @@ mod tests {
             "files": {"read": ["~/Library/x.json"]}, "work": {},
             "signin": {"hosts": ["github.com"], "keep": true},
             "scripts": [{"skill": "reader", "script": "scripts/read.mjs"}], "ai": {"wrapper": {"name": "A", "command": "acme"}},
-            "skills": true, "m365": {"read": ["mail"]},
+            "skills": true, "m365": {"read": ["mail"]}, "replyContext": {},
             "checks": {"ids": ["project_exists"]},
         });
         assert_eq!(samples.as_object().unwrap().len(), CATALOG.len());
@@ -926,13 +997,12 @@ mod tests {
             "{echo}"
         );
         assert!(!echo.contains("doesn't have"), "{echo}");
-        // Everything Knowledge hears that can happen in Connect is sent: recordings and threads
-        // never happen there, so they are named but cost nothing.
+        // Everything Knowledge hears is sent, recordings too.
         assert_eq!(
             by("events").text,
-            "Know when a call's transcript is ready, a call's minutes are written and your mail, \
-             chat or calendar change. Never happen in Connect, which records no calls and keeps no \
-             threads: recording_started, recording_stopped"
+            "Know when a recording starts, a recording stops, a call's transcript is ready, a \
+             call's minutes are written and your mail, chat or calendar change. Calls and \
+             recordings are told while meeting recording is on"
         );
         assert_eq!(by("events").support, Support::Supported);
         // Its reads are there, but Connect has no clients or threads: those read as empty.
@@ -1008,25 +1078,20 @@ mod tests {
         );
         assert_eq!(sent.support, Support::Supported);
         assert!(!sent.text.contains("Never happen"), "{}", sent.text);
-        // Calls happen, but Connect doesn't watch them: partial, named.
+        // Calls and recordings: sent while meeting recording is on.
         let calls = line(
             json!({"events": {"on": ["minutes_written", "call_started", "call_ended"]}}),
             "events",
         );
+        assert_eq!(calls.support, Support::Supported);
         assert_eq!(
-            calls.support,
-            Support::Partial("Connect doesn't send call_started, call_ended".into())
-        );
-        assert!(
-            calls.text.ends_with(
-                "Ask to hear about things Connect doesn't send: call_started, call_ended"
-            ),
-            "{}",
-            calls.text
+            calls.text,
+            "Know when a call starts, a call ends and a call's minutes are written. Calls and \
+             recordings are told while meeting recording is on"
         );
         // Only things that never happen in Connect: nothing will ever come.
         let never = line(
-            json!({"events": {"on": ["recording_started", "threads_changed"]}}),
+            json!({"events": {"on": ["thread_synced", "threads_changed"]}}),
             "events",
         );
         assert_eq!(

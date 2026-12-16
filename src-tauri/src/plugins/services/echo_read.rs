@@ -10,7 +10,8 @@
 //!   `source('call:<folder or stamp>', {transcript, chat})` one with its minutes
 //!   (`workspace::plugin_calls`);
 //! - `me`: the signed-in Microsoft account's `{name, email}` (`null`s when no one is);
-//! - `recording`: always `{state: 'idle'}` (Connect doesn't record calls);
+//! - `recording`: what the meeting recorder does, `{state: 'idle' | 'recording' | 'transcribing',
+//!   call, stamp}` (the part being recorded, named by its stamp; `idle` while recording is off);
 //! - `clients` and `dictionary`: kept by Connect for the plugin, in
 //!   `<data>/plugins/data/<id>/echo/`; `dictionary.add` (with `uses.echo.write: ["dictionary"]`)
 //!   adds to it.
@@ -23,6 +24,20 @@ use std::collections::BTreeMap;
 
 const MAX_PEOPLE: usize = 2000;
 const MAX_TERMS: usize = 5000;
+
+/// The recorder's state as Echo reports it.
+fn recording(s: &Services) -> Value {
+    use crate::recording::RecorderState;
+    match s.core().ok().map(|c| c.recorder_state()) {
+        Some(RecorderState::Recording { stamp, .. }) => {
+            json!({"state": "recording", "call": stamp, "stamp": stamp})
+        }
+        Some(RecorderState::Transcribing { stamp, .. }) => {
+            json!({"state": "transcribing", "call": stamp, "stamp": stamp})
+        }
+        _ => json!({"state": "idle", "call": null, "stamp": null}),
+    }
+}
 
 fn echo_dir(s: &Services, id: &str) -> std::path::PathBuf {
     s.data_of(id).join("echo")
@@ -52,7 +67,7 @@ pub fn read(s: &Services, p: &Granted, args: &Value) -> Result<Value, HostError>
                 None => json!({"name": null, "email": null}),
             })
         }
-        "recording" => Ok(json!({"state": "idle", "call": null, "stamp": null})),
+        "recording" => Ok(recording(s)),
         "clients" => Ok(read_json(&echo_dir(s, &p.id).join("clients.json"), json!([]))),
         "dictionary" => {
             // The meetings glossary's names, then those the plugin added (`dictionary.add`).
@@ -446,7 +461,7 @@ mod tests {
         assert_eq!(read(json!(["source", "event:e1"]))["text"], "Agenda: Q3");
         // Threads are always empty; clients and the dictionary are the plugin's own.
         assert_eq!(read(json!(["threads"])), json!([]));
-        // Echo 0.10's calls (none until meetings are shared), me and recording (never).
+        // Echo 0.10's calls (none until meetings are shared), me and recording (nothing records).
         env.plugin(
             "knowledge",
             json!({"echo": {"read": ["calls", "me", "recording"]}}),

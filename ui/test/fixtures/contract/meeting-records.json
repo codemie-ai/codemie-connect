@@ -78,7 +78,7 @@
       "error": null,
       "eventId": "m-downloaded",
       "external": "MSo1N2Y5ZGFj",
-      "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-04_160426-philips-codemie-conversations-syncup",
+      "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-04_160426-parnell-codemie-conversations-syncup",
       "imported": null,
       "main": null,
       "notesError": null,
@@ -89,7 +89,7 @@
       "start": "2026-11-04T14:00:00Z",
       "state": "downloaded",
       "template": null,
-      "title": "Philips CodeMie conversations syncup",
+      "title": "Parnell CodeMie conversations syncup",
       "transcriptIds": [
         "t1"
       ],

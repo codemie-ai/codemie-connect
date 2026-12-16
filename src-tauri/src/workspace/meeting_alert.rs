@@ -8,16 +8,22 @@
 //! it, so a meeting cancelled, moved or hidden (signed out, another account or workspace) leaves
 //! the popup. Each occurrence pops up once; what was shown is kept in memory, so a restart
 //! within the window shows a meeting again.
+//!
+//! While a plugin turns the `recording` feature on, the cards offer recording (spec §4): Join &
+//! record or "Recorded when you join" on a meeting's card, Record once you're in its call, a card
+//! for a Teams call that is no meeting, and Waiting and Recording cards. The recorder's events
+//! reach the popup at once ([`Core::popup_heard`]); with the feature off every card is today's.
 use super::{
-    graph,
+    graph, meetings,
     models::*,
     repository::{record_selected, source_permitted, Repository},
     Core, WorkspaceState,
 };
+use crate::recording::{settings::When, CallInfo, RecorderEvent, RecorderState};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use tauri::Manager;
 
 /// The popup window's label.
@@ -28,6 +34,23 @@ pub const COMMANDS: [&str; 3] = [
     "meeting_alert_act",
     "meeting_alert_fit",
 ];
+/// The recording cards' actions, while the `recording` feature is on.
+const RECORDING_ACTIONS: [&str; 6] = [
+    "join_record",
+    "record",
+    "not_now",
+    "cancel",
+    "stop",
+    "dont_record",
+];
+/// Whether the popup's `action` hands the keyboard back to the app the person was in: every
+/// button but Join and Join & record, which leave for Teams. A click on the popup makes Connect
+/// the active app; without this, Connect's main window comes forward once the popup closes.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Only macOS hands focus back.
+fn gives_focus_back(action: &str) -> bool {
+    !matches!(action, "join" | "join_record")
+}
+
 /// The lead times Settings offers, in minutes before the start; 0 (at the start) by default.
 pub const LEAD_MIN: [i64; 6] = [0, 1, 2, 5, 10, 15];
 /// A meeting that already started still pops up this long after its start: Connect was asleep,
@@ -46,9 +69,13 @@ const MAX_HEIGHT: f64 = 560.0;
 const MARGIN: f64 = 14.0;
 /// Faces on a meeting's card, as Today's Up next shows them; the others are counted.
 const FACES: usize = 4;
+/// An ad-hoc call's card hides this long (seconds) after the call started, unanswered.
+pub const CALL_OFFER_S: i64 = 120;
+/// A "Recording" card hides this long (seconds) after the recording started.
+pub const RECORDING_CARD_S: i64 = 5;
 
 /// One meeting the popup lists. No join link reaches the window: Join goes back by `key`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Alert {
     /// `<event id>@<start>`: one occurrence, so a moved meeting pops up again.
@@ -71,6 +98,96 @@ pub struct Alert {
     pub attendees_partial: bool,
     /// The sample Settings › Notifications shows; Join only closes it.
     pub preview: bool,
+    /// A calendar meeting, or a Teams call that is none (ad-hoc, keyed `call:<stamp>`).
+    #[serde(skip_serializing_if = "AlertKind::is_meeting")]
+    pub kind: AlertKind,
+    /// You're in this meeting's Teams call now.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_call: bool,
+    /// What the card offers to record; `Off` (recording off, or Manual) is today's card.
+    #[serde(skip_serializing_if = "RecordOffer::is_off")]
+    pub record: RecordOffer,
+    #[serde(skip_serializing_if = "Phase::is_offer")]
+    pub phase: Phase,
+    /// Don't record was chosen: the Always setting leaves this meeting's call.
+    #[serde(skip)]
+    pub dont: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AlertKind {
+    #[default]
+    Meeting,
+    Call,
+}
+
+impl AlertKind {
+    fn is_meeting(&self) -> bool {
+        *self == AlertKind::Meeting
+    }
+}
+
+impl Alert {
+    /// Whether this is meeting record `id`'s card: a calendar meeting's (its event id) or an
+    /// ad-hoc call's (`call:<stamp>`, its key).
+    fn is_of(&self, id: &str) -> bool {
+        !self.preview && (self.key == id || (self.kind.is_meeting() && self.event_id == id))
+    }
+}
+
+/// What the "Calendar meetings" setting has meeting cards offer while the feature is `on`.
+fn record_offer(on: bool, s: &Settings) -> Option<RecordOffer> {
+    on.then_some(match s.meetings.recording.calendar {
+        When::Ask => RecordOffer::Ask,
+        When::Always => RecordOffer::Always,
+        When::Manual => RecordOffer::Off,
+    })
+}
+
+/// `offer` on a card where Don't record was chosen (`dont`): Always is then Ask.
+fn offer_for(offer: RecordOffer, dont: bool) -> RecordOffer {
+    if dont && offer == RecordOffer::Always {
+        RecordOffer::Ask
+    } else {
+        offer
+    }
+}
+
+/// What a meeting's card offers (spec §4): Join & record (Ask), "Recorded when you join" (Always),
+/// or nothing (Off).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordOffer {
+    Ask,
+    Always,
+    #[default]
+    Off,
+}
+
+impl RecordOffer {
+    fn is_off(&self) -> bool {
+        *self == RecordOffer::Off
+    }
+}
+
+/// Where the card is: offering, waiting for the call (Join & record), or recording since `since`
+/// (Unix seconds).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum Phase {
+    #[default]
+    Offer,
+    Waiting,
+    Recording {
+        since: i64,
+    },
+}
+
+impl Phase {
+    fn is_offer(&self) -> bool {
+        *self == Phase::Offer
+    }
 }
 
 /// Someone invited: the name gives the initials, the address the colour, as elsewhere in Connect.
@@ -81,11 +198,168 @@ pub struct Person {
 }
 
 /// The popup's list, and the lock that takes its turns (a round, Join or Close, Preview, a read)
-/// one at a time, so a turn's window change always follows the list that turn left.
-#[derive(Debug, Default)]
+/// one at a time. The window follows the list on the popup's own worker
+/// ([`Popup::sync`]): a turn never waits for a window, which on macOS waits for the main thread
+/// and on Windows deadlocks in an event handler.
+#[derive(Default)]
 pub struct Popup {
     turn: Mutex<()>,
-    alerts: Mutex<Alerts>,
+    alerts: Arc<Mutex<Alerts>>,
+    /// The window the worker opens and closes: the app's, or a test's; none in unit tests.
+    window: OnceLock<Arc<dyn PopupWindow>>,
+    /// The worker's queue, made at its first job.
+    worker: Mutex<Option<mpsc::Sender<SyncJob>>>,
+    /// Tests: the links Join opens, kept instead of opened.
+    #[cfg(test)]
+    pub(crate) opener: Mutex<TestOpener>,
+}
+
+/// The popup window as its worker changes it: the app's (`AppWindow`), or a test's.
+pub(crate) trait PopupWindow: Send + Sync {
+    fn is_open(&self) -> bool;
+    /// Opens it hidden; it shows itself once it has drawn.
+    fn open(&self) -> std::result::Result<(), String>;
+    fn close(&self);
+    /// Tells the open window to read its list again.
+    fn redraw(&self);
+}
+
+/// A request to make the window match the list at `now`; `done` hears how it went.
+struct SyncJob {
+    now: i64,
+    done: Option<mpsc::Sender<Result<()>>>,
+}
+
+impl Popup {
+    /// The window the worker changes, set once.
+    pub(crate) fn set_window(&self, window: Arc<dyn PopupWindow>) {
+        if self.window.set(window).is_err() {
+            log::warn!("meeting popup: its window was set already");
+        }
+    }
+
+    /// Asks the worker to make the window match the list; returns at once. Without a window
+    /// (unit tests) nothing happens.
+    fn sync(&self, now: i64) {
+        self.queue(now, None);
+    }
+
+    /// As [`Popup::sync`], and waits for the window (Preview says when it can't open). Never
+    /// called within a turn or on the main thread.
+    fn sync_wait(&self, now: i64) -> Result<()> {
+        let (tx, rx) = mpsc::channel();
+        if !self.queue(now, Some(tx)) {
+            return Ok(());
+        }
+        rx.recv().unwrap_or(Ok(()))
+    }
+
+    /// Queues a job, starting the worker at the first; whether a worker took it.
+    fn queue(&self, now: i64, done: Option<mpsc::Sender<Result<()>>>) -> bool {
+        let Some(window) = self.window.get().cloned() else {
+            return false;
+        };
+        let mut worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut job = SyncJob { now, done };
+        if let Some(tx) = worker.as_ref() {
+            match tx.send(job) {
+                Ok(()) => return true,
+                Err(mpsc::SendError(back)) => job = back,
+            }
+        }
+        let (tx, rx) = mpsc::channel::<SyncJob>();
+        let alerts = self.alerts.clone();
+        let spawned = std::thread::Builder::new()
+            .name("meeting-popup".into())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    // Jobs that queued meanwhile are one: the list as it is now.
+                    let mut jobs = vec![first];
+                    jobs.extend(rx.try_iter());
+                    let now = jobs.iter().map(|j| j.now).max().unwrap_or_default();
+                    let result = sync_window(&alerts, &*window, now);
+                    if let Err(e) = &result {
+                        log::warn!("meeting popup: {}", e.message);
+                    }
+                    for done in jobs.into_iter().filter_map(|j| j.done) {
+                        let _ = done.send(result.clone());
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            log::warn!("meeting popup: its worker didn't start: {e}");
+            return false;
+        }
+        let _ = tx.send(job);
+        *worker = Some(tx);
+        true
+    }
+}
+
+/// Makes the window match the list: closes it when the list is empty, opens it when it is
+/// missing, and tells it to draw again until it says it drew the latest list; one that hasn't
+/// within [`REDRAW_WAIT`] seconds closes and opens anew at the next round. The worker's alone;
+/// the list's lock is never held across a window change.
+fn sync_window(alerts: &Mutex<Alerts>, w: &dyn PopupWindow, now: i64) -> Result<()> {
+    let lock = || alerts.lock().unwrap_or_else(PoisonError::into_inner);
+    let (empty, waited) = {
+        let mut a = lock();
+        a.waiting_since = if a.undrawn() {
+            a.waiting_since.or(Some(now))
+        } else {
+            None
+        };
+        (a.open.is_empty(), a.waiting_since.map(|t| now - t))
+    };
+    match (w.is_open(), empty) {
+        (true, true) => w.close(),
+        (false, true) => {}
+        (true, false) => match waited {
+            None => {}
+            Some(waited) if waited >= REDRAW_WAIT => {
+                log::warn!("meeting popup: the window didn't draw its list; it opens again");
+                w.close();
+                lock().waiting_since = None;
+            }
+            Some(_) => w.redraw(),
+        },
+        (false, false) => {
+            w.open().map_err(|e| {
+                WorkspaceError::new("io", format!("The meeting popup didn't open: {e}"))
+            })?;
+            lock().waiting_since = Some(now);
+        }
+    }
+    Ok(())
+}
+
+/// The app's popup window.
+pub(crate) struct AppWindow(pub tauri::AppHandle);
+
+impl PopupWindow for AppWindow {
+    fn is_open(&self) -> bool {
+        self.0.get_webview_window(LABEL).is_some()
+    }
+    fn open(&self) -> std::result::Result<(), String> {
+        open_window(&self.0).map_err(|e| e.to_string())
+    }
+    fn close(&self) {
+        if let Some(w) = self.0.get_webview_window(LABEL) {
+            let _ = w.destroy();
+        }
+    }
+    fn redraw(&self) {
+        use tauri::Emitter;
+        let _ = self.0.emit_to(LABEL, "meeting-alert:changed", ());
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct TestOpener {
+    pub opened: Vec<String>,
+    /// Opening fails.
+    pub fail: bool,
 }
 
 /// What the popup has shown and what its window lists now.
@@ -100,16 +374,47 @@ pub struct Alerts {
     drawn: u64,
     /// Since when the window has had a list it hasn't drawn.
     waiting_since: Option<i64>,
+    /// What meeting cards offer to record (Settings › Recording "Calendar meetings"); `None`
+    /// while the `recording` feature is off.
+    recording: Option<RecordOffer>,
+    /// The recorder has no arm and records nothing: a Waiting card has nothing to wait for.
+    arm_gone: bool,
 }
 
 /// Whether a calendar event gets a popup at all: a Teams meeting (one with a Teams join link)
-/// that isn't cancelled, declined or all-day. A meeting without one has nothing to join from it.
+/// that is [`attended`]. A meeting without one has nothing to join from it.
 pub fn alertable(event: &Record) -> bool {
+    teams_link(event).is_some() && attended(event)
+}
+
+/// Whether a calendar event is a meeting the person may be in: not cancelled, declined or
+/// all-day.
+pub fn attended(event: &Record) -> bool {
     let d = &event.data;
     let declined = d["response"]
         .as_str()
         .is_some_and(|r| r.eq_ignore_ascii_case("declined"));
-    teams_link(event).is_some() && d["allDay"] != true && d["cancelled"] != true && !declined
+    d["allDay"] != true && d["cancelled"] != true && !declined
+}
+
+/// Whether someone other than the person (`me`, their address) is in `event`: an attendee who
+/// isn't a room, or an organizer when the person isn't. Focus time, Lunch and other blocks of
+/// the person's own have nobody else.
+pub fn with_others(event: &Record, me: &str) -> bool {
+    let d = &event.data;
+    let other = |p: &Value| {
+        p["address"]
+            .as_str()
+            .map(str::trim)
+            .is_some_and(|a| !a.is_empty() && !a.eq_ignore_ascii_case(me.trim()))
+    };
+    let organizer = d["isOrganizer"] != true && other(&d["organizer"]);
+    organizer
+        || d["attendees"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|a| a["type"] != "resource" && other(a))
 }
 
 /// Whether `event` is due a popup at `now`, `lead_min` minutes before it starts: from then until
@@ -124,7 +429,7 @@ pub fn due(event: &Record, now: i64, lead_min: i64) -> bool {
 }
 
 /// The event's start and end, Unix seconds (0 when missing).
-fn span(event: &Record) -> (i64, i64) {
+pub(crate) fn span(event: &Record) -> (i64, i64) {
     let at = |k: &str| graph::timestamp(event.data[k].as_str().unwrap_or(""));
     (at("start"), at("end"))
 }
@@ -143,6 +448,13 @@ fn teams_link(event: &Record) -> Option<&str> {
     .iter()
     .any(|t| host == *t || host.ends_with(&format!(".{t}")));
     (url.scheme() == "https" && teams).then_some(link)
+}
+
+/// `at` (Unix seconds) as the popup writes times.
+fn iso(at: i64) -> String {
+    chrono::DateTime::from_timestamp(at, 0)
+        .map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default()
 }
 
 fn text(v: &Value) -> Option<String> {
@@ -186,6 +498,7 @@ fn alert_of(event: &Record, key: String, account: &str) -> Alert {
         attendees: counted.unwrap_or(invited.len()),
         attendees_partial: counted.is_none() && total > listed.len(),
         preview: false,
+        ..Default::default()
     }
 }
 
@@ -196,7 +509,9 @@ impl Alerts {
     /// a Teams meeting to go to (cancelled, declined, no link), moved to another time or over;
     /// otherwise it shows the meeting's latest title and people. Then the meetings in `due_events`
     /// that became due pop up, from `account`. `lead_min` is `None` while the popup is off, which
-    /// clears the list but a preview. Returns whether the list changed.
+    /// clears the list but a preview, and, while recording is on, the cards in a call, waiting for
+    /// one or recording. A Recording card leaves [`RECORDING_CARD_S`] after it started and an
+    /// ad-hoc call's [`CALL_OFFER_S`] after the call did. Returns whether the list changed.
     pub fn step(
         &mut self,
         now: i64,
@@ -206,6 +521,7 @@ impl Alerts {
         current: impl Fn(&Alert) -> Option<Record>,
     ) -> bool {
         self.shown.retain(|_, start| *start > now - KEEP_SHOWN);
+        let recording = self.recording;
         let mut open: Vec<Alert> = self
             .open
             .iter()
@@ -213,12 +529,34 @@ impl Alerts {
                 if a.preview {
                     return Some(a.clone());
                 }
-                lead_min?;
+                if let Phase::Recording { since } = a.phase {
+                    return (now < since + RECORDING_CARD_S).then(|| a.clone());
+                }
+                if a.phase == Phase::Waiting && self.arm_gone {
+                    return None;
+                }
+                if a.kind == AlertKind::Call {
+                    let unanswered = now < graph::timestamp(&a.start) + CALL_OFFER_S;
+                    return (recording.is_some() && unanswered).then(|| a.clone());
+                }
+                let held = recording.is_some() && (a.in_call || a.phase == Phase::Waiting);
+                if !held {
+                    lead_min?;
+                }
                 let e = current(a)?;
                 let (start, end) = span(&e);
                 let still =
                     alertable(&e) && start == graph::timestamp(&a.start) && (end <= 0 || now < end);
-                still.then(|| alert_of(&e, a.key.clone(), &a.account))
+                still.then(|| {
+                    let mut b = alert_of(&e, a.key.clone(), &a.account);
+                    if let Some(offer) = recording {
+                        b.record = offer_for(offer, a.dont);
+                        b.in_call = a.in_call;
+                        b.phase = a.phase;
+                        b.dont = a.dont;
+                    }
+                    b
+                })
             })
             .collect();
         if let Some(lead) = lead_min {
@@ -230,11 +568,14 @@ impl Alerts {
                     .insert((account.to_string(), key.clone()), start)
                     .is_none()
                 {
-                    open.push(alert_of(e, key, account));
+                    open.push(Alert {
+                        record: recording.unwrap_or_default(),
+                        ..alert_of(e, key, account)
+                    });
                 }
             }
         }
-        open.sort_by_key(|a| (graph::timestamp(&a.start), a.key.clone()));
+        sort(&mut open);
         let changed = open != self.open;
         if changed {
             self.open = open;
@@ -247,11 +588,6 @@ impl Alerts {
     /// earlier one; answers its key.
     pub fn preview(&mut self, now: i64, lead_min: i64) -> String {
         let start = now + lead_min * 60;
-        let at = |t: i64| {
-            chrono::DateTime::from_timestamp(t, 0)
-                .map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string())
-                .unwrap_or_default()
-        };
         let key = format!("preview@{now}");
         self.open.retain(|a| !a.preview);
         self.open.insert(
@@ -261,13 +597,14 @@ impl Alerts {
                 event_id: String::new(),
                 account: String::new(),
                 title: "Weekly team sync".into(),
-                start: at(start),
-                end: at(start + 30 * 60),
+                start: iso(start),
+                end: iso(start + 30 * 60),
                 organizer: None,
                 people: Vec::new(),
                 attendees: 0,
                 attendees_partial: false,
                 preview: true,
+                ..Default::default()
             },
         );
         self.revision += 1;
@@ -276,6 +613,42 @@ impl Alerts {
 
     pub fn find(&self, key: &str) -> Option<&Alert> {
         self.open.iter().find(|a| a.key == key)
+    }
+
+    /// Adds `a`, shown once (by `account` and its key, from `start`), in place of any card of
+    /// the same key.
+    fn add(&mut self, a: Alert, account: &str, start: i64) {
+        self.shown
+            .insert((account.to_string(), a.key.clone()), start);
+        self.open.retain(|o| o.key != a.key);
+        self.open.push(a);
+        sort(&mut self.open);
+        self.revision += 1;
+    }
+
+    /// Changes card `key` with `f`; says whether it changed.
+    fn change(&mut self, key: &str, f: impl FnOnce(&mut Alert)) -> bool {
+        let Some(a) = self.open.iter_mut().find(|a| a.key == key) else {
+            return false;
+        };
+        let before = a.clone();
+        f(a);
+        let changed = *a != before;
+        if changed {
+            self.revision += 1;
+        }
+        changed
+    }
+
+    /// Takes the cards `gone` picks; says whether any were.
+    fn drop_where(&mut self, gone: impl Fn(&Alert) -> bool) -> bool {
+        let before = self.open.len();
+        self.open.retain(|a| !gone(a));
+        let changed = self.open.len() != before;
+        if changed {
+            self.revision += 1;
+        }
+        changed
     }
 
     pub fn remove(&mut self, key: &str) {
@@ -308,6 +681,11 @@ impl Alerts {
     }
 }
 
+/// Soonest first.
+fn sort(open: &mut [Alert]) {
+    open.sort_by_key(|a| (graph::timestamp(&a.start), a.key.clone()));
+}
+
 /// The calendar the popup reads, as the main window shows it: the settings, and the active
 /// workspace with its signed-in account (`None` while there is none: signed out, disconnected,
 /// asking to sign in again or another account's workspace).
@@ -315,6 +693,43 @@ fn calendar_of(r: &Repository) -> Result<(Settings, Option<(Connection, Workspac
     let scope = r.snapshot_scope()?;
     let calendar = scope.visible.map(|c| (c, scope.active));
     Ok((scope.settings, calendar))
+}
+
+/// Calendar meeting `id`'s card as the main window shows the meeting, from the visible account,
+/// with its start: `None` when it is hidden or no Teams meeting to go to.
+fn event_card(
+    r: &Repository,
+    calendar: Option<&(Connection, Workspace)>,
+    id: &str,
+) -> Option<(Alert, i64)> {
+    let (c, w) = calendar?;
+    let e = r.record("event", id, Some(&c.id), None).ok()?;
+    let start = span(&e).0;
+    (record_selected(&e, w) && source_permitted(&e, c) && alertable(&e))
+        .then(|| (alert_of(&e, format!("{id}@{start}"), &c.id), start))
+}
+
+/// The card of a Teams call that is no calendar meeting (`call:<stamp>`, its ad-hoc meeting's
+/// id): titled and with the people the call window shows, else "Teams call · 14:05".
+fn call_card(key: String, title: Option<&str>, people: &[String], start: i64, zone: &str) -> Alert {
+    Alert {
+        key,
+        title: meetings::adhoc_title(title, crate::recording::TEAMS_CALL, start, zone),
+        start: iso(start),
+        people: people
+            .iter()
+            .take(FACES)
+            .map(|name| Person {
+                name: name.clone(),
+                address: String::new(),
+            })
+            .collect(),
+        attendees: people.len(),
+        kind: AlertKind::Call,
+        in_call: true,
+        record: RecordOffer::Ask,
+        ..Default::default()
+    }
 }
 
 /// A card's meeting as the calendar has it now, while the main window shows it: from the card's
@@ -340,8 +755,9 @@ impl Core {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// One turn of the popup at a time. Never taken on the main thread: a turn can wait on it
-    /// for a window change.
+    /// One turn of the popup at a time. A turn never waits for the window or the main thread
+    /// (the worker changes the window, [`Popup::sync`]), so it may be taken anywhere, the
+    /// recorder's turn and the main thread included.
     fn popup_turn(&self) -> MutexGuard<'_, ()> {
         self.meeting_popup
             .turn
@@ -357,9 +773,7 @@ impl Core {
         if let Err(e) = self.refresh_alerts(now) {
             log::warn!("meeting popup: the calendar wasn't read: {}", e.message);
         }
-        if let Err(e) = self.sync_alert_window(now) {
-            log::warn!("meeting popup: {}", e.message);
-        }
+        self.meeting_popup.sync(now);
     }
 
     /// After a change made in Connect (signed out, another account or workspace, calendars left
@@ -373,9 +787,16 @@ impl Core {
 
     /// Brings the list up to date with the calendar ([`Alerts::step`]).
     fn refresh_alerts(&self, now: i64) -> Result<()> {
+        let on = self.recording_on();
         let r = self.repo()?;
         let (s, calendar) = calendar_of(&r)?;
-        let lead = s.meeting_popup.then_some(s.meeting_popup_min);
+        let recording = record_offer(on, &s);
+        // With Ask, a meeting's card shows at its start even while the reminder popup is off.
+        let lead = if s.meeting_popup {
+            Some(s.meeting_popup_min)
+        } else {
+            (recording == Some(RecordOffer::Ask)).then_some(0)
+        };
         let due_events = match (&calendar, lead) {
             (Some((c, w)), Some(lead)) => r
                 .events_starting(&c.id, now - LATE, now + lead * 60)?
@@ -385,7 +806,10 @@ impl Core {
             _ => Vec::new(),
         };
         let account = calendar.as_ref().map_or("", |(c, _)| c.id.as_str());
-        self.alerts().step(now, lead, &due_events, account, |a| {
+        let mut alerts = self.alerts();
+        alerts.recording = recording;
+        alerts.arm_gone = on && matches!(self.recorder_state(), RecorderState::Idle { .. });
+        alerts.step(now, lead, &due_events, account, |a| {
             current_event(&r, calendar.as_ref(), a)
         });
         Ok(())
@@ -394,10 +818,14 @@ impl Core {
     /// Settings › Notifications › Preview: a sample meeting in the popup, at the lead time chosen.
     /// Says so when the window can't open.
     pub(crate) fn popup_preview(&self, now: i64) -> Result<Value> {
-        let _turn = self.popup_turn();
-        let lead = self.repo()?.settings()?.meeting_popup_min;
-        let key = self.alerts().preview(now, lead);
-        if let Err(e) = self.sync_alert_window(now) {
+        let key = {
+            let _turn = self.popup_turn();
+            let lead = self.repo()?.settings()?.meeting_popup_min;
+            self.alerts().preview(now, lead)
+        };
+        // Waited for outside the turn: the worker may wait for the main thread.
+        if let Err(e) = self.meeting_popup.sync_wait(now) {
+            let _turn = self.popup_turn();
             self.alerts().remove(&key);
             return Err(e);
         }
@@ -411,28 +839,38 @@ impl Core {
         let _turn = self.popup_turn();
         self.refresh_alerts(now)?;
         if self.alerts().open().is_empty() {
-            self.sync_alert_window(now)?;
+            self.meeting_popup.sync(now);
         }
         self.popup_list()
     }
 
     fn popup_list(&self) -> Result<Value> {
+        let on = self.recording_on();
         let s = self.repo()?.settings()?;
         let alerts = self.alerts();
-        Ok(json!({
+        let mut view = json!({
             "alerts": alerts.open(),
             "revision": alerts.revision(),
             "timeZone": s.time_zone,
             "theme": s.theme,
-        }))
+        });
+        // The Recording card's "Let people know you're recording" (Settings › Recording).
+        if on {
+            view["remindTell"] = json!(s.meetings.recording.remind_tell);
+        }
+        Ok(view)
     }
 
     /// Join (opens the meeting's Teams link) or Close one meeting. Join follows the calendar
     /// first: a meeting cancelled, moved or hidden since it popped up leaves instead, and Join
-    /// says why.
+    /// says why. While recording is on, also the recording cards' actions ([`Self::popup_record`]).
     pub(crate) fn popup_act(&self, key: &str, action: &str, now: i64) -> Result<Value> {
-        if !matches!(action, "join" | "close") {
+        let recording = RECORDING_ACTIONS.contains(&action) && self.recording_on();
+        if !matches!(action, "join" | "close") && !recording {
             return Err(WorkspaceError::new("validation", "Choose Join or Close."));
+        }
+        if recording {
+            return self.popup_record(key, action, now);
         }
         let _turn = self.popup_turn();
         if action == "join" {
@@ -444,14 +882,230 @@ impl Core {
                 ));
             };
             if !alert.preview {
-                graph::open_url(&self.alert_join_url(&alert)?)?;
+                self.open_link(&self.alert_join_url(&alert)?)?;
             }
         }
         self.alerts().remove(key);
         if self.alerts().open().is_empty() {
-            self.sync_alert_window(now)?;
+            self.meeting_popup.sync(now);
         }
         self.popup_list()
+    }
+
+    /// A recording card's action: Join & record (opens the meeting's Teams link, then arms it;
+    /// nothing is armed when the link doesn't open), Record, Not now, Cancel, Stop or Don't
+    /// record. The recorder is never called within a popup turn: what it says comes back through
+    /// one ([`Self::popup_heard`]).
+    fn popup_record(&self, key: &str, action: &str, now: i64) -> Result<Value> {
+        let recorder = self.recorder().ok_or_else(|| {
+            WorkspaceError::new("recording_off", "Meeting recording isn't ready yet.")
+        })?;
+        let card = {
+            let _turn = self.popup_turn();
+            if action == "join_record" {
+                self.refresh_alerts(now)?;
+            }
+            self.alerts().find(key).cloned()
+        };
+        match (&card, action) {
+            (None, "join_record") => {
+                return Err(WorkspaceError::new(
+                    "validation",
+                    "This meeting was cancelled or moved, or this workspace doesn't show it now.",
+                ))
+            }
+            (None, _) => {}
+            (Some(card), "join_record") => {
+                // Teams opens only when the recording can arm.
+                recorder.check_ready()?;
+                self.open_link(&self.alert_join_url(card)?)?;
+                recorder.join_record(card.event_id.clone())?;
+            }
+            (Some(card), "record") => {
+                recorder.record_now(card.kind.is_meeting().then(|| card.event_id.clone()))?
+            }
+            (Some(_), "cancel") => recorder.cancel(),
+            (Some(_), "stop") => recorder.stop(),
+            (Some(card), "dont_record") => recorder.skip(card.event_id.clone()),
+            (Some(_), _) => {}
+        }
+        let _turn = self.popup_turn();
+        {
+            let mut alerts = self.alerts();
+            match action {
+                // With no call on, the arm waits for the next one (a recording that started
+                // already says so).
+                "join_record" | "record" => alerts.change(key, |a| {
+                    if a.phase == Phase::Offer {
+                        a.phase = Phase::Waiting;
+                    }
+                }),
+                "cancel" => alerts.change(key, |a| {
+                    if a.phase == Phase::Waiting {
+                        a.phase = Phase::Offer;
+                    }
+                }),
+                "dont_record" => alerts.change(key, |a| {
+                    a.dont = true;
+                    a.record = offer_for(a.record, true);
+                }),
+                // Not now (the call stays shown, so it isn't offered again) and Stop.
+                _ => {
+                    alerts.remove(key);
+                    true
+                }
+            };
+        }
+        if self.alerts().open().is_empty() {
+            self.meeting_popup.sync(now);
+        }
+        self.popup_list()
+    }
+
+    /// What the recorder said, on the popup at once rather than at the next round: a call
+    /// nobody chose to record is offered (its meeting's card with Record, or an ad-hoc call's
+    /// card once per call); a recording that starts shows its card; one that stops, or a call
+    /// that ends, takes its cards. Runs within the recorder's turn (`RecorderSink::emit`), and on
+    /// the main thread when Connect quits: it changes the list and leaves the window to the
+    /// worker, never waiting for it. `title` is a started recording's meeting title.
+    pub(crate) fn popup_heard(&self, e: &RecorderEvent, title: &str) {
+        let on = self.recording_on();
+        let _turn = self.popup_turn();
+        let changed = match e {
+            RecorderEvent::Offer(call) if on => self.offer_call(call),
+            RecorderEvent::Started { meeting_id, .. } if on => {
+                self.show_recording(meeting_id, title)
+            }
+            RecorderEvent::Stopped { meeting_id, .. } => Ok(self
+                .alerts()
+                .drop_where(|a| matches!(a.phase, Phase::Recording { .. }) && a.is_of(meeting_id))),
+            RecorderEvent::CallEnded { .. } => Ok(self
+                .alerts()
+                .drop_where(|a| a.in_call && a.phase == Phase::Offer)),
+            _ => Ok(false),
+        };
+        match changed {
+            Ok(true) => self.meeting_popup.sync(now()),
+            Ok(false) => {}
+            Err(e) => log::warn!(
+                "meeting popup: the recorder's news wasn't shown: {}",
+                e.message
+            ),
+        }
+    }
+
+    /// A call nobody chose to record: its meeting's card offers Record (and pops up again if it
+    /// was closed); a call that is no meeting gets its own card, once.
+    fn offer_call(&self, call: &CallInfo) -> Result<bool> {
+        let r = self.repo()?;
+        let (s, calendar) = calendar_of(&r)?;
+        let mut alerts = self.alerts();
+        let Some(id) = &call.meeting_id else {
+            let key = format!("call:{}", call.stamp);
+            if alerts.shown.contains_key(&(String::new(), key.clone())) {
+                return Ok(false);
+            }
+            let card = call_card(
+                key,
+                call.title.as_deref(),
+                &call.people,
+                call.started,
+                &s.time_zone,
+            );
+            alerts.add(card, "", call.started);
+            return Ok(true);
+        };
+        let open = alerts
+            .open
+            .iter()
+            .find(|a| a.is_of(id))
+            .map(|a| a.key.clone());
+        if let Some(key) = open {
+            return Ok(alerts.change(&key, |a| {
+                a.in_call = true;
+                a.phase = Phase::Offer;
+            }));
+        }
+        let Some((card, start)) = event_card(&r, calendar.as_ref(), id) else {
+            return Ok(false);
+        };
+        let account = card.account.clone();
+        let offer = record_offer(true, &s).unwrap_or_default();
+        alerts.add(
+            Alert {
+                in_call: true,
+                record: offer,
+                ..card
+            },
+            &account,
+            start,
+        );
+        Ok(true)
+    }
+
+    /// A recording started into meeting record `meeting_id`: its card says so, a new one when
+    /// none is open.
+    fn show_recording(&self, meeting_id: &str, title: &str) -> Result<bool> {
+        let since = match self.recorder_state() {
+            RecorderState::Recording { since, .. } => since,
+            _ => now(),
+        };
+        let recording = Phase::Recording { since };
+        let r = self.repo()?;
+        let (s, calendar) = calendar_of(&r)?;
+        let mut alerts = self.alerts();
+        let open = alerts
+            .open
+            .iter()
+            .find(|a| a.is_of(meeting_id))
+            .map(|a| a.key.clone());
+        if let Some(key) = open {
+            return Ok(alerts.change(&key, |a| {
+                a.in_call = true;
+                a.phase = recording;
+            }));
+        }
+        let (card, account, start) = if meeting_id.starts_with("call:") {
+            let title = Some(title).filter(|t| !t.is_empty());
+            let card = call_card(meeting_id.into(), title, &[], since, &s.time_zone);
+            (card, String::new(), since)
+        } else {
+            let Some((card, start)) = event_card(&r, calendar.as_ref(), meeting_id) else {
+                return Ok(false);
+            };
+            let account = card.account.clone();
+            (card, account, start)
+        };
+        alerts.add(
+            Alert {
+                in_call: true,
+                phase: recording,
+                record: record_offer(true, &s).unwrap_or_default(),
+                ..card
+            },
+            &account,
+            start,
+        );
+        Ok(true)
+    }
+
+    /// Opens a meeting's Teams link (tests keep it instead).
+    fn open_link(&self, url: &str) -> Result<()> {
+        #[cfg(test)]
+        {
+            let mut opener = self
+                .meeting_popup
+                .opener
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if opener.fail {
+                return Err(WorkspaceError::new("io", "Cannot open the system browser."));
+            }
+            opener.opened.push(url.into());
+            Ok(())
+        }
+        #[cfg(not(test))]
+        graph::open_url(url)
     }
 
     /// The meeting's Teams link as the calendar has it now, while the main window shows it.
@@ -475,50 +1129,6 @@ impl Core {
     pub(crate) fn popup_drawn(&self, revision: u64) {
         let mut a = self.alerts();
         a.drawn = a.drawn.max(revision);
-    }
-
-    /// Makes the window match the list, within a turn so it reads the list that turn left: closes
-    /// it when the list is empty, opens it when it is missing, and tells it to draw again until it
-    /// says it drew the latest list; one that hasn't within [`REDRAW_WAIT`] seconds closes and
-    /// opens anew at the next round. Nothing happens without an application (unit tests).
-    fn sync_alert_window(&self, now: i64) -> Result<()> {
-        let Some(app) = self.app.clone() else {
-            return Ok(());
-        };
-        let (empty, waited) = {
-            let mut a = self.alerts();
-            a.waiting_since = if a.undrawn() {
-                a.waiting_since.or(Some(now))
-            } else {
-                None
-            };
-            (a.open.is_empty(), a.waiting_since.map(|t| now - t))
-        };
-        match app.get_webview_window(LABEL) {
-            Some(w) if empty => {
-                let _ = w.destroy();
-            }
-            None if empty => {}
-            Some(w) => match waited {
-                None => {}
-                Some(waited) if waited >= REDRAW_WAIT => {
-                    log::warn!("meeting popup: the window didn't draw its list; it opens again");
-                    let _ = w.destroy();
-                    self.alerts().waiting_since = None;
-                }
-                Some(_) => {
-                    use tauri::Emitter;
-                    let _ = app.emit_to(LABEL, "meeting-alert:changed", ());
-                }
-            },
-            None => {
-                open_window(&app).map_err(|e| {
-                    WorkspaceError::new("io", format!("The meeting popup didn't open: {e}"))
-                })?;
-                self.alerts().waiting_since = Some(now);
-            }
-        }
-        Ok(())
     }
 }
 
@@ -588,7 +1198,48 @@ fn corner(window: &tauri::WebviewWindow, width: f64) -> Option<(f64, f64)> {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use objc2_app_kit::{NSWindow, NSWindowButton, NSWindowCollectionBehavior};
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{
+        NSApplicationActivationOptions, NSRunningApplication, NSWindow, NSWindowButton,
+        NSWindowCollectionBehavior,
+    };
+    use objc2_core_graphics::{kCGNullWindowID, CGWindowListCopyWindowInfo, CGWindowListOption};
+    use objc2_foundation::{ns_string, NSArray, NSDictionary, NSNumber, NSString};
+
+    /// The app whose window was in front before a click on the popup made Connect active: the
+    /// owner of the frontmost normal window on screen (the popup floats above them, so it isn't
+    /// one). None when that window is Connect's own: the person was in Connect.
+    pub fn app_before_click() -> Option<i32> {
+        let list = CGWindowListCopyWindowInfo(
+            CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+            kCGNullWindowID,
+        )?;
+        // SAFETY: a CFArray of CFDictionary is toll-free bridged with NSArray of NSDictionary,
+        // and `list` outlives the borrow.
+        let windows: &NSArray<NSDictionary<NSString, AnyObject>> =
+            unsafe { &*(&*list as *const objc2_core_foundation::CFArray).cast() };
+        let me = std::process::id() as i32;
+        for w in windows.iter() {
+            let number = |key: &NSString| {
+                w.objectForKey(key)
+                    .and_then(|v| v.downcast::<NSNumber>().ok())
+                    .map(|n| n.intValue())
+            };
+            if number(ns_string!("kCGWindowLayer")) != Some(0) {
+                continue;
+            }
+            let pid = number(ns_string!("kCGWindowOwnerPID"))?;
+            return (pid != me).then_some(pid);
+        }
+        None
+    }
+
+    /// Makes app `pid` the active one again, its windows as they were.
+    pub fn activate(pid: i32) {
+        if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+            app.activateWithOptions(NSApplicationActivationOptions::empty());
+        }
+    }
 
     /// Hides the title bar's buttons and lets the popup show over full-screen apps too.
     pub fn float(window: &tauri::WebviewWindow) {
@@ -656,7 +1307,19 @@ pub async fn meeting_alert_act(
 ) -> Result<Value> {
     crate::plugins::caller::require_main_frame(&call)?;
     popup_only(&window)?;
-    core_of(&state)?.popup_act(&key, &action, now())
+    // Which app was in front before the click, read before the popup can close.
+    #[cfg(target_os = "macos")]
+    let back = gives_focus_back(&action)
+        .then(mac::app_before_click)
+        .flatten();
+    let out = core_of(&state)?.popup_act(&key, &action, now())?;
+    #[cfg(target_os = "macos")]
+    if let Some(pid) = back {
+        let _ = window
+            .app_handle()
+            .run_on_main_thread(move || mac::activate(pid));
+    }
+    Ok(out)
 }
 
 /// The popup drew list `revision` (`meeting_alert_state`): sizes it to what it drew (`height`,

@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Slice 1 of reply-context plugins: add the core reply_context plugin role (manifest feature and provides, permission sheet lines, ctx.replyContext.provide/sent registry, a parallel time-capped manager call with answer validation) and private sources gated by an organisation check (chat member tenantId sync, verified domains from Graph /organization), with contract fixtures and tests.",
+  "generated": "2026-12-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 21,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches manifest (FEATURES, new provides field), capabilities sheet, services dispatch with a new replyContext service, plugin manager (new parallel call with 3 s / 3.5 s caps), host prelude.js, and Graph sync (chat member tenantId, new /organization read) — 4+ components across two subsystems with a new registry abstraction. Bumped because Manifest/FEATURES is a shared contract consumed by install, market, commands and the plugins contract fixtures." },
+    { "dimension": "technical_risk", "reason": "Nearest patterns are manager ask_widgets (parallel host.ask with timeout) and deliver.provide (grant-gated provider registry), which cover most of the registry and fan-out. Those patterns do not cover the security-sensitive parts: a provider call carrying message text and the organisation check that keeps private sources from leaking to outside recipients; no tenant/organisation logic exists today, so that gap is a divergence and bumps M to L. Timeouts and answer caps have existing test templates." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 8-10 modified (manifest.rs, capabilities.rs, services/mod.rs, manager.rs, host/prelude.js, graph.rs, commands/compat tests, testkit fixtures) plus 2-4 new (services/reply_context.rs, an organisation module, new contract fixture JSON, tests) across plugins/, plugins/services, plugins/host and workspace/." },
+    { "dimension": "affected_layers", "reason": "Plugin API surface (ctx.replyContext), service layer (manager, registry), persistence (chat member record shape gains tenantId, stored verified domains) and an external Graph endpoint new to the app — 4 layers including a persisted record shape change." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches core shared contract (Manifest/FEATURES consumed by install, market, commands and contract fixtures)",
+    "Technical Risk bumped from M to L: closest patterns (ask_widgets, deliver.provide) do not cover the organisation check guarding private-source content (security-sensitive divergence); the separate Security red flag was treated as the same signal and not applied twice"
+  ],
+  "split_recommendation": null
+}

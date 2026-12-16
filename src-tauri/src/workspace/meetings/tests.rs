@@ -17,7 +17,7 @@ pub(super) const ACCT: &str = "7f1c2a4e-0000-4000-8000-000000000001";
 pub(super) const JOIN: &str =
     "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0?context=%7b%22Tid%22%7d";
 pub(super) const ONLINE: &str = "MSo1N2Y5ZGFj";
-pub(super) const SYNC: &str = "Philips CodeMie conversations syncup";
+pub(super) const SYNC: &str = "Parnell CodeMie conversations syncup";
 /// 16:00 in Kyiv (UTC+2 in November).
 pub(super) const START: &str = "2026-11-04T14:00:00Z";
 pub(super) const END: &str = "2026-11-04T14:30:00Z";
@@ -641,7 +641,7 @@ async fn download_writes_the_echo_folder() {
     let folder = PathBuf::from(m.folder.unwrap());
     assert_eq!(
         folder,
-        default_root(&e.core).join("2026-11-04_160426-philips-codemie-conversations-syncup")
+        default_root(&e.core).join("2026-11-04_160426-parnell-codemie-conversations-syncup")
     );
     for name in FILES {
         assert!(folder.join(name).is_file(), "{name}");
@@ -783,7 +783,7 @@ async fn import_writes_imported_vtt_and_marks_downloaded() {
     // The event's own start: no transcript said when transcribing began.
     assert_eq!(
         folder.file_name().unwrap().to_string_lossy(),
-        "2026-11-04_160000-philips-codemie-conversations-syncup"
+        "2026-11-04_160000-parnell-codemie-conversations-syncup"
     );
     assert_eq!(
         std::fs::read_to_string(folder.join("imported.vtt")).unwrap(),
@@ -1118,7 +1118,7 @@ async fn read_returns_segments_files_and_folder_missing() {
         ))
         .await
         .unwrap();
-    assert!(text["text"].as_str().unwrap().starts_with("# Philips"));
+    assert!(text["text"].as_str().unwrap().starts_with("# Parnell"));
     assert_eq!(
         e.core.repo().unwrap().revision().unwrap(),
         revision,
@@ -2331,7 +2331,6 @@ async fn contract_fixtures_match_the_real_meetings() {
             d["start"] = "2026-11-04T09:00:00Z".into();
             d["end"] = "2026-11-04T09:30:00Z".into();
         }
-        let mut v = v;
         crate::plugins::testkit::pin_paths(
             &mut v,
             &[

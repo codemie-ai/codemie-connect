@@ -198,7 +198,7 @@ test('quick add saves owner, due and the column status', async () => {
 });
 
 test('the drawer opens, saves its fields on change and closes', async () => {
-  const { ctl, state, calls } = harness();
+  const { ctl, state, calls, snapshot } = harness();
   await ctl.handle('task-open', control({ id: 'task-bug' }));
   assert.equal(state.tasks.drawer, 'task-bug');
   assert.ok(calls.focus.includes('.ws-task-drawer-title'));
@@ -218,7 +218,16 @@ test('the drawer opens, saves its fields on change and closes', async () => {
   assert.deepEqual(calls.mutate[4][1], { id: 'task-bug', notes: 'Check with QA first.' });
   // The quote opens the transcript at its line.
   await ctl.handle('task-quote', control({ id: 'task-bug' }));
-  assert.deepEqual(calls.meetings.at(-1), ['ev-sync', 'transcript', 7]);
+  assert.deepEqual(calls.meetings.at(-1), ['ev-sync', 'transcript', 7, 'teams']);
+  // A task found in the recording, or in Best of both, opens that transcript at its line.
+  const bug = snapshot.records.find(r => r.id === 'task-bug');
+  bug.data.source = 'recording';
+  await ctl.handle('task-quote', control({ id: 'task-bug' }));
+  assert.deepEqual(calls.meetings.at(-1), ['ev-sync', 'transcript', 7, 'recording']);
+  bug.data.source = 'combined';
+  await ctl.handle('task-quote', control({ id: 'task-bug' }));
+  assert.deepEqual(calls.meetings.at(-1), ['ev-sync', 'transcript', 7, 'best']);
+  delete bug.data.source;
   await ctl.handle('task-close', control());
   assert.equal(state.tasks.drawer, null);
   assert.ok(calls.focus.includes('[data-action="task-open"][data-id="task-bug"]'), 'focus goes back to the card');

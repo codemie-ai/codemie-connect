@@ -541,9 +541,12 @@ export function inspectorView(answer, { eventId, zone, me = [], nowMs = Date.now
     why: str(a.why),
     riskFlags: (Array.isArray(a.riskFlags) ? a.riskFlags : []).map(flagLabel).filter(Boolean),
     // A run's sources name what it read; their `excerpt` is only the source's kind.
-    kbExcerpts: (Array.isArray(a.kbExcerpts) ? a.kbExcerpts : [])
-      .filter(k => str(k?.path).trim())
-      .map(k => ({ path: str(k.path).trim(), excerpt: run ? '' : str(k.excerpt) })),
+    // A reply's citations are `{source, title}` (voice pipeline) or, in older records, `{path, excerpt}`.
+    kbExcerpts: (Array.isArray(a.kbExcerpts) ? a.kbExcerpts : []).flatMap(k => {
+      if (str(k?.path).trim()) return [{ path: str(k.path).trim(), excerpt: run ? '' : str(k.excerpt) }];
+      if (str(k?.source).trim()) return [{ source: str(k.source).trim(), title: str(k.title).trim() }];
+      return [];
+    }),
     thread,
     // A run's points to act on, each with the source Claude cited (when Connect gave it that one).
     outputItems: run ? runItems(ev) : [],

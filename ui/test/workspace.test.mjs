@@ -9,7 +9,8 @@ import {
 import {
   dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate,
 } from '../workspace/format.js';
-import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable } from '../workspace/selectors.js';
+import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable, visibleMessages } from '../workspace/selectors.js';
+const visibleMessagesOf = s => visibleMessages(s).map(m => m.id);
 import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm, recipientLine, visibleLanes } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
 import { PRESETS } from '../workspace/today-grid.js';
@@ -728,7 +729,74 @@ test('inbox filters by channel and search without changing lanes', () => {
   const s = buildSnapshot(Date.now(), { photo: false });
   const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
   assert.equal(filteredMessages(s, { ...base, channel: 'chat' }).every(m => m.data.channel === 'chat'), true);
-  assert.deepEqual(filteredMessages(s, { ...base, search: 'roadmap' }).map(m => m.id).sort(), ['m-reply-1', 'm-thread-mine']);
+  assert.deepEqual(filteredMessages(s, { ...base, search: 'roadmap' }).map(m => m.id), ['m-reply-1'], 'your own message is no row');
+});
+
+/** A snapshot whose messages are `list` (`[id, data]`), projected as native sends them. */
+function threadSnapshot(list) {
+  const s = buildSnapshot(Date.parse('2026-11-16T12:00:00Z'), { photo: false });
+  const chat = id => String(id).startsWith('c');
+  s.records = s.records.filter(r => r.kind !== 'message').concat(list.map(([id, data]) => ({
+    id, kind: 'message', source: chat(id) ? 'chat:chat-g' : 'mail:inbox', connectionId: 'x', workspaceId: null, revision: id,
+    data: { channel: chat(id) ? 'chat' : 'mail', conversationId: chat(id) ? 'chat:chat-g' : 'conv-1', title: 'Q3 budget', text: 'Hello', from: 'Ann Lee', lifecycle: 'open', isMine: false, threadAnswered: false, ...data },
+  })));
+  return s;
+}
+
+test('your own messages are never Inbox rows, in any lane or tab, but stay in the conversation', () => {
+  const s = threadSnapshot([
+    ['m1', { lane: 'reply', at: 100 }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true }],
+    ['m3', { lane: 'reply', at: 50, isMine: true, lifecycle: 'archived' }],
+    ['c1', { lane: 'reply', at: 90 }],
+    ['c2', { lane: 'reply', at: 300, isMine: true }],
+  ]);
+  const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
+  assert.deepEqual(filteredMessages(s, base).map(m => m.id), ['m1', 'c1']);
+  assert.deepEqual(filteredMessages(s, { ...base, showArchived: true }).map(m => m.id), [], 'nor in Done');
+  assert.deepEqual(collapseChats(filteredMessages(s, base)).items.map(m => m.id), ['m1', 'c1'], 'the chat row is its newest message from someone else');
+  assert.deepEqual(conversation(s, s.records.find(r => r.id === 'm1')).map(m => m.id), ['m3', 'm1', 'm2']);
+});
+
+test('a thread you answered last leaves every lane, the counts and Today until someone writes again', () => {
+  const answered = threadSnapshot([
+    ['m1', { lane: 'reply', at: 100, threadAnswered: true }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true, threadAnswered: true }],
+    ['c1', { lane: 'critical', at: 90, threadAnswered: true }],
+    ['c2', { lane: 'reply', at: 95, threadAnswered: true }],
+    ['c3', { lane: 'reply', at: 96, isMine: true, threadAnswered: true }],
+  ]);
+  const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
+  assert.deepEqual(filteredMessages(answered, base), []);
+  assert.deepEqual(attentionMessages(answered), []);
+  assert.equal(todayModel(answered, new Set()).attention.length, 0);
+  const html = inboxSections(answered, ctx({ lane: 'reply', selectedMessage: null }))['inbox-list'];
+  assert.doesNotMatch(html, /class="ws-count"/, 'no lane counts');
+  // Ann wrote again: native projects the thread as not answered, and it comes back.
+  const back = threadSnapshot([
+    ['m1', { lane: 'reply', at: 100 }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true }],
+    ['m4', { lane: 'reply', at: 300 }],
+  ]);
+  assert.deepEqual(filteredMessages(back, base).map(m => m.id), ['m4', 'm1']);
+  assert.deepEqual(attentionMessages(back).map(m => m.id), ['m4', 'm1']);
+});
+
+test('a thread you track as Waiting stays in the Waiting tab after your reply, and only there', () => {
+  const s = threadSnapshot([
+    ['m1', { lane: 'waiting', at: 100, threadAnswered: true }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true, threadAnswered: true }],
+    ['c1', { lane: 'reply', at: 90, threadAnswered: true }],
+  ]);
+  const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
+  assert.deepEqual(filteredMessages(s, base).map(m => m.id), ['m1'], 'your reply is what Waiting waits on');
+  const html = inboxSections(s, ctx({ lane: 'waiting', selectedMessage: 'm1' }));
+  assert.match(html['inbox-list'], /data-lane="waiting"[^>]*>Waiting<span class="ws-count">1<\/span>/);
+  assert.match(html['inbox-reader'], /data-message-id="m1"/);
+  // Nowhere else: no attention, Today or other lane.
+  assert.deepEqual(attentionMessages(s), []);
+  assert.equal(todayModel(s, new Set()).attention.length, 0);
+  assert.deepEqual(visibleMessagesOf(s), [], 'the shared list (Today, menu bar) still hides it');
 });
 
 // ---------------------------------------------------------------- views
@@ -1032,6 +1100,9 @@ test('Inbox lanes follow the saved order and hide hidden ones; the dialog saves 
   // A hidden current lane falls back to the first shown one.
   assert.equal(effectiveLane(saved, 'low'), 'critical');
   assert.equal(effectiveLane(saved, 'fyi'), 'fyi');
+  // The Inbox opens on the first tab in the user's order.
+  assert.equal(effectiveLane(saved), 'critical');
+  assert.equal(effectiveLane(null), 'reply');
   // The tab strip draws only shown lanes, in order.
   const s = buildSnapshot(Date.now(), { photo: false });
   const list = inboxSections(s, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, lanePrefs: saved, ai: {} }, auth: {}, banners: '' })['inbox-list'];
@@ -1473,7 +1544,7 @@ test('tasks board renders five columns, review cards with Accept/Dismiss, overdu
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt; escaped task/);
   // Filters: lanes with counts, person, meeting and due selects, search.
   assert.match(html, /data-action="tasks-who" data-who="others" aria-selected="false">Owed to me<span class="ws-count">5<\/span>/);
-  assert.match(html, /data-filter="meeting"[^]*?<option value="ev-sync">Philips CodeMie conversations syncup/);
+  assert.match(html, /data-filter="meeting"[^]*?<option value="ev-sync">Parnell CodeMie conversations syncup/);
   assert.match(html, /<option value="overdue">Overdue \(1\)<\/option>/);
   assert.match(html, /id="tasks-search"/);
   // Renamed columns come from Settings › Meetings.
@@ -1506,7 +1577,7 @@ test('task drawer shows the meeting quote with a link to the transcript line', (
   const drawer = html.match(/<aside class="ws-task-drawer"[^]*?<\/aside>/)?.[0] || '';
   assert.match(drawer, /role="dialog"/);
   assert.match(drawer, /<textarea class="ws-task-drawer-title"[^>]*data-change="task-title"[^>]*>Send Legal the written legal-hold requirement<\/textarea>/);
-  assert.match(drawer, /Philips CodeMie conversations syncup/);
+  assert.match(drawer, /Parnell CodeMie conversations syncup/);
   assert.match(drawer, /“I’ll send Legal the written requirement\.”/);
   assert.match(drawer, /Sam Okafor ·/);
   assert.match(drawer, /<a class="ws-link" href="#\/meetings\/ev-sync\/transcript" data-action="task-quote" data-id="task-legal">10:55 into the meeting — show in transcript<\/a>/);
@@ -1680,7 +1751,7 @@ const notesJob = (meetingId, extra = {}) => ({ ...meetingContract().job, id: `jo
 
 test('meetings list: one header row with search, filter and more; no segmented filter, no bulk banner, no footer switch', () => {
   const s = meetingsSnapshot();
-  const html = meetings(s, meetingsCtx({ selected: 'mtg-philips' }));
+  const html = meetings(s, meetingsCtx({ selected: 'mtg-parnell' }));
   const head = html.match(/<header class="ws-mtg-list-head"[^]*?<\/header>/)?.[0] || '';
   assert.match(head, /<h1>Meetings<\/h1>/);
   assert.match(head, /data-action="meeting-search-open"/);
@@ -1704,7 +1775,7 @@ test('meetings list: Needs you card with Make notes…, rows without buttons', (
   const s = meetingsSnapshot();
   s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-roadmap').data.title = 'Roadmap <b>review</b>';
   s.records.find(r => r.kind === 'event' && r.id === 'mtg-roadmap').data.title = 'Roadmap <b>review</b>';
-  let html = meetings(s, meetingsCtx({ selected: 'mtg-philips' }));
+  let html = meetings(s, meetingsCtx({ selected: 'mtg-parnell' }));
   const card = html.match(/<section class="ws-mtg-needs"[^]*?<\/section>/)?.[0] || '';
   assert.match(card, /Needs you/);
   const inCard = [...card.matchAll(/class="ws-mtg-row[^"]*"[^>]*data-id="([^"]+)"/g)].map(m => m[1]);
@@ -1712,19 +1783,19 @@ test('meetings list: Needs you card with Make notes…, rows without buttons', (
   assert.match(card, /data-action="meeting-make-all"[^>]*>(<span>)?Make notes…/);
   assert.match(card, /data-action="meeting-needs-fold"/);
   // Each row is one button holding no other control.
-  for (const id of ['mtg-philips', ...inCard]) {
+  for (const id of ['mtg-parnell', ...inCard]) {
     const row = rowOf(html, id);
     assert.ok(row, id);
     assert.equal((row.match(/<button/g) || []).length, 1, `${id} holds no button`);
     assert.equal((row.match(/data-action=/g) || []).length, 1, `${id} holds no other control`);
   }
   // Colour only for what needs the person; a ready meeting says its documents in grey.
-  const philips = rowOf(html, 'mtg-philips');
-  assert.match(philips, /class="ws-mtg-row ws-mtg-on" role="option" aria-selected="true"/);
-  assert.ok(philips.includes(formatTime(Date.UTC(2026, 10, 16, 13), 'UTC')), philips);
-  assert.match(philips, /<strong>Philips CodeMie conversations syncup<\/strong>/);
-  assert.doesNotMatch(philips, /ws-tone-|Notes ready/);
-  assert.match(philips, /2 documents<i>·<\/i><span class="ws-mtg-accent">2 to review<\/span>/);
+  const parnell = rowOf(html, 'mtg-parnell');
+  assert.match(parnell, /class="ws-mtg-row ws-mtg-on" role="option" aria-selected="true"/);
+  assert.ok(parnell.includes(formatTime(Date.UTC(2026, 10, 16, 13), 'UTC')), parnell);
+  assert.match(parnell, /<strong>Parnell CodeMie conversations syncup<\/strong>/);
+  assert.doesNotMatch(parnell, /ws-tone-|Notes ready/);
+  assert.match(parnell, /2 documents<i>·<\/i><span class="ws-mtg-accent">2 to review<\/span>/);
   for (const [id, tone, label] of [
     ['mtg-roadmap', 'info', 'No notes yet'], ['mtg-vendor', 'error', 'Couldn’t get the transcript'],
     ['mtg-northwind', 'warning', 'Teams blocked access'], ['mtg-critique', 'error', 'Notes failed'],
@@ -1732,15 +1803,15 @@ test('meetings list: Needs you card with Make notes…, rows without buttons', (
   // In the card each row says its day.
   assert.match(rowOf(html, 'mtg-roadmap'), /Yesterday/);
   assert.match(rowOf(html, 'mtg-roadmap'), /<strong>Roadmap &lt;b&gt;review&lt;\/b&gt;<\/strong>/, 'titles are escaped');
-  for (const id of ['mtg-philips', 'mtg-roadmap', 'mtg-critique']) assert.doesNotMatch(rowOf(html, id), /<svg/, `${id} has no status icon`);
+  for (const id of ['mtg-parnell', 'mtg-roadmap', 'mtg-critique']) assert.doesNotMatch(rowOf(html, id), /<svg/, `${id} has no status icon`);
   assert.doesNotMatch(html, /ws-mtg-row-spin/, 'nothing runs: no spinner');
   // Waiting for Teams is no transcript yet: only with Meetings without a transcript.
   assert.equal(rowOf(html, 'mtg-sprint'), '', 'a meeting waiting for Teams stays out of All');
-  const withNone = meetings(s, meetingsCtx({ selected: 'mtg-philips', showNone: true }));
+  const withNone = meetings(s, meetingsCtx({ selected: 'mtg-parnell', showNone: true }));
   assert.match(rowOf(withNone, 'mtg-sprint'), /Waiting for Teams/);
   // A run: the row shows its step in purple and the one spinner; Make notes… stays for the rest.
   s.jobs.push(notesJob('mtg-roadmap'));
-  html = meetings(s, meetingsCtx({ selected: 'mtg-philips' }));
+  html = meetings(s, meetingsCtx({ selected: 'mtg-parnell' }));
   assert.match(rowOf(html, 'mtg-roadmap'), /<em class="ws-tone-purple">Writing notes with Meeting notes…<\/em>/);
   assert.match(rowOf(html, 'mtg-roadmap'), /<span class="ws-spinner ws-mtg-row-spin" role="status" aria-label="In progress"><\/span>/);
   assert.equal((html.match(/ws-mtg-row-spin/g) || []).length, 1);
@@ -1756,14 +1827,14 @@ test('meetings list: a folded day shows its count and a dot for what needs you',
   const html = meetings(s, meetingsCtx({ selected: 'mtg-roadmap', folded: { '2026-11-16': true } }));
   const day = html.match(/<div class="ws-mtg-group"[^>]*data-day="2026-11-16"[^]*?<\/div>\s*<\/div>/)?.[0] || '';
   assert.match(day, /data-action="meeting-day-fold" data-day="2026-11-16" aria-expanded="false"/);
-  assert.equal(rowOf(html, 'mtg-philips'), '', 'a folded day shows no rows');
+  assert.equal(rowOf(html, 'mtg-parnell'), '', 'a folded day shows no rows');
   assert.match(day, /1 meeting/);
-  assert.match(day, /class="ws-mtg-day-dot"[^>]*>● 1</, 'the Philips sync has tasks to review');
+  assert.match(day, /class="ws-mtg-day-dot"[^>]*>● 1</, 'the Parnell sync has tasks to review');
   const open = meetings(s, meetingsCtx({ selected: 'mtg-roadmap' }));
   assert.match(open, /data-action="meeting-day-fold" data-day="2026-11-16" aria-expanded="true"/);
   assert.doesNotMatch(open, /ws-mtg-day-dot/);
   // The folded card keeps its header and count.
-  const folded = meetings(s, meetingsCtx({ selected: 'mtg-philips', needsFolded: true }));
+  const folded = meetings(s, meetingsCtx({ selected: 'mtg-parnell', needsFolded: true }));
   const card = folded.match(/<section class="ws-mtg-needs"[^]*?<\/section>/)?.[0] || '';
   assert.match(card, /aria-expanded="false"/);
   assert.equal(rowOf(card, 'mtg-roadmap'), '');
@@ -1772,11 +1843,11 @@ test('meetings list: a folded day shows its count and a dot for what needs you',
 
 test('meetings list: hidden meetings leave the list and come back greyed', () => {
   const s = meetingsSnapshot();
-  s.records.find(r => r.kind === 'event' && r.id === 'mtg-philips').data.seriesId = 'series-philips';
-  const hidden = { ids: ['mtg-critique'], series: ['series-philips'] };
+  s.records.find(r => r.kind === 'event' && r.id === 'mtg-parnell').data.seriesId = 'series-parnell';
+  const hidden = { ids: ['mtg-critique'], series: ['series-parnell'] };
   let html = meetings(s, meetingsCtx({ selected: 'mtg-roadmap', hidden }));
   assert.equal(rowOf(html, 'mtg-critique'), '');
-  assert.equal(rowOf(html, 'mtg-philips'), '', 'hidden by its series');
+  assert.equal(rowOf(html, 'mtg-parnell'), '', 'hidden by its series');
   assert.match(html, /data-action="meeting-show-hidden"[^>]*>[^]*?2 hidden meetings · <u>Show<\/u>/);
   assert.match(html, /Hidden meetings \(2\)/);
   html = meetings(s, meetingsCtx({ selected: 'mtg-roadmap', hidden, showHidden: true }));
@@ -1795,8 +1866,8 @@ test('meetings list: hidden meetings leave the list and come back greyed', () =>
   s.records.find(r => r.kind === 'event' && r.id === 'mtg-roadmap').data.seriesId = 'series-roadmap';
   html = meetings(s, meetingsCtx({ selected: 'mtg-roadmap', rowMenu: { id: 'mtg-roadmap', x: 40, y: 120 } }));
   assert.match(html, /data-action="meeting-hide-series" data-id="mtg-roadmap"[^>]*>[^]*?Hide every “Roadmap review”/);
-  html = meetings(s, meetingsCtx({ selected: 'mtg-roadmap', hidden, showHidden: true, rowMenu: { id: 'mtg-philips', x: 0, y: 0 } }));
-  assert.match(html, /data-action="meeting-unhide" data-id="mtg-philips"[^>]*>[^]*?Show every “Philips CodeMie conversations syncup” again/);
+  html = meetings(s, meetingsCtx({ selected: 'mtg-roadmap', hidden, showHidden: true, rowMenu: { id: 'mtg-parnell', x: 0, y: 0 } }));
+  assert.match(html, /data-action="meeting-unhide" data-id="mtg-parnell"[^>]*>[^]*?Show every “Parnell CodeMie conversations syncup” again/);
 });
 
 test('sidebar count and Today card leave hidden meetings out', () => {
@@ -1812,20 +1883,20 @@ test('sidebar count and Today card leave hidden meetings out', () => {
 
 test('meeting detail: the title once, one meta line with faces, no strip, four tabs', () => {
   const s = meetingsSnapshot();
-  const html = meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'notes' }));
+  const html = meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'notes' }));
   const detail = detailOf(html);
   const head = headOf(detail);
-  assert.match(head, /<h2>Philips CodeMie conversations syncup<\/h2>/);
-  assert.equal((head.match(/Philips CodeMie conversations syncup/g) || []).length, 1, 'the title once');
+  assert.match(head, /<h2>Parnell CodeMie conversations syncup<\/h2>/);
+  assert.equal((head.match(/Parnell CodeMie conversations syncup/g) || []).length, 1, 'the title once');
   const when = `${formatDate(Date.UTC(2026, 10, 16, 12), 'UTC', { weekday: 'short', month: 'short', day: 'numeric' })} · ${formatTime(Date.UTC(2026, 10, 16, 13), 'UTC')}–${formatTime(Date.UTC(2026, 10, 16, 14), 'UTC')} · Teams`;
   assert.ok(head.includes(when), `${when} in ${head}`);
   // People as faces: the stack says how many; its popover lists them with who they are.
   const stack = head.match(/<details class="ws-menu[^"]*ws-mtg-stack[^"]*"[^]*?<\/details>/)?.[0] || '';
   assert.match(stack, /<summary[^>]*>[^]*?6 people[^]*?<\/summary>/);
   assert.equal((stack.match(/<summary[^]*?<\/summary>/)[0].match(/class="ws-avatar/g) || []).length, 4, 'four faces');
-  assert.match(stack, /<strong>Jeroen de Vries<\/strong><small>organizer · Philips<\/small>/);
+  assert.match(stack, /<strong>Jeroen de Vries<\/strong><small>organizer · Parnell<\/small>/);
   assert.match(stack, /<strong>Taylor Morgan<\/strong><small>you<\/small>/);
-  assert.match(stack, /<strong>Anouk Bakker<\/strong><small>Philips<\/small>/);
+  assert.match(stack, /<strong>Anouk Bakker<\/strong><small>Parnell<\/small>/);
   assert.match(stack, /class="ws-mtg-person ws-mtg-quiet"[^>]*>[^]*?Jordan Lee[^]*?didn’t speak/);
   assert.doesNotMatch(stack, /class="ws-mtg-person ws-mtg-quiet"[^>]*>[^]*?Priya Natarajan<\/strong>/);
   assert.match(stack, /% talking/);
@@ -1841,21 +1912,21 @@ test('meeting detail: the title once, one meta line with faces, no strip, four t
   assert.match(detail, /<article class="ws-md">[^]*?<h3>TL;DR<\/h3>/);
   assert.match(detail, /data-action="meeting-goto-line" data-t="00:01"/);
   // Transcript: speaker filter, a line with its task, the unnamed guest to match, glossary underline.
-  const transcript = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'transcript' }, { glossary: { pairs: [['code me', 'CodeMie']] } })));
+  const transcript = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'transcript' }, { glossary: { pairs: [['code me', 'CodeMie']] } })));
   assert.match(transcript, /1 speaker without a name/);
-  assert.match(transcript, /<select class="ws-select" data-action="meeting-speaker" data-id="mtg-philips" data-voice="@1" data-name="Speaker 1"/);
+  assert.match(transcript, /<select class="ws-select" data-action="meeting-speaker" data-id="mtg-parnell" data-voice="@1" data-name="Speaker 1"/);
   assert.match(transcript, /<mark class="ws-mtg-fix" title="Written as “CodeMie” in notes \(your glossary\)">Code me<\/mark>/);
   assert.match(transcript, /data-action="task-open-today" data-id="task-endpoint"[^>]*>[^]*?Task for You: Add the by-id endpoint/);
   assert.match(transcript, /id="meeting-line-3"/);
   // An old link to the People tab opens Notes.
-  assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'people' }))), /data-tab="mtg-notes" aria-selected="true"/);
+  assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'people' }))), /data-tab="mtg-notes" aria-selected="true"/);
 });
 
 test('A transcript with many speakers keeps one row: the four who talked most, the rest behind +N', () => {
   const s = meetingsSnapshot();
   // Nine people; person i says (i + 1) × 10 characters, so p8 talked most.
   const segments = Array.from({ length: 9 }, (_, i) => ({ address: `p${i}@example.test`, name: `Person${i} Test`, voice: `Person${i} Test`, speaker: 'remote', start: i * 10, end: i * 10 + 8, text: 'x'.repeat((i + 1) * 10) }));
-  const view = (extra = {}) => detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'transcript', ...extra }, { reads: reads({ 'mtg-philips': { transcript: { segments } } }) })));
+  const view = (extra = {}) => detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'transcript', ...extra }, { reads: reads({ 'mtg-parnell': { transcript: { segments } } }) })));
   const speakers = html => html.match(/<div class="ws-mtg-speakers"[^]*?<\/details><\/div>/)?.[0] || '';
   const rowKeys = html => [...speakers(html).replace(/<details[^]*$/, '').matchAll(/data-action="meeting-speaker-filter" data-key="([^"]*)"/g)].map(m => m[1]);
   const listKeys = html => [...(speakers(html).match(/<div class="ws-menu-panel ws-mtg-spk-pop">[^]*$/)?.[0] || '').matchAll(/data-key="([^"]*)"/g)].map(m => m[1]);
@@ -1863,7 +1934,7 @@ test('A transcript with many speakers keeps one row: the four who talked most, t
   const all = view();
   assert.deepEqual(rowKeys(all), ['', key(8), key(7), key(6), key(5)]);
   // The other five sit behind one chip with their faces; its list goes biggest talker first, full names.
-  assert.match(speakers(all), /<details class="ws-menu ws-mtg-spk-more" data-menu="speakers-mtg-philips"><summary class="ws-mtg-spk" aria-label="5 more speakers" title="5 more speakers"><span class="ws-mtg-faces">(?:<span class="ws-avatar[^]*?){3}<\/span><span>\+5<\/span><\/summary>/);
+  assert.match(speakers(all), /<details class="ws-menu ws-mtg-spk-more" data-menu="speakers-mtg-parnell"><summary class="ws-mtg-spk" aria-label="5 more speakers" title="5 more speakers"><span class="ws-mtg-faces">(?:<span class="ws-avatar[^]*?){3}<\/span><span>\+5<\/span><\/summary>/);
   assert.deepEqual(listKeys(all), [key(4), key(3), key(2), key(1), key(0)]);
   assert.match(speakers(all), /data-key="a:p4@example.test"[^>]*>[^]*?<span>Person4 Test<\/span>[^]*?<small>11%<\/small>/);
   // A speaker picked from the list joins the row, marked; the list keeps the others.
@@ -1872,7 +1943,7 @@ test('A transcript with many speakers keeps one row: the four who talked most, t
   assert.match(speakers(picked), /class="ws-mtg-spk ws-mtg-on" data-action="meeting-speaker-filter" data-key="a:p1@example.test"/);
   assert.deepEqual(listKeys(picked), [key(4), key(3), key(2), key(0)]);
   // Five speakers or fewer: all in the row, no +1 chip.
-  const few = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'transcript' }, { reads: reads({ 'mtg-philips': { transcript: { segments: segments.slice(4) } } }) })));
+  const few = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'transcript' }, { reads: reads({ 'mtg-parnell': { transcript: { segments: segments.slice(4) } } }) })));
   assert.doesNotMatch(few, /ws-mtg-spk-more/);
   assert.equal((few.match(/data-action="meeting-speaker-filter"/g) || []).length, 6);
 });
@@ -1912,11 +1983,11 @@ test('a Teams meeting on now by the calendar says so and offers Check now, as it
 
 test("the meeting's ⋯ menu offers Hide from the list, and a hidden meeting says so", () => {
   const s = meetingsSnapshot();
-  let d = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' })));
-  assert.match(d, /data-action="meeting-hide" data-id="mtg-philips"/);
+  let d = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell' })));
+  assert.match(d, /data-action="meeting-hide" data-id="mtg-parnell"/);
   assert.doesNotMatch(d, /Hidden from the list/);
-  d = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', hidden: { ids: ['mtg-philips'], series: [] } })));
-  assert.match(headOf(d), /Hidden from the list[^]*?data-action="meeting-unhide" data-id="mtg-philips"[^>]*>Show again/);
+  d = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', hidden: { ids: ['mtg-parnell'], series: [] } })));
+  assert.match(headOf(d), /Hidden from the list[^]*?data-action="meeting-unhide" data-id="mtg-parnell"[^>]*>Show again/);
 });
 
 test('make notes for all queues one meeting_notes per to-do meeting with its own template', async () => {
@@ -1939,7 +2010,7 @@ test('make notes for all queues one meeting_notes per to-do meeting with its own
 test('the meeting asks only where something waits: Review in the header, the rest in its tab or card', () => {
   const s = meetingsSnapshot();
   const detail = id => detailOf(meetings(s, meetingsCtx({ selected: id, showNone: true })));
-  for (const id of ['mtg-philips', 'mtg-roadmap', 'mtg-sprint', 'mtg-critique', 'mtg-northwind', 'mtg-vendor', 'mtg-release']) {
+  for (const id of ['mtg-parnell', 'mtg-roadmap', 'mtg-sprint', 'mtg-critique', 'mtg-northwind', 'mtg-vendor', 'mtg-release']) {
     assert.doesNotMatch(outsideMenus(headOf(detail(id))), /data-action="meeting-(make-notes|retry|import|check|download)"/, `${id}: no step in the header`);
   }
   assert.match(detail('mtg-roadmap'), /data-form="meeting-notes" data-id="mtg-roadmap"/, 'Make notes: the Notes tab form');
@@ -1949,8 +2020,8 @@ test('the meeting asks only where something waits: Review in the header, the res
   assert.match(detail('mtg-vendor'), /ws-mtg-run-failed[^]*?data-action="meeting-download"/, 'Try again: the failed save banner');
   assert.doesNotMatch(outsideMenus(headOf(detail('mtg-roadmap'))), /Review/);
   // Every task reviewed: no Review button.
-  for (const t of s.records.filter(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-philips')) t.data.status = 'todo';
-  assert.doesNotMatch(headOf(detail('mtg-philips')), /Review \d task/);
+  for (const t of s.records.filter(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-parnell')) t.data.status = 'todo';
+  assert.doesNotMatch(headOf(detail('mtg-parnell')), /Review \d task/);
   // A run: one slim line under the header with its progress and Cancel.
   s.jobs.push(notesJob('mtg-roadmap', { step: 'Finding tasks' }));
   const run = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-roadmap' })));
@@ -2007,10 +2078,10 @@ test('the Notes tab’s Make notes form renders what the view state keeps, so a 
 test('save and notes errors show apart: a failed Download again on saved notes, the notes banner only for a notes run', () => {
   const s = meetingsSnapshot();
   // Ready, and Download again failed: a save banner whose Try again downloads; no notes banner.
-  meetingData(s, 'mtg-philips').saveError = { code: 'provider', message: 'Teams didn’t answer in time.' };
-  const philips = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' })));
-  assert.match(philips, /Download again didn’t work[^]*?Teams didn’t answer in time\.[^]*?Your transcript and notes are as they were\.[^]*?data-action="meeting-download" data-id="mtg-philips"/);
-  assert.doesNotMatch(philips, /notes run didn’t finish|notes weren’t written|data-action="meeting-retry"/);
+  meetingData(s, 'mtg-parnell').saveError = { code: 'provider', message: 'Teams didn’t answer in time.' };
+  const parnell = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell' })));
+  assert.match(parnell, /Download again didn’t work[^]*?Teams didn’t answer in time\.[^]*?Your transcript and notes are as they were\.[^]*?data-action="meeting-download" data-id="mtg-parnell"/);
+  assert.doesNotMatch(parnell, /notes run didn’t finish|notes weren’t written|data-action="meeting-retry"/);
   // Downloaded, the same: visible on the meeting.
   meetingData(s, 'mtg-roadmap').saveError = { code: 'provider', message: 'Teams didn’t answer in time.' };
   assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-roadmap' }))), /Download again didn’t work[^]*?data-action="meeting-download" data-id="mtg-roadmap"/);
@@ -2113,7 +2184,7 @@ test('calendar badge appears on online meetings only and the event card offers S
   const state = { calendarMode: 'week', calendarDate: new Date(MEET_NOW), meetings: newMeetingsView() };
   const html = calendar(s, { state, auth: {}, hidden: new Set(), banners: '', now: MEET_NOW });
   const block = id => html.match(new RegExp(`<button type="button" class="ws-ev[^"]*" data-action="event" data-id="${id}"[^]*?</button>`))?.[0] || '';
-  assert.match(block('mtg-philips'), /<span class="ws-tb ws-tb-ready" title="Notes ready · Meeting notes">/);
+  assert.match(block('mtg-parnell'), /<span class="ws-tb ws-tb-ready" title="Notes ready · Meeting notes">/);
   assert.match(block('mtg-roadmap'), /ws-tb ws-tb-process/);
   assert.match(block('mtg-sprint'), /ws-tb ws-tb-busy/);
   assert.match(block('mtg-critique'), /ws-tb ws-tb-attention/);
@@ -2135,7 +2206,7 @@ test('calendar badge appears on online meetings only and the event card offers S
   // Only meetings with transcripts: the others are dimmed in the week.
   const only = calendar(s, { state: { ...state, calendarTranscripts: true }, auth: {}, hidden: new Set(), banners: '' });
   assert.match(only, /class="ws-ev[^"]*ws-mtg-dim[^"]*" data-action="event" data-id="mtg-lunch"/);
-  assert.doesNotMatch(only, /class="ws-ev[^"]*ws-mtg-dim[^"]*" data-action="event" data-id="mtg-philips"/);
+  assert.doesNotMatch(only, /class="ws-ev[^"]*ws-mtg-dim[^"]*" data-action="event" data-id="mtg-parnell"/);
 });
 
 test('today meetings card lists needs-you before to-do and links to the meeting', () => {
@@ -2209,12 +2280,12 @@ test('meeting operations survive a background sync: they rebase once on a stale 
 
 test('a meeting is Echo\'s call for plugins, and their call slots show as text on its page', () => {
   const s = meetingsSnapshot();
-  const rec = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');
+  const rec = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-parnell');
   const name = rec.data.folder.split('/').pop();
-  const call = shownCall(s, meetingsCtx({ selected: 'mtg-philips' }));
+  const call = shownCall(s, meetingsCtx({ selected: 'mtg-parnell' }));
   assert.deepEqual(Object.keys(call), ['name', 'stamp', 'title', 'started_at', 'notes', 'profile', 'memo', 'threads', 'client']);
   assert.equal(call.name, name);
-  assert.equal(call.title, 'Philips CodeMie conversations syncup');
+  assert.equal(call.title, 'Parnell CodeMie conversations syncup');
   assert.equal(call.notes, true, 'it has notes');
   assert.match(call.started_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
   assert.equal(callOfMeeting({ rec: { data: { folder: '/m/2026-11-04_160426-sync/' } }, title: 'Sync', start: NaN }).stamp, '2026-11-04_160426');
@@ -2226,49 +2297,49 @@ test('a meeting is Echo\'s call for plugins, and their call slots show as text o
     { plugin: 'obsidian', pluginName: 'Knowledge', call: name, header: ['Minutes → Work <b>'], menu: ['Save to Knowledge…', 'Open in Work'], minutes: ['Then saved to Work, with a row in the index.'] },
     { plugin: 'other', pluginName: 'Other', call: 'another-folder', header: ['Not this one'], menu: ['Nope'], minutes: [] },
   ];
-  const html = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }, { callSlots })));
+  const html = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell' }, { callSlots })));
   assert.match(html, /<span class="ws-mtg-plugin-chip" title="Knowledge: Minutes → Work &lt;b&gt;">.*<span>Minutes → Work &lt;b&gt;<\/span><\/span>/, 'text, escaped');
   assert.match(html, /data-action="plugin-call-menu" data-plugin-id="obsidian" data-index="0"[^>]*>.*<span>Save to Knowledge…<\/span>/);
   assert.match(html, /data-action="plugin-call-menu" data-plugin-id="obsidian" data-index="1"[^>]*>.*<span>Open in Work<\/span>/);
   assert.doesNotMatch(html, /Not this one|Nope/, 'another meeting\'s slots');
   assert.doesNotMatch(html, /ws-mtg-plugin-line/, 'the line shows only while notes are made');
-  s.jobs.push(notesJob('mtg-philips', { step: 'Finding tasks' }));
-  const running = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }, { callSlots })));
+  s.jobs.push(notesJob('mtg-parnell', { step: 'Finding tasks' }));
+  const running = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell' }, { callSlots })));
   assert.match(running, /<p class="ws-mtg-plugin-line" title="Knowledge">.*<span>Then saved to Work, with a row in the index\.<\/span><\/p>/);
   // No slots: the page as before.
-  const plain = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' })));
+  const plain = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell' })));
   assert.doesNotMatch(plain, /ws-mtg-plugin|plugin-call-menu/);
 });
 
 test('an unnamed speaker\'s line asks "Who is this?" without leaving the transcript', () => {
   const s = meetingsSnapshot();
-  const transcript = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'transcript' })));
+  const transcript = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'transcript' })));
   assert.match(transcript, /data-action="meeting-name-speaker" data-voice="@1"[^>]*>Who is this\?/);
   assert.doesNotMatch(transcript, /data-tab="people"/);
 });
 
 test('notes: one toolbar, no document chips, no One/Side by side switch', () => {
   const s = meetingsSnapshot();
-  const detail = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'notes' })));
+  const detail = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'notes' })));
   const tools = detail.match(/<div class="ws-mtg-doctools">[^]*?<\/div>(?=\s*<div class="ws-mtg-docpage")/)?.[0] || '';
   assert.ok(tools, 'the toolbar');
   const picker = tools.match(/<details class="ws-menu[^"]*ws-mtg-doc-picker[^"]*"[^]*?<\/details>/)?.[0] || '';
   assert.match(picker, /<summary[^>]*>[^]*?Meeting notes[^]*?<small>1 of 2<\/small>/);
-  assert.match(picker, /data-action="doc-view" data-id="mtg-philips" data-doc="meeting-notes"[^>]*aria-checked="true"[^>]*>[^]*?Meeting notes \(main\)/);
-  assert.match(picker, /data-action="doc-view" data-id="mtg-philips" data-doc="short-summary"[^>]*aria-checked="false"/);
+  assert.match(picker, /data-action="doc-view" data-id="mtg-parnell" data-doc="meeting-notes"[^>]*aria-checked="true"[^>]*>[^]*?Meeting notes \(main\)/);
+  assert.match(picker, /data-action="doc-view" data-id="mtg-parnell" data-doc="short-summary"[^>]*aria-checked="false"/);
   assert.match(picker, /data-action="meeting-compare" data-v="1"[^>]*>[^]*?Compare side by side/);
-  assert.match(tools, /data-action="meeting-make-notes"[^>]*data-id="mtg-philips"[^>]*>[^]*?New summary/);
+  assert.match(tools, /data-action="meeting-make-notes"[^>]*data-id="mtg-parnell"[^>]*>[^]*?New summary/);
   assert.match(tools, /data-action="meeting-compare"[^>]*data-v="1"[^>]*aria-pressed="false"/, 'the side-by-side toggle');
   for (const action of ['doc-copy', 'doc-save', 'doc-edit']) assert.match(tools, new RegExp(`data-action="${action}"`), action);
   assert.match(tools, /data-action="doc-delete"/, 'the document’s ⋯ menu');
   assert.doesNotMatch(detail, /ws-mtg-doctab|aria-label="Documents"|aria-label="Layout"|Another summary/);
   // Side by side: two columns, each with its own document select.
-  const compare = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'notes', compare: true })));
+  const compare = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'notes', compare: true })));
   assert.equal((compare.match(/data-action="doc-compare-pick"/g) || []).length, 2);
   assert.match(compare, /data-action="meeting-compare"[^>]*data-v="0"[^>]*aria-pressed="true"/);
   // A run making another document: said once, by the line under the header; the notes stay.
-  s.jobs.push(notesJob('mtg-philips', { templateId: 'short-summary' }));
-  const busy = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'notes' })));
+  s.jobs.push(notesJob('mtg-parnell', { templateId: 'short-summary' }));
+  const busy = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'notes' })));
   assert.equal((busy.match(/Making Short summary/g) || []).length, 1);
   assert.match(busy, /class="ws-mtg-runline"[^]*?Making Short summary/);
   assert.match(busy, /<div class="ws-mtg-docpage"/);
@@ -2276,12 +2347,12 @@ test('notes: one toolbar, no document chips, no One/Side by side switch', () => 
 
 test('notes: the document reads as a page', () => {
   const s = meetingsSnapshot();
-  const detail = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'notes' })));
+  const detail = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'notes' })));
   const page = detail.match(/<div class="ws-mtg-docpage"[^]*$/)?.[0] || '';
   assert.ok(page, 'the page');
   assert.doesNotMatch(page, /ws-md-front|<dl/, 'no properties table');
-  assert.match(page, /<p class="ws-md-tags"><span class="ws-md-tag">meeting<\/span><span class="ws-md-tag">philips<\/span><span class="ws-md-tag">pilot<\/span><\/p>/);
-  assert.doesNotMatch(page, /<h2>Philips CodeMie conversations syncup<\/h2>/, 'the title isn’t repeated');
+  assert.match(page, /<p class="ws-md-tags"><span class="ws-md-tag">meeting<\/span><span class="ws-md-tag">parnell<\/span><span class="ws-md-tag">pilot<\/span><\/p>/);
+  assert.doesNotMatch(page, /<h2>Parnell CodeMie conversations syncup<\/h2>/, 'the title isn’t repeated');
   assert.match(page, /<h3>TL;DR<\/h3>/);
   const foot = page.match(/<p class="ws-mtg-docfoot">[^]*?<\/p>/)?.[0] || '';
   assert.match(foot, /Built-in template · made [^·]+ automatically/);
@@ -2289,26 +2360,26 @@ test('notes: the document reads as a page', () => {
   assert.match(foot, /\d+ words · notes\.md/);
   assert.doesNotMatch(detail, /ws-mtg-doc-meta|ws-mtg-wishes/, 'no provenance line or banner above the notes');
   // The other document: its own words, and a way to make it the main notes.
-  const other = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'notes', docView: { 'mtg-philips': 'short-summary' } })));
-  assert.match(other.match(/<p class="ws-mtg-docfoot">[^]*?<\/p>/)?.[0] || '', /data-action="doc-main" data-id="mtg-philips" data-doc="short-summary"[^>]*>make it the main notes/);
+  const other = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'notes', docView: { 'mtg-parnell': 'short-summary' } })));
+  assert.match(other.match(/<p class="ws-mtg-docfoot">[^]*?<\/p>/)?.[0] || '', /data-action="doc-main" data-id="mtg-parnell" data-doc="short-summary"[^>]*>make it the main notes/);
 });
 
 test('tasks: "2 to review · 1 on the board", Accept only on tasks to review', () => {
   const s = meetingsSnapshot();
-  const tab = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'tasks' })));
+  const tab = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'tasks' })));
   assert.match(tab, /<h3>2 to review<\/h3><small>· 1 on the board<\/small>/);
   assert.match(tab, /data-action="meeting-tasks-accept"[^>]*>[^]*?Accept all 2/);
   assert.match(tab, /data-action="meeting-board"[^>]*>[^]*?Open board/);
   assert.equal((tab.match(/data-action="task-accept"/g) || []).length, 2);
   assert.doesNotMatch(tab, /Tasks from this meeting/);
   // Nothing to review: just how many.
-  for (const t of s.records.filter(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-philips')) t.data.status = 'todo';
-  assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'tasks' }))), /<h3>3 tasks<\/h3>/);
+  for (const t of s.records.filter(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-parnell')) t.data.status = 'todo';
+  assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'tasks' }))), /<h3>3 tasks<\/h3>/);
 });
 
 test('tasks: two lines — owner and date chips, a date menu, no bare date field', () => {
   const s = meetingsSnapshot();
-  const tab = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'tasks' })));
+  const tab = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'tasks' })));
   const rows = tab.split(/<div class="ws-mtg-trow(?=[" ])/).slice(1);
   assert.equal(rows.length, 3);
   const rowFor = id => rows.find(r => r.includes(`data-id="${id}"`)) || '';
@@ -2349,7 +2420,7 @@ test('a meeting without a transcript keeps its tasks and the add form under its 
     assert.doesNotMatch(d, /Tasks come from the notes/, `${id}: no empty state under the card`);
   }
   // A task already linked to it shows there.
-  const t = s.records.find(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-philips');
+  const t = s.records.find(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-parnell');
   t.data.meetingId = 'mtg-northwind';
   const d = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-northwind' })));
   assert.match(d, new RegExp(`data-action="task-open-today" data-id="${t.id}"`));

@@ -1,0 +1,61 @@
+{
+  "inspect": {
+    "categories": [
+      "test"
+    ],
+    "commit": null,
+    "featured": true,
+    "id": "meeting-recorder",
+    "installable": true,
+    "installed": null,
+    "market": "local",
+    "name": "Meeting Recorder",
+    "reason": null,
+    "sheet": [
+      {
+        "key": "feature:recording",
+        "support": {
+          "status": "supported"
+        },
+        "text": "Meeting recording: records the calls you choose (your microphone and the call's sound), transcribes on this computer, keeps text only."
+      }
+    ],
+    "sheetHash": "2891c61982a2def93c247319271ca522ff3317db0dba0183b95a846476a3c5bb",
+    "source": "/Users/taylor/Plugins/market",
+    "summary": "Records the Teams calls you choose and turns them into transcripts, notes and tasks in CodeMie Connect. Audio and transcription stay on this computer.",
+    "update": false,
+    "version": "1.0.0"
+  },
+  "installed": [
+    {
+      "addresses": [],
+      "agreed": [
+        "feature:recording"
+      ],
+      "client": null,
+      "commit": null,
+      "enabled": true,
+      "hash": "e7125b2145f471399753060abeb1b5f53b3d043055086ddbb78ca400201e7d17",
+      "id": "meeting-recorder",
+      "installedAt": "2026-11-17T09:30:00Z",
+      "market": "local",
+      "name": "Meeting Recorder",
+      "namespace": "local",
+      "problem": null,
+      "settings": [],
+      "signin": [],
+      "source": "/Users/taylor/Plugins/market",
+      "summary": "Records the Teams calls you choose and turns them into transcripts, notes and tasks in CodeMie Connect. Audio and transcription stay on this computer.",
+      "turnsOn": [
+        {
+          "id": "recording",
+          "label": "Meeting recording"
+        }
+      ],
+      "update": null,
+      "version": "1.0.0",
+      "widgets": [],
+      "withdrawn": []
+    }
+  ]
+}

@@ -3,7 +3,7 @@ import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { colorFor, initials } from './format.js';
 
-const attrsOf = (attrs = {}) => Object.entries(attrs)
+export const attrsOf = (attrs = {}) => Object.entries(attrs)
   .filter(([, v]) => v !== undefined && v !== null && v !== false)
   .map(([k, v]) => (v === true ? k : `${k}="${e(v)}"`))
   .join(' ');

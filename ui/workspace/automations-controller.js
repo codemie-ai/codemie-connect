@@ -41,6 +41,7 @@ export function newAutomationsState(extra = {}) {
     report: null, rule: null, ruleFilter: 'all', logFilter: 'all',
     digest: { period: '24h', data: null, loading: false, error: '', refreshing: false },
     pack: { data: null, loading: false, error: '' },
+    playbooks: { data: null, loading: false, error: '' },
     playbook: null, inspector: null, text: {}, errors: {}, replyAll: {},
     // Sends on their way (`followup:<event>`, `approval:<id>`): their buttons stay off until done.
     sending: {},
@@ -106,6 +107,7 @@ export function createAutomationsController({
   let runLoads = 0;
   let digestLoads = 0;
   let packLoads = 0;
+  let playbookLoads = 0;
   let inspectLoads = 0;
   let lastSignature = '';
   /** The new rule dialog's state (its kind, the channel list's loading and error), while open. */
@@ -174,6 +176,21 @@ export function createAutomationsController({
     }
     await show();
   }
+  /** Reads the plugin playbook groups; `opened` lets the backend refresh them only when its cache is stale. */
+  async function loadPlugins() {
+    const st = ui().playbooks;
+    const load = ++playbookLoads;
+    Object.assign(st, { loading: true, error: '' });
+    try {
+      const data = await store.query('playbooks', { opened: true });
+      if (load !== playbookLoads) return;
+      Object.assign(st, { data: Array.isArray(data) ? data : [], loading: false });
+    } catch (err) {
+      if (load !== playbookLoads) return;
+      Object.assign(st, { error: messageOf(err), loading: false });
+    }
+    await show();
+  }
   const unread = st => !st.data && !st.loading && !st.error;
 
   /**
@@ -193,6 +210,7 @@ export function createAutomationsController({
     if (came.includes('auto-runs') && runLogOpen()) loads.push(loadRuns());
     if (hubOpen() && shown.includes('auto-catchup') && unread(ui().digest)) loads.push(loadDigest());
     if (hubOpen() && (shown.includes('auto-studio') || shown.includes('auto-rules')) && unread(ui().pack)) loads.push(loadPack());
+    if (hubOpen() && shown.includes('auto-rules') && unread(ui().playbooks)) loads.push(loadPlugins());
     return loads.length ? Promise.all(loads) : undefined;
   }
 
@@ -874,17 +892,18 @@ export function createAutomationsController({
     // The control just changed is replaced: focus goes back to its new copy.
     const focused = form.ownerDocument.activeElement;
     const selector = focused && body.contains(focused) ? controlSelector(focused) : null;
-    body.innerHTML = ruleForm(draft, { s: snap(), pack: ui().pack.data });
+    body.innerHTML = ruleForm(draft, { s: snap(), pack: ui().pack.data, playbooks: ui().playbooks.data });
     if (selector) soleMatch(body, selector)?.focus({ preventScroll: true });
   }
 
   function openNewRule() {
     if (unread(ui().pack)) loadPack().catch(() => {});
+    loadPlugins().catch(() => {});
     ruleDialog = { draft: { targetKind: 'dm' } };
     return openModal({
       title: 'New communication rule',
       subtitle: 'How your Twin treats one chat, channel or sender.',
-      body: `<div class="ws-auto2-rule-dialog" id="rule-form">${ruleForm(ruleDialog.draft, { s: snap(), pack: ui().pack.data })}</div>`,
+      body: `<div class="ws-auto2-rule-dialog" id="rule-form">${ruleForm(ruleDialog.draft, { s: snap(), pack: ui().pack.data, playbooks: ui().playbooks.data })}</div>`,
       submit: 'Add rule',
       onClose: () => { ruleDialog = null; },
       onSubmit: async form => {

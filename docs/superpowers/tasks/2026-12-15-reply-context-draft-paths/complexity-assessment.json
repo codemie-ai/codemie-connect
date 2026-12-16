@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "Slice 2a of reply-context plugins: voice layers settings and storage, merge and budget, <voice>/<facts> prompt blocks, built-in Reply skill layer, own examples, cleanup pass and {source,title} citations with voice provenance, wired into manual drafts using non-private sources only.",
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Many components with new abstractions: layer settings storage and a new Settings Replies tab, a merge-and-budget module, <voice>/<facts> rendering in prompts.rs, a built-in layer that wraps twin/pack.rs and draft_skill, a core own-examples builder over plugin_m365 sent records, a cleanup pass, and wiring the slice-1 gather into run_ai_draft. Twin, automation and the playbook picker are out (2b), which removes the send-decision helpers and automations/run.rs from scope." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 11-14 modified files (reply_context/mod.rs, prompts.rs, ai_jobs.rs, twin/engine.rs or pack.rs, plugin_m365.rs, models.rs or a local record kind, plugins/manager.rs and services/reply_context.rs for new-provider off state, view-settings.js, view-inbox.js, draft-state.js, store.js) plus 4-6 new files (layer storage/merge module, cleanup module, settings-replies UI, UI tests). Several contract fixtures also change (draft-ai*.json) because the citation shape moves from paths to {source,title}." },
+    { "dimension": "technical_risk", "reason": "No precedent for layer merge, budget cuts or cleanup checks. Closest pattern is build_twin_prompt_section plus sanitize_text/cap_chars, which covers prompt text capping but not the plugin-answer injection surface in full: CR-015 (cut at index 0) and CR-016 (uncapped strings) become prompt-facing here. The built-in layer must reproduce today's Reply skill output for existing users, which is on, alone and at the top by default, and prompts.rs tests assert wording verbatim. Restricting to non-private sources and manual drafts keeps it from going higher." },
+    { "dimension": "affected_layers", "reason": "UI (Settings, composer citations and provenance), API (workspace operation and snapshot shape with contract fixtures), Service (gather, merge, prompts, ai_jobs), Persistence (new layer settings with a default for existing users) and External (plugin host asks). No schema migration in the database sense." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

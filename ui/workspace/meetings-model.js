@@ -9,12 +9,23 @@ import { dayKey } from './format.js';
 
 export const TABS = ['notes', 'transcript', 'tasks', 'files'];
 
-/** A meeting's tabs: all four once it has a transcript (saved, being saved, or found in Teams),
- *  none before (its explainer card says why and what to do). Who was there is the header's popover. */
+/** A meeting's tabs: all four once it has a transcript (saved, being saved, found in Teams, or
+ *  recorded on this computer while recording is on) or, while recording is on, a recording part
+ *  in any state (`recWait`: its live lines, progress or failure show in them); none before (its
+ *  explainer card says why and what to do). Who was there is the header's popover. */
 export function tabsOf(m) {
   if (!m) return [];
   const saving = m.run?.kind === 'transcript_download' || m.run?.kind === 'meeting_notes';
-  return saving || ['available', 'downloaded', 'ready', 'failed'].includes(m.state) ? TABS : [];
+  return saving || m.recorded || m.recWait || ['available', 'downloaded', 'ready', 'failed'].includes(m.state) ? TABS : [];
+}
+
+/** While recording is on, a meeting's parts with none transcribed yet: `recording` while one
+ *  records, else `transcribing` while one waits for or runs its final pass, else `failed`; null
+ *  with no parts or a part ready. */
+export function recWaitOf(parts) {
+  if (!parts.length || parts.some(x => x.state === 'ready')) return null;
+  if (parts.some(x => x.state === 'recording')) return 'recording';
+  return parts.some(x => x.state === 'transcribing') ? 'transcribing' : 'failed';
 }
 
 /** Every state a meeting shows, with the label and tone of its status text. `downloading` and
@@ -77,7 +88,7 @@ export function isHidden(m, hidden) {
 }
 
 /** The Meetings page's view state (only view state lives in the window: meetings are native's). */
-export const newMeetingsView = ({ hidden = null, gapSeen = 0, batchVault = '' } = {}) => ({
+export const newMeetingsView = ({ hidden = null, gapSeen = 0, batchVault = '', recNotesClosed = [] } = {}) => ({
   filter: 'all', q: '', selected: null, tab: 'notes', showNone: false, compare: false, focusLine: null,
   // Hidden meetings (a preference) and whether they show greyed; the search field; folded days
   // (day key → true) and the folded Needs you card, for the session; the row's right-click menu.
@@ -88,10 +99,15 @@ export const newMeetingsView = ({ hidden = null, gapSeen = 0, batchVault = '' } 
   // The vault the "Make notes for…" picker last sent notes to (`codemie.meetings.batchVault`, a
   // preference): '' each meeting's own, a vault id, or 'off'.
   batchVault: typeof batchVault === 'string' ? batchVault : '',
+  // The recording problem notes the person closed, as `stamp:track` keys
+  // (`codemie.meetings.recNotesClosed`, a preference; the newest 200).
+  recNotesClosed: Array.isArray(recNotesClosed) ? recNotesClosed.filter(k => typeof k === 'string').slice(-200) : [],
   // The document editor ({meetingId, docId, version, rev, draft, conflict, mine}), the document
   // shown per meeting, the second one in Side by side, an earlier version being read, the
   // transcript's search and speaker filter, and the meeting whose whole guest list is shown.
   editing: null, docView: {}, compareWith: {}, version: {}, tq: '', speaker: '', peopleAll: null,
+  // A recorded meeting's transcript source: 'best' (Best of both), 'teams' or 'recording'.
+  trSource: '',
   // The Notes tab's Make notes form by meeting id ({templateId, wishes, findTasks, remember}, each
   // only once changed), so a background render shows what was chosen and typed.
   makeForm: {},
@@ -152,7 +168,10 @@ export function meetingState(event, record, now = Date.now(), transcriptsOn = tr
   if (missedRetrying(r, now)) return 'pending';
   // A stored `pending` past the day of waiting is `none`, as the round makes it when it runs.
   if (r?.state === 'pending' && ended && now - end >= STOP_AFTER_MS) return 'none';
-  if (r?.state && STATES[r.state] && !(r.state === 'upcoming' && ended)) return r.state;
+  // Native stores an in-person meeting as `offline` from its record's start (recording it makes
+  // one): until its end it is upcoming, as one without a record is.
+  const early = r?.state === 'offline' && !ended;
+  if (r?.state && STATES[r.state] && !(r.state === 'upcoming' && ended) && !early) return r.state;
   if (!ended) return 'upcoming';
   if (!isOnline(d)) return 'offline';
   if (lower(d.response) === 'declined' || d.cancelled === true || d.allDay === true || !hasLink(d) || !transcriptsOn) return 'none';
@@ -191,7 +210,7 @@ export function attendeesOf(d) {
   return out;
 }
 
-/** "Philips" for jeroen@philips.com: a guest's company, from the part of the domain before its
+/** "Parnell" for jeroen@parnell.com: a guest's company, from the part of the domain before its
  *  ending; nothing for people at `myDomain`. */
 export function companyOf(address, myDomain = '') {
   const domain = lower(String(address || '').split('@')[1]);
@@ -276,6 +295,8 @@ export const previewMeetingSet = (snapshot, data) => withMeeting(snapshot, data?
     if (data[key] === null || data[key] === '') delete d[key];
     else d[key] = data[key];
   }
+  // "Not now" on the late Teams transcript's banner (a recorded meeting).
+  if (data.teamsAfterNotes === false) delete d.teamsAfterNotes;
   return d;
 });
 
@@ -327,6 +348,7 @@ export function failedNotesJob(s, meetingId) {
  *  event left the calendar too), each `{id, ev, rec, title, start, end, ended, online, state, run}`. */
 export function meetingItems(s, now = Date.now()) {
   const on = transcriptsAllowed(s);
+  const recOn = !!s.features?.includes('recording');
   const waiting = s.connection && s.connection.status !== 'connected' ? 'signin' : 'off';
   const runs = runsOf(s);
   const records = new Map();
@@ -341,7 +363,15 @@ export function meetingItems(s, now = Date.now()) {
     const start = timeOf(d.start ?? r.start);
     const end = timeOf(d.end ?? r.end);
     const id = ev?.id || rec.id;
-    const state = meetingState(ev, rec, now, on);
+    // Transcribed from a recording on this computer (only while the recording feature is on): it
+    // has a transcript, so without notes it waits for them as a saved one does.
+    const parts = recOn && Array.isArray(r.recordings) ? r.recordings.filter(Boolean) : [];
+    const recorded = parts.some(x => x.state === 'ready');
+    const recWait = recWaitOf(parts);
+    // An ad-hoc call never waits for Teams, which keeps no transcript of it.
+    const stored = recOn && r.adhoc && meetingState(ev, rec, now, on) === 'pending' ? 'none' : meetingState(ev, rec, now, on);
+    // An in-person meeting recorded in the room too (`offline`: no Teams transcript to wait for).
+    const state = recorded && ['pending', 'none', 'offline'].includes(stored) && !(Array.isArray(r.docs) && r.docs.length) ? 'downloaded' : stored;
     const run = runs.get(id) || null;
     return {
       id, ev, rec, title: d.title || r.title || 'Untitled meeting', start, end, ended: Number.isFinite(end) && end <= now,
@@ -355,6 +385,11 @@ export function meetingItems(s, now = Date.now()) {
       unchecked: on && neverChecked(d, rec ? r : null, state, end, now),
       // The gap it was caught up from (`{from, to, at}`, unix seconds), or null.
       missed: r.missed || null,
+      ...(recorded ? { recorded: true } : {}),
+      ...(recWait ? { recWait } : {}),
+      // Record now's call in any app (native `Adhoc.any_call`): no Teams meeting, so nothing
+      // names Teams for it.
+      ...(!ev && r.adhoc?.anyCall === true ? { call: true } : {}),
     };
   };
   const out = [];
@@ -380,10 +415,11 @@ function neverChecked(d, r, state, end, now) {
 const IN_LANE = {
   // By state, not by `online`: an in-person meeting whose transcript was imported has one too.
   // A meeting still waiting for Teams has no transcript yet: it shows with the switch, as `none`.
-  all: (m, showNone) => m.ended && (showNone || !['none', 'offline', 'upcoming', 'pending'].includes(m.state)),
+  // One with a recording part shows: its transcript is being made, or failed.
+  all: (m, showNone) => m.ended && (showNone || !!m.recWait || !['none', 'offline', 'upcoming', 'pending'].includes(m.state)),
   process: m => (m.state === 'available' || m.state === 'downloaded') && !m.paused,
   ready: m => m.state === 'ready',
-  attention: m => m.state === 'failed' || m.state === 'blocked' || !!m.paused,
+  attention: m => m.state === 'failed' || m.state === 'blocked' || !!m.paused || m.recWait === 'failed',
   upcoming: m => m.state === 'upcoming',
 };
 // Needs you: a transcript without notes, or something only the person can sort out.
@@ -698,6 +734,37 @@ export function lineAt(segments, ref) {
     return i >= 0 ? i : lastAtOrBefore(segments, from);
   }
   return lastAtOrBefore(segments, parts[0] * 3600 + parts[1] * 60 + parts[2]);
+}
+
+/** The lines transcript view `src` (`teams`, `recording` or `best`) shows of a transcript read
+ *  (`meeting_read {part: transcript}`), in its order; with one source, that one's whatever `src`
+ *  asks. A recording's and Best of both's `start` is in seconds from their first line, as the
+ *  notes job numbered the transcript it was given (sources.rs `to_segments`); Teams' already is. */
+export function viewLines(t, src) {
+  const teams = Array.isArray(t?.segments) ? t.segments : [];
+  const rec = (Array.isArray(t?.recording) ? t.recording : []).flatMap(x => x.segments || []);
+  const view = !rec.length ? 'teams' : !teams.length ? 'recording' : src;
+  if (view !== 'recording' && view !== 'best') return teams;
+  const lines = view === 'best' && Array.isArray(t.combined) ? t.combined.map(x => ({ ...x, start: x.at })) : rec;
+  const base = Number(lines[0]?.start) || 0;
+  return lines.map(x => ({ ...x, start: (Number(x.start) - base) / 1000 }));
+}
+
+/** The line of `lines` a task's `quote` is on now: its saved `line` while that line still says
+ *  it, else the line that does (the `speaker`'s first, then the nearest to `line`); -1 when none
+ *  does. Deleting a recorded part numbers the lines after it again, so a saved line alone can
+ *  point at another remark. */
+export function quoteLine(lines, line, quote, speaker = '') {
+  const q = String(quote ?? '').trim();
+  const says = i => String(lines[i]?.text ?? '').trim() === q;
+  if (says(line)) return line;
+  let best = -1;
+  let score = Infinity;
+  lines.forEach((x, i) => {
+    const s = (x.name === speaker ? 0 : lines.length) + Math.abs(i - line);
+    if (says(i) && s < score) [best, score] = [i, s];
+  });
+  return best;
 }
 
 // ---------------------------------------------------------------- hash (R6)

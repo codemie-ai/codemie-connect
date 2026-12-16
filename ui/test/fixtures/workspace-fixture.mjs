@@ -161,7 +161,7 @@ export const contractFixtures = () => ({
   draft: contract('draft-ai'), draftChat: contract('draft-ai-chat'), summary: contract('summary'),
   jobSummaryFailed: contract('job-ai-summarize-failed'), jobSummaryRunning: contract('job-ai-summarize-running'),
   jobFailed: contract('job-ai-draft-failed'), jobConflict: contract('job-ai-draft-conflict'), jobRunning: contract('job-ai-draft-running'),
-  updatesStatus: contract('updates-status'),
+  updatesStatus: contract('updates-status'), voiceLayers: contract('voice-layers'),
 });
 
 /**
@@ -308,7 +308,7 @@ function dayIn(nowMs, zone, days) {
 }
 
 /**
- * `snapshot` with a Tasks board: two past meetings (today's "Daily stand-up" and the "Philips
+ * `snapshot` with a Tasks board: two past meetings (today's "Daily stand-up" and the "Parnell
  * CodeMie conversations syncup" two days ago, each with its meeting record), and tasks in every
  * column: two to review (one with an owner Connect isn't sure of), an overdue one, mine due today,
  * one waiting, one for nobody, one done two days ago, one done a month ago (behind Show older) and
@@ -333,7 +333,7 @@ export function withTasks(snapshot, nowMs = Date.now()) {
   const sync = {
     ...standup, id: 'ev-sync', revision: 'r-ev-sync',
     data: {
-      ...standup?.data, title: 'Philips CodeMie conversations syncup', start: new Date(syncStart).toISOString().replace(/\.\d{3}Z$/, 'Z'), end: new Date(syncStart + 3_600_000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      ...standup?.data, title: 'Parnell CodeMie conversations syncup', start: new Date(syncStart).toISOString().replace(/\.\d{3}Z$/, 'Z'), end: new Date(syncStart + 3_600_000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
       organizer: { name: 'Jordan Lee', address: people.jordan[0] },
       attendees: [people.priya, people.sam, people.elena, people.me].map(([address, name]) => ({ name, address, type: 'required', response: 'accepted' })),
     },
@@ -359,7 +359,7 @@ export function withTasks(snapshot, nowMs = Date.now()) {
     task('task-bug', 2, 'review', { text: 'Move the recurring-meeting sync bug to 2.5', ...owner('priya'), ...said('ev-sync', 7, 412, 'Priya, can you take the recurring sync bug into 2.5?'), confidence: 'low' }),
     task('task-legal', 3, 'todo', { text: 'Send Legal the written legal-hold requirement', ...owner('sam'), due: day(-3), ...said('ev-sync', 12, 655, 'I’ll send Legal the written requirement.', 'Sam Okafor') }),
     task('task-names', 4, 'todo', { text: 'Send the names of the 40 pilot users', ...owner('elena'), due: day(10), ...said('ev-sync', 15, 801, 'I’ll send the names next week.', 'Elena Varga') }),
-    task('task-demo', 5, 'doing', { text: 'Prepare the export demo for the Philips sync', ...owner('me'), due: day(0), notes: 'Use the staging tenant.' }),
+    task('task-demo', 5, 'doing', { text: 'Prepare the export demo for the Parnell sync', ...owner('me'), due: day(0), notes: 'Use the staging tenant.' }),
     task('task-hr', 6, 'waiting', { text: 'Ask HR for a user-to-department CSV export', ...owner('jordan'), meetingId: 'ev-standup' }),
     task('task-tenant', 7, 'todo', { text: 'Ask IT for a throttling test tenant' }),
     task('task-pilot', 8, 'done', { text: 'Draft the January pilot plan', ...owner('priya'), doneAt: now - 2 * 86_400 }),
@@ -387,8 +387,8 @@ const P = {
   priya: { name: 'Priya Natarajan', address: 'priya.n@example.test' },
   sam: { name: 'Sam Okafor', address: 'sam.okafor@example.test' },
   elena: { name: 'Elena Varga', address: 'elena.varga@example.test' },
-  jeroen: { name: 'Jeroen de Vries', address: 'jeroen.devries@philips.test' },
-  anouk: { name: 'Anouk Bakker', address: 'anouk.bakker@philips.test' },
+  jeroen: { name: 'Jeroen de Vries', address: 'jeroen.devries@parnell.test' },
+  anouk: { name: 'Anouk Bakker', address: 'anouk.bakker@parnell.test' },
   hannah: { name: 'Hannah Lee', address: 'hannah.lee@northwind.test' },
 };
 const isoOf = ms => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -400,7 +400,7 @@ function meetingPlan(nowMs) {
   const day = 24 * hour;
   const top = Math.floor(nowMs / hour) * hour;
   return [
-    { id: 'mtg-philips', title: 'Philips CodeMie conversations syncup', start: top - 2 * day - 2 * hour, minutes: 60, organizer: P.jeroen, people: [P.anouk, P.me, P.priya, P.sam, P.jordan], state: 'ready' },
+    { id: 'mtg-parnell', title: 'Parnell CodeMie conversations syncup', start: top - 2 * day - 2 * hour, minutes: 60, organizer: P.jeroen, people: [P.anouk, P.me, P.priya, P.sam, P.jordan], state: 'ready' },
     { id: 'mtg-roadmap', title: 'Roadmap review', start: top - day - hour, minutes: 60, organizer: P.jordan, people: [P.priya, P.me], state: 'downloaded' },
     { id: 'mtg-release', title: 'Release 2.4 go/no-go', start: top - 2 * hour, minutes: 45, organizer: P.sam, people: [P.elena, P.me], state: 'available' },
     { id: 'mtg-vendor', title: 'Vendor onboarding', start: top - 3 * hour, minutes: 30, organizer: P.elena, people: [P.me, P.jordan], state: 'available', saveError: { code: 'provider', message: 'Teams didn’t answer in time.' } },
@@ -413,9 +413,9 @@ function meetingPlan(nowMs) {
 }
 
 /** Lines of the fixture transcripts (segments.json as `meeting_read {part:"transcript"}` answers):
- *  [seconds, person or voice, text]. Line 4 of the Philips sync is a guest Teams couldn't name. */
+ *  [seconds, person or voice, text]. Line 4 of the Parnell sync is a guest Teams couldn't name. */
 const LINES = {
-  'mtg-philips': [
+  'mtg-parnell': [
     [0, P.jeroen, 'Welcome to the sync. Today: the export, retention and the January pilot.'],
     [14, P.me, 'Thanks. The export demo is ready on staging.'],
     [38, P.anouk, 'For the audit we need every tool output by id. Is that doable?'],
@@ -458,13 +458,13 @@ function segmentsOf(id) {
 }
 
 const NOTES_MD = `---
-title: Philips CodeMie conversations syncup
+title: Parnell CodeMie conversations syncup
 date: {date}
-tags: [meeting, philips, pilot]
+tags: [meeting, parnell, pilot]
 participants: Jeroen de Vries, Anouk Bakker, Taylor Morgan, Priya Natarajan, Sam Okafor
-summary: "Philips and EPAM agreed the export, the retention rule and a January pilot."
+summary: "Parnell and EPAM agreed the export, the retention rule and a January pilot."
 ---
-# Philips CodeMie conversations syncup
+# Parnell CodeMie conversations syncup
 
 ## TL;DR
 - The **export** demo is ready on staging.
@@ -487,7 +487,7 @@ summary: "Philips and EPAM agreed the export, the retention rule and a January p
 
 const SUMMARY_MD = `# Short summary
 
-Philips and EPAM met about the export, retention and the pilot. \`pilot\` starts in January.
+Parnell and EPAM met about the export, retention and the pilot. \`pilot\` starts in January.
 
 ## Decisions
 - Ninety days of retention, legal hold excluded.
@@ -528,10 +528,10 @@ export function meetingFolders(nowMs = Date.now()) {
 
 /**
  * `snapshot` with the Meetings page's meetings, one per state: ready with two documents
- * (Philips, made by a rule), downloaded, available (saving) and available after a failed save,
+ * (Parnell, made by a rule), downloaded, available (saving) and available after a failed save,
  * pending, blocked, failed (Claude signed out), none, and an in-person lunch (offline, no record);
- * an upcoming Team demo set to make notes automatically; rules (stand-up → Short summary, Philips
- * → Meeting notes automatically); tasks from the Philips sync; the `meetings` and `transcripts`
+ * an upcoming Team demo set to make notes automatically; rules (stand-up → Short summary, Parnell
+ * → Meeting notes automatically); tasks from the Parnell sync; the `meetings` and `transcripts`
  * capabilities; `settings.meetings` as native sends it.
  */
 export function withMeetings(snapshot, nowMs = Date.now()) {
@@ -576,15 +576,15 @@ export function withMeetings(snapshot, nowMs = Date.now()) {
   const demo = snapshot.records.find(r => r.id === 'ev-week-1');
   if (demo) added.push({ ...base, id: demo.id, connectionId: cid, source: demo.source, revision: 'r-meeting-ev-week-1', updatedAt: now - 300, data: { ...clonePlain(base.data), eventId: demo.id, title: demo.data.title, start: demo.data.start, end: demo.data.end, state: 'upcoming', auto: true, external: null } });
   const rule = (id, order, field, value, template, autoNotes) => ({ id, kind: 'meeting_rule', source: 'local', connectionId: null, workspaceId: 'personal', revision: `rev-${id}`, updatedAt: now - 86_400, data: { field, value, template, autoNotes, on: true, order } });
-  added.push(rule('r-standup', 1, 'title', 'stand-up', 'short-summary', false), rule('r-philips', 2, 'org', 'philips', 'meeting-notes', true));
-  // Tasks from the Philips sync: two to review (one with an owner Connect isn't sure of), one on the board.
+  added.push(rule('r-standup', 1, 'title', 'stand-up', 'short-summary', false), rule('r-parnell', 2, 'org', 'parnell', 'meeting-notes', true));
+  // Tasks from the Parnell sync: two to review (one with an owner Connect isn't sure of), one on the board.
   const [template] = taskContract().records;
   const said = (id, status, text, owner, line, extra = {}) => {
-    const seg = folders['mtg-philips'].segments[line];
+    const seg = folders['mtg-parnell'].segments[line];
     return {
       ...template, id, revision: `l-${id}`, updatedAt: now - 3600,
       data: {
-        text, owner: owner.address, ownerName: owner.name, due: null, notes: null, meetingId: 'mtg-philips', line, quoteAt: seg.start, quote: seg.text, speaker: seg.name,
+        text, owner: owner.address, ownerName: owner.name, due: null, notes: null, meetingId: 'mtg-parnell', line, quoteAt: seg.start, quote: seg.text, speaker: seg.name,
         confidence: 'high', createdAt: now - 2 * 86_400, history: [{ at: now - 2 * 86_400, text: 'Found in the notes (Meeting notes)' }], order: 100 + line, status, done: false, doneAt: null, ...extra,
       },
     };

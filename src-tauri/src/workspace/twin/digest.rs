@@ -5,20 +5,21 @@
 use crate::ai::command::RunSpec;
 use crate::ai::stream::{AiError, ErrorClass, RunOutcome};
 use crate::plugins::services::claude::refuse_redirecting;
+use crate::workspace::actions::mark_thread_done;
 use crate::workspace::ai::wire_name;
 use crate::workspace::ai_jobs::draft_key;
 use crate::workspace::models::{
-    id, now, required, Connection, Purpose, Record, Request, Result, Workspace, WorkspaceError,
+    id, now, required, Connection, Job, Purpose, Record, Request, Result, Workspace, WorkspaceError,
 };
 use crate::workspace::repository::{
     record_selected, source_available, source_permitted, Repository,
 };
 use crate::workspace::twin::engine::{
-    canonical_conv_id, deterministic_request_uuid, evaluate_live_graph_items, find_message,
-    is_channel_message, is_mail_message, load_autopilot_settings, load_comm_rules,
+    canonical_conv_id, citation_view, deterministic_request_uuid, evaluate_live_graph_items,
+    find_message, is_channel_message, is_mail_message, load_autopilot_settings, load_comm_rules,
     persist_live_inbound_message, resolve_dispatch_surface, sender_display, write_activity_record,
-    ActivityWrite, DispatchSurface, LiveCollision, TwinCitation, TwinModelOutput, MAX_BURST_LINES,
-    MAX_LINE_CHARS, PERSONAL, TWIN_STATE_LOCK,
+    ActivityWrite, DispatchSurface, LiveCollision, StoredCitation, TwinModelOutput,
+    MAX_BURST_LINES, MAX_LINE_CHARS, PERSONAL, TWIN_STATE_LOCK,
 };
 use crate::workspace::twin::pack::{self, SkillMode, SkillSourcePref};
 use crate::workspace::twin::rules::{
@@ -26,10 +27,10 @@ use crate::workspace::twin::rules::{
     DeliveryShape, RelevanceMode, TargetKind,
 };
 use crate::workspace::twin::{
-    KIND_COMM_RULE, KIND_TWIN_ACTIVITY, KIND_TWIN_APPROVAL, KIND_TWIN_DIGEST, KIND_TWIN_SETTINGS,
-    KIND_TWIN_STATE,
+    JOB_TWIN_REDRAFT, KIND_COMM_RULE, KIND_TWIN_ACTIVITY, KIND_TWIN_APPROVAL, KIND_TWIN_DIGEST,
+    KIND_TWIN_SETTINGS, KIND_TWIN_STATE,
 };
-use crate::workspace::{graph, prompts, Core, OwnedTwinSend};
+use crate::workspace::{graph, new_job, prompts, Core, OwnedTwinSend};
 use chrono::{LocalResult, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -68,6 +69,19 @@ const VOICE_LEARN_TIMEOUT: Duration = Duration::from_secs(120);
 const DIGEST_AI_TIMEOUT: Duration = Duration::from_secs(90);
 const STALE_APPROVAL_MSG: &str =
     "New messages arrived in this conversation since the draft was held. Inspect the thread before sending.";
+/// Why an approval that switches a reply to reply-all is held again: it was drafted for the
+/// sender alone and may carry the user's 1:1 examples.
+const REPLY_ALL_FRESH_DRAFT: &str =
+    "Reply all reaches more people than this reply was written for. It is being drafted again for everyone on the thread and waits here for your approval.";
+/// Why approving reply-all again waits: the fresh draft for everyone is still being written.
+const REDRAFT_PENDING: &str =
+    "The reply is being drafted again for everyone on the thread. It waits here for your approval once it is ready.";
+/// The hold of a fresh draft for everyone that came back with nothing to send.
+const REDRAFT_EMPTY: &str =
+    "The fresh draft for everyone came back empty. Edit the reply, or send it to the sender alone.";
+/// The hold of a reply drafted again for everyone on the thread.
+const REDRAFTED_FOR_ALL: &str =
+    "Drafted again for everyone on the thread. Check it before sending.";
 const STALE_FOLLOWUP_MSG: &str =
     "New messages arrived in this conversation. Inspect the thread before sending.";
 
@@ -395,11 +409,11 @@ fn fallback_rule_from_event(event: &Record) -> CommRule {
 
 fn output_from_event(event: &Record, messages: Vec<String>) -> TwinModelOutput {
     let d = &event.data;
-    let citations: Vec<TwinCitation> = d["citations"]
+    let citations: Vec<StoredCitation> = d["citations"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|c| serde_json::from_value::<TwinCitation>(c.clone()).ok())
+        .filter_map(|c| serde_json::from_value::<StoredCitation>(c.clone()).ok())
         .collect();
     let risk_flags: Vec<String> = d["riskFlags"]
         .as_array()
@@ -417,6 +431,8 @@ fn output_from_event(event: &Record, messages: Vec<String>) -> TwinModelOutput {
         why: d["why"].as_str().unwrap_or("").to_string(),
         risk_flags,
         citations,
+        // The voice the held reply was written with goes on to the activity of its send.
+        voice: d["provenance"].get("voice").cloned(),
     }
 }
 
@@ -1069,6 +1085,136 @@ impl Core {
         ))
     }
 
+    /// `twin_redraft`: drafts a held reply again for everyone on the thread, after its approval
+    /// switched to reply-all. The approval stays pending with the fresh lines, its reply-all
+    /// target and their voice provenance, so the next Approve & send goes to everyone. A draft
+    /// that fails keeps the old lines and says why; approving reply-all again retries it.
+    pub(in crate::workspace) async fn run_twin_redraft_job(&self, job: &Job) -> Result<String> {
+        const NOTHING: &str = "Nothing to draft again";
+        let approval_id = job.payload["approvalId"].as_str().unwrap_or("");
+        let wid = job.workspace_id.as_deref().unwrap_or(PERSONAL);
+        let waiting = |rec: &Record| {
+            rec.data["status"].as_str().unwrap_or("pending") == "pending"
+                && rec.data["redraftPending"] == true
+        };
+        let (w, c, source, rule, target) = {
+            let r = self.repo()?;
+            if job.state == "running" {
+                r.check_claim(&job.id, job.attempts)?;
+            }
+            let approval = match r.record(KIND_TWIN_APPROVAL, approval_id, None, Some(wid)) {
+                Ok(a) if waiting(&a) => a,
+                _ => return Ok(NOTHING.into()),
+            };
+            let w = r.workspace(wid)?;
+            let cid = job
+                .connection_id
+                .clone()
+                .or_else(|| w.connection_id.clone())
+                .ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft first."))?;
+            let c = r.connection(&cid)?;
+            let src_id = approval.data["sourceId"]
+                .as_str()
+                .or_else(|| approval.data["triggerMessageId"].as_str())
+                .unwrap_or("");
+            let source = find_message(&r, &c.id, src_id)
+                .unwrap_or_else(|| synthetic_source_from_event(&approval, Some(&c.id)));
+            let rule = approval.data["ruleId"]
+                .as_str()
+                .and_then(|rid| {
+                    load_comm_rules(&r, &w.id)
+                        .ok()?
+                        .into_iter()
+                        .find(|ru| ru.id == rid)
+                })
+                .unwrap_or_else(|| fallback_rule_from_event(&approval));
+            let target = DispatchSurface::from_target_json(&approval.data["dispatchTarget"], None)
+                .or_else(|| resolve_dispatch_surface(&source).ok())
+                .map(|s| s.with_reply_all(Some(true)));
+            (w, c, source, rule, target)
+        };
+        let drafted = self
+            .twin_redraft(job, &w, &c, source, &rule, Some(true))
+            .await;
+
+        let mut r = self.repo()?;
+        let mut cur = match r.record(KIND_TWIN_APPROVAL, approval_id, None, Some(&w.id)) {
+            Ok(a) if waiting(&a) => a,
+            // Sent to the sender alone, or dismissed, while it was drafted: nothing to change.
+            _ => return Ok(NOTHING.into()),
+        };
+        if let Some(d) = cur.data.as_object_mut() {
+            d.remove("redraftPending");
+        }
+        let result = match (drafted, target) {
+            (Ok(out), Some(surface)) if out.decision != "skip" && !out.messages.is_empty() => {
+                cur.data["holdReason"] = REDRAFTED_FOR_ALL.into();
+                cur.data["messages"] = json!(out.messages);
+                cur.data["draftMessages"] = json!(out.messages);
+                cur.data["playbookUsed"] = out.playbook_used.into();
+                cur.data["language"] = out.language.into();
+                cur.data["confidence"] = json!(out.confidence);
+                cur.data["why"] = out.why.into();
+                cur.data["riskFlags"] = json!(out.risk_flags);
+                cur.data["citations"] = json!(out.citations);
+                cur.data["replyAll"] = surface.reply_all().into();
+                cur.data["dispatchTarget"] = surface.to_target_json();
+                cur.data["provenance"]["voice"] = out.voice.unwrap_or(Value::Null);
+                Ok("Twin drafted the reply again for everyone".to_string())
+            }
+            (Err(e), _) => {
+                cur.data["holdReason"] = format!(
+                    "The reply could not be drafted again for everyone: {}",
+                    e.message
+                )
+                .into();
+                Err(e)
+            }
+            _ => {
+                cur.data["holdReason"] = REDRAFT_EMPTY.into();
+                Ok(REDRAFT_EMPTY.to_string())
+            }
+        };
+        cur.revision = id();
+        cur.updated_at = now();
+        r.put_record(&cur)?;
+        drop(r);
+        self.emit("workspace:changed");
+        result
+    }
+
+    /// Holds a pending approval again for a fresh draft: its reply-all switch would widen who
+    /// reads a reply written for one person. Nothing is sent; the drafted lines stay until the
+    /// queued `twin_redraft` job replaces them with a draft for everyone on the thread.
+    fn hold_for_fresh_draft(&self, wid: &str, cid: &str, approval_id: &str) -> Result<()> {
+        let mut r = self.repo()?;
+        let mut cur = r.record(KIND_TWIN_APPROVAL, approval_id, None, Some(wid))?;
+        if cur.data["status"].as_str().unwrap_or("pending") != "pending" {
+            return Err(WorkspaceError::new(
+                "conflict",
+                "This approval is already being dispatched or resolved.",
+            ));
+        }
+        cur.data["holdReason"] = REPLY_ALL_FRESH_DRAFT.into();
+        cur.data["redraftPending"] = true.into();
+        cur.revision = id();
+        cur.updated_at = now();
+        r.put_record(&cur)?;
+        let policy = r.policy(Some(wid), Some(cid))?;
+        r.enqueue(&new_job(
+            JOB_TWIN_REDRAFT,
+            format!("{JOB_TWIN_REDRAFT}:{approval_id}:{}", id()),
+            Some(wid.to_string()),
+            Some(cid.to_string()),
+            now(),
+            policy,
+            json!({ "approvalId": approval_id }),
+        ))?;
+        drop(r);
+        self.emit("workspace:changed");
+        Ok(())
+    }
+
     /// `twin_approval_resolve`: resolves a held `twin_approval` (`approve_send`, `draft_only`, or `dismiss`).
     /// For `approve_send`, claims the approval as `dispatching` and returns at once while the live
     /// Graph collision check and outbound POST burst finish in the background (matching `action_confirm`).
@@ -1164,7 +1310,17 @@ impl Core {
                     ));
                 }
                 let (w, c, policy) = self.connected_account_for_req(req)?;
-                let (source, stored, thread, rule, conv_id, surface, known_ids, has_local_newer) = {
+                let (
+                    source,
+                    stored,
+                    thread,
+                    rule,
+                    conv_id,
+                    surface,
+                    known_ids,
+                    has_local_newer,
+                    widened,
+                ) = {
                     let r = self.repo()?;
                     let src_id = approval.data["sourceId"]
                         .as_str()
@@ -1179,15 +1335,13 @@ impl Core {
                         approval.data["conversationId"].as_str().unwrap_or(""),
                         Some(&source),
                     );
-                    let surface = DispatchSurface::from_target_json(
-                        &approval.data["dispatchTarget"],
-                        reply_all_override,
-                    )
-                    .map(Ok)
-                    .unwrap_or_else(|| {
-                        resolve_dispatch_surface(&source)
-                            .map(|s| s.with_reply_all(reply_all_override))
-                    })?;
+                    let drafted =
+                        DispatchSurface::from_target_json(&approval.data["dispatchTarget"], None)
+                            .map(Ok)
+                            .unwrap_or_else(|| resolve_dispatch_surface(&source))?;
+                    // Drafted for the sender alone, now reply-all: its examples were 1:1.
+                    let widened = !drafted.reply_all() && reply_all_override == Some(true);
+                    let surface = drafted.with_reply_all(reply_all_override);
 
                     if !graph::permitted(&c, surface.required_capability()) {
                         return Err(WorkspaceError::new(
@@ -1274,8 +1428,19 @@ impl Core {
                         surface,
                         known_ids,
                         has_local_newer,
+                        widened,
                     )
                 };
+
+                // A draft that used none of the user's own messages carries no 1:1 text: it goes.
+                let examples = approval.data["provenance"]["voice"]["examples"].as_u64();
+                if widened && examples != Some(0) {
+                    if approval.data["redraftPending"] == true {
+                        return Err(WorkspaceError::new("conflict", REDRAFT_PENDING));
+                    }
+                    self.hold_for_fresh_draft(&w.id, &c.id, approval_id)?;
+                    return Err(WorkspaceError::new("conflict", REPLY_ALL_FRESH_DRAFT));
+                }
 
                 if matches!(
                     surface,
@@ -1768,6 +1933,7 @@ impl Core {
 
         let post_url = surface.post_url();
         let mut sent_messages = Vec::new();
+        let mail = self.mail_format(&source.data, &c.email, &[]);
         let outcome: Result<()> = async {
             for (idx, line) in messages.iter().enumerate() {
                 if idx > 0 {
@@ -1826,14 +1992,15 @@ impl Core {
                 // An outcome's reply goes out as the HTML its approval showed: the text sent,
                 // with the outcome's mention, under the anchor id drawn when it was prepared.
                 let body = match &surface {
-                    DispatchSurface::MailOutcome { mention, .. } => {
-                        surface.post_body(&crate::workspace::automations::reply_html(
+                    DispatchSurface::MailOutcome { mention, .. } => surface.post_body(
+                        &crate::workspace::automations::reply_html(
                             line,
                             mention.as_ref(),
                             approval.data["anchorId"].as_str().unwrap_or_default(),
-                        ))
-                    }
-                    _ => surface.post_body(line),
+                        ),
+                        &mail,
+                    ),
+                    _ => surface.post_body(line, &mail),
                 };
                 match self
                     .graph_reads
@@ -1920,6 +2087,13 @@ impl Core {
                         created_at: now(),
                     },
                 )?;
+                // Every line went out: the reply answers its thread, as an Inbox send does.
+                if let Err(e) = mark_thread_done(&mut r, &c, &w.id, &source.id) {
+                    log::warn!(
+                        "twin: the answered thread was not marked done: {}",
+                        e.message
+                    );
+                }
             }
             self.emit("workspace:changed");
             Ok(())
@@ -2159,15 +2333,8 @@ impl Core {
             .or_else(|| d["kbExcerpts"].as_array())
             .into_iter()
             .flatten()
-            .filter_map(|c| {
-                let path = c["path"].as_str()?.trim();
-                (!path.is_empty()).then(|| {
-                    json!({
-                        "path": path,
-                        "excerpt": c["excerpt"].as_str().unwrap_or(""),
-                    })
-                })
-            })
+            .filter_map(|c| serde_json::from_value::<StoredCitation>(c.clone()).ok())
+            .map(|c| citation_view(&c))
             .collect();
 
         let rules = load_comm_rules(&r, &w.id)?;
@@ -2278,18 +2445,26 @@ impl Core {
             }
         }
 
-        let kb_excerpts: Vec<Value> = d["sources"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|s| {
-                let label = s["title"].as_str().or_else(|| s["id"].as_str())?;
-                Some(json!({
-                    "path": label,
-                    "excerpt": s["kind"].as_str().unwrap_or("source"),
-                }))
-            })
-            .collect();
+        // A reply or post run stores its citations; an older run, or a report, lists what it read.
+        let kb_excerpts: Vec<Value> = match d["citations"].as_array() {
+            Some(cited) => cited
+                .iter()
+                .filter_map(|c| serde_json::from_value::<StoredCitation>(c.clone()).ok())
+                .map(|c| citation_view(&c))
+                .collect(),
+            None => d["sources"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| {
+                    let label = s["title"].as_str().or_else(|| s["id"].as_str())?;
+                    Some(json!({
+                        "path": label,
+                        "excerpt": s["kind"].as_str().unwrap_or("source"),
+                    }))
+                })
+                .collect(),
+        };
 
         let rule_json = d["automationId"]
             .as_str()
@@ -2507,7 +2682,8 @@ impl Core {
         let op_seed = req.operation_id.as_deref().unwrap_or(event_id);
         let op_id = deterministic_request_uuid(op_seed, 0);
         let post_url = surface.post_url();
-        let post_body = surface.post_body(&body);
+        let mail = self.mail_format(&source.data, &c.email, &[]);
+        let post_body = surface.post_body(&body, &mail);
         let resp = self
             .graph_reads
             .post(self, &c, &post_url, &post_body, &op_id, &w.id, &policy)
@@ -2525,6 +2701,7 @@ impl Core {
                 why: "Manual follow-up sent from Thread Context Inspector.".into(),
                 risk_flags: Vec::new(),
                 citations: Vec::new(),
+                voice: None,
             };
             let empty_aborted: &[String] = &[];
             write_activity_record(
@@ -4200,6 +4377,179 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inspect_lists_new_and_old_citations() {
+        let (_dir, core, _runner, graph) = test_core_with_held_approval("ap-1", "chat-1", 1000);
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/chats/chat-1/messages?$top=5&$orderby=createdDateTime%20desc",
+            json!({"value": []}),
+        );
+        {
+            let mut r = core.repo().unwrap();
+            let mut ap = r
+                .record(KIND_TWIN_APPROVAL, "ap-1", None, Some("personal"))
+                .unwrap();
+            ap.data["citations"] = json!([
+                {"source": "Q3 budget", "title": "Budget thread"},
+                {"path": "context/about-me.md", "excerpt": "Budget commitments require approval"},
+            ]);
+            r.put_record(&ap).unwrap();
+        }
+        core.request(mutation(
+            &core,
+            Operation::TwinApprovalResolve,
+            json!({"approvalId": "ap-1", "action": "approve_send"}),
+        ))
+        .await
+        .unwrap();
+        settle_approval(&core, "ap-1").await;
+        let res = core
+            .request(read(
+                Operation::TwinEventInspect,
+                json!({"eventId": "ap-1"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res["event"]["outcome"], "approved_sent");
+        assert_eq!(
+            res["kbExcerpts"],
+            json!([
+                {"source": "Q3 budget", "title": "Budget thread"},
+                {"path": "context/about-me.md", "excerpt": "Budget commitments require approval"},
+            ])
+        );
+    }
+
+    /// CR-002: the activity a resolved approval writes keeps the held reply's voice provenance.
+    #[tokio::test]
+    async fn resolved_approval_activity_keeps_voice_provenance() {
+        let voice = json!({"layers": [{"plugin": null, "name": "Reply skill (folder)", "rank": 1,
+            "parts": ["style"]}], "playbook": "close-teammates", "examples": 1, "facts": [],
+            "cut": [], "cleaned": ["em-dash"], "flagged": []});
+        let seed_voice = |core: &Core, approval_id: &str| {
+            let mut r = core.repo().unwrap();
+            let mut ap = r
+                .record(KIND_TWIN_APPROVAL, approval_id, None, Some("personal"))
+                .unwrap();
+            ap.data["provenance"] = json!({ "voice": voice });
+            r.put_record(&ap).unwrap();
+        };
+        let activity = |core: &Core, outcome: &str| -> Record {
+            core.repo()
+                .unwrap()
+                .local_records("personal", KIND_TWIN_ACTIVITY)
+                .unwrap()
+                .into_iter()
+                .find(|a| a.data["outcome"] == outcome)
+                .unwrap_or_else(|| panic!("a {outcome} activity"))
+        };
+
+        let (_dir, core, _runner, graph) = test_core_with_held_approval("ap-1", "chat-1", 1000);
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/chats/chat-1/messages?$top=5&$orderby=createdDateTime%20desc",
+            json!({"value": []}),
+        );
+        seed_voice(&core, "ap-1");
+        core.request(mutation(
+            &core,
+            Operation::TwinApprovalResolve,
+            json!({"approvalId": "ap-1", "action": "approve_send"}),
+        ))
+        .await
+        .unwrap();
+        settle_approval(&core, "ap-1").await;
+        let sent = activity(&core, "approved_sent");
+        assert_eq!(sent.data["provenance"]["voice"], voice, "{}", sent.data);
+        // The approved reply went out: its thread is marked done, as an Inbox send does.
+        let decision = core
+            .repo()
+            .unwrap()
+            .record("decision", "msg-trig-1", Some(ACCT), Some("personal"))
+            .unwrap();
+        assert_eq!(decision.data["lifecycle"], "archived");
+
+        let (_dir2, core2, _runner2, _graph2) =
+            test_core_with_held_approval("ap-draft", "chat-1", 1000);
+        seed_voice(&core2, "ap-draft");
+        core2
+            .request(mutation(
+                &core2,
+                Operation::TwinApprovalResolve,
+                json!({"approvalId": "ap-draft", "action": "draft_only"}),
+            ))
+            .await
+            .unwrap();
+        let drafted = activity(&core2, "downgraded_to_draft");
+        assert_eq!(
+            drafted.data["provenance"]["voice"], voice,
+            "{}",
+            drafted.data
+        );
+    }
+
+    /// CR-004: an automation run's inspector lists its stored citations, and an older run
+    /// without them still lists what it read.
+    #[tokio::test]
+    async fn inspect_automation_run_lists_citations_and_old_sources() {
+        let (_dir, core, _runner, _graph) = base_test_core();
+        let run = |id: &str, extra: Value| {
+            let mut data = json!({
+                "automationId": "auto-sam",
+                "automationName": "Answer Sam",
+                "trigger": {"kind": "event"},
+                "status": "ok",
+                "startedAt": 1000,
+                "output": {"title": "Answered Sam", "summaryMarkdown": "Sam asked."},
+                "sources": [{"id": "m-1", "title": "Sam Okafor", "kind": "message"}],
+            });
+            for (k, v) in extra.as_object().unwrap() {
+                data[k] = v.clone();
+            }
+            Record {
+                id: id.into(),
+                kind: "automation_run".into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "automation".into(),
+                revision: id.into(),
+                updated_at: 1000,
+                data,
+            }
+        };
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&run(
+                "run-new",
+                json!({"citations": [
+                    {"source": "Knowledge", "title": "Q3 limits"},
+                    {"path": "context/about-me.md", "excerpt": "Budget needs approval"},
+                ]}),
+            ))
+            .unwrap();
+            r.put_record(&run("run-old", json!({}))).unwrap();
+        }
+        let inspect = |id: &str| {
+            let core = core.clone();
+            let id = id.to_string();
+            async move {
+                core.request(read(Operation::TwinEventInspect, json!({"eventId": id})))
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(
+            inspect("run-new").await["kbExcerpts"],
+            json!([
+                {"source": "Knowledge", "title": "Q3 limits"},
+                {"path": "context/about-me.md", "excerpt": "Budget needs approval"},
+            ])
+        );
+        assert_eq!(
+            inspect("run-old").await["kbExcerpts"],
+            json!([{"path": "Sam Okafor", "excerpt": "message"}])
+        );
+    }
+
+    #[tokio::test]
     async fn nothing_is_sent_to_a_chat_that_left_the_workspace_sources() {
         let (_dir, core, _runner, graph) = test_core_with_held_approval("ap-1", "chat-1", 1000);
         graph.answer(
@@ -4899,6 +5249,251 @@ mod tests {
             .is_empty());
     }
 
+    /// A reply drafted for the sender alone may carry the user's 1:1 examples: switching it to
+    /// reply-all on approval holds it again for a fresh draft, and nothing is sent.
+    #[tokio::test]
+    async fn approval_switch_to_reply_all_holds_for_fresh_draft() {
+        let (_dir, core, runner, graph) = base_test_core();
+        let t0 = crate::workspace::models::now();
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&Record {
+                id: "mail-src-2".into(),
+                kind: "message".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: "mail:inbox".into(),
+                revision: "rev-mail-src-2".into(),
+                updated_at: t0 - 110,
+                data: json!({"providerId": "prov-mail-2", "channel": "mail",
+                    "conversationId": "conv-mail-2", "title": "Q3 rollout",
+                    "from": "Dana Chen", "fromAddress": "dana@example.test",
+                    "to": [{"emailAddress": {"address": "taylor@example.test"}}],
+                    "isMine": false, "at": t0 - 110, "text": "Please confirm Q3 rollout."}),
+            })
+            .unwrap();
+            r.put_record(&Record {
+                id: "ap-mail-2".into(),
+                kind: KIND_TWIN_APPROVAL.into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: id(),
+                updated_at: t0 - 100,
+                data: json!({
+                    "id": "ap-mail-2",
+                    "status": "pending",
+                    "holdReason": "Model requested human approval",
+                    "sourceId": "mail-src-2",
+                    "conversationId": "mail:conv-mail-2",
+                    "channel": "mail",
+                    "targetKind": "mail",
+                    "targetLabel": "Dana Chen",
+                    "triggerMessageId": "mail-src-2",
+                    "triggerAt": t0 - 110,
+                    "precedingThread": [],
+                    "messages": ["Confirmed for Thursday."],
+                    "draftMessages": ["Confirmed for Thursday."],
+                    "replyAll": false,
+                    "dispatchTarget": {
+                        "kind": "mail",
+                        "providerId": "prov-mail-2",
+                        "conversationId": "conv-mail-2",
+                        "replyAll": false
+                    },
+                    "createdAt": t0 - 100,
+                }),
+            })
+            .unwrap();
+        }
+        let err = core
+            .request(mutation(
+                &core,
+                Operation::TwinApprovalResolve,
+                json!({
+                    "approvalId": "ap-mail-2",
+                    "action": "approve_send",
+                    "editedMessages": ["Confirmed for Thursday."],
+                    "replyAll": true
+                }),
+            ))
+            .await
+            .expect_err("a widened reply is held, not sent");
+        assert_eq!(err.code, "conflict");
+        assert_eq!(err.message, REPLY_ALL_FRESH_DRAFT);
+        settle_approval(&core, "ap-mail-2").await;
+        assert!(core.sent_graph_posts().is_empty());
+        let held = core
+            .repo()
+            .unwrap()
+            .record(KIND_TWIN_APPROVAL, "ap-mail-2", None, Some("personal"))
+            .unwrap();
+        assert_eq!(held.data["status"], "pending");
+        assert_eq!(held.data["holdReason"], REPLY_ALL_FRESH_DRAFT);
+        assert_eq!(held.data["replyAll"], false);
+        assert_eq!(held.data["redraftPending"], true);
+        // CR-003: a fresh draft for everyone is queued, once.
+        let redrafts = |core: &Core| -> Vec<Job> {
+            core.repo()
+                .unwrap()
+                .jobs()
+                .unwrap()
+                .into_iter()
+                .filter(|j| j.kind == JOB_TWIN_REDRAFT && j.state == "queued")
+                .collect()
+        };
+        assert_eq!(redrafts(&core).len(), 1);
+        assert_eq!(redrafts(&core)[0].payload["approvalId"], "ap-mail-2");
+
+        // Approving reply-all again while it is being written queues nothing more.
+        let again = core
+            .request(mutation(
+                &core,
+                Operation::TwinApprovalResolve,
+                json!({"approvalId": "ap-mail-2", "action": "approve_send", "replyAll": true}),
+            ))
+            .await
+            .expect_err("still waiting for the fresh draft");
+        assert_eq!(again.code, "conflict");
+        assert_eq!(again.message, REDRAFT_PENDING);
+        assert_eq!(redrafts(&core).len(), 1);
+        assert!(core.sent_graph_posts().is_empty());
+
+        // The fresh draft is written for the whole audience and the approval waits for it.
+        runner.push_json(json!({
+            "decision": "send", "messages": ["Hi all, confirmed for Thursday."],
+            "confidence": 0.9, "playbookUsed": "auto", "language": "en",
+            "why": "Everyone asked.", "riskFlags": [], "citations": []
+        }));
+        let job = redrafts(&core).remove(0);
+        core.run_twin_redraft_job(&job).await.unwrap();
+        assert_eq!(runner.calls().len(), 1);
+        let held = core
+            .repo()
+            .unwrap()
+            .record(KIND_TWIN_APPROVAL, "ap-mail-2", None, Some("personal"))
+            .unwrap();
+        assert_eq!(held.data["status"], "pending");
+        assert_eq!(held.data["holdReason"], REDRAFTED_FOR_ALL);
+        assert!(held.data.get("redraftPending").is_none(), "{}", held.data);
+        assert_eq!(held.data["replyAll"], true);
+        assert_eq!(held.data["dispatchTarget"]["replyAll"], true);
+        assert_eq!(
+            held.data["messages"],
+            json!(["Hi all, confirmed for Thursday."])
+        );
+        assert_eq!(held.data["provenance"]["voice"]["examples"], 0);
+
+        // Approving reply-all now sends the fresh draft to everyone: no loop on the same hold.
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.mail_signature = "<p>&nbsp;</p><div>Alex Taylor</div>".into();
+            r.settings_update(&s).unwrap();
+        }
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-2'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft",
+            json!({"value": []}),
+        );
+        let sent = core
+            .request(mutation(
+                &core,
+                Operation::TwinApprovalResolve,
+                json!({"approvalId": "ap-mail-2", "action": "approve_send", "replyAll": true}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(sent["state"], "dispatching");
+        settle_approval(&core, "ap-mail-2").await;
+        let posts = core.sent_graph_posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].url.ends_with("/me/messages/prov-mail-2/replyAll"));
+        // Sent as Outlook HTML with the saved signature.
+        assert_eq!(
+            posts[0].body["comment"],
+            concat!(
+                r#"<div style="font-family:Aptos,Calibri,Arial,Helvetica,sans-serif;font-size:12pt;color:rgb(0,0,0)">Hi all, confirmed for Thursday.</div>"#,
+                r#"<div><br></div><div id="connect-signature"><div>Alex Taylor</div></div>"#
+            )
+        );
+    }
+
+    /// CR-003: a reply drafted with none of the user's own messages carries no 1:1 text, so its
+    /// switch to reply-all goes out at once.
+    #[tokio::test]
+    async fn reply_all_switch_of_a_draft_without_examples_sends_at_once() {
+        let (_dir, core, _runner, graph) = base_test_core();
+        let t0 = crate::workspace::models::now();
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&Record {
+                id: "mail-src-3".into(),
+                kind: "message".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: "mail:inbox".into(),
+                revision: "rev-mail-src-3".into(),
+                updated_at: t0 - 110,
+                data: json!({"providerId": "prov-mail-3", "channel": "mail",
+                    "conversationId": "conv-mail-3", "title": "Q3 rollout",
+                    "from": "Dana Chen", "fromAddress": "dana@example.test",
+                    "to": [{"emailAddress": {"address": "taylor@example.test"}}],
+                    "isMine": false, "at": t0 - 110, "text": "Please confirm Q3 rollout."}),
+            })
+            .unwrap();
+            r.put_record(&Record {
+                id: "ap-mail-3".into(),
+                kind: KIND_TWIN_APPROVAL.into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: id(),
+                updated_at: t0 - 100,
+                data: json!({
+                    "id": "ap-mail-3", "status": "pending",
+                    "holdReason": "Model requested human approval",
+                    "sourceId": "mail-src-3", "conversationId": "mail:conv-mail-3",
+                    "channel": "mail", "targetKind": "mail", "targetLabel": "Dana Chen",
+                    "triggerMessageId": "mail-src-3", "triggerAt": t0 - 110,
+                    "precedingThread": [],
+                    "messages": ["Confirmed for Thursday."],
+                    "draftMessages": ["Confirmed for Thursday."],
+                    "replyAll": false,
+                    "dispatchTarget": {"kind": "mail", "providerId": "prov-mail-3",
+                        "conversationId": "conv-mail-3", "replyAll": false},
+                    "provenance": {"voice": {"layers": [], "playbook": null, "examples": 0,
+                        "facts": [], "cut": [], "cleaned": [], "flagged": []}},
+                    "createdAt": t0 - 100,
+                }),
+            })
+            .unwrap();
+        }
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-3'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft",
+            json!({"value": []}),
+        );
+        let res = core
+            .request(mutation(
+                &core,
+                Operation::TwinApprovalResolve,
+                json!({"approvalId": "ap-mail-3", "action": "approve_send", "replyAll": true}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res["state"], "dispatching");
+        settle_approval(&core, "ap-mail-3").await;
+        let posts = core.sent_graph_posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].url.ends_with("/me/messages/prov-mail-3/replyAll"));
+        assert!(!core
+            .repo()
+            .unwrap()
+            .jobs()
+            .unwrap()
+            .iter()
+            .any(|j| j.kind == JOB_TWIN_REDRAFT));
+    }
+
     #[tokio::test]
     async fn mid_burst_inspect_mail_reply_all_since_last_seen_and_chat_voice_learn() {
         let (_dir, core, runner, graph) = base_test_core();
@@ -4936,7 +5531,7 @@ mod tests {
             })
             .unwrap();
 
-            // 2. Mail approval for replyAll override test, and the mail it answers
+            // 2. Mail approval drafted reply-all, and the mail it answers
             r.put_record(&Record {
                 id: "mail-src-1".into(),
                 kind: "message".into(),
@@ -4975,12 +5570,12 @@ mod tests {
                     "precedingThread": [],
                     "messages": ["Confirmed for Thursday."],
                     "draftMessages": ["Confirmed for Thursday."],
-                    "replyAll": false,
+                    "replyAll": true,
                     "dispatchTarget": {
                         "kind": "mail",
                         "providerId": "prov-mail-1",
                         "conversationId": "conv-mail-1",
-                        "replyAll": false
+                        "replyAll": true
                     },
                     "createdAt": t0 - 100,
                 }),
@@ -5085,7 +5680,8 @@ mod tests {
             .ends_with("/me/messages/prov-mail-1/replyAll"));
         assert_eq!(
             core.sent_graph_posts()[0].body["comment"],
-            "Hi Dana,\n\nConfirmed for Thursday."
+            crate::workspace::mail_html::compose("Hi Dana,\n\nConfirmed for Thursday.", &[], "")
+                .html
         );
 
         // since_last_seen includes the newly resolved mail activity and excludes act-halted from t0 - 120

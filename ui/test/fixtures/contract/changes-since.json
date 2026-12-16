@@ -36,6 +36,7 @@
         "syncError": null,
         "userId": "me-1"
       },
+      "features": [],
       "jobs": [
         {
           "attempts": 0,
@@ -101,6 +102,9 @@
           "skillPath": null
         }
       ],
+      "recorder": {
+        "state": "idle"
+      },
       "records": [
         {
           "connectionId": null,
@@ -176,6 +180,7 @@
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "Can you review the Q3 budget?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -208,6 +213,7 @@
             "responseSourceId": "m4",
             "snoozedUntil": null,
             "text": "Sure, which version?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -240,6 +246,7 @@
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "The one from Monday.",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -272,6 +279,7 @@
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "Any news?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -302,6 +310,7 @@
         "criticalRepeat": true,
         "focusUntil": null,
         "launchAtLogin": false,
+        "mailSignature": "",
         "meetingPopup": false,
         "meetingPopupMin": 0,
         "meetings": {
@@ -318,6 +327,19 @@
           "keepVersions": true,
           "keepVtt": true,
           "onlyAttendees": true,
+          "recording": {
+            "aec": true,
+            "both": "combined",
+            "calendar": "ask",
+            "followMute": true,
+            "keepAudio": false,
+            "live": "adaptive",
+            "liveCapable": null,
+            "otherCalls": "ask",
+            "readNames": true,
+            "remindTell": true,
+            "waitTeamsMin": 15
+          },
           "remind": true,
           "review": true,
           "root": null,
@@ -412,6 +434,7 @@
         "syncError": null,
         "userId": "me-1"
       },
+      "features": [],
       "jobs": [],
       "meetingsRoot": {
         "isDefault": true,
@@ -460,6 +483,9 @@
           "skillPath": null
         }
       ],
+      "recorder": {
+        "state": "idle"
+      },
       "records": [
         {
           "connectionId": null,
@@ -555,6 +581,7 @@
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "Can you review the Q3 budget?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -587,6 +614,7 @@
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "Sure, which version?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -619,6 +647,7 @@
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "The one from Monday.",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -649,6 +678,7 @@
         "criticalRepeat": true,
         "focusUntil": null,
         "launchAtLogin": false,
+        "mailSignature": "",
         "meetingPopup": false,
         "meetingPopupMin": 0,
         "meetings": {
@@ -665,6 +695,19 @@
           "keepVersions": true,
           "keepVtt": true,
           "onlyAttendees": true,
+          "recording": {
+            "aec": true,
+            "both": "combined",
+            "calendar": "ask",
+            "followMute": true,
+            "keepAudio": false,
+            "live": "adaptive",
+            "liveCapable": null,
+            "otherCalls": "ask",
+            "readNames": true,
+            "remindTell": true,
+            "waitTeamsMin": 15
+          },
           "remind": true,
           "review": true,
           "root": null,
@@ -757,6 +800,7 @@
       "syncError": null,
       "userId": "me-1"
     },
+    "features": [],
     "jobs": [
       {
         "attempts": 0,
@@ -823,6 +867,9 @@
         "skillPath": null
       }
     ],
+    "recorder": {
+      "state": "idle"
+    },
     "records": [
       {
         "connectionId": null,
@@ -885,6 +932,7 @@
           "responseSourceId": null,
           "snoozedUntil": null,
           "text": "Any news?",
+          "threadAnswered": false,
           "title": "Q3 budget",
           "to": [
             {
@@ -917,6 +965,7 @@
           "responseSourceId": null,
           "snoozedUntil": null,
           "text": "Can you review the Q3 budget?",
+          "threadAnswered": false,
           "title": "Q3 budget",
           "to": [
             {
@@ -949,6 +998,7 @@
           "responseSourceId": "m4",
           "snoozedUntil": null,
           "text": "Sure, which version?",
+          "threadAnswered": false,
           "title": "Q3 budget",
           "to": [
             {
@@ -981,6 +1031,7 @@
           "responseSourceId": null,
           "snoozedUntil": null,
           "text": "The one from Monday.",
+          "threadAnswered": false,
           "title": "Q3 budget",
           "to": [
             {
@@ -1023,6 +1074,7 @@
       "criticalRepeat": true,
       "focusUntil": null,
       "launchAtLogin": false,
+      "mailSignature": "",
       "meetingPopup": false,
       "meetingPopupMin": 0,
       "meetings": {
@@ -1039,6 +1091,19 @@
         "keepVersions": true,
         "keepVtt": true,
         "onlyAttendees": true,
+        "recording": {
+          "aec": true,
+          "both": "combined",
+          "calendar": "ask",
+          "followMute": true,
+          "keepAudio": false,
+          "live": "adaptive",
+          "liveCapable": null,
+          "otherCalls": "ask",
+          "readNames": true,
+          "remindTell": true,
+          "waitTeamsMin": 15
+        },
         "remind": true,
         "review": true,
         "root": null,

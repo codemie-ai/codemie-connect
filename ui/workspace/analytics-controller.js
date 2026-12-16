@@ -55,6 +55,7 @@ export function createAnalyticsController({
   let starts = 0;
   let reloading = null;
   let again = false;
+  let askedFolded = false;
 
   const save = () => savePrefs(storage, ui());
   const redraw = () => (onPage() ? render() : undefined);
@@ -88,13 +89,17 @@ export function createAnalyticsController({
     }
   }
 
-  /** Reads the summary for the filters; a later read wins over an earlier one still on its way. */
-  async function loadView() {
+  /** Reads the summary for the filters; a later read wins over an earlier one still on its way.
+   *  A `background` read (a progress step) leaves the page as it is until the answer comes, and a
+   *  failure of it keeps the summary on screen; every current read ends with the page not dimmed. */
+  async function loadView({ background = false } = {}) {
     const read = ++viewReads;
-    data.loading = true;
-    data.error = '';
-    data.errorCode = '';
-    await redraw();
+    if (!background) {
+      data.loading = true;
+      data.error = '';
+      data.errorCode = '';
+      await redraw();
+    }
     try {
       const summary = await query('analytics_view', viewRequest(ui(), now(), zone));
       if (read !== viewReads) return;
@@ -102,11 +107,11 @@ export function createAnalyticsController({
     } catch (err) {
       if (read !== viewReads) return;
       if (err?.code === 'needs_cli') data.status = { ...(data.status || {}), state: 'needs_cli' };
-      else {
+      else if (!background) {
         data.error = messageOf(err);
         data.errorCode = err?.code || '';
       }
-      data.summary = null;
+      if (!background) data.summary = null;
     }
     data.loading = false;
     await redraw();
@@ -130,21 +135,27 @@ export function createAnalyticsController({
     return redraw();
   }
 
-  /** Status, then the summary; reads asked for while one runs are folded into one more. */
-  async function reload() {
+  /** Status, then the summary; reads asked for while one runs are folded into one more. A
+   *  `background` reload (a progress step) doesn't dim the page; one asked for that is folded into
+   *  it makes the next pass asked-for. */
+  async function reload({ background = false } = {}) {
     if (reloading) {
       again = true;
+      askedFolded ||= !background;
       return reloading;
     }
     reloading = (async () => {
+      let quiet = background;
       do {
         again = false;
+        askedFolded = false;
         await readStatus();
         if (!data.status || data.status.state === 'needs_cli') {
           await redraw();
           return;
         }
-        await loadView();
+        await loadView({ background: quiet });
+        quiet = !askedFolded;
       } while (again);
     })();
     try {
@@ -216,18 +227,18 @@ export function createAnalyticsController({
       const told = asked;
       asked = null;
       if (told) toast(endedText(progress, told), progress.failedDays?.length ? 'info' : 'success');
-      return onPage() ? reload() : undefined;
+      return onPage() ? reload({ background: true }) : undefined;
     }
     if (!onPage()) return undefined;
     if (progress.done === lastDone) return redraw();
     lastDone = progress.done;
-    return reload();
+    return reload({ background: true });
   }
 
   async function openSession(id) {
     if (!id) return undefined;
     data.session = { id, loading: true, detail: null, error: '' };
-    ui().drawer = { tab: 'trace', selected: 'session', collapsed: new Set() };
+    ui().drawer = { tab: 'trace', selected: 'session', collapsed: new Set(), enter: true };
     await redraw();
     focus(['.ws-an-drawer .ws-an-close']);
     try {
@@ -389,7 +400,14 @@ export function createAnalyticsController({
 
   return {
     data, open, handle, key, reload, loadView,
-    viewData: () => ({ ...data, now: now(), zone }),
+    // The drawer slides in on the draw that follows its opening only: a draw that is skipped never
+    // reads the flag, so it waits for the next one. A chart redraw passes `consume: false`: it draws
+    // no drawer, so it must leave the flag for the render that does.
+    viewData: ({ consume = true } = {}) => {
+      const enter = !!ui().drawer?.enter;
+      if (enter && consume) ui().drawer.enter = false;
+      return { ...data, now: now(), zone, enter };
+    },
   };
 }
 

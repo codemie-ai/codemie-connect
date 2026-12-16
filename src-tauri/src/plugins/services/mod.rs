@@ -30,6 +30,7 @@ pub mod http;
 pub mod m365;
 pub mod markdown;
 pub mod notify;
+pub mod reply_context;
 pub mod scripts;
 pub mod settings;
 pub mod signin;
@@ -165,11 +166,19 @@ impl Granted {
         if m.id != id {
             return Err(format!("its manifest names it “{}”", m.id));
         }
-        let uses = m
+        let mut uses: Map<String, Value> = m
             .uses
             .into_iter()
             .filter(|(k, _)| installed.agreed.iter().any(|a| a == k))
             .collect();
+        // A withdrawn `<key>.<field>` is switched off inside `uses.<key>`.
+        for w in &installed.withdrawn {
+            if let Some((key, field)) = w.split_once('.') {
+                if let Some(Value::Object(o)) = uses.get_mut(key) {
+                    o.remove(field);
+                }
+            }
+        }
         let (namespace, owns_namespace) = resolve_namespace(paths, installed);
         Ok(Granted {
             id: id.to_string(),
@@ -267,6 +276,8 @@ pub struct Services {
     checks: Mutex<std::collections::BTreeMap<(String, String), checks::CheckDef>>,
     /// The widgets and work rows plugins give by `provide`, and which changed.
     today: Mutex<today::Provided>,
+    /// The reply-context sources plugins registered (`replyContext.provide`), by plugin.
+    reply_context: Mutex<std::collections::BTreeMap<String, reply_context::Registration>>,
     /// `ctx.profiles()`, refreshed by the plugin manager (detection is too slow for a turn).
     profiles: RwLock<Value>,
     /// Orders guarded writes (`{ifSha, createNew}`): a comparison and its write are one step.
@@ -293,6 +304,7 @@ impl Services {
             providers: Mutex::default(),
             checks: Mutex::default(),
             today: Mutex::default(),
+            reply_context: Mutex::default(),
             profiles: RwLock::new(serde_json::json!({"default": null, "profiles": []})),
             writes: Mutex::new(()),
             files: Mutex::default(),
@@ -364,6 +376,7 @@ impl Services {
         lock(&self.providers).retain(|_, p| p.plugin != id);
         lock(&self.checks).retain(|(plugin, _), _| plugin != id);
         lock(&self.today).forget(id);
+        lock(&self.reply_context).remove(id);
     }
 
     /// The grants of a loaded plugin.
@@ -443,6 +456,7 @@ impl HostServices for Services {
             }
             n if n.starts_with("deliver.") => deliver::call(self, &p, n, &args),
             n if n.starts_with("checks.") => checks::call(self, &p, n, &args),
+            n if n.starts_with("replyContext.") => reply_context::call(self, &p, n, &args),
             "echo.read" => echo_read::read(self, &p, &args),
             "echo.dictionary.add" => echo_read::dictionary_add(self, &p, at(&args, 0)),
             "shared.get" => events::shared_get(self, text(&args, 0, "a shared key")?),

@@ -191,7 +191,7 @@ impl Core {
             record_rows.retain(|c| {
                 !matches!(
                     c.kind.as_str(),
-                    "automation_state" | "twin_state" | "ai_run"
+                    "automation_state" | "twin_state" | "ai_run" | super::message_text::KIND
                 )
             });
             if record_rows.len() > MAX_RECORDS
@@ -312,6 +312,8 @@ impl Core {
         };
         let settings = self.repo()?.settings()?;
         delta["meetingsRoot"] = json!(self.shown_meetings_root(&settings.meetings));
+        delta["features"] = json!(self.features());
+        delta["recorder"] = json!(self.recorder_state());
         delta["authPending"] = self.auth_attempt.lock().await.is_some().into();
         delta["authError"] = json!(self.auth_error.lock().await.clone());
         Ok(delta)
@@ -534,6 +536,8 @@ mod tests {
             "connection",
             "available",
             "noteTemplates",
+            "features",
+            "recorder",
             "authPending",
             "scope",
         ] {
@@ -1057,6 +1061,8 @@ mod tests {
             "meetingsRoot",
             "meetingsWatch",
             "noteTemplates",
+            "features",
+            "recorder",
         ] {
             snap[field] = delta[field].clone();
         }
