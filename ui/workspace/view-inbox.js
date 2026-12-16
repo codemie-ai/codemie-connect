@@ -401,6 +401,18 @@ function twinPill(s, m) {
 
 // ---------------------------------------------------------------- reply box and drafts (DESIGN 6.4)
 
+/** Why Review & send is greyed out, with the one click that turns sending on (Microsoft asks
+ *  to approve it once). Signed out, the way back is to sign in again first. */
+function sendOffHint(s, isChat) {
+  const cap = isChat ? 'chat_send' : 'mail_send';
+  const where = isChat ? 'Teams' : 'Outlook';
+  const signedIn = s.connection?.status === 'connected';
+  const turnOn = signedIn
+    ? `<button type="button" class="ws-link" data-action="send-enable" data-cap="${cap}">Turn on sending</button>`
+    : 'Sign in to Microsoft 365 again, then turn on sending';
+  return `<span id="reply-send-off">Sending from Connect is off. ${turnOn} or reply in ${where}. Your draft stays on this device.</span>`;
+}
+
 function replyForm(s, m, zone, state) {
   const d = m.data;
   const isChat = d.channel === 'chat';
@@ -437,11 +449,12 @@ function replyForm(s, m, zone, state) {
       ${showAi ? provenanceRow(s, m, ai, ui, zone, running) : ''}
       ${todoPanel(box.text, claudeText(ai, ui), showAi ? ai.data.questions : [])}
       <div class="ws-reply-actions">
-        <span class="ws-muted ws-hint">${canSend ? 'You review every reply before it is sent.' : `Drafts stay on this device. Send from ${isChat ? 'Teams' : 'Outlook'}, or allow replies in Settings → Microsoft 365.`}</span>
+        <span class="ws-muted ws-hint">${canSend ? 'You review every reply before it is sent.' : sendOffHint(s, isChat)}</span>
         <span class="ws-actions">
           ${button('Save draft', { action: 'draft-save', attrs: { 'data-id': m.id } })}
           ${canSend ? '' : button('Copy reply', { action: 'reply-copy', iconName: 'copy', title: `Copy the reply to paste it in ${isChat ? 'Teams' : 'Outlook'}`, attrs: { 'data-id': m.id } })}
-          ${canSend ? button('Review & send', { type: 'submit', variant: 'primary', iconName: 'reply', disabled: unavailable }) : d.url ? button(isChat ? 'Reply in Teams' : 'Reply in Outlook', { action: 'source', iconName: 'external', attrs: { 'data-kind': 'message', 'data-id': m.id } }) : ''}
+          ${!canSend && d.url ? button(isChat ? 'Reply in Teams' : 'Reply in Outlook', { action: 'source', iconName: 'external', attrs: { 'data-kind': 'message', 'data-id': m.id } }) : ''}
+          ${canSend ? button('Review & send', { type: 'submit', variant: 'primary', iconName: 'reply', disabled: unavailable }) : button('Review & send', { variant: 'primary', iconName: 'reply', disabled: true, title: `Sending from Connect is off: turn on ${isChat ? 'Reply in Teams' : 'Reply in Outlook'} first`, attrs: { 'aria-describedby': 'reply-send-off' } })}
         </span>
       </div>
       ${popover}

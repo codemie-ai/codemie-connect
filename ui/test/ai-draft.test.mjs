@@ -402,6 +402,8 @@ test('without_send_permission_the_reply_can_be_copied', () => {
   const s = snapshot();
   const html = view(s);
   assert.match(html, /data-action="reply-copy"[^>]*>(?:(?!<\/button>).)*Copy reply/);
+  assert.match(html, /<button[^>]*type="button"[^>]*disabled[^>]*>(?:(?!<\/button>).)*Review &amp; send/, 'Review & send is shown greyed out');
+  assert.match(html, /data-action="send-enable" data-cap="chat_send">Turn on sending</, 'one click turns sending on');
   s.connection.enabled.push('chat_send');
   const allowed = view(s);
   assert.doesNotMatch(allowed, /data-action="reply-copy"/);

@@ -2416,6 +2416,11 @@ async function handle(action, el, ev) {
       }
       return mutate('settings_update', { capabilities: c.enabled.filter(x => x !== cap) });
     }
+    case 'send-enable': {
+      const cap = el.dataset.cap;
+      const what = cap === 'chat_send' ? 'Reply in Teams' : 'Reply in Outlook';
+      return confirmModal({ title: `Turn on ${what}?`, text: 'Microsoft will open in your browser and ask you to approve sending once. Connect still shows every reply for review before it is sent. You can turn it off in Settings → Microsoft 365.', confirm: 'Continue to Microsoft', onConfirm: () => connectMicrosoft(cap) });
+    }
     case 'sync': await mutate('sync_request'); return;
     case 'sync-days': return mutate('settings_update', { syncDays: Number(el.value) });
     case 'sync-every': return mutate('settings_update', { syncEveryMin: Number(el.value) });
