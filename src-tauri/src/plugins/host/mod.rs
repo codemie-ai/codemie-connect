@@ -1903,9 +1903,10 @@ pub(in crate::plugins) mod tests {
 
     #[tokio::test]
     async fn a_call_queued_behind_a_busy_turn_times_out_without_stopping_it() {
-        // An event's turn well within its budget, longer than a caller waits.
+        // An event's turn well within its budget (with room for a slow, busy CI machine), longer
+        // than a caller waits.
         let s = Setup::new(Limits {
-            slice: Duration::from_secs(1),
+            slice: Duration::from_secs(10),
             call: Duration::from_millis(200),
             ..Limits::default()
         });
@@ -1929,12 +1930,21 @@ pub(in crate::plugins) mod tests {
             .await
             .unwrap_err();
         assert_eq!(queued.code, ErrorCode::Timeout, "{queued}");
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        // The event's turn finished on the same thread, and the call that gave up never ran.
-        assert_eq!(
-            bounded(s.call("busy", "finished", Value::Null)).await,
-            Ok(json!(1))
-        );
+        // The event's turn finishes on the same thread: asked until it has (a call made while
+        // the turn still runs times out too), not after a fixed wait a slow machine overruns.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let finished = loop {
+            match bounded(s.call("busy", "finished", Value::Null)).await {
+                Err(e)
+                    if e.code == ErrorCode::Timeout && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                answer => break answer,
+            }
+        };
+        assert_eq!(finished, Ok(json!(1)));
+        // The call that gave up never ran.
         assert_eq!(
             bounded(s.call("busy", "ping", Value::Null)).await,
             Ok(json!(1))
