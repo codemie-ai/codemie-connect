@@ -52,8 +52,8 @@ export function readLook(doc = document) {
 }
 
 /**
- * The whole document a frame shows for `html` (native's safe HTML): its CSP, the app's font
- * and colours, Outlook's paragraph spacing, tables that scroll sideways. In the dark theme the
+ * The whole document a frame shows for `html` (native's safe HTML): its CSP, the app's font,
+ * size and colours (the sender's own sizes and fonts give way, as in the list's previews), Outlook's paragraph spacing, tables that scroll sideways. In the dark theme the
  * message's own colours give way to the app's, as Outlook's dark mode does.
  */
 export function mailDocument(html, look = {}) {
@@ -65,8 +65,9 @@ html.dark a,html.dark a *{color:${css(look.link) || '#7FB6FF'}!important}` : '';
     + `<style>${look.fontUrl ? `@font-face{font-family:Geist;src:url("${css(look.fontUrl).replace(/"/g, '')}") format('truetype');font-weight:100 900}` : ''}
 html{overflow-x:auto;overflow-y:hidden;color-scheme:${look.dark ? 'dark' : 'light'}}
 html,body{margin:0;padding:0;background:transparent;-webkit-font-smoothing:antialiased}
-body{font-family:${css(look.font) || 'Arial, Helvetica, sans-serif'};font-size:14px;line-height:22px;color:${css(look.color) || 'inherit'};overflow-wrap:anywhere}
+body{font-family:${css(look.font) || 'Arial, Helvetica, sans-serif'};font-size:12px;line-height:18px;color:${css(look.color) || 'inherit'};overflow-wrap:anywhere}
 p{margin:0}
+body :not(h1,h2,h3,h4,h5,h6,pre,code,pre *){font-size:inherit!important;line-height:inherit!important;font-family:inherit!important}
 a{color:${css(look.link) || '#007AFF'}}
 ul,ol{margin:0;padding-left:1.6em}
 blockquote{margin:4px 0;padding-left:10px;border-left:3px solid ${css(look.rule) || '#ccc'}}

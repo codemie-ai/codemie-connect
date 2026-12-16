@@ -65,6 +65,12 @@ test('the message frame draws text smoothed like the app, not heavier', () => {
   assert.match(mailDocument('<p>Hi</p>', {}), /-webkit-font-smoothing:antialiased/);
 });
 
+test('a message is drawn at the list previews\' size, whatever size and font the sender set', () => {
+  const doc = mailDocument('<div style="font-size:12pt;font-family:Aptos">Hi</div>', {});
+  assert.match(doc, /body\{[^}]*font-size:12px;line-height:18px/);
+  assert.match(doc, /body :not\(h1,h2,h3,h4,h5,h6,pre,code,pre \*\)\{font-size:inherit!important;line-height:inherit!important;font-family:inherit!important\}/);
+});
+
 test('a failed read keeps the preview with a note, and reads go a few at a time', async () => {
   const texts = {};
   const pending = [];
@@ -148,7 +154,7 @@ test('a message document carries its own CSP and keeps the app\'s look out of it
   assert.match(doc, /html class="dark"/);
   assert.match(doc, /color-scheme:dark/);
   assert.match(doc, /html\.dark body \*\{color:inherit!important/, 'the dark theme overrides the message\'s colours');
-  assert.doesNotMatch(mailDocument('<p>x</p>', { dark: false }), /!important/, 'the light theme keeps them');
+  assert.doesNotMatch(mailDocument('<p>x</p>', { dark: false }), /color:[^;}]*!important/, 'the light theme keeps them');
   // A look value can't end the style sheet or a rule.
   const hostile = mailDocument('<p>x</p>', { font: 'Arial</style><script>alert(1)</script>', color: 'red;}body{display:none' });
   assert.doesNotMatch(hostile, /<\/style><script>|display:none\}|\}body\{display/);
