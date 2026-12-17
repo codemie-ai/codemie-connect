@@ -368,7 +368,7 @@ function providerSection(s) {
   const p = s.taskProvider;
   if (!p) return '';
   const own = (s.settings.meetings || {}).taskList === 'connect' ? 'connect' : 'provider';
-  const choice = (value, label) => radio({ name: 'taskList', value, checked: own === value, label, attrs: { 'data-action': 'meetings-settings-set', 'data-key': 'taskList' } });
+  const choice = (value, label) => radio({ name: 'taskList', value, checked: own === value, label, attrs: { 'data-change': 'meetings-settings-set', 'data-key': 'taskList' } });
   // With Connect's own list chosen no read runs, so there is nothing to report.
   let status = '';
   if (own === 'provider' && p.state === 'read' && p.readAt) {

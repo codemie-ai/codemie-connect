@@ -621,6 +621,11 @@ test('tasks_tab_names_provider_and_offers_connect_list', () => {
   assert.match(provider, /type="radio"/);
   assert.match(provider, /data-key="taskList"/);
   assert.match(provider, /checked/);
+  // Radios save on change (app.js routes data-change); data-action is for clicks and skips radios.
+  for (const input of html.match(/<input[^>]*name="taskList"[^>]*>/g)) {
+    assert.match(input, /data-change="meetings-settings-set"/);
+    assert.doesNotMatch(input, /data-action=/);
+  }
 });
 
 test('shows_last_read_time_when_read', () => {
