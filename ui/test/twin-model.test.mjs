@@ -9,7 +9,7 @@ import {
   pendingApprovals, pendingApprovalsCount, interruptedApprovals, interruptedNote, commRules, matchRule, ruleForConversation,
   isReportRun, reportRuns, selectedReport, latestPinnedReports, reportCategory, reportTasks, reportLinkedEvents,
   myNames, inspectorView, autopilotArmed, conversationTarget, sameTarget, mailRecipientCount, replyAllDefault,
-  catchupSince, catchupCounts, twinInUse, approvalOutcome,
+  catchupSince, catchupCounts, twinInUse, approvalOutcome, isChannelPost,
 } from '../workspace/twin-model.js';
 import { renderThreadInspector } from '../workspace/view-reports.js';
 import { buildSnapshot } from './fixtures/workspace-fixture.mjs';
@@ -520,4 +520,11 @@ test('the Twin is in use once it has a rule, an approval or an activity', () => 
   const s = snapshot();
   s.records.push(act('a1', 'draft_saved', 60, 1795000000));
   assert.equal(twinInUse(s), true);
+});
+
+test('isChannelPost tells a Teams channel post from a group chat and from mail', () => {
+  assert.equal(isChannelPost({ source: 'channel:t1:c1:r1', data: {} }), true);
+  assert.equal(isChannelPost({ source: 'x', data: { chatKind: 'team_channel' } }), true);
+  assert.equal(isChannelPost({ source: 'group:g1', data: { chatKind: 'group' } }), false);
+  assert.equal(isChannelPost({ source: 'mail:m1', data: { channel: 'mail', fromAddress: 'a@example.com' } }), false);
 });

@@ -7,6 +7,7 @@ import { icon } from './icons.js';
 import { badge, button, toast, openModal, confirmModal, onModalClose, field, textInput, textArea, select, checkbox, controlSelector, soleMatch } from './ui.js';
 import { calendarWindow, calendarCoverage, calendarIds, calendarCatalog, calendarColors } from './calendar-model.js';
 import { active, decisions, connectionState, records, LANES, messageTitle, collapseChats, messageKey, conversation, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryJob, summaryFor } from './selectors.js';
+import { isChannelPost } from './twin-model.js';
 import { askCommitment, askCommitmentId } from './summary-state.js';
 import { dayKey, dateFromKey, lastFolder, zonedParts } from './format.js';
 import { today, drawnGrid, tileDefs } from './view-today.js';
@@ -2903,7 +2904,7 @@ async function prepareReply(id, body) {
   // A review that was prepared opens even when keeping the draft failed.
   const [saved, prepared] = await Promise.allSettled([
     mutate('draft_save', { text: body, sourceId: id, sourceRevision: m.revision }),
-    mutate('action_prepare', { kind: mail ? 'mail_reply' : 'chat_reply', sourceId: id, body, ...chosen }),
+    mutate('action_prepare', { kind: mail ? 'mail_reply' : isChannelPost(m) ? 'channel_reply' : 'chat_reply', sourceId: id, body, ...chosen }),
   ]);
   if (prepared.status === 'rejected') throw prepared.reason;
   if (saved.status === 'rejected') toast('Your reply was not kept as a draft, but its review is ready.', 'info');

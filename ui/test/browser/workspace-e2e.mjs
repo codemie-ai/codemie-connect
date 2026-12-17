@@ -478,7 +478,9 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     action_prepare: d => {
       calls.push(['action_prepare', d]);
       const m = find('message', d.sourceId);
-      if (!s.connection.enabled.includes(d.kind === 'chat_reply' ? 'chat_send' : 'mail_send')) fail('permission_required', 'Allow replies in Settings first.');
+      if (d.kind === 'channel_reply') {
+        if (!s.connection.enabled.includes('channel_send')) fail('permission_required', 'Authorize Channel.ReadBasic.All and ChannelMessage.Send in Microsoft settings, then review again.');
+      } else if (!s.connection.enabled.includes(d.kind === 'chat_reply' ? 'chat_send' : 'mail_send')) fail('permission_required', 'Allow replies in Settings first.');
       return { actionId: 'action-1', nonce: 'nonce-1', workspaceId: 'personal', account: s.connection.email, review: { title: `Reply to ${m.data.from}`, recipients: [{ emailAddress: { name: m.data.from, address: m.data.fromAddress || m.data.fromId } }], body: d.body } };
     },
     // Like native: Send claims the action and returns; it goes out in the background, and its

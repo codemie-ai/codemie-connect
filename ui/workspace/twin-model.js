@@ -235,6 +235,9 @@ function surface(message) {
   };
 }
 
+/** True for a message said in a Teams channel (the reply goes out as `channel_reply`). */
+export const isChannelPost = message => surface(message).isChannel;
+
 /** `@domain` or `*@domain` as the domain (`parse_domain_pattern`). */
 function domainOf(ref) {
   let t = lower(ref);
