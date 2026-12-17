@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Let one active task provider be selected in Settings > Tasks and feed its tasks into Today, Tasks, the Open tasks number, the menu-bar count and reminders, restoring Connect's own list when the provider is off (read path).",
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 21,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Several consumers of task records change together: the workspace tasks core (due-today reminders), the menu-bar count in the workspace module, the settings model (new active-provider choice), and the Today, Tasks and new Settings > Tasks views plus the tasks model/controller." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the task_provider module on feat/workspace-next, which is 587 commits drifted and reference-only; main has no provider selection. Turning the provider off must restore Connect's local list untouched. Score sits at M plus a bump because the acceptance cases (due today, overdue, counts, reminders, off restores local) have no test template on main: no fake provider and no provider-fed view tests." },
+    { "dimension": "file_change_estimate", "reason": "About 8-10 modified (tasks core, workspace module, settings model, Today/Tasks views, tasks model/controller, command registration, task-records and settings contract fixtures) and 2-4 new (provider-selection module, Settings > Tasks surface, fake provider, tests) across the Rust core, UI and fixture directories." },
+    { "dimension": "affected_layers", "reason": "UI, workspace Service core, persisted settings snapshot (new field and contract-fixture change) and the plugin provider through the existing tasks service arm. Calibrated against bundled L example epmcdme-10401 (provider plus configuration UI, total 22), which agrees with the L band." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: acceptance cases enumerate variant paths (due today, overdue, counts, reminders, provider off) and no test template or fake provider exists on main",
+    "Component Scope held at L: several consumers of task records change at once (Today, Tasks, counts, menu bar, reminders), already reflected in the base score and not bumped again"
+  ],
+  "split_recommendation": null
+}
