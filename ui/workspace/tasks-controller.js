@@ -30,11 +30,13 @@ export function saveTask(store, task, change = {}) {
 }
 
 /** The toast action that takes a provider change back, only while its queued entry is still
- *  waiting to be sent (`taskProvider.pendingIds`). `store` is `{ mutate, snap }`. */
+ *  waiting to be sent (`taskProvider.pendingIds`), checked again when it is clicked: a change
+ *  sent meanwhile is left alone. `store` is `{ mutate, snap }`. */
 export function providerUndo(store, task, answer) {
   const entryId = answer?.entryId;
-  if (!task?.provider || !entryId || !(store.snap()?.taskProvider?.pendingIds || []).includes(entryId)) return null;
-  return { label: 'Undo', run: () => saveTask(store, task, { withdraw: entryId }) };
+  const waiting = () => (store.snap()?.taskProvider?.pendingIds || []).includes(entryId);
+  if (!task?.provider || !entryId || !waiting()) return null;
+  return { label: 'Undo', run: () => (waiting() ? saveTask(store, task, { withdraw: entryId }) : null) };
 }
 
 /** Actions a provider task doesn't have: its owner, notes and the Archive stay with Connect's own tasks. */
@@ -278,13 +280,13 @@ export function createTasksController({
   }
 
   /** Delete, and Dismiss of a suggestion (a deleted meeting task's line is remembered natively, so
-   *  notes made again don't suggest it again). */
-  async function remove(id, done = 'Deleted') {
+   *  notes made again don't suggest it again) or of a provider task (`change`: completed there). */
+  async function remove(id, done = 'Deleted', change = { remove: true }) {
     const t = find(id);
     if (!t) throw missing();
     const landing = landingAfter(id);
     if (ui().drawer === id) ui().drawer = null;
-    const deleting = save(t, { remove: true });
+    const deleting = save(t, change);
     focus(landing);
     // Undo needs the body native kept, so this toast waits for its answer.
     const result = await deleting;
@@ -393,7 +395,8 @@ export function createTasksController({
         return undefined;
       }
       case 'task-accept-all': return acceptAll();
-      case 'task-dismiss': return remove(id, 'Dismissed');
+      // A provider task's Dismiss completes it at the provider (spec B10), never removes it.
+      case 'task-dismiss': return remove(id, 'Dismissed', find(id)?.provider ? { status: 'dismissed' } : { remove: true });
       case 'task-move': {
         const saving = move(id, el.dataset.col);
         // From a card's menu, focus follows the card to its new column (the drawer keeps its own).

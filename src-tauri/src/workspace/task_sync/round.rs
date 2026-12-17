@@ -2,7 +2,7 @@
 //! the provider's list once.
 //!
 //! [`Core::provider_round`] starts a round under the read's `seq` and `in_flight`; the round
-//! ends with [`Core::provider_answer`] (its read) or [`Core::provider_push_failed`]. A push ask
+//! ends with [`Core::provider_round_end`] (its read and the push's failure, if any). A push ask
 //! is not cut at the read's deadline, so `in_flight` stays set until it resolves and no second
 //! round sends the same entry.
 use super::derive;
@@ -20,13 +20,17 @@ use std::time::Instant;
 /// The most entries one round sends.
 const PUSH_MAX: usize = 50;
 
-/// Whether `plugin` has changes waiting to be sent: queued entries, derived creates or
-/// linked-copy edits. A round runs for them.
-pub(crate) fn push_waiting(r: &Repository, plugin: &str) -> Result<bool> {
-    Ok(!store::entries(r, plugin)?.is_empty() || derive::waiting(r, plugin)?)
+/// Whether `plugin` has changes the provider offers (`ops`) waiting to be sent: queued entries,
+/// derived creates or linked-copy edits. A round runs for them; the others are held.
+pub(crate) fn push_waiting(r: &Repository, plugin: &str, ops: &[String]) -> Result<bool> {
+    Ok(store::entries(r, plugin)?
+        .iter()
+        .any(|e| ops.contains(&e.op))
+        || derive::waiting(r, plugin, ops)?)
 }
 
-/// Runs round `seq` for `plugin`: the push, then one `list`.
+/// Runs round `seq` for `plugin`: the push, then one `list`, read even when the push failed so
+/// one failing change does not stop the provider's list from coming in.
 pub(crate) async fn run_round(core: Arc<Core>, seq: u64, plugin: String) {
     run_round_at(core, seq, plugin, now).await;
 }
@@ -44,16 +48,12 @@ where
         Ok(n) => push_entries(&core, caller.as_ref(), seq, &plugin, PUSH_MAX - n).await,
         Err(p) => Err(p),
     };
-    if let Err(p) = pushed {
-        core.provider_push_failed(seq, p, clock());
-        return;
-    }
     let ask = caller.ask_tasks(&plugin, "list", json!({}), Instant::now() + DEADLINE);
     // The host may run a started call past its deadline: the read ends at it anyway.
     let answer = tokio::time::timeout(DEADLINE, ask)
         .await
         .unwrap_or(Err(AskError::Timeout));
-    core.provider_answer(seq, answer, clock());
+    core.provider_round_end(seq, pushed.err(), answer, clock());
     derive::confirm(&core, &plugin);
 }
 
@@ -99,8 +99,10 @@ fn delete(core: &Core, plugin: &str, id: &str) -> std::result::Result<(), Proble
         .map_err(retry)
 }
 
-/// Sends up to `limit` entries in order, each marked `sent` first. An answered, refused or
-/// provider-gone entry is deleted; any other failure ends the push with the entry kept.
+/// Sends up to `limit` entries the provider offers, in order, each marked `sent` first; one whose
+/// op it does not offer is held (spec B8). An answered, refused or provider-gone entry is
+/// deleted, as is one failing at the plugin for the `TRIES_MAX`th time; any other failure ends
+/// the push with the entry kept.
 async fn push_entries(
     core: &Core,
     caller: &dyn PluginCaller,
@@ -114,7 +116,12 @@ async fn push_entries(
     let ids: Vec<String> = {
         let r = core.repo().map_err(retry)?;
         let queued = store::entries(&r, plugin).map_err(retry)?;
-        queued.into_iter().take(limit).map(|e| e.id).collect()
+        queued
+            .into_iter()
+            .filter(|e| core.provider_offers(&e.op))
+            .take(limit)
+            .map(|e| e.id)
+            .collect()
     };
     for id in ids {
         if !core.provider_may_push(seq, plugin) {
@@ -129,12 +136,15 @@ async fn push_entries(
             ask_args(&entry),
             Instant::now() + DEADLINE,
         );
+        let key = format!("e:{plugin}:{id}");
         match ask.await.map_err(|e| classify(&e)) {
-            Ok(_) => core.provider_pushed(&entry),
-            Err(Problem::Gone) => {}
+            // Gone too: its task stays hidden until the next good read (spec B4).
+            Ok(_) | Err(Problem::Gone) => core.provider_pushed(&entry),
             Err(Problem::Refused(_)) => core.provider_refused(seq, &entry),
+            Err(Problem::Failed) if core.provider_gave_up(seq, &key, &entry) => {}
             Err(p) => return Err(p),
         }
+        core.provider_tried(&key);
         delete(core, plugin, &id)?;
     }
     Ok(())
@@ -173,6 +183,8 @@ pub(super) mod tests {
     pub(in crate::workspace::task_sync) struct Script {
         replies: Mutex<HashMap<String, VecDeque<Reply>>>,
         asks: Mutex<Vec<(String, Value)>>,
+        /// The ops it registers, when not all five.
+        offered: Mutex<Option<Vec<String>>>,
     }
 
     impl Script {
@@ -200,6 +212,11 @@ pub(super) mod tests {
         pub(in crate::workspace::task_sync) fn clear(&self) {
             self.asks.lock().unwrap().clear();
         }
+
+        /// Registers only `ops` from now on.
+        pub(in crate::workspace::task_sync) fn offer(&self, ops: &[&str]) {
+            *self.offered.lock().unwrap() = Some(ops.iter().map(|o| o.to_string()).collect());
+        }
     }
 
     impl PluginCaller for Script {
@@ -214,7 +231,11 @@ pub(super) mod tests {
 
         fn task_provider(&self) -> Option<(String, Vec<String>)> {
             let ops = ["list", "create", "update", "complete", "remove"];
-            Some((PLUGIN.into(), ops.map(String::from).to_vec()))
+            let offered = self.offered.lock().unwrap().clone();
+            Some((
+                PLUGIN.into(),
+                offered.unwrap_or_else(|| ops.map(String::from).to_vec()),
+            ))
         }
 
         fn ask_tasks(
@@ -331,7 +352,11 @@ pub(super) mod tests {
 
         script.answer("update", error("plugin_error: offline: no network"));
         round(&core, 1, S).await;
-        assert_eq!(script.ops(), ["update"], "the push ends at the failure");
+        assert_eq!(
+            script.ops(),
+            ["update", "list"],
+            "the push ends at the failure, the list is still read"
+        );
         assert_eq!(entry_ids(&core), ids, "all three entries kept");
         let sync = core.provider_sync();
         assert_eq!(sync.not_before, S + 30);
@@ -341,7 +366,7 @@ pub(super) mod tests {
         script.clear();
         script.answer("update", Err(AskError::Timeout));
         round(&core, 3, S + 30).await;
-        assert_eq!(script.ops(), ["update"]);
+        assert_eq!(script.ops(), ["update", "list"]);
         assert_eq!(core.provider_sync().not_before, S + 30 + 60, "doubled");
         assert_eq!(entry_ids(&core), ids);
 
@@ -414,6 +439,8 @@ pub(super) mod tests {
             error("not_found: nothing provides “tasks:update”"),
             error("not_found: \"todo\" isn't on in Connect"),
             Err(AskError::NotLoaded),
+            error("not_found: todo has stopped"),
+            Err(AskError::Timeout),
         ]
         .into_iter()
         .enumerate()
@@ -421,7 +448,7 @@ pub(super) mod tests {
             script.clear();
             script.answer("update", failure);
             round(&core, tick as u64 + 1, now).await;
-            assert_eq!(script.ops(), ["update"], "case {tick}");
+            assert_eq!(script.ops(), ["update", "list"], "case {tick}");
             assert_eq!(entry_ids(&core), ids, "case {tick}: the entry is kept");
             let sync = core.provider_sync();
             assert!(sync.not_before > now, "case {tick}: backs off");
@@ -464,6 +491,108 @@ pub(super) mod tests {
             "a provider-coded not_found drops it"
         );
         assert_eq!(core.provider_sync().refused, None);
+    }
+
+    #[tokio::test]
+    async fn dropped_complete_stays_hidden_until_a_good_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        let req = mutation(
+            &core,
+            Operation::ProviderTask,
+            json!({"id": "t0", "status": "done"}),
+        );
+        let id = core.request(req).await.unwrap()["entryId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        script.answer("complete", error("plugin_error: not_found: gone"));
+        script.answer("list", error("plugin_error: offline: no network"));
+        round(&core, 1, S).await;
+        assert_eq!(script.ops(), ["complete", "list"]);
+        assert!(entries(&core).is_empty());
+        let answered: Vec<String> = core
+            .provider_sync()
+            .answered
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(answered, [id], "kept hidden until the next good read");
+    }
+
+    #[tokio::test]
+    async fn failing_change_skipped_after_five_tries() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        let ids = queue(&core, 2).await;
+        let mut now = S;
+        for tick in 1..=4 {
+            script.clear();
+            script.answer("update", error("plugin_error: boom"));
+            round(&core, tick, now).await;
+            assert_eq!(
+                script.ops(),
+                ["update", "list"],
+                "try {tick}: the list is still read"
+            );
+            assert_eq!(entry_ids(&core), ids, "try {tick}: kept");
+            now = core.provider_sync().not_before;
+        }
+        script.clear();
+        script.answer("update", error("plugin_error: boom"));
+        round(&core, 5, now).await;
+        assert_eq!(
+            script.ops(),
+            ["update", "update", "list"],
+            "the fifth failure skips past it"
+        );
+        assert!(entries(&core).is_empty());
+        assert_eq!(core.provider_view()["skipped"], json!({"text": "Task 0"}));
+    }
+
+    #[tokio::test]
+    async fn op_the_provider_lacks_is_held_as_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        let ids = queue(&core, 1).await;
+        script.offer(&["list", "create", "complete", "remove"]);
+        assert_eq!(
+            core.provider_round(1, S),
+            None,
+            "a held change starts no round"
+        );
+        round(&core, 60, S + 60).await;
+        assert_eq!(script.ops(), ["list"], "never asked");
+        assert_eq!(entry_ids(&core), ids, "kept");
+        assert_eq!(core.provider_sync().problem, None);
+        assert_eq!(core.provider_view()["pending"], 1);
+    }
+
+    #[tokio::test]
+    async fn settings_save_clears_token_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        queue(&core, 1).await;
+        script.answer("update", error("plugin_error: needs_token: Add a token"));
+        script.answer("list", error("plugin_error: needs_token: Add a token"));
+        round(&core, 1, S).await;
+        assert!(core.provider_sync().token_hold);
+        let req = mutation(
+            &core,
+            Operation::SettingsUpdate,
+            json!({"meetings": {"taskList": "provider"}}),
+        );
+        core.request(req).await.unwrap();
+        assert!(
+            !core.provider_sync().token_hold,
+            "a settings save clears it"
+        );
+
+        script.clear();
+        let now = core.provider_sync().not_before;
+        round(&core, 2, now).await;
+        assert_eq!(script.ops(), ["update", "list"]);
+        assert!(entries(&core).is_empty());
     }
 
     #[tokio::test]

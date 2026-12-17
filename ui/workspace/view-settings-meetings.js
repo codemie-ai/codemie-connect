@@ -372,12 +372,14 @@ function providerSection(s) {
   if (!p) return '';
   const own = (s.settings.meetings || {}).taskList === 'connect' ? 'connect' : 'provider';
   const choice = (value, label) => radio({ name: 'taskList', value, checked: own === value, label, attrs: { 'data-change': 'meetings-settings-set', 'data-key': 'taskList' } });
-  // With Connect's own list chosen no read runs, so there is nothing to report.
+  // With Connect's own list chosen no read runs, so there is nothing to report. A failed push
+  // after a good read (token, offline, slowed) leaves the list read and in use.
+  const listed = p.state === 'read' || (['token', 'offline', 'slowed'].includes(p.state) && p.inUse);
   let status = '';
-  if (own === 'provider' && p.state === 'read' && p.readAt) {
+  if (own === 'provider' && listed && p.readAt) {
     const at = zonedParts(p.readAt < 1e12 ? p.readAt * 1000 : p.readAt, s.settings.timeZone);
     status = `Read at ${pad(at.hour)}:${pad(at.minute)}`;
-  } else if (own === 'provider' && p.state === 'read') status = 'Read';
+  } else if (own === 'provider' && listed) status = 'Read';
   else if (own === 'provider' && p.state === 'pending') status = 'Connect hasn’t read your provider’s tasks yet. Connect’s own list shows meanwhile.';
   else if (own === 'provider') status = 'Connect couldn’t read your provider’s tasks. Connect’s own list shows meanwhile.';
   const lines = [];
@@ -390,6 +392,7 @@ function providerSection(s) {
     }
     if (p.pending > 0) lines.push(`${p.pending} ${p.pending === 1 ? 'change' : 'changes'} waiting to be sent`);
     if (p.refused?.text) lines.push(`${e(p.name || p.plugin)} didn't accept a change to '${e(p.refused.text)}'`);
+    if (p.skipped?.text) lines.push(`Connect stopped trying to send a change to '${e(p.skipped.text)}' to ${e(p.name || p.plugin)}`);
   }
   return card({
     title: 'Task list', iconName: 'board',

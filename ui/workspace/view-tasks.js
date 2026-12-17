@@ -173,6 +173,7 @@ function taskCard(p, r) {
         ${m ? menuItem('task-open-meeting', 'video', 'Open the meeting', { 'data-id': m.id }) : ''}
         ${m && d.quote ? menuItem('task-quote', 'quote', 'Show where it was said', { 'data-id': id }) : ''}
         <hr>${done && !r.provider ? menuItem('task-archive', 'archive', 'Archive', { 'data-id': id }) : ''}
+        ${r.provider ? menuItem('task-dismiss', 'close', 'Dismiss', { 'data-id': id }) : ''}
         ${menuItem('task-delete', 'trash', 'Delete', { 'data-id': id }, true)}
       </div></details>`;
   const quick = review ? ''

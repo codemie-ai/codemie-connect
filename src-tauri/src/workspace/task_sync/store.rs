@@ -178,6 +178,14 @@ pub(crate) fn columns(r: &Repository, plugin: &str) -> Result<Vec<Column>> {
         .collect())
 }
 
+/// Every plugin's sync periods.
+pub(crate) fn all_periods(r: &Repository) -> Result<Vec<Periods>> {
+    Ok(rows_of::<Periods>(r, "p:")?
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect())
+}
+
 pub(crate) fn periods(r: &Repository, plugin: &str) -> Result<Option<Periods>> {
     Ok(rows_of::<Periods>(r, &format!("p:{plugin}"))?
         .into_iter()

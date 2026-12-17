@@ -364,7 +364,20 @@ test('controller_sends_provider_task_changes_to_provider_task_and_never_owner_or
   await ctl.handle('task-notes', control({ id: 'p1' }, { value: 'n' }));
   await ctl.handle('task-delete', control({ id: 'p1' }));
   assert.deepEqual(calls.mutate, [['provider_task', { id: 'p1', status: 'doing' }], ['provider_task', { id: 'p1', remove: true }]]);
-  assert.ok(calls.toasts.every(t => t.action?.label === 'Undo'), 'Undo while the entry is waiting');
+  const moved = calls.toasts.find(t => t.message.startsWith('Moved'));
+  assert.equal(moved?.action?.label, 'Undo', 'Undo while the entry is waiting');
+  await moved.action.run();
+  assert.deepEqual(calls.mutate.at(-1), ['provider_task', { id: 'p1', withdraw: 'e1' }]);
   await ctl.handle('task-open', control({ id: 'p1' }));
   assert.equal(state.tasks.drawer, 'p1');
+});
+
+test('dismissing_a_provider_task_completes_it_with_undo', async () => {
+  const snapshot = buildSnapshot(NOW, { photo: false, zone: 'UTC' });
+  snapshot.taskProvider = { plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, pendingIds: ['e1'], tasks: [{ id: 'p1', text: 'Provider task', status: 'todo', owner: 'You', due: null, updatedAt: 5, provider: true }] };
+  const { ctl, calls } = harness({ snapshot, answers: { provider_task: () => ({ entryId: 'e1' }) } });
+  await ctl.handle('task-dismiss', control({ id: 'p1' }));
+  assert.deepEqual(calls.mutate, [['provider_task', { id: 'p1', status: 'dismissed' }]], 'complete, never remove');
+  const toast = calls.toasts.find(t => t.message.startsWith('Dismissed'));
+  assert.equal(toast?.action?.label, 'Undo');
 });

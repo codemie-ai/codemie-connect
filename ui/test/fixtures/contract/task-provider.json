@@ -1,6 +1,6 @@
 {
   "inUse": true,
-  "name": "todo",
+  "name": "Todo",
   "pending": 0,
   "pendingIds": [],
   "plugin": "todo",

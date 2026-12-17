@@ -656,7 +656,7 @@ const readProvider = () => JSON.parse(readFileSync(new URL('./fixtures/contract/
 test('read_provider_fixture_names_plugin_and_read_time', () => {
   const html = tasksTab(withProvider(readProvider()));
   assert.match(html, /value="provider"[^>]*checked|checked[^>]*value="provider"/);
-  assert.match(html, /todo/);
+  assert.match(html, /Todo/, 'the plugin\'s own name');
   assert.match(html, /Read at 08:00/);
 });
 
@@ -680,8 +680,25 @@ test('shows token sentence, pending count and refused change', () => {
   assert.match(html, /&lt;b&gt;x/);
   assert.doesNotMatch(html, /<b>x/);
   assert.match(html, /3 changes waiting to be sent/);
-  assert.match(html, /Todoist didn(’|')t accept a change to (’|')|'Pay(’|')|'/);
+  assert.match(html, /Todoist didn(’|'|&#39;)t accept a change to (’|'|&#39;|‘)Pay(’|'|&#39;)/);
   assert.ok(html.includes('Todoist didn’t accept a change to ‘Pay’') || html.includes("Todoist didn't accept a change to 'Pay'") || html.includes('Todoist didn’t accept a change to &#39;Pay&#39;'));
   assert.match(tasksTab(withProvider({ ...base, state: 'offline' })), /Offline/);
   assert.match(tasksTab(withProvider({ ...base, state: 'slowed', retryAt: Date.UTC(2026, 10, 18, 15, 30) / 1000 })), /Slowed/);
+});
+
+test('a failed push after a good read still shows the list as read', () => {
+  const readAt = Date.UTC(2026, 10, 18, 14, 5) / 1000;
+  const base = { plugin: 'todoist', name: 'Todoist', inUse: true, tasks: [], readAt };
+  for (const state of ['token', 'offline', 'slowed']) {
+    const html = tasksTab(withProvider({ ...base, state, syncMessage: 'Add a token' }));
+    assert.doesNotMatch(html, /couldn(’|')t read/, state);
+    assert.match(html, /Read at 14:05/, state);
+  }
+  const failed = tasksTab(withProvider({ ...base, state: 'offline', inUse: false }));
+  assert.match(failed, /Connect couldn(’|')t read your provider(’|')s tasks/, 'a failed read is not read');
+});
+
+test('shows a change Connect stopped trying to send', () => {
+  const html = tasksTab(withProvider({ plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, tasks: [], skipped: { text: 'Pay' } }));
+  assert.match(html, /Connect stopped trying to send a change to (’|'|&#39;)Pay(’|'|&#39;) to Todoist/);
 });

@@ -92,6 +92,11 @@ pub trait PluginCaller: Send + Sync {
         None
     }
 
+    /// The plugin's name as its manifest gives it, for the window.
+    fn plugin_name(&self, _plugin: &str) -> Option<String> {
+        None
+    }
+
     /// Asks `plugin`'s task provider for `tasks:{op}` by `deadline`. A plugin that isn't loaded,
     /// or while a reload is pending, answers `NotLoaded` at once.
     fn ask_tasks(

@@ -41,6 +41,11 @@ const BACKOFF_MIN: i64 = 30;
 const BACKOFF_MAX: i64 = 600;
 /// The most characters of the provider's token sentence shown, escaped.
 const SENTENCE_MAX: usize = 200;
+/// A change failing at the plugin this many times is skipped.
+const TRIES_MAX: u32 = 5;
+/// After start, how long (seconds) a chosen provider not yet registered may take to load before
+/// a sync period left open at quit is closed.
+const BOOT_GRACE: i64 = 60;
 
 /// Where the provider's list stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -98,6 +103,21 @@ pub(crate) struct ProviderList {
     /// The creates out now (`<plugin>:<recordId>`), kept when the provider changes: none is
     /// sent again while it may still run.
     creating: HashSet<String>,
+    /// The ops the registered provider offers.
+    ops: Vec<String>,
+    /// The registered provider's id and its name, as its manifest gives it.
+    name: Option<(String, String)>,
+    /// The sync periods left open at quit were settled (continued or closed).
+    booted: bool,
+    /// The first round since start.
+    boot_at: Option<i64>,
+    /// How many times each change failed at the plugin (`Problem::Failed`).
+    tries: HashMap<String, u32>,
+    /// The text of the task whose change was skipped after `TRIES_MAX` failures, until a later
+    /// good sync.
+    skipped: Option<String>,
+    /// The round that skipped it.
+    skipped_in: u64,
 }
 
 /// A provider turning on or off as the task list. [`Core::provider_round`] finds it under
@@ -111,6 +131,26 @@ pub(crate) struct Activation {
 }
 
 impl ProviderList {
+    /// Settles, once after start, the sync periods left open at quit: a provider active now
+    /// continues its own and closes the others; with Connect's own list chosen, or once a chosen
+    /// provider has not registered within `BOOT_GRACE`, all are closed. They close at the first
+    /// round, so nothing made since start falls in them (spec AC9).
+    fn boot(&mut self, active: bool, now: i64) -> Option<(i64, Option<String>)> {
+        if self.booted {
+            return None;
+        }
+        let at = *self.boot_at.get_or_insert(now);
+        let keep = if active {
+            self.plugin.clone()
+        } else if !self.chosen || now - at >= BOOT_GRACE {
+            None
+        } else {
+            return None;
+        };
+        self.booted = true;
+        Some((at, keep))
+    }
+
     /// Rows stamped with `plugin` are held (never read, sent or deleted) unless `plugin` is the
     /// registered provider and `taskList` is `provider`.
     fn held(&self, plugin: &str) -> bool {
@@ -165,6 +205,26 @@ impl ProviderList {
             self.personal,
         )
     }
+}
+
+/// The text of the task `e` changes: as the list shows it, else the change's own.
+fn task_text(tasks: &[Value], e: &Entry) -> String {
+    tasks
+        .iter()
+        .find(|t| t["id"] == e.task_id.as_str())
+        .and_then(|t| t["text"].as_str())
+        .or(e.fields.text.as_deref())
+        .unwrap_or(&e.task_id)
+        .to_string()
+}
+
+/// What one round decided under `ProviderList`, written after it is released.
+struct Turn {
+    start: Option<(u64, String)>,
+    activations: Vec<Activation>,
+    /// The sync periods left open at quit to close, at this time, except this plugin's.
+    close_open: Option<(i64, Option<String>)>,
+    changed: bool,
 }
 
 /// Why a read failed.
@@ -338,8 +398,8 @@ fn local_shown(rec: &Record, rows: &Rows, keys: &HashSet<&str>) -> bool {
     match rows.links.iter().find(|l| l.record_id == rec.id) {
         None => status_of(&rec.data) == "review" || rows.creates.contains(&rec.id),
         Some(l) if l.state == "sent" => !keys.contains(rec.id.as_str()),
-        // A refused create stays Connect's own.
-        Some(l) => l.provider_id.is_none(),
+        // A refused create stays Connect's own until a read shows its key.
+        Some(l) => l.provider_id.is_none() && !keys.contains(rec.id.as_str()),
     }
 }
 
@@ -425,34 +485,46 @@ impl Core {
         ticks: u64,
         now: i64,
     ) -> Option<(u64, String)> {
-        let (start, activations, changed) = self.provider_turn(ticks, now)?;
-        if !activations.is_empty() {
-            self.record_activations(&activations, now);
+        let turn = self.provider_turn(ticks, now)?;
+        if let Some((at, keep)) = &turn.close_open {
+            self.close_open_periods(*at, keep.as_deref());
         }
-        if changed {
+        if !turn.activations.is_empty() {
+            self.record_activations(&turn.activations, now);
+        }
+        if turn.changed {
             self.emit("workspace:changed");
         }
-        start
+        turn.start
+    }
+
+    /// The registered provider's name, looked up only when the provider is new.
+    fn provider_name(&self, provider: Option<&str>) -> Option<(String, String)> {
+        let p = provider?;
+        let known = self.provider_list().name.clone();
+        if let Some(known) = known.filter(|(id, _)| id == p) {
+            return Some(known);
+        }
+        let name = self.plugin_caller.get().and_then(|c| c.plugin_name(p));
+        Some((p.to_string(), name.unwrap_or_else(|| p.to_string())))
     }
 
     /// The locked part of [`Self::provider_round`]: the read that starts, the provider turning
-    /// off and on (in that order), and whether the window's view changed.
-    #[allow(clippy::type_complexity)]
-    fn provider_turn(
-        &self,
-        ticks: u64,
-        now: i64,
-    ) -> Option<(Option<(u64, String)>, Vec<Activation>, bool)> {
-        let provider = self
+    /// off and on (in that order), the periods left open at quit to close, and whether the
+    /// window's view changed.
+    fn provider_turn(&self, ticks: u64, now: i64) -> Option<Turn> {
+        let (provider, ops) = self
             .plugin_caller
             .get()
             .and_then(|c| c.task_provider())
-            .map(|(p, _)| p);
+            .unzip();
+        let ops = ops.unwrap_or_default();
+        let name = self.provider_name(provider.as_deref());
         let (settings, waiting) = self
             .repo()
             .and_then(|r| {
                 let waiting = match &provider {
-                    Some(p) => round::push_waiting(&r, p)?,
+                    Some(p) => round::push_waiting(&r, p, &ops)?,
                     None => false,
                 };
                 Ok((r.settings()?, waiting))
@@ -465,6 +537,7 @@ impl Core {
         let lapsed = std::mem::take(&mut l.lapsed);
         if l.plugin != provider {
             let (seq, good, not_before) = (l.seq + 1, l.good_since_start, l.not_before);
+            let (booted, boot_at) = (l.booted, l.boot_at);
             let creating = std::mem::take(&mut l.creating);
             *l = ProviderList {
                 plugin: provider.clone(),
@@ -472,13 +545,18 @@ impl Core {
                 good_since_start: good,
                 not_before,
                 creating,
+                booted,
+                boot_at,
                 ..Default::default()
             };
         }
+        l.ops = ops;
+        l.name = name;
         l.chosen = settings.meetings.task_list == "provider";
         l.personal = settings.active_workspace == "personal";
         l.zone = Some(settings.time_zone.parse().unwrap_or(chrono_tz::UTC));
         let active = l.plugin.is_some() && l.chosen;
+        let close_open = l.boot(active, now);
         let on = active && (lapsed || was != l.plugin);
         let mut activations = Vec::new();
         if let Some(plugin) = was.filter(|_| !active || on) {
@@ -507,7 +585,34 @@ impl Core {
         }
         let start = start.then(|| (l.seq, l.plugin.clone().unwrap_or_default()));
         let changed = l.shown() != before || (had_tasks && l.tasks.is_empty());
-        Some((start, activations, changed))
+        Some(Turn {
+            start,
+            activations,
+            close_open,
+            changed,
+        })
+    }
+
+    /// Closes at `at` every sync period left open, except `keep`'s.
+    fn close_open_periods(&self, at: i64, keep: Option<&str>) {
+        let written = self.repo().and_then(|mut r| {
+            let puts: Vec<Record> = store::all_periods(&r)?
+                .into_iter()
+                .filter(|p| Some(p.plugin.as_str()) != keep)
+                .filter_map(|mut p| {
+                    let open = p.periods.last_mut().filter(|x| x.to.is_none())?;
+                    open.to = Some(at.max(open.from));
+                    Some(store::periods_row(&p))
+                })
+                .collect();
+            if puts.is_empty() {
+                return Ok(());
+            }
+            r.put_bookkeeping(&puts, &[])
+        });
+        if written.is_err() {
+            log::warn!("tasks: the provider's sync periods could not be saved");
+        }
     }
 
     /// Writes the activations in one transaction. On: opens a period `{from: now}` and resets
@@ -594,39 +699,61 @@ impl Core {
     pub(in crate::workspace) fn provider_refused(&self, seq: u64, e: &Entry) {
         log::warn!("tasks: the task provider refused a change");
         let mut l = self.provider_list();
-        let listed = l.tasks.iter().find(|t| t["id"] == e.task_id.as_str());
-        let text = listed
-            .and_then(|t| t["text"].as_str())
-            .or(e.fields.text.as_deref())
-            .unwrap_or(&e.task_id)
-            .to_string();
-        l.refused = Some(text);
+        l.refused = Some(task_text(&l.tasks, e));
         l.refused_in = seq;
     }
 
-    /// The push of round `seq` failed at `now`: the round ends with no read and waits.
-    pub(in crate::workspace) fn provider_push_failed(&self, seq: u64, p: Problem, now: i64) {
-        {
-            let mut l = self.provider_list();
-            if seq != l.seq || !l.in_flight {
-                return;
-            }
-            l.in_flight = false;
-            l.failed(p, now);
-        }
-        log::warn!("tasks: changes could not be sent to the task provider");
-        self.emit("workspace:changed");
+    /// Whether the registered provider offers `op`.
+    pub(in crate::workspace) fn provider_offers(&self, op: &str) -> bool {
+        self.provider_list().ops.iter().any(|o| o == op)
     }
 
-    /// Applies the answer of read `seq` when it is the latest read started: a good answer
-    /// becomes the list, any failure clears it. Tells the window only when the list or its
-    /// state changed.
+    /// Change `key` (`e`) failed at the plugin once more: true once it has `TRIES_MAX` times,
+    /// when it is skipped and its task's text shown until a later good sync.
+    pub(in crate::workspace) fn provider_gave_up(&self, seq: u64, key: &str, e: &Entry) -> bool {
+        let mut l = self.provider_list();
+        let tries = l.tries.entry(key.into()).or_default();
+        *tries += 1;
+        if *tries < TRIES_MAX {
+            return false;
+        }
+        l.tries.remove(key);
+        l.skipped = Some(task_text(&l.tasks, e));
+        l.skipped_in = seq;
+        drop(l);
+        log::warn!("tasks: a change kept failing at the task provider and was skipped");
+        true
+    }
+
+    /// Change `key` was sent: its failures are forgotten.
+    pub(in crate::workspace) fn provider_tried(&self, key: &str) {
+        self.provider_list().tries.remove(key);
+    }
+
+    /// Applies the answer of read `seq` after a push that went well.
     pub(in crate::workspace) fn provider_answer(
         &self,
         seq: u64,
         answer: Result<Value, AskError>,
         now: i64,
     ) {
+        self.provider_round_end(seq, None, answer, now);
+    }
+
+    /// Ends round `seq` when it is the latest started: its read's answer, a good one becoming
+    /// the list and any failure clearing it, and its push's failure, if any (`pushed`), whose
+    /// wait stands after a good read. A failed read's own failure comes first. Tells the window
+    /// only when the list or its state changed.
+    pub(in crate::workspace) fn provider_round_end(
+        &self,
+        seq: u64,
+        pushed: Option<Problem>,
+        answer: Result<Value, AskError>,
+        now: i64,
+    ) {
+        if pushed.is_some() {
+            log::warn!("tasks: changes could not be sent to the task provider");
+        }
         let mut prune = None;
         let changed = {
             let mut l = self.provider_list();
@@ -639,7 +766,7 @@ impl Core {
                 l.owed = true;
                 return;
             }
-            let before = l.shown();
+            let before = (l.shown(), l.state_name());
             let zone = l.zone.unwrap_or(chrono_tz::UTC);
             let read = match answer {
                 Ok(v) => checked(&v, zone),
@@ -659,20 +786,32 @@ impl Core {
                     l.state = ReadState::Read;
                     l.read_at = Some(now);
                     l.good_since_start = true;
-                    l.backoff = 0;
-                    l.token_hold = false;
-                    l.problem = None;
                     l.answered.clear();
                     if l.refused_in != seq {
                         l.refused = None;
                     }
+                    if l.skipped_in != seq {
+                        l.skipped = None;
+                    }
+                    match pushed.clone() {
+                        Some(p) => l.failed(p, now),
+                        None => {
+                            l.backoff = 0;
+                            l.token_hold = false;
+                            l.problem = None;
+                        }
+                    }
                     changed
                 }
                 Err(why) => {
-                    match why {
-                        Failed::Oversize => l.not_before = now + OVERSIZE_WAIT,
-                        Failed::Asked(p) => l.failed(p, now),
-                        Failed::Other => {}
+                    match (why, pushed.clone()) {
+                        (Failed::Oversize, _) => l.not_before = now + OVERSIZE_WAIT,
+                        (Failed::Asked(p), _) => l.failed(p, now),
+                        (Failed::Other, Some(p)) => l.failed(p, now),
+                        (Failed::Other, None) => {}
+                    }
+                    if matches!(pushed, Some(Problem::Token(_))) {
+                        l.token_hold = true;
                     }
                     log::warn!("tasks: the provider's list could not be read");
                     let changed = !l.tasks.is_empty();
@@ -681,7 +820,7 @@ impl Core {
                     changed
                 }
             };
-            tasks_changed || l.shown() != before
+            tasks_changed || (l.shown(), l.state_name()) != before
         };
         if let Some((plugin, ids)) = prune {
             self.prune_columns(&plugin, &ids);
@@ -768,9 +907,14 @@ impl Core {
             .filter(|e| e.state == "pending")
             .map(|e| e.id.as_str())
             .collect();
+        let name = l
+            .name
+            .as_ref()
+            .filter(|(id, _)| id == plugin)
+            .map_or(plugin, |(_, n)| n.as_str());
         let mut view = json!({
             "plugin": plugin,
-            "name": plugin,
+            "name": name,
             "state": l.state_name(),
             "inUse": l.in_use(),
             "tasks": tasks,
@@ -788,6 +932,9 @@ impl Core {
         }
         if let Some(text) = &l.refused {
             view["refused"] = json!({ "text": text });
+        }
+        if let Some(text) = &l.skipped {
+            view["skipped"] = json!({ "text": text });
         }
         view
     }
@@ -887,6 +1034,10 @@ pub(super) mod tests {
         fn task_provider(&self) -> Option<(String, Vec<String>)> {
             let p = self.provider.lock().unwrap().clone();
             p.map(|p| (p, vec!["list".into()]))
+        }
+
+        fn plugin_name(&self, plugin: &str) -> Option<String> {
+            (plugin == "todo").then(|| "Todo".into())
         }
 
         fn ask_tasks(
@@ -1112,10 +1263,13 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (core, _) = setup(dir.path());
         let mut ticks = 0;
-        for failure in [
-            Err(AskError::Error("boom".into())),
-            Err(AskError::Timeout),
-            Ok(json!([{"id": "1", "text": "x".repeat(2_001)}])),
+        for (failure, state) in [
+            (Err(AskError::Error("boom".into())), "unreadable"),
+            (Err(AskError::Timeout), "offline"),
+            (
+                Ok(json!([{"id": "1", "text": "x".repeat(2_001)}])),
+                "unreadable",
+            ),
         ] {
             read(&core, ticks, T + ticks as i64, Ok(items(2)));
             assert_eq!(ids(&core), Some(vec!["t0".into(), "t1".into()]));
@@ -1128,7 +1282,7 @@ pub(super) mod tests {
             assert_eq!(core.provider_tasks(), None, "falls back in the same update");
             assert!(!core.provider_owns("t0"));
             let view = core.provider_view();
-            assert_eq!(view["state"], "unreadable");
+            assert_eq!(view["state"], state);
             assert_eq!(view["inUse"], false);
             assert_eq!(view["tasks"], json!([]));
             assert_eq!(view["readAt"], T + ticks as i64 - 60, "the last good sync");
@@ -1148,7 +1302,7 @@ pub(super) mod tests {
         core.provider_answer(b, Err(AskError::Timeout), T + 3);
         core.provider_answer(a, Ok(items(2)), T + 4);
         assert_eq!(core.provider_tasks(), None, "the list stays cleared");
-        assert_eq!(core.provider_view()["state"], "unreadable");
+        assert_eq!(core.provider_view()["state"], "offline", "no answer");
     }
 
     #[tokio::test]
@@ -1267,6 +1421,9 @@ pub(super) mod tests {
         let (seq, _) = core.provider_round(0, T).unwrap();
         assert_eq!(core.provider_view()["state"], "pending");
         core.provider_answer(seq, Err(AskError::Timeout), T);
+        assert_eq!(core.provider_view()["state"], "offline", "no answer");
+        let (seq, _) = core.provider_round(60, T + 60).unwrap();
+        core.provider_answer(seq, Err(AskError::Error("boom".into())), T + 60);
         assert_eq!(core.provider_view()["state"], "unreadable");
     }
 
@@ -1289,7 +1446,7 @@ pub(super) mod tests {
         );
         let view = core.provider_view();
         assert_eq!(view["plugin"], "todo");
-        assert_eq!(view["name"], "todo");
+        assert_eq!(view["name"], "Todo", "the plugin's own name");
         assert_eq!(view["readAt"], T);
         assert_eq!(view["state"], "read");
         assert_eq!(view["inUse"], true);
@@ -1503,6 +1660,100 @@ pub(super) mod tests {
         );
     }
 
+    fn open_period(core: &Core, from: i64) {
+        let open = Periods {
+            plugin: "todo".into(),
+            periods: vec![Period { from, to: None }],
+        };
+        put(core, &[store::periods_row(&open)]);
+    }
+
+    #[tokio::test]
+    async fn restart_with_connects_list_closes_the_open_period() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = setup(dir.path());
+        set_task_list(&core, "connect").await;
+        // Connect quit while the provider was on, and starts with its own list chosen.
+        open_period(&core, T - 100);
+        assert_eq!(core.provider_round(0, T), None);
+        let closed = Period {
+            from: T - 100,
+            to: Some(T),
+        };
+        assert_eq!(periods_of(&core, "todo"), Some(vec![closed.clone()]));
+        set_task_list(&core, "provider").await;
+        assert!(core.provider_round(1, T + 10).is_some());
+        assert_eq!(
+            periods_of(&core, "todo"),
+            Some(vec![
+                closed,
+                Period {
+                    from: T + 10,
+                    to: None
+                }
+            ]),
+            "records made meanwhile are not in a period"
+        );
+    }
+
+    #[test]
+    fn restart_without_the_provider_closes_the_open_period() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, fake) = setup(dir.path());
+        set_provider(&fake, None);
+        open_period(&core, T - 100);
+        assert_eq!(core.provider_round(0, T), None);
+        assert_eq!(core.provider_round(59, T + 59), None);
+        assert_eq!(
+            periods_of(&core, "todo"),
+            Some(vec![Period {
+                from: T - 100,
+                to: None
+            }]),
+            "the plugin may still be loading"
+        );
+        assert_eq!(core.provider_round(60, T + 60), None);
+        let closed = Period {
+            from: T - 100,
+            to: Some(T),
+        };
+        assert_eq!(
+            periods_of(&core, "todo"),
+            Some(vec![closed.clone()]),
+            "closed when Connect started"
+        );
+        set_provider(&fake, Some("todo"));
+        assert!(core.provider_round(61, T + 61).is_some());
+        assert_eq!(
+            periods_of(&core, "todo"),
+            Some(vec![
+                closed,
+                Period {
+                    from: T + 61,
+                    to: None
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn provider_loading_late_continues_the_open_period() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, fake) = setup(dir.path());
+        set_provider(&fake, None);
+        open_period(&core, T - 100);
+        assert_eq!(core.provider_round(0, T), None);
+        set_provider(&fake, Some("todo"));
+        assert!(core.provider_round(5, T + 5).is_some());
+        assert_eq!(
+            periods_of(&core, "todo"),
+            Some(vec![Period {
+                from: T - 100,
+                to: None
+            }])
+        );
+    }
+
     #[test]
     fn other_identity_rows_held() {
         let dir = tempfile::tempdir().unwrap();
@@ -1683,7 +1934,12 @@ pub(super) mod tests {
         let (seq, _) = core.provider_round(60, T + 60).unwrap();
         core.provider_refused(seq, &queued("e0", "update", "p2", Some("x")));
         let sentence = format!("Todoist <b>rejected</b> the token. {}", "x".repeat(300));
-        core.provider_push_failed(seq, Problem::Token(sentence), T + 60);
+        core.provider_round_end(
+            seq,
+            Some(Problem::Token(sentence)),
+            two("2027-01-10"),
+            T + 60,
+        );
         let view = core.provider_view();
         let mut keys: Vec<&str> = view
             .as_object()
@@ -1713,7 +1969,7 @@ pub(super) mod tests {
         assert!(message.starts_with("Todoist &lt;b&gt;rejected&lt;/b&gt; the token."));
         assert_eq!(message.chars().count(), 200);
         assert_eq!(view["retryAt"], T + 60 + 30);
-        assert_eq!(view["readAt"], T, "the last good sync");
+        assert_eq!(view["readAt"], T + 60, "the last good sync");
         assert_eq!(view["refused"], json!({"text": "Other"}));
         assert_eq!(view["pendingIds"], json!(["e1"]));
         assert!(
@@ -1726,12 +1982,17 @@ pub(super) mod tests {
         );
 
         let (seq, _) = core.provider_round(120, T + 120).unwrap();
-        core.provider_push_failed(seq, Problem::Offline, T + 120);
+        core.provider_round_end(seq, Some(Problem::Offline), two("2027-01-10"), T + 120);
         let view = core.provider_view();
         assert_eq!(view["state"], "offline");
         assert_eq!(view.get("syncMessage"), None);
         let (seq, _) = core.provider_round(240, T + 240).unwrap();
-        core.provider_push_failed(seq, Problem::RateLimited(90), T + 240);
+        core.provider_round_end(
+            seq,
+            Some(Problem::RateLimited(90)),
+            two("2027-01-10"),
+            T + 240,
+        );
         let view = core.provider_view();
         assert_eq!(view["state"], "slowed");
         assert_eq!(view["retryAt"], T + 240 + 90);

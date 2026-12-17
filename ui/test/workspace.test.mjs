@@ -2608,7 +2608,7 @@ test('provider_mode_hides_controls_and_shows_sync_line', () => {
   const b = tasksPage(s, { state: { tasks: { ...newTasksView(), drawer: 'p-today' } }, now: PROV_NOW, banners: '' });
   // Owner, notes, archive and quick add are Connect's own; status, due date and delete go to the provider.
   for (const a of ['task-owner', 'task-notes', 'task-archive', 'task-quick', 'task-new']) assert.doesNotMatch(b, new RegExp(`data-(action|change)="${a}"`), a);
-  for (const a of ['task-done', 'task-move', 'task-delete', 'task-due-pick']) assert.match(b, new RegExp(`data-action="${a}"`), a);
+  for (const a of ['task-done', 'task-move', 'task-delete', 'task-due-pick', 'task-dismiss']) assert.match(b, new RegExp(`data-action="${a}"`), a);
 });
 
 test('saveTask routes provider tasks to provider_task', async () => {
@@ -2629,7 +2629,12 @@ test('saveTask routes provider tasks to provider_task', async () => {
   assert.equal(undo.label, 'Undo');
   await undo.run();
   assert.deepEqual(calls.at(-1), ['provider_task', { id: 'p1', withdraw: 'e1' }]);
+  // Offered while waiting, clicked after it was sent: nothing is asked, no error.
+  const late = providerUndo(store, { id: 'p1', provider: true }, answer);
   snapshot.taskProvider.pendingIds = [];
+  const before = calls.length;
+  await late.run();
+  assert.equal(calls.length, before, 'a sent change is not withdrawn');
   assert.equal(providerUndo(store, { id: 'p1', provider: true }, answer), null);
   assert.equal(providerUndo(store, { id: 'c1' }, answer), null);
 });

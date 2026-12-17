@@ -4,7 +4,7 @@
 //! A task is a local record of kind [`KIND`] (`commitment`, the kind older commitments and Today's
 //! card already use) in its workspace. Its body: `{text, owner, ownerName, due, done, status, notes,
 //! meetingId, line, quote, quoteAt, speaker, confidence, order, history, sourceId, sourceRevision}`
-//! plus `doneAt`, `createdAt`, and while it is done `archivedAt` (archived by hand) and
+//! plus `doneAt`, `createdAt`, `acceptedAt` (when it left To review), and while it is done `archivedAt` (archived by hand) and
 //! `restoredAt` (back from the archive). Which done tasks are in the Archive is the window's rule
 //! (`tasks-model.js` `isArchived`). `owner` is the person's e-mail when known, otherwise free text
 //! (older commitments say `"You"`); `ownerName` is the name to show. `done` always equals
@@ -379,6 +379,9 @@ pub(crate) fn task_save(
     }
     if creating {
         body["createdAt"] = data["createdAt"].as_i64().unwrap_or(now).into();
+    } else if previous == "review" && status != "review" {
+        // Accepted from To review: a task provider on now creates it (spec AC3).
+        body["acceptedAt"] = now.into();
     }
     // Archived by hand and back from the archive (seconds): kept only while the task is done, and
     // a task that comes into Done starts without them.

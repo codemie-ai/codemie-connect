@@ -7,6 +7,7 @@ use crate::workspace::plugin_data::AskError;
 pub(crate) enum Problem {
     /// `needs_token:` the sentence to show.
     Token(String),
+    /// `offline:`, or no answer by the deadline.
     Offline,
     /// `rate_limited:<n>:` wait this many seconds (at most `WAIT_MAX`).
     RateLimited(i64),
@@ -14,8 +15,11 @@ pub(crate) enum Problem {
     Refused(String),
     /// `not_found:` the provider no longer has the record.
     Gone,
-    /// A timeout, a plugin not loaded, a host error or an uncoded error: try again later.
+    /// A plugin not loaded or a host error: try again later.
     Retry,
+    /// The plugin's own uncoded error: tried again later, and a change failing so
+    /// `TRIES_MAX` times is skipped.
+    Failed,
 }
 
 /// A `rate_limited:<n>` wait is capped at this many seconds.
@@ -26,8 +30,10 @@ const PLUGIN_ERROR: &str = "plugin_error: ";
 /// The problem an ask's error stands for. Codes count only at the start of the plugin's
 /// message, so a code quoted inside another message is not read.
 pub(crate) fn classify(e: &AskError) -> Problem {
-    let AskError::Error(msg) = e else {
-        return Problem::Retry;
+    let msg = match e {
+        AskError::Error(msg) => msg,
+        AskError::Timeout => return Problem::Offline,
+        AskError::NotLoaded => return Problem::Retry,
     };
     let Some(m) = msg.strip_prefix(PLUGIN_ERROR) else {
         return Problem::Retry;
@@ -49,7 +55,7 @@ pub(crate) fn classify(e: &AskError) -> Problem {
     } else if m.starts_with("not_found:") {
         Problem::Gone
     } else {
-        Problem::Retry
+        Problem::Failed
     }
 }
 
@@ -79,7 +85,11 @@ mod tests {
             assert_eq!(classify(&err(host)), Problem::Retry, "{host}");
         }
         assert_eq!(classify(&AskError::NotLoaded), Problem::Retry);
-        assert_eq!(classify(&AskError::Timeout), Problem::Retry);
+        assert_eq!(
+            classify(&AskError::Timeout),
+            Problem::Offline,
+            "no answer reads as offline"
+        );
         assert_eq!(
             classify(&err("plugin_error: rate_limited:9000: x")),
             Problem::RateLimited(3600)
@@ -96,6 +106,6 @@ mod tests {
             classify(&err("plugin_error: refused: no")),
             Problem::Refused("no".into())
         );
-        assert_eq!(classify(&err("plugin_error: boom")), Problem::Retry);
+        assert_eq!(classify(&err("plugin_error: boom")), Problem::Failed);
     }
 }

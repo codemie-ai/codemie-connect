@@ -138,6 +138,13 @@ impl crate::workspace::plugin_data::PluginCaller for ManagerCaller {
             .filter(|(_, ops)| ops.iter().any(|op| op == "list"))
     }
 
+    fn plugin_name(&self, plugin: &str) -> Option<String> {
+        let manager = self.0.upgrade()?;
+        let reg = Registry::load(&manager.paths).ok()?;
+        let p = reg.installed.get(plugin)?;
+        super::install::installed_manifest(&manager.paths, plugin, p).map(|m| m.name)
+    }
+
     fn ask_tasks(
         &self,
         plugin: &str,
@@ -2156,6 +2163,17 @@ mod tests {
     }
 
     use crate::workspace::plugin_data::PluginCaller;
+
+    #[test]
+    fn plugin_name_is_the_manifests() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let mut m = reply_manifest();
+        m["name"] = json!("Styler");
+        s.install("styler", "1.0.0", m, REPLY, true);
+        let c = caller(&s);
+        assert_eq!(c.plugin_name("styler").as_deref(), Some("Styler"));
+        assert_eq!(c.plugin_name("nope"), None);
+    }
 
     #[tokio::test]
     async fn not_loaded_or_reload_pending_answers_at_once() {
