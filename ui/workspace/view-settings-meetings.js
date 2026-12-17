@@ -5,7 +5,7 @@
 // escaped; the live editors are in settings-meetings-editors.js.
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
-import { badge, button, card, checkbox, emptyState, field, select, settingRow, spinner, textInput, toggle } from './ui.js';
+import { badge, button, card, checkbox, emptyState, field, radio, select, settingRow, spinner, textInput, toggle } from './ui.js';
 import { zonedParts } from './format.js';
 import { COLUMNS, COLUMN_NAMES, columnName } from './tasks-model.js';
 import { RULE_FIELDS, meetingItems, ruleMatches, ruleText, templatesOf, transcriptsAllowed, firstRule } from './meetings-model.js';
@@ -363,6 +363,24 @@ function glossaryPanel(s, { v }) {
 
 const COLUMN_TONE = { review: 'purple', todo: 'muted', doing: 'blue', waiting: 'amber', done: 'green' };
 
+/** The provider section: which list Today and Tasks use, and whether the provider was read. */
+function providerSection(s) {
+  const p = s.taskProvider;
+  if (!p) return '';
+  const own = (s.settings.meetings || {}).taskList === 'connect' ? 'connect' : 'provider';
+  const choice = (value, label) => radio({ name: 'taskList', value, checked: own === value, label, attrs: { 'data-action': 'meetings-settings-set', 'data-key': 'taskList' } });
+  let status;
+  if (p.state === 'read' && p.readAt) {
+    const at = zonedParts(p.readAt < 1e12 ? p.readAt * 1000 : p.readAt, s.settings.timeZone);
+    status = `Read at ${pad(at.hour)}:${pad(at.minute)}`;
+  } else if (p.state === 'read') status = 'Read';
+  else status = 'Connect couldn’t read your provider’s tasks. Connect’s own list shows meanwhile.';
+  return card({
+    title: 'Task list', iconName: 'board',
+    body: `${choice('provider', p.name || p.plugin)}${choice('connect', 'Connect’s own list')}<small class="ws-field-hint">${e(status)}</small>`,
+  });
+}
+
 function tasksPanel(s, { v }) {
   const m = s.settings.meetings || {};
   const review = columnName('review', s.settings);
@@ -381,7 +399,7 @@ function tasksPanel(s, { v }) {
       ${row(v, 'doneDays', { title: 'Archive done tasks after', text: 'They move to the Archive on the Tasks page and stay in the meeting’s tasks.json.', control: choose('doneDays', [[7, '7 days'], [14, '14 days'], [30, '30 days']], m.doneDays ?? 14, 'Archive done tasks after', x => `${x} days`) })}
       ${row(v, 'remind', { title: 'Remind me about tasks due today', text: 'A desktop notification at 09:00 with what you owe today.', control: set('remind', m.remind !== false, 'Remind me about tasks due today') })}`,
   });
-  return fromNotes + board;
+  return providerSection(s) + fromNotes + board;
 }
 
 // ---------------------------------------------------------------- Recording (spec §10)

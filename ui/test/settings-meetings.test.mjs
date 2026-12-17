@@ -603,3 +603,45 @@ test('the meeting popup settings save when the popup shows and send a sample', a
   await assert.rejects(broken.ctl.handle('meetings-settings-popup-preview', control()), /didn’t open/);
   assert.deepEqual(broken.calls.toasts, []);
 });
+
+// ---- the task provider section in Settings › Tasks
+const withProvider = (taskProvider, taskList) => {
+  const s = snapshot();
+  s.taskProvider = taskProvider;
+  if (taskList) s.settings.meetings.taskList = taskList;
+  return s;
+};
+const tasksTab = s => meetingsSettingsPanel('meetings-tasks', s, { v: newMeetingsSettingsView(), auth: {}, now: NOW });
+
+test('tasks_tab_names_provider_and_offers_connect_list', () => {
+  const html = tasksTab(withProvider({ plugin: 'todoist', name: 'todoist', state: 'read', inUse: true, tasks: [] }));
+  assert.match(html, /todoist/);
+  assert.match(html, /Connect(’|')s own list/);
+  const provider = html.match(/<input[^>]*value="provider"[^>]*>/)[0];
+  assert.match(provider, /type="radio"/);
+  assert.match(provider, /data-key="taskList"/);
+  assert.match(provider, /checked/);
+});
+
+test('shows_last_read_time_when_read', () => {
+  const html = tasksTab(withProvider({ plugin: 'todoist', name: 'todoist', state: 'read', readAt: Date.UTC(2026, 10, 18, 14, 5) / 1000, inUse: true, tasks: [] }));
+  assert.match(html, /Read at 14:05/);
+});
+
+test('shows_could_not_be_read_when_unreadable_without_no_tasks_or_raw_error', () => {
+  const html = tasksTab(withProvider({ state: 'unreadable', plugin: 'todoist', name: 'todoist', tasks: [] }));
+  assert.match(html, /Connect couldn(’|')t read your provider(’|')s tasks/);
+  assert.doesNotMatch(html, /No tasks/);
+  assert.doesNotMatch(html, /error/i);
+});
+
+test('no_section_without_provider', () => {
+  const html = tasksTab(withProvider(null));
+  assert.doesNotMatch(html, /data-key="taskList"/);
+});
+
+test('choosing_connect_sends_taskList_connect', async () => {
+  const h = harness({ s: withProvider({ plugin: 'todoist', name: 'todoist', state: 'read', inUse: true, tasks: [] }), tab: 'meetings-tasks' });
+  await h.ctl.handle('meetings-settings-set', control({ key: 'taskList' }, { type: 'radio', checked: true, value: 'connect' }));
+  assert.deepEqual(h.calls.mutate.at(-1), ['settings_update', { meetings: { taskList: 'connect' } }]);
+});
