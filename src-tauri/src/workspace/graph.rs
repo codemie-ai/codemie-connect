@@ -45,6 +45,11 @@ const CHANNEL_DISCOVERY_RETRY: i64 = 1800;
 /// Seconds a stored Teams channel catalog resolves name rules, plain names and team-only
 /// entries before a sync round lists the channels again.
 const CHANNEL_CATALOG_MAX_AGE: i64 = 1800;
+/// Whether a reply moves its channel root's `lastModifiedDateTime` (spec Open risk 1, not yet
+/// checked against a tenant). While false the period read does not trust it and keeps visiting
+/// older roots until its call budget is spent. Flip only after a recorded read-only run shows
+/// that replies bump the root.
+const ROOT_BUMPED_BY_REPLY: bool = false;
 const CHAT_DISCOVERY: &str =
     "/me/chats?$top=50&$orderby=lastMessagePreview/createdDateTime%20desc&$expand=lastMessagePreview";
 const CHAT_MEMBERS: &str =
@@ -1222,6 +1227,155 @@ impl Core {
         }
         out.sort_by_key(|m| timestamp(m["createdDateTime"].as_str().unwrap_or("")));
         Ok((out, url.is_some()))
+    }
+
+    /// One Teams channel's messages written since `since`, oldest first: roots and replies, each
+    /// with `replyToId` (the root's id on a reply). A root written before the period that got a
+    /// reply inside it comes along with `"context": true`. Roots are read newest first, 50 a
+    /// page, with one replies read per visited root; at most `max_calls` reads and the newest
+    /// `max_messages` messages. The second value says why the read stopped early: `"calls"` when
+    /// roots were left unvisited, `"cap"` when older messages were dropped. System events and
+    /// deleted messages are left out. Nothing is stored.
+    // The automation conversation reader calls it (plan task 8).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(in crate::workspace) async fn channel_messages_since(
+        &self,
+        c: &Connection,
+        team: &str,
+        channel: &str,
+        since: i64,
+        max_calls: usize,
+        max_messages: usize,
+    ) -> Result<(Vec<Value>, Option<&'static str>)> {
+        self.channel_messages_in_period(
+            c,
+            team,
+            channel,
+            since,
+            max_calls,
+            max_messages,
+            ROOT_BUMPED_BY_REPLY,
+        )
+        .await
+    }
+
+    /// [`Core::channel_messages_since`] with the bump assumption passed in. With `root_bumped`
+    /// only roots modified in the period are visited and paging stops at a page without one;
+    /// without it every root is visited until the budget is spent.
+    #[allow(clippy::too_many_arguments)]
+    async fn channel_messages_in_period(
+        &self,
+        c: &Connection,
+        team: &str,
+        channel: &str,
+        since: i64,
+        max_calls: usize,
+        max_messages: usize,
+        root_bumped: bool,
+    ) -> Result<(Vec<Value>, Option<&'static str>)> {
+        let written = |m: &Value| timestamp(m["createdDateTime"].as_str().unwrap_or(""));
+        let kept = |m: &Value| {
+            m["messageType"].as_str().unwrap_or("message") == "message"
+                && m["deletedDateTime"].is_null()
+        };
+        let mut url = Some(endpoint(&format!(
+            "/teams/{}/channels/{}/messages?$top=50",
+            segment(team),
+            segment(channel)
+        )));
+        let mut calls = 0;
+        let mut stopped = None;
+        let mut out: Vec<Value> = Vec::new();
+        while let Some(next) = url.take() {
+            if calls == max_calls {
+                stopped = Some("calls");
+                break;
+            }
+            validate_graph_url(&next)?;
+            calls += 1;
+            let page = self.graph_reads.get(self, c, &next).await?;
+            let roots = page["value"].as_array().ok_or_else(|| {
+                WorkspaceError::new("provider", "Microsoft returned an incomplete Teams page.")
+            })?;
+            let mut recent_root = false;
+            for root in roots {
+                if root["messageType"].as_str().unwrap_or("message") != "message" {
+                    continue;
+                }
+                let Some(root_id) = root["id"].as_str().filter(|id| !id.is_empty()) else {
+                    continue;
+                };
+                let modified = timestamp(
+                    root["lastModifiedDateTime"]
+                        .as_str()
+                        .or(root["createdDateTime"].as_str())
+                        .unwrap_or(""),
+                );
+                let recent = modified >= since || written(root) >= since;
+                recent_root |= recent;
+                let mut replies = Vec::new();
+                if (recent || !root_bumped) && stopped.is_none() {
+                    if calls == max_calls {
+                        stopped = Some("calls");
+                    } else {
+                        let replies_url = endpoint(&format!(
+                            "/teams/{}/channels/{}/messages/{}/replies?$top=50",
+                            segment(team),
+                            segment(channel),
+                            segment(root_id)
+                        ));
+                        validate_graph_url(&replies_url)?;
+                        calls += 1;
+                        let page = self.graph_reads.get(self, c, &replies_url).await?;
+                        replies = page["value"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|r| kept(r) && written(r) >= since)
+                            .cloned()
+                            .map(|mut r| {
+                                r["replyToId"] = json!(root_id);
+                                r
+                            })
+                            .collect();
+                    }
+                }
+                if kept(root) && (written(root) >= since || !replies.is_empty()) {
+                    let mut root = root.clone();
+                    if written(&root) < since {
+                        root["context"] = json!(true);
+                    }
+                    out.push(root);
+                }
+                out.extend(replies);
+            }
+            if stopped.is_some() || (root_bumped && !recent_root) {
+                break;
+            }
+            url = page["@odata.nextLink"].as_str().map(String::from);
+        }
+        out.sort_by_key(written);
+        let in_period = out.iter().filter(|m| m["context"] != json!(true)).count();
+        if in_period > max_messages {
+            let mut drop = in_period - max_messages;
+            out.retain(|m| {
+                if drop == 0 || m["context"] == json!(true) {
+                    return true;
+                }
+                drop -= 1;
+                false
+            });
+            let answered: std::collections::HashSet<String> = out
+                .iter()
+                .filter_map(|m| m["replyToId"].as_str().map(String::from))
+                .collect();
+            out.retain(|m| {
+                m["context"] != json!(true)
+                    || m["id"].as_str().is_some_and(|id| answered.contains(id))
+            });
+            stopped = stopped.or(Some("cap"));
+        }
+        Ok((out, stopped))
     }
 
     /// Finds the account's Teams channels for a sync round that has none: at once on a manual
@@ -4737,5 +4891,203 @@ mod tests {
         core.channels_to_watch(&c, false).await.unwrap();
         assert_eq!(joined_calls(&fake_graph), 2);
         assert_eq!(notifications(&core).len(), 1);
+    }
+
+    const PERIOD_START: i64 = 1_796_000_000;
+
+    fn at(offset: i64) -> String {
+        rfc3339(PERIOD_START + offset).unwrap()
+    }
+
+    fn period_root(id: &str, created: i64, modified: i64) -> Value {
+        json!({"id": id, "messageType": "message", "replyToId": null,
+            "createdDateTime": at(created), "lastModifiedDateTime": at(modified),
+            "body": {"content": id}})
+    }
+
+    fn period_reply(id: &str, root: &str, created: i64) -> Value {
+        json!({"id": id, "messageType": "message", "replyToId": root,
+            "createdDateTime": at(created), "lastModifiedDateTime": at(created),
+            "body": {"content": id}})
+    }
+
+    fn roots_page_url(page: usize) -> String {
+        if page == 1 {
+            endpoint("/teams/T/channels/C/messages?$top=50")
+        } else {
+            endpoint(&format!(
+                "/teams/T/channels/C/messages?$top=50&$skiptoken=p{page}"
+            ))
+        }
+    }
+
+    fn replies_page_url(root: &str) -> String {
+        endpoint(&format!(
+            "/teams/T/channels/C/messages/{root}/replies?$top=50"
+        ))
+    }
+
+    fn roots_page(page: usize, roots: Vec<Value>, more: bool) -> Value {
+        let mut v = json!({ "value": roots });
+        if more {
+            v["@odata.nextLink"] = json!(roots_page_url(page + 1));
+        }
+        v
+    }
+
+    fn ids(messages: &[Value]) -> Vec<String> {
+        messages
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn channel_period_old_root_with_a_new_reply_comes_as_context_with_the_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake.answer(
+            &roots_page_url(1),
+            roots_page(
+                1,
+                vec![period_root("new", 100, 100), period_root("old", -500, -500)],
+                false,
+            ),
+        );
+        fake.answer(&replies_page_url("new"), json!({"value": []}));
+        fake.answer(
+            &replies_page_url("old"),
+            json!({"value": [period_reply("late", "old", 200), period_reply("early", "old", -400),
+                json!({"id": "sys", "messageType": "systemEventMessage",
+                    "createdDateTime": at(300), "lastModifiedDateTime": at(300)})]}),
+        );
+        let (core, c) = catalog_core(dir.path(), fake.clone());
+        let (messages, stopped) = core
+            .channel_messages_since(&c, "T", "C", PERIOD_START, 40, 300)
+            .await
+            .unwrap();
+        assert_eq!(ids(&messages), vec!["old", "new", "late"]);
+        assert_eq!(messages[0]["context"], json!(true));
+        assert!(messages[1].get("context").is_none());
+        assert_eq!(messages[2]["replyToId"], json!("old"));
+        assert!(messages[1]["replyToId"].is_null());
+        assert_eq!(stopped, None);
+        assert_eq!(
+            fake.calls(),
+            vec![
+                roots_page_url(1),
+                replies_page_url("new"),
+                replies_page_url("old")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn channel_period_trusting_the_bump_stops_at_a_page_with_no_recent_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake.answer(
+            &roots_page_url(1),
+            roots_page(1, vec![period_root("a", 10, 10)], true),
+        );
+        fake.answer(
+            &roots_page_url(2),
+            roots_page(2, vec![period_root("b", -900, -800)], true),
+        );
+        fake.answer(
+            &roots_page_url(3),
+            roots_page(3, vec![period_root("c", -2000, -2000)], false),
+        );
+        fake.answer(&replies_page_url("a"), json!({"value": []}));
+        let (core, c) = catalog_core(dir.path(), fake.clone());
+        let (messages, stopped) = core
+            .channel_messages_in_period(&c, "T", "C", PERIOD_START, 40, 300, true)
+            .await
+            .unwrap();
+        assert_eq!(ids(&messages), vec!["a"]);
+        assert_eq!(stopped, None);
+        assert_eq!(
+            fake.calls(),
+            vec![roots_page_url(1), replies_page_url("a"), roots_page_url(2)]
+        );
+    }
+
+    #[tokio::test]
+    async fn channel_period_without_the_bump_finds_a_reply_on_an_unbumped_root_and_spends_the_budget(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        let roots: Vec<Value> = (0..50)
+            .map(|i| period_root(&format!("r{i}"), -1000 - i, -1000 - i))
+            .collect();
+        fake.answer(&roots_page_url(1), roots_page(1, roots, true));
+        for i in 0..50 {
+            fake.answer(&replies_page_url(&format!("r{i}")), json!({"value": []}));
+        }
+        fake.answer(
+            &replies_page_url("r9"),
+            json!({"value": [period_reply("fresh", "r9", 50)]}),
+        );
+        let (core, c) = catalog_core(dir.path(), fake.clone());
+        let (messages, stopped) = core
+            .channel_messages_since(&c, "T", "C", PERIOD_START, 40, 300)
+            .await
+            .unwrap();
+        assert_eq!(ids(&messages), vec!["r9", "fresh"]);
+        assert_eq!(messages[0]["context"], json!(true));
+        assert_eq!(stopped, Some("calls"));
+        assert_eq!(fake.calls().len(), 40);
+    }
+
+    #[tokio::test]
+    async fn channel_period_sixty_active_roots_stop_at_exactly_forty_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        let roots = |range: std::ops::Range<i64>| -> Vec<Value> {
+            range
+                .map(|i| period_root(&format!("a{i}"), 1000 - i, 1000 - i))
+                .collect()
+        };
+        fake.answer(&roots_page_url(1), roots_page(1, roots(0..50), true));
+        fake.answer(&roots_page_url(2), roots_page(2, roots(50..60), false));
+        for i in 0..60 {
+            fake.answer(&replies_page_url(&format!("a{i}")), json!({"value": []}));
+        }
+        let (core, c) = catalog_core(dir.path(), fake.clone());
+        let (messages, stopped) = core
+            .channel_messages_since(&c, "T", "C", PERIOD_START, 40, 300)
+            .await
+            .unwrap();
+        assert_eq!(stopped, Some("calls"));
+        assert_eq!(fake.calls().len(), 40);
+        assert_eq!(messages.len(), 50);
+    }
+
+    #[tokio::test]
+    async fn channel_period_keeps_the_newest_three_hundred_of_three_hundred_fifty() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        // 7 roots with 49 replies each: 350 messages, created one second apart.
+        let roots: Vec<Value> = (0..7)
+            .rev()
+            .map(|r| period_root(&format!("t{r}"), r * 50, r * 50 + 49))
+            .collect();
+        fake.answer(&roots_page_url(1), roots_page(1, roots, false));
+        for r in 0..7 {
+            let root = format!("t{r}");
+            let replies: Vec<Value> = (1..50)
+                .map(|k| period_reply(&format!("t{r}-{k}"), &root, r * 50 + k))
+                .collect();
+            fake.answer(&replies_page_url(&root), json!({ "value": replies }));
+        }
+        let (core, c) = catalog_core(dir.path(), fake.clone());
+        let (messages, stopped) = core
+            .channel_messages_since(&c, "T", "C", PERIOD_START, 40, 300)
+            .await
+            .unwrap();
+        assert_eq!(stopped, Some("cap"));
+        assert_eq!(messages.len(), 300);
+        assert_eq!(messages[0]["id"], json!("t1"));
+        assert_eq!(messages[299]["id"], json!("t6-49"));
     }
 }
