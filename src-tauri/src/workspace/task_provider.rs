@@ -5,18 +5,21 @@
 //! The background round calls [`Core::maybe_read_provider`]: [`Core::provider_round`] decides
 //! whether a read starts, the ask is spawned, and [`Core::provider_answer`] applies its answer
 //! only when it belongs to the latest read started.
+use super::mail_html::escape;
 use super::models::now;
+use super::models::Record;
 use super::plugin_data::AskError;
 use super::repository::Repository;
+use super::task_sync::derive;
 use super::task_sync::problems::{classify, Problem};
 use super::task_sync::round;
-use super::task_sync::store::{self, Entry, Period, Periods, Sent};
+use super::task_sync::store::{self, Column, Entry, Link, Period, Periods, Sent};
 use super::tasks::status_of;
 use super::Core;
 use chrono::Datelike;
 use chrono_tz::Tz;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
@@ -36,6 +39,8 @@ const DUE_YEAR_MIN: i32 = 2000;
 /// The first wait after a failed round (seconds), doubling each failure up to `BACKOFF_MAX`.
 const BACKOFF_MIN: i64 = 30;
 const BACKOFF_MAX: i64 = 600;
+/// The most characters of the provider's token sentence shown, escaped.
+const SENTENCE_MAX: usize = 200;
 
 /// Where the provider's list stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -135,6 +140,20 @@ impl ProviderList {
     /// The list is chosen and read, whichever workspace is active.
     fn read(&self) -> bool {
         self.plugin.is_some() && self.chosen && self.state == ReadState::Read
+    }
+
+    /// Settings › Tasks' reason: a failure's kind before the read's state; a failed push after
+    /// a good read is `slowed`.
+    fn state_name(&self) -> &'static str {
+        match (&self.problem, self.state) {
+            (Some(Problem::Token(_)), _) => "token",
+            (Some(Problem::Offline), _) => "offline",
+            (Some(Problem::RateLimited(_)), _) => "slowed",
+            (_, ReadState::Pending) => "pending",
+            (Some(_), ReadState::Read) => "slowed",
+            (None, ReadState::Read) => "read",
+            (_, ReadState::Unreadable) => "unreadable",
+        }
     }
 
     /// What the window sees of the list, apart from its tasks and time.
@@ -255,6 +274,130 @@ fn reset_links(r: &Repository, plugin: &str) -> super::models::Result<Vec<super:
             Some(store::link_row(&link))
         })
         .collect())
+}
+
+/// The sync rows the shown list is composed from, read before `ProviderList` is taken.
+#[derive(Default)]
+struct Rows {
+    /// The plugin's queued entries, oldest first.
+    entries: Vec<Entry>,
+    columns: Vec<Column>,
+    links: Vec<Link>,
+    /// The personal tasks.
+    records: Vec<Record>,
+    /// The records waiting to be created.
+    creates: HashSet<String>,
+    /// Every queued entry (held ones too) and every derived create, resend and linked edit.
+    pending: usize,
+}
+
+fn sync_rows(r: &Repository, plugin: &str) -> super::models::Result<Rows> {
+    let links = store::links(r, plugin)?;
+    let records = derive::personal_records(r)?;
+    let periods = derive::periods_of(r, plugin)?;
+    let creates: HashSet<String> = derive::creates(&records, &links, &periods)
+        .into_iter()
+        .map(|x| x.id)
+        .collect();
+    let pending = store::all_entries(r)?.len()
+        + creates.len()
+        + derive::resends(&records, &links).len()
+        + derive::linked_edits(&records, &links).len();
+    Ok(Rows {
+        entries: store::entries(r, plugin)?,
+        columns: store::columns(r, plugin)?,
+        links,
+        records,
+        creates,
+        pending,
+    })
+}
+
+/// Lays an entry's fields over a provider task (an empty due clears it); false when it hides
+/// the task (complete or remove).
+fn overlay(task: &mut Value, e: &Entry) -> bool {
+    if matches!(e.op.as_str(), "complete" | "remove") {
+        return false;
+    }
+    if let Some(text) = &e.fields.text {
+        task["text"] = json!(text);
+    }
+    if let Some(due) = &e.fields.due {
+        task["due"] = if due.is_empty() {
+            Value::Null
+        } else {
+            json!(due)
+        };
+    }
+    true
+}
+
+/// Whether a personal record shows beside the provider's tasks: To review, waiting to be
+/// created, or sent and not yet in the list. A linked copy is left out.
+fn local_shown(rec: &Record, rows: &Rows, keys: &HashSet<&str>) -> bool {
+    match rows.links.iter().find(|l| l.record_id == rec.id) {
+        None => status_of(&rec.data) == "review" || rows.creates.contains(&rec.id),
+        Some(l) if l.state == "sent" => !keys.contains(rec.id.as_str()),
+        // A refused create stays Connect's own.
+        Some(l) => l.provider_id.is_none(),
+    }
+}
+
+/// The shown list: the provider's tasks with the answered and queued entries laid over them
+/// and their columns applied, then the personal records the list does not carry.
+fn compose(tasks: &[Value], answered: &[Entry], rows: &Rows) -> Vec<Value> {
+    let columns: HashMap<&str, &str> = rows
+        .columns
+        .iter()
+        .map(|c| (c.provider_id.as_str(), c.status.as_str()))
+        .collect();
+    let mut shown: Vec<Value> = tasks
+        .iter()
+        .filter_map(|t| {
+            let id = t["id"].as_str()?;
+            let mut t = t.clone();
+            for e in answered.iter().chain(&rows.entries) {
+                if e.task_id == id && !overlay(&mut t, e) {
+                    return None;
+                }
+            }
+            if let Some(status) = columns.get(id) {
+                t["status"] = json!(status);
+            }
+            t["provider"] = json!(true);
+            Some(t)
+        })
+        .collect();
+    let keys: HashSet<&str> = tasks.iter().filter_map(|t| t["key"].as_str()).collect();
+    shown.extend(
+        rows.records
+            .iter()
+            .filter(|rec| local_shown(rec, rows, &keys))
+            .map(|rec| {
+                let mut t = rec.data.clone();
+                t["id"] = json!(rec.id);
+                t["provider"] = json!(false);
+                t
+            }),
+    );
+    shown
+}
+
+/// The provider's token sentence, escaped, at most `SENTENCE_MAX` characters and never cut
+/// inside an escape.
+fn sentence(s: &str) -> String {
+    let mut out = String::new();
+    let mut n = 0;
+    for c in s.chars() {
+        let piece = escape(c.encode_utf8(&mut [0; 4]));
+        let len = piece.chars().count();
+        if n + len > SENTENCE_MAX {
+            break;
+        }
+        n += len;
+        out.push_str(&piece);
+    }
+    out
 }
 
 impl Core {
@@ -484,6 +627,7 @@ impl Core {
         answer: Result<Value, AskError>,
         now: i64,
     ) {
+        let mut prune = None;
         let changed = {
             let mut l = self.provider_list();
             if seq != l.seq || !l.in_flight {
@@ -504,6 +648,13 @@ impl Core {
             let tasks_changed = match read {
                 Ok(tasks) => {
                     let changed = tasks != l.tasks;
+                    if let Some(p) = l.plugin.clone().filter(|p| !l.held(p)) {
+                        let ids: HashSet<String> = tasks
+                            .iter()
+                            .filter_map(|t| t["id"].as_str().map(String::from))
+                            .collect();
+                        prune = Some((p, ids));
+                    }
                     l.tasks = tasks;
                     l.state = ReadState::Read;
                     l.read_at = Some(now);
@@ -527,14 +678,36 @@ impl Core {
                     let changed = !l.tasks.is_empty();
                     l.tasks.clear();
                     l.state = ReadState::Unreadable;
-                    l.read_at = None;
                     changed
                 }
             };
             tasks_changed || l.shown() != before
         };
+        if let Some((plugin, ids)) = prune {
+            self.prune_columns(&plugin, &ids);
+        }
         if changed {
             self.emit("workspace:changed");
+        }
+    }
+
+    /// Deletes the plugin's column rows for ids missing from a good read.
+    fn prune_columns(&self, plugin: &str, ids: &HashSet<String>) {
+        let pruned = self.repo().and_then(|mut r| {
+            let gone: Vec<String> = store::columns(&r, plugin)?
+                .into_iter()
+                .filter(|c| !ids.contains(&c.provider_id))
+                .map(|c| format!("c:{plugin}:{}", c.provider_id))
+                .collect();
+            if gone.is_empty() {
+                return Ok(());
+            }
+            let deletes: Vec<(&str, &str)> =
+                gone.iter().map(|id| (store::KIND, id.as_str())).collect();
+            r.put_bookkeeping(&[], &deletes)
+        });
+        if pruned.is_err() {
+            log::warn!("tasks: the provider's column choices could not be pruned");
         }
     }
 }
@@ -556,25 +729,65 @@ impl Core {
     }
 
     /// The snapshot's `taskProvider`: null unless a provider is registered and `personal` is
-    /// the active workspace. A list with no answer yet shows as `pending`.
+    /// the active workspace. A list with no answer yet shows as `pending`. The shown list, the
+    /// sync's state and its pending count are composed from the sync rows, read before
+    /// `ProviderList` is taken. No token is in it.
     pub(crate) fn provider_view(&self) -> Value {
+        let plugin = {
+            let l = self.provider_list();
+            l.plugin.clone().filter(|_| l.personal)
+        };
+        let Some(read_for) = plugin else {
+            return Value::Null;
+        };
+        let rows = self
+            .repo()
+            .and_then(|r| sync_rows(&r, &read_for))
+            .unwrap_or_else(|_| {
+                log::warn!("tasks: the sync's queued changes could not be read");
+                Rows::default()
+            });
         let l = self.provider_list();
         let Some(plugin) = l.plugin.as_deref().filter(|_| l.personal) else {
             return Value::Null;
         };
+        // The provider changed meanwhile: its rows are read at the next view.
+        let rows = if plugin == read_for {
+            rows
+        } else {
+            Rows::default()
+        };
+        let tasks = if l.read() {
+            compose(&l.tasks, &l.answered, &rows)
+        } else {
+            Vec::new()
+        };
+        let pending_ids: Vec<&str> = rows
+            .entries
+            .iter()
+            .filter(|e| e.state == "pending")
+            .map(|e| e.id.as_str())
+            .collect();
         let mut view = json!({
             "plugin": plugin,
             "name": plugin,
-            "state": match l.state {
-                ReadState::Pending => "pending",
-                ReadState::Read => "read",
-                ReadState::Unreadable => "unreadable",
-            },
+            "state": l.state_name(),
             "inUse": l.in_use(),
-            "tasks": l.tasks,
+            "tasks": tasks,
+            "pending": rows.pending,
+            "pendingIds": pending_ids,
         });
-        if let Some(at) = l.read_at.filter(|_| l.state == ReadState::Read) {
+        if let Some(at) = l.read_at {
             view["readAt"] = json!(at);
+        }
+        if let Some(Problem::Token(s)) = &l.problem {
+            view["syncMessage"] = json!(sentence(s));
+        }
+        if l.problem.is_some() {
+            view["retryAt"] = json!(l.not_before);
+        }
+        if let Some(text) = &l.refused {
+            view["refused"] = json!({ "text": text });
         }
         view
     }
@@ -587,7 +800,7 @@ impl Core {
 
     /// Whether rows stamped with `plugin` are held: never read, sent or deleted while another
     /// provider or none is registered, or `taskList` is `connect`.
-    #[cfg_attr(not(test), allow(dead_code))] // Task 6's derived pushes read it.
+    #[cfg(test)]
     pub(crate) fn provider_held(&self, plugin: &str) -> bool {
         self.provider_list().held(plugin)
     }
@@ -918,7 +1131,7 @@ pub(super) mod tests {
             assert_eq!(view["state"], "unreadable");
             assert_eq!(view["inUse"], false);
             assert_eq!(view["tasks"], json!([]));
-            assert_eq!(view.get("readAt"), None);
+            assert_eq!(view["readAt"], T + ticks as i64 - 60, "the last good sync");
             ticks += 60;
         }
     }
@@ -1338,6 +1551,207 @@ pub(super) mod tests {
         }
         read(&core, 900, T + 900, Ok(items(1)));
         assert!(core.provider_tasks().is_some());
+    }
+
+    // The shown list (spec B4, B5, B9, B11)
+
+    fn queued(id: &str, op: &str, task: &str, text: Option<&str>) -> Entry {
+        Entry {
+            id: id.into(),
+            plugin: "todo".into(),
+            op: op.into(),
+            task_id: task.into(),
+            fields: Fields {
+                text: text.map(String::from),
+                due: None,
+            },
+            state: "pending".into(),
+            at: T,
+        }
+    }
+
+    fn put(core: &Core, rows: &[Record]) {
+        core.repo().unwrap().put_bookkeeping(rows, &[]).unwrap();
+    }
+
+    fn shown(view: &Value, id: &str) -> Option<Value> {
+        view["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .cloned()
+    }
+
+    fn two(p1_due: &str) -> Result<Value, AskError> {
+        Ok(json!([
+            {"id": "p1", "text": "Theirs", "due": p1_due},
+            {"id": "p2", "text": "Other"},
+        ]))
+    }
+
+    #[test]
+    fn overlay_and_columns_compose_the_shown_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = setup(dir.path());
+        read(&core, 0, T, two("2027-01-10"));
+        put(
+            &core,
+            &[
+                store::entry_row(&queued("e1", "update", "p1", Some("Mine"))),
+                store::column_row(&store::Column {
+                    provider_id: "p2".into(),
+                    plugin: "todo".into(),
+                    status: "doing".into(),
+                }),
+                store::column_row(&store::Column {
+                    provider_id: "gone".into(),
+                    plugin: "todo".into(),
+                    status: "waiting".into(),
+                }),
+                store::link_row(&link("todo", "rec9", "Linked")),
+            ],
+        );
+        let (mine, review) = {
+            let mut r = core.repo().unwrap();
+            let mut linked = commitment("rec9", "Linked", "", "todo");
+            linked.data["due"] = Value::Null;
+            r.put_record(&linked).unwrap();
+            let mut save = |data: Value| {
+                let mut data = data;
+                data["createdAt"] = (T + 1).into();
+                crate::workspace::tasks::task_save(&mut r, "personal", &data, T + 1)
+                    .unwrap()
+                    .id
+            };
+            (
+                save(json!({"text": "Local todo", "status": "todo"})),
+                save(json!({"text": "Suggested", "status": "review"})),
+            )
+        };
+        // The provider changed p1's due; Connect changed its text (AC4).
+        read(&core, 60, T + 60, two("2027-01-20"));
+        let view = core.provider_view();
+        let p1 = shown(&view, "p1").expect("p1 shown");
+        assert_eq!(p1["text"], "Mine");
+        assert_eq!(p1["due"], "2027-01-20");
+        assert_eq!(p1["provider"], true);
+        assert_eq!(shown(&view, "p2").unwrap()["status"], "doing");
+        let local = shown(&view, &mine).expect("a personal todo waiting to be created");
+        assert_eq!(local["provider"], false);
+        assert_eq!(local["text"], "Local todo");
+        assert_eq!(shown(&view, &review).unwrap()["provider"], false);
+        assert_eq!(shown(&view, "rec9"), None, "a linked copy is left out");
+        let cols = store::columns(&core.repo().unwrap(), "todo").unwrap();
+        assert_eq!(
+            cols.len(),
+            1,
+            "the row of an id missing from a good read is pruned"
+        );
+
+        // The column stays after a restart (AC2).
+        drop(core);
+        let (core, _) = setup(dir.path());
+        read(&core, 0, T + 120, two("2027-01-20"));
+        let view = core.provider_view();
+        assert_eq!(shown(&view, "p2").unwrap()["status"], "doing");
+
+        put(
+            &core,
+            &[store::entry_row(&queued("e2", "complete", "p2", None))],
+        );
+        let view = core.provider_view();
+        assert_eq!(shown(&view, "p2"), None, "a pending complete hides it");
+        assert_eq!(view["pendingIds"], json!(["e1", "e2"]));
+        assert_eq!(view["pending"], 3, "two entries and one create");
+    }
+
+    #[test]
+    fn token_state_shows_sentence_without_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = setup(dir.path());
+        read(&core, 0, T, two("2027-01-10"));
+        put(
+            &core,
+            &[store::entry_row(&queued(
+                "e1",
+                "update",
+                "p1",
+                Some("Mine"),
+            ))],
+        );
+        let (seq, _) = core.provider_round(60, T + 60).unwrap();
+        core.provider_refused(seq, &queued("e0", "update", "p2", Some("x")));
+        let sentence = format!("Todoist <b>rejected</b> the token. {}", "x".repeat(300));
+        core.provider_push_failed(seq, Problem::Token(sentence), T + 60);
+        let view = core.provider_view();
+        let mut keys: Vec<&str> = view
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "inUse",
+                "name",
+                "pending",
+                "pendingIds",
+                "plugin",
+                "readAt",
+                "refused",
+                "retryAt",
+                "state",
+                "syncMessage",
+                "tasks",
+            ]
+        );
+        assert_eq!(view["state"], "token");
+        let message = view["syncMessage"].as_str().unwrap();
+        assert!(message.starts_with("Todoist &lt;b&gt;rejected&lt;/b&gt; the token."));
+        assert_eq!(message.chars().count(), 200);
+        assert_eq!(view["retryAt"], T + 60 + 30);
+        assert_eq!(view["readAt"], T, "the last good sync");
+        assert_eq!(view["refused"], json!({"text": "Other"}));
+        assert_eq!(view["pendingIds"], json!(["e1"]));
+        assert!(
+            view["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t.get("token").is_none()),
+            "no token in the tasks"
+        );
+
+        let (seq, _) = core.provider_round(120, T + 120).unwrap();
+        core.provider_push_failed(seq, Problem::Offline, T + 120);
+        let view = core.provider_view();
+        assert_eq!(view["state"], "offline");
+        assert_eq!(view.get("syncMessage"), None);
+        let (seq, _) = core.provider_round(240, T + 240).unwrap();
+        core.provider_push_failed(seq, Problem::RateLimited(90), T + 240);
+        let view = core.provider_view();
+        assert_eq!(view["state"], "slowed");
+        assert_eq!(view["retryAt"], T + 240 + 90);
+    }
+
+    #[test]
+    fn refused_shown_until_good_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = setup(dir.path());
+        read(&core, 0, T, two("2027-01-10"));
+        let (seq, _) = core.provider_round(60, T + 60).unwrap();
+        core.provider_refused(seq, &queued("e1", "update", "p1", Some("Mine")));
+        core.provider_answer(seq, two("2027-01-10"), T + 60);
+        assert_eq!(
+            core.provider_view()["refused"],
+            json!({"text": "Theirs"}),
+            "the refusing round's own read keeps it"
+        );
+        read(&core, 120, T + 120, two("2027-01-10"));
+        assert_eq!(core.provider_view().get("refused"), None);
     }
 
     #[test]

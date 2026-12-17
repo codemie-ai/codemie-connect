@@ -1,8 +1,6 @@
 //! The sync's bookkeeping rows (kind `task_sync`, workspace `personal`, no account): the queued
 //! entries, the sent-record links, the provider's column choices and the sync periods. A view
 //! never shows them and writing them never bumps the revision.
-// The sync tasks that read these rows land after this one.
-#![allow(dead_code)]
 use crate::workspace::models::{Record, Result};
 use crate::workspace::repository::Repository;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -147,6 +145,20 @@ pub(crate) fn entries(r: &Repository, plugin: &str) -> Result<Vec<Entry>> {
         .collect();
     v.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
     Ok(v)
+}
+
+/// Every plugin's queued entries: the ones of another identity are held, and still waiting.
+pub(crate) fn all_entries(r: &Repository) -> Result<Vec<Entry>> {
+    Ok(rows_of::<Entry>(r, "e:")?
+        .into_iter()
+        .map(|(tail, mut e)| {
+            e.id = tail
+                .strip_prefix(&format!("{}:", e.plugin))
+                .unwrap_or(&tail)
+                .to_string();
+            e
+        })
+        .collect())
 }
 
 pub(crate) fn links(r: &Repository, plugin: &str) -> Result<Vec<Link>> {

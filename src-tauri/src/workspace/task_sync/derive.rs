@@ -114,7 +114,7 @@ pub(crate) fn linked_edits(records: &[Record], links: &[Link]) -> Vec<(Link, &'s
 
 /// Links whose create was sent and never answered (a crash or a failed ask): resent with the
 /// same `requestId` while their record is there.
-fn resends(records: &[Record], links: &[Link]) -> Vec<Link> {
+pub(crate) fn resends(records: &[Record], links: &[Link]) -> Vec<Link> {
     links
         .iter()
         .filter(|l| l.state == "sent" && l.provider_id.is_none())
@@ -123,14 +123,14 @@ fn resends(records: &[Record], links: &[Link]) -> Vec<Link> {
         .collect()
 }
 
-fn personal_records(r: &Repository) -> Result<Vec<Record>> {
+pub(crate) fn personal_records(r: &Repository) -> Result<Vec<Record>> {
     Ok(r.records_of_kind(tasks::KIND)?
         .into_iter()
         .filter(personal)
         .collect())
 }
 
-fn periods_of(r: &Repository, plugin: &str) -> Result<Vec<Period>> {
+pub(crate) fn periods_of(r: &Repository, plugin: &str) -> Result<Vec<Period>> {
     Ok(store::periods(r, plugin)?
         .map(|p| p.periods)
         .unwrap_or_default())
