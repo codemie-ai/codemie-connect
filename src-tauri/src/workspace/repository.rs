@@ -290,7 +290,8 @@ impl Repository {
         Ok(changed)
     }
     /// Keeps the newest `keep` messages of one Teams chat (or every chat when `source` is None).
-    /// Messages a person acted on (decision, draft, commitment or prepared action) are kept.
+    /// Messages a person acted on (decision, draft, commitment or prepared action) are kept, and
+    /// so is the latest message (`lastSourceId`) of each open tracked item.
     pub fn prune_chat_messages(&mut self, source: Option<&str>, keep: i64) -> Result<usize> {
         self.prune_messages("chat:%", source, keep)
     }
@@ -306,7 +307,8 @@ impl Repository {
                  FROM records WHERE kind='message' AND source LIKE ?3 AND (?1 IS NULL OR source=?1))
                WHERE rn > ?2
                  AND id NOT IN (SELECT id FROM records WHERE kind='decision')
-                 AND id NOT IN (SELECT ifnull(json_extract(body,'$.sourceId'),'') FROM records WHERE kind IN ('draft','commitment','action')))",
+                 AND id NOT IN (SELECT ifnull(json_extract(body,'$.sourceId'),'') FROM records WHERE kind IN ('draft','commitment','action'))
+                 AND id NOT IN (SELECT ifnull(json_extract(body,'$.lastSourceId'),'') FROM records WHERE kind='tracked_item' AND json_extract(body,'$.doneAt') IS NULL))",
             params![source, keep, like],
         )?;
         if removed > 0 {
@@ -3120,6 +3122,41 @@ mod tests {
         assert!(kept("m1"), "a message with a draft stays");
         assert!(kept("q0"), "other chats are untouched");
         assert_eq!(r.prune_chat_messages(None, 25).unwrap(), 0, "idempotent");
+    }
+    #[test]
+    fn prune_spares_open_item_last_source() {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = Repository::open(&d.path().join("db")).unwrap();
+        for i in 0..30 {
+            r.put_record(&item(
+                "a",
+                &format!("m{i}"),
+                "message",
+                "chat:busy",
+                json!({"at": 1000 + i}),
+            ))
+            .unwrap();
+        }
+        let tracked = |key: &str, last: &str, done: Option<i64>| {
+            let mut t = item(
+                "a",
+                key,
+                "tracked_item",
+                "tracked",
+                json!({"automationId": "f", "conversationKey": key, "lastSourceId": last}),
+            );
+            if let Some(at) = done {
+                t.data["doneAt"] = at.into();
+            }
+            t.workspace_id = Some("personal".into());
+            t
+        };
+        r.put_record(&tracked("chat:busy", "m1", None)).unwrap();
+        r.put_record(&tracked("chat:other", "m2", Some(5))).unwrap();
+        assert_eq!(r.prune_chat_messages(Some("chat:busy"), 25).unwrap(), 4);
+        let kept = |id: &str| r.record("message", id, Some("a"), None).is_ok();
+        assert!(kept("m1"), "an open item's last message stays");
+        assert!(!kept("m2"), "a done item's last message may go");
     }
     #[test]
     fn channel_pruning_keeps_the_newest_of_each_channel_and_anything_acted_on() {

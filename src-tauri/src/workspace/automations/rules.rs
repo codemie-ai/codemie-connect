@@ -706,6 +706,9 @@ pub struct EventBatch<'a> {
     /// The signed-in account's own addresses (`graph::my_addresses`), for a mail trigger's
     /// `recipientFilter`. Empty (e.g. signed out) makes `To`/`ToOrCc` match nothing.
     pub me_addresses: &'a [String],
+    /// Conversation keys whose tracked item does not end the round in a needs-us stage: a
+    /// tracking flow drops their sources on every offer path (new, held back, unanswered).
+    pub skip_conversations: Option<&'a HashSet<String>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1721,6 +1724,66 @@ fn message_matches(
     kind_ok && recipient_matches(recipient_filter, m, me) && keywords_match(keywords, &haystack)
 }
 
+/// Whether `a`'s message trigger takes `m`: its event, senders and keywords, where the message
+/// arrived, and (when asked) an @mention or the user's name. Not the unanswered wait.
+fn trigger_fires(
+    a: &Automation,
+    selector: &ChannelSelector,
+    batch: &EventBatch<'_>,
+    critical: &HashSet<String>,
+    m: &MessageIn,
+) -> bool {
+    let Trigger::Event {
+        event,
+        senders,
+        keywords,
+        scope,
+        mention_or_name,
+        recipient_filter,
+        keyword_scope,
+        ..
+    } = &a.trigger
+    else {
+        return false;
+    };
+    message_matches(
+        *event,
+        senders,
+        selector,
+        keywords,
+        *recipient_filter,
+        *keyword_scope,
+        batch.me_addresses,
+        m,
+        critical,
+    ) && scope.as_deref().is_none_or(|s| s == m.surface)
+        && (!*mention_or_name
+            || m.mentions_me
+            || matches_name_alias(&m.mention_text, batch.me_aliases))
+}
+
+/// Whether tracking flow `a` opens an item on new message `m`: the trigger takes it.
+pub fn opens_tracked(a: &Automation, batch: &EventBatch<'_>, m: &MessageIn) -> bool {
+    let empty = HashSet::new();
+    a.track.is_some()
+        && trigger_fires(
+            a,
+            &ChannelSelector::from_trigger(&a.trigger),
+            batch,
+            batch.critical_ids.unwrap_or(&empty),
+            m,
+        )
+}
+
+/// A message's conversation key; a message with none is its own conversation.
+fn conversation_or_id(m: &MessageIn) -> &str {
+    if m.conversation.is_empty() {
+        &m.id
+    } else {
+        &m.conversation
+    }
+}
+
 /// Evaluates all 5-family event triggers against an [`EventBatch`] with duplicate prevention,
 /// cooldown, overlap guard, and hourly cap.
 pub fn match_event_batch(
@@ -1746,41 +1809,28 @@ pub fn match_event_batch(
 
     let empty_critical = HashSet::new();
     let critical_set = batch.critical_ids.unwrap_or(&empty_critical);
+    let empty_skip = HashSet::new();
+    let skip = batch.skip_conversations.unwrap_or(&empty_skip);
     let mut out = Vec::new();
-    for a in automations.iter().filter(|a| a.enabled) {
+    // A flow that only tracks and marks never starts a run.
+    for a in automations.iter().filter(|a| a.enabled && a.runs_claude()) {
         let selector = ChannelSelector::from_trigger(&a.trigger);
         let Trigger::Event {
             event,
-            senders,
             keywords,
             unanswered_mins,
             before_mins,
             scope,
-            mention_or_name,
-            recipient_filter,
-            keyword_scope,
             ..
         } = &a.trigger
         else {
             continue;
         };
-        // A message trigger: its event, senders and keywords, where the message arrived, and
-        // (when asked) an @mention or the user's name.
+        // A tracking flow runs only for a conversation whose item ends the round needing us:
+        // the others are dropped on every offer path, before any cooldown, cap or hold-back.
+        let dropped = |conversation: &str| a.track.is_some() && skip.contains(conversation);
         let message_fires = |m: &MessageIn| {
-            message_matches(
-                *event,
-                senders,
-                &selector,
-                keywords,
-                *recipient_filter,
-                *keyword_scope,
-                batch.me_addresses,
-                m,
-                critical_set,
-            ) && scope.as_deref().is_none_or(|s| s == m.surface)
-                && (!*mention_or_name
-                    || m.mentions_me
-                    || matches_name_alias(&m.mention_text, batch.me_aliases))
+            !dropped(conversation_or_id(m)) && trigger_fires(a, &selector, batch, critical_set, m)
         };
         // An unanswered wait has ended, and not so long ago that the message is past its look-back.
         let waited = |m: &MessageIn, mins: u16| {
@@ -1901,7 +1951,7 @@ pub fn match_event_batch(
                 .collect();
             held.sort_by(|(ka, a), (kb, b)| (a.at, ka).cmp(&(b.at, kb)));
             for (key, h) in held {
-                if state.has_fired_source(&key) {
+                if state.has_fired_source(&key) || dropped(&h.conversation) {
                     state.held_back.remove(&key);
                     continue;
                 }
@@ -4345,5 +4395,87 @@ mod tests {
         let mut no_wait = track();
         no_wait.stages.retain(|s| s.kind != StageKind::Waiting);
         assert_eq!(no_wait.target(TrackEvent::Mine).id, "set");
+    }
+
+    /// `tracked_mail` with a prompt and outcomes, matching mail from example.test.
+    fn tracked_outcome_flow() -> Automation {
+        Automation {
+            track: Some(track()),
+            ..outcome_workflow()
+        }
+    }
+
+    #[test]
+    fn closing_phrase_drops_held_back_source_without_cooldown() {
+        let a = [tracked_outcome_flow()];
+        let mut state = State::default();
+        let now = 100_000;
+        state.in_progress.insert("budget".into());
+        let round = [mail_in("m-1", "mail:c1")];
+        assert!(offered(&a, &round, &mut state, now).is_empty());
+        assert!(
+            !state.held_back.is_empty(),
+            "held back while the run is going"
+        );
+        state.in_progress.clear();
+        // A closing phrase left the item done: the held-back source is dropped, not started.
+        let skip: HashSet<String> = ["mail:c1".to_string()].into();
+        let fired = match_event_batch(
+            &a,
+            &EventBatch {
+                skip_conversations: Some(&skip),
+                ..EventBatch::default()
+            },
+            &mut state,
+            now + 30,
+        );
+        assert!(fired.is_empty());
+        assert!(state.held_back.is_empty());
+        assert!(state.fired_conversation.is_empty(), "no cooldown counted");
+        assert!(state.runs.is_empty(), "no cap counted");
+    }
+
+    #[test]
+    fn unanswered_reoffer_skipped_when_waiting() {
+        let mut a = tracked_mail();
+        a.prompt = "Remind me.".into();
+        if let Trigger::Event {
+            unanswered_mins, ..
+        } = &mut a.trigger
+        {
+            *unanswered_mins = Some(30);
+        }
+        let now = 100_000;
+        let m = MessageIn {
+            at: now - 31 * 60,
+            conversation: "mail:c1".into(),
+            ..mail("m-1", "a@example.test", "Hi", "Where is it")
+        };
+        let skip: HashSet<String> = ["mail:c1".to_string()].into();
+        let unanswered = [m];
+        let batch = EventBatch {
+            unanswered_messages: &unanswered,
+            skip_conversations: Some(&skip),
+            ..EventBatch::default()
+        };
+        let mut state = State::default();
+        assert!(match_event_batch(&[a.clone()], &batch, &mut state, now).is_empty());
+        assert!(state.skipped.is_empty() && state.runs.is_empty());
+        // Untracked, the same flow re-offers it as today.
+        a.track = None;
+        assert_eq!(
+            match_event_batch(&[a], &batch, &mut state, now).len(),
+            1,
+            "an untracked flow ignores the skip set"
+        );
+    }
+
+    #[test]
+    fn track_only_flow_never_offers_a_run() {
+        let a = tracked_mail();
+        let mut state = State::default();
+        let m = [mail("m-1", "a@example.test", "Hi", "Hello")];
+        assert!(offered(&[a], &m, &mut state, 100_000).is_empty());
+        assert!(state.runs.is_empty());
     }
 }
