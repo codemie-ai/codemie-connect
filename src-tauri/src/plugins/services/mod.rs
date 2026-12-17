@@ -13,7 +13,7 @@
 //!
 //! The services: `store` (with `package`), `settings`, `fs` (with `system`), `http`, `notify`
 //! (with `log`), `markdown`; `claude` (with `profiles`), `deliver`, `today` (inbox, widgets,
-//! work rows), `echo_read`, `events` (shared values) and `signin`.
+//! work rows), `echo_read`, `events` (shared values), `signin` and `tasks` (task providers).
 pub mod cas;
 pub mod claude;
 #[cfg(test)]
@@ -35,6 +35,7 @@ pub mod signin;
 pub mod skills;
 pub mod snapshot;
 pub mod store;
+pub mod tasks;
 pub mod threads;
 pub mod today;
 pub mod vault_git;
@@ -67,6 +68,8 @@ pub struct Granted {
     pub settings: Vec<SettingDef>,
     pub widgets: Vec<WidgetDef>,
     pub dashboards: Vec<DashboardDef>,
+    /// The roles it fills for Connect (its manifest's `provides`).
+    pub provides: Vec<String>,
     /// The namespace of the values it shares with its marketplace's plugins: the marketplace's
     /// declared `name` lowercased (falling back to `market` for older registry entries).
     pub namespace: String,
@@ -189,6 +192,7 @@ impl Granted {
             settings: m.settings,
             widgets: m.widgets,
             dashboards: m.dashboards,
+            provides: m.provides,
             namespace,
             owns_namespace,
         })
@@ -275,6 +279,8 @@ pub struct Services {
     today: Mutex<today::Provided>,
     /// The reply-context sources plugins registered (`replyContext.provide`), by plugin.
     reply_context: Mutex<std::collections::BTreeMap<String, reply_context::Registration>>,
+    /// The task operations each task provider handles (`tasks.provide`), by plugin.
+    tasks: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
     /// `ctx.profiles()`, refreshed by the plugin manager (detection is too slow for a turn).
     profiles: RwLock<Value>,
     /// Orders guarded writes (`{ifSha, createNew}`): a comparison and its write are one step.
@@ -301,6 +307,7 @@ impl Services {
             providers: Mutex::default(),
             today: Mutex::default(),
             reply_context: Mutex::default(),
+            tasks: Mutex::default(),
             profiles: RwLock::new(serde_json::json!({"default": null, "profiles": []})),
             writes: Mutex::new(()),
             files: Mutex::default(),
@@ -372,6 +379,7 @@ impl Services {
         lock(&self.providers).retain(|_, p| p.plugin != id);
         lock(&self.today).forget(id);
         lock(&self.reply_context).remove(id);
+        lock(&self.tasks).remove(id);
     }
 
     /// The grants of a loaded plugin.
@@ -451,6 +459,7 @@ impl HostServices for Services {
             }
             n if n.starts_with("deliver.") => deliver::call(self, &p, n, &args),
             n if n.starts_with("replyContext.") => reply_context::call(self, &p, n, &args),
+            n if n.starts_with("tasks.") => tasks::call(self, &p, n, &args),
             "echo.read" => echo_read::read(self, &p, &args),
             "echo.dictionary.add" => echo_read::dictionary_add(self, &p, at(&args, 0)),
             "shared.get" => events::shared_get(self, text(&args, 0, "a shared key")?),
@@ -666,9 +675,18 @@ pub(crate) mod testing {
                 settings: serde_json::from_value(settings).unwrap(),
                 widgets: serde_json::from_value(widgets).unwrap(),
                 dashboards: Vec::new(),
+                provides: Vec::new(),
                 namespace: "acme".into(),
                 owns_namespace: true,
             });
+            self.services.granted(id).unwrap()
+        }
+
+        /// Registers plugin `id` with no `uses`, filling these `provides` roles.
+        pub fn provider(&self, id: &str, provides: &[&str]) -> Arc<Granted> {
+            let mut g = (*self.plugin(id, json!({}), json!([]))).clone();
+            g.provides = provides.iter().map(|r| r.to_string()).collect();
+            self.services.register(g);
             self.services.granted(id).unwrap()
         }
 
