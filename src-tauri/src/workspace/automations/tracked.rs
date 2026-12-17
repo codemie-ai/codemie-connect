@@ -2,7 +2,8 @@
 //! may carry, its validation and where each event moves an item. The classifier, the stored
 //! item and the projection arrive in later tasks beside this model.
 use super::rules::{invalid_at, Automation, EventKind, MessageIn, Trigger};
-use crate::workspace::models::Result;
+use crate::workspace::models::{Record, Result};
+use crate::workspace::repository::Repository;
 use crate::workspace::twin::triage::is_pure_ack;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -133,6 +134,209 @@ pub struct TrackedItem {
     pub manual_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub done_at: Option<i64>,
+}
+
+const DAY: i64 = 86_400;
+/// A done item stays listed this long after `doneAt`.
+pub const DONE_KEEP_SECS: i64 = 7 * DAY;
+/// An open item with no message for this long is quiet (hidden).
+pub const QUIET_SECS: i64 = 30 * DAY;
+
+/// Where an item stands now: the manual stage when one is set, else the flow's stage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Current {
+    pub stage_id: String,
+    pub kind: StageKind,
+    pub hidden: bool,
+    pub quiet: bool,
+}
+
+const KIND: &str = "tracked_item";
+
+fn item_record(conn: &str, ws: &str, item: &TrackedItem) -> Record {
+    Record {
+        id: item.conversation_key.clone(),
+        kind: KIND.into(),
+        connection_id: Some(conn.into()),
+        workspace_id: Some(ws.into()),
+        source: "tracked".into(),
+        revision: crate::workspace::models::id(),
+        updated_at: crate::workspace::models::now(),
+        data: serde_json::to_value(item).unwrap_or_default(),
+    }
+}
+
+fn read_item(r: &Record) -> Option<TrackedItem> {
+    serde_json::from_value(r.data.clone()).ok()
+}
+
+/// The flow that owns the conversation `key`, if any.
+#[allow(dead_code)] // used by the sync pass in a later task
+pub fn tracked_owner(repo: &Repository, conn: &str, ws: &str, key: &str) -> Option<String> {
+    let r = repo.record(KIND, key, Some(conn), Some(ws)).ok()?;
+    read_item(&r).map(|i| i.automation_id)
+}
+
+/// The current connection's and workspace's items.
+#[allow(dead_code)] // used by the sync pass in a later task
+pub fn list_tracked(repo: &Repository, conn: &str, ws: &str) -> Vec<TrackedItem> {
+    repo.records_of_kind(KIND)
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| {
+            r.connection_id.as_deref() == Some(conn) && r.workspace_id.as_deref() == Some(ws)
+        })
+        .filter_map(read_item)
+        .collect()
+}
+
+/// Writes `item` (id = its conversation key), replacing the stored one.
+#[allow(dead_code)] // used by the sync pass in a later task
+pub fn save_tracked(repo: &mut Repository, conn: &str, ws: &str, item: &TrackedItem) -> Result<()> {
+    repo.put_record(&item_record(conn, ws, item))
+}
+
+/// Opens an item for `key` in `flow`'s first needs-us stage, unless a flow owns the
+/// conversation already (then `None`, and nothing changes). `title` and `channel` are filled
+/// by the first `apply_messages`.
+#[allow(dead_code)] // used by the sync pass in a later task
+pub fn open_tracked(
+    repo: &mut Repository,
+    conn: &str,
+    ws: &str,
+    flow: &Automation,
+    key: &str,
+    at: i64,
+    source_id: &str,
+) -> Result<Option<TrackedItem>> {
+    let Some(track) = &flow.track else {
+        return Ok(None);
+    };
+    if repo.record(KIND, key, Some(conn), Some(ws)).is_ok() {
+        return Ok(None);
+    }
+    let stage = track
+        .stages
+        .iter()
+        .find(|s| s.kind == StageKind::NeedsUs)
+        .or_else(|| track.stages.first());
+    let Some(stage) = stage else {
+        return Ok(None);
+    };
+    let item = TrackedItem {
+        automation_id: flow.id.clone(),
+        conversation_key: key.into(),
+        stage_id: stage.id.clone(),
+        stage_since: at,
+        opened_at: at,
+        last_message_at: at,
+        last_source_id: source_id.into(),
+        ..TrackedItem::default()
+    };
+    save_tracked(repo, conn, ws, &item)?;
+    Ok(Some(item))
+}
+
+/// `open_tracked` for several flows that matched in the same round: the flow whose name sorts
+/// first (ignoring case), then by id, takes the conversation.
+#[allow(dead_code)] // used by the sync pass in a later task
+pub fn open_tracked_among(
+    repo: &mut Repository,
+    conn: &str,
+    ws: &str,
+    flows: &[&Automation],
+    key: &str,
+    at: i64,
+    source_id: &str,
+) -> Result<Option<TrackedItem>> {
+    let mut sorted: Vec<&&Automation> = flows.iter().collect();
+    sorted.sort_by_key(|f| (f.name.to_lowercase(), f.id.clone()));
+    for f in sorted {
+        if let Some(i) = open_tracked(repo, conn, ws, f, key, at, source_id)? {
+            return Ok(Some(i));
+        }
+    }
+    Ok(None)
+}
+
+fn kind_of(track: &Track, stage_id: &str) -> Option<StageKind> {
+    track
+        .stages
+        .iter()
+        .find(|s| s.id == stage_id)
+        .map(|s| s.kind)
+}
+
+/// Applies a round's messages of one conversation to its item, in `(at, id)` order. A message
+/// older than the item's latest, or the one it already holds, moves nothing. An
+/// acknowledgement only advances the latest message. Returns whether the item changed.
+#[allow(dead_code)] // used by the sync pass in a later task
+pub fn apply_messages(item: &mut TrackedItem, flow: &Automation, msgs: &mut [MessageIn]) -> bool {
+    let Some(track) = &flow.track else {
+        return false;
+    };
+    msgs.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
+    let mut changed = false;
+    for m in msgs.iter() {
+        if m.at < item.last_message_at || m.id == item.last_source_id {
+            continue;
+        }
+        changed = true;
+        if item.title.is_empty() {
+            item.title = m.title.clone();
+        }
+        if item.channel.is_empty() {
+            item.channel = m.channel.clone();
+        }
+        let event = classify(item, track, m, &own_text(m));
+        if event != Event::Ack {
+            let shown = item.manual_stage_id.as_deref().unwrap_or(&item.stage_id);
+            let was_done = kind_of(track, shown) == Some(StageKind::Done);
+            let target = track.target(event);
+            if kind_of(track, &item.stage_id) != Some(target.kind) {
+                item.stage_since = m.at;
+            }
+            item.stage_id = target.id.clone();
+            item.manual_stage_id = None;
+            if target.kind != StageKind::Done {
+                item.done_at = None;
+            } else if !was_done || item.done_at.is_none() {
+                item.done_at = Some(m.at);
+            }
+        }
+        item.last_message_at = m.at;
+        item.last_source_id = m.id.clone();
+    }
+    changed
+}
+
+/// The one place that resolves an item's stage: the manual stage when it names a stage of the
+/// flow, else the stored one. Hidden when the flow is missing or switched off, when the item
+/// has been done for over 7 days, or (`quiet`) when it is open with no message for 30 days.
+#[allow(dead_code)] // used by the sync pass in a later task
+pub fn current_stage(item: &TrackedItem, flow: Option<&Automation>, now: i64) -> Current {
+    let track = flow.and_then(|f| f.track.as_ref());
+    let pick = |id: &str| {
+        track
+            .and_then(|t| kind_of(t, id))
+            .map(|k| (id.to_string(), k))
+    };
+    let (stage_id, kind) = item
+        .manual_stage_id
+        .as_deref()
+        .and_then(pick)
+        .or_else(|| pick(&item.stage_id))
+        .unwrap_or_else(|| (item.stage_id.clone(), StageKind::Done));
+    let done = kind == StageKind::Done;
+    let quiet = !done && now - item.last_message_at > QUIET_SECS;
+    let done_old = done && now - item.done_at.unwrap_or(item.stage_since) > DONE_KEEP_SECS;
+    let off = flow.is_none_or(|f| !f.enabled);
+    Current {
+        stage_id,
+        kind,
+        hidden: off || done_old || quiet,
+        quiet,
+    }
 }
 
 /// Whether `p` is the sender of `m`. A mail matches on address (case-insensitive), a Teams
@@ -423,5 +627,313 @@ mod tests {
     fn our_side_before_their_latest_is_not_our_side() {
         let m = mail("ann@corp.test", "I will handle the rest of this", 50);
         assert_eq!(run(&track(), &m), Event::Theirs);
+    }
+
+    // ---- the item store ----
+    use serde_json::json;
+
+    fn flow(id: &str, name: &str) -> Automation {
+        Automation {
+            id: id.into(),
+            name: name.into(),
+            enabled: true,
+            track: Some(Track {
+                stages: vec![
+                    Stage {
+                        id: "n".into(),
+                        label: "Needs".into(),
+                        kind: StageKind::NeedsUs,
+                    },
+                    Stage {
+                        id: "w".into(),
+                        label: "Waiting".into(),
+                        kind: StageKind::Waiting,
+                    },
+                    Stage {
+                        id: "w2".into(),
+                        label: "Waiting 2".into(),
+                        kind: StageKind::Waiting,
+                    },
+                    Stage {
+                        id: "d".into(),
+                        label: "Done".into(),
+                        kind: StageKind::Done,
+                    },
+                ],
+                closing_phrases: vec!["budget set".into()],
+                our_side: vec![Person {
+                    name: "Ann".into(),
+                    address: Some("ann@corp.test".into()),
+                    user_id: None,
+                }],
+                ..Track::default()
+            }),
+            ..Automation::default()
+        }
+    }
+    fn msg(id: &str, from: &str, text: &str, at: i64, mine: bool) -> MessageIn {
+        MessageIn {
+            id: id.into(),
+            is_mine: mine,
+            ..mail(from, text, at)
+        }
+    }
+    fn repo() -> (Repository, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("tracked-{}", crate::workspace::models::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        (Repository::open(&dir.join("db")).unwrap(), dir)
+    }
+    fn open(r: &mut Repository, f: &Automation, key: &str, at: i64) -> TrackedItem {
+        open_tracked(r, "acct", "personal", f, key, at, "m1")
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn second_match_same_conversation_updates_item() {
+        let (mut r, dir) = repo();
+        let f = flow("f1", "Budget");
+        let mut it = open(&mut r, &f, "k1", 100);
+        assert_eq!(
+            (
+                it.stage_id.as_str(),
+                it.opened_at,
+                it.last_source_id.as_str()
+            ),
+            ("n", 100, "m1")
+        );
+        assert!(
+            open_tracked(&mut r, "acct", "personal", &f, "k1", 200, "m2")
+                .unwrap()
+                .is_none()
+        );
+        let mut ms = vec![msg("m2", "me@y.test", "on it", 200, true)];
+        assert!(apply_messages(&mut it, &f, &mut ms));
+        save_tracked(&mut r, "acct", "personal", &it).unwrap();
+        let all = list_tracked(&r, "acct", "personal");
+        assert_eq!(all.len(), 1);
+        assert_eq!(
+            (all[0].stage_id.as_str(), all[0].last_source_id.as_str()),
+            ("w", "m2")
+        );
+        assert!(list_tracked(&r, "other", "personal").is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn owned_conversation_ignores_second_flow() {
+        let (mut r, dir) = repo();
+        open(&mut r, &flow("f1", "Budget"), "k1", 100);
+        let other = flow("f2", "Other");
+        assert!(
+            open_tracked(&mut r, "acct", "personal", &other, "k1", 150, "m9")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            tracked_owner(&r, "acct", "personal", "k1").as_deref(),
+            Some("f1")
+        );
+        assert_eq!(tracked_owner(&r, "acct", "personal", "zz"), None);
+        assert_eq!(tracked_owner(&r, "acct", "elsewhere", "k1"), None);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn same_round_tie_goes_to_name_then_id() {
+        let (mut r, dir) = repo();
+        let b = flow("f2", "beta");
+        let a = flow("f9", "Alpha");
+        let it = open_tracked_among(&mut r, "acct", "personal", &[&b, &a], "k1", 100, "m1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(it.automation_id, "f9");
+        let x = flow("f3", "same");
+        let y = flow("f1", "SAME");
+        let it = open_tracked_among(&mut r, "acct", "personal", &[&x, &y], "k2", 100, "m1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(it.automation_id, "f1");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn readded_old_message_no_move() {
+        let f = flow("f1", "Budget");
+        let mut it = TrackedItem {
+            stage_id: "n".into(),
+            last_message_at: 100,
+            last_source_id: "m1".into(),
+            ..TrackedItem::default()
+        };
+        let before = it.clone();
+        let mut ms = vec![
+            msg("old", "me@y.test", "earlier", 50, true),
+            msg("m1", "me@y.test", "same id", 100, true),
+        ];
+        assert!(!apply_messages(&mut it, &f, &mut ms));
+        assert_eq!(it, before);
+    }
+
+    #[test]
+    fn round_applied_twice_no_move() {
+        let f = flow("f1", "Budget");
+        let mut it = TrackedItem {
+            stage_id: "n".into(),
+            last_message_at: 100,
+            last_source_id: "m1".into(),
+            ..TrackedItem::default()
+        };
+        let round = || {
+            vec![
+                msg("m3", "x@y.test", "hello again", 300, false),
+                msg("m2", "me@y.test", "reply", 200, true),
+            ]
+        };
+        assert!(apply_messages(&mut it, &f, &mut round()));
+        let after = it.clone();
+        assert_eq!(
+            (after.stage_id.as_str(), after.last_source_id.as_str()),
+            ("n", "m3")
+        );
+        assert!(!apply_messages(&mut it, &f, &mut round()));
+        assert_eq!(it, after);
+    }
+
+    #[test]
+    fn manual_stage_holds_through_ack() {
+        let f = flow("f1", "Budget");
+        let mut it = TrackedItem {
+            stage_id: "n".into(),
+            manual_stage_id: Some("d".into()),
+            manual_at: Some(150),
+            last_message_at: 100,
+            last_source_id: "m1".into(),
+            ..TrackedItem::default()
+        };
+        let mut ms = vec![msg("m2", "x@y.test", "thanks!", 200, false)];
+        apply_messages(&mut it, &f, &mut ms);
+        assert_eq!(it.manual_stage_id.as_deref(), Some("d"));
+        assert_eq!(it.last_message_at, 200);
+        let mut ms = vec![msg(
+            "m3",
+            "x@y.test",
+            "one more question for you",
+            300,
+            false,
+        )];
+        apply_messages(&mut it, &f, &mut ms);
+        assert_eq!(it.manual_stage_id, None);
+        assert_eq!(it.stage_id, "n");
+    }
+
+    #[test]
+    fn stage_since_unchanged_within_kind() {
+        let f = flow("f1", "Budget");
+        let mut it = TrackedItem {
+            stage_id: "n".into(),
+            stage_since: 100,
+            last_message_at: 100,
+            last_source_id: "m1".into(),
+            ..TrackedItem::default()
+        };
+        apply_messages(
+            &mut it,
+            &f,
+            &mut [msg("m2", "me@y.test", "reply", 200, true)],
+        );
+        assert_eq!((it.stage_id.as_str(), it.stage_since), ("w", 200));
+        // a second waiting stage target is the same kind: since stays
+        let mut f2 = f.clone();
+        f2.track.as_mut().unwrap().on_my_reply = Some("w2".into());
+        apply_messages(
+            &mut it,
+            &f2,
+            &mut [msg("m3", "me@y.test", "again", 300, true)],
+        );
+        assert_eq!((it.stage_id.as_str(), it.stage_since), ("w2", 200));
+        // an acknowledgement leaves stage and since alone
+        apply_messages(&mut it, &f, &mut [msg("m4", "x@y.test", "ok", 400, false)]);
+        assert_eq!((it.stage_id.as_str(), it.stage_since), ("w2", 200));
+        apply_messages(
+            &mut it,
+            &f,
+            &mut [msg("m5", "x@y.test", "but what about this", 500, false)],
+        );
+        assert_eq!((it.stage_id.as_str(), it.stage_since), ("n", 500));
+    }
+
+    #[test]
+    fn closing_phrase_sets_done_at_and_their_reply_clears_it() {
+        let f = flow("f1", "Budget");
+        let mut it = TrackedItem {
+            stage_id: "n".into(),
+            last_message_at: 100,
+            last_source_id: "m1".into(),
+            ..TrackedItem::default()
+        };
+        apply_messages(
+            &mut it,
+            &f,
+            &mut [msg("m2", "me@y.test", "budget set, all good", 200, true)],
+        );
+        assert_eq!((it.stage_id.as_str(), it.done_at), ("d", Some(200)));
+        apply_messages(
+            &mut it,
+            &f,
+            &mut [msg("m3", "me@y.test", "budget set indeed", 250, true)],
+        );
+        assert_eq!(it.done_at, Some(200));
+        apply_messages(
+            &mut it,
+            &f,
+            &mut [msg("m4", "x@y.test", "wait, a new request", 300, false)],
+        );
+        assert_eq!((it.stage_id.as_str(), it.done_at), ("n", None));
+    }
+
+    #[test]
+    fn hidden_when_flow_off_done_8d_or_quiet_30d() {
+        let f = flow("f1", "Budget");
+        let now = 100 * DAY;
+        let open = TrackedItem {
+            stage_id: "n".into(),
+            last_message_at: now - DAY,
+            ..TrackedItem::default()
+        };
+        let c = current_stage(&open, Some(&f), now);
+        assert_eq!(
+            (c.stage_id.as_str(), c.kind, c.hidden, c.quiet),
+            ("n", StageKind::NeedsUs, false, false)
+        );
+        let mut off = f.clone();
+        off.enabled = false;
+        assert!(current_stage(&open, Some(&off), now).hidden);
+        assert!(current_stage(&open, None, now).hidden);
+        let quiet = TrackedItem {
+            last_message_at: now - 31 * DAY,
+            ..open.clone()
+        };
+        let c = current_stage(&quiet, Some(&f), now);
+        assert!((c.hidden, c.quiet) == (true, true));
+        let done = |days: i64| TrackedItem {
+            stage_id: "d".into(),
+            done_at: Some(now - days * DAY),
+            last_message_at: now - days * DAY,
+            ..TrackedItem::default()
+        };
+        assert!(!current_stage(&done(6), Some(&f), now).hidden);
+        let c = current_stage(&done(8), Some(&f), now);
+        assert!(c.hidden && !c.quiet);
+        // a manual stage wins over the flow's stage
+        let manual = TrackedItem {
+            manual_stage_id: Some("w".into()),
+            ..open.clone()
+        };
+        let c = current_stage(&manual, Some(&f), now);
+        assert_eq!((c.stage_id.as_str(), c.kind), ("w", StageKind::Waiting));
+        // the stored record keeps the spec shape
+        let v = serde_json::to_value(&open).unwrap();
+        assert_eq!(v["stageId"], json!("n"));
     }
 }
