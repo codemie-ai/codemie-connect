@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "task": "Add the Connect-wide tasks provider role on main (tasks_provider feature, tasks role, ctx.tasks.provide, tasks. service arm, forget on unload) and re-check a plugin's requires at every load so a missing capability is named in Settings -> Plugins.",
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base L: plugin host prelude (ctx.tasks), new tasks service plus Services dispatch arm and forget, manifest FEATURES/ROLES, manager load path re-running check_compat, capabilities sheet, and Settings -> Plugins load-error text, across host, service and UI. Bumped to XL because ctx shape and FEATURES are the shared contract every plugin and the contract fixtures depend on." },
+    { "dimension": "file_change_estimate", "reason": "About 8-10 modified (prelude.js, services/mod.rs, manifest.rs, manager.rs, capabilities.rs, settings-plugins.js, plugins-catalog contract fixture, contract_tests, plugin-bridge and settings-plugins tests) plus new services/tasks.rs and its tests, across src-tauri/src/plugins, plugins/host, ui/workspace and ui/test." },
+    { "dimension": "technical_risk", "reason": "Kept at M: main's reply-context role is a direct pattern for provider registration refused without the role (covers the gate), and workspace-next's services/tasks.rs is reference prior art, though it does not port directly because prelude.js was reshaped. The new load-time requires check changes behaviour for plugins already installed, and the ECHO_ONLY blame does not cover tasks. That is moderate risk but not novel. Calibration: the bundled L example (10401, provider plus config UI) scored risk L because of a config migration for existing users. This change has no migration, so M." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches core shared contract (plugin ctx shape and manifest FEATURES used by every plugin)"
+  ],
+  "split_recommendation": null
+}
