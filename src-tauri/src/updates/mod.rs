@@ -8,7 +8,7 @@ pub mod state;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -51,6 +51,11 @@ pub struct UpdateDeps {
     pub http: Http,
     /// `AppState.existing_cli_detected`: the person's own CLI, which Connect never installs over.
     pub own_cli: bool,
+    /// The gateway's minimum supported CLI version (`config/cli-floor.json`, read once per
+    /// launch). A runtime below it cannot make a single API call, so the schedule heals it even
+    /// when the person has an own CLI; `own` still suppresses routine version-chasing for a
+    /// working setup. Empty or unparseable leaves the floor branch inert.
+    pub min_cli: String,
     /// Prints the version of the CLI on PATH (`codemie --version`).
     pub version_cmd: String,
     /// Read once per launch: whether this copy can install a release of itself.
@@ -344,8 +349,14 @@ impl Updates {
             state::record(&mut s.file, now(), &answers);
             let f = &s.file;
             // Connect's own copy moves to the newest CLI when this check read both versions; the
-            // person's own is only reported.
+            // person's own is only reported. A runtime below the gateway floor is the exception:
+            // it cannot make a single API call, so it is healed regardless of `own`.
             let install = match (&answers.cli, &answers.cli_current) {
+                (Ok(latest), Some(current))
+                    if below_floor(current, &d.min_cli) && is_newer_cli(current, latest) =>
+                {
+                    Some(latest.clone())
+                }
                 (Ok(latest), Some(current)) if !f.cli.own && is_newer_cli(current, latest) => {
                     Some(latest.clone())
                 }
@@ -580,6 +591,27 @@ fn is_newer_cli(current: &str, latest: &str) -> bool {
     matches!((parse(current), parse(latest)), (Ok(current), Ok(latest)) if latest > current)
 }
 
+/// Whether `current` is below the gateway's minimum supported CLI version. Unparseable inputs —
+/// on either side — are "not below": a guess never strands a working runtime, and an inert floor
+/// leaves the schedule exactly as it was before this feature.
+fn below_floor(current: &str, floor: &str) -> bool {
+    let parse = |v: &str| semver::Version::parse(v.strip_prefix('v').unwrap_or(v));
+    matches!((parse(current), parse(floor)), (Ok(current), Ok(floor)) if current < floor)
+}
+
+/// The gateway's minimum supported CLI version, from the repo's single shared source
+/// (`config/cli-floor.json`), read once per launch. `None` when the file is missing or malformed:
+/// the floor branch stays inert rather than guessing a version.
+pub fn min_cli_from_config() -> Option<&'static str> {
+    static MIN: OnceLock<Option<String>> = OnceLock::new();
+    MIN.get_or_init(|| {
+        serde_json::from_str::<serde_json::Value>(include_str!("../../../config/cli-floor.json"))
+            .ok()
+            .and_then(|v| v["minimumCliVersion"].as_str().map(String::from))
+    })
+    .as_deref()
+}
+
 /// The keys update items go by.
 fn is_update_key(key: &str) -> bool {
     matches!(
@@ -811,9 +843,17 @@ mod tests {
                 .build()
                 .unwrap()),
             own_cli,
+            min_cli: String::new(),
             version_cmd: "echo 0.17.5".into(),
             team: Arc::new(|| Some("ABCDE12345".into())),
         }
+    }
+
+    /// `deps` with a gateway floor set: the CLI on PATH still prints 0.17.5.
+    fn deps_with_floor(base: &str, own_cli: bool, fake: &Arc<Fake>, min_cli: &str) -> UpdateDeps {
+        let mut deps = deps(base, own_cli, fake);
+        deps.min_cli = min_cli.to_string();
+        deps
     }
 
     fn open(dir: &Path, deps: UpdateDeps) -> Updates {
@@ -852,6 +892,51 @@ mod tests {
         // The window heard the check start and end.
         let heard: Vec<bool> = updates.events().iter().map(|v| v.checking).collect();
         assert_eq!(heard, [true, false]);
+    }
+
+    #[tokio::test]
+    async fn a_below_floor_runtime_heals_even_when_the_person_has_an_own_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake::default());
+        // The CLI on PATH prints 0.17.5, the floor is 0.17.6, npm's newest is 0.17.6: below the
+        // floor the runtime cannot make a single API call, so it is healed despite `own`.
+        let (base, _hits) = serve(Duration::ZERO).await;
+        let updates = open(dir.path(), deps_with_floor(&base, true, &fake, "0.17.6"));
+
+        updates.check(true).await;
+
+        assert_eq!(fake.installs(), vec!["0.17.6".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_working_runtime_with_an_own_cli_is_still_only_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake::default());
+        // The CLI on PATH prints 0.17.5, at the floor; npm's newest is 0.17.6. A working setup
+        // with an own CLI keeps today's notify-only behaviour — no churn.
+        let (base, _hits) = serve(Duration::ZERO).await;
+        let updates = open(dir.path(), deps_with_floor(&base, true, &fake, "0.17.5"));
+
+        updates.check(true).await;
+
+        assert!(fake.installs().is_empty(), "a working setup is not churned");
+        assert!(
+            fake.told().iter().any(|(key, _)| key == "update:cli"),
+            "the newer CLI is still reported"
+        );
+    }
+
+    #[test]
+    fn below_floor_only_heals_a_strictly_older_parseable_version() {
+        assert!(below_floor("0.16.8", "0.17.2"));
+        assert!(!below_floor("0.17.2", "0.17.2"), "the floor is inclusive");
+        assert!(!below_floor("0.17.7", "0.17.2"));
+        assert!(
+            !below_floor("not-a-version", "0.17.2"),
+            "a guess never strands"
+        );
+        assert!(!below_floor("0.16.8", ""), "an inert floor changes nothing");
+        assert!(!below_floor("0.16.8", "not-a-version"));
     }
 
     #[tokio::test]

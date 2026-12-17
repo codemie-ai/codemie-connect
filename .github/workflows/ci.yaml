@@ -28,6 +28,22 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
+      - name: Check pinned CLI version meets the gateway floor
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pinned = JSON.parse(fs.readFileSync("runtime.json", "utf8")).cliVersion;
+            const floor = JSON.parse(fs.readFileSync("config/cli-floor.json", "utf8")).minimumCliVersion;
+            const parts = (v) => v.split(".").map(Number);
+            const [p, f] = [parts(pinned), parts(floor)];
+            for (let i = 0; i < Math.max(p.length, f.length); i++) {
+              const a = p[i] ?? 0, b = f[i] ?? 0;
+              if (a < b) { console.error(`runtime.json pins CLI ${pinned} below the gateway floor ${floor}`); process.exit(1); }
+              if (a > b) break;
+            }
+            console.log(`runtime.json pins CLI ${pinned} >= gateway floor ${floor}`);
+          '
+
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
