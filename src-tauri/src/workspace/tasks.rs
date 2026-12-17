@@ -701,9 +701,21 @@ pub(crate) fn due_today_reminders(core: &Core, now: i64) -> Result<()> {
 }
 
 impl Core {
+    /// Refuses a task id that belongs to the task provider's list: it is never a record here.
+    pub(in crate::workspace) fn refuse_provider_id(&self, data: &Value) -> Result<()> {
+        match data["id"].as_str() {
+            Some(id) if self.provider_owns(id) => Err(WorkspaceError::new(
+                "validation",
+                "This task comes from your task provider. Changes to it come with sync.",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// `task_save {id?, text, owner, …, log?}` and `task_delete {id}` (Tasks, Today, Inbox).
     pub(in crate::workspace) fn task_op(&self, req: &Request) -> Result<Value> {
         let (w, _) = self.active_workspace(req, false)?;
+        self.refuse_provider_id(&req.data)?;
         // Same order as the other meeting-folder writers: their lock, then the repository.
         let _folders = self.meeting_lock();
         let mut r = self.repo()?;
@@ -1591,5 +1603,82 @@ mod tests {
             .unwrap();
         crate::plugins::testkit::contract_fixture("task-records.json", &Value::Array(records));
         crate::plugins::testkit::contract_fixture("task-delete.json", &deleted);
+    }
+
+    const REFUSED: &str = "This task comes from your task provider. Changes to it come with sync.";
+
+    /// Registers a task provider, chooses it in the settings and applies one good read of `p1`.
+    fn use_provider(core: &Arc<Core>) {
+        use crate::workspace::task_provider::tests::{items, read, Fake};
+        core.set_plugin_caller(Fake::new("todo"));
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.meetings.task_list = "provider".into();
+            r.settings_update(&s).unwrap();
+        }
+        let mut list = items(1);
+        list[0]["id"] = json!("p1");
+        read(core, 0, NOW, Ok(list));
+    }
+
+    fn has_p1(core: &Core) -> bool {
+        core.repo()
+            .unwrap()
+            .record(KIND, "p1", None, Some("personal"))
+            .is_ok()
+    }
+
+    #[tokio::test]
+    async fn save_with_provider_id_and_text_refused() {
+        let e = env();
+        use_provider(&e.core);
+        for (o, data) in [
+            (Operation::TaskSave, json!({"id": "p1", "text": "x"})),
+            (Operation::TaskDelete, json!({"id": "p1", "text": "x"})),
+            (
+                Operation::LocalSave,
+                json!({"kind": "commitment", "id": "p1", "text": "x"}),
+            ),
+            (
+                Operation::LocalDelete,
+                json!({"kind": "commitment", "id": "p1", "text": "x"}),
+            ),
+        ] {
+            let err = op(&e.core, o, data).await.unwrap_err();
+            assert_eq!(err.code, "validation");
+            assert_eq!(err.message, REFUSED);
+        }
+        assert!(!has_p1(&e.core));
+    }
+
+    #[tokio::test]
+    async fn local_ids_unaffected() {
+        let e = env();
+        use_provider(&e.core);
+        op(
+            &e.core,
+            Operation::TaskSave,
+            json!({"id": "t9", "text": "mine"}),
+        )
+        .await
+        .unwrap();
+        op(
+            &e.core,
+            Operation::LocalSave,
+            json!({"kind": "commitment", "id": "t10", "text": "mine too"}),
+        )
+        .await
+        .unwrap();
+        op(&e.core, Operation::TaskDelete, json!({"id": "t9"}))
+            .await
+            .unwrap();
+        op(
+            &e.core,
+            Operation::LocalDelete,
+            json!({"kind": "commitment", "id": "t10"}),
+        )
+        .await
+        .unwrap();
     }
 }

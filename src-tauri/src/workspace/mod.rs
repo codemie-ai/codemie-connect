@@ -1743,6 +1743,7 @@ impl Core {
                     return Err(WorkspaceError::new("validation", "Unsupported local item."));
                 }
                 if kind == tasks::KIND {
+                    self.refuse_provider_id(&req.data)?;
                     // A commitment is a task: the change is merged into it, so its status,
                     // history and meeting fields stay, and its meeting's tasks.json follows.
                     let mut data = req.data.clone();
@@ -1787,6 +1788,7 @@ impl Core {
                 }
                 let rid = required(&req.data, "id", 200)?;
                 if kind == tasks::KIND {
+                    self.refuse_provider_id(&req.data)?;
                     // Its meeting's tasks.json follows; one already gone is deleted all the same.
                     let _folders = self.meeting_lock();
                     match tasks::task_delete(&mut *self.repo()?, &w.id, rid) {
