@@ -134,8 +134,6 @@ pub struct ChannelPattern {
 }
 
 /// One channel of the Teams channel catalog, as the selector resolves names against it.
-// Read by the watched channel set (flow-blocks-channels task 3).
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CatalogChannel {
     pub team_id: String,
@@ -215,7 +213,6 @@ impl ChannelSelector<'_> {
     }
 
     /// Whether resolving needs the channel catalog: any name rule, plain name or team-only entry.
-    #[allow(dead_code)] // read by the watched channel set (flow-blocks-channels task 3)
     pub fn needs_catalog(&self) -> bool {
         !self.patterns.is_empty()
             || self
@@ -227,7 +224,6 @@ impl ChannelSelector<'_> {
     /// The `(team, channel)` pairs this trigger watches in `catalog`: exact picks first, then
     /// team-only entries, plain names and name rules, without duplicates. A plain name resolves
     /// only when exactly one catalogued channel has it, or exactly one within the picked teams.
-    #[allow(dead_code)] // read by the watched channel set (flow-blocks-channels task 3)
     pub fn resolve(&self, catalog: &[CatalogChannel]) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = Vec::new();
         let mut push = |pair: (String, String)| {

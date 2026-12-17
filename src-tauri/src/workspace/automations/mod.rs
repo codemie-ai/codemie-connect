@@ -17,5 +17,7 @@ pub(in crate::workspace) use engine::hold_automation_sends;
 pub use engine::ROUND_TICKS;
 pub(in crate::workspace) use known::KnownPerson;
 pub(in crate::workspace) use mention::reply_html;
-pub(in crate::workspace) use rules::{Mention, Outcome};
+pub(in crate::workspace) use rules::{
+    Automation, CatalogChannel, ChannelSelector, Mention, Outcome,
+};
 pub(in crate::workspace) use run::current_workflow_rule;

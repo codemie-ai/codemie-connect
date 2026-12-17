@@ -823,7 +823,7 @@ impl Core {
             }
         }
         if permitted(&c, "channels") {
-            let watched = watched_channels_for_connection(&*self.repo()?, &c.id)?;
+            let watched = watched_channels_for_connection(&*self.repo()?, &c.id)?.pairs;
             if !watched.is_empty() {
                 let has_catalog = self
                     .repo()?
@@ -2083,25 +2083,62 @@ pub fn parse_channel_ref(value: &str) -> Option<(String, String)> {
     }
     Some((team_id.to_string(), channel_id.to_string()))
 }
+/// Channels added by name rules, plain names and team-only entries, at most, per account.
+pub const MAX_RULE_CHANNELS: usize = 20;
+
+/// The Teams channels a connection's sync watches.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Watched {
+    /// Exact picks (Communication Rules targets and trigger picks), then additions up to the cap.
+    pub pairs: Vec<(String, String)>,
+    /// Whether an enabled trigger names channels the catalog must resolve.
+    pub needs_catalog: bool,
+    /// Additions dropped by [`MAX_RULE_CHANNELS`].
+    pub over_cap: Vec<(String, String)>,
+}
+
+/// The connection's stored channel catalog, in its order; empty when there is none.
+fn catalog_channels(
+    repo: &super::repository::Repository,
+    cid: &str,
+) -> Vec<super::automations::CatalogChannel> {
+    let Ok(rec) = repo.record("catalog", "channels", Some(cid), None) else {
+        return Vec::new();
+    };
+    rec.data["values"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            Some(super::automations::CatalogChannel {
+                team_id: v["teamId"].as_str()?.to_string(),
+                channel_id: v["channelId"].as_str()?.to_string(),
+                name: v["channelName"]
+                    .as_str()
+                    .or_else(|| v["displayName"].as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Exact picks of every enabled Communication Rule and automation first, then the channels
+/// their name rules, plain names and team-only entries add, in record and catalog order, until
+/// [`MAX_RULE_CHANNELS`] additions.
 pub fn watched_channels_for_connection(
     repo: &super::repository::Repository,
     cid: &str,
-) -> Result<Vec<(String, String)>> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    let mut push_pair = |pair: Option<(String, String)>| {
-        if let Some(pair) = pair {
-            if seen.insert(pair.clone()) {
-                out.push(pair);
-            }
-        }
-    };
-    for w in repo
+) -> Result<Watched> {
+    use super::automations::{Automation, ChannelSelector};
+    let mut w = Watched::default();
+    let mut automations = Vec::new();
+    for ws in repo
         .workspaces()?
         .into_iter()
-        .filter(|w| !w.archived && w.connection_id.as_deref() == Some(cid))
+        .filter(|ws| !ws.archived && ws.connection_id.as_deref() == Some(cid))
     {
-        for rule in repo.local_records(&w.id, "comm_rule")? {
+        for rule in repo.local_records(&ws.id, "comm_rule")? {
             if rule.data["enabled"] == false || rule.data["mode"].as_str() == Some("off") {
                 continue;
             }
@@ -2114,26 +2151,47 @@ pub fn watched_channels_for_connection(
                         let ch = rule.data["channelId"].as_str()?;
                         parse_channel_ref(&format!("{t}:{ch}"))
                     });
-                push_pair(parsed);
-            }
-        }
-        for auto in repo.local_records(&w.id, "automation")? {
-            if auto.data["enabled"] == false {
-                continue;
-            }
-            if let Some(channels) = auto.data["trigger"]["channels"].as_array() {
-                for entry in channels {
-                    let parsed = entry.as_str().and_then(parse_channel_ref).or_else(|| {
-                        let t = entry["teamId"].as_str()?;
-                        let ch = entry["channelId"].as_str()?;
-                        parse_channel_ref(&format!("{t}:{ch}"))
-                    });
-                    push_pair(parsed);
+                if let Some(pair) = parsed.filter(|p| !w.pairs.contains(p)) {
+                    w.pairs.push(pair);
                 }
             }
         }
+        automations.extend(
+            repo.local_records(&ws.id, "automation")?
+                .into_iter()
+                .filter_map(|rec| serde_json::from_value::<Automation>(rec.data).ok())
+                .filter(|a| a.enabled),
+        );
     }
-    Ok(out)
+    let selectors: Vec<ChannelSelector> = automations
+        .iter()
+        .map(|a| ChannelSelector::from_trigger(&a.trigger))
+        .collect();
+    w.needs_catalog = selectors.iter().any(|s| s.needs_catalog());
+    // With no catalog a selector resolves to its exact picks alone.
+    for pair in selectors.iter().flat_map(|s| s.resolve(&[])) {
+        if !w.pairs.contains(&pair) {
+            w.pairs.push(pair);
+        }
+    }
+    let catalog = if w.needs_catalog {
+        catalog_channels(repo, cid)
+    } else {
+        Vec::new()
+    };
+    let mut added = 0;
+    for pair in selectors.iter().flat_map(|s| s.resolve(&catalog)) {
+        if w.pairs.contains(&pair) || w.over_cap.contains(&pair) {
+            continue;
+        }
+        if added < MAX_RULE_CHANNELS {
+            w.pairs.push(pair);
+            added += 1;
+        } else {
+            w.over_cap.push(pair);
+        }
+    }
+    Ok(w)
 }
 fn channel_names_from_catalog(
     catalog: &Value,
@@ -3740,6 +3798,7 @@ mod tests {
                     "enabled": true,
                     "trigger": {
                         "kind": "event",
+                        "event": "channel_message",
                         "channels": ["team-2:chan-rel"]
                     }
                 }),
@@ -3748,7 +3807,9 @@ mod tests {
         }
         let c = core.repo().unwrap().connection(&c.id).unwrap();
 
-        let watched = watched_channels_for_connection(&core.repo().unwrap(), &c.id).unwrap();
+        let watched = watched_channels_for_connection(&core.repo().unwrap(), &c.id)
+            .unwrap()
+            .pairs;
         assert_eq!(
             watched,
             vec![
@@ -3994,5 +4055,116 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, "permission_required");
+    }
+
+    fn watched_repo(dir: &std::path::Path) -> Arc<crate::workspace::Core> {
+        let core = crate::workspace::test_core(
+            dir,
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+        );
+        let c = Connection {
+            id: "conn-1".into(),
+            account_key: "acct-1".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            enabled: vec!["channels".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        let mut r = core.repo().unwrap();
+        r.save_connection(&c).unwrap();
+        let mut s = r.settings().unwrap();
+        s.active_connection = Some(c.id.clone());
+        r.settings_update(&s).unwrap();
+        r.auto_bind(&c.id).unwrap();
+        drop(r);
+        core
+    }
+
+    fn local(id: &str, kind: &str, data: Value) -> Record {
+        Record {
+            id: id.into(),
+            kind: kind.into(),
+            connection_id: None,
+            workspace_id: Some("personal".into()),
+            source: "local".into(),
+            revision: "1".into(),
+            updated_at: 1,
+            data,
+        }
+    }
+
+    #[test]
+    fn watched_set_resolves_rules_through_the_catalog_and_caps_additions_at_20() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = watched_repo(dir.path());
+        let values: Vec<Value> = (1..=25)
+            .map(|i| {
+                json!({"teamId": "T", "channelId": format!("c{i}"),
+                       "channelName": format!("ch{i:02}-support")})
+            })
+            .collect();
+        let mut r = core.repo().unwrap();
+        r.put_record(&Record {
+            id: "channels".into(),
+            kind: "catalog".into(),
+            connection_id: Some("conn-1".into()),
+            workspace_id: None,
+            source: "catalog".into(),
+            revision: "1".into(),
+            updated_at: 1,
+            data: json!({ "values": values, "teams": [] }),
+        })
+        .unwrap();
+        r.put_record(&local(
+            "rule-ops",
+            "comm_rule",
+            json!({"enabled": true, "targetKind": "channel", "targetRef": "T2:ops", "mode": "auto"}),
+        ))
+        .unwrap();
+        r.put_record(&local(
+            "auto-rule",
+            "automation",
+            json!({"enabled": true, "trigger": {"kind": "event", "event": "channel_message",
+                "channels": ["T:c1"],
+                "channelPatterns": [{"teams": ["T"], "match": "ends_with", "text": "support"}]}}),
+        ))
+        .unwrap();
+        drop(r);
+
+        let w = watched_channels_for_connection(&core.repo().unwrap(), "conn-1").unwrap();
+        let pair = |t: &str, c: String| (t.to_string(), c);
+        let mut expected = vec![pair("T2", "ops".into()), pair("T", "c1".into())];
+        expected.extend((2..=21).map(|i| pair("T", format!("c{i}"))));
+        assert_eq!(w.pairs, expected);
+        assert_eq!(
+            w.over_cap,
+            (22..=25)
+                .map(|i| pair("T", format!("c{i}")))
+                .collect::<Vec<_>>()
+        );
+        assert!(w.needs_catalog);
+        assert_eq!(MAX_RULE_CHANNELS, 20);
+    }
+
+    #[test]
+    fn rule_only_automation_without_a_catalog_needs_the_catalog_and_watches_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = watched_repo(dir.path());
+        core.repo()
+            .unwrap()
+            .put_record(&local(
+                "auto-rule",
+                "automation",
+                json!({"enabled": true, "trigger": {"kind": "event", "event": "channel_message",
+                    "channelPatterns": [{"teams": ["T"], "match": "contains", "text": "ops"}]}}),
+            ))
+            .unwrap();
+        let w = watched_channels_for_connection(&core.repo().unwrap(), "conn-1").unwrap();
+        assert!(w.needs_catalog);
+        assert!(w.pairs.is_empty());
+        assert!(w.over_cap.is_empty());
     }
 }
