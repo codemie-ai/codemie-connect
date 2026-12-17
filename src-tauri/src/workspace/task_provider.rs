@@ -9,17 +9,18 @@ use super::models::now;
 use super::plugin_data::AskError;
 use super::repository::Repository;
 use super::task_sync::problems::{classify, Problem};
-use super::task_sync::store::{self, Period, Periods, Sent};
+use super::task_sync::round;
+use super::task_sync::store::{self, Entry, Period, Periods, Sent};
 use super::tasks::status_of;
 use super::Core;
 use chrono::Datelike;
 use chrono_tz::Tz;
 use serde_json::{json, Value};
 use std::sync::{Arc, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// A read not answered by then failed.
-const DEADLINE: Duration = Duration::from_secs(10);
+pub(in crate::workspace) const DEADLINE: Duration = Duration::from_secs(10);
 /// The list is read again every this many rounds.
 const READ_TICKS: u64 = 60;
 /// More items than this is a wrong-shaped answer.
@@ -31,6 +32,9 @@ const NOTES_MAX: usize = 20_000;
 const OVERSIZE_WAIT: i64 = 900;
 /// Due dates before this year are slips, as in `tasks.rs`.
 const DUE_YEAR_MIN: i32 = 2000;
+/// The first wait after a failed round (seconds), doubling each failure up to `BACKOFF_MAX`.
+const BACKOFF_MIN: i64 = 30;
+const BACKOFF_MAX: i64 = 600;
 
 /// Where the provider's list stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -70,6 +74,21 @@ pub(crate) struct ProviderList {
     chosen: bool,
     personal: bool,
     zone: Option<Tz>,
+    /// The last failure's wait (seconds), 0 after a good round.
+    backoff: i64,
+    /// A `needs_token:` failure holds pushes until a good read or a settings change.
+    token_hold: bool,
+    /// Entries the provider answered (their `taskId`, `op` and `fields`), overlaid on the list
+    /// until a read is applied.
+    answered: Vec<Entry>,
+    /// The text of the task whose change the provider refused, until a later good sync.
+    refused: Option<String>,
+    /// The round that refused it.
+    refused_in: u64,
+    /// The last failure, until a good read.
+    problem: Option<Problem>,
+    /// Reads before this `seq` started before the provider last turned on: not applied.
+    fresh_from: u64,
 }
 
 /// A provider turning on or off as the task list. [`Core::provider_round`] finds it under
@@ -87,6 +106,22 @@ impl ProviderList {
     /// registered provider and `taskList` is `provider`.
     fn held(&self, plugin: &str) -> bool {
         !(self.chosen && self.plugin.as_deref() == Some(plugin))
+    }
+
+    /// A retryable failure at `now`: the next round waits the `rate_limited` n, or the backoff,
+    /// doubling from `BACKOFF_MIN` to `BACKOFF_MAX`. A token problem holds pushes.
+    fn failed(&mut self, p: Problem, now: i64) {
+        match p {
+            Problem::RateLimited(n) => self.not_before = now + n,
+            _ => {
+                self.backoff = (self.backoff * 2).clamp(BACKOFF_MIN, BACKOFF_MAX);
+                self.not_before = now + self.backoff;
+            }
+        }
+        if matches!(p, Problem::Token(_)) {
+            self.token_hold = true;
+        }
+        self.problem = Some(p);
     }
 
     fn in_use(&self) -> bool {
@@ -113,9 +148,9 @@ impl ProviderList {
 enum Failed {
     /// More than `ITEMS_MAX` items.
     Oversize,
-    /// The provider asked to wait this many seconds.
-    RateLimited(i64),
-    /// Any other error, timeout or wrong shape.
+    /// The ask failed.
+    Asked(Problem),
+    /// A wrong-shaped answer.
     Other,
 }
 
@@ -221,30 +256,19 @@ impl Core {
         self.task_provider.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Called each background round: starts a read of the provider's list when one is due,
-    /// spawned with a 10 s deadline, never awaited here.
+    /// Called each background round: starts a sync round (the push, then a read of the
+    /// provider's list with a 10 s deadline) when one is due, spawned, never awaited here.
     pub(crate) fn maybe_read_provider(self: &Arc<Self>, ticks: u64) {
         let Some((seq, plugin)) = self.provider_round(ticks, now()) else {
             return;
         };
-        let ask = match self.plugin_caller.get() {
-            Some(caller) => caller.ask_tasks(&plugin, "list", json!({}), Instant::now() + DEADLINE),
-            None => Box::pin(async { Err(AskError::NotLoaded) }),
-        };
-        let core = self.clone();
-        tauri::async_runtime::spawn(async move {
-            // The host may run a started call past its deadline: the read ends at it anyway.
-            let answer = tokio::time::timeout(DEADLINE, ask)
-                .await
-                .unwrap_or(Err(AskError::Timeout));
-            core.provider_answer(seq, answer, now());
-        });
+        tauri::async_runtime::spawn(round::run_round(self.clone(), seq, plugin));
     }
 
-    /// Takes in the registered provider and the settings, and says which read starts now, if
+    /// Takes in the registered provider and the settings, and says which round starts now, if
     /// any: on activation (a list provider registered and `taskList` is `provider`, not so the
-    /// round before) and every `READ_TICKS` while active; none while one is in flight or before
-    /// the backoff ends. A provider that goes away or changes resets the list; an activation
+    /// round before), every `READ_TICKS` while active and while changes wait to be sent; none
+    /// while one is in flight or before the backoff ends. A provider that goes away or changes resets the list; an activation
     /// clears it until its read lands. The activations found are written after `ProviderList`
     /// is released.
     pub(in crate::workspace) fn provider_round(
@@ -275,7 +299,16 @@ impl Core {
             .get()
             .and_then(|c| c.task_provider())
             .map(|(p, _)| p);
-        let settings = self.repo().and_then(|r| r.settings()).ok()?;
+        let (settings, waiting) = self
+            .repo()
+            .and_then(|r| {
+                let waiting = match &provider {
+                    Some(p) => round::push_waiting(&r, p)?,
+                    None => false,
+                };
+                Ok((r.settings()?, waiting))
+            })
+            .ok()?;
         let mut l = self.provider_list();
         let before = l.shown();
         let had_tasks = !l.tasks.is_empty();
@@ -305,12 +338,15 @@ impl Core {
             l.tasks.clear();
             l.state = ReadState::Pending;
             l.read_at = None;
+            // A read still in flight started before this: its answer is not the list.
+            l.fresh_from = l.seq + 1;
             activations.push(Activation {
                 plugin: l.plugin.clone().unwrap_or_default(),
                 on: true,
             });
         }
-        let due = active && (on || l.owed || ticks.is_multiple_of(READ_TICKS));
+        let push = waiting && !l.token_hold && !l.held(l.plugin.as_deref().unwrap_or_default());
+        let due = active && (on || l.owed || push || ticks.is_multiple_of(READ_TICKS));
         l.active = active;
         let start = due && !l.in_flight && now >= l.not_before;
         l.owed = due && !start;
@@ -368,15 +404,57 @@ impl Core {
         }
     }
 
-    /// A settings save: `taskList` saved as other than `provider` turns the provider off at
-    /// the next round, even when it is switched back before that round.
+    /// A settings save clears a token hold. `taskList` saved as other than `provider` turns
+    /// the provider off at the next round, even when it is switched back before that round.
     pub(crate) fn provider_settings_saved(&self, data: &Value) {
+        let mut l = self.provider_list();
+        l.token_hold = false;
         if data["meetings"]["taskList"]
             .as_str()
             .is_some_and(|l| l != "provider")
         {
-            self.provider_list().lapsed = true;
+            l.lapsed = true;
         }
+    }
+
+    /// Whether round `seq` may send `plugin`'s changes now: it is the latest round, the plugin
+    /// is not held and no token problem holds pushes.
+    pub(in crate::workspace) fn provider_may_push(&self, seq: u64, plugin: &str) -> bool {
+        let l = self.provider_list();
+        l.seq == seq && l.in_flight && !l.held(plugin) && !l.token_hold
+    }
+
+    /// An entry the provider answered: overlaid on the list until a read is applied.
+    pub(in crate::workspace) fn provider_pushed(&self, e: &Entry) {
+        self.provider_list().answered.push(e.clone());
+    }
+
+    /// An entry the provider refused: its task's text is shown until a later good sync.
+    pub(in crate::workspace) fn provider_refused(&self, seq: u64, e: &Entry) {
+        log::warn!("tasks: the task provider refused a change");
+        let mut l = self.provider_list();
+        let listed = l.tasks.iter().find(|t| t["id"] == e.task_id.as_str());
+        let text = listed
+            .and_then(|t| t["text"].as_str())
+            .or(e.fields.text.as_deref())
+            .unwrap_or(&e.task_id)
+            .to_string();
+        l.refused = Some(text);
+        l.refused_in = seq;
+    }
+
+    /// The push of round `seq` failed at `now`: the round ends with no read and waits.
+    pub(in crate::workspace) fn provider_push_failed(&self, seq: u64, p: Problem, now: i64) {
+        {
+            let mut l = self.provider_list();
+            if seq != l.seq || !l.in_flight {
+                return;
+            }
+            l.in_flight = false;
+            l.failed(p, now);
+        }
+        log::warn!("tasks: changes could not be sent to the task provider");
+        self.emit("workspace:changed");
     }
 
     /// Applies the answer of read `seq` when it is the latest read started: a good answer
@@ -394,14 +472,16 @@ impl Core {
                 return;
             }
             l.in_flight = false;
+            if seq < l.fresh_from {
+                // Started before the provider turned on again: the activation read is owed.
+                l.owed = true;
+                return;
+            }
             let before = l.shown();
             let zone = l.zone.unwrap_or(chrono_tz::UTC);
             let read = match answer {
                 Ok(v) => checked(&v, zone),
-                Err(e) => Err(match classify(&e) {
-                    Problem::RateLimited(n) => Failed::RateLimited(n),
-                    _ => Failed::Other,
-                }),
+                Err(e) => Err(Failed::Asked(classify(&e))),
             };
             let tasks_changed = match read {
                 Ok(tasks) => {
@@ -410,12 +490,19 @@ impl Core {
                     l.state = ReadState::Read;
                     l.read_at = Some(now);
                     l.good_since_start = true;
+                    l.backoff = 0;
+                    l.token_hold = false;
+                    l.problem = None;
+                    l.answered.clear();
+                    if l.refused_in != seq {
+                        l.refused = None;
+                    }
                     changed
                 }
                 Err(why) => {
                     match why {
                         Failed::Oversize => l.not_before = now + OVERSIZE_WAIT,
-                        Failed::RateLimited(n) => l.not_before = now + n,
+                        Failed::Asked(p) => l.failed(p, now),
                         Failed::Other => {}
                     }
                     log::warn!("tasks: the provider's list could not be read");
@@ -482,9 +569,23 @@ impl Core {
 
     /// Whether rows stamped with `plugin` are held: never read, sent or deleted while another
     /// provider or none is registered, or `taskList` is `connect`.
-    #[cfg_attr(not(test), allow(dead_code))] // The sync round (Task 5) reads it.
+    #[cfg_attr(not(test), allow(dead_code))] // Task 6's derived pushes read it.
     pub(crate) fn provider_held(&self, plugin: &str) -> bool {
         self.provider_list().held(plugin)
+    }
+
+    /// The sync's flags, for tests.
+    #[cfg(test)]
+    pub(crate) fn provider_sync(&self) -> SyncFlags {
+        let l = self.provider_list();
+        SyncFlags {
+            not_before: l.not_before,
+            backoff: l.backoff,
+            token_hold: l.token_hold,
+            refused: l.refused.clone(),
+            answered: l.answered.clone(),
+            problem: l.problem.clone(),
+        }
     }
 
     /// Whether `id` is a task of the provider's list in use.
@@ -498,6 +599,18 @@ impl Core {
         let owns = l.in_use() && l.tasks.iter().any(|t| t["id"] == id);
         owns.then(|| l.plugin.clone()).flatten()
     }
+}
+
+/// The sync's flags as [`Core::provider_sync`] copies them out.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct SyncFlags {
+    pub not_before: i64,
+    pub backoff: i64,
+    pub token_hold: bool,
+    pub refused: Option<String>,
+    pub answered: Vec<Entry>,
+    pub problem: Option<Problem>,
 }
 
 #[cfg(test)]
@@ -812,8 +925,16 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (core, fake) = setup(dir.path());
         core.maybe_read_provider(0);
+        // The round asks from its spawned task.
+        for _ in 0..500 {
+            if fake.asks.load(SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
         core.maybe_read_provider(60);
         core.maybe_read_provider(120);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert_eq!(
             fake.asks.load(SeqCst),
             1,
@@ -1018,6 +1139,30 @@ pub(super) mod tests {
                     to: None
                 },
             ])
+        );
+    }
+
+    #[tokio::test]
+    async fn read_in_flight_across_reactivation_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = setup(dir.path());
+        let (old, _) = core.provider_round(0, T).expect("a read starts");
+        set_task_list(&core, "connect").await;
+        set_task_list(&core, "provider").await;
+        assert_eq!(
+            core.provider_round(1, T + 1),
+            None,
+            "the old read is in flight"
+        );
+        core.provider_answer(old, Ok(items(2)), T + 2);
+        assert_eq!(
+            core.provider_view()["state"],
+            "pending",
+            "a read started before the activation is not its read"
+        );
+        assert!(
+            core.provider_round(2, T + 3).is_some(),
+            "the activation read starts once the old one ends"
         );
     }
 
