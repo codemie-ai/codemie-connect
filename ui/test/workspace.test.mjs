@@ -2547,3 +2547,45 @@ test('a Critical tab set to hide when empty stays while it lists acknowledged al
   const list = inboxSections(s, ctx({ lane: 'reply', lanePrefs }))['inbox-list'];
   assert.match(list, /data-lane="critical"[^>]*>Critical<\/button>/, 'the tab stays, with no count');
 });
+
+// ---------------------------------------------------------------- task provider (read-only)
+
+const PROV_NOW = Date.UTC(2026, 11, 17, 12);
+const providerSnapshot = (connected = true) => {
+  const s = buildSnapshot(PROV_NOW, { photo: false, zone: 'UTC', connected });
+  const task = (id, text, due) => ({ id, text, due, owner: 'You', ownerName: 'You', status: 'todo', url: `https://todoist.test/${id}`, updatedAt: 5 });
+  s.taskProvider = {
+    plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true,
+    tasks: [task('p-today', 'Pay the invoice', '2026-12-17'), task('p-late', 'Renew the licence', '2026-12-16'), task('p-next', 'Plan the offsite', '2026-12-18'), task('p-none', 'Someday idea', null)],
+  };
+  return s;
+};
+
+test('today_provider_card_shows_due_today_and_overdue_only', () => {
+  const html = today(providerSnapshot(false), { ...ctx(), now: PROV_NOW });
+  assert.match(html, /Pay the invoice/);
+  assert.match(html, /Renew the licence/);
+  assert.doesNotMatch(html, /Plan the offsite/);
+  assert.doesNotMatch(html, /Someday idea/);
+  assert.match(html, /<strong>4<\/strong><span>Open tasks<\/span>/, 'Open tasks counts all four');
+});
+
+test('tasks_board_lists_every_provider_task_once_in_todo', () => {
+  const html = tasksPage(providerSnapshot(), { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
+  for (const id of ['p-today', 'p-late', 'p-next', 'p-none']) assert.equal(html.split(`data-task="${id}"`).length - 1, 1, id);
+  assert.match(html, /data-col="todo"/);
+  for (const c of ['review', 'doing', 'waiting', 'done']) assert.doesNotMatch(html, new RegExp(`data-col="${c}"`));
+});
+
+test('provider_mode_hides_controls_and_shows_sync_line', () => {
+  const s = providerSnapshot();
+  const t = today(s, { ...ctx(), now: PROV_NOW });
+  assert.doesNotMatch(t, /commitment-toggle/);
+  assert.doesNotMatch(t, /data-form="commitment-add"/);
+  assert.doesNotMatch(t, /data-action="task-delete"/);
+  assert.match(t, /Changes to these tasks come with sync\./);
+  const b = tasksPage(s, { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
+  assert.doesNotMatch(b, /draggable="true"/);
+  for (const a of ['task-edit', 'task-delete', 'task-done', 'task-dismiss', 'task-quick', 'task-move', 'task-new']) assert.doesNotMatch(b, new RegExp(`data-action="${a}"`), a);
+  assert.match(b, /Changes to these tasks come with sync\./);
+});

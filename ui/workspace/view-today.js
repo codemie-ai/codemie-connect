@@ -9,7 +9,7 @@ import { decisionCount } from './updates-model.js';
 import { dayKey, addDaysToKey, formatDate, formatTime, durationLabel, countdownLabel, greeting, firstName, zonedParts, relativeAge, hourLabel } from './format.js';
 import { automationResultsCard } from './view-automations.js';
 import { PLUGINS_CARD, parseLayoutId, pluginWidgetCard, pluginsCard, showPluginsCard } from './today-plugins.js';
-import { isArchived, isMine, meOf, ownerOf, sortTasks, taskStatus, tasksOf } from './tasks-model.js';
+import { isArchived, isMine, meOf, ownerOf, providerInUse, sortTasks, taskStatus, tasksOf } from './tasks-model.js';
 import { showMeetingsCard, todayMeetingsCard } from './view-meetings.js';
 import { GRID, autoCards, optionsOf, todayOf } from './today-grid.js';
 import { addTile, editBar, gallery, layoutMenu, optionsPanel, widgetMenu } from './today-edit-view.js';
@@ -470,14 +470,19 @@ function commitmentsCard(s, m, o) {
   const shown = c => !o.mine || isMine(c, me);
   // Today lists what is on the board to do; To review ones stay on the Tasks page, and done ones
   // in the Archive stay there.
-  const open = m.commitments.filter(c => ['todo', 'doing', 'waiting'].includes(taskStatus(c)) && shown(c)).sort((a, b) => sortTasks(a, b, m.nowMs, m.zone));
+  const provider = providerInUse(s);
+  // The provider's list is read-only: only what is due today or overdue, no controls.
+  const open = m.commitments.filter(c => ['todo', 'doing', 'waiting'].includes(taskStatus(c)) && shown(c) && (!provider || (c.data.due && c.data.due <= m.todayKey))).sort((a, b) => sortTasks(a, b, m.nowMs, m.zone));
   const doneDays = s.settings.meetings?.doneDays ?? 14;
-  const done = !o.done ? [] : m.commitments.filter(c => taskStatus(c) === 'done' && !isArchived(c, doneDays, m.nowMs) && shown(c)).sort((a, b) => (b.data.doneAt || b.updatedAt) - (a.data.doneAt || a.updatedAt)).slice(0, 5);
-  const review = m.commitments.filter(c => taskStatus(c) === 'review').length;
+  const done = !o.done || provider ? [] : m.commitments.filter(c => taskStatus(c) === 'done' && !isArchived(c, doneDays, m.nowMs) && shown(c)).sort((a, b) => (b.data.doneAt || b.updatedAt) - (a.data.doneAt || a.updatedAt)).slice(0, 5);
+  const review = provider ? 0 : m.commitments.filter(c => taskStatus(c) === 'review').length;
   const row = c => {
     const isDone = taskStatus(c) === 'done';
     const owner = isMine(c, me) ? '' : ownerOf(c, me).name;
     const due = c.data.due ? `${icon('calendar')}${e(formatDate(`${c.data.due}T12:00:00`, undefined, { month: 'short', day: 'numeric' }))}` : '';
+    if (provider) {
+      return `<div class="ws-todo"><div class="ws-todo-text"><span class="ws-todo-title">${e(c.data.text)}</span>${due ? `<small>${due}</small>` : ''}</div></div>`;
+    }
     return `<div class="ws-todo${isDone ? ' ws-done' : ''}">
     <label class="ws-check"><input type="checkbox" data-action="commitment-toggle" data-id="${e(c.id)}" ${isDone ? 'checked' : ''} aria-label="Mark “${e(c.data.text)}” ${isDone ? 'open' : 'done'}"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span></label>
     <div class="ws-todo-text"><button type="button" class="ws-link-title" data-action="task-open-today" data-id="${e(c.id)}">${e(c.data.text)}</button>${due || owner ? `<small>${due}${owner ? `<span class="ws-todo-owner">${due ? ' · ' : ''}${e(owner)}</span>` : ''}</small>` : ''}</div>
@@ -490,12 +495,13 @@ function commitmentsCard(s, m, o) {
     // One quiet line for what meetings found, then a row that opens the add form (a details that
     // render keeps open, `data-menu`; app.js focuses the field as it opens).
     body: `${review ? `<button type="button" class="ws-today-review" data-action="route" data-route="tasks">${icon('sparkles')}<span><strong>${review}</strong> ${review === 1 ? 'task' : 'tasks'} from meeting notes to review</span>${icon('arrow')}</button>` : ''}
-      ${o.add ? `<details class="ws-menu ws-task-add" data-menu="today-task-add"><summary class="ws-task-add-row">${icon('plus')}<span>Add task</span></summary><form class="ws-quick-add" data-form="commitment-add">
+      ${o.add && !provider ? `<details class="ws-menu ws-task-add" data-menu="today-task-add"><summary class="ws-task-add-row">${icon('plus')}<span>Add task</span></summary><form class="ws-quick-add" data-form="commitment-add">
         <input class="ws-input" name="text" maxlength="2000" placeholder="Add a task… e.g. Send the roadmap to Anna" aria-label="New task" autocomplete="off">
         <input class="ws-input ws-date" name="due" type="date" aria-label="Due date">
         ${button('Add', { type: 'submit', variant: 'primary', iconName: 'plus' })}
       </form></details>` : ''}
-      <div class="ws-todo-list">${open.map(row).join('') || `<p class="ws-muted ws-hint">${o.add ? 'No open tasks. Add one above or from any Inbox message.' : 'No open tasks.'}</p>`}</div>
+      <div class="ws-todo-list">${open.map(row).join('') || `<p class="ws-muted ws-hint">${o.add && !provider ? 'No open tasks. Add one above or from any Inbox message.' : 'No open tasks.'}</p>`}</div>
+      ${provider ? '<p class="ws-muted ws-hint">Changes to these tasks come with sync.</p>' : ''}
       ${done.length ? `<details class="ws-done-list"><summary>Completed · ${done.length}</summary>${done.map(row).join('')}</details>` : ''}`,
   });
 }

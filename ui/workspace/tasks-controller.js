@@ -9,7 +9,7 @@
 // the click; a toast follows native's answer (a step that failed never shows a success), and a
 // refused change comes back with its error.
 import {
-  COLUMNS, DEFAULT_FILTERS, archivedTasks, columnName, dueInfo, filterTasks, meOf, meetingOf, orderBetween, peopleFor, personName, sortTasks, splitDone, taskOrder, taskStatus, tasksOf,
+  COLUMNS, DEFAULT_FILTERS, archivedTasks, columnName, dueInfo, filterTasks, meOf, meetingOf, orderBetween, peopleFor, personName, providerInUse, sortTasks, splitDone, taskOrder, taskStatus, tasksOf,
 } from './tasks-model.js';
 import { field, select, textArea, textInput } from './ui.js';
 import { formatDate } from './format.js';
@@ -36,6 +36,8 @@ export function createTasksController({
 }) {
   const ui = () => state.tasks;
   const find = id => tasksOf(snap()).find(r => r.id === id);
+  /** The provider's tasks are read-only: nothing moves, opens, edits or goes away. */
+  const readOnly = id => providerInUse(snap()) && (id == null || !!find(id)?.provider);
   const me = () => meOf(snap());
   const zone = () => snap().settings.timeZone;
   const sec = () => Math.floor(now() / 1000);
@@ -93,6 +95,7 @@ export function createTasksController({
 
   /** Moves a task to the end of `status` (the Move to menu, Accept, the drawer, the list). */
   async function move(id, status, { log } = {}) {
+    if (readOnly(id)) return null;
     const t = find(id);
     if (!t) throw missing();
     const from = taskStatus(t);
@@ -112,6 +115,7 @@ export function createTasksController({
    * A card dropped where it already is, on To review or gone saves nothing.
    */
   async function onDrop(taskId, column, beforeId = null) {
+    if (readOnly(taskId)) return null;
     const t = find(taskId);
     if (!t || !COLUMNS.includes(column) || column === 'review') return null;
     const from = taskStatus(t);
@@ -271,6 +275,7 @@ export function createTasksController({
 
   /** Quick add at the foot of a column: stays open for the next task. */
   async function quickAdd(col, { text, owner, due } = {}) {
+    if (readOnly(null)) return null;
     const value = String(text ?? '').trim();
     if (!value || !COLUMNS.includes(col) || col === 'review') return null;
     const key = String(owner ?? '').trim();
@@ -315,6 +320,7 @@ export function createTasksController({
     const id = el.dataset?.id;
     el.closest?.('details')?.removeAttribute('open');
     const v = ui();
+    if (action.startsWith('task-') && !action.startsWith('task-open-') && readOnly(id)) return undefined;
     switch (action) {
       case 'tasks-view':
         v.view = el.dataset.view === 'list' ? 'list' : 'board';

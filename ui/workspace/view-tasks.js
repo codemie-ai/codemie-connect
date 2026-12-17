@@ -9,7 +9,7 @@ import { avatar, badge, button, emptyState } from './ui.js';
 import { addDaysToKey, agoLabel, dayKey, formatDate, formatDateTime, formatTime } from './format.js';
 import {
   COLUMNS, DEFAULT_FILTERS, archiveGroups, archivedTasks, columnName, doneAt, dueInfo, filterTasks, isArchived, isMine, laneCounts, meOf, meetingOf, newTasksView,
-  ownerOf, peopleFor, quickDates, quoteTime, sortTasks, splitDone, taskStatus, tasksOf,
+  ownerOf, peopleFor, quickDates, quoteTime, providerInUse, sortTasks, splitDone, taskStatus, tasksOf,
 } from './tasks-model.js';
 
 const TONES = { review: 'purple', todo: 'muted', doing: 'blue', waiting: 'amber', done: 'green' };
@@ -34,11 +34,20 @@ function pageOf(s, ctx) {
   };
   const list = filterTasks(all, v.filters, me, now, { zone, meetingTitle: id => meeting(id)?.title || '' })
     .sort((a, b) => sortTasks(a, b, now, zone));
-  return { s, v, now, zone, me, all, list, meeting, doneDays: s.settings.meetings?.doneDays ?? 14, archived: archivedTasks(s, now) };
+  return { s, v, provider: providerInUse(s), now, zone, me, all, list, meeting, doneDays: s.settings.meetings?.doneDays ?? 14, archived: archivedTasks(s, now) };
 }
 
 export function tasksPage(s, ctx = {}) {
   const p = pageOf(s, ctx);
+  if (p.provider) {
+    // The provider's list: To do only, read-only.
+    return `<div class="ws-tasks">
+    <header class="ws-page-heading ws-tasks-heading"><div><h1>Tasks</h1><p class="ws-description">Your open tasks from ${e(s.taskProvider.name || 'your task provider')}. Changes to these tasks come with sync.</p></div></header>
+    ${ctx.banners || ''}
+    ${toolbar(p)}
+    <div class="ws-task-board" data-board style="--cols:1">${column(p, 'todo')}</div>
+  </div>`;
+  }
   if (p.v.archive) {
     return `<div class="ws-tasks ws-tasks-archive">
     ${archiveHeading(p)}
@@ -110,21 +119,21 @@ function column(p, c) {
   if (c === 'done') items = splitDone(items, p.doneDays, p.now).shown;
   const name = columnName(c, p.s.settings);
   const review = c === 'review';
-  const adding = p.v.quickAdd === c && !review;
+  const adding = p.v.quickAdd === c && !review && !p.provider;
   const empty = review ? 'Nothing to review. New tasks from notes land here.' : c === 'waiting' ? 'Tasks blocked on someone else.' : 'Drop cards here';
   return `<section class="ws-task-col${review ? ' ws-task-col-review' : ''}" data-col="${c}" style="--col:var(--ws-${TONES[c]})" aria-label="${e(name)}">
     <header class="ws-task-col-head">
       <span class="ws-task-col-dot" aria-hidden="true"></span><h2>${e(name)}</h2><span class="ws-task-col-count" aria-label="${plural(items.length, 'task')}">${items.length}</span>
       <span class="ws-spacer"></span>
-      ${!review ? button('', { action: 'task-quick', iconName: 'plus', variant: 'ghost', size: 'sm', title: `Add a task to ${name}`, attrs: { 'data-col': c } }) : ''}
+      ${!review && !p.provider ? button('', { action: 'task-quick', iconName: 'plus', variant: 'ghost', size: 'sm', title: `Add a task to ${name}`, attrs: { 'data-col': c } }) : ''}
     </header>
     ${review ? `<p class="ws-task-col-note">${icon('sparkles')}<span>Found in meeting notes. Check the owner and date, then accept.</span></p>` : ''}
-    <div class="ws-task-col-body"${review ? '' : ` data-drop="${c}"`}>
+    <div class="ws-task-col-body"${review || p.provider ? '' : ` data-drop="${c}"`}>
       ${items.map(r => taskCard(p, r)).join('')}
       ${!items.length && !adding ? `<div class="ws-task-col-empty">${e(empty)}</div>` : ''}
       ${adding ? quickForm(p, c, name) : ''}
     </div>
-    ${!review && !adding && c !== 'done' ? `<button type="button" class="ws-task-col-add" data-action="task-quick" data-col="${c}">${icon('plus')}<span>Add a task</span></button>` : ''}
+    ${!review && !adding && c !== 'done' && !p.provider ? `<button type="button" class="ws-task-col-add" data-action="task-quick" data-col="${c}">${icon('plus')}<span>Add a task</span></button>` : ''}
     ${review && items.length > 1 ? `<button type="button" class="ws-task-col-add" data-action="task-accept-all">${icon('check')}<span>Accept all ${items.length}</span></button>` : ''}
     ${c === 'done' && !adding ? doneFoot(p, items) : ''}
   </section>`;
@@ -150,7 +159,22 @@ function menuItem(action, iconName, label, attrs, danger = false) {
   return `<button type="button" class="ws-menu-item${danger ? ' ws-menu-danger' : ''}" data-action="${action}"${extra}>${icon(iconName)}<span>${e(label)}</span></button>`;
 }
 
+/** A provider task: read-only, no drag, menu, check or editing. */
+function providerCard(p, r) {
+  const d = r.data;
+  const due = dueInfo(d.due, p.now, p.zone);
+  const owner = ownerOf(r, p.me);
+  return `<article class="ws-task${due?.tone === 'overdue' ? ' ws-task-overdue' : ''}" data-task="${e(r.id)}" aria-label="${e(d.text)}">
+    <p class="ws-task-title"><span>${e(d.text)}</span></p>
+    <div class="ws-task-foot">
+      <span class="ws-task-owner" title="${e(owner.name)}">${face(owner, 20)}<span>${e(owner.first)}</span></span>
+      ${dueChip(due)}
+    </div>
+  </article>`;
+}
+
 function taskCard(p, r) {
+  if (r.provider) return providerCard(p, r);
   const d = r.data;
   const id = r.id;
   const status = taskStatus(r);

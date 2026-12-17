@@ -354,3 +354,14 @@ test('Accept and Dismiss move focus with the click; their toasts wait for native
   await Promise.all([dismissing, accepting]);
   assert.ok(calls.toasts.some(t => t.message.startsWith('Dismissed “')), 'dismissed, once native had it');
 });
+
+test('controller_ignores_drag_edit_and_dismiss_on_provider_tasks', async () => {
+  const snapshot = buildSnapshot(NOW, { photo: false, zone: 'UTC' });
+  snapshot.taskProvider = { plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, tasks: [{ id: 'p1', text: 'Provider task', status: 'todo', owner: 'You', due: null, updatedAt: 5 }] };
+  const { ctl, calls, state } = harness({ snapshot });
+  await ctl.onDrop('p1', 'done', null);
+  await ctl.move('p1', 'done');
+  for (const action of ['task-edit', 'task-open', 'task-dismiss', 'task-delete', 'task-move', 'task-done', 'task-accept']) await ctl.handle(action, control({ id: 'p1', col: 'done' }));
+  assert.deepEqual(calls.mutate, []);
+  assert.equal(state.tasks.drawer, null);
+});
