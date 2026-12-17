@@ -402,12 +402,13 @@ pub fn build(repo: &Repository, run: &Run, reading: &Reading) -> Result<RunInput
         kept.push(block);
     }
     kept.sort_by_key(|b| (rank(b.section), b.order));
-    let chosen = if run.account.is_some() && !a.read.chats.is_empty() {
-        totals.push(("chosenChats", run.chats.len()));
-        chosen_chats(run.chats, tz, reading.now)
-    } else {
-        Vec::new()
-    };
+    let chosen =
+        if run.account.is_some() && !(a.read.chats.is_empty() && a.read.channels.is_empty()) {
+            totals.push(("chosenChats", run.chats.len()));
+            chosen_chats(run.chats, tz, reading.now)
+        } else {
+            Vec::new()
+        };
 
     let mut sources = Vec::new();
     for (section, _) in &totals {

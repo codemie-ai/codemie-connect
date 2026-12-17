@@ -156,6 +156,7 @@ fn reads_microsoft(a: &Automation, trigger: &Value) -> bool {
         || a.read.overnight_messages
         || a.read.mail_from_sender_days > 0
         || !a.read.chats.is_empty()
+        || !a.read.channels.is_empty()
         || a.deliver.post_target.is_some()
         || provider_trigger
 }
@@ -2456,6 +2457,36 @@ mod tests {
         );
         assert_eq!(run.data["sources"][1]["id"], "channel:T:C");
         assert!(run.data.get("readCuts").is_none(), "nothing was cut");
+    }
+
+    /// A flow that chose only channels still gives Claude their lines and covers them.
+    #[tokio::test]
+    async fn a_flow_reading_only_channels_gives_claude_the_channel_lines() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(brief_answer())]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        with_channels(&core);
+        channel_catalog(&core, at);
+        answer_general(&graph, at);
+        save(&core, morning_brief(json!({"channels": ["T:C"]}))).await;
+        run_now(&core, "auto-brief").await;
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        let spec = &fake.calls()[0];
+        let items = spec.input["chosenChats"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0]
+            .as_str()
+            .unwrap()
+            .contains("Bob Stone: deploy done"));
+        let run = runs(&core).into_iter().next().unwrap();
+        let given = run.data["coverage"]["given"].as_object().unwrap();
+        assert!(given.contains_key("chat-message:channel:T:C:r2"));
     }
 
     /// 20 chosen chats of long lines: the shared 60,000-character budget keeps each one's newest
