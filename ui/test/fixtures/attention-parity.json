@@ -1,5 +1,5 @@
 {
-  "_comment": "Records that the Inbox needs-you count must agree on: attentionMessages (ui/workspace/selectors.js) and inbox::attention_count (src-tauri). Counted: critical-open, reply-mail, reply-snooze-ended, chat-a, chat-b (its critical), chat:empty-e, chat:empty-f. Not counted: your own messages (isMine) and threads you answered last (threadAnswered). split gives the same count as {critical, reply}; a conversation in both counts once, under critical. cases are further record sets with their own split.",
+  "_comment": "Records that the Inbox needs-you count must agree on: attentionMessages (ui/workspace/selectors.js) and inbox::attention_count (src-tauri). Counted: critical-open, reply-mail, reply-snooze-ended, chat-a, chat-b (its critical), chat:empty-e, chat:empty-f. Not counted: your own messages (isMine) and threads you answered last (threadAnswered). Tracked rows (trackedItemId set) count by trackedKind, once per trackedItemId, ignoring isMine, threadAnswered and acknowledgedAt; trackedHidden rows never count. Counted: mail:conv-t1 (a manual needs-us stage after your own reply, once), mail:conv-t3 (an acknowledged tracked-critical row while its stage needs you). Not counted: chat:chat-t2 (Inbox Done on a needs-us item: its stage is done).",
   "records": [
     {
       "id": "critical-open",
@@ -329,54 +329,113 @@
         "lane": "reply",
         "title": "Not a message"
       }
-    }
-  ],
-  "expected": 7,
-  "split": {
-    "critical": 2,
-    "reply": 5
-  },
-  "cases": [
+    },
     {
-      "name": "a chat with an unacknowledged critical message and a reply counts once, under critical",
-      "records": [
-        {
-          "id": "overlap-reply",
-          "kind": "message",
-          "connectionId": "conn-1",
-          "workspaceId": "personal",
-          "source": "chat:overlap",
-          "revision": "rev-overlap-reply",
-          "updatedAt": 1700000000,
-          "data": {
-            "channel": "chat",
-            "lane": "reply",
-            "at": 201,
-            "text": "Hello",
-            "conversationId": "chat-overlap"
-          }
-        },
-        {
-          "id": "overlap-critical",
-          "kind": "message",
-          "connectionId": "conn-1",
-          "workspaceId": "personal",
-          "source": "chat:overlap",
-          "revision": "rev-overlap-critical",
-          "updatedAt": 1700000000,
-          "data": {
-            "channel": "chat",
-            "lane": "critical",
-            "at": 200,
-            "text": "Hello",
-            "conversationId": "chat-overlap"
-          }
-        }
-      ],
-      "split": {
-        "critical": 1,
-        "reply": 0
+      "id": "tracked-manual-asked",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:tracked-manual-asked",
+      "revision": "rev-tracked-manual-asked",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "fyi",
+        "at": 120,
+        "text": "Can you set the budget?",
+        "conversationId": "conv-t1",
+        "threadAnswered": true,
+        "trackedItemId": "mail:conv-t1",
+        "trackedFlow": "flow-t",
+        "trackedStage": "needs",
+        "trackedKind": "needs_us"
+      }
+    },
+    {
+      "id": "tracked-manual-mine",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:tracked-manual-mine",
+      "revision": "rev-tracked-manual-mine",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "reply",
+        "at": 121,
+        "text": "Looking",
+        "conversationId": "conv-t1",
+        "isMine": true,
+        "threadAnswered": true,
+        "trackedItemId": "mail:conv-t1",
+        "trackedFlow": "flow-t",
+        "trackedStage": "needs",
+        "trackedKind": "needs_us"
+      }
+    },
+    {
+      "id": "tracked-done-older",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "chat:chat-t2",
+      "revision": "rev-tracked-done-older",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "chat",
+        "lane": "reply",
+        "at": 122,
+        "conversationId": "chat-t2",
+        "text": "Hi?",
+        "trackedItemId": "chat:chat-t2",
+        "trackedFlow": "flow-t",
+        "trackedStage": "done",
+        "trackedKind": "done"
+      }
+    },
+    {
+      "id": "tracked-done-last",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "chat:chat-t2",
+      "revision": "rev-tracked-done-last",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "chat",
+        "lane": "reply",
+        "at": 123,
+        "conversationId": "chat-t2",
+        "text": "Any news?",
+        "lifecycle": "archived",
+        "trackedItemId": "chat:chat-t2",
+        "trackedFlow": "flow-t",
+        "trackedStage": "done",
+        "trackedKind": "done"
+      }
+    },
+    {
+      "id": "tracked-critical-acknowledged",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:tracked-critical-acknowledged",
+      "revision": "rev-tracked-critical-acknowledged",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "critical",
+        "at": 124,
+        "text": "Budget now",
+        "conversationId": "conv-t3",
+        "acknowledgedAt": 1700000100,
+        "criticalRule": "tracked:flow-c",
+        "trackedItemId": "mail:conv-t3",
+        "trackedFlow": "flow-c",
+        "trackedStage": "needs",
+        "trackedKind": "needs_us"
       }
     }
-  ]
+  ],
+  "expected": 9
 }

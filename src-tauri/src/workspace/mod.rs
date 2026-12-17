@@ -2842,7 +2842,7 @@ impl Core {
                     && repository::source_permitted(m, &c)
                     && m.data["isMine"] != true
                     && repository::source_available(m)
-                    && m.data["lane"] == "critical"
+                    && inbox::raises_alerts(m)
             };
             // Your reply is the thread's newest message: it answers the alert, as Acknowledge
             // does, so its reminders stop and no new episode starts while it stays answered.

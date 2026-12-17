@@ -620,7 +620,7 @@ impl Core {
         inbox::project_all(r, &w, Some(&c), &mut records)?;
         let critical: HashSet<String> = records
             .iter()
-            .filter(|m| m.kind == "message" && m.data["lane"] == "critical")
+            .filter(|m| m.kind == "message" && inbox::raises_alerts(m))
             .map(|m| m.id.clone())
             .collect();
         // Latest user reply timestamp per conversation so answered threads never fire unanswered triggers.
