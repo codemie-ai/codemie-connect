@@ -176,6 +176,7 @@ impl Core {
                 .take(MAX_KNOWN_PEOPLE)
                 .map(|p| json!({"name": p.name, "address": p.address}))
                 .collect::<Vec<_>>(),
+            "teamsPeople": self.teams_people()?,
         }))
     }
 }
@@ -190,6 +191,10 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
     let extra_ref_dirs = std::mem::take(&mut a.read.extra_ref_dirs);
     a.name = prompts::clean_output(&built.name);
     a.trigger = built.trigger;
+    // The builder never writes a Track block, and a trigger that cannot track takes it away.
+    if !super::tracked::trackable(&a.trigger) {
+        a.track = None;
+    }
     a.read = ReadSet {
         extra_ref_dirs,
         ..built.read
@@ -1199,6 +1204,114 @@ mod tests {
                 "{k} is not the builder's"
             );
         }
+    }
+
+    /// Teams senders come from cached chat and channel messages only, deduped by sender id
+    /// (the first non-empty name wins), mine and unpermitted ones left out; the answer carries
+    /// them as `teamsPeople` beside the mail `people`.
+    #[tokio::test]
+    async fn describe_lists_teams_senders_by_id_dedup() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        fake.push_json(budget_output());
+        let core = core_with(fake, dir.path());
+        {
+            let mut r = core.repo().unwrap();
+            let mut c = r.connection(ACCT).unwrap();
+            c.scopes.push("Chat.Read".into());
+            c.enabled.push("chats".into());
+            r.save_connection(&c).unwrap();
+            let mut w = r.workspace("personal").unwrap();
+            w.sources = json!({"mail": true, "chats": ["19:a"], "channels": ["t:c"]});
+            r.save_workspace(&w).unwrap();
+            let chat = |id: &str, source: &str, data: Value| Record {
+                id: id.into(),
+                kind: "message".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: source.into(),
+                revision: "v1".into(),
+                updated_at: 100,
+                data,
+            };
+            for rec in [
+                chat(
+                    "c1",
+                    "chat:19:a",
+                    json!({"channel": "chat", "from": "Ann Lee", "fromId": "u-ann", "isMine": false}),
+                ),
+                chat(
+                    "c2",
+                    "chat:19:a",
+                    json!({"channel": "chat", "from": "", "fromId": "u-ann", "isMine": false}),
+                ),
+                chat(
+                    "c3",
+                    "chat:19:a",
+                    json!({"channel": "chat", "from": "Bob Stone", "fromId": "u-bob", "isMine": false}),
+                ),
+                chat(
+                    "c4",
+                    "chat:19:a",
+                    json!({"channel": "chat", "from": "Me", "fromId": "me-1", "isMine": true}),
+                ),
+                chat(
+                    "c5",
+                    "chat:19:a",
+                    json!({"channel": "chat", "from": "No Id", "fromId": null, "isMine": false}),
+                ),
+                // A channel not selected is not read.
+                chat(
+                    "c6",
+                    "channel:t:other",
+                    json!({"channel": "chat", "from": "Eve", "fromId": "u-eve", "isMine": false}),
+                ),
+                // Mail is never a Teams sender.
+                chat(
+                    "m9",
+                    "mail:inbox",
+                    json!({"isMine": false, "from": "Pavel", "fromAddress": "pavel@example.test", "fromId": "u-pavel"}),
+                ),
+            ] {
+                r.put_record(&rec).unwrap();
+            }
+        }
+        let out = core
+            .request(describe(
+                json!({"description": "Budget flow", "checks": budget_checks(), "chats": []}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            out["teamsPeople"],
+            json!([
+                {"name": "Ann Lee", "userId": "u-ann"},
+                {"name": "Bob Stone", "userId": "u-bob"},
+            ])
+        );
+        assert!(out["people"].is_array(), "mail people stay as they were");
+    }
+
+    /// A Track block follows the trigger it was built on: a rebuilt trigger that cannot track
+    /// takes it away rather than failing the draft.
+    #[tokio::test]
+    async fn describe_drops_track_when_the_built_trigger_cannot_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut output = budget_output();
+        output["trigger"] = json!({"kind": "manual"});
+        fake.push_json(output);
+        let core = core_with(fake, dir.path());
+        let mut current = Automation::default();
+        current.track = Some(super::super::tracked::Track::default());
+        let out = core
+            .request(describe(json!({
+                "description": "Budget flow", "checks": budget_checks(), "chats": [],
+                "current": current,
+            })))
+            .await
+            .unwrap();
+        assert!(out["automation"].get("track").is_none());
     }
 
     /// The JSON the editor reads. Regenerate with

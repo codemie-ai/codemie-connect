@@ -1478,6 +1478,8 @@ export function draftFromAutomation(a = {}) {
     outcomes: Array.isArray(a.outcomes) ? a.outcomes : [],
     // Each {plugin, id}; the Check step toggles these on a workflow with outcomes (DESIGN item 9).
     checks: Array.isArray(a.checks) ? a.checks : [],
+    // The Track step (mail, chat and channel triggers): null when the flow does not track.
+    track: a.track ? trackDraft(a.track) : null,
     // "Describe the flow": the text Build steps sends; never saved.
     describe: '',
   };
@@ -1495,7 +1497,7 @@ export const templateDraft = template => ({ ...draftFromAutomation(template.auto
  * the run in flight (`busy`, non-null while one runs), the Build `generation` and a failed
  * Build's reason (`buildError`).
  */
-export const newEditorState = () => ({ added: new Set(), unresolved: [], suggestion: null, busy: null, generation: 0, people: [], buildError: '' });
+export const newEditorState = () => ({ added: new Set(), unresolved: [], suggestion: null, busy: null, generation: 0, people: [], teamsPeople: [], buildError: '' });
 
 /** An outcome id the workflow doesn't use yet, as native mints them (`outcome-1..n`). */
 function mintOutcomeId(outcomes) {
@@ -1518,6 +1520,92 @@ export function withOutcomeAdded(draft) {
     reply: 'off', postTarget: '', both: false,
   };
 }
+
+// ---------------------------------------------------------------- the Track step's draft
+
+/** The triggers that may carry a Track block, as native's `trackable` has them. */
+const TRACK_EVENTS = new Set(['mail_from', 'chat_from', 'channel_message']);
+const STAGE_KINDS = [['needs_us', 'Needs us'], ['waiting', 'Waiting'], ['done', 'Done']];
+const TRACK_MOVES = [
+  ['onMyReply', 'When I reply', 'auto-track-on-my'],
+  ['onTheirReply', 'When they reply', 'auto-track-on-their'],
+  ['onOurSideReply', 'When someone on our side replies', 'auto-track-on-our'],
+  ['onClosingPhrase', 'When a closing phrase is said', 'auto-track-on-closing'],
+];
+const TRACK_STAGES_MAX = 8;
+
+/** A new Track block: Needs us, Waiting and Done, every move left on its default. */
+const defaultTrack = () => trackDraft({
+  stages: [{ id: 'stage-1', label: 'Needs us', kind: 'needs_us' }, { id: 'stage-2', label: 'Waiting', kind: 'waiting' }, { id: 'stage-3', label: 'Done', kind: 'done' }],
+});
+
+/** The editor's copy of a saved `track`: every field present, a move left on its default is ''. */
+function trackDraft(t) {
+  return {
+    stages: (t.stages || []).map(s => ({ id: String(s.id ?? ''), label: String(s.label ?? ''), kind: String(s.kind ?? 'waiting') })),
+    onMyReply: t.onMyReply || '', onTheirReply: t.onTheirReply || '', onOurSideReply: t.onOurSideReply || '', onClosingPhrase: t.onClosingPhrase || '',
+    ourSide: (t.ourSide || []).map(p => ({ name: String(p.name ?? ''), ...(p.address ? { address: p.address } : {}), ...(p.userId ? { userId: p.userId } : {}) })),
+    closingPhrases: (t.closingPhrases || []).map(String), anyoneMayClose: !!t.anyoneMayClose, critical: !!t.critical,
+  };
+}
+
+/** The saved `track`: a move naming a stage that is gone, an empty list and a false switch are left out. */
+function trackOut(t) {
+  const stages = (t.stages || []).map(s => ({ id: String(s.id).trim(), label: String(s.label).trim(), kind: s.kind }));
+  const ids = new Set(stages.map(s => s.id));
+  const out = { stages };
+  for (const [key] of TRACK_MOVES) if (t[key] && ids.has(t[key])) out[key] = t[key];
+  const ourSide = (t.ourSide || []).map(p => ({ name: p.name, ...(p.address ? { address: p.address } : {}), ...(p.userId ? { userId: p.userId } : {}) }));
+  if (ourSide.length) out.ourSide = ourSide;
+  const phrases = (t.closingPhrases || []).map(x => String(x).trim()).filter(Boolean);
+  if (phrases.length) out.closingPhrases = phrases;
+  if (t.anyoneMayClose) out.anyoneMayClose = true;
+  if (t.critical) out.critical = true;
+  return out;
+}
+
+/** The draft with one more, empty stage (a Waiting stage; its id is one the block doesn't use). */
+export function withStageAdded(draft) {
+  const track = draft.track || defaultTrack();
+  if (track.stages.length >= TRACK_STAGES_MAX) return draft;
+  const used = new Set(track.stages.map(s => s.id));
+  let n = track.stages.length + 1;
+  while (used.has(`stage-${n}`)) n++;
+  return { ...draft, track: { ...track, stages: [...track.stages, { id: `stage-${n}`, label: '', kind: 'waiting' }] } };
+}
+
+/** The Track block's stages from the form (`auto-track-stage-<i>-*`), in order. */
+function trackFromForm(form) {
+  const str = name => String(form.get(name) ?? '');
+  const stages = [];
+  for (let i = 0; form.has(`auto-track-stage-${i}-id`); i++) stages.push({ id: str(`auto-track-stage-${i}-id`), label: str(`auto-track-stage-${i}-label`), kind: str(`auto-track-stage-${i}-kind`) });
+  const picked = form.getAll('auto-track-our').map(v => {
+    try {
+      const p = JSON.parse(v);
+      return p && typeof p.name === 'string' ? p : null;
+    } catch {
+      return null;
+    }
+  }).filter(Boolean);
+  // Addresses typed in the box beside the list: an address is its own name.
+  const typed = splitList(str('auto-track-our-extra')).map(x => x.toLowerCase()).filter(x => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x)).map(address => ({ name: address, address }));
+  return trackDraft({
+    stages,
+    onMyReply: str('auto-track-on-my'), onTheirReply: str('auto-track-on-their'), onOurSideReply: str('auto-track-on-our'), onClosingPhrase: str('auto-track-on-closing'),
+    ourSide: [...picked, ...typed],
+    closingPhrases: str('auto-track-phrases').split(/\n+/),
+    anyoneMayClose: form.has('auto-track-anyone'), critical: form.has('auto-track-critical'),
+  });
+}
+
+/**
+ * Whether a draft runs Claude, as native's `runs_claude` has it: instructions, outcomes or any
+ * delivery (a reply, a post, a report, a card, a notification, tasks, a vault note). A tracking
+ * flow that runs no Claude needs no instructions.
+ */
+export const runsClaude = d => !!String(d.prompt || '').trim() || (Array.isArray(d.outcomes) && d.outcomes.length > 0)
+  || !!(d.deliver?.report || d.deliver?.today || d.deliver?.notify || d.deliver?.createTasks || d.deliver?.stageVaultNote)
+  || (d.reply && d.reply !== 'off');
 
 /** A copy of a saved automation that stays off until it is turned on. */
 export function duplicateDraft(rec) {
@@ -1593,6 +1681,7 @@ export function editorDraft(form) {
     category: str('auto-category'), templateId: str('auto-template'),
     outcomes: outcomesFromForm(form),
     checks: form.getAll('auto-check').map(decodeCheckKey).filter(Boolean),
+    track: form.has('auto-track-on') ? trackFromForm(form) : null,
     describe: str('auto-describe'),
   };
 }
@@ -1719,6 +1808,7 @@ export function toAutomation(d) {
     ...(writeReplyMode ? { writeReplyMode } : {}), ...(postTarget ? { postTarget } : {}),
     createTasks: !!dv.report && !!dv.createTasks, stageVaultNote: !!dv.stageVaultNote,
   };
+  const track = TRACK_EVENTS.has(event) && d.track ? trackOut(d.track) : null;
   return {
     id: d.id, name: d.name, enabled: d.enabled, trigger, read,
     prompt: d.prompt, ai: { profile: d.profile || null, model: d.profile && d.model ? d.model : null }, capUsd,
@@ -1728,6 +1818,8 @@ export function toAutomation(d) {
     ...(Array.isArray(d.outcomes) && d.outcomes.length ? { outcomes: d.outcomes } : {}),
     // The Checks section's toggles (DESIGN item 9); native enforces at most 3, unique and only on an outcome workflow.
     ...(Array.isArray(d.checks) && d.checks.length ? { checks: d.checks.map(c => ({ plugin: c.plugin, id: c.id })) } : {}),
+    // The Track step, on a mail, chat or channel trigger only.
+    ...(track ? { track } : {}),
   };
 }
 
@@ -1763,7 +1855,7 @@ const FIELD_IDS = {
   name: 'auto-name', prompt: 'auto-prompt', days: 'auto-days', time: 'auto-time', everyMins: 'auto-every', windowEnd: 'auto-window-end',
   senders: 'auto-senders', channels: 'auto-channels', keywords: 'auto-keywords', unansweredMins: 'auto-unanswered', beforeMins: 'auto-before',
   scope: 'auto-scope', mentionOrName: 'auto-mention', category: 'auto-category', deliver: 'auto-deliver', read: 'auto-read', capUsd: 'auto-cap',
-  postTarget: 'auto-post-target', checks: 'auto-step-check', outcomes: 'auto-step-outcomes',
+  postTarget: 'auto-post-target', checks: 'auto-step-check', outcomes: 'auto-step-outcomes', track: 'auto-step-track',
 };
 /** The editor id for a native field name; `outcomes.<i>` is that outcome's card. */
 function fieldId(name) {
@@ -1774,6 +1866,7 @@ function fieldId(name) {
   const rule = /^trigger\.channelPatterns\[(\d+)\]/.exec(text);
   if (rule) return `auto-channel-rule-${rule[1]}`;
   if (/^read\.channels/.test(text)) return 'auto-read';
+  if (/^track(\.|$)/.test(text)) return 'auto-step-track';
   return FIELD_IDS[name] || null;
 }
 
@@ -1795,6 +1888,7 @@ export function fieldShown(draft, id, ai = {}) {
     case 'auto-post-target': return writeAction(draft, message) === 'post';
     case 'auto-step-check': return (draft.checks || []).length > 0;
     case 'auto-step-outcomes': return (draft.outcomes || []).length > 0;
+    case 'auto-step-track': return !!draft.track && TRACK_EVENTS.has(event);
     default: {
       const outcome = /^auto-outcome-(\d+)$/.exec(id);
       if (/^auto-channel-rule-\d+$/.test(id)) return event === 'channel_message';
@@ -2139,12 +2233,13 @@ function checksBody(selected, offered) {
 
 // ---------------------------------------------------------------- the step pipeline
 
-const STEP_LABELS = { when: 'When', match: 'Match', read: 'Read', check: 'Check', decide: 'Decide', outcomes: 'Outcomes', do: 'Do' };
+const STEP_LABELS = { when: 'When', match: 'Match', read: 'Read', check: 'Check', decide: 'Decide', outcomes: 'Outcomes', track: 'Track', do: 'Do' };
 /** What "+ Add step" offers, in order; Check and Outcomes only on a mail trigger. */
 const ADDABLE_STEPS = [
   ['read', 'Read', 'What Claude reads: calendar, mail, chats, tasks or notes.'],
   ['check', 'Check', 'A fact a plugin checks before Claude decides.'],
   ['outcomes', 'Outcomes', 'Claude picks one and prepares its reply for you to approve.'],
+  ['track', 'Track', 'Keeps one item per conversation and moves it through stages as people reply.'],
 ];
 
 /** The editor id an `unresolved` item from Build points at: a field, an outcome's part or a step card. */
@@ -2169,6 +2264,53 @@ function unresolvedText(editor, id) {
   const hints = unresolvedAt(editor, id);
   if (!hints.length) return '';
   return `<p class="ws-auto-unresolved" id="${id}-unresolved">${icon('info')}<span>${hints.map(u => e(u.hint || 'Build steps couldn’t fill this in. Choose it yourself.')).join(' ')}</span></p>`;
+}
+
+const trackSummary = t => `${(t.stages || []).map(s => s.label.trim() || 'New stage').join(' → ')}${t.critical ? ' · Critical' : ''}`;
+
+/** The our-side picker's rows: the saved people, then mail people (`editor.people`), then Teams senders (`editor.teamsPeople`), each once. */
+function ourSideOptions(t, editor) {
+  const rows = [];
+  const seen = new Set();
+  const add = (person, checked, label) => {
+    const keys = [person.address && `a:${person.address.toLowerCase()}`, person.userId && `u:${person.userId}`].filter(Boolean);
+    if (!keys.length || keys.some(k => seen.has(k))) return;
+    keys.forEach(k => seen.add(k));
+    rows.push({ person, checked, label });
+  };
+  for (const p of t.ourSide || []) add(p, true, `${p.name}${p.address ? ` <${p.address}>` : ' (Teams)'}`);
+  for (const p of editor?.people || []) if (p?.address) add({ name: p.name || p.address, address: String(p.address).toLowerCase() }, false, `${p.name || p.address} <${p.address}>`);
+  for (const p of editor?.teamsPeople || []) if (p?.userId) add({ name: p.name || p.userId, userId: p.userId }, false, `${p.name || p.userId} (Teams)`);
+  return rows;
+}
+
+/** The Track step's body: stages, the stage each event moves an item to, and who is on our side. */
+function trackStepBody(t, editor, error) {
+  const stageOptions = [['', 'First matching stage'], ...t.stages.map(s => [s.id, s.label.trim() || s.id])];
+  const people = ourSideOptions(t, editor);
+  return `<input type="hidden" name="auto-track-on" value="1">
+    <p class="ws-muted ws-hint">${icon('info')}<span>Keeps one item per conversation, moved through these stages as messages arrive. It needs at least one Needs us stage and one Done stage. With no instructions and nothing delivered below, it runs no Claude.</span></p>
+    <div class="ws-field-wrap"><span class="ws-field-label">Stages</span>
+      <div class="ws-auto-stages">${t.stages.map((s, i) => `<div class="ws-form-row ws-auto-stage">
+        <input type="hidden" name="auto-track-stage-${i}-id" value="${e(s.id)}">
+        ${textInput({ name: `auto-track-stage-${i}-label`, value: s.label, maxlength: 40, placeholder: 'Stage name', autocomplete: 'off', 'aria-label': `Stage ${i + 1} name` })}
+        ${select(STAGE_KINDS, s.kind, { name: `auto-track-stage-${i}-kind`, 'aria-label': `Stage ${i + 1} kind` })}
+        ${button('', { action: 'automation-remove-stage', iconName: 'trash', title: `Remove ${s.label.trim() ? `“${s.label.trim()}”` : 'this stage'}`, size: 'sm', attrs: { 'data-index': i } })}
+      </div>`).join('')}</div>
+      ${t.stages.length < TRACK_STAGES_MAX ? button('Add stage', { action: 'automation-add-stage', iconName: 'plus', size: 'sm' }) : ''}
+    </div>
+    <div class="ws-form-row">
+      ${TRACK_MOVES.map(([key, label, name]) => field(label, select(stageOptions, t[key] || '', { id: name, name }))).join('')}
+    </div>
+    <div class="ws-field-wrap"><span class="ws-field-label">Our side</span>
+      <p class="ws-muted ws-hint">People whose replies count as ours: mail by address, Teams by id. Build steps adds the people it has seen; type an address below to add one.</p>
+      <div class="ws-auto-reads">${people.map(({ person, checked, label }) => checkbox({ name: 'auto-track-our', value: JSON.stringify(person), label, checked })).join('') || '<p class="ws-muted ws-hint">No one yet.</p>'}</div>
+      ${field('Add by email', textInput({ id: 'auto-track-our-extra', name: 'auto-track-our-extra', placeholder: 'name@example.com, other@example.com', autocomplete: 'off' }))}
+    </div>
+    ${field('Closing phrases', textArea(t.closingPhrases.join('\n'), { id: 'auto-track-phrases', name: 'auto-track-phrases', rows: 3, placeholder: 'budget set' }), 'One per line, up to 10. A message from you or our side with one of these, and no question, moves the item to the closing stage.')}
+    ${switchRow({ name: 'auto-track-anyone', id: 'auto-track-anyone', checked: t.anyoneMayClose, label: 'Anyone may close it', hint: 'Also count a closing phrase from the other side.' })}
+    ${switchRow({ name: 'auto-track-critical', id: 'auto-track-critical', checked: t.critical, label: 'Show it as critical', hint: 'Marks its rows in the Inbox. It sends no alert and starts no run.' })}
+    <p>${button('Stop tracking', { action: 'automation-remove-track', iconName: 'trash', size: 'sm' })}</p>`;
 }
 
 /** One step card: a one-line summary that folds open to edit the step in place. */
@@ -2366,7 +2508,10 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
     || replying || draft.templateId === 'chats-digest' || added.has('read') || error?.field === 'auto-read' || flagged('auto-step-read');
   const checkInUse = (draft.checks || []).length > 0 || added.has('check') || error?.field === 'auto-step-check' || flagged('auto-step-check');
   const outcomesShown = outcomesMode || added.has('outcomes') || flagged('auto-step-outcomes');
-  const addable = ADDABLE_STEPS.filter(([key]) => (key === 'read' ? !readInUse : mail && (key === 'check' ? !checkInUse : !outcomesShown)));
+  const trackable = TRACK_EVENTS.has(event);
+  // A track kept on a trigger that cannot track stays in the form, hidden, so moving back keeps it.
+  const track = draft.track || (trackable && added.has('track') ? defaultTrack() : null);
+  const addable = ADDABLE_STEPS.filter(([key]) => (key === 'read' ? !readInUse : key === 'track' ? trackable && !track : mail && (key === 'check' ? !checkInUse : !outcomesShown)));
   // A reply or post (not a report) is written in your voice from the reply layers and reads no
   // folders, so the vault and the extra reference folders show only where they are read: as
   // native's writes_reply_or_post decides, a post counts only with a target.
@@ -2460,8 +2605,10 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
   const { chosen: chosenChecks } = checkRows(draft.checks, checks);
   const checkSummary = chosenChecks.map(c => (c.unavailable ? `${c.id} (unavailable)` : c.label)).join(' · ') || 'No check chosen yet';
 
+  // A tracking flow that runs no Claude needs no instructions (native's `runs_claude`).
+  const promptOptional = !!track && !runsClaude(draft);
   const instructions = `<div class="ws-field-wrap">
-      <span class="ws-auto-label-row"><label class="ws-field-label" for="auto-prompt">${outcomesMode ? 'Instructions for deciding' : 'Instructions'}</label><span class="ws-draft-count" data-auto-count>${count.toLocaleString('en-US')} / 4,000</span></span>
+      <span class="ws-auto-label-row"><label class="ws-field-label" for="auto-prompt">${outcomesMode ? 'Instructions for deciding' : promptOptional ? 'Instructions (optional)' : 'Instructions'}</label><span class="ws-draft-count" data-auto-count>${count.toLocaleString('en-US')} / 4,000</span></span>
       ${textArea(draft.prompt, { id: 'auto-prompt', name: 'auto-prompt', rows: 5, maxlength: PROMPT_MAX, placeholder: outcomesMode ? 'What Claude looks for before it picks an outcome.' : 'What should Claude do with what it reads? e.g. List what needs my attention today, most urgent first.', ...invalid('auto-prompt', error) })}
       ${errorText('auto-prompt', error)}
       ${helpBlock('prompt', '', editor)}
@@ -2504,6 +2651,8 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
       <div class="ws-menu-panel" role="menu">${addable.map(([key, label, hint]) => `<button type="button" class="ws-menu-item ws-auto-add-item" role="menuitem" data-action="automation-add-step" data-step="${key}"><strong>${e(label)}</strong><small>${e(hint)}</small></button>`).join('')}</div>
     </details>` : '';
 
+  const trackBody = track ? trackStepBody(track, editor, error) : '';
+
   const busy = !!editor?.busy;
   return `<input type="hidden" name="auto-id" value="${e(draft.id)}">
     <input type="hidden" name="auto-enabled" value="${draft.enabled ? 'true' : 'false'}">
@@ -2522,6 +2671,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
         ${checkInUse ? step('check', { summary: checkSummary, body: checksBody(draft.checks, checks) }) : ''}
         ${outcomesMode ? step('decide', { summary: `Claude picks one of ${plural(outcomes.length, 'outcome')}`, body: instructions }) : ''}
         ${outcomesShown ? step('outcomes', { summary: outcomesMode ? `${outcomes.map(o => o?.name || 'New outcome').join(' · ')} · Ask me` : 'No outcome yet', body: outcomesBody }) : ''}
+        ${track ? step('track', { summary: trackSummary(track), body: trackBody, shown: trackable }) : ''}
         ${addStep}
         ${step('do', { summary: doSummary(draft, action, outcomesMode), body: doBody })}
       </div>

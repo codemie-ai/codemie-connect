@@ -455,7 +455,7 @@ pub fn classify(item: &TrackedItem, track: &Track, m: &MessageIn, text: &str) ->
 }
 
 /// Whether a trigger may carry a Track block: new mail, chat and channel messages only.
-fn trackable(t: &Trigger) -> bool {
+pub(super) fn trackable(t: &Trigger) -> bool {
     matches!(
         t,
         Trigger::Event {

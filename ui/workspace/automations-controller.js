@@ -8,7 +8,7 @@
 import {
   automationEditor, draftFromAutomation, editorDraft, toAutomation, errorTarget, outputText, newAutomationDraft, duplicateDraft, needsSenders,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
-  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, withOutcomeAdded, triggerContext, PROMPT_MAX, channelRulePreviewAt,
+  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, withOutcomeAdded, withStageAdded, triggerContext, PROMPT_MAX, channelRulePreviewAt,
 } from './view-automations.js';
 import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
 import { records } from './selectors.js';
@@ -370,12 +370,13 @@ export function createAutomationsController({
       es.busy = null;
       es.unresolved = result.unresolved || [];
       es.people = result.people || [];
+      es.teamsPeople = result.teamsPeople || [];
       es.suggestion = null;
       es.added = new Set();
       // Only the builder's subset comes from the result; the rest stays as the form has it, also
       // when `current` didn't convert and native started from a blank record.
-      const { id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs } = current;
-      return refreshEditor(form, { ...draftFromAutomation(result.automation), id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs, describe: current.describe });
+      const { id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs, track } = current;
+      return refreshEditor(form, { ...draftFromAutomation(result.automation), id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs, track, describe: current.describe });
     } catch (err) {
       if (stale()) return undefined;
       es.busy = null;
@@ -1184,6 +1185,23 @@ export function createAutomationsController({
         if (el.dataset.step === 'outcomes') return form && refreshEditor(form, withOutcomeAdded(editorDraft(formDataOf(form))));
         editorState.added.add(el.dataset.step);
         return refreshEditor(form);
+      }
+      // The Track step: a stage added or removed, or the whole step taken away.
+      case 'automation-add-stage': {
+        const form = el.closest('form');
+        return form && refreshEditor(form, withStageAdded(editorDraft(formDataOf(form))));
+      }
+      case 'automation-remove-stage': {
+        const form = el.closest('form');
+        const track = form && editorDraft(formDataOf(form)).track;
+        if (!track) return undefined;
+        return refreshEditor(form, { track: { ...track, stages: track.stages.filter((_, i) => i !== Number(el.dataset.index)) } });
+      }
+      case 'automation-remove-track': {
+        const form = el.closest('form');
+        if (!form) return undefined;
+        editorState.added.delete('track');
+        return refreshEditor(form, { track: null });
       }
       case 'automation-add-outcome': {
         const form = el.closest('form');

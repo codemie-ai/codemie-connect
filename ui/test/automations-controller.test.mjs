@@ -1244,3 +1244,41 @@ test('the flow editor draws the refusal notice from the connection', async () =>
   assert.match(form.body.innerHTML, /Channel flows can(&#39;|')t run here/);
   assert.match(form.body.innerHTML, /Engineering · #Release/);
 });
+
+test('track_step_actions_add_it_a_stage_and_take_it_away', async () => {
+  const h = await openedEditor();
+  const mail = { 'auto-family': 'message', 'auto-event-message': 'mail_from', 'auto-senders': '@example.test' };
+  const form = editorForm({ ...mail, 'auto-describe': '' });
+  await h.ctl.handle('automation-add-step', control({ step: 'track' }, { closest: () => form }));
+  assert.doesNotMatch(form.body.innerHTML, /<details[^>]*id="auto-step-track"[^>]*hidden/, 'Track is shown');
+  assert.match(inputTag(form.body.innerHTML, 'auto-track-on'), /value="1"/);
+  // One more stage with a fresh id; one taken away; then the whole step.
+  const three = editorForm({ ...mail, 'auto-track-on': '1',
+    'auto-track-stage-0-id': 'a', 'auto-track-stage-0-label': 'A', 'auto-track-stage-0-kind': 'needs_us',
+    'auto-track-stage-1-id': 'b', 'auto-track-stage-1-label': 'B', 'auto-track-stage-1-kind': 'done' });
+  await h.ctl.handle('automation-add-stage', control({}, { closest: () => three }));
+  assert.match(inputTag(three.body.innerHTML, 'auto-track-stage-2-id'), /value="stage-3"/);
+  await h.ctl.handle('automation-remove-stage', control({ index: '0' }, { closest: () => three }));
+  assert.match(inputTag(three.body.innerHTML, 'auto-track-stage-0-id'), /value="b"/);
+  assert.equal(inputTag(three.body.innerHTML, 'auto-track-stage-2-id'), '');
+  await h.ctl.handle('automation-remove-track', control({}, { closest: () => three }));
+  assert.equal(inputTag(three.body.innerHTML, 'auto-track-on'), '', 'the step is gone');
+  assert.doesNotMatch(three.body.innerHTML, /id="auto-step-track"/);
+});
+
+test('build_keeps_the_track_and_offers_teams_people', async () => {
+  const built = describeFixture();
+  built.teamsPeople = [{ name: 'Ann Lee', userId: 'u-ann' }];
+  built.automation = { ...built.automation, trigger: { kind: 'event', event: 'chat_from', senders: ['Ann Lee'], keywords: [], scope: 'dm' } };
+  const h = await openedEditor({ answers: { automation_describe: built } });
+  const mail = { 'auto-family': 'message', 'auto-event-message': 'chat_from', 'auto-senders': 'Ann Lee', 'auto-describe': 'Track Ann', 'auto-track-on': '1',
+    'auto-track-stage-0-id': 'a', 'auto-track-stage-0-label': 'A', 'auto-track-stage-0-kind': 'needs_us',
+    'auto-track-stage-1-id': 'b', 'auto-track-stage-1-label': 'B', 'auto-track-stage-1-kind': 'done' };
+  const form = editorForm(mail);
+  await h.ctl.handle('automation-build', control({}, { closest: () => form }));
+  const [, payload] = h.calls.query.find(([op]) => op === 'automation_describe');
+  assert.equal(payload.current.track.stages.length, 2, 'the track goes to Build as it is');
+  const html = form.body.innerHTML;
+  assert.match(inputTag(html, 'auto-track-stage-1-id'), /value="b"/, 'Build never touches the track');
+  assert.match(html, /name="auto-track-our"[^>]*value="[^"]*u-ann/, 'the Teams sender Build saw is offered');
+});

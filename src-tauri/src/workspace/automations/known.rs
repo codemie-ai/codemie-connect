@@ -36,34 +36,8 @@ impl Core {
     /// outbound first, then by name (case-insensitive) and then address; uncapped, so grounding
     /// sees everyone (the editor gets the first [`MAX_KNOWN_PEOPLE`]).
     pub fn known_people(&self) -> Result<Vec<KnownPerson>> {
-        let (c, messages, events) = {
-            let r = self.repo()?;
-            let w = r.workspace(PERSONAL)?;
-            let Some(cid) = w.connection_id.clone() else {
-                return Ok(Vec::new());
-            };
-            let c = match r.connection(&cid) {
-                Ok(c) => c,
-                Err(e) if e.code == "needs_login" => return Ok(Vec::new()),
-                Err(e) => return Err(e),
-            };
-            let keep = |rec: &Record| -> bool {
-                rec.data["deleted"] != true
-                    && record_selected(rec, &w)
-                    && source_permitted(rec, &c)
-                    && source_available(rec)
-            };
-            let messages: Vec<Record> = r
-                .provider_records(&c.id, "message")?
-                .into_iter()
-                .filter(keep)
-                .collect();
-            let events: Vec<Record> = r
-                .provider_records(&c.id, "event")?
-                .into_iter()
-                .filter(keep)
-                .collect();
-            (c, messages, events)
+        let Some((c, messages, events)) = self.known_records()? else {
+            return Ok(Vec::new());
         };
         Ok(collect_known_people(
             &messages,
@@ -71,6 +45,95 @@ impl Core {
             &graph::my_addresses(&c),
         ))
     }
+
+    /// Teams senders seen in the personal workspace's cached chat and channel messages, for the
+    /// Track step's our-side picker: deduped by sender id, from the same records
+    /// [`Self::known_people`] reads (no new permission, no directory lookup).
+    pub fn teams_people(&self) -> Result<Vec<TeamsPerson>> {
+        let Some((_, messages, _)) = self.known_records()? else {
+            return Ok(Vec::new());
+        };
+        Ok(collect_teams_people(&messages))
+    }
+
+    /// The connection with the personal workspace's selected, permitted, available messages
+    /// and events; `None` when no connection is bound or its row needs a login.
+    fn known_records(&self) -> Result<Option<KnownRecords>> {
+        let r = self.repo()?;
+        let w = r.workspace(PERSONAL)?;
+        let Some(cid) = w.connection_id.clone() else {
+            return Ok(None);
+        };
+        let c = match r.connection(&cid) {
+            Ok(c) => c,
+            Err(e) if e.code == "needs_login" => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let keep = |rec: &Record| -> bool {
+            rec.data["deleted"] != true
+                && record_selected(rec, &w)
+                && source_permitted(rec, &c)
+                && source_available(rec)
+        };
+        let messages: Vec<Record> = r
+            .provider_records(&c.id, "message")?
+            .into_iter()
+            .filter(keep)
+            .collect();
+        let events: Vec<Record> = r
+            .provider_records(&c.id, "event")?
+            .into_iter()
+            .filter(keep)
+            .collect();
+        Ok(Some((c, messages, events)))
+    }
+}
+
+/// The connection with its permitted messages and events.
+type KnownRecords = (Connection, Vec<Record>, Vec<Record>);
+
+/// One Teams sender the account has seen, matched later by `user_id` only.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TeamsPerson {
+    pub name: String,
+    #[serde(rename = "userId")]
+    pub user_id: String,
+}
+
+/// Teams chat and channel senders (not me), deduped by id keeping the first non-empty name,
+/// ordered by name (case-insensitive) then id. A sender with no name shows its id.
+fn collect_teams_people(messages: &[Record]) -> Vec<TeamsPerson> {
+    let mut by_id: HashMap<String, Option<String>> = HashMap::new();
+    for m in messages {
+        if m.data["channel"] != "chat" || m.data["isMine"] == true {
+            continue;
+        }
+        let Some(id) = m.data["fromId"].as_str().map(str::trim) else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let name = m.data["from"].as_str().unwrap_or("").trim();
+        let entry = by_id.entry(id.to_string()).or_insert(None);
+        if entry.is_none() && !name.is_empty() {
+            *entry = Some(name.to_string());
+        }
+    }
+    let mut people: Vec<TeamsPerson> = by_id
+        .into_iter()
+        .map(|(user_id, name)| TeamsPerson {
+            name: name.unwrap_or_else(|| user_id.clone()),
+            user_id,
+        })
+        .collect();
+    people.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.user_id.cmp(&b.user_id))
+    });
+    people
 }
 
 /// Builds the deduped, ordered list from already-filtered message and event records.

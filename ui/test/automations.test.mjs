@@ -1465,15 +1465,16 @@ test('add_step_offers_check_and_outcomes_only_for_mail', () => {
   assert.deepEqual(shownSteps(schedule), ['when', 'do']);
   assert.match(schedule, /\+ Add step/);
   assert.deepEqual(addable(schedule), ['read']);
-  assert.deepEqual(addable(automationEditor(draftFromAutomation(v2(WORKFLOWS.dm)), ctx)), ['read']);
+  assert.ok(!shownSteps(schedule).includes('track'), 'no Track step on a schedule');
+  assert.deepEqual(addable(automationEditor(draftFromAutomation(v2(WORKFLOWS.dm)), ctx)), ['read', 'track']);
   // A mail trigger: Match shows, and Read, Check and Outcomes can be added.
   const mail = automationEditor(draftFromAutomation(v2(WORKFLOWS.mail)), ctx);
   assert.deepEqual(shownSteps(mail), ['when', 'match', 'do']);
-  assert.deepEqual(addable(mail), ['read', 'check', 'outcomes']);
+  assert.deepEqual(addable(mail), ['read', 'check', 'outcomes', 'track']);
   // A step just added shows (empty) and is no longer offered.
   const added = automationEditor(draftFromAutomation(v2(WORKFLOWS.mail)), { ...ctx, checks: [], editor: { ...newEditorState(), added: new Set(['check', 'read']) } });
   assert.deepEqual(shownSteps(added), ['when', 'match', 'read', 'check', 'do']);
-  assert.deepEqual(addable(added), ['outcomes']);
+  assert.deepEqual(addable(added), ['outcomes', 'track']);
   // With outcomes: Decide and Outcomes show before Do.
   const withOutcomes = automationEditor(draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes: OUTCOMES }), ctx);
   assert.deepEqual(shownSteps(withOutcomes), ['when', 'match', 'decide', 'outcomes', 'do']);
@@ -2041,4 +2042,101 @@ test('the Communication Rules dialog shows the refusal notice for channel target
   assert.doesNotMatch(unescape(ruleForm({ targetKind: 'dm' }, { s })), /run here/);
   s.connection = { ...s.connection, refused: [] };
   assert.doesNotMatch(unescape(ruleForm({ targetKind: 'channel' }, { s })), /run here/);
+});
+
+// ---------------------------------------------------------------- the Track step
+
+const TRACK = {
+  stages: [
+    { id: 'open', label: 'Needs us', kind: 'needs_us' },
+    { id: 'waiting', label: 'Waiting on them', kind: 'waiting' },
+    { id: 'done', label: 'Done', kind: 'done' },
+  ],
+  onMyReply: 'waiting', onTheirReply: 'open', onOurSideReply: 'done', onClosingPhrase: 'done',
+  ourSide: [{ name: 'Maria Finance', address: 'maria@example.test' }, { name: 'Ann Lee', userId: 'u-ann' }],
+  closingPhrases: ['budget set', 'all done'], anyoneMayClose: true, critical: true,
+};
+const NO_DELIVER = { report: false, today: false, notify: false, draftReply: false, createTasks: false, stageVaultNote: false };
+const trackCtx = (extra = {}) => ({ zone: 'UTC', ai: AI, editor: { ...newEditorState(), ...extra } });
+
+test('track_step_round_trips_draft', () => {
+  const automation = v2(WORKFLOWS.mail, { track: TRACK });
+  const html = automationEditor(draftFromAutomation(automation), trackCtx());
+  assert.ok(shownSteps(html).includes('track'));
+  assert.deepEqual(toAutomation(editorDraft(formOf(html))).track, TRACK, 'every field comes back through the rendered form');
+  // Teams and channel triggers carry it too.
+  for (const trigger of [WORKFLOWS.dm, WORKFLOWS.channel]) {
+    const a = v2(trigger, { track: TRACK });
+    assert.deepEqual(toAutomation(editorDraft(formOf(automationEditor(draftFromAutomation(a), trackCtx())))), a);
+  }
+  // An old flow has no track: nothing is added to it, and it saves as it was.
+  const old = v2(WORKFLOWS.mail);
+  const oldHtml = automationEditor(draftFromAutomation(old), trackCtx());
+  assert.ok(!shownSteps(oldHtml).includes('track'));
+  assert.deepEqual(toAutomation(editorDraft(formOf(oldHtml))), old);
+  assert.equal('track' in toAutomation(draftFromAutomation(old)), false);
+  // Transitions left on "default" and empty lists are not saved.
+  const bare = { stages: TRACK.stages.slice(0, 2).concat(TRACK.stages[2]) };
+  assert.deepEqual(toAutomation(editorDraft(formOf(automationEditor(draftFromAutomation(v2(WORKFLOWS.mail, { track: bare })), trackCtx())))).track, bare);
+  // A stage taken away leaves no transition pointing at it.
+  const dropped = { ...draftFromAutomation(automation), track: { ...draftFromAutomation(automation).track, stages: TRACK.stages.slice(0, 2).concat([{ id: 'x', label: 'X', kind: 'done' }]) } };
+  assert.equal(toAutomation(dropped).track.onMyReply, 'waiting');
+  assert.equal('onClosingPhrase' in toAutomation(dropped).track, false);
+  // A track-only flow: no instructions and nothing delivered saves without a prompt, and says so.
+  const only = v2(WORKFLOWS.mail, { track: TRACK, prompt: '', deliver: NO_DELIVER });
+  const onlyHtml = automationEditor(draftFromAutomation(only), trackCtx());
+  assert.match(onlyHtml, /Instructions \(optional\)/);
+  assert.equal(toAutomation(editorDraft(formOf(onlyHtml))).prompt, '');
+  assert.doesNotMatch(automationEditor(draftFromAutomation(v2(WORKFLOWS.mail, { track: TRACK })), trackCtx()), /Instructions \(optional\)/, 'a flow that runs Claude still needs them');
+  // Adding the step starts from a sensible default.
+  const added = automationEditor(draftFromAutomation(v2(WORKFLOWS.mail)), trackCtx({ added: new Set(['track']) }));
+  const fresh = toAutomation(editorDraft(formOf(added))).track;
+  assert.deepEqual(fresh.stages.map(s => s.kind), ['needs_us', 'waiting', 'done']);
+  assert.deepEqual(addable(added), ['read', 'check', 'outcomes']);
+});
+
+test('track_hidden_for_schedule_trigger', () => {
+  const schedule = automationEditor(draftFromAutomation(v2(WORKFLOWS.scheduleTime)), trackCtx({ added: new Set(['track']) }));
+  assert.ok(!shownSteps(schedule).includes('track'));
+  assert.ok(!addable(schedule).includes('track'));
+  for (const name of ['critical', 'manual']) {
+    const html = automationEditor(draftFromAutomation(v2(WORKFLOWS[name] || { kind: 'manual' })), trackCtx());
+    assert.ok(!addable(html).includes('track'), name);
+  }
+  // A draft that carries a track and moves to a trigger that cannot track keeps it in the form,
+  // hidden, so moving back keeps it, and saves without it.
+  const moved = { ...draftFromAutomation(v2(WORKFLOWS.mail, { track: TRACK })), family: 'schedule' };
+  const html = automationEditor(moved, trackCtx());
+  assert.ok(!shownSteps(html).includes('track'));
+  assert.match(html, /name="auto-track-on"/);
+  assert.equal('track' in toAutomation(editorDraft(formOf(html))), false);
+  assert.deepEqual(toAutomation({ ...moved, family: 'message' }).track, TRACK);
+  // The backend's sentences about track fields reach the step.
+  const err = errorTarget({ code: 'validation', field: 'track.stages', message: 'Add a stage.' }, draftFromAutomation(v2(WORKFLOWS.mail, { track: TRACK })));
+  assert.equal(err.field, 'auto-step-track');
+  assert.equal(errorTarget({ code: 'validation', field: 'track.stages', message: 'x' }, moved), null);
+});
+
+test('our_side_picker_offers_mail_and_teams_people', () => {
+  const people = [{ name: 'Maria Finance', address: 'maria@example.test' }, { name: 'Pavel Sidorov', address: 'pavel@example.test' }];
+  const teamsPeople = [{ name: 'Ann Lee', userId: 'u-ann' }, { name: 'Bob Stone', userId: 'u-bob' }];
+  const a = v2(WORKFLOWS.dm, { track: { ...TRACK, ourSide: [{ name: 'Ann Lee', userId: 'u-ann' }] } });
+  const html = automationEditor(draftFromAutomation(a), trackCtx({ people, teamsPeople }));
+  const body = stepOf(html, 'track');
+  const offered = [...body.matchAll(/<input[^>]*name="auto-track-our"[^>]*>/g)].map(m => ({ tag: m[0], value: JSON.parse(unescape(m[0].match(/value="([^"]*)"/)[1])) }));
+  assert.deepEqual(offered.map(o => o.value), [
+    { name: 'Ann Lee', userId: 'u-ann' },
+    { name: 'Maria Finance', address: 'maria@example.test' },
+    { name: 'Pavel Sidorov', address: 'pavel@example.test' },
+    { name: 'Bob Stone', userId: 'u-bob' },
+  ], 'the saved person once, then mail people, then Teams senders');
+  assert.deepEqual(offered.map(o => /\bchecked\b/.test(o.tag)), [true, false, false, false]);
+  // Ticking a Teams sender and a mail person saves them; Teams matches by id, mail by address.
+  const picked = editorDraft(form({
+    'auto-family': 'message', 'auto-event-message': 'chat_from', 'auto-senders': 'Jordan Lee',
+    'auto-track-on': '1', 'auto-track-stage-0-id': 'o', 'auto-track-stage-0-label': 'Open', 'auto-track-stage-0-kind': 'needs_us',
+    'auto-track-stage-1-id': 'd', 'auto-track-stage-1-label': 'Done', 'auto-track-stage-1-kind': 'done',
+    'auto-track-our': [JSON.stringify(teamsPeople[1]), JSON.stringify(people[0])], 'auto-track-our-extra': 'Dana@Example.test, nope',
+  }));
+  assert.deepEqual(picked.track.ourSide, [teamsPeople[1], people[0], { name: 'dana@example.test', address: 'dana@example.test' }]);
 });
