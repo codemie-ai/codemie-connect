@@ -2401,6 +2401,7 @@ fn catalog_channels(
                     .or_else(|| v["displayName"].as_str())
                     .unwrap_or("")
                     .to_string(),
+                team_name: v["teamName"].as_str().unwrap_or("").to_string(),
             })
         })
         .collect()
@@ -5140,6 +5141,38 @@ mod tests {
             .unwrap();
         assert_eq!(ids(&messages), vec!["busy", "r-a"]);
         assert_eq!(stopped, Some("calls"));
+    }
+
+    #[tokio::test]
+    async fn legacy_channel_entries_stay_in_the_watched_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        let (core, _c) = catalog_core(dir.path(), fake_graph);
+        core.repo()
+            .unwrap()
+            .put_record(&local(
+                "auto-legacy",
+                "automation",
+                json!({"id": "auto-legacy", "name": "Legacy", "enabled": true,
+                    "trigger": {"kind": "event", "event": "channel_message",
+                    "channels": [{"teamId": "T", "channelId": "c1"}, "Team · #Release"]}}),
+            ))
+            .unwrap();
+        stored_catalog(
+            &core,
+            10,
+            json!([{"id": "U:r1", "teamId": "U", "channelId": "r1", "teamName": "Team",
+                "channelName": "Release"}]),
+            json!([]),
+        );
+        let w = watched_channels_for_connection(&core.repo().unwrap(), "conn-1").unwrap();
+        assert_eq!(
+            w.pairs,
+            vec![
+                ("T".to_string(), "c1".to_string()),
+                ("U".into(), "r1".into())
+            ]
+        );
     }
 
     #[tokio::test]

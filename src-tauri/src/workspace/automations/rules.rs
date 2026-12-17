@@ -139,6 +139,8 @@ pub struct CatalogChannel {
     pub team_id: String,
     pub channel_id: String,
     pub name: String,
+    /// The team's display name, for a saved `Team · #Channel` title.
+    pub team_name: String,
 }
 
 /// Which Teams channels a trigger covers: its `channels` entries (exact `team:channel` picks,
@@ -192,18 +194,21 @@ impl ChannelSelector<'_> {
         }
     }
 
-    /// Whether a post in `team`/`channel` named `name` is one this trigger watches. With no
-    /// entries and no name rules it covers every channel; with name rules only, only theirs.
-    pub fn covers(&self, team: &str, channel: &str, name: &str) -> bool {
+    /// Whether a post in `team`/`channel` named `name` (its message titled `title`) is one this
+    /// trigger watches. With no entries and no name rules it covers every channel; with name
+    /// rules only, only theirs.
+    pub fn covers(&self, team: &str, channel: &str, name: &str, title: &str) -> bool {
         if self.channels.is_empty() && self.patterns.is_empty() {
             return true;
         }
         let team = team.trim().to_lowercase();
         let cref = format!("{team}:{}", channel.trim().to_lowercase());
         let name_l = name.trim().to_lowercase();
+        let title_l = title.trim().to_lowercase();
         let by_entry = self.channels.iter().any(|entry| {
             let target = channel_entry(entry).to_lowercase();
-            !target.is_empty() && (cref == target || team == target || name_l == target)
+            !target.is_empty()
+                && (cref == target || team == target || name_l == target || title_l == target)
         });
         by_entry
             || self
@@ -242,6 +247,15 @@ impl ChannelSelector<'_> {
         let pair = |c: &CatalogChannel| (c.team_id.clone(), c.channel_id.clone());
         for entry in self.channels.iter().map(|e| channel_entry(e)) {
             if entry.is_empty() || entry.contains(':') {
+                continue;
+            }
+            // A saved `Team · #Channel` title names the channel by team and channel name.
+            if let Some((team_name, channel_name)) = entry.split_once(" · #") {
+                let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+                catalog
+                    .iter()
+                    .filter(|c| same(&c.team_name, team_name) && same(&c.name, channel_name))
+                    .for_each(|c| push(pair(c)));
                 continue;
             }
             let team_channels: Vec<&CatalogChannel> = catalog
@@ -313,6 +327,31 @@ impl KeywordScope {
     }
 }
 
+/// A stored `trigger.channels` entry: text, or a `{teamId, channelId}` object saved by older
+/// versions, read as the `team:channel` pick it names.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawChannelEntry {
+    Text(String),
+    #[serde(rename_all = "camelCase")]
+    Pair {
+        team_id: String,
+        channel_id: String,
+    },
+}
+
+impl From<RawChannelEntry> for String {
+    fn from(entry: RawChannelEntry) -> String {
+        match entry {
+            RawChannelEntry::Text(text) => text,
+            RawChannelEntry::Pair {
+                team_id,
+                channel_id,
+            } => format!("{team_id}:{channel_id}"),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum RawTrigger {
@@ -335,7 +374,7 @@ enum RawTrigger {
         #[serde(default)]
         senders: Vec<String>,
         #[serde(default)]
-        channels: Vec<String>,
+        channels: Vec<RawChannelEntry>,
         #[serde(default, alias = "channel_patterns")]
         channel_patterns: Vec<ChannelPattern>,
         #[serde(default)]
@@ -389,7 +428,7 @@ impl<'de> Deserialize<'de> for Trigger {
             } => Ok(Trigger::Event {
                 event,
                 senders,
-                channels,
+                channels: channels.into_iter().map(String::from).collect(),
                 channel_patterns,
                 keywords,
                 unanswered_mins,
@@ -1629,7 +1668,7 @@ fn message_matches(
             m.is_channel
                 && {
                     let (team, chan) = m.channel_ref.split_once(':').unwrap_or(("", ""));
-                    channels.covers(team, chan, &m.channel_name)
+                    channels.covers(team, chan, &m.channel_name, &m.title)
                 }
                 && (senders.is_empty() || sender_matches(senders, m, true))
         }
@@ -3839,6 +3878,7 @@ mod tests {
             team_id: team.into(),
             channel_id: channel.into(),
             name: name.into(),
+            team_name: String::new(),
         }
     }
 
@@ -3849,9 +3889,9 @@ mod tests {
             vec![pattern(&["T"], PatternMatch::EndsWith, "support")],
         );
         let sel = ChannelSelector::from_trigger(&t);
-        assert!(sel.covers("T", "c1", "Acme Support"));
-        assert!(!sel.covers("T", "c2", "General"));
-        assert!(!sel.covers("U", "c3", "x-support"));
+        assert!(sel.covers("T", "c1", "Acme Support", ""));
+        assert!(!sel.covers("T", "c2", "General", ""));
+        assert!(!sel.covers("U", "c3", "x-support", ""));
         assert!(sel.needs_catalog());
     }
 
@@ -3859,7 +3899,7 @@ mod tests {
     fn name_rules_compare_ignoring_case_by_each_match_kind() {
         let covers = |kind: PatternMatch, text: &str, name: &str| {
             let t = channel_trigger(&[], vec![pattern(&["t"], kind, text)]);
-            ChannelSelector::from_trigger(&t).covers("T", "c", name)
+            ChannelSelector::from_trigger(&t).covers("T", "c", name, "")
         };
         assert!(covers(PatternMatch::StartsWith, "acme", "ACME Support"));
         assert!(!covers(PatternMatch::StartsWith, "support", "ACME Support"));
@@ -3874,19 +3914,44 @@ mod tests {
     fn empty_selector_covers_everything() {
         let t = channel_trigger(&[], vec![]);
         let sel = ChannelSelector::from_trigger(&t);
-        assert!(sel.covers("T", "c1", "General"));
+        assert!(sel.covers("T", "c1", "General", ""));
         assert!(!sel.needs_catalog());
         assert!(sel.resolve(&[cat("T", "c1", "General")]).is_empty());
+    }
+
+    #[test]
+    fn legacy_channel_entries_load_and_match_as_before() {
+        // Saved before name rules: a `{teamId, channelId}` object and the `Team · #Channel` title.
+        let t: Trigger = serde_json::from_value(serde_json::json!({"kind": "event",
+            "event": "channel_message",
+            "channels": [{"teamId": "T", "channelId": "c1"}, "Team · #Release"]}))
+        .unwrap();
+        let sel = ChannelSelector::from_trigger(&t);
+        assert!(sel.covers("T", "c1", "General", "Team · #General"));
+        assert!(sel.covers("U", "r1", "Release", "team · #release"));
+        assert!(!sel.covers("U", "r2", "Release", "Other · #Release"));
+        let mut named = cat("U", "r1", "Release");
+        named.team_name = "Team".into();
+        let mut other = cat("V", "r2", "Release");
+        other.team_name = "Other".into();
+        assert_eq!(
+            sel.resolve(&[other, named]),
+            vec![
+                ("T".to_string(), "c1".to_string()),
+                ("U".into(), "r1".into())
+            ]
+        );
+        assert!(sel.needs_catalog());
     }
 
     #[test]
     fn channel_entries_keep_their_pick_team_and_name_meaning() {
         let t = channel_trigger(&["T:c1", "Team2", "channel:Release"], vec![]);
         let sel = ChannelSelector::from_trigger(&t);
-        assert!(sel.covers("t", "C1", "x"));
-        assert!(sel.covers("team2", "anything", "x"));
-        assert!(sel.covers("Z", "z", "release"));
-        assert!(!sel.covers("T", "c2", "General"));
+        assert!(sel.covers("t", "C1", "x", ""));
+        assert!(sel.covers("team2", "anything", "x", ""));
+        assert!(sel.covers("Z", "z", "release", ""));
+        assert!(!sel.covers("T", "c2", "General", ""));
         assert!(sel.needs_catalog());
         let only_picks = channel_trigger(&["T:c1"], vec![]);
         assert!(!ChannelSelector::from_trigger(&only_picks).needs_catalog());
