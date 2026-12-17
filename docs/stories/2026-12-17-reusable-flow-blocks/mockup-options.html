@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reusable flow blocks: design options</title>
+<style>
+:root{
+  --ws-bg:#1A1A1A;--ws-card:#212224;--ws-card-2:#1C1D1F;--ws-raised:#2E3033;--ws-hover:#2A2B2E;--ws-selected:#2E3240;
+  --ws-border:#333436;--ws-border-strong:#47484A;--ws-input:#1A1A1A;--ws-input-border:#47484A;
+  --ws-text:#FFFFFF;--ws-text-2:#F2F0EF;--ws-muted:#BBBBBB;--ws-faint:#8A8A8A;--ws-accent:#4F9CF9;
+  --ws-primary-fill:#20222E;--ws-primary-border:linear-gradient(90deg,#993EC7,#5677C8);--ws-primary-text:#F2F0EF;
+  --ws-magic:linear-gradient(90deg,#672D92,#547CCC);
+  --ws-green:#259F4C;--ws-green-bg:#1B271F;--ws-red:#FE3B4C;--ws-red-bg:#2C1F21;--ws-amber:#F5A534;--ws-amber-bg:#3A2A0E;
+  --ws-blue:#2297F6;--ws-blue-bg:#0D2338;--ws-purple:#C084FC;--ws-purple-bg:#2D1B3D;
+  --bg-sidebar:#151515;--bg-header:#1C1C1C;--page:#121212;
+  --font-ui:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --font-sans:system-ui,-apple-system,"Segoe UI","Helvetica Neue",Arial,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--page);color:var(--ws-text);font-family:var(--font-ui);font-size:14px;line-height:20px;letter-spacing:-.2px}
+h1,h2,h3,p{margin:0}
+button{font:inherit;color:inherit;cursor:pointer}
+a{color:#7FB6FF}
+.ic{width:16px;height:16px;flex-shrink:0}
+.muted{color:var(--ws-muted)}
+
+/* ---------- page around the options ---------- */
+.banner{margin:16px;padding:14px 18px;border:1px solid var(--ws-border);border-radius:12px;background:var(--ws-card-2);display:grid;gap:4px}
+.banner h1{font-size:18px;line-height:26px}
+.banner p{font-size:12px;color:var(--ws-muted)}
+.q{margin:24px 16px 32px}
+.q>h2{font-size:15px;line-height:22px;margin-bottom:4px}
+.q>p{font-size:12px;color:var(--ws-muted);margin-bottom:12px;max-width:1100px}
+.opts{display:flex;gap:16px;overflow-x:auto;padding-bottom:10px;align-items:flex-start}
+.opt{flex:none;border:1px solid var(--ws-border);border-radius:12px;background:var(--ws-card-2);padding:12px;display:flex;flex-direction:column;gap:10px}
+.opt-h{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.opt-h strong{font-size:13px}
+.opt-h a{font-size:12px;margin-left:auto}
+.opt-d{font-size:12px;line-height:17px;color:var(--ws-muted);max-width:700px}
+.opt .back{display:none}
+.frame{width:1280px;height:780px;zoom:.55;border:1px solid var(--ws-border);border-radius:10px;overflow:hidden;background:var(--ws-bg)}
+.frame-sm{width:440px;border:1px solid var(--ws-border);border-radius:10px;overflow:hidden;background:var(--ws-bg)}
+.opt:target{position:fixed;inset:0;z-index:100;border-radius:0;border:0;overflow:auto;background:var(--page)}
+.opt:target .back{display:inline}
+.opt:target .open{display:none}
+.opt:target .frame{zoom:1;width:100%;height:calc(100vh - 92px);min-height:640px}
+.opt:target .frame-sm{margin:0 auto}
+
+/* ---------- app shell (ui/workspace/workspace.css) ---------- */
+.app{display:grid;grid-template-columns:196px minmax(0,1fr);grid-template-rows:56px minmax(0,1fr);height:100%;background:var(--ws-bg)}
+.sb{grid-row:1/-1;background:var(--bg-sidebar);border-right:1px solid var(--ws-border);padding:18px 12px 12px;display:flex;flex-direction:column;gap:14px;min-height:0}
+.brand{height:36px;display:flex;align-items:center;gap:8px;padding-left:4px;font-weight:700;font-size:14px}
+.brand i{width:22px;height:22px;border-radius:6px;background:linear-gradient(152deg,#0078C2,#0047FF,#8453D2)}
+.nav{display:flex;flex-direction:column;gap:1px}
+.nav-g{font-size:10.5px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:#8A8A8A;padding:6px 9px 2px}
+.nav button{display:flex;align-items:center;gap:9px;width:100%;height:30px;padding:0 9px;color:#CCCCCC;background:none;border:0;border-radius:7px;font-size:13px;text-align:left}
+.nav button:hover,.nav button[aria-current=page]{background:#212224;color:#F2F0EF}
+.nav button.off{opacity:.45;cursor:default}
+.nav button.off:hover{background:none}
+.cnt{margin-left:auto;min-width:18px;height:16px;padding:0 5px;border-radius:8px;display:inline-grid;place-items:center;font-size:10.5px;font-weight:600;background:color-mix(in srgb,var(--ws-accent) 22%,transparent);color:var(--ws-text)}
+.sb-foot{margin-top:auto;display:flex;align-items:center;gap:8px;padding-top:10px;border-top:1px solid #ffffff33;font-size:12px}
+.tb{display:flex;align-items:center;gap:12px;padding:0 20px 0 24px;border-bottom:1px solid var(--ws-border);background:var(--bg-header)}
+.tb .ws{font-weight:600;font-size:13px;display:flex;align-items:center;gap:8px}
+.tb .ws i{width:10px;height:10px;border-radius:3px;background:#2297F6}
+.sync{margin-left:auto;display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ws-muted)}
+.sync .ic{width:14px;height:14px;color:var(--ws-green)}
+.main{min-height:0;min-width:0;overflow:hidden}
+.av{display:inline-grid;place-items:center;border-radius:50%;flex:none;font-weight:700;color:#fff;background:hsl(var(--h) 45% 38%);font-family:var(--font-sans)}
+.gl{position:absolute;right:-4px;bottom:-3px;width:16px;height:16px;border-radius:5px;background:var(--ws-card);display:grid;place-items:center;font:800 9px/1 var(--font-sans)}
+.gl-mail{color:#2B88D8}.gl-chat{color:#7B83EB}
+
+/* inbox */
+.ib{display:grid;grid-template-columns:420px minmax(0,1fr);height:100%;min-height:0}
+.pane{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--ws-border)}
+.ih{display:grid;gap:8px;padding:10px 12px 0;border-bottom:1px solid var(--ws-border)}
+.it{display:flex;align-items:center;gap:8px}
+.it h1{font-size:15px;line-height:28px}
+.search{flex:1;position:relative}
+.search .ic{position:absolute;left:10px;top:6px;color:var(--ws-faint)}
+.search span{display:block;height:28px;padding:0 12px 0 34px;border:1px solid var(--ws-input-border);border-radius:8px;background:var(--ws-input);color:var(--ws-faint);font-size:13px;line-height:26px}
+.flt{display:flex;align-items:center;gap:8px}
+.seg{display:inline-flex;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--ws-border);background:var(--ws-card-2)}
+.seg button,.chip{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--ws-muted);font-size:12px;font-weight:600;white-space:nowrap}
+.seg button[aria-selected=true],.chip[aria-pressed=true]{color:var(--ws-primary-text);background:linear-gradient(var(--ws-primary-fill),var(--ws-primary-fill)) padding-box,var(--ws-primary-border) border-box}
+.chip{border-color:var(--ws-border);border-radius:12px;height:26px}
+.chip .ic{width:13px;height:13px}
+.chip .n{color:var(--ws-faint);font-weight:500}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border-radius:8px;border:1px solid var(--ws-border);background:var(--ws-card);color:var(--ws-text-2);font-size:12px;font-weight:600;white-space:nowrap}
+.btn-g{border-color:transparent;background:transparent}
+.btn-p{border-color:transparent;background:linear-gradient(var(--ws-primary-fill),var(--ws-primary-fill)) padding-box,var(--ws-primary-border) border-box}
+.btn-m{border:0;background:var(--ws-magic);color:#fff}
+.btn-i{width:28px;padding:0;justify-content:center}
+.ml{margin-left:auto}
+.lanes{display:flex;gap:16px;overflow:hidden}
+.lane{height:30px;flex:none;display:inline-flex;align-items:center;gap:5px;padding:0;border:0;border-bottom:2px solid transparent;background:none;color:var(--ws-muted);font-size:12px;font-weight:600}
+.lane[aria-selected=true]{color:var(--ws-text);border-bottom-color:var(--ws-accent)}
+.lane .n{color:var(--ws-faint);font-weight:500}
+.lane-critical .n{color:var(--ws-red)}
+.items{flex:1;min-height:0;overflow:auto;padding:6px}
+.row{position:relative;display:flex;gap:12px;align-items:flex-start;width:100%;padding:11px 12px;border:1px solid transparent;border-radius:10px;background:none;text-align:left;color:var(--ws-text)}
+.row:hover{background:var(--ws-hover)}
+.row.sel{background:var(--ws-selected);border-color:color-mix(in srgb,var(--ws-accent) 40%,transparent)}
+.row.stripe{box-shadow:inset 3px 0 0 var(--ws-red)}
+.row.done{opacity:.6}
+.avw{position:relative;flex:none;display:inline-flex}
+.mm{display:grid;gap:1px;min-width:0;flex:1}
+.mt{display:flex;align-items:center;gap:8px}
+.mt strong{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.mt time{font-size:11px;color:var(--ws-faint);margin-left:auto;white-space:nowrap}
+.mti{font-size:13px;color:var(--ws-text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row.unread .mti,.row.unread .mt strong{font-weight:700;color:var(--ws-text)}
+.mw{font-size:11px;color:var(--ws-faint)}
+.mp{font-size:12px;line-height:18px;color:var(--ws-muted);font-family:var(--font-sans);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.fl{display:flex;flex-wrap:wrap;gap:6px;margin-top:5px;align-items:center}
+.dot{position:absolute;left:3px;top:50%;width:6px;height:6px;margin-top:-3px;border-radius:50%;background:var(--ws-accent)}
+.grp-h{display:flex;align-items:center;gap:8px;padding:10px 12px 4px;font-size:11px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--ws-faint)}
+.grp-h .ic{width:13px;height:13px}
+.grp-h .n{font-weight:500}
+.empty{padding:40px 16px;text-align:center;color:var(--ws-muted);font-size:13px}
+
+/* flow marks */
+.stg{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:10px;border:1px solid var(--ws-border);background:var(--ws-raised);color:var(--ws-text-2);font-size:11px;font-weight:600;white-space:nowrap}
+.stg i{width:6px;height:6px;border-radius:50%;background:var(--ws-faint)}
+.stg-us i{background:var(--ws-accent)}
+.stg-done i{background:var(--ws-green)}
+.tg{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border-radius:10px;border:1px dashed var(--ws-border-strong);color:var(--ws-muted);font-size:11px;font-weight:600}
+.tg .ic{width:11px;height:11px}
+.ftag{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--ws-muted)}
+.ftag .ic{width:12px;height:12px}
+.tm{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border-radius:10px;border:1px solid var(--ws-border);background:var(--ws-raised);color:var(--ws-muted);font-size:11px;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums}
+.tm .ic{width:12px;height:12px}
+.tm-near{color:var(--ws-amber);background:var(--ws-amber-bg);border-color:color-mix(in srgb,var(--ws-amber) 45%,transparent)}
+.tm-over{color:var(--ws-red);background:var(--ws-red-bg);border-color:color-mix(in srgb,var(--ws-red) 45%,transparent)}
+.bd{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:10px;border:1px solid var(--ws-border);background:var(--ws-raised);color:var(--ws-muted);font-size:10px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;white-space:nowrap}
+.bd-error{color:var(--ws-red);background:var(--ws-red-bg);border-color:color-mix(in srgb,var(--ws-red) 45%,transparent)}
+.bd-warning{color:var(--ws-amber);background:var(--ws-amber-bg);border-color:color-mix(in srgb,var(--ws-amber) 45%,transparent)}
+.bd-info{color:var(--ws-blue);background:var(--ws-blue-bg);border-color:color-mix(in srgb,var(--ws-blue) 45%,transparent)}
+
+/* reader */
+.rd{overflow:auto;min-height:0;min-width:0}
+.read{max-width:880px;margin:0 auto;padding:24px 32px 40px;display:grid;gap:16px}
+.rbs{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.why{color:var(--ws-muted);font-size:12px;margin-right:4px}
+.lnk{border:0;background:none;padding:0;color:#7FB6FF;font-size:12px;text-decoration:underline;text-underline-offset:3px}
+.read h2{font-size:20px;line-height:28px;letter-spacing:-.4px}
+.from{display:flex;gap:12px;align-items:center}
+.from .who{display:grid;line-height:18px;flex:1;min-width:0}
+.from .who span,.from time{font-size:12px;color:var(--ws-muted)}
+.acts{display:flex;gap:8px;align-items:center;padding:10px 0;border-top:1px solid var(--ws-border);border-bottom:1px solid var(--ws-border)}
+.reply{display:grid;gap:8px;padding:14px;border-radius:10px;border:1px solid transparent;background:linear-gradient(var(--ws-card),var(--ws-card)) padding-box,var(--ws-primary-border) border-box}
+.reply-box{height:72px;border:1px solid var(--ws-input-border);border-radius:8px;background:var(--ws-input);padding:8px 10px;color:var(--ws-faint);font-size:13px;font-family:var(--font-sans)}
+.reply-a{display:flex;gap:8px;justify-content:space-between}
+.thread{display:grid;gap:10px}
+.bub{padding:12px 14px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card)}
+.bub.cur{border-color:color-mix(in srgb,var(--ws-accent) 55%,transparent)}
+.bub.mine{background:var(--ws-card-2)}
+.bub-h{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:12px}
+.bub-h time{margin-left:auto;color:var(--ws-faint);font-size:11px}
+.bub-h .side{font-size:10px;color:var(--ws-faint);border:1px solid var(--ws-border);border-radius:8px;padding:0 6px}
+.bub-b{font-family:var(--font-sans);font-size:13px;line-height:20px;color:var(--ws-text-2)}
+.rd-empty{height:100%;display:grid;place-items:center;color:var(--ws-muted)}
+
+/* pages */
+.pg{height:100%;overflow:auto;padding:24px 28px}
+.pg-h{display:flex;align-items:baseline;gap:14px;margin-bottom:18px}
+.pg-h h1{font-size:24px;line-height:32px;letter-spacing:-.6px}
+.board{margin-bottom:26px}
+.board h2{display:flex;align-items:center;gap:8px;font-size:14px;margin-bottom:10px}
+.board h2 .n{color:var(--ws-faint);font-weight:500;font-size:12px}
+.cols{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:12px}
+.col{border:1px solid var(--ws-border);border-radius:12px;background:var(--ws-card-2);padding:10px;display:grid;gap:8px;align-content:start;min-height:150px}
+.col-h{display:flex;align-items:center;gap:6px;font-size:12px}
+.col-h .n{color:var(--ws-faint)}
+.col-h .kind{margin-left:auto;font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:var(--ws-faint)}
+.col-empty{font-size:12px;color:var(--ws-faint);padding:8px 2px}
+.card{display:grid;gap:4px;width:100%;padding:10px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card);text-align:left}
+.card:hover{border-color:var(--ws-border-strong)}
+.card .ct{display:flex;align-items:center;gap:8px;font-size:12px}
+.card .ct time{margin-left:auto;color:var(--ws-faint);font-size:11px}
+.card .cx{font-size:12.5px;color:var(--ws-text-2);font-family:var(--font-sans)}
+.today{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:16px;align-items:start}
+.tile{border:1px solid var(--ws-border);border-radius:12px;background:var(--ws-card);display:flex;flex-direction:column}
+.tile-h{display:flex;align-items:center;gap:8px;height:44px;padding:0 12px;border-bottom:1px solid var(--ws-border);font-size:14px;font-weight:600}
+.tile-h .n{color:var(--ws-faint);font-weight:500;font-size:12px}
+.tile-b{padding:8px 10px 12px;display:grid;gap:2px}
+.tile.ghost{opacity:.45}
+.bar{height:12px;border-radius:6px;background:var(--ws-raised);margin:8px 6px}
+.sub{display:flex;align-items:center;gap:8px;padding:10px 4px 4px;font-size:11px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--ws-faint)}
+.sub .ic{width:13px;height:13px}
+.trow{display:flex;align-items:center;gap:10px;width:100%;padding:7px 6px;border:0;border-radius:8px;background:none;text-align:left}
+.trow:hover{background:var(--ws-hover)}
+.trow .tx{min-width:0;flex:1;display:grid}
+.trow .tx strong{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trow .tx span{font-size:11.5px;color:var(--ws-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:var(--font-sans)}
+.tile-f{display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid var(--ws-border);font-size:12px;color:var(--ws-muted)}
+
+/* Q2 close-ups */
+.cap{font-size:11.5px;line-height:16px;color:var(--ws-muted);padding:8px 12px 10px;border-top:1px solid var(--ws-border)}
+.toasts{display:grid;gap:8px;padding:12px;border-top:1px solid var(--ws-border);background:var(--ws-card-2)}
+.toasts>p{font-size:11px;color:var(--ws-faint);text-transform:uppercase;letter-spacing:.4px;font-weight:700}
+.toast{display:flex;gap:10px;padding:10px 12px;border-radius:12px;background:#2B2C2F;border:1px solid var(--ws-border-strong);box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.toast i{width:28px;height:28px;border-radius:7px;flex:none;background:linear-gradient(152deg,#0078C2,#0047FF,#8453D2)}
+.toast div{display:grid;font-size:12px;line-height:16px;min-width:0}
+.toast strong{font-size:12.5px}
+.toast span{color:var(--ws-muted);font-family:var(--font-sans)}
+.toast time{margin-left:auto;font-size:11px;color:var(--ws-faint)}
+.rhead{padding:16px;border-top:1px solid var(--ws-border);display:grid;gap:10px}
+.rhead h2{font-size:16px;line-height:22px}
+</style>
+</head>
+<body>
+
+<header class="banner">
+  <h1>Reusable flow blocks: design options</h1>
+  <p>Style: ui/codemie-tokens.css, ui/workspace/workspace.css (dark theme tokens, Inbox list, lanes, reader, badges), ui/workspace/view-inbox.js, ui/workspace/selectors.js (lane names), ui/workspace/shell.js (menu)</p>
+  <p>Fonts: Menlo / ui-monospace stands in for GeistMono; system-ui stands in for Geist</p>
+  <p>Sample time: Thursday 17 December, 15:30. Working hours in the examples: Mon–Fri 09:00–19:00. Click rows, lanes, chips and menu items to try each option.</p>
+</header>
+
+<section class="q" id="q1">
+  <h2>Q1 (design) · Where should tracked items show up in Connect?</h2>
+  <p>Two flows track conversations here: <b>Budget</b> (stages: needs you → waiting for operator / waiting for requester → set) and <b>Client support</b> (channels whose name ends with "support"; stages: needs us → waiting on client → done; tag "client"; 4 working hours to answer).</p>
+  <div class="opts">
+    <article class="opt" id="q1-a">
+      <div class="opt-h"><strong>Q1 · Option A</strong><span class="muted" style="font-size:12px">In the Inbox itself</span><a class="open" href="#q1-a">Open full screen</a><a class="back" href="#q1">Back</a></div>
+      <p class="opt-d">A tracked conversation gets a stage badge (flow · stage) and its lane follows the stage kind: needs us → Needs reply, waiting on them → Waiting, done → leaves the lanes. A "Tracked" chip lists every tracked item grouped by flow. Overdue shows a red time badge.</p>
+      <div class="frame"><div class="app" data-opt="a"></div></div>
+    </article>
+    <article class="opt" id="q1-b">
+      <div class="opt-h"><strong>Q1 · Option B</strong><span class="muted" style="font-size:12px">A separate Tracked page</span><a class="open" href="#q1-b">Open full screen</a><a class="back" href="#q1">Back</a></div>
+      <p class="opt-d">"Tracked" in the menu: one board per flow, a column per stage, a card per conversation. The Inbox keeps today's lanes; a row only shows a small flow tag. Click "Tracked" in the menu, or a card to open its conversation.</p>
+      <div class="frame"><div class="app" data-opt="b"></div></div>
+    </article>
+    <article class="opt" id="q1-c">
+      <div class="opt-h"><strong>Q1 · Option C</strong><span class="muted" style="font-size:12px">Inbox badge and lane, plus a Tracked section on Today</span><a class="open" href="#q1-c">Open full screen</a><a class="back" href="#q1">Back</a></div>
+      <p class="opt-d">The Inbox as in Option A, and Today gets a compact "Tracked" section: per flow, the items that need us and the overdue ones. No new page. Opens on Today; click an item to jump to it in the Inbox.</p>
+      <div class="frame"><div class="app" data-opt="c"></div></div>
+    </article>
+  </div>
+</section>
+
+<section class="q" id="q2">
+  <h2>Q2 · How should a response-time limit show on a client post that is close to or past its limit?</h2>
+  <p>Close-ups of the Inbox list (420 px, its real width), drawn on the Q1 Option A rows. Client support allows 4 working hours (Mon–Fri 09:00–19:00). Jordan posted at 10:10 (due 14:10), Kai at 11:54 (due 15:54), Mia at 13:40 (due 17:40).</p>
+  <div class="opts">
+    <article class="opt" id="q2-a">
+      <div class="opt-h"><strong>Q2 · Option A</strong><span class="muted" style="font-size:12px">Time chip on the row, plus notifications</span><a class="open" href="#q2-a">Open full screen</a><a class="back" href="#q2">Back</a></div>
+      <div class="frame-sm" id="q2a"></div>
+    </article>
+    <article class="opt" id="q2-b">
+      <div class="opt-h"><strong>Q2 · Option B</strong><span class="muted" style="font-size:12px">Lane change only</span><a class="open" href="#q2-b">Open full screen</a><a class="back" href="#q2">Back</a></div>
+      <div class="frame-sm" id="q2b"></div>
+    </article>
+    <article class="opt" id="q2-c">
+      <div class="opt-h"><strong>Q2 · Option C</strong><span class="muted" style="font-size:12px">Countdown in the reading pane only</span><a class="open" href="#q2-c">Open full screen</a><a class="back" href="#q2">Back</a></div>
+      <div class="frame-sm" id="q2c"></div>
+    </article>
+  </div>
+</section>
+
+<script>
+const e = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ICON = {
+  search: '<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/>',
+  inbox: '<path d="M2 9h3l1 2h4l1-2h3"/><path d="M3.5 3h9L14 9v4H2V9z"/>',
+  sun: '<circle cx="8" cy="8" r="3"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2M3 3l1.4 1.4M11.6 11.6 13 13M3 13l1.4-1.4M11.6 4.4 13 3"/>',
+  cal: '<rect x="2" y="3" width="12" height="11" rx="2"/><path d="M2 7h12M5 1.5v3M11 1.5v3"/>',
+  video: '<rect x="1.5" y="4" width="9" height="8" rx="2"/><path d="m10.5 7 4-2v6l-4-2"/>',
+  check: '<circle cx="8" cy="8" r="6"/><path d="m5.5 8 2 2 3-3.5"/>',
+  bolt: '<path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z"/>',
+  chart: '<path d="M2 14h12M4 11V7M8 11V3M12 11V6"/>',
+  board: '<rect x="2" y="2.5" width="3.5" height="11" rx="1"/><rect x="6.25" y="2.5" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.5" width="3.5" height="9" rx="1"/>',
+  gear: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/>',
+  refresh: '<path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5v3h-3"/>',
+  sliders: '<path d="M2 4h7M12 4h2M2 12h2M7 12h7M10.5 2.5v3M5.5 10.5v3"/>',
+  clock: '<circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/>',
+  spark: '<path d="M8 1.5 9.5 6.5 14.5 8 9.5 9.5 8 14.5 6.5 9.5 1.5 8 6.5 6.5z"/>',
+  snooze: '<circle cx="8" cy="9" r="5"/><path d="M8 6.5V9l1.5 1M3 2.5 1.5 4M13 2.5 14.5 4"/>',
+  move: '<path d="M2 8h11M9.5 4.5 13 8l-3.5 3.5"/>',
+  dots: '<circle cx="3.5" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="12.5" cy="8" r="1"/>',
+  tag: '<path d="M2 2h6l6 6-6 6-6-6z"/><circle cx="5" cy="5" r="1"/>',
+  flow: '<circle cx="4" cy="4" r="2"/><circle cx="12" cy="12" r="2"/><path d="M4 6v3a3 3 0 0 0 3 3h3"/>',
+  ext: '<path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v4H2.5V4h4"/>',
+};
+const ic = n => `<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
+const av = (n, size = 36) => { let h = 0; for (const ch of n) h = (h * 31 + ch.charCodeAt(0)) % 360; const i = n.split(/\s+/).map(w => w[0]).slice(0, 2).join(''); return `<span class="av" style="--h:${h};width:${size}px;height:${size}px;font-size:${Math.round(size * .36)}px">${e(i)}</span>`; };
+const avg = (n, src, size = 36) => `<span class="avw">${av(n, size)}<span class="gl gl-${src}" title="${src === 'mail' ? 'Outlook' : 'Teams'}">${src === 'mail' ? 'O' : 'T'}</span></span>`;
+
+const LANES = [['reply', 'Needs reply'], ['critical', 'Critical'], ['waiting', 'Waiting'], ['fyi', 'FYI'], ['low', 'Low priority'], ['decisions', 'Decisions']];
+const laneLabel = k => (LANES.find(([x]) => x === k) || [, 'Inbox'])[1];
+const TONE = { critical: 'error', reply: 'info', waiting: 'warning' };
+const KIND = { us: 'needs us', them: 'waiting on them', done: 'done' };
+const FLOWS = {
+  budget: { name: 'Budget', stages: [['needs you', 'us'], ['waiting for operator', 'them'], ['waiting for requester', 'them'], ['set', 'done']] },
+  client: { name: 'Client support', stages: [['needs us', 'us'], ['waiting on client', 'them'], ['done', 'done']] },
+};
+const kindOf = m => m.flow ? FLOWS[m.flow].stages.find(([s]) => s === m.stage)[1] : null;
+const stageIdx = m => FLOWS[m.flow].stages.findIndex(([s]) => s === m.stage);
+
+// lane: Options A and C (lane follows the stage kind); laneB: Option B (today's rules, unchanged)
+const MSG = [
+  { id: 'm1', src: 'mail', from: 'Anna Kowalski', title: 'Budget request: Q1 cloud spend for Atlas', age: '25m', at: 'Today 15:05', unread: true,
+    flow: 'budget', stage: 'needs you', lane: 'reply', laneB: 'reply',
+    reason: 'Budget: a new budget request for you to approve', reasonB: 'Sent to you directly',
+    thread: [['Anna Kowalski', 'Today 15:05', 'Hi, we need 18,000 EUR for Q1 cloud spend on Atlas. Cost centre CC-4410, budget owner is Lars Jensen. Could you approve so the operator can set it?']] },
+  { id: 'm2', src: 'chat', from: 'Jordan Lee', where: 'Acme › acme-support', title: 'Export to CSV fails since this morning', age: '5h', at: 'Today 10:10',
+    flow: 'client', stage: 'needs us', tag: 'client', time: ['over', 'Overdue 1h 20m'], lane: 'reply', laneB: 'reply',
+    reason: "Client support: no reply from our side since Jordan's latest post", reasonB: 'Post in a channel you watch',
+    thread: [['Jordan Lee', 'Today 10:10', 'Every export ends with "Something went wrong". Our month-end close depends on it, any update?'], ['Jordan Lee', 'Today 09:52', 'Hi team, CSV export from the Reports page stopped working this morning.']] },
+  { id: 'm3', src: 'chat', from: 'Mia Chen', where: 'Globex › globex-support', title: 'SSO for the sandbox tenant?', age: '1h 50m', at: 'Today 13:40',
+    flow: 'client', stage: 'needs us', tag: 'client', time: ['ok', '2h 10m left'], lane: 'reply', laneB: 'reply',
+    reason: "Client support: no reply from our side since Mia's latest post", reasonB: 'Post in a channel you watch',
+    thread: [['Mia Chen', 'Today 13:40', 'Could you enable SSO on our sandbox tenant too? Same identity provider as production.']] },
+  { id: 'm9', src: 'chat', from: 'Lars Jensen', title: 'Lunch on Friday?', age: '4h', at: 'Today 11:30', lane: 'reply', laneB: 'reply',
+    reason: 'Chat with you', reasonB: 'Chat with you',
+    thread: [['Lars Jensen', 'Today 11:30', 'Team lunch at 12:30 on Friday, are you in?']] },
+  { id: 'm10', src: 'mail', from: 'Security Alerts', title: 'Production certificate expires in 3 days', age: '1h', at: 'Today 14:30', lane: 'critical', laneB: 'critical',
+    reason: 'matched a critical rule', reasonB: 'matched a critical rule',
+    thread: [['Security Alerts', 'Today 14:30', 'The TLS certificate for api.example.test expires on 20 December. Renew it before then.']] },
+  { id: 'm5', src: 'mail', from: 'Priya Nair', title: 'Budget increase: data platform licences', age: 'Yesterday', at: 'Yesterday 16:20', mine: true,
+    flow: 'budget', stage: 'waiting for operator', lane: 'waiting', laneB: 'fyi',
+    reason: 'Budget: you approved; waiting for the operator to write "budget set"', reasonB: 'You replied last',
+    thread: [['You', 'Yesterday 16:20', 'Approved on my side. @Operator please set 6,500 EUR on CC-2120.', 1], ['Priya Nair', 'Yesterday 14:02', 'We need 6,500 EUR more for data platform licences this year. Cost centre CC-2120.']] },
+  { id: 'm6', src: 'mail', from: 'Marco Rossi', title: 'Re: Budget for design contractor', age: '2d', at: 'Tue 11:15', mine: true,
+    flow: 'budget', stage: 'waiting for requester', lane: 'waiting', laneB: 'fyi',
+    reason: 'Budget: you asked for details; waiting for Marco', reasonB: 'You replied last',
+    thread: [['You', 'Tue 11:15', 'Which cost centre should this go to, and for how many months?', 1], ['Marco Rossi', 'Tue 10:40', 'Can we get budget for a design contractor for the onboarding work?']] },
+  { id: 'm7', src: 'chat', from: 'Sam Ortiz', where: 'Initech › initech-support', title: 'Webhook retries', age: '3h', at: 'Today 12:25',
+    flow: 'client', stage: 'waiting on client', tag: 'client', lane: 'waiting', laneB: 'reply',
+    reason: "Client support: Dana (our side) answered after Sam's latest post", reasonB: 'Post in a channel you watch',
+    thread: [['Dana Wright', 'Today 12:25', 'Retries are back on, you should see the missed events within 10 minutes.', 2], ['Sam Ortiz', 'Today 12:02', 'We stopped receiving webhook retries after the outage, can you check?']] },
+  { id: 'm4', src: 'mail', from: 'Tom Becker', title: 'Sprint review moved to Thursday', age: '2h', at: 'Today 13:30', lane: 'fyi', laneB: 'fyi',
+    reason: 'Sent to your team', reasonB: 'Sent to your team',
+    thread: [['Tom Becker', 'Today 13:30', 'Same room, 14:00. Agenda unchanged.']] },
+  { id: 'm8', src: 'mail', from: 'Elena Petrova', title: 'Budget set: QA tooling', age: '3d', at: 'Mon 09:40',
+    flow: 'budget', stage: 'set', lane: null, laneB: 'fyi',
+    reason: 'Budget: the operator wrote "budget set"', reasonB: 'Sent to your team',
+    thread: [['Ops Desk', 'Mon 09:40', 'Budget set: 3,200 EUR on CC-3300.'], ['You', 'Fri 17:02', 'Approved. @Operator please set 3,200 EUR on CC-3300.', 1], ['Elena Petrova', 'Fri 15:30', 'Requesting 3,200 EUR for QA tooling licences, CC-3300.']] },
+];
+const byId = id => MSG.find(m => m.id === id);
+const preview = m => { const [who, , text] = m.thread[0]; return who === m.from ? text : `${who}: ${text}`; };
+
+const stagePill = m => `<span class="stg stg-${kindOf(m)}"><i></i>${e(FLOWS[m.flow].name)} · ${e(m.stage)}</span>`;
+const tagPill = m => m.tag ? `<span class="tg">${ic('tag')}${e(m.tag)}</span>` : '';
+const timeChip = (t, title = '') => t ? `<span class="tm tm-${t[0]}"${title ? ` title="${e(title)}"` : ''}>${ic('clock')}${e(t[1])}</span>` : '';
+const flowTag = m => `<span class="ftag">${ic('flow')}${e(FLOWS[m.flow].name)}</span>`;
+
+/** One Inbox row. mode: 'a' stage badge, tag and time; 'b' flow tag only; 'stage' stage badge and tag, no time. */
+function row(m, { mode = 'a', sel = false, action = 'sel', cls = '' } = {}) {
+  const flags = !m.flow ? '' : mode === 'b' ? flowTag(m) : stagePill(m) + tagPill(m) + (mode === 'a' ? timeChip(m.time) : '');
+  return `<button type="button" class="row${sel ? ' sel' : ''}${m.unread ? ' unread' : ''}${kindOf(m) === 'done' && mode !== 'b' ? ' done' : ''}${cls ? ' ' + cls : ''}" data-a="${action}" data-id="${m.id}">
+    ${avg(m.from, m.src)}
+    <span class="mm">
+      <span class="mt"><strong>${e(m.from)}</strong><time>${e(m.age)}</time></span>
+      <span class="mti">${e(m.title)}</span>
+      ${m.where ? `<span class="mw">${e(m.where)}</span>` : ''}
+      <span class="mp">${e(preview(m))}</span>
+      ${flags ? `<span class="fl">${flags}</span>` : ''}
+    </span>${m.unread ? '<span class="dot"></span>' : ''}</button>`;
+}
+
+/* ---------------- Q1 apps ---------------- */
+const ENABLED = { a: ['inbox'], b: ['inbox', 'tracked'], c: ['today', 'inbox'] };
+const laneOf = (o, m) => o === 'b' ? m.laneB : m.lane;
+const needsUs = () => MSG.filter(m => kindOf(m) === 'us');
+
+function shell(app, page) {
+  const o = app.dataset.opt, st = app.st;
+  const inboxCount = MSG.filter(m => ['reply', 'critical'].includes(laneOf(o, m))).length;
+  const item = ([k, l, i, n]) => {
+    const on = ENABLED[o].includes(k);
+    return `<button type="button" ${on ? `data-a="nav" data-nav="${k}"` : 'class="off" tabindex="-1"'} ${st.nav === k ? 'aria-current="page"' : ''}>${ic(i)}<span>${l}</span>${n ? `<span class="cnt">${n}</span>` : ''}</button>`;
+  };
+  const work = [['inbox', 'Inbox', 'inbox', inboxCount], ...(o === 'b' ? [['tracked', 'Tracked', 'board', needsUs().length]] : []), ['calendar', 'Calendar', 'cal'], ['meetings', 'Meetings', 'video'], ['tasks', 'Tasks', 'check']];
+  return `<aside class="sb"><div class="brand"><i></i>CodeMie Connect</div>
+    <nav class="nav">${item(['today', 'Today', 'sun'])}
+      <div class="nav-g">Work</div>${work.map(item).join('')}
+      <div class="nav-g">AI</div>${[['automations', 'Automations', 'bolt'], ['analytics', 'Analytics', 'chart']].map(item).join('')}</nav>
+    <div class="sb-foot">${av('Alex Morgan', 26)}<span>Alex Morgan</span><span class="ml">${ic('gear')}</span></div></aside>
+  <header class="tb"><span class="ws"><i></i>Work</span><span class="sync">${ic('check')}Synced 1 min ago</span></header>
+  <main class="main">${page}</main>`;
+}
+
+function inbox(app) {
+  const o = app.dataset.opt, st = app.st;
+  const counts = Object.fromEntries(LANES.map(([k]) => [k, MSG.filter(m => laneOf(o, m) === k).length]));
+  let list;
+  if (st.tracked) {
+    list = Object.entries(FLOWS).map(([fk, f]) => {
+      const ms = MSG.filter(m => m.flow === fk).sort((x, y) => stageIdx(x) - stageIdx(y));
+      return `<div class="grp-h">${ic('flow')}${e(f.name)}<span class="n">${ms.length}</span></div>${ms.map(m => row(m, { sel: m.id === st.sel })).join('')}`;
+    }).join('');
+  } else {
+    const ms = MSG.filter(m => laneOf(o, m) === st.lane);
+    list = ms.length ? ms.map(m => row(m, { mode: o === 'b' ? 'b' : 'a', sel: m.id === st.sel })).join('') : `<p class="empty">No ${e(laneLabel(st.lane).toLowerCase())} items.</p>`;
+  }
+  const trackedChip = o === 'b' ? '' : `<button type="button" class="chip" data-a="trk" aria-pressed="${!!st.tracked}">${ic('flow')}Tracked<span class="n">${MSG.filter(m => m.flow).length}</span></button>`;
+  return `<div class="ib"><div class="pane">
+    <header class="ih">
+      <div class="it"><h1>Inbox</h1><label class="search">${ic('search')}<span>Search</span></label><button type="button" class="btn btn-g btn-i" title="Refresh">${ic('refresh')}</button></div>
+      <div class="flt"><span class="seg"><button type="button" aria-selected="true">All</button><button type="button">Outlook</button><button type="button">Teams</button></span>${trackedChip}<button type="button" class="btn btn-g ml">${ic('sliders')}View</button></div>
+      <div class="lanes" role="tablist">${LANES.map(([k, l]) => `<button type="button" role="tab" class="lane lane-${k}" data-a="lane" data-lane="${k}" aria-selected="${!st.tracked && st.lane === k}">${l}${counts[k] ? `<span class="n">${counts[k]}</span>` : ''}</button>`).join('')}</div>
+    </header>
+    <div class="items">${list}</div></div>
+    <section class="rd">${reader(app, byId(st.sel))}</section></div>`;
+}
+
+function reader(app, m) {
+  const o = app.dataset.opt;
+  if (!m) return '<div class="rd-empty">Select a message</div>';
+  const ln = laneOf(o, m);
+  const lane = ln ? `<span class="bd bd-${TONE[ln] || 'neutral'}">${e(laneLabel(ln))}</span>` : '<span class="bd">Out of the lanes</span>';
+  const marks = !m.flow ? '' : o === 'b'
+    ? `${flowTag(m)}<button type="button" class="lnk" data-a="nav" data-nav="tracked">Open in Tracked</button>`
+    : stagePill(m) + tagPill(m) + timeChip(m.time);
+  const isChat = m.src === 'chat';
+  return `<article class="read"><header style="display:grid;gap:14px">
+    <div class="rbs">${lane}<span class="why">${e(o === 'b' ? m.reasonB : m.reason)}</span>${marks}</div>
+    <h2>${e(m.title)}</h2>
+    <div class="from">${avg(m.from, m.src, 32)}<span class="who"><strong>${e(m.from)}</strong><span>${isChat ? e(m.where || 'Chat') : 'to you'}</span></span><time>${e(m.at)}</time></div>
+    <div class="acts"><button type="button" class="btn btn-p">${ic('check')}Done</button><button type="button" class="btn">${ic('snooze')}Snooze</button><button type="button" class="btn">${ic('move')}Move to</button><button type="button" class="btn">${ic('spark')}Summarize</button><span class="ml"></span><button type="button" class="btn">${ic('ext')}Open in ${isChat ? 'Teams' : 'Outlook'}</button><button type="button" class="btn btn-i">${ic('dots')}</button></div>
+  </header>
+  <div class="reply"><div class="reply-a"><strong style="font-size:13px">Reply${m.where ? ' in ' + e(m.where.split(' › ')[1]) : ''}</strong><button type="button" class="btn btn-m">${ic('spark')}Draft with AI</button></div><div class="reply-box">Write a reply…</div><div class="reply-a"><span></span><button type="button" class="btn btn-p">Send</button></div></div>
+  <div class="thread">${m.thread.map(([who, at, text, mine], i) => `<div class="bub${i === 0 ? ' cur' : ''}${mine ? ' mine' : ''}"><div class="bub-h">${av(who === 'You' ? 'Alex Morgan' : who, 24)}<strong>${e(who)}</strong>${mine === 2 ? '<span class="side">our side</span>' : ''}<time>${e(at)}</time></div><div class="bub-b">${e(text)}</div></div>`).join('')}</div>
+  </article>`;
+}
+
+function tracked() {
+  return `<div class="pg"><div class="pg-h"><h1>Tracked</h1><span class="muted" style="font-size:12px">Conversations your flows follow, by stage</span></div>
+  ${Object.entries(FLOWS).map(([fk, f]) => `<section class="board"><h2>${ic('flow')}${e(f.name)}<span class="n">${MSG.filter(m => m.flow === fk).length}</span><button type="button" class="btn btn-g ml">${ic('bolt')}Edit flow</button></h2>
+    <div class="cols" style="--n:${f.stages.length}">${f.stages.map(([s, k]) => {
+      const ms = MSG.filter(m => m.flow === fk && m.stage === s);
+      return `<div class="col"><div class="col-h"><strong>${e(s)}</strong><span class="n">${ms.length}</span><span class="kind">${KIND[k]}</span></div>
+        ${ms.map(m => `<button type="button" class="card" data-a="open" data-id="${m.id}"><span class="ct">${av(m.from, 20)}<strong>${e(m.from)}</strong><time>${e(m.age)}</time></span><span class="cx">${e(m.title)}</span>${m.where ? `<span class="mw">${e(m.where)}</span>` : ''}${m.time ? `<span>${timeChip(m.time)}</span>` : ''}</button>`).join('') || '<p class="col-empty">Nothing here</p>'}</div>`;
+    }).join('')}</div></section>`).join('')}</div>`;
+}
+
+function today() {
+  const order = { over: 0, near: 1, ok: 2 };
+  const flows = Object.entries(FLOWS).map(([fk, f]) => {
+    const ms = MSG.filter(m => m.flow === fk && kindOf(m) === 'us').sort((x, y) => (order[x.time?.[0]] ?? 3) - (order[y.time?.[0]] ?? 3));
+    return `<div class="sub">${ic('flow')}${e(f.name)}</div>${ms.map(m => `<button type="button" class="trow" data-a="open" data-id="${m.id}">${av(m.from, 26)}<span class="tx"><strong>${e(m.title)}</strong><span>${e(m.from)}${m.where ? ' · ' + e(m.where) : ''}</span></span>${m.time ? timeChip(m.time) : `<span class="mw">${e(m.age)}</span>`}</button>`).join('')}`;
+  }).join('');
+  const waiting = MSG.filter(m => kindOf(m) === 'them').length;
+  const ghost = (t, n) => `<div class="tile ghost"><div class="tile-h">${t}</div><div class="tile-b">${'<div class="bar"></div>'.repeat(n)}</div></div>`;
+  return `<div class="pg"><div class="pg-h"><h1>Good afternoon, Alex</h1><span class="muted" style="font-size:13px">Thursday, 17 December</span></div>
+    <div class="today"><div style="display:grid;gap:16px">
+      <div class="tile"><div class="tile-h">${ic('flow')}Tracked<span class="n">${needsUs().length} need us · 1 overdue</span></div>
+        <div class="tile-b">${flows}</div>
+        <div class="tile-f">${waiting} waiting on them<button type="button" class="btn btn-g ml" data-a="trk-inbox">All tracked in Inbox</button></div></div>
+      ${ghost('Schedule', 4)}</div>
+      <div style="display:grid;gap:16px">${ghost('Needs reply', 3)}${ghost('Tasks', 3)}${ghost('Meetings', 2)}</div></div></div>`;
+}
+
+function render(app) {
+  const st = app.st;
+  const page = st.nav === 'tracked' ? tracked() : st.nav === 'today' ? today() : inbox(app);
+  app.innerHTML = shell(app, page);
+}
+
+document.querySelectorAll('.app').forEach(app => {
+  const o = app.dataset.opt;
+  app.st = { nav: o === 'c' ? 'today' : 'inbox', lane: 'reply', sel: 'm2', tracked: false };
+  render(app);
+  app.addEventListener('click', ev => {
+    const t = ev.target.closest('[data-a]'); if (!t) return;
+    const st = app.st, a = t.dataset.a;
+    if (a === 'nav') st.nav = t.dataset.nav;
+    else if (a === 'lane') { st.lane = t.dataset.lane; st.tracked = false; st.sel = (MSG.find(m => laneOf(o, m) === st.lane) || {}).id; }
+    else if (a === 'trk') { st.tracked = !st.tracked; const cur = byId(st.sel); if (!st.tracked && (!cur || laneOf(o, cur) !== st.lane)) st.sel = (MSG.find(m => laneOf(o, m) === st.lane) || {}).id; }
+    else if (a === 'sel') st.sel = t.dataset.id;
+    else if (a === 'open') { const m = byId(t.dataset.id); st.nav = 'inbox'; st.sel = m.id; const ln = laneOf(o, m); if (ln) { st.lane = ln; st.tracked = false; } else st.tracked = true; }
+    else if (a === 'trk-inbox') { st.nav = 'inbox'; st.tracked = true; }
+    else return;
+    render(app);
+  });
+});
+
+/* ---------------- Q2 close-ups ---------------- */
+const KAI = { id: 'k1', src: 'chat', from: 'Kai Novak', where: 'Umbrella › umbrella-support', title: 'Invoice PDF shows the wrong VAT rate', age: '3h 36m', at: 'Today 11:54',
+  flow: 'client', stage: 'needs us', tag: 'client', time: ['near', '24m left'],
+  thread: [['Kai Novak', 'Today 11:54', 'The December invoice PDF shows 19% VAT, our contract says 21%. Can you correct it?']] };
+const Q2 = [byId('m2'), KAI, byId('m3')];
+const DUE = { m2: 'Due 14:10: 4 working hours from 10:10', k1: 'Due 15:54: 4 working hours from 11:54', m3: 'Due 17:40: 4 working hours from 13:40' };
+const miniLanes = (sel, counts) => `<div class="ih" style="padding-top:8px"><div class="lanes">${LANES.slice(0, 4).map(([k, l]) => `<button type="button" class="lane lane-${k}" data-a="lane" data-lane="${k}" aria-selected="${sel === k}">${l}${counts[k] ? `<span class="n">${counts[k]}</span>` : ''}</button>`).join('')}</div></div>`;
+
+// A: chips on the rows, plus the two notifications
+document.getElementById('q2a').innerHTML = `${miniLanes('reply', { reply: 4, critical: 1, waiting: 4, fyi: 1 })}
+  <div class="items">${Q2.map(m => row({ ...m, time: m.time }, { action: 'none' }).replace('class="tm', `title="${e(DUE[m.id])}" class="tm`)).join('')}</div>
+  <p class="cap">Counted in working hours only (Mon–Fri 09:00–19:00), so a post at 18:30 is due the next working day at 12:30. Amber under 30 min left, red once overdue. Hover a chip for its due time.</p>
+  <div class="toasts"><p>Notifications</p>
+    <div class="toast"><i></i><div><strong>Client support · 30 min left</strong><span>Kai Novak in umbrella-support: Invoice PDF shows the wrong VAT rate</span></div><time>15:24</time></div>
+    <div class="toast"><i></i><div><strong>Client support · overdue</strong><span>Jordan Lee in acme-support: Export to CSV fails since this morning</span></div><time>14:10</time></div>
+  </div>`;
+
+// B: overdue posts move to Critical with a red stripe; no countdown
+const q2b = document.getElementById('q2b');
+q2b.st = 'critical';
+function renderQ2b() {
+  const crit = [byId('m10'), byId('m2')], reply = [KAI, byId('m3'), byId('m1'), byId('m9')];
+  const list = q2b.st === 'critical' ? crit : reply;
+  q2b.innerHTML = `${miniLanes(q2b.st, { reply: reply.length, critical: crit.length, waiting: 3, fyi: 1 })}
+    <div class="items">${list.map(m => row(m, { mode: 'stage', action: 'none', cls: m.time?.[0] === 'over' ? 'stripe' : '' })).join('')}</div>
+    <p class="cap">Jordan's post passed its limit at 14:10 and moved from Needs reply to Critical. Kai (24 min left) and Mia stay in Needs reply with nothing showing the time. Switch between Critical and Needs reply above.</p>`;
+}
+renderQ2b();
+q2b.addEventListener('click', ev => { const t = ev.target.closest('[data-a=lane]'); if (t && ['reply', 'critical'].includes(t.dataset.lane)) { q2b.st = t.dataset.lane; renderQ2b(); } });
+
+// C: no chip on rows; the countdown sits in the reading pane header
+const q2c = document.getElementById('q2c');
+q2c.st = 'm2';
+function renderQ2c() {
+  const m = Q2.find(x => x.id === q2c.st);
+  q2c.innerHTML = `${miniLanes('reply', { reply: 4, critical: 1, waiting: 4, fyi: 1 })}
+    <div class="items">${Q2.map(x => row(x, { mode: 'stage', action: 'pick', sel: x.id === m.id })).join('')}</div>
+    <div class="rhead"><span class="mw">Reading pane</span>
+      <div class="rbs"><span class="bd bd-info">Needs reply</span>${stagePill(m)}${tagPill(m)}${timeChip(m.time)}<span class="why">${e(DUE[m.id])}</span></div>
+      <h2>${e(m.title)}</h2>
+      <div class="from">${avg(m.from, m.src, 28)}<span class="who"><strong>${e(m.from)}</strong><span>${e(m.where)}</span></span><time>${e(m.at)}</time></div></div>
+    <p class="cap">The rows look alike; the time shows only for the open conversation. Click a row to see its countdown.</p>`;
+}
+renderQ2c();
+q2c.addEventListener('click', ev => { const t = ev.target.closest('[data-a=pick]'); if (t) { q2c.st = t.dataset.id; renderQ2c(); } });
+</script>
+</body>
+</html>

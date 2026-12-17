@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "Add a morning briefing workflow block that composes other flows' open items into sections (each item once, since the last briefing) and ship four templates: budget requests, client support channels (replacing SLA watchdog), relevant-only channels and morning briefing.",
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "A new read item that reads other workflows' open items (ReadSet + SECTIONS key in context.rs, since-last dedup via coverage.rs, builder schema in describe.rs), section rendering in Reports (view-reports.js) and four templates in view-automations.js — 3-4 components across engine, reports and editor, with shared reads infrastructure (context/coverage) involved." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the stream-section coverage in coverage.rs (STREAM_SECTIONS, read only what is new since last run) and the fixed daily-9am/morning-brief templates, but nothing reads another workflow's automation_run or open items today; 'each item once, one place per item' across seven sections is a new dedup rule with enumerated cases and no existing test template. No security-sensitive surface; additive and reversible." },
+    { "dimension": "file_change_estimate", "reason": "rules.rs (ReadSet), context.rs, coverage.rs, describe.rs, run.rs delivery, view-automations.js templates/READ_KEYS, view-reports.js, plus regenerated contract fixtures automation*.json and automation-describe.json and new Rust/JS tests — about 8-10 modified, 1-3 new, across src-tauri/src/workspace/automations, ui/workspace and ui/test." },
+    { "dimension": "requirements_clarity", "reason": "Schedule, sections and 'since last, one place per item' are defined in story.md, but what counts as another flow's 'open item' depends on per-thread tracked state built by sibling slices (C8), and the SLA watchdog replacement needs a migration decision for existing users of that template." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
