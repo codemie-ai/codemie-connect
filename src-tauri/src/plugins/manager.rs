@@ -489,7 +489,12 @@ impl PluginManager {
         self.host
             .ask_by(plugin, &format!("tasks:{op}"), args, deadline)
             .await
-            .map_err(ask_error)
+            .map_err(|e| match e.code {
+                // The host's own `not_found` (stopped, or nothing provides the op) is not the
+                // plugin's `not_found:`; it reads as a plugin not loaded.
+                ErrorCode::NotFound => AskError::NotLoaded,
+                _ => ask_error(e),
+            })
     }
 
     /// The plugin's `playbooks()` listing by `deadline`, validated; nothing is cached here
@@ -1269,6 +1274,26 @@ mod tests {
         s.set_enabled("todo", false);
         s.manager.reload().await;
         assert_eq!(c.task_provider(), None);
+    }
+
+    /// A host `not_found` (nothing provides the op) is `NotLoaded`, not an error string.
+    #[tokio::test]
+    async fn ask_tasks_host_not_found_is_not_loaded() {
+        use crate::workspace::plugin_data::PluginCaller;
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install(
+            "todo",
+            "1.0.0",
+            json!({"requires": ["tasks_provider"], "provides": ["tasks"]}),
+            "export function apply(ctx) { ctx.tasks.provide({ list() { return [1] } }) }",
+            true,
+        );
+        s.manager.reload().await;
+        let c = caller(&s);
+        assert_eq!(
+            c.ask_tasks("todo", "update", json!({}), soon(10_000)).await,
+            Err(AskError::NotLoaded)
+        );
     }
 
     #[tokio::test]

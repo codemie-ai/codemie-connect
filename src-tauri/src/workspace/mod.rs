@@ -31,6 +31,7 @@ pub mod repository;
 pub mod schedules;
 mod slots;
 mod task_provider;
+mod task_sync;
 pub(crate) mod tasks;
 mod today;
 pub mod twin;

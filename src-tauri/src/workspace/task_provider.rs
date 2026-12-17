@@ -7,6 +7,7 @@
 //! only when it belongs to the latest read started.
 use super::models::now;
 use super::plugin_data::AskError;
+use super::task_sync::problems::{classify, Problem};
 use super::Core;
 use chrono::Datelike;
 use chrono_tz::Tz;
@@ -94,14 +95,6 @@ enum Failed {
     RateLimited(i64),
     /// Any other error, timeout or wrong shape.
     Other,
-}
-
-/// `n` of a `rate_limited:<n>` error.
-fn rate_limited(message: &str) -> Option<i64> {
-    const MARK: &str = "rate_limited:";
-    let rest = &message[message.find(MARK)? + MARK.len()..];
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
 }
 
 fn chars(v: &Value) -> usize {
@@ -275,10 +268,10 @@ impl Core {
             let zone = l.zone.unwrap_or(chrono_tz::UTC);
             let read = match answer {
                 Ok(v) => checked(&v, zone),
-                Err(AskError::Error(e)) => {
-                    Err(rate_limited(&e).map_or(Failed::Other, Failed::RateLimited))
-                }
-                Err(_) => Err(Failed::Other),
+                Err(e) => Err(match classify(&e) {
+                    Problem::RateLimited(n) => Failed::RateLimited(n),
+                    _ => Failed::Other,
+                }),
             };
             let tasks_changed = match read {
                 Ok(tasks) => {
@@ -724,7 +717,7 @@ pub(super) mod tests {
             &core,
             0,
             T,
-            Err(AskError::Error("Todoist: rate_limited:300".into())),
+            Err(AskError::Error("plugin_error: rate_limited:300".into())),
         );
         assert_eq!(core.provider_tasks(), None);
         for ticks in [60, 120, 240] {
@@ -742,7 +735,7 @@ pub(super) mod tests {
             &core,
             0,
             T,
-            Err(AskError::Error("Todoist: rate_limited:301".into())),
+            Err(AskError::Error("plugin_error: rate_limited:301".into())),
         );
         assert_eq!(core.provider_round(300, T + 300), None);
         assert!(
@@ -759,7 +752,7 @@ pub(super) mod tests {
             &core,
             0,
             T,
-            Err(AskError::Error("Todoist: rate_limited:100".into())),
+            Err(AskError::Error("plugin_error: rate_limited:100".into())),
         );
         set_task_list(&core, "connect").await;
         assert_eq!(core.provider_round(10, T + 10), None);
