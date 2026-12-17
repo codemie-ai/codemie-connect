@@ -1729,6 +1729,7 @@ impl Core {
                     .get("root")
                     .and_then(|_| self.texts_root());
                 self.update_settings(&req.data)?;
+                self.provider_settings_saved(&req.data);
                 match self.carry_texts(root) {
                     Some(texts) => json!({"saved": true, "texts": texts}),
                     None => json!({"saved":true}),

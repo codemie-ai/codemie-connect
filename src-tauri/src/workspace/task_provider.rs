@@ -7,7 +7,10 @@
 //! only when it belongs to the latest read started.
 use super::models::now;
 use super::plugin_data::AskError;
+use super::repository::Repository;
 use super::task_sync::problems::{classify, Problem};
+use super::task_sync::store::{self, Period, Periods, Sent};
+use super::tasks::status_of;
 use super::Core;
 use chrono::Datelike;
 use chrono_tz::Tz;
@@ -60,13 +63,32 @@ pub(crate) struct ProviderList {
     /// A read came due but could not start (in flight or backing off): it starts on the first
     /// round that can.
     owed: bool,
+    /// `taskList` was saved as other than `provider` since the last round: that round turns the
+    /// provider off and on again even when it never saw it off.
+    lapsed: bool,
     /// From the settings, as the last round read them.
     chosen: bool,
     personal: bool,
     zone: Option<Tz>,
 }
 
+/// A provider turning on or off as the task list. [`Core::provider_round`] finds it under
+/// `ProviderList` and writes it with [`Core::record_activations`] after releasing the lock:
+/// `on` opens a period `{from: now}` and resets the plugin's links to their records; off closes
+/// the open period.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Activation {
+    pub plugin: String,
+    pub on: bool,
+}
+
 impl ProviderList {
+    /// Rows stamped with `plugin` are held (never read, sent or deleted) unless `plugin` is the
+    /// registered provider and `taskList` is `provider`.
+    fn held(&self, plugin: &str) -> bool {
+        !(self.chosen && self.plugin.as_deref() == Some(plugin))
+    }
+
     fn in_use(&self) -> bool {
         self.personal && self.read()
     }
@@ -175,6 +197,25 @@ pub(crate) fn map_item(item: &Value, zone: Tz) -> Option<Value> {
     }))
 }
 
+/// The plugin's links, each with `sent` reset to its record's current text, due and status. A
+/// link whose record is gone is left as it is.
+fn reset_links(r: &Repository, plugin: &str) -> super::models::Result<Vec<super::models::Record>> {
+    Ok(store::links(r, plugin)?
+        .into_iter()
+        .filter_map(|mut link| {
+            let rec = r
+                .record("commitment", &link.record_id, None, Some("personal"))
+                .ok()?;
+            link.sent = Sent {
+                text: rec.data["text"].as_str().unwrap_or_default().into(),
+                due: rec.data["due"].as_str().map(String::from),
+                status: status_of(&rec.data).into(),
+            };
+            Some(store::link_row(&link))
+        })
+        .collect())
+}
+
 impl Core {
     fn provider_list(&self) -> MutexGuard<'_, ProviderList> {
         self.task_provider.lock().unwrap_or_else(|e| e.into_inner())
@@ -203,50 +244,139 @@ impl Core {
     /// Takes in the registered provider and the settings, and says which read starts now, if
     /// any: on activation (a list provider registered and `taskList` is `provider`, not so the
     /// round before) and every `READ_TICKS` while active; none while one is in flight or before
-    /// the backoff ends. A provider that goes away or changes resets the list.
+    /// the backoff ends. A provider that goes away or changes resets the list; an activation
+    /// clears it until its read lands. The activations found are written after `ProviderList`
+    /// is released.
     pub(in crate::workspace) fn provider_round(
         &self,
         ticks: u64,
         now: i64,
     ) -> Option<(u64, String)> {
+        let (start, activations, changed) = self.provider_turn(ticks, now)?;
+        if !activations.is_empty() {
+            self.record_activations(&activations, now);
+        }
+        if changed {
+            self.emit("workspace:changed");
+        }
+        start
+    }
+
+    /// The locked part of [`Self::provider_round`]: the read that starts, the provider turning
+    /// off and on (in that order), and whether the window's view changed.
+    #[allow(clippy::type_complexity)]
+    fn provider_turn(
+        &self,
+        ticks: u64,
+        now: i64,
+    ) -> Option<(Option<(u64, String)>, Vec<Activation>, bool)> {
         let provider = self
             .plugin_caller
             .get()
             .and_then(|c| c.task_provider())
             .map(|(p, _)| p);
         let settings = self.repo().and_then(|r| r.settings()).ok()?;
-        let (start, changed) = {
-            let mut l = self.provider_list();
-            let before = l.shown();
-            if l.plugin != provider {
-                let (seq, good, not_before) = (l.seq + 1, l.good_since_start, l.not_before);
-                *l = ProviderList {
-                    plugin: provider.clone(),
-                    seq,
-                    good_since_start: good,
-                    not_before,
-                    ..Default::default()
-                };
-            }
-            l.chosen = settings.meetings.task_list == "provider";
-            l.personal = settings.active_workspace == "personal";
-            l.zone = Some(settings.time_zone.parse().unwrap_or(chrono_tz::UTC));
-            let active = l.plugin.is_some() && l.chosen;
-            let due = active && (!l.active || l.owed || ticks.is_multiple_of(READ_TICKS));
-            l.active = active;
-            let start = due && !l.in_flight && now >= l.not_before;
-            l.owed = due && !start;
-            if start {
-                l.seq += 1;
-                l.in_flight = true;
-            }
-            let start = start.then(|| (l.seq, l.plugin.clone().unwrap_or_default()));
-            (start, l.shown() != before)
-        };
-        if changed {
-            self.emit("workspace:changed");
+        let mut l = self.provider_list();
+        let before = l.shown();
+        let had_tasks = !l.tasks.is_empty();
+        let was = l.plugin.clone().filter(|_| l.active);
+        let lapsed = std::mem::take(&mut l.lapsed);
+        if l.plugin != provider {
+            let (seq, good, not_before) = (l.seq + 1, l.good_since_start, l.not_before);
+            *l = ProviderList {
+                plugin: provider.clone(),
+                seq,
+                good_since_start: good,
+                not_before,
+                ..Default::default()
+            };
         }
-        start
+        l.chosen = settings.meetings.task_list == "provider";
+        l.personal = settings.active_workspace == "personal";
+        l.zone = Some(settings.time_zone.parse().unwrap_or(chrono_tz::UTC));
+        let active = l.plugin.is_some() && l.chosen;
+        let on = active && (lapsed || was != l.plugin);
+        let mut activations = Vec::new();
+        if let Some(plugin) = was.filter(|_| !active || on) {
+            activations.push(Activation { plugin, on: false });
+        }
+        if on {
+            // The list from before is stale until the activation read lands (CR-015).
+            l.tasks.clear();
+            l.state = ReadState::Pending;
+            l.read_at = None;
+            activations.push(Activation {
+                plugin: l.plugin.clone().unwrap_or_default(),
+                on: true,
+            });
+        }
+        let due = active && (on || l.owed || ticks.is_multiple_of(READ_TICKS));
+        l.active = active;
+        let start = due && !l.in_flight && now >= l.not_before;
+        l.owed = due && !start;
+        if start {
+            l.seq += 1;
+            l.in_flight = true;
+        }
+        let start = start.then(|| (l.seq, l.plugin.clone().unwrap_or_default()));
+        let changed = l.shown() != before || (had_tasks && l.tasks.is_empty());
+        Some((start, activations, changed))
+    }
+
+    /// Writes the activations in one transaction. On: opens a period `{from: now}` and resets
+    /// every link of the plugin to its record's current text, due and status, so edits made
+    /// while off are not sent; a period still open (Connect quit while on) just goes on, with
+    /// no reset. Off: closes the open period. Only the activation's own plugin's rows are read
+    /// or written.
+    fn record_activations(&self, activations: &[Activation], now: i64) {
+        let written = self.repo().and_then(|mut r| {
+            let mut all: Vec<Periods> = Vec::new();
+            let mut puts = Vec::new();
+            for a in activations {
+                let i = match all.iter().position(|p| p.plugin == a.plugin) {
+                    Some(i) => i,
+                    None => {
+                        all.push(store::periods(&r, &a.plugin)?.unwrap_or(Periods {
+                            plugin: a.plugin.clone(),
+                            periods: Vec::new(),
+                        }));
+                        all.len() - 1
+                    }
+                };
+                let open = all[i].periods.last_mut().filter(|p| p.to.is_none());
+                match (a.on, open) {
+                    (true, None) => {
+                        all[i].periods.push(Period {
+                            from: now,
+                            to: None,
+                        });
+                        puts.extend(reset_links(&r, &a.plugin)?);
+                    }
+                    (false, Some(p)) => p.to = Some(now),
+                    _ => {}
+                }
+            }
+            puts.extend(
+                all.iter()
+                    .filter(|p| !p.periods.is_empty())
+                    .map(store::periods_row),
+            );
+            r.put_bookkeeping(&puts, &[])
+        });
+        if written.is_err() {
+            log::warn!("tasks: the provider's sync periods could not be saved");
+        }
+    }
+
+    /// A settings save: `taskList` saved as other than `provider` turns the provider off at
+    /// the next round, even when it is switched back before that round.
+    pub(crate) fn provider_settings_saved(&self, data: &Value) {
+        if data["meetings"]["taskList"]
+            .as_str()
+            .is_some_and(|l| l != "provider")
+        {
+            self.provider_list().lapsed = true;
+        }
     }
 
     /// Applies the answer of read `seq` when it is the latest read started: a good answer
@@ -348,6 +478,13 @@ impl Core {
     pub(crate) fn provider_awaiting_first_read(&self) -> bool {
         let l = self.provider_list();
         !l.good_since_start && l.plugin.is_some() && l.chosen
+    }
+
+    /// Whether rows stamped with `plugin` are held: never read, sent or deleted while another
+    /// provider or none is registered, or `taskList` is `connect`.
+    #[cfg_attr(not(test), allow(dead_code))] // The sync round (Task 5) reads it.
+    pub(crate) fn provider_held(&self, plugin: &str) -> bool {
+        self.provider_list().held(plugin)
     }
 
     /// Whether `id` is a task of the provider's list in use.
@@ -805,6 +942,227 @@ pub(super) mod tests {
         assert_eq!(view["state"], "read");
         assert_eq!(view["inUse"], true);
         crate::plugins::testkit::contract_fixture("task-provider.json", &view);
+    }
+
+    // On-periods, link reset and identity hold
+
+    use crate::workspace::models::Record;
+    use crate::workspace::task_sync::store::{self, Entry, Fields, Link, Period, Periods, Sent};
+
+    fn sent(text: &str) -> Sent {
+        Sent {
+            text: text.into(),
+            due: None,
+            status: "todo".into(),
+        }
+    }
+
+    fn link(plugin: &str, record: &str, text: &str) -> Link {
+        Link {
+            plugin: plugin.into(),
+            record_id: record.into(),
+            request_id: "req".into(),
+            provider_id: Some("p1".into()),
+            state: "confirmed".into(),
+            sent: sent(text),
+        }
+    }
+
+    fn commitment(id: &str, text: &str, due: &str, status: &str) -> Record {
+        Record {
+            id: id.into(),
+            kind: "commitment".into(),
+            connection_id: None,
+            workspace_id: Some("personal".into()),
+            source: "local".into(),
+            revision: String::new(),
+            updated_at: 0,
+            data: json!({"text": text, "due": due, "status": status}),
+        }
+    }
+
+    fn periods_of(core: &Core, plugin: &str) -> Option<Vec<Period>> {
+        let r = core.repo().unwrap();
+        store::periods(&r, plugin).unwrap().map(|p| p.periods)
+    }
+
+    #[tokio::test]
+    async fn reactivation_clears_stale_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = setup(dir.path());
+        read(&core, 0, T, Ok(items(2)));
+        assert_eq!(
+            core.provider_view()["tasks"].as_array().map(Vec::len),
+            Some(2)
+        );
+        set_task_list(&core, "connect").await;
+        set_task_list(&core, "provider").await;
+        assert!(
+            core.provider_round(1, T + 1).is_some(),
+            "the activation read"
+        );
+        let view = core.provider_view();
+        assert_eq!(view["tasks"], json!([]), "the old list is gone");
+        assert_eq!(view["state"], "pending");
+        assert_eq!(core.provider_tasks(), None);
+        assert!(!core.provider_owns("t0"));
+        assert_eq!(
+            periods_of(&core, "todo"),
+            Some(vec![
+                Period {
+                    from: T,
+                    to: Some(T + 1)
+                },
+                Period {
+                    from: T + 1,
+                    to: None
+                },
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn turning_off_closes_the_period() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, fake) = setup(dir.path());
+        read(&core, 0, T, Ok(items(1)));
+        set_task_list(&core, "connect").await;
+        assert_eq!(core.provider_round(5, T + 5), None);
+        let closed = Period {
+            from: T,
+            to: Some(T + 5),
+        };
+        assert_eq!(periods_of(&core, "todo"), Some(vec![closed.clone()]));
+        assert!(core.provider_held("todo"));
+        set_task_list(&core, "provider").await;
+        read(&core, 6, T + 6, Ok(items(1)));
+        set_provider(&fake, None);
+        assert_eq!(core.provider_round(7, T + 7), None);
+        assert_eq!(
+            periods_of(&core, "todo"),
+            Some(vec![
+                closed,
+                Period {
+                    from: T + 6,
+                    to: Some(T + 7)
+                }
+            ]),
+            "the provider going away closes it too"
+        );
+    }
+
+    #[test]
+    fn activation_resets_links_to_the_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = setup(dir.path());
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&commitment(
+                "rec1",
+                "Edited while off",
+                "2027-01-02",
+                "doing",
+            ))
+            .unwrap();
+            r.put_bookkeeping(
+                &[
+                    store::link_row(&link("todo", "rec1", "Old")),
+                    store::link_row(&link("todo", "gone", "Kept")),
+                ],
+                &[],
+            )
+            .unwrap();
+        }
+        read(&core, 0, T, Ok(items(1)));
+        let r = core.repo().unwrap();
+        let mut links = store::links(&r, "todo").unwrap();
+        links.sort_by(|a, b| a.record_id.cmp(&b.record_id));
+        assert_eq!(
+            links[0].sent,
+            sent("Kept"),
+            "no record, nothing to reset to"
+        );
+        assert_eq!(
+            links[1].sent,
+            Sent {
+                text: "Edited while off".into(),
+                due: Some("2027-01-02".into()),
+                status: "doing".into(),
+            }
+        );
+        assert_eq!(links[1].state, "confirmed");
+    }
+
+    #[test]
+    fn restart_continues_an_open_period() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = setup(dir.path());
+        let open = Periods {
+            plugin: "todo".into(),
+            periods: vec![Period {
+                from: T - 100,
+                to: None,
+            }],
+        };
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&commitment("rec1", "Edited, not yet sent", "", "todo"))
+                .unwrap();
+            r.put_bookkeeping(
+                &[
+                    store::periods_row(&open),
+                    store::link_row(&link("todo", "rec1", "Old")),
+                ],
+                &[],
+            )
+            .unwrap();
+        }
+        read(&core, 0, T, Ok(items(1)));
+        assert_eq!(periods_of(&core, "todo"), Some(open.periods));
+        let r = core.repo().unwrap();
+        assert_eq!(
+            store::links(&r, "todo").unwrap()[0].sent,
+            sent("Old"),
+            "an edit made before the restart is still sent"
+        );
+    }
+
+    #[test]
+    fn other_identity_rows_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = setup(dir.path());
+        let entry = Entry {
+            id: "e1".into(),
+            plugin: "other".into(),
+            op: "update".into(),
+            task_id: "x1".into(),
+            fields: Fields {
+                text: Some("Theirs".into()),
+                due: None,
+            },
+            state: "pending".into(),
+            at: T - 10,
+        };
+        let theirs = link("other", "rec1", "Old");
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&commitment("rec1", "New", "", "todo"))
+                .unwrap();
+            r.put_bookkeeping(&[store::entry_row(&entry), store::link_row(&theirs)], &[])
+                .unwrap();
+        }
+        read(&core, 0, T, Ok(items(1)));
+        read(&core, 60, T + 60, Ok(items(1)));
+        assert!(!core.provider_held("todo"));
+        assert!(core.provider_held("other"));
+        let r = core.repo().unwrap();
+        assert_eq!(
+            store::entries(&r, "other").unwrap(),
+            [entry],
+            "stored, unsent"
+        );
+        assert_eq!(store::links(&r, "other").unwrap(), [theirs], "not reset");
+        assert_eq!(store::periods(&r, "other").unwrap(), None);
     }
 
     #[test]
