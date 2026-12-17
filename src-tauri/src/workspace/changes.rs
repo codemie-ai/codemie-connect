@@ -361,6 +361,8 @@ mod tests {
                 "Calendars.Read".into(),
             ],
             enabled: vec!["mail".into(), "chats".into(), "calendar".into()],
+            // The snapshot carries Microsoft's refusal of Teams channels (`connection.refused`).
+            refused: vec!["channels".into()],
             status: "connected".into(),
             ..Default::default()
         };

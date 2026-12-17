@@ -271,9 +271,14 @@ export function createAutomationsController({
     let data;
     // Microsoft's refusal is read as it is now, not as it was when the editor opened: while it
     // stands the channel picks, name rules and the Read item's channels are dropped.
-    if (channelsRefused(snap())) draft = { ...draft, channels: [], channelPatterns: [], readChannels: [] };
+    const refused = channelsRefused(snap());
     try {
+      const chosen = refused ? toAutomation(draft).trigger : null;
+      if (refused) draft = { ...draft, channels: [], channelPatterns: [], readChannels: [] };
       data = toAutomation(draft);
+      // A channel trigger left with no picks or rules would fire on every channel once access
+      // returns, so a flow whose channels all went is saved off.
+      if (chosen?.event === 'channel_message' && (chosen.channels?.length || chosen.channelPatterns?.length)) data = { ...data, enabled: false };
       const result = await mutate('automation_save', data);
       return { record: result?.record, todayCard: !!result?.todayCard, data };
     } catch (err) {

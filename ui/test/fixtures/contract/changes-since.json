@@ -25,6 +25,9 @@
         "policyRevision": 1,
         "profileAt": null,
         "proxyAddresses": [],
+        "refused": [
+          "channels"
+        ],
         "retryAt": null,
         "scopes": [
           "Mail.Read",
@@ -425,6 +428,9 @@
         "policyRevision": 1,
         "profileAt": null,
         "proxyAddresses": [],
+        "refused": [
+          "channels"
+        ],
         "retryAt": null,
         "scopes": [
           "Mail.Read",
@@ -793,6 +799,9 @@
       "policyRevision": 1,
       "profileAt": null,
       "proxyAddresses": [],
+      "refused": [
+        "channels"
+      ],
       "retryAt": null,
       "scopes": [
         "Mail.Read",

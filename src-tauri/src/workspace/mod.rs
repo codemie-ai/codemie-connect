@@ -1884,7 +1884,7 @@ impl Core {
                 if req.data["kind"].as_str() == Some("channels")
                     || req.data["source"].as_str() == Some("channels")
                 {
-                    let catalog = self.discover_teams_channels(&c).await?;
+                    let catalog = self.refresh_channel_catalog(&c).await?;
                     json!({"loaded":true,"channels":catalog})
                 } else {
                     self.discover_chats(&c, true).await?;

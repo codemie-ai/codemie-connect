@@ -1311,21 +1311,26 @@ impl Core {
                 );
                 let recent = modified >= since || written(root) >= since;
                 recent_root |= recent;
-                let mut replies = Vec::new();
-                if (recent || !root_bumped) && stopped.is_none() {
+                let mut replies: Vec<Value> = Vec::new();
+                // Every page of the thread's replies, within the call budget.
+                let mut replies_url = ((recent || !root_bumped) && stopped.is_none()).then(|| {
+                    endpoint(&format!(
+                        "/teams/{}/channels/{}/messages/{}/replies?$top=50",
+                        segment(team),
+                        segment(channel),
+                        segment(root_id)
+                    ))
+                });
+                while let Some(next) = replies_url.take() {
                     if calls == max_calls {
                         stopped = Some("calls");
-                    } else {
-                        let replies_url = endpoint(&format!(
-                            "/teams/{}/channels/{}/messages/{}/replies?$top=50",
-                            segment(team),
-                            segment(channel),
-                            segment(root_id)
-                        ));
-                        validate_graph_url(&replies_url)?;
-                        calls += 1;
-                        let page = self.graph_reads.get(self, c, &replies_url).await?;
-                        replies = page["value"]
+                        break;
+                    }
+                    validate_graph_url(&next)?;
+                    calls += 1;
+                    let page = self.graph_reads.get(self, c, &next).await?;
+                    replies.extend(
+                        page["value"]
                             .as_array()
                             .into_iter()
                             .flatten()
@@ -1334,9 +1339,9 @@ impl Core {
                             .map(|mut r| {
                                 r["replyToId"] = json!(root_id);
                                 r
-                            })
-                            .collect();
-                    }
+                            }),
+                    );
+                    replies_url = page["@odata.nextLink"].as_str().map(String::from);
                 }
                 if kept(root) && (written(root) >= since || !replies.is_empty()) {
                     let mut root = root.clone();
@@ -1429,17 +1434,41 @@ impl Core {
         }
         let before = rule_matches(&*self.repo()?, &c.id)?;
         self.discover_channels_when_due(c, force).await;
+        self.announce_new_matches(c, prior.as_ref(), &before)?;
+        watched_channels_for_connection(&*self.repo()?, &c.id)
+    }
+
+    /// The flow editor's refresh: lists the account's Teams channels now and, like a sync
+    /// round's refresh, announces each channel it added to a flow's matches.
+    pub async fn refresh_channel_catalog(&self, c: &Connection) -> Result<Value> {
+        let prior = self
+            .repo()?
+            .record("catalog", "channels", Some(&c.id), None)
+            .ok();
+        let before = rule_matches(&*self.repo()?, &c.id)?;
+        let catalog = self.discover_teams_channels(c).await?;
+        self.announce_new_matches(c, prior.as_ref(), &before)?;
+        Ok(catalog)
+    }
+
+    /// After a refresh of an existing catalog (`prior`), queues one notification per channel it
+    /// added to a flow's matches (`before` the refresh). A first catalog is not news.
+    fn announce_new_matches(
+        &self,
+        c: &Connection,
+        prior: Option<&Record>,
+        before: &[RuleMatches],
+    ) -> Result<()> {
         let mut repo = self.repo()?;
-        if let (Some(prior), Ok(current)) = (
-            &prior,
-            repo.record("catalog", "channels", Some(&c.id), None),
-        ) {
+        if let (Some(prior), Ok(current)) =
+            (prior, repo.record("catalog", "channels", Some(&c.id), None))
+        {
             if current.revision != prior.revision {
                 let after = rule_matches(&repo, &c.id)?;
-                queue_new_match_notifications(&mut repo, &before, &after, &current.data)?;
+                queue_new_match_notifications(&mut repo, before, &after, &current.data)?;
             }
         }
-        watched_channels_for_connection(&repo, &c.id)
+        Ok(())
     }
 
     /// Records on the stored connection that Microsoft refused Teams channel access, or clears it.
@@ -2413,7 +2442,16 @@ pub fn watched_channels_for_connection(
         automations.extend(
             repo.local_records(&ws.id, "automation")?
                 .into_iter()
-                .filter_map(|rec| serde_json::from_value::<Automation>(rec.data).ok())
+                .filter_map(|rec| {
+                    serde_json::from_value::<Automation>(rec.data)
+                        .map_err(|e| {
+                            log::warn!(
+                                "workspace: automation {} not read for watched channels: {e}",
+                                rec.id
+                            );
+                        })
+                        .ok()
+                })
                 .filter(|a| a.enabled),
         );
     }
@@ -5065,6 +5103,76 @@ mod tests {
         assert_eq!(stopped, Some("calls"));
         assert_eq!(fake.calls().len(), 40);
         assert_eq!(messages.len(), 50);
+    }
+
+    #[tokio::test]
+    async fn channel_period_follows_a_thread_past_its_first_page_of_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake.answer(
+            &roots_page_url(1),
+            roots_page(1, vec![period_root("busy", 10, 400)], false),
+        );
+        let second = format!("{}&$skiptoken=r2", replies_page_url("busy"));
+        fake.answer(
+            &replies_page_url("busy"),
+            json!({"value": [period_reply("r-a", "busy", 20)], "@odata.nextLink": second}),
+        );
+        fake.answer(&second, json!({"value": [period_reply("r-b", "busy", 30)]}));
+        let (core, c) = catalog_core(dir.path(), fake.clone());
+        let (messages, stopped) = core
+            .channel_messages_since(&c, "T", "C", PERIOD_START, 40, 300)
+            .await
+            .unwrap();
+        assert_eq!(ids(&messages), vec!["busy", "r-a", "r-b"]);
+        assert_eq!(stopped, None);
+        assert_eq!(
+            fake.calls(),
+            vec![roots_page_url(1), replies_page_url("busy"), second]
+        );
+
+        // With the budget spent inside the thread the read says it stopped at the call limit.
+        let dir = tempfile::tempdir().unwrap();
+        let (core, c) = catalog_core(dir.path(), fake.clone());
+        let (messages, stopped) = core
+            .channel_messages_since(&c, "T", "C", PERIOD_START, 2, 300)
+            .await
+            .unwrap();
+        assert_eq!(ids(&messages), vec!["busy", "r-a"]);
+        assert_eq!(stopped, Some("calls"));
+    }
+
+    #[tokio::test]
+    async fn an_editor_refresh_announces_a_channel_newly_matched_by_a_name_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        team_t_answers(
+            &fake_graph,
+            json!([{"id": "c1", "displayName": "ops-a"}, {"id": "c2", "displayName": "ops-b"}]),
+        );
+        let (core, c) = catalog_core(dir.path(), fake_graph.clone());
+        ops_rule(&core);
+        stored_catalog(
+            &core,
+            10,
+            json!([{"id": "T:c1", "teamId": "T", "channelId": "c1", "teamName": "Team",
+                "channelName": "ops-a"}]),
+            json!([{"id": "T", "displayName": "Team", "channels": [{"id": "c1"}]}]),
+        );
+
+        let catalog = core.refresh_channel_catalog(&c).await.unwrap();
+
+        assert_eq!(catalog["values"].as_array().unwrap().len(), 2);
+        let sent = notifications(&core);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].payload["title"], "Ops watch");
+        assert_eq!(
+            sent[0].payload["body"],
+            "New channel matched: Team · #ops-b"
+        );
+        // A second refresh finds nothing new to announce.
+        core.refresh_channel_catalog(&c).await.unwrap();
+        assert_eq!(notifications(&core).len(), 1);
     }
 
     #[tokio::test]

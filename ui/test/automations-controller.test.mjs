@@ -1206,6 +1206,8 @@ test('saving a flow re-reads the refusal: channel picks, name rules and read pic
   assert.equal('channels' in (t.read || {}), false);
   assert.deepEqual(t.trigger.keywords, ['urgent'], 'the rest of the flow stays');
   assert.deepEqual(t.read.chats, ['chat:chat-jordan']);
+  // An emptied channel selector would cover every channel once access returns: the flow is saved off.
+  assert.equal(t.enabled, false, 'a channel trigger whose channels all went is saved off');
   assert.ok(kept.record);
   // The refusal cleared: nothing is removed.
   h.snapshot.connection = { ...h.snapshot.connection, refused: [] };
@@ -1214,6 +1216,23 @@ test('saving a flow re-reads the refusal: channel picks, name rules and read pic
   assert.deepEqual(u.trigger.channels, ['team-eng:chan-release']);
   assert.equal(u.trigger.channelPatterns.length, 1);
   assert.deepEqual(u.read.channels, ['team-eng:chan-general']);
+  assert.equal(u.enabled, event.enabled, 'a cleared refusal leaves the switch as it was');
+  // A refusal that removes only the Read item's channels leaves a mail trigger as it was.
+  h.snapshot.connection = { ...h.snapshot.connection, refused: ['channels'] };
+  await h.ctl.save({ ...event, events: { message: 'mail_from' }, channels: [], channelPatterns: [], enabled: true });
+  assert.equal(h.calls.mutate.at(-1)[1].enabled, true);
+});
+
+test('the contract records carry channel picks, name rules, read channels and the channel refusal', async () => {
+  const { channelsRefused } = await import('../workspace/channel-picker.js');
+  const channel = automationContract().automation.channel.data;
+  const d = draftFromAutomation(channel);
+  assert.deepEqual(d.channels, channel.trigger.channels);
+  assert.equal(d.channelPatterns.length, channel.trigger.channelPatterns.length);
+  assert.deepEqual(d.channelPatterns[0], channel.trigger.channelPatterns[0]);
+  assert.deepEqual(d.readChannels, channel.read.channels);
+  const changes = JSON.parse(readFileSync(new URL('./fixtures/contract/changes-since.json', import.meta.url), 'utf8'));
+  assert.equal(channelsRefused(changes.after.snapshot), true, 'native sends connection.refused');
 });
 
 test('the flow editor draws the refusal notice from the connection', async () => {

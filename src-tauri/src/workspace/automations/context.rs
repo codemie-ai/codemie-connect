@@ -560,10 +560,13 @@ pub fn nothing_new(run: &Run, built: &RunInput) -> bool {
     let reads_any = super::coverage::STREAM_SECTIONS
         .iter()
         .any(|s| built.input.get(*s).is_some());
-    let chats_quiet = run
-        .chats
-        .iter()
-        .all(|c| c.lines.is_empty() && c.error.is_none() && c.cut.is_none());
+    // A channel read that spent its calls on old threads and found no new line is quiet: a
+    // long-lived channel ends every read that way. A cap or deadline cut may hide new messages.
+    let chats_quiet = run.chats.iter().all(|c| {
+        c.lines.is_empty()
+            && c.error.is_none()
+            && c.cut.as_ref().is_none_or(|cut| cut.reason == "calls")
+    });
     let other_given = built.sources.iter().any(|s| s.kind != "chat");
     only_stream && reads_any && chats_quiet && !other_given
 }
@@ -2164,6 +2167,56 @@ mod tests {
             tasks: None,
         };
         assert!(!nothing_new(&run, &next), "q-new is new");
+    }
+
+    #[test]
+    fn a_quiet_channel_cut_at_the_call_limit_is_nothing_new_but_a_timed_out_read_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, w, c) = repo(dir.path());
+        let a = automation(ReadSet {
+            channels: vec!["T:C".into()],
+            ..ReadSet::default()
+        });
+        let trigger = json!({"kind": "schedule"});
+        let texts = FullTexts::new();
+        let reading = Reading {
+            now: BASE,
+            zone: "UTC",
+            texts: &texts,
+        };
+        let me = MeAlias::of(&c);
+        let covered = Covered::of(&json!({"startedAt": BASE - 960, "sources": [],
+            "coverage": {"to": BASE - 900, "sections": ["chosenChats"], "chats": []}}));
+        let quiet = |cut: Option<&'static str>| {
+            let mut read = read_of("channel:T:C", 0, cut);
+            read.new_since_last_run = true;
+            let chats = [read];
+            let run = Run {
+                automation: &a,
+                trigger: &trigger,
+                workspace: &w,
+                account: Some(&c),
+                source: None,
+                draft: false,
+                me: &me,
+                chats: &chats,
+                covered: Some(&covered),
+            };
+            let built = build(&r, &run, &reading).unwrap();
+            nothing_new(&run, &built)
+        };
+        assert!(quiet(None), "an uncut quiet channel is nothing new");
+        // A long-lived channel spends its calls on old threads every run: no new line is quiet.
+        assert!(
+            quiet(Some("calls")),
+            "a calls cut with no new line is quiet"
+        );
+        // A read that timed out (or hit its cap) may have missed messages: Claude is asked.
+        assert!(
+            !quiet(Some("deadline")),
+            "a timed-out read is not nothing new"
+        );
+        assert!(!quiet(Some("cap")), "a capped read is not nothing new");
     }
 
     #[test]

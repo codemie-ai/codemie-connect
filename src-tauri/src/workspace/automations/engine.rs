@@ -1055,6 +1055,15 @@ mod engine_tests {
             "prompt":"Draft a short reply to the message that started this run.",
             "ai":{},"deliver":{"today":true,"draftReply":true},"catchUp":false})
     }
+    /// A channel flow: exact picks and a name rule on the trigger, channels in the Read item.
+    fn channel_json() -> Value {
+        json!({"id":"auto-channel","name":"Release channel digest","enabled":true,
+            "trigger":{"kind":"event","event":"channel_message","channels":["team-eng:chan-release"],
+                "channelPatterns":[{"teams":["team-eng"],"match":"contains","text":"rel"}]},
+            "read":{"channels":["team-eng:chan-general"],"chatsDays":1},
+            "prompt":"Summarise what the release channels said.",
+            "ai":{},"deliver":{"today":true},"catchUp":false})
+    }
     fn jobs_of(core: &Core) -> Vec<Job> {
         core.repo()
             .unwrap()
@@ -1976,6 +1985,7 @@ mod engine_tests {
         for (file, data) in [
             ("automation-schedule.json", schedule_json()),
             ("automation-event.json", event_json()),
+            ("automation-channel.json", channel_json()),
         ] {
             let saved = core
                 .request(mutation(&core, Operation::AutomationSave, data))
@@ -1986,8 +1996,8 @@ mod engine_tests {
             record["updatedAt"] = 1_795_000_500.into();
             files.push((file, record));
         }
-        // One file holds both, as the brief asks: a saved schedule and a saved event automation.
-        let value = json!({"schedule": files[0].1, "event": files[1].1});
+        // One file holds them all: a saved schedule, event and channel automation.
+        let value = json!({"schedule": files[0].1, "event": files[1].1, "channel": files[2].1});
         let dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/test/fixtures/contract");
         let path = dir.join("automation.json");

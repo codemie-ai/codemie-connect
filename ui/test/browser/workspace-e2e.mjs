@@ -1896,7 +1896,7 @@ const quiet = (page, limit = 2000) => page.evaluate(limit => new Promise(resolve
   timer = setTimeout(done, 150);
 }), limit).catch(() => {});
 
-async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, twin = false, updates = null, taskProvider = null } = {}) {
+async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, twin = false, updates = null, channelPost = false } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
@@ -1910,6 +1910,12 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
     // Priya's roadmap thread grows from two messages to five.
     const first = connected.records.find(r => r.id === 'm-reply-1');
     ['Thanks. Could you also send Jordan the draft?', 'Also, please book the review room for Thursday.', 'One more thing: the comments are due Friday 20 November.'].forEach((text, i) => connected.records.push({ ...first, id: `m-long-${i}`, revision: `r-long-${i}`, data: { ...first.data, text, at: first.data.at + 120 * (i + 1), lane: 'fyi', isRead: true } }));
+  }
+  if (channelPost) {
+    // A post in a Teams channel, waiting for a reply (Jordan's chat message, said in #Release).
+    const first = connected.records.find(r => r.id === 'c-reply-1');
+    const { chatId: _chat, chatType: _type, ...data } = first.data;
+    connected.records.push({ ...first, id: 'ch-post-1', revision: 'r-ch-post-1', source: 'channel:team-eng:chan-release', data: { ...data, title: 'Engineering · #Release', text: 'Can someone confirm the release window?', chatKind: 'team_channel', teamId: 'team-eng', channelId: 'chan-release', conversationId: 'channel:team-eng:chan-release', at: first.data.at + 60 } });
   }
   if (automations) withAutomations(connected, now);
   if (tasks) withTasks(connected, now);
@@ -2828,6 +2834,26 @@ for (const theme of ['dark', 'light']) {
     await narrow.context.close().catch(() => {});
     currentPage = null;
   });
+}
+
+// Replying from the Inbox to a Teams channel post goes into that post's thread (channel_reply);
+// without channel_send the review names the permission it needs.
+for (const enable of [['chat_send', 'channel_send'], ['chat_send']]) {
+  const allowed = enable.includes('channel_send');
+  const { page, context, errors } = await open({ theme: 'dark', hash: '#/inbox', enable, channelPost: true });
+  await check(`dark: an Inbox reply to a channel post is a channel reply${allowed ? '' : ' that needs channel_send'}`, async () => {
+    await page.click('.ws-inbox-row[data-id="ch-post-1"]');
+    await page.waitForSelector('.ws-read[data-message-id="ch-post-1"] #reply-body');
+    await page.fill('#reply-body', 'The window is Thursday 10:00.');
+    await page.click('.ws-reply button[type=submit]');
+    if (allowed) await page.waitForSelector('.ws-modal[open]:has-text("Review before sending")');
+    else await page.waitForSelector('text=ChannelMessage.Send');
+    const prepared = await lastCall(page, 'action_prepare');
+    assert(prepared?.kind === 'channel_reply' && prepared.sourceId === 'ch-post-1', `prepared ${JSON.stringify(prepared)}`);
+    assert(errors.length === 0, errors.join(' | '));
+  });
+  await context.close().catch(() => {});
+  currentPage = null;
 }
 
 // Thread summaries (DESIGN 6.5): Summarize on long conversations, progress, the card with its asks,
