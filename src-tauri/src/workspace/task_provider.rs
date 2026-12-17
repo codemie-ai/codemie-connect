@@ -110,7 +110,11 @@ fn chars(v: &Value) -> usize {
 
 /// The answer's open tasks, mapped, or why it is a failed read.
 fn checked(answer: &Value, zone: Tz) -> Result<Vec<Value>, Failed> {
-    let items = answer.as_array().ok_or(Failed::Other)?;
+    // A bare array, or `{tasks: [...]}` as Todoist 1.1.0 answers.
+    let items = answer
+        .as_array()
+        .or_else(|| answer.get("tasks").and_then(Value::as_array))
+        .ok_or(Failed::Other)?;
     if items.len() > ITEMS_MAX {
         return Err(Failed::Oversize);
     }
@@ -475,6 +479,31 @@ pub(super) mod tests {
         map_item(&item, MOSCOW).expect("mapped")
     }
 
+    // Answer shape
+
+    #[test]
+    fn list_answer_wrapped_in_tasks_is_read() {
+        // Todoist 1.1.0's `list` answers `{tasks: [...]}`, not a bare array.
+        let answer = json!({"tasks": [{"id": "1", "text": "t", "due": "2026-12-17"}]});
+        let tasks = checked(&answer, MOSCOW)
+            .ok()
+            .expect("a {tasks} answer is a good read");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0]["text"], "t");
+    }
+
+    #[test]
+    fn list_answer_bare_array_still_read() {
+        let answer = json!([{"id": "1", "text": "t"}]);
+        assert_eq!(checked(&answer, MOSCOW).ok().expect("good read").len(), 1);
+    }
+
+    #[test]
+    fn list_answer_without_tasks_array_fails() {
+        assert!(checked(&json!({"tasks": "x"}), MOSCOW).is_err());
+        assert!(checked(&json!({}), MOSCOW).is_err());
+    }
+
     // Mapping
 
     #[test]
@@ -588,7 +617,7 @@ pub(super) mod tests {
             (long("text", 2_001), false),
             (long("notes", 20_000), true),
             (long("notes", 20_001), false),
-            (json!({"tasks": []}), false),
+            (json!({"tasks": "x"}), false),
         ] {
             read(&core, ticks, T + ticks as i64, Ok(answer));
             assert_eq!(core.provider_tasks().is_some(), good, "at tick {ticks}");
