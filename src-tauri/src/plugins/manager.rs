@@ -130,6 +130,28 @@ impl crate::workspace::plugin_data::PluginCaller for ManagerCaller {
             .unwrap_or_default()
     }
 
+    fn task_provider(&self) -> Option<(String, Vec<String>)> {
+        self.0
+            .upgrade()?
+            .services
+            .task_provider()
+            .filter(|(_, ops)| ops.iter().any(|op| op == "list"))
+    }
+
+    fn ask_tasks(
+        &self,
+        plugin: &str,
+        op: &str,
+        args: Value,
+        deadline: Instant,
+    ) -> BoxFuture<'static, Result<Value, AskError>> {
+        let Some(manager) = self.0.upgrade() else {
+            return Box::pin(async { Err(AskError::NotLoaded) });
+        };
+        let (plugin, op) = (plugin.to_string(), op.to_string());
+        Box::pin(async move { manager.ask_tasks(&plugin, &op, args, deadline).await })
+    }
+
     fn list_playbooks(
         &self,
         plugin: &str,
@@ -448,6 +470,24 @@ impl PluginManager {
         let provider = format!("replyContext.source:{source_id}");
         self.host
             .ask_by(plugin, &provider, ask, deadline)
+            .await
+            .map_err(ask_error)
+    }
+
+    /// Asks `plugin`'s task provider for `tasks:{op}` by `deadline` (`PluginCaller::ask_tasks`).
+    /// Never waits for a reload: a plugin not loaded, or any reload pending, is `NotLoaded`.
+    pub(crate) async fn ask_tasks(
+        &self,
+        plugin: &str,
+        op: &str,
+        args: Value,
+        deadline: Instant,
+    ) -> Result<Value, AskError> {
+        if self.reloads_pending() > 0 || !lock(&self.loaded).contains_key(plugin) {
+            return Err(AskError::NotLoaded);
+        }
+        self.host
+            .ask_by(plugin, &format!("tasks:{op}"), args, deadline)
             .await
             .map_err(ask_error)
     }
@@ -1183,6 +1223,52 @@ mod tests {
             s.manager.services().task_provider(),
             Some(("todo".into(), vec!["status".into(), "list".into()]))
         );
+    }
+
+    /// The caller finds the task provider and asks its `list`; an unloaded plugin is `NotLoaded`;
+    /// a provider with no `list` isn't offered.
+    #[tokio::test]
+    async fn ask_tasks_reaches_the_list_provider() {
+        use crate::workspace::plugin_data::PluginCaller;
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install(
+            "todo",
+            "1.0.0",
+            json!({"requires": ["tasks_provider"], "provides": ["tasks"]}),
+            "export function apply(ctx) { ctx.tasks.provide({ list() { return [1] } }) }",
+            true,
+        );
+        s.manager.reload().await;
+        let c = caller(&s);
+        assert_eq!(
+            c.task_provider(),
+            Some(("todo".into(), vec!["list".into()]))
+        );
+        assert_eq!(
+            c.ask_tasks("todo", "list", json!({}), soon(10_000)).await,
+            Ok(json!([1]))
+        );
+        assert_eq!(
+            c.ask_tasks("nope", "list", json!({}), soon(10_000)).await,
+            Err(AskError::NotLoaded)
+        );
+        s.manager.reloads.send_modify(|n| *n += 1);
+        assert_eq!(
+            c.ask_tasks("todo", "list", json!({}), soon(10_000)).await,
+            Err(AskError::NotLoaded)
+        );
+        s.manager.reloads.send_modify(|n| *n -= 1);
+
+        s.install(
+            "nolist",
+            "1.0.0",
+            json!({"requires": ["tasks_provider"], "provides": ["tasks"]}),
+            "export function apply(ctx) { ctx.tasks.provide({ status() { return {} } }) }",
+            true,
+        );
+        s.set_enabled("todo", false);
+        s.manager.reload().await;
+        assert_eq!(c.task_provider(), None);
     }
 
     #[tokio::test]
