@@ -19,7 +19,7 @@ import {
   matchRule, myNames, pendingApprovals, pendingApprovalsCount, pendingTwinDrafts, reportRuns, sameTarget, twinInUse,
   interruptedApprovals, interruptedNote, coverageLabel, approvalOutcome,
 } from './twin-model.js';
-import { renderReportsTab, renderThreadInspector } from './view-reports.js';
+import { readCutsBlock, renderReportsTab, renderThreadInspector } from './view-reports.js';
 
 /** The page's tabs as the hash names them (`#/automations/<tab>`), with their section tab. */
 export const AUTOMATION_TABS = [['catchup', 'auto-catchup'], ['reports', 'auto-reports'], ['rules', 'auto-rules'], ['workflows', 'auto-list'], ['studio', 'auto-studio'], ['runs', 'auto-runs']];
@@ -487,6 +487,9 @@ function runDetail(run, s, ai) {
   }
   // The workflow's fact checks, if it ran any (DESIGN item 8).
   if ((d.checks || []).length) parts.push(checksBlock(d.checks));
+  // The chosen conversations read only in part, as the run recorded them (spec AC6).
+  const cuts = readCutsBlock(run, s?.settings?.timeZone);
+  if (cuts) parts.push(cuts);
   const sources = d.sources || [];
   if (sources.length) parts.push(`<div class="ws-run-sources"><span class="ws-field-label">Read · ${sources.length} source${sources.length === 1 ? '' : 's'}</span><div class="ws-chips">${sources.map(x => sourceChip(x, s)).join('')}</div></div>`);
   const delivered = (d.delivered || []).map(x => DELIVERED[x] || x);

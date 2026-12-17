@@ -3,7 +3,7 @@
 //! triggering conversation (exactly as a reply draft reads it) and `<item>` blocks for
 //! everything else. Every block carries a short id ("s3") that Claude cites; other people's
 //! words are sanitised as for drafts, and the whole input keeps to the drafts' budget.
-use super::chats::ConversationRead;
+use super::chats::{ConversationRead, ReadCut};
 use super::checks::CheckResult;
 use super::coverage::{Covered, Fresh};
 use super::rules::{Automation, PROMPT_MAX};
@@ -36,8 +36,8 @@ const NOTE_CHARS: usize = 2_000;
 const TRANSCRIPT_CHARS: usize = 6_000;
 const MEETING_NOTES_CHARS: usize = 3_000;
 const MAX_MEETING_CHAT: usize = 20;
-/// Chosen Teams chats have a budget of their own, shared out evenly between them, so a busy
-/// chat is read in full rather than squeezed out by the rest; each message at most this long.
+/// Chosen Teams chats and channels share a budget of their own ([`fit_chats_budget`]), so a
+/// busy conversation is not squeezed out by the rest; each message at most this long.
 const CHOSEN_CHATS_CHARS: usize = 60_000;
 const CHAT_LINE_CHARS: usize = 2_000;
 /// Where a block's id goes in its template; sanitised text never holds a NUL.
@@ -567,14 +567,101 @@ pub fn nothing_new(run: &Run, built: &RunInput) -> bool {
     only_stream && reads_any && chats_quiet && !other_given
 }
 
+/// Each line of a chosen conversation as Claude reads it, oldest first: `[Thu 3 Dec 14:02]
+/// Ann Lee: …`; a channel's lines name their thread, `(thread 2)`, and an earlier post shown
+/// for its replies.
+fn chat_rows(chat: &ConversationRead, tz: Tz) -> Vec<String> {
+    let mut threads: Vec<&str> = Vec::new();
+    for line in &chat.lines {
+        if let Some(t) = line.thread.as_deref() {
+            if !threads.contains(&t) {
+                threads.push(t);
+            }
+        }
+    }
+    chat.lines
+        .iter()
+        .map(|line| {
+            let who = if line.mine {
+                "You".to_string()
+            } else {
+                prompts::sanitize_line(&line.from, 120)
+            };
+            let text = prompts::sanitize_text(&line.text, CHAT_LINE_CHARS);
+            let thread = match line.thread.as_deref() {
+                Some(t) => {
+                    let n = threads.iter().position(|x| *x == t).unwrap_or(0) + 1;
+                    if line.context {
+                        format!("(thread {n}, earlier post) ")
+                    } else {
+                        format!("(thread {n}) ")
+                    }
+                }
+                None => String::new(),
+            };
+            format!(
+                "[{}] {thread}{who}: {text}",
+                prompts::local(line.at, tz, "%a %-d %b %H:%M")
+            )
+        })
+        .collect()
+}
+
+/// Keeps the chosen conversations within one shared [`CHOSEN_CHATS_CHARS`] budget. The smallest
+/// take what they need first and leave the rest to the larger ones, which each get an even share
+/// of what remains. A conversation over its share keeps its newest lines (at least one) and is
+/// cut with `budget` at the oldest line it shows, replacing a cut of its read: the lines dropped
+/// are then not given to Claude and not covered, and the cut line tells the user so.
+pub fn fit_chats_budget(reads: &mut [ConversationRead], tz: Tz) {
+    let costs: Vec<Vec<usize>> = reads
+        .iter()
+        .map(|c| {
+            chat_rows(c, tz)
+                .iter()
+                .map(|r| r.chars().count() + 1)
+                .collect()
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..reads.len()).collect();
+    order.sort_by_key(|&i| costs[i].iter().sum::<usize>());
+    let mut left = CHOSEN_CHATS_CHARS;
+    for (k, &i) in order.iter().enumerate() {
+        let share = left / (order.len() - k);
+        let (mut used, mut keep) = (0, 0);
+        for cost in costs[i].iter().rev() {
+            if used + cost > share && keep > 0 {
+                break;
+            }
+            used += cost;
+            keep += 1;
+        }
+        left = left.saturating_sub(used);
+        let chat = &mut reads[i];
+        let dropped = chat.lines.len() - keep;
+        if dropped == 0 {
+            continue;
+        }
+        chat.lines.drain(..dropped);
+        let oldest = chat
+            .lines
+            .iter()
+            .find(|l| !l.context)
+            .or(chat.lines.first())
+            .map_or(0, |l| l.at);
+        chat.cut = Some(ReadCut {
+            conversation: chat.conversation.clone(),
+            label: chat.label.clone(),
+            read_back_to: oldest,
+            reason: "budget",
+        });
+    }
+}
+
 /// One `<item kind="teams-chat">` per chosen chat and `<item kind="teams-channel">` per chosen
 /// channel: its messages since it was read from (the period's start, or the automation's last
-/// run), oldest first, one line each (`[Thu 3 Dec 14:02] Ann Lee: …`; a channel's lines name
-/// their thread, `(thread 2)`, and an earlier post shown for its replies). A conversation over
-/// its share of the budget keeps its newest lines and says how many it shows; one read only in
-/// part says why; one Microsoft refused says why.
+/// run), oldest first, one line each ([`chat_rows`]), as [`fit_chats_budget`] left them. One
+/// read only in part says why; one Microsoft refused says why.
 fn chosen_chats(reads: &[ConversationRead], tz: Tz, now: i64) -> Vec<Block> {
-    let share = CHOSEN_CHATS_CHARS / reads.len().max(1);
     let to = prompts::local(now, tz, "%a %-d %b %H:%M");
     reads
         .iter()
@@ -583,61 +670,24 @@ fn chosen_chats(reads: &[ConversationRead], tz: Tz, now: i64) -> Vec<Block> {
             let what = if chat.is_channel() { "channel" } else { "chat" };
             let from = prompts::local(chat.since, tz, "%a %-d %b %H:%M");
             let title = prompts::sanitize_line(&chat.label, 200);
-            let mut threads: Vec<&str> = Vec::new();
-            for line in &chat.lines {
-                if let Some(t) = line.thread.as_deref() {
-                    if !threads.contains(&t) {
-                        threads.push(t);
-                    }
-                }
-            }
-            let mut lines: Vec<String> = Vec::new();
-            let mut used = 0;
-            for line in chat.lines.iter().rev() {
-                let who = if line.mine {
-                    "You".to_string()
-                } else {
-                    prompts::sanitize_line(&line.from, 120)
-                };
-                let text = prompts::sanitize_text(&line.text, CHAT_LINE_CHARS);
-                let thread = match line.thread.as_deref() {
-                    Some(t) => {
-                        let n = threads.iter().position(|x| *x == t).unwrap_or(0) + 1;
-                        if line.context {
-                            format!("(thread {n}, earlier post) ")
-                        } else {
-                            format!("(thread {n}) ")
-                        }
-                    }
-                    None => String::new(),
-                };
-                let row = format!(
-                    "[{}] {thread}{who}: {text}",
-                    prompts::local(line.at, tz, "%a %-d %b %H:%M")
-                );
-                let cost = row.chars().count() + 1;
-                if used + cost > share && !lines.is_empty() {
-                    break;
-                }
-                used += cost;
-                lines.push(row);
-            }
-            lines.reverse();
+            let lines = chat_rows(chat, tz);
             let total = chat.lines.iter().filter(|l| !l.context).count();
             let mut attrs = format!(" period=\"{from} – {to}\" messages=\"{total}\"");
             if chat.new_since_last_run {
                 attrs.push_str(" new-since-last-run=\"true\"");
             }
-            if lines.len() < chat.lines.len() {
-                attrs.push_str(&format!(" shown=\"newest {}\"", lines.len()));
-            }
             if let Some(cut) = &chat.cut {
                 let why = match cut.reason {
-                    "calls" => format!("the {what} had more threads than Connect reads at once"),
-                    "deadline" => "reading the chosen conversations took too long".to_string(),
-                    _ => format!("the {what} had more messages in the period"),
+                    "calls" => {
+                        format!("not read: the {what} had more threads than Connect reads at once")
+                    }
+                    "deadline" => {
+                        "not read: reading the chosen conversations took too long".to_string()
+                    }
+                    "budget" => format!("not shown: the {what} was too long to show in full"),
+                    _ => format!("not read: the {what} had more messages in the period"),
                 };
-                attrs.push_str(&format!(" older=\"not read: {why}\""));
+                attrs.push_str(&format!(" older=\"{why}\""));
             }
             let body = match &chat.error {
                 Some(why) => format!(
@@ -1808,6 +1858,58 @@ mod tests {
     use super::super::rules::{Deliver, ReadSet, Trigger};
     use super::*;
     use crate::workspace::prompts::FullTexts;
+
+    fn read_of(conversation: &str, lines: usize, cut: Option<&'static str>) -> ConversationRead {
+        ConversationRead {
+            conversation: conversation.into(),
+            label: format!("{conversation} chat"),
+            lines: (0..lines)
+                .map(|k| super::super::chats::ChatLine {
+                    id: format!("m{k}"),
+                    at: BASE + k as i64 * 60,
+                    from: "Ann Lee".into(),
+                    mine: false,
+                    text: "word ".repeat(380),
+                    pictures: Vec::new(),
+                    thread: None,
+                    context: false,
+                })
+                .collect(),
+            cut: cut.map(|reason| ReadCut {
+                conversation: conversation.into(),
+                label: format!("{conversation} chat"),
+                read_back_to: BASE,
+                reason,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_chats_budget_is_shared_and_a_cut_read_that_loses_lines_is_cut_by_the_budget() {
+        // A short chat is shown in full and leaves the rest of the budget to the long one.
+        let mut reads = vec![read_of("a", 2, None), read_of("b", 100, Some("cap"))];
+        fit_chats_budget(&mut reads, Tz::UTC);
+        assert_eq!(reads[0].lines.len(), 2);
+        assert!(reads[0].cut.is_none());
+        let shown = reads[1].lines.len();
+        assert!((25..100).contains(&shown), "{shown}");
+        let all: usize = reads
+            .iter()
+            .flat_map(|r| chat_rows(r, Tz::UTC))
+            .map(|r| r.chars().count() + 1)
+            .sum();
+        assert!(all <= CHOSEN_CHATS_CHARS, "{all}");
+        // Its read was already cut at the message cap; the budget cut names the newer start.
+        let cut = reads[1].cut.as_ref().unwrap();
+        assert_eq!(cut.reason, "budget");
+        assert_eq!(cut.read_back_to, reads[1].lines[0].at);
+        assert_eq!(reads[1].lines.last().unwrap().id, "m99");
+        // Within the budget, a cut read keeps its own reason.
+        let mut small = vec![read_of("c", 3, Some("deadline"))];
+        fit_chats_budget(&mut small, Tz::UTC);
+        assert_eq!(small[0].cut.as_ref().unwrap().reason, "deadline");
+    }
 
     const BASE: i64 = 1_795_000_000; // Wed 18 Nov 2026 08:26:40 UTC
 

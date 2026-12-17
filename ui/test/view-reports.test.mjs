@@ -341,3 +341,22 @@ test('a report says what it covered: its whole period on the first run, then onl
   const html = renderReportsTab(snapshot({ runs: [later] }), { selected: later.id });
   assert.match(html, /class="ws-reports-meta"[\s\S]*?New since/);
 });
+
+test('a report names each conversation read only in part, from the run record and not from Claude', () => {
+  const [run] = contract('automation-report-runs');
+  const cut = clone(run);
+  const { readCuts } = contract('automation-run-read-cuts').data;
+  cut.data.readCuts = [
+    ...readCuts,
+    { conversation: 'channel:T:C', label: 'Platform · #general', readBackTo: 1795035640, reason: 'budget' },
+    { conversation: 'channel:T:D', label: '<b>ops</b>', readBackTo: 1795035640, reason: 'calls' },
+    { conversation: '19:late@thread.v2', label: 'Late chat', readBackTo: 1795035640, reason: 'deadline' },
+  ];
+  const html = reader(renderReportsTab(snapshot({ runs: [cut] }), { selected: cut.id }));
+  assert.match(html, /Teams chat: read back to Nov 18, (21:00|09:00 PM) only — message limit reached/);
+  assert.match(html, /Platform · #general: read back to Nov 18, (21:00|09:00 PM) only — too long to show in full/);
+  assert.match(html, /&lt;b&gt;ops&lt;\/b&gt;: read back to Nov 18, (21:00|09:00 PM) only — call limit reached/);
+  assert.match(html, /Late chat: read back to Nov 18, (21:00|09:00 PM) only — time limit reached/);
+  // No cuts: nothing said.
+  assert.doesNotMatch(reader(renderReportsTab(snapshot({ runs: [run] }), { selected: run.id })), /read back to/);
+});

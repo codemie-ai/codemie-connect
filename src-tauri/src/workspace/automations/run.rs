@@ -68,6 +68,8 @@ struct RunLog {
     sources: Vec<Value>,
     /// The workflow's check results (spec Design item 8), once its checks ran.
     checks: Vec<CheckResult>,
+    /// The chosen conversations read only in part (spec AC6), once they were read.
+    read_cuts: Vec<Value>,
 }
 
 impl RunLog {
@@ -85,6 +87,7 @@ impl RunLog {
             cost_usd: None,
             sources: Vec::new(),
             checks: Vec::new(),
+            read_cuts: Vec::new(),
         }
     }
 
@@ -106,6 +109,9 @@ impl RunLog {
         });
         if !self.checks.is_empty() {
             data["checks"] = self.checks.iter().map(CheckResult::record_json).collect();
+        }
+        if !self.read_cuts.is_empty() {
+            data["readCuts"] = self.read_cuts.clone().into();
         }
         if let Some(fields) = fields.as_object() {
             for (key, value) in fields {
@@ -1089,7 +1095,7 @@ impl Core {
             (covered, saved_since)
         };
         let generated_at = now();
-        let chats = match &account {
+        let mut chats = match &account {
             Some(c) if !a.read.chats.is_empty() || !a.read.channels.is_empty() => {
                 self.read_chosen_conversations(
                     c,
@@ -1130,13 +1136,17 @@ impl Core {
             }
             _ => (FullTexts::new(), Vec::new()),
         };
-        let (zone, shown_tasks) = {
-            let repo = self.repo()?;
-            let shown = (w.id == PERSONAL)
-                .then(|| self.provider_task_records(&repo))
-                .flatten();
-            (repo.settings()?.time_zone, shown)
-        };
+        let zone = self.repo()?.settings()?.time_zone;
+        // One shared character budget: what it drops is cut, not given and not covered.
+        context::fit_chats_budget(&mut chats, prompts::time_zone(&zone));
+        log.read_cuts = chats
+            .iter()
+            .filter_map(|c| c.cut.as_ref())
+            .map(|cut| {
+                json!({"conversation": cut.conversation, "label": cut.label,
+                    "readBackTo": cut.read_back_to, "reason": cut.reason})
+            })
+            .collect();
         let reading = Reading {
             now: generated_at,
             zone: &zone,
@@ -2445,6 +2455,74 @@ mod tests {
             "a context post is not of the period"
         );
         assert_eq!(run.data["sources"][1]["id"], "channel:T:C");
+        assert!(run.data.get("readCuts").is_none(), "nothing was cut");
+    }
+
+    /// 20 chosen chats of long lines: the shared 60,000-character budget keeps each one's newest
+    /// lines, names the oldest line shown in a `budget` cut and covers only the lines shown.
+    #[tokio::test]
+    async fn the_shared_budget_cuts_long_conversations_and_covers_only_shown_lines() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(brief_answer())]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        let since = "2026-11-17T21:06:40Z";
+        let long = format!("<p>{}</p>", "word ".repeat(300).trim_end());
+        let ids: Vec<String> = (0..20).map(|n| format!("19:c{n}@thread.v2")).collect();
+        for (n, chat) in ids.iter().enumerate() {
+            let msgs = (0..4)
+                .map(|k| {
+                    chat_msg(
+                        &format!("c{n}m{k}"),
+                        at - 60 * (k + 1),
+                        ("u-ann", "Ann Lee"),
+                        &long,
+                    )
+                })
+                .collect();
+            graph.answer(&chat_url(chat, since), chat_page(msgs, None));
+        }
+        save(&core, morning_brief(json!({ "chats": ids }))).await;
+        run_now(&core, "auto-brief").await;
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        let spec = &fake.calls()[0];
+        let items = spec.input["chosenChats"].as_array().unwrap();
+        assert_eq!(items.len(), 20);
+        let shown: usize = items
+            .iter()
+            .map(|i| i.as_str().unwrap().chars().count())
+            .sum();
+        assert!(shown <= 60_000 + 20 * 200, "{shown} characters shown");
+        let run = runs(&core).into_iter().next().unwrap();
+        let given = run.data["coverage"]["given"].as_object().unwrap();
+        let cuts = run.data["readCuts"].as_array().unwrap();
+        assert_eq!(cuts.len(), 20);
+        for (n, item) in items.iter().enumerate() {
+            let item = item.as_str().unwrap();
+            assert!(item.contains(" older=\"not shown: the chat was too long to show in full\""));
+            // Its newest lines are shown; the older ones are dropped.
+            let shown = item.matches("Ann Lee: word").count();
+            assert!((1..4).contains(&shown), "{n}: {shown} lines shown");
+            for k in 0..4 {
+                let key = format!("chat-message:19:c{n}@thread.v2:c{n}m{k}");
+                assert_eq!(
+                    given.contains_key(&key),
+                    k < shown,
+                    "only shown lines are covered: {key}"
+                );
+            }
+            assert_eq!(
+                cuts[n],
+                json!({"conversation": format!("19:c{n}@thread.v2"), "label": cuts[n]["label"],
+                    "readBackTo": at - 60 * shown as i64, "reason": "budget"})
+            );
+        }
+        assert!(cuts[0]["label"].is_string());
     }
 
     #[tokio::test]
@@ -4583,6 +4661,73 @@ mod tests {
             assert_eq!(
                 saved, text,
                 "automation-run-outcome.json is stale: run UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures"
+            );
+        }
+    }
+
+    /// A run whose chosen chat was cut at its message cap: the `readCuts` shape the run log and
+    /// the report render. Regenerate with `UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixture`.
+    #[tokio::test]
+    async fn contract_fixture_matches_a_real_run_with_read_cuts() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(brief_answer())]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake, ready(), graph.clone());
+        seed(&core);
+        let page = |n: usize| {
+            crate::workspace::graph::endpoint(&format!(
+                "/chats/19%3Abusy%40thread.v2/messages?$skiptoken={n}"
+            ))
+        };
+        let first = chat_url("19:busy@thread.v2", "2026-11-17T21:06:40Z");
+        for n in 0..7 {
+            let url = if n == 0 { first.clone() } else { page(n) };
+            graph.answer(
+                &url,
+                chat_page(
+                    vec![chat_msg(
+                        &format!("m{n}"),
+                        at - 60 * (n as i64 + 1),
+                        ("u-ann", "Ann Lee"),
+                        "<p>x</p>",
+                    )],
+                    Some(&page(n + 1)),
+                ),
+            );
+        }
+        save(
+            &core,
+            morning_brief(json!({"chats": ["19:busy@thread.v2"]})),
+        )
+        .await;
+        let jid = run_now(&core, "auto-brief").await;
+        run_next(&core).await;
+        let mut v = serde_json::to_value(
+            core.repo()
+                .unwrap()
+                .record("automation_run", &jid, None, Some("personal"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(v["data"]["readCuts"][0]["reason"], "cap");
+        // Random ids and clock values are pinned so the file only changes with the shape.
+        v["id"] = "run-1".into();
+        v["revision"] = "rev-1".into();
+        v["updatedAt"] = 1_795_000_500.into();
+        v["data"]["durationMs"] = 900.into();
+
+        let text = serde_json::to_string_pretty(&v).unwrap() + "\n";
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ui/test/fixtures/contract/automation-run-read-cuts.json");
+        if std::env::var("UPDATE_CONTRACT_FIXTURES").is_ok_and(|v| v == "1") {
+            std::fs::write(&path, &text).unwrap();
+        } else {
+            let saved = std::fs::read_to_string(&path).unwrap_or_default();
+            assert_eq!(
+                saved, text,
+                "automation-run-read-cuts.json is stale: run UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixture"
             );
         }
     }

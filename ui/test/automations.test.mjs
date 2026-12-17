@@ -1851,3 +1851,18 @@ test('read_summary_uses_the_records_day_counts', () => {
   assert.doesNotMatch(summary, /last 7 days/);
   assert.match(summary, /Tasks completed in the last 14 days/);
 });
+
+test('the run log names each conversation read only in part, from the run record', () => {
+  const s = snapshot();
+  const run = contract('automation-run-read-cuts');
+  const html = runLog([run], { s, expanded: [run.id], ai: AI });
+  assert.match(html, /Teams chat: read back to Nov 18, (23:00|11:00 PM) only — message limit reached/);
+  const budget = structuredClone(run);
+  budget.data.readCuts = [{ conversation: 'channel:T:C', label: '<i>Platform</i> · #general', readBackTo: 1795035640, reason: 'budget' }];
+  const cut = runLog([budget], { s, expanded: [run.id], ai: AI });
+  assert.match(cut, /&lt;i&gt;Platform&lt;\/i&gt; · #general: read back to Nov 18, (23:00|11:00 PM) only — too long to show in full/);
+  assert.doesNotMatch(cut, /<i>Platform/);
+  // No cuts: nothing said.
+  delete budget.data.readCuts;
+  assert.doesNotMatch(runLog([budget], { s, expanded: [run.id], ai: AI }), /read back to/);
+});

@@ -12,6 +12,23 @@ import { formatDate, formatDateTime } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { coverageLabel, reportCategory, reportLinkedEvents, reportRuns, reportTasks, selectedReport, sourceTarget } from './twin-model.js';
 
+/** Why a run read a chosen conversation only in part (`automation_run.readCuts[].reason`). */
+const CUT_REASONS = { cap: 'message limit reached', calls: 'call limit reached', deadline: 'time limit reached', budget: 'too long to show in full' };
+
+/** The run record's cut lines, written by Connect and never by Claude (spec AC6):
+ *  "<label>: read back to <local time> only — <reason>", one per conversation; [] when none. */
+export function readCutLines(run, zone) {
+  const cuts = Array.isArray(run?.data?.readCuts) ? run.data.readCuts : [];
+  return cuts.map(c => `${c?.label || c?.conversation || 'Conversation'}: read back to ${formatDateTime(c?.readBackTo, zone)} only — ${CUT_REASONS[c?.reason] || 'not read in full'}`);
+}
+
+/** The cut lines as a note, or '' when the run read every conversation in full. */
+export function readCutsBlock(run, zone) {
+  const lines = readCutLines(run, zone);
+  if (!lines.length) return '';
+  return `<div class="ws-inline-note ws-run-cuts">${icon('info')}<ul>${lines.map(l => `<li>${e(l)}</li>`).join('')}</ul></div>`;
+}
+
 const TONES = new Set(['neutral', 'success', 'error', 'warning', 'info', 'purple']);
 const tag = ([label, tone] = [], iconName) => badge(label, TONES.has(tone) ? tone : 'neutral', iconName);
 
@@ -78,7 +95,7 @@ function reportDoc(s, run, zone, adding = false) {
       </div>
       <div class="ws-actions">${button('Copy Markdown', { action: 'run-copy', size: 'sm', iconName: 'copy', attrs: { 'data-id': run.id } })}${fresh}</div>
     </header>
-    <div class="ws-reports-body">${kpisHtml(o)}${sectionsHtml(s, run)}${eventsHtml(s, run)}${tasksHtml(s, run, adding)}</div>
+    <div class="ws-reports-body">${readCutsBlock(run, zone)}${kpisHtml(o)}${sectionsHtml(s, run)}${eventsHtml(s, run)}${tasksHtml(s, run, adding)}</div>
   </article>`;
 }
 
