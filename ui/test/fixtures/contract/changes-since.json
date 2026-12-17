@@ -344,6 +344,7 @@
           "root": null,
           "skipShort": true,
           "tagsFile": null,
+          "taskList": "provider",
           "waitMin": 15,
           "weMe": true
         },
@@ -711,6 +712,7 @@
           "root": null,
           "skipShort": true,
           "tagsFile": null,
+          "taskList": "provider",
           "waitMin": 15,
           "weMe": true
         },
@@ -1106,6 +1108,7 @@
         "root": null,
         "skipShort": true,
         "tagsFile": null,
+        "taskList": "provider",
         "waitMin": 15,
         "weMe": true
       },
