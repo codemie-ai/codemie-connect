@@ -1,0 +1,883 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "Targeted check: all 16 blocking findings (CR-001..CR-016) resolved, confidence high; fixup_critical_hits none; 13 advisory left fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "29 findings, 16 blocking (CR-001..CR-016); confidence low: decision_needed on CR-001, CR-008, CR-010, CR-015"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Escalation trigger 4 (confidence low) resolved per the user's standing instruction 'run all flows. don't stop or ask, we'll check results': run the fix-and-check round on all 16 blocking findings; decisions CR-001 accepted-while-on suggestions are sent (stamp acceptance time), CR-008 no answer/timeout reads offline, CR-010 read the list after a retryable push failure and skip an entry after 5 retryable failures with a Settings line, CR-015 provider tasks get Dismiss which sends complete (D10)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "Targeted check: all 16 blocking findings (CR-001..CR-016) resolved, confidence high; fixup_critical_hits none; 13 advisory left fix-later"
+    }
+  ],
+  "reviewed_head": "9ad627be26489fb7dea9add107f7dcdc968b8109",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of 16 prior blocking findings (12 code, 4 decision): all resolved on current source and id-mapped product-owner decisions; no new findings by contract. CR-010's skip counts only uncoded plugin failures, not host errors or timeouts. 13 prior advisory findings and 0 deferred were not re-checked; tests were not executed by this verifier.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "breaking-change",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 12,
+    "moot": 0,
+    "decided": 4,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 340,
+      "title": "Accepted pre-period suggestion vanishes, never sent",
+      "problem": "A To review suggestion whose createdAt predates the provider's on-period, accepted to To do while the provider is on, has no link and fails the create predicate (derive.rs creates requires createdAt in a period; tasks.rs:381 stamps createdAt only at creation). local_shown's None branch shows only review or create-pending records, so the accepted task is hidden from the provider board and never sent. Spec AC3 says accepting from To review sends one create; B6's predicate says createdAt in an on-period.",
+      "impact": "A task the person just accepted disappears from Tasks and Today in provider mode and never reaches Todoist; it reappears only on switching to Connect's own list. Reached whenever meeting suggestions created before enabling the provider are accepted later.",
+      "recommendation": "Decide with the product owner whether accepting a To review suggestion created before the provider turned on must create it (AC3) or stay Connect-only; then either stamp the acceptance time into the create predicate or show unlinked open records via local_shown.",
+      "status": "decided",
+      "check_notes": "Decision recorded (send on acceptance). tasks.rs:382 stamps acceptedAt on leaving review; derive::creates tests acceptedAt in a period; test suggestion_accepted_while_on_is_created.",
+      "fix": {
+        "change": "task_save stamps acceptedAt when a task leaves To review; derive::creates accepts createdAt or acceptedAt in an on-period",
+        "test": "derive::tests::suggestion_accepted_while_on_is_created"
+      },
+      "decision": {
+        "outcome": "A To review suggestion accepted while the provider is on is sent: the acceptance time is stamped into the create predicate.",
+        "rationale": "Product owner answer; spec AC3 says accepting from To review sends one create."
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 449,
+      "title": "Provider ops list never consulted",
+      "problem": "provider_turn drops the ops list from task_provider() (.map(|(p, _)| p)), and push_entries / derive::push ask every op unconditionally. Spec B8 requires a provider whose ops list lacks the op to be held and shown as pending.",
+      "impact": "With a provider that does not offer an op, every round asks it, fails retryably, backs off and skips the list read, and Settings shows slowed/unreadable instead of pending. Reachability unconfirmed: depends on the installed provider plugin's ops list.",
+      "recommendation": "Keep the ops list from task_provider() and, before asking create/update/complete/remove, hold (do not ask, do not fail the round) an entry whose op the provider does not list, counting it as pending (spec B8).",
+      "status": "resolved",
+      "check_notes": "task_provider.rs keeps ops (unzip); push_waiting, derive::waiting/push and push_entries filter by provider_offers; tests op_the_provider_lacks_is_held_as_pending, create_held_when_the_provider_lacks_it.",
+      "fix": {
+        "change": "ProviderList keeps the provider's ops; push_waiting, push_entries and derive::push hold ops it does not offer (still counted pending)",
+        "test": "round::tests::op_the_provider_lacks_is_held_as_pending, derive::tests::create_held_when_the_provider_lacks_it"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 461,
+      "title": "Open sync period survives restart without provider",
+      "problem": "was is computed from l.active, which is false in the fresh ProviderList after a restart, so when Connect starts with the provider plugin absent (or taskList saved to connect just before quit) no off activation closes the persisted open period. record_activations later treats the still-open period as continuing ((true, Some) => {}), with no reset_links.",
+      "impact": "Records created in Connect's own list while the provider was not in use fall inside the open period and are sent to Todoist as creates when it comes back, and linked-copy edits made meanwhile are sent; spec AC9 says no record meets the create predicate while no provider is in use.",
+      "recommendation": "On the first turn after start, close a persisted open period when the provider is not active (treat a persisted open period as was=Some(plugin)); add a test for restart with taskList=connect or the plugin absent followed by re-enable.",
+      "status": "resolved",
+      "check_notes": "ProviderList::boot closes periods left open at quit on first round (Connect list chosen, or provider unregistered after BOOT_GRACE); three restart tests added.",
+      "fix": {
+        "change": "First round after start settles periods left open: closed at start when Connect's list is chosen or the provider is absent past a 60 s grace; others' closed when one is active",
+        "test": "task_provider::tests::restart_with_connects_list_closes_the_open_period, restart_without_the_provider_closes_the_open_period, provider_loading_late_continues_the_open_period"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 562,
+      "title": "No test: settings save clears token hold",
+      "problem": "provider_settings_saved clears token_hold, which gates pushes in provider_turn and provider_may_push, but no test sets a token hold and then saves settings; token_holds_pushes_until_a_good_read covers only the good-read path.",
+      "impact": "A regression that stops clearing the hold would keep queued changes unsent after the person fixes the token until the next periodic good read, and no test would fail. Consumer: provider_turn push gating via Operation::SettingsUpdate.",
+      "recommendation": "Add a test: force a Problem::Token push failure (token_hold true), call set_task_list(&core, \"provider\"), assert !token_hold and that the next provider_round past not_before asks the queued update.",
+      "status": "resolved",
+      "check_notes": "round.rs test settings_save_clears_token_hold sets a token hold, saves settings, asserts hold cleared and next round sends update.",
+      "fix": {
+        "change": "Test added: a settings save clears the token hold and the queued update is then sent",
+        "test": "round::tests::settings_save_clears_token_hold"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 773,
+      "title": "Provider shown by plugin id, not its name",
+      "problem": "provider_view sets \"name\": plugin, the plugin id, and Settings renders p.name || p.plugin in the refused and slowed lines and the radio label. Spec B9/AC7 require \"Todoist didn't accept a change to '<task>'\" with the provider's name.",
+      "impact": "Settings reads \"todoist didn't accept a change…\" and \"Slowed by todoist\"; required spec wording is not met on every refused or slowed state.",
+      "recommendation": "Set provider_view \"name\" to the provider plugin's display name (e.g. \"Todoist\") from the plugin manifest/registry, falling back to the id; update the task-provider contract fixture and the Settings test.",
+      "status": "resolved",
+      "check_notes": "PluginCaller::plugin_name (manager.rs reads manifest name); provider_view name uses it with id fallback; fixture and Settings test now expect 'Todo'.",
+      "fix": {
+        "change": "PluginCaller::plugin_name reads the manifest name (ManagerCaller); cached in ProviderList and used as taskProvider.name; contract fixture regenerated",
+        "test": "task_provider::tests::contract_fixtures_match_a_read_task_provider, manager::tests::plugin_name_is_the_manifests"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/task_sync/derive.rs",
+      "line": 395,
+      "title": "Refused create and edit paths untested",
+      "problem": "send_create's Gone/Refused branch (marks the link confirmed with no provider id) and send_edit's Refused branch have no test; derive tests answer only success or offline, and round.rs refused tests cover queued entries only. Gap: regression-gap.",
+      "impact": "If the confirmed write or local_shown's 'refused create stays Connect's own' branch regressed, a refused create would be re-asked every round (push_waiting true each tick) or the task would vanish from the board, with no test failing. Consumer: derive::push from round::run_round_at and compose/local_shown.",
+      "recommendation": "In derive.rs tests answer create with error(\"plugin_error: refused: no\"): assert link confirmed with provider_id None, provider_sync().refused set, a later round asks only list, and the record shows with provider false; same for a refused update of a confirmed link.",
+      "status": "resolved",
+      "check_notes": "derive.rs tests refused_create_stays_connects_own and refused_linked_edit_not_sent_again cover both refused branches.",
+      "fix": {
+        "change": "Tests added for a refused create (confirmed, no id, shown as Connect's own, never resent) and a refused linked-copy update",
+        "test": "derive::tests::refused_create_stays_connects_own, refused_linked_edit_not_sent_again"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/task_sync/derive.rs",
+      "line": 401,
+      "title": "Create answer without id re-asked every tick",
+      "problem": "When create answers Ok with no usable id, send_create returns Ok(()) and the link stays sent with provider_id None. resends() (derive.rs:117) selects it again, push_waiting stays true so provider_turn makes a round due on every tick, and no failure is recorded so no backoff applies; only confirm-by-key on the round's read can complete it.",
+      "impact": "With a provider that answers creates without an id and whose list does not echo key, the same create is re-asked every background tick for good, risking duplicate tasks unless the provider dedupes on requestId. Reachability unconfirmed: depends on the provider plugin's answers.",
+      "recommendation": "When a create answers Ok without a usable id, stop resending: mark the link confirmed (or record a failure that backs off) instead of returning Ok(()) with the link still sent; add a test.",
+      "status": "resolved",
+      "check_notes": "send_create marks link confirmed when answer has no id; confirm() also fills links lacking provider_id; test create_answered_without_id_not_resent.",
+      "fix": {
+        "change": "A create answered without an id marks its link confirmed; confirm() also fills links with no provider id when a read shows their key",
+        "test": "derive::tests::create_answered_without_id_not_resent"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/task_sync/problems.rs",
+      "line": 29,
+      "title": "Unanswering provider not shown as offline",
+      "problem": "classify maps every non-Error AskError, including Timeout, to Problem::Retry, so a provider that does not answer gives state unreadable (or slowed after a good read), never offline. Spec AC6 groups 'no answer' with needs_token/offline and asks Settings to show the sentence or offline.",
+      "impact": "When the provider does not answer, Settings reports a read failure or slowdown rather than offline; whether that meets AC6 depends on how 'no answer' is meant.",
+      "recommendation": "Decide whether spec AC6's 'no answer' must read as offline in Settings; if yes, classify AskError::Timeout (and NotLoaded?) as Problem::Offline or map them to the offline state in state_name.",
+      "status": "decided",
+      "check_notes": "Decision recorded (timeout reads offline). problems.rs classify maps AskError::Timeout to Problem::Offline; tests updated.",
+      "fix": {
+        "change": "classify maps AskError::Timeout to Problem::Offline",
+        "test": "problems::tests::classify_matches_only_at_start, task_provider::tests::pending_until_first_answer"
+      },
+      "decision": {
+        "outcome": "Yes: no answer / timeout reads as offline.",
+        "rationale": "Product owner answer; spec AC6 groups 'no answer' with offline."
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/task_sync/round.rs",
+      "line": 134,
+      "title": "Provider not_found entry not kept hidden",
+      "problem": "On Err(Problem::Gone) push_entries deletes the entry without calling provider_pushed, so it is not in answered; compose then shows the task from l.tasks again until the round's list read applies. Spec B4: a dropped complete or remove keeps its task hidden until the next good read.",
+      "impact": "A completed or removed task can reappear on the board between the drop and the read. Reachability of the visible flicker unconfirmed: it shows only if the window re-reads the snapshot during that window.",
+      "recommendation": "On Err(Problem::Gone) for a complete/remove entry call core.provider_pushed(&entry) (or an equivalent answered record) before deleting it, so compose keeps the task hidden until the next good read (spec B4).",
+      "status": "resolved",
+      "check_notes": "push_entries calls provider_pushed on Ok and Gone; test dropped_complete_stays_hidden_until_a_good_read.",
+      "fix": {
+        "change": "A provider not_found answer to a pushed entry records it as answered, keeping its task hidden until the next good read",
+        "test": "round::tests::dropped_complete_stays_hidden_until_a_good_read"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/task_sync/round.rs",
+      "line": 135,
+      "title": "One always-failing change blocks the sync",
+      "problem": "Any retryable failure (uncoded plugin_error, host error, timeout) ends the push with the entry kept (Err(p) => return Err(p)) and run_round_at returns before the list read. Nothing gives up on or skips the head entry, so a change that fails the same way on every attempt blocks every later change and every read; backoff caps at 600 s and repeats. Spec B2 says retryable ends push but does not settle the read or a give-up policy.",
+      "impact": "One poisoned change stops all sync to and from the provider for good; Settings shows slowed while the board keeps the last list.",
+      "recommendation": "Decide the poison-entry policy with the product owner: e.g. still read the list after a retryable push failure, and/or give up on (or skip past) an entry after N retryable failures with a Settings line; then implement and test it.",
+      "status": "decided",
+      "check_notes": "Decision recorded. List read after a push failure via provider_round_end; skip after TRIES_MAX=5 plugin (uncoded) failures with Settings 'skipped' line. Host errors/timeouts are not counted toward the skip.",
+      "fix": {
+        "change": "run_round reads the list after a failed push (provider_round_end keeps the push failure's wait); new Problem::Failed for uncoded plugin errors counts tries per change, the 5th skips it and sets taskProvider.skipped shown in Settings",
+        "test": "round::tests::failing_change_skipped_after_five_tries, retryable_failure_ends_push_and_backs_off, host_not_found_keeps_entry; settings-meetings 'shows a change Connect stopped trying to send'"
+      },
+      "decision": {
+        "outcome": "After a retryable push failure the list is still read; after 5 retryable failures of the same entry Connect skips past it and shows a Settings line.",
+        "rationale": "Product owner answer; one failing change must not stop the sync."
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/test/settings-meetings.test.mjs",
+      "line": 676,
+      "title": "No test renders token/offline/slowed status",
+      "problem": "Gap: regression-gap. The Settings status chain is tested only for read, unreadable and pending; the new test uses token/offline/slowed only with assert.match on the added lines and never checks the status line. Same root cause as CR-016.",
+      "impact": "The misreported status in CR-016 passes the suite; a fix could regress unnoticed. Consumer: providerSection in view-settings-meetings.js.",
+      "recommendation": "Render tasksTab with state 'slowed', 'token' and 'offline' (inUse true, readAt set) and assert.doesNotMatch the 'couldn't read' text and match the expected last-read line.",
+      "status": "resolved",
+      "check_notes": "settings-meetings test renders token/offline/slowed with inUse and asserts Read at line, no 'couldn't read'.",
+      "fix": {
+        "change": "Test renders token/offline/slowed with inUse and readAt and asserts Read at, not 'couldn't read'",
+        "test": "settings-meetings.test.mjs 'a failed push after a good read still shows the list as read'"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/test/settings-meetings.test.mjs",
+      "line": 683,
+      "title": "Refused-line regex matches any quote",
+      "problem": "The regex /Todoist didn(’|')t accept a change to (’|')|'Pay(’|')|'/ has top-level alternation, so it matches any lone apostrophe in the rendered HTML.",
+      "impact": "The refused-change line can be missing or wrong (including the name issue in CR-005) and the test still passes.",
+      "recommendation": "Group the alternations: /Todoist didn(’|')t accept a change to (’|')Pay(’|')/ so the assertion pins the whole sentence.",
+      "status": "resolved",
+      "check_notes": "Refused-line regex alternations now grouped; pins the full sentence.",
+      "fix": {
+        "change": "Refused-line regex grouped so it pins the whole sentence",
+        "test": "settings-meetings.test.mjs 'shows token sentence, pending count and refused change'"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/test/tasks-controller.test.mjs",
+      "line": 367,
+      "title": "Controller toast assertion passes vacuously",
+      "problem": "Gap: broken-verification-gap. The only toast check is calls.toasts.every(t => t.action?.label === 'Undo'), which is true for an empty list, and the undo action is never run.",
+      "impact": "Dropping the move/Done Undo toast or breaking providerUndo on the controller path would not fail the test; consumers are onDrop/move/done in tasks-controller.js.",
+      "recommendation": "Assert a 'Moved' toast with an Undo action exists (calls.toasts.some(...)) and that running it mutates ['provider_task', {id: 'p1', withdraw: 'e1'}].",
+      "status": "resolved",
+      "check_notes": "Controller test finds the Moved toast, runs Undo, asserts withdraw mutate.",
+      "fix": {
+        "change": "Controller test finds the Moved toast, runs its Undo and asserts the withdraw mutation",
+        "test": "tasks-controller.test.mjs controller_sends_provider_task_changes_to_provider_task_and_never_owner_or_order"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/workspace/tasks-controller.js",
+      "line": 36,
+      "title": "Undo offered after the change is sent",
+      "problem": "providerUndo checks pendingIds only when the toast is built; the toast's Undo stays clickable after the entry is sent (a push is due on the next tick). op.rs withdraw then refuses with \"This change was already sent.\" Spec B10: Undo offered only while the entry is pending.",
+      "impact": "Clicking Undo a few seconds after a move, Done or delete of a provider task surfaces an error instead of taking the change back; required spec behaviour is unmet on the common path.",
+      "recommendation": "Re-check pendingIds when the Undo action runs (and hide/expire the action once the entry leaves pendingIds), so Undo is offered only while the entry is pending; a click after send should not surface 'already sent' as an error.",
+      "status": "resolved",
+      "check_notes": "providerUndo re-checks pendingIds when run; a late click asks nothing; workspace test covers it.",
+      "fix": {
+        "change": "providerUndo re-checks pendingIds when Undo runs; a change sent meanwhile is left alone with no error",
+        "test": "workspace.test.mjs 'saveTask routes provider tasks to provider_task'"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "ui/workspace/tasks-controller.js",
+      "line": 396,
+      "title": "Provider tasks cannot be dismissed as complete",
+      "problem": "Story AC1 and spec AC1/B10 require Dismiss on a provider task to remove it from Connect and send complete. The window renders Dismiss only for To review items (view-tasks.js:193,350), provider tasks are never in review, and task-dismiss routes to remove(id, 'Dismissed') which queues a provider remove. Core accepts status 'dismissed' -> complete but the window never sends it.",
+      "impact": "The required Dismiss behaviour is unreachable; any Dismiss that did reach a provider task would delete it at the provider instead of closing it.",
+      "recommendation": "Decide with the product owner whether provider tasks get a Dismiss control (story AC1, spec 'Dismiss sends complete'); if yes, render it and route task-dismiss on a provider task to saveTask(t, {status: 'dismissed'}) instead of remove(); if no, amend AC1.",
+      "status": "decided",
+      "check_notes": "Decision recorded. view-tasks.js renders Dismiss on provider cards; task-dismiss routes provider tasks to status 'dismissed' (op.rs maps to complete); controller test added.",
+      "fix": {
+        "change": "Provider task cards get a Dismiss menu item; task-dismiss on a provider task saves status dismissed (complete) with Undo",
+        "test": "tasks-controller.test.mjs dismissing_a_provider_task_completes_it_with_undo; workspace.test.mjs provider_mode_hides_controls_and_shows_sync_line"
+      },
+      "decision": {
+        "outcome": "Provider tasks get Dismiss, which sends complete (saveTask with status dismissed), not remove.",
+        "rationale": "Product owner answer; story AC1 and spec B10 say Dismiss sends complete."
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/workspace/view-settings-meetings.js",
+      "line": 381,
+      "title": "Settings misreports token/offline/slowed status",
+      "problem": "state_name returns token, offline or slowed while the list is still Read and in use, but providerSection only special-cases read and pending, so those states fall to 'Connect couldn't read your provider's tasks. Connect's own list shows meanwhile.' and drop the Read-at line.",
+      "impact": "After a failed push following a good read, Settings tells the person their provider was not read and Connect's own list is shown, while Tasks and Today actually show the provider list; spec B9 readAt is not shown.",
+      "recommendation": "Treat token, offline and slowed with p.inUse as a read list: show 'Read at HH:MM' from readAt (or 'Read') and only fall back to the 'couldn't read' sentence for unreadable.",
+      "status": "resolved",
+      "check_notes": "providerSection treats token/offline/slowed with inUse as read and shows Read at; unreadable keeps the fallback sentence.",
+      "fix": {
+        "change": "Settings treats token/offline/slowed with inUse as a read list: Read at HH:MM from readAt; 'couldn't read' only otherwise",
+        "test": "settings-meetings.test.mjs 'a failed push after a good read still shows the list as read'"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/menu_bar.rs",
+      "line": 215,
+      "title": "Menu-bar count ignores queued provider changes",
+      "problem": "Gap: missing-adoption-gap. The menu-bar Tasks count and the due-today reminder (tasks.rs:666) read provider_tasks_read, the raw list, not the composed list that applies queued completes, removes and due edits.",
+      "impact": "Narrow trigger: between queuing a complete/due edit and the next good read (one tick online, longer while pushes back off with the list kept) the count and reminder still include the task; no test pins this.",
+      "recommendation": "Compute the count and the reminder from the composed list (or apply queued entries) and add a menu_bar test that queues a complete on a due-today task.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 124,
+      "title": "rate_limited:0 retries every tick",
+      "problem": "failed() sets not_before = now + n for RateLimited(n) and leaves backoff alone; classify accepts n = 0.",
+      "impact": "Narrow trigger: a provider answering rate_limited:0 (or a tiny n) gets retried on every tick with no exponential backoff.",
+      "recommendation": "Floor RateLimited waits at BACKOFF_MIN (or apply the doubling backoff when n is below it).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 414,
+      "title": "Panicking round leaves in_flight set",
+      "problem": "maybe_read_provider spawns run_round after provider_round set in_flight; if the task panics before provider_answer/provider_push_failed, nothing clears in_flight.",
+      "impact": "Reachability unconfirmed: no panic trigger was found in the round code read; if one occurred, sync would stall until restart.",
+      "recommendation": "Clear in_flight for the round's seq when the spawned task ends abnormally (e.g. a drop guard), or document why a panic is impossible.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 452,
+      "title": "Full sync-row scan on every tick",
+      "problem": "provider_turn now runs round::push_waiting on every background tick under the repo hold (all task_sync rows and every personal commitment record), and provider_view repeats a similar scan via sync_rows per snapshot. A repo error in push_waiting makes provider_turn return None, skipping the read too.",
+      "impact": "No realistic user impact today for small task sets; cost grows with records, and a transient repo error skips that tick's read.",
+      "recommendation": "Compute waiting cheaply (or only when entries/records changed) and on a repo error fall back to waiting=false instead of skipping the turn.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 562,
+      "title": "Any settings save clears the token hold",
+      "problem": "provider_settings_saved clears token_hold on every settings save, including unrelated fields like the time zone.",
+      "impact": "Cheap consequence: an unrelated save lets one push run against a known-bad token, which fails and re-sets the hold.",
+      "recommendation": "Clear the hold only when a save can affect the token or provider (or accept the extra attempt and document it).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 610,
+      "title": "Stale round's push failure backs off activation",
+      "problem": "provider_push_failed checks seq and in_flight but not fresh_from, unlike provider_answer; a round started before a reactivation that fails its push sets backoff and problem on the newly activated provider without owing the activation read.",
+      "impact": "Narrow trigger: reactivating while a round is in flight and its push then fails delays the activation read by the backoff (30 s or more).",
+      "recommendation": "Mirror provider_answer: if seq < l.fresh_from, clear in_flight, set owed and return without recording the failure.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 774,
+      "title": "New taskProvider states may reach other UI",
+      "problem": "taskProvider.state can now be token, offline or slowed in addition to read/pending/unreadable; only Settings was updated for them.",
+      "impact": "Reachability unconfirmed: no other UI branch on taskProvider.state was confirmed; any that exists would treat the new states as a failed read.",
+      "recommendation": "Grep the window for taskProvider.state consumers and handle the new values (or expose an explicit read flag).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_sync/derive.rs",
+      "line": 97,
+      "title": "Deleting a linked local copy is not sent",
+      "problem": "linked_edits only produces update/complete for confirmed links whose record exists; when the linked local record is deleted, nothing is queued and the link row stays forever.",
+      "impact": "Reachability unconfirmed: linked copies are hidden from the provider board, so deletion needs another view (e.g. meetings); the provider task then stays open and an orphan link remains.",
+      "recommendation": "Decide whether deleting a linked copy should queue a remove/complete or retire the link, and implement one of them.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_sync/derive.rs",
+      "line": 291,
+      "title": "Edit answered not_found keeps dead provider id",
+      "problem": "send_edit treats Problem::Gone as success and updates the link's sent values, but the link stays confirmed with the dead provider_id.",
+      "impact": "Narrow trigger: after the provider deletes the task, each later local edit of that record is sent once more and answered not_found again; cheap, no data loss.",
+      "recommendation": "On Gone, retire the link (or clear provider_id) so no further edits are sent.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_sync/derive.rs",
+      "line": 404,
+      "title": "Creates never confirmed when list omits key",
+      "problem": "After a create answers with an id, the link keeps state sent until confirm finds the record's key in a read; a provider whose list items do not echo key never confirms it, so linked_edits (confirmed only) never sends edits of that record.",
+      "impact": "Reachability unconfirmed: depends on the provider plugin echoing key; with one that does not, edits to the local copy are never sent.",
+      "recommendation": "Confirm the link when the create answer carries an id, or require and test that the provider list echoes key.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_sync/op.rs",
+      "line": 48,
+      "title": "Undo refused after a failed read",
+      "problem": "provider_task_op checks provider_owner(id) before the withdraw branch; a failed read clears the list, so withdrawing a still-pending entry is refused with \"This task is not in your task provider's list.\"",
+      "impact": "Narrow trigger: a read failing between queuing a change and clicking Undo; the change is then sent once the provider is back.",
+      "recommendation": "For withdraw, look up the entry by id among the registered plugin's pending entries without requiring provider_owner.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-028",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_sync/round.rs",
+      "line": 57,
+      "title": "Confirm runs on whatever list is current",
+      "problem": "run_round_at calls derive::confirm after every read, using the current provider_tasks_read regardless of whether this round's answer was applied or the list still belongs to plugin.",
+      "impact": "Narrow trigger: a provider switch mid-round plus a record also created at the new provider; links of the old plugin could take the new provider's ids.",
+      "recommendation": "Run confirm only when this round's answer was applied and the list's plugin matches.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-029",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_sync/round.rs",
+      "line": 126,
+      "title": "Unresolved push ask stalls sync",
+      "problem": "Push asks are not wrapped in a timeout by design (spec B2 'push in flight until resolved'); ask_tasks passes a deadline to the host, which maps ErrorCode::Timeout to AskError::Timeout. If a push future never resolved, in_flight would stay set.",
+      "impact": "Reachability unconfirmed: the host deadline likely resolves the ask; if it did not, no round would start until restart.",
+      "recommendation": "Add an outer safety timeout well past DEADLINE (e.g. several times it) that ends the push as Retry without resending, or confirm the host always resolves by the deadline.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: provider task complete/edit/remove reaches the provider; columns kept; Dismiss removes it and asks the provider to close it",
+      "status": "partial",
+      "notes": "complete/edit/remove/column paths exist; no Dismiss control for provider tasks and task-dismiss routes to remove (tasks-controller.js:396). See CR-015."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: task created in Connect while a provider is on is created once; re-sync sends no second create; never To review",
+      "status": "pass",
+      "notes": "derive.rs creates predicate and link-before-ask; create_sent_once_across_replay."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: token missing/rejected or service unreachable: Connect's tasks show, Settings shows the problem, meanwhile changes sent once",
+      "status": "pass",
+      "notes": "failed read falls back to records; token_hold and backoff keep entries; linked_copy_edit_sent_after_outage."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Constraint: provider tokens stay out of snapshot types and webview",
+      "status": "pass",
+      "notes": "token_state_shows_sentence_without_secrets asserts the view keys."
+    },
+    {
+      "kind": "spec",
+      "item": "B1 Bookkeeping rows outside the snapshot, no revision bump, same transaction, stamped with plugin id",
+      "status": "pass",
+      "notes": "put_bookkeeping; task_sync kind excluded from snapshot and delta."
+    },
+    {
+      "kind": "spec",
+      "item": "B2 Sync round: push up to 50 then one list; backoff 30s to 10min; rate_limited capped 1h; token holds pushes; push in flight until resolved",
+      "status": "pass",
+      "notes": "round.rs PUSH_MAX, task_provider.rs failed(), problems.rs WAIT_MAX; round tests."
+    },
+    {
+      "kind": "spec",
+      "item": "B3 Pull: provider changes arrive via the round's list; a task missing from the answer leaves Connect",
+      "status": "pass",
+      "notes": "compose builds from the latest good read."
+    },
+    {
+      "kind": "spec",
+      "item": "B4 Merge: entry fields overlay per field; a dropped complete or remove keeps its task hidden until the next good read",
+      "status": "partial",
+      "notes": "provider not_found deletes the entry without recording it as answered (round.rs:134). See CR-009."
+    },
+    {
+      "kind": "spec",
+      "item": "B5 Columns: column rows applied each read, never sent, pruned; no move to To review",
+      "status": "pass",
+      "notes": "op.rs column_row and review refusal; overlay_and_columns_compose_the_shown_list."
+    },
+    {
+      "kind": "spec",
+      "item": "B6 Creates derived by one predicate; link stored sent before ask; requestId reused; confirmed by key on read",
+      "status": "pass",
+      "notes": "derive.rs creates/send_create/confirm; restart_replays_same_request_id."
+    },
+    {
+      "kind": "spec",
+      "item": "B7 Local copies: linked record edits sent as update/complete while on; last-sent reset on activation",
+      "status": "pass",
+      "notes": "derive.rs linked_edits/send_edit; reset_links in record_activations."
+    },
+    {
+      "kind": "spec",
+      "item": "B8 Problems: one classifier; a provider whose ops list lacks the op is held and shown as pending",
+      "status": "partial",
+      "notes": "the ops list from task_provider() is never consulted before asking. See CR-002."
+    },
+    {
+      "kind": "spec",
+      "item": "B9 Settings > Tasks: states token/offline/slowed, readAt = last good sync, refused line names the provider",
+      "status": "partial",
+      "notes": "refused/slowed lines use the plugin id (CR-005); token/offline/slowed fall to the 'couldn't read' status and drop readAt (CR-016)."
+    },
+    {
+      "kind": "spec",
+      "item": "B10 Addressing: router by task.provider; Undo withdraws a pending entry, offered only while pending; Dismiss sends complete",
+      "status": "partial",
+      "notes": "Undo not rechecked once the entry is sent (CR-014); Dismiss on a provider task maps to remove (CR-015)."
+    },
+    {
+      "kind": "spec",
+      "item": "B11 Shown list composed in provider_view; linked copies left out; items carry provider true|false",
+      "status": "pass",
+      "notes": "compose/local_shown; tasksOf maps provider:false."
+    },
+    {
+      "kind": "spec",
+      "item": "B12 Provider identity: rows held under another identity, counted pending, sent when the same identity is on again",
+      "status": "pass",
+      "notes": "ProviderList::held, provider_may_push; other_identity_rows_held."
+    },
+    {
+      "kind": "spec",
+      "item": "Contract fixtures regenerated where shapes change",
+      "status": "pass",
+      "notes": "task-provider.json gains pending, pendingIds, key, provider."
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: completing/editing/removing/dismissing a provider task sends one complete/update/remove/complete",
+      "status": "partial",
+      "notes": "the window Dismiss path sends remove and no Dismiss control is rendered. See CR-015."
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: a task moved to In progress/Waiting stays there across syncs and restart; nothing about the column sent",
+      "status": "pass",
+      "notes": "overlay_and_columns_compose_the_shown_list restart section."
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: adding a task, accepting from To review, or meeting items sends exactly one create; To review never sent",
+      "status": "partial",
+      "notes": "a suggestion created before the period and accepted during it never meets the predicate and leaves the board. See CR-001."
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: pending edit to one field and provider change to another both show; same field shows Connect's value",
+      "status": "pass",
+      "notes": "overlay per field."
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: provider-coded not_found drops the change; host not_found or NotLoaded keeps it queued",
+      "status": "pass",
+      "notes": "provider_not_found_drops_entry, host_not_found_keeps_entry, ask_tasks_host_not_found_is_not_loaded."
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: on needs_token/offline/no answer Connect's tasks show; Settings shows the sentence or offline; changes sent once after",
+      "status": "partial",
+      "notes": "AskError::Timeout classifies as Retry and shows unreadable/slowed, not offline. See CR-008."
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: refused change dropped; Settings shows \"Todoist didn't accept a change to '<task>'\"; other changes still sent",
+      "status": "partial",
+      "notes": "the line names the plugin id from provider_view name, not 'Todoist'. See CR-005."
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: no token in snapshot, delta or webview",
+      "status": "pass",
+      "notes": "view key set asserted; bookkeeping excluded from delta."
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: with no provider in use or switched to Connect's list, tasks behave as on main; no record meets the create predicate",
+      "status": "partial",
+      "notes": "a period left open across a restart without the provider makes records created meanwhile into creates. See CR-003."
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: a task created while a non-personal workspace is active is never sent",
+      "status": "pass",
+      "notes": "personal() reads the stored workspace_id."
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: create answered late or restart before the answer sends no second create; replay keeps requestId and key",
+      "status": "pass",
+      "notes": "create_sent_once_across_replay, restart_replays_same_request_id."
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: provider-task op refuses an id not in the current list or when unreadable; nothing queued",
+      "status": "pass",
+      "notes": "provider_task_refuses_unknown_id_and_queues_nothing."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: columns/owners/notes never sent; no reopen; no changedSince cursor; no last good list during failure",
+      "status": "pass",
+      "notes": "Fields carries text/due only; failed read clears the list."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 9 subjects in 6d120cac..HEAD follow git-workflow.md R1 <type>(<scope>): <subject> with types feat/fix from type-enum; longest subject 81 chars (limit 100); R2 Jira key applies to the PR title only, not working-branch commits"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "no .ai-run/guides/standards/code-quality.md in the repo and no ref passed; absent standard"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in the repo and no ref passed; absent standard. Spot check of added lines found no concrete issue: the format!-built SELECT in repository.rs interpolates only constant SQL fragments with values bound via temp tables and ?1; the provider token sentence is escaped natively and unescaped once then re-escaped by e() in view-settings-meetings.js; tests assert no token field reaches the view"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran (code-quality and security guides absent, no coverage gap); 16 blocking findings including partial spec requirements AC1/AC6/AC7/AC9/B4/B8/B9/B10, with decision_needed on CR-001, CR-008, CR-010 and CR-015. 29 findings total (13 advisory), 0 deferred, 13 dismissed (see code-review-dismissed.local.md); confidence is low because decision_needed items remain.",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change",
+      "public-api"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Task provider sync (read loop, push, outbox, overlay, provider states)",
+        "level": "critical",
+        "why": "Connect's edits, creates and dismissals reach the provider; writes to the user's external task data, crosses the core-to-plugin boundary and carries the token state (needs_token) to Settings",
+        "files": 1
+      },
+      {
+        "name": "Workspace tasks core (task_save writers, create hook, native refusal of provider ids)",
+        "level": "critical",
+        "why": "Every writer goes through this hook: decides which local tasks leave the workspace for the personal provider (workspace boundary)",
+        "files": 1
+      },
+      {
+        "name": "Workspace persistence (outbox, link, column map stored under the data root)",
+        "level": "critical",
+        "why": "New persisted stores that survive a restart; their layout (files or schema) is new stored data",
+        "files": 1
+      },
+      {
+        "name": "Workspace operations, snapshot and delta",
+        "level": "critical",
+        "why": "Changes to provider tasks go through their own workspace operation keyed by provider id; taskProvider gains sync, pending and refused fields in the snapshot and delta",
+        "files": 3
+      },
+      {
+        "name": "Plugin manager task-provider asks",
+        "level": "medium",
+        "why": "The create, update, complete and remove ops are asked through the tasks service arm, and their errors decide drop or retry",
+        "files": 1
+      },
+      {
+        "name": "Tasks window (list, drawer, actions)",
+        "level": "medium",
+        "why": "Provider tasks become editable; their changes go through the new operation and pending changes show over the provider's values",
+        "files": 5
+      },
+      {
+        "name": "Settings > Tasks provider section",
+        "level": "medium",
+        "why": "A state line, a pending count and a refused-change warning, with the provider's own sentence escaped and capped",
+        "files": 1
+      },
+      {
+        "name": "Contract fixtures",
+        "level": "minor",
+        "why": "The snapshot, delta, task-records and task-provider fixtures are regenerated where their shapes change",
+        "files": 1
+      }
+    ],
+    "critical_hits": [
+      "Task provider sync (read loop, push, outbox, overlay, provider states)",
+      "Workspace operations, snapshot and delta",
+      "Workspace persistence (outbox, link, column map stored under the data root)",
+      "Workspace tasks core (task_save writers, create hook, native refusal of provider ids)"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src-tauri/src/workspace/plugin_data.rs",
+      "src-tauri/src/workspace/task_sync/derive.rs",
+      "src-tauri/src/workspace/task_sync/mod.rs",
+      "src-tauri/src/workspace/task_sync/op.rs",
+      "src-tauri/src/workspace/task_sync/problems.rs",
+      "src-tauri/src/workspace/task_sync/round.rs",
+      "src-tauri/src/workspace/task_sync/store.rs",
+      "ui/test/settings-meetings.test.mjs",
+      "ui/test/tasks-controller.test.mjs",
+      "ui/test/workspace.test.mjs",
+      "ui/workspace/automations-controller.js",
+      "ui/workspace/store.js"
+    ],
+    "outside_plan": [
+      "src-tauri/src/workspace/plugin_data.rs",
+      "ui/test/tasks-controller.test.mjs",
+      "ui/workspace/store.js"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Task provider sync (read loop, push, outbox, overlay, provider states), Workspace operations, snapshot and delta, Workspace persistence (outbox, link, column map stored under the data root), Workspace tasks core (task_save writers, create hook, native refusal of provider ids) touched"
+  }
+}

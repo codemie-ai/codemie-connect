@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "generated": "2026-12-18T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 26,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 25,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "A new subsystem (workspace task_sync with five modules: problems, store, op, round, derive) was added. It is wired into workspace Core (new ProviderTask operation, provider_settings_saved hook), the repository (put_bookkeeping, new task_sync record kind excluded from scope and delta queries), the plugin manager (mapping host not_found to NotLoaded) and the UI tasks controller, views, store and Settings > Tasks. That is 4+ components across several subsystems, with new abstractions (the queued op store and the sync round)." },
+    { "dimension": "requirements_clarity", "reason": "Review turned up 29 findings, and 4 of them were product decisions left open in the story. Design questions were still unresolved during implementation, which is L-level rework risk." },
+    { "dimension": "technical_risk", "reason": "Two-way sync is new here. Queued changes are pushed with backoff before reading, derived creates and linked-copy edits are sent to the provider, and the shown list is composed from provider state and the queue. The existing read-only task_provider path is the closest pattern, but it has no write, retry or convergence path. The acceptance cases list edge states (offline, refused, token missing, pending, undo after done) that the existing test templates did not cover. 16 blocking review findings confirm the risk." },
+    { "dimension": "file_change_estimate", "reason": "25 files changed (~4,000 lines). 6 files are new (task_sync/mod, problems, store, op, round, derive); about 19 were modified across src-tauri/src/workspace, src-tauri/src/plugins, ui/workspace, ui/test and the contract fixtures. That is in the 16+ band." },
+    { "dimension": "affected_layers", "reason": "Every layer is touched. UI: tasks-controller, view-tasks, view-settings-meetings, store. API/operation: the ProviderTask operation and the contract fixture. Service: task_sync round, derive and op. Persistence: bookkeeping rows and a new record kind, with no schema migration. External: the Todoist provider reached through the plugin host's tasks ask." },
+    { "dimension": "total", "reason": "26 is the top of the L band, and Component Scope and Technical Risk are both XL, so the borderline rule (26->27) leans toward XL. The score was kept at 26 because each dimension was scored on its own and was not raised to cross into XL (G1). The work shipped as one coupled capability in one repo, and 14/14 verification scenarios passed. Calibration: the bundled L example epmcdme-10401 (22, 8 files, established provider pattern) is consistent; this change sits higher in the band because of its file count and new sync machinery. Initial assessment was L 21; the actual result is L 26 (+5), driven by file count, Technical Risk and Component Scope." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: the acceptance cases list edge and error states (offline, refused, token, pending, undo), and no existing test template covered that defensive pattern",
+    "Component Scope: affects multiple workflows (task save, Settings save, snapshot/delta, plugin ask). Already XL from subsystem count, so no further bump"
+  ],
+  "split_recommendation": null
+}

@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "task": "Make Connect's task list two-way with the task provider: an outbox for Connect edits, creates and dismissals, a sync job with per-field merge and column retention, and missing-token, rejected-token and offline provider states shown in Settings.",
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 21,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Several new pieces that main does not have: an outbox, a task_sync job, a three-way per-field merge against a stored remote base, handled-entry tracking and a provider state machine (Local, Ready, Syncing, Offline, RateLimited, NeedsToken), plus changes to the tasks core (task_save, task_delete) and Settings > Tasks. Prior art exists only on the drifted feat/workspace-next branch." },
+    { "dimension": "technical_risk", "reason": "The base score is M because a reference design exists on feat/workspace-next, but none of it is on main. It is bumped twice. First, token missing or rejected handling has no pattern on main, and secrets must stay under the private root and out of the snapshot. Second, the ACs list edge cases (no duplicate create, outbox replay after offline, column retention, provider-deleted wins) and main has no test template for them. The work writes to the user's external task data, so a lost edit or a duplicate is visible to the user." },
+    { "dimension": "file_change_estimate", "reason": "About 4-6 new Rust modules (sync, outbox, merge, handled, a fake provider) plus about 6-8 changed files (tasks.rs, workspace mod and command wiring, tasks-controller.js, the Settings > Tasks UI, task-records.json, task-delete.json and settings contract fixtures, browser checks), across the src-tauri workspace, ui and fixtures directories. This sits on the L/XL edge; scored L." },
+    { "dimension": "affected_layers", "reason": "UI (Settings state, Tasks actions), Service (workspace tasks core and sync job), Persistence (outbox and remote-base cache under the data root) and External (provider ops through the tasks. service arm)." },
+    { "dimension": "requirements_clarity", "reason": "Three concrete ACs, decisions D9 and D10 settled and no open questions, so S. Calibration: the bundled L example (epmcdme-10401, 22) agrees on the band. The total of 21 is one point above the M/L boundary, and the borderline rule leans higher because Technical Risk is XL." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: the closest pattern (feat/workspace-next, reference only) is not on main and does not cover token secret handling or provider-state reporting within main's private-root rules (security-pattern gap).",
+    "Technical Risk bumped from L to XL: the ACs list edge and error cases (duplicate-create prevention, offline/token replay without loss, column retention) and main has no test template for them.",
+    "Component Scope bumped from L to XL: the work affects several workflows (manual task edits, meeting action-item creation, Today/Tasks views, Settings)."
+  ],
+  "split_recommendation": null
+}
