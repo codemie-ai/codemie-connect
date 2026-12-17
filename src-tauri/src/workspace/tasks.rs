@@ -66,6 +66,8 @@ const REMINDER_ID: &str = "due-today";
 const DUE_YEAR_MIN: i32 = 2000;
 /// The local hour of the daily "due today" reminder.
 const REMIND_HOUR: u32 = 9;
+/// Until this hour a provider's list not read yet holds the reminder back.
+const REMIND_WAIT_UNTIL: u32 = 12;
 
 const TEXT_MESSAGE: &str = "Write what needs doing (up to 2,000 characters).";
 
@@ -633,6 +635,10 @@ pub(crate) fn due_today_reminders(core: &Core, now: i64) -> Result<()> {
     }
     let day = local.date_naive();
     let today = day.format("%Y-%m-%d").to_string();
+    // A provider's list not read yet: wait for it until noon, then go on with Connect's own.
+    if local.hour() < REMIND_WAIT_UNTIL && core.provider_awaiting_first_read() {
+        return Ok(());
+    }
     // The first round at or after 09:00 decides the day, whether or not anything is due: a task
     // made due today later (at 15:00, say) brings no notification about itself.
     let decided = r
@@ -657,26 +663,32 @@ pub(crate) fn due_today_reminders(core: &Core, now: i64) -> Result<()> {
         .and_then(|id| r.connection(id).ok())
         .map(|c| core.me_alias(&c, &s.meetings))
         .unwrap_or_default();
-    let mut due: Vec<Record> = r
-        .local_records(PERSONAL, KIND)?
+    let bodies: Vec<Value> = match core.provider_tasks() {
+        Some(list) => list,
+        None => {
+            let mut local = r.local_records(PERSONAL, KIND)?;
+            local.sort_by(by_order);
+            local.into_iter().map(|t| t.data).collect()
+        }
+    };
+    let due: Vec<Value> = bodies
         .into_iter()
         .filter(|t| {
-            OPEN.contains(&status_of(&t.data))
-                && t.data["due"].as_str() == Some(today.as_str())
-                && is_mine(&t.data, &me)
+            OPEN.contains(&status_of(t))
+                && t["due"].as_str() == Some(today.as_str())
+                && is_mine(t, &me)
         })
         .collect();
     if due.is_empty() {
         return Ok(());
     }
-    due.sort_by(by_order);
     let n = due.len();
     let title = if n == 1 {
         "1 task due today".to_string()
     } else {
         format!("{n} tasks due today")
     };
-    let names: Vec<&str> = due.iter().filter_map(|t| t.data["text"].as_str()).collect();
+    let names: Vec<&str> = due.iter().filter_map(|t| t["text"].as_str()).collect();
     let body = if names.len() > 3 {
         format!("{} and {} more", names[..3].join(" · "), names.len() - 3)
     } else {
@@ -1627,6 +1639,100 @@ mod tests {
             .unwrap()
             .record(KIND, "p1", None, Some("personal"))
             .is_ok()
+    }
+
+    const NINE: i64 = 1_794_985_200; // 09:00 on 2026-11-18 in Kyiv
+    const TODAY: &str = "2026-11-18";
+
+    fn choose_provider(core: &Arc<Core>) {
+        use crate::workspace::task_provider::tests::Fake;
+        core.set_plugin_caller(Fake::new("todo"));
+        let mut r = core.repo().unwrap();
+        let mut s = r.settings().unwrap();
+        s.meetings.task_list = "provider".into();
+        r.settings_update(&s).unwrap();
+    }
+
+    fn due_list() -> Value {
+        json!([
+            {"id": "a", "text": "Mine", "due": TODAY},
+            {"id": "b", "text": "No owner", "due": TODAY, "owner": null},
+            {"id": "c", "text": "Later", "due": "2026-11-19"},
+        ])
+    }
+
+    fn reminders(core: &Core) -> Vec<Job> {
+        core.repo()
+            .unwrap()
+            .jobs()
+            .unwrap()
+            .into_iter()
+            .filter(|j| j.key.starts_with("tasks_due:"))
+            .collect()
+    }
+
+    fn decided(core: &Core) -> bool {
+        core.repo()
+            .unwrap()
+            .record(REMINDER_KIND, REMINDER_ID, None, Some(PERSONAL))
+            .is_ok()
+    }
+
+    #[tokio::test]
+    async fn reminder_counts_provider_tasks_due_today_including_no_owner() {
+        use crate::workspace::task_provider::tests::read;
+        let e = env();
+        choose_provider(&e.core);
+        read(&e.core, 0, NINE, Ok(due_list()));
+        due_today_reminders(&e.core, NINE).unwrap();
+        let queued = reminders(&e.core);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].payload["title"], "2 tasks due today");
+        assert_eq!(queued[0].payload["body"], "Mine · No owner");
+    }
+
+    #[tokio::test]
+    async fn reminder_waits_for_first_read_before_noon() {
+        let e = env();
+        choose_provider(&e.core);
+        let (seq, _) = e.core.provider_round(0, NINE + 1800).unwrap();
+        due_today_reminders(&e.core, NINE + 1800).unwrap();
+        assert!(reminders(&e.core).is_empty());
+        assert!(!decided(&e.core), "no day is decided while waiting");
+        e.core.provider_answer(seq, Ok(due_list()), NINE + 3600);
+        due_today_reminders(&e.core, NINE + 3600).unwrap();
+        assert_eq!(reminders(&e.core)[0].payload["title"], "2 tasks due today");
+    }
+
+    #[tokio::test]
+    async fn reminder_uses_connect_after_noon_without_read() {
+        let e = env();
+        choose_provider(&e.core);
+        e.core.provider_round(0, NINE).unwrap();
+        save(
+            &e.core,
+            json!({"id": "l1", "text": "Local", "owner": "You", "due": TODAY}),
+            NOW,
+        )
+        .unwrap();
+        due_today_reminders(&e.core, NINE + 3 * 3600).unwrap();
+        let queued = reminders(&e.core);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].payload["title"], "1 task due today");
+        assert_eq!(queued[0].payload["body"], "Local");
+    }
+
+    #[tokio::test]
+    async fn reminder_unchanged_without_provider() {
+        let e = env();
+        save(
+            &e.core,
+            json!({"id": "l1", "text": "Local", "owner": "You", "due": TODAY}),
+            NOW,
+        )
+        .unwrap();
+        due_today_reminders(&e.core, NINE).unwrap();
+        assert_eq!(reminders(&e.core)[0].payload["title"], "1 task due today");
     }
 
     #[tokio::test]
