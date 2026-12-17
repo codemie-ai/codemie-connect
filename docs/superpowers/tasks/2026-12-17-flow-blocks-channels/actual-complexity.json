@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 24,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 28,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the automations rules (new ChannelSelector with catalog resolution and legacy entry deserialization), run/engine/chats reader with read cuts, coverage and describe, the Graph client, the changes feed, workspace models and prompts, plus the UI automations controller, a channel picker module with catalog refresh, the automations and reports views and the twin model. That is 4+ components across several subsystems, with new abstractions." },
+    { "dimension": "technical_risk", "reason": "Automations, Graph reads and contract fixtures already have patterns to follow. New work: read cuts across chats and channels, refused channel access handling (a permission-refusal path), approval-only channel flows, and backward-compatible deserialization of legacy channel entries. There is no exact precedent for these, and persisted-record compatibility makes rollback harder. Scored L." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat reports 28 files changed, +4038/-237 lines, across src-tauri/src/workspace, ui/workspace and ui/test (including 3 contract fixtures, one new: automation-run-read-cuts.json). 16 or more files maps to XXL." },
+    { "dimension": "affected_layers", "reason": "The change runs through UI (views, picker, controller), API (workspace_request contract fixtures changed), Service (automations engine/run/rules), Persistence (automation record shape with legacy entry compatibility, changes feed) and External (Microsoft Graph channel catalog and reads). That is full stack plus an integration layer, so XL." },
+    { "dimension": "calibration", "reason": "Compared with the bundled XL example (integrate-new-cloud-service, 27). That example scores XL because of heavyweight new dependencies and a new external system. This change adds no dependencies and extends an existing Graph integration, so it stays in L despite the larger file count." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: refused channel access handles an authorization-refusal path, and legacy persisted entries must keep working (no exact precedent)",
+    "Component Scope bumped from L to XL: affects multiple automation workflows (Inbox reply triggers, scheduled readers, approval-only flows) and the Graph integration"
+  ],
+  "split_recommendation": null
+}

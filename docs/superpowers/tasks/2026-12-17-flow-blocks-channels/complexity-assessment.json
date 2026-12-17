@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "Add channel blocks to Connect workflows: Inbox replies to channel posts via channel_reply, channels matched by name pattern with catalog refresh, and a capped full read of chosen channels/chats over a period.",
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 21,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Three blocks touch the Inbox reply path (app.js prepareReply), Graph sync and channel catalog discovery (watched_channels_for_connection, discover_channels_when_due), the automation record model and validation (Trigger channel patterns, new ReadSet item), the run-time reads (context SECTIONS, a channel counterpart to automations/chats.rs) and the step editor plus builder schema (view-automations, describe.rs). Several components across UI, engine and sync, but each rides an existing abstraction." },
+    { "dimension": "technical_risk", "reason": "Closest patterns: actions.rs channel_reply (C1 is wiring), rules.rs channel_matches already matching names, and automations/chats.rs for a paged Graph read. New ground: periodic catalog refresh (today only on missing catalog), full-history paging of channel posts and replies beyond the 25/25 sync cache with a per-run cap and cut-point reporting, and a consent-refused path (AC22) for the opt-in channels capability. AC enumerates edge cases (cap reached, consent refused); existing Graph fakes and the joinedTeams 403 fallback test give a template, so no further bump. Background Claude slot load is unchanged since reads are deterministic." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 11-13 modified (app.js, workspace-e2e.mjs fake, graph.rs, rules.rs, context.rs, run.rs, coverage.rs, describe.rs, view-automations.js, automations-controller.js, plus contract fixtures automation*.json and automation-describe.json) and 1-2 new (channel read module, tests) across src-tauri workspace/automations, ui/workspace and ui/test." },
+    { "dimension": "affected_layers", "reason": "UI (Inbox, editor), Service (workflow engine and reads), persistence (serialized automation record shape and catalog record, contract fixtures; additive serde defaults, no migration) and External (Microsoft Graph channel and chat APIs)." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
