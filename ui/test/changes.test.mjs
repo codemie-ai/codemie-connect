@@ -53,3 +53,11 @@ test('a job written in the same second as older ones comes before them, as the n
   const next = applyChanges(before, { ...fixture.delta, jobs: [job('new', 'blocked')], removedJobs: [], jobsAll: false });
   assert.deepEqual(next.snapshot.jobs.map(j => j.id), ['new', 'older', 'oldest']);
 });
+
+test('taskProvider is replaced whole, and null clears it', () => {
+  const view = { plugin: 'todo', name: 'todo', state: 'read', inUse: true, tasks: [{ id: 'p1' }] };
+  const set = applyChanges(fixture.before, { ...fixture.delta, taskProvider: view });
+  assert.deepEqual(set.snapshot.taskProvider, view);
+  const cleared = applyChanges(set, { ...fixture.delta, taskProvider: null });
+  assert.equal(cleared.snapshot.taskProvider, null);
+});

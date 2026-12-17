@@ -860,6 +860,7 @@ impl Repository {
                 meetings_watch: super::meetings::watch::shown(self, scope.visible.as_ref()),
                 features: Vec::new(),
                 recorder: Default::default(),
+                task_provider: Value::Null,
             },
             hash,
         ))

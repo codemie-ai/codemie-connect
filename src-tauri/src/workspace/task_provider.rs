@@ -341,7 +341,7 @@ impl Core {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::workspace::ai::tests::{mutation, ready};
     use crate::workspace::models::Operation;
@@ -356,9 +356,18 @@ mod tests {
     const MOSCOW: chrono_tz::Tz = chrono_tz::Europe::Moscow;
 
     /// A plugin host with one task provider (or none) whose `list` never answers by itself.
-    struct Fake {
+    pub(in crate::workspace) struct Fake {
         provider: Mutex<Option<String>>,
         asks: AtomicUsize,
+    }
+
+    impl Fake {
+        pub(in crate::workspace) fn new(provider: &str) -> Arc<Fake> {
+            Arc::new(Fake {
+                provider: Mutex::new(Some(provider.into())),
+                asks: AtomicUsize::new(0),
+            })
+        }
     }
 
     impl PluginCaller for Fake {
@@ -415,7 +424,7 @@ mod tests {
         core.request(req).await.unwrap();
     }
 
-    fn items(n: usize) -> Value {
+    pub(in crate::workspace) fn items(n: usize) -> Value {
         Value::Array(
             (0..n)
                 .map(|i| json!({"id": format!("t{i}"), "text": format!("Task {i}")}))
@@ -432,7 +441,12 @@ mod tests {
     }
 
     /// Starts a read at `ticks` and answers it.
-    fn read(core: &Core, ticks: u64, now: i64, answer: Result<Value, AskError>) {
+    pub(in crate::workspace) fn read(
+        core: &Core,
+        ticks: u64,
+        now: i64,
+        answer: Result<Value, AskError>,
+    ) {
         let (seq, _) = core.provider_round(ticks, now).expect("a read starts");
         core.provider_answer(seq, answer, now);
     }

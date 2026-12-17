@@ -363,6 +363,7 @@
         "theme": "system",
         "timeZone": "UTC"
       },
+      "taskProvider": null,
       "workspaces": [
         {
           "accessRevision": 1,
@@ -731,6 +732,7 @@
         "theme": "system",
         "timeZone": "UTC"
       },
+      "taskProvider": null,
       "workspaces": [
         {
           "accessRevision": 1,
@@ -1127,6 +1129,7 @@
       "theme": "system",
       "timeZone": "UTC"
     },
+    "taskProvider": null,
     "workspaces": [
       {
         "accessRevision": 1,

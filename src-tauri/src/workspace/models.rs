@@ -407,6 +407,9 @@ pub struct Snapshot {
     /// What the meeting recorder does (`crate::recording`); `{"state": "idle"}` while recording is
     /// off. Filled by `Core` for the window's snapshot.
     pub recorder: crate::recording::RecorderState,
+    /// The task provider's open tasks (`Core::provider_view`), or null. Filled by `Core` for the
+    /// window's snapshot; never part of `records`.
+    pub task_provider: Value,
 }
 
 pub fn required<'a>(data: &'a Value, key: &str, max: usize) -> Result<&'a str> {

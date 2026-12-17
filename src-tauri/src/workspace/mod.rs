@@ -1421,6 +1421,7 @@ impl Core {
             snapshot.note_templates = meetings::templates::all(&snapshot.records);
             snapshot.features = self.features().into_iter().collect();
             snapshot.recorder = self.recorder_state();
+            snapshot.task_provider = self.provider_view();
             return Ok(
                 json!({"snapshot":snapshot,"scope":scope,"authPending":self.auth_attempt.lock().await.is_some(),"authError":self.auth_error.lock().await.clone()}),
             );
