@@ -301,3 +301,9 @@ test('setup_within_budget_passes', async () => {
   });
   assert.ok(!report.failed.some((f) => /CodeMie/.test(f)), JSON.stringify(report.failed));
 });
+
+test('counts_the_list_in_use', () => {
+  const s = snapshot();
+  s.taskProvider = { plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, tasks: [{ id: 'p1', text: 'P', status: 'todo' }] };
+  assert.equal(counts(s, { nowMs: NOW }).commitments, 1);
+});

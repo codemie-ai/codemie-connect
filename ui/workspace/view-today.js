@@ -9,7 +9,7 @@ import { decisionCount } from './updates-model.js';
 import { dayKey, addDaysToKey, formatDate, formatTime, durationLabel, countdownLabel, greeting, firstName, zonedParts, relativeAge, hourLabel } from './format.js';
 import { automationResultsCard } from './view-automations.js';
 import { PLUGINS_CARD, parseLayoutId, pluginWidgetCard, pluginsCard, showPluginsCard } from './today-plugins.js';
-import { isArchived, isMine, meOf, ownerOf, sortTasks, taskStatus } from './tasks-model.js';
+import { isArchived, isMine, meOf, ownerOf, sortTasks, taskStatus, tasksOf } from './tasks-model.js';
 import { showMeetingsCard, todayMeetingsCard } from './view-meetings.js';
 import { GRID, autoCards, optionsOf, todayOf } from './today-grid.js';
 import { addTile, editBar, gallery, layoutMenu, optionsPanel, widgetMenu } from './today-edit-view.js';
@@ -128,7 +128,7 @@ export function todayModel(s, hidden, nowMs = Date.now()) {
     zone, nowMs, nowMin, todayKey, today, timed, current, upcoming, remaining, busyMinutes, freeMinutes,
     tomorrowFirst: tomorrow.timed[0] || null,
     attention: attentionMessages(s),
-    commitments: records(s, 'commitment'),
+    commitments: tasksOf(s),
   };
 }
 

@@ -192,3 +192,11 @@ test('the collapsed menu draws the rail: dots for counts, tooltips, a folded gro
   // The top bar has the same button at the left.
   assert.match(rail, /<header class="ws-topbar">\s*<button[^>]*data-action="sidebar-toggle"/);
 });
+
+test('review_badge_is_zero_with_provider', () => {
+  const s = buildSnapshot(NOW, { photo: false });
+  s.records.push({ id: 'rv1', kind: 'commitment', data: { text: 'Review me', status: 'review' } });
+  assert.match(renderShell({ snapshot: s, route: 'today', resolvedDark: true }), /Tasks to review/);
+  s.taskProvider = { plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, tasks: [{ id: 'p1', text: 'P', status: 'todo' }] };
+  assert.doesNotMatch(renderShell({ snapshot: s, route: 'today', resolvedDark: true }), /Tasks to review/);
+});

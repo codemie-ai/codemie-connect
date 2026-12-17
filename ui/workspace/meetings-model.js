@@ -6,6 +6,7 @@
 // answers as the contract fixtures native writes. Also the page's hash, `#/meetings/<id>/<tab>`.
 import { can } from './selectors.js';
 import { dayKey } from './format.js';
+import { tasksOf } from './tasks-model.js';
 
 export const TABS = ['notes', 'transcript', 'tasks', 'files'];
 
@@ -506,13 +507,13 @@ export function laneFor(m, current = 'all', showNone = false) {
 }
 
 /** A meeting's tasks (not the dismissed ones). */
-export const meetingTasks = (s, id) => (s.records || []).filter(r => r.kind === 'commitment' && r.data?.meetingId === id && r.data?.status !== 'dismissed');
+export const meetingTasks = (s, id) => tasksOf(s).filter(r => r.data?.meetingId === id && r.data?.status !== 'dismissed');
 
 /** Every meeting's tasks (not the dismissed ones), by meeting id. */
 export function tasksByMeeting(s) {
   const out = new Map();
-  for (const r of s.records || []) {
-    const id = r.kind === 'commitment' && r.data?.status !== 'dismissed' ? r.data?.meetingId : null;
+  for (const r of tasksOf(s)) {
+    const id = r.data?.status !== 'dismissed' ? r.data?.meetingId : null;
     if (id) out.set(id, [...(out.get(id) || []), r]);
   }
   return out;

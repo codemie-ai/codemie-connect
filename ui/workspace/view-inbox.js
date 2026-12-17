@@ -8,6 +8,7 @@ import { avatar, badge, button, emptyState, segmented, checkbox, select, textAre
 import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable } from './selectors.js';
 import { formatDateTime, relativeAge } from './format.js';
 import { listTitle } from './view-today.js';
+import { tasksOf } from './tasks-model.js';
 import { decisionCount } from './updates-model.js';
 import {
   INTENTS, TONES, LENGTHS, MAX_INSTRUCTIONS, replyBox, runningLabel, provenanceLabel, draftError, draftChoices, draftGaps, claudeAvailable, providerLabel,
@@ -360,7 +361,7 @@ function summarySection(s, m, zone, state) {
   }
   const d = summary.data;
   const open = !state.summaryUi?.[key]?.collapsed;
-  const added = addedAsks(key, d.asks, records(s, 'commitment'));
+  const added = addedAsks(key, d.asks, tasksOf(s));
   const asks = (d.asks || []).map((ask, i) => {
     const due = askDue(ask.due, zone);
     return `<li class="ws-summary-ask">

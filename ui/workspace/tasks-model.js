@@ -21,7 +21,14 @@ const DAY_MS = 86_400_000;
 const bodyOf = task => task?.data ?? task ?? {};
 const lower = v => String(v ?? '').trim().toLowerCase();
 
-export const tasksOf = s => s.records.filter(r => r.kind === 'commitment');
+/** Whether the task provider's list is the one in use (read, and chosen over the native tasks). */
+export const providerInUse = s => !!s?.taskProvider?.inUse;
+
+/** The task list every reader uses: the provider's open tasks while in use (read-only, never in
+ *  `records`), else the `commitment` records. */
+export const tasksOf = s => (providerInUse(s)
+  ? (s.taskProvider.tasks || []).map(t => ({ id: t.id, kind: 'commitment', source: `plugin:${s.taskProvider.plugin}`, provider: true, updatedAt: t.updatedAt, data: t }))
+  : s.records.filter(r => r.kind === 'commitment'));
 
 /** A column's name: the one set in Settings › Meetings › Tasks, or the built-in one. */
 export function columnName(status, settings) {

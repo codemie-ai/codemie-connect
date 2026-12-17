@@ -4,7 +4,7 @@ import { icon } from './icons.js';
 import { avatar, button } from './ui.js';
 import { active, attentionMessages, decisions, syncShown } from './selectors.js';
 import { agoLabel } from './format.js';
-import { taskStatus } from './tasks-model.js';
+import { taskStatus, tasksOf } from './tasks-model.js';
 import { meetingCounts } from './meetings-model.js';
 import { pendingApprovalsCount } from './twin-model.js';
 import { MOD } from './platform.js';
@@ -120,7 +120,7 @@ export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, se
   const c = s.connection;
   const replies = attentionMessages(s).length;
   const pendingDecisions = decisions(s).length + updates;
-  const toReview = s.records.filter(r => r.kind === 'commitment' && taskStatus(r) === 'review').length;
+  const toReview = tasksOf(s).filter(r => taskStatus(r) === 'review').length;
   // Meetings: transcripts to make notes from, and meetings that need the person.
   const meetingsWaiting = (({ process, attention }) => process + attention)(meetingCounts(s, now, undefined, meetingsHidden));
   const cls = sidebarCollapsed ? 'ws-count ws-count-dot' : 'ws-count';
