@@ -170,6 +170,16 @@ pub fn consent_scopes(capabilities: &[String]) -> Vec<String> {
     scopes.dedup();
     scopes
 }
+/// Capabilities a sign-in asked for that Microsoft's granted scopes do not carry.
+fn refused_after_consent(requested: &[String], granted: &[String]) -> Vec<String> {
+    let asked = requested.iter().any(|cap| cap == "channels");
+    let has = |scope: &str| granted.iter().any(|s| s.eq_ignore_ascii_case(scope));
+    if asked && !has("ChannelMessage.Read.All") && !has("ChannelMessage.ReadWrite.All") {
+        vec!["channels".to_string()]
+    } else {
+        Vec::new()
+    }
+}
 /// Teams transcripts can be read: both the meeting lookup and the transcript reads are allowed.
 pub fn transcripts_permitted(c: &Connection) -> bool {
     permitted(c, "meetings") && permitted(c, "transcripts")
@@ -405,9 +415,18 @@ impl Core {
         let mut enabled = caps;
         enabled.sort();
         enabled.dedup();
+        let granted: Vec<String> = token
+            .scope
+            .clone()
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        let refused = refused_after_consent(&enabled, &granted);
         let mut c = Connection {
             id: connection_id.clone(),
             account_key,
+            refused,
             display_name: "Microsoft account".into(),
             email: String::new(),
             user_id,
@@ -1271,6 +1290,35 @@ impl Core {
         watched_channels_for_connection(&repo, &c.id)
     }
 
+    /// Records on the stored connection that Microsoft refused Teams channel access, or clears it.
+    /// Only a connection that turned channels on can be refused; a failed save is logged, since the
+    /// listing's own result is what the caller acts on.
+    fn store_channel_refusal(&self, c: &Connection, refused: bool) {
+        let apply = || -> Result<()> {
+            let mut repo = self.repo()?;
+            let mut stored = repo.connection(&c.id)?;
+            if refused && !stored.enabled.iter().any(|s| s == "channels") {
+                return Ok(());
+            }
+            let has = stored.refused.iter().any(|s| s == "channels");
+            if has == refused {
+                return Ok(());
+            }
+            stored.refused.retain(|s| s != "channels");
+            if refused {
+                stored.refused.push("channels".into());
+            }
+            repo.save_connection(&stored)
+        };
+        if let Err(e) = apply() {
+            log::warn!(
+                "workspace: channel refusal not stored ({}): {}",
+                e.code,
+                e.message
+            );
+        }
+    }
+
     pub async fn discover_teams_channels(&self, c: &Connection) -> Result<Value> {
         if !permitted(c, "channels") {
             return Err(WorkspaceError::new(
@@ -1290,7 +1338,15 @@ impl Core {
             Err(e) if e.code == "permission_required" => {
                 let member_url = endpoint("/me/memberOf");
                 validate_graph_url(&member_url)?;
-                let page = self.graph_reads.get(self, c, &member_url).await?;
+                let page = match self.graph_reads.get(self, c, &member_url).await {
+                    Ok(page) => page,
+                    Err(e) => {
+                        if e.code == "permission_required" {
+                            self.store_channel_refusal(c, true);
+                        }
+                        return Err(e);
+                    }
+                };
                 let items = page["value"].as_array().ok_or_else(|| {
                     WorkspaceError::new(
                         "provider",
@@ -1310,6 +1366,7 @@ impl Core {
             Err(e) => return Err(e),
         };
 
+        self.store_channel_refusal(c, false);
         // A team whose channel list fails keeps what the last catalog had for it.
         let prior = self
             .repo()?
@@ -3632,6 +3689,114 @@ mod tests {
             .record("catalog", "channels", Some(&c.id), None)
             .unwrap();
         assert_eq!(stored.data["values"], catalog["values"]);
+    }
+
+    fn refusal_core(
+        dir: &std::path::Path,
+        fake: Arc<crate::workspace::ai_jobs::FakeGraph>,
+        enabled: Vec<String>,
+    ) -> (Arc<Core>, Connection) {
+        let core = crate::workspace::test_core_with_graph(
+            dir,
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake,
+        );
+        let c = Connection {
+            id: "conn-1".into(),
+            user_id: "me-id".into(),
+            scopes: vec!["ChannelMessage.Read.All".into()],
+            enabled,
+            status: "connected".into(),
+            ..Default::default()
+        };
+        let mut r = core.repo().unwrap();
+        r.save_connection(&c).unwrap();
+        let mut settings = r.settings().unwrap();
+        settings.active_connection = Some(c.id.clone());
+        r.settings_update(&settings).unwrap();
+        r.auto_bind(&c.id).unwrap();
+        let c = r.connection(&c.id).unwrap();
+        drop(r);
+        (core, c)
+    }
+
+    fn forbidden() -> WorkspaceError {
+        WorkspaceError::new("permission_required", "Forbidden")
+    }
+
+    #[tokio::test]
+    async fn channel_listing_refused_twice_stores_the_refusal_and_a_later_listing_clears_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake.fail(&endpoint("/me/joinedTeams"), forbidden());
+        fake.fail(&endpoint("/me/memberOf"), forbidden());
+        let (core, c) = refusal_core(dir.path(), fake.clone(), vec!["channels".into()]);
+        let err = core.discover_teams_channels(&c).await.unwrap_err();
+        assert_eq!(err.code, "permission_required");
+        let stored = core.repo().unwrap().connection(&c.id).unwrap();
+        assert_eq!(stored.refused, vec!["channels".to_string()]);
+        let snapshot = serde_json::to_value(&stored).unwrap();
+        assert_eq!(snapshot["refused"], json!(["channels"]));
+
+        fake.answer(&endpoint("/me/joinedTeams"), json!({"value": []}));
+        core.discover_teams_channels(&c).await.unwrap();
+        let stored = core.repo().unwrap().connection(&c.id).unwrap();
+        assert!(stored.refused.is_empty());
+        assert!(serde_json::to_value(&stored)
+            .unwrap()
+            .get("refused")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn channel_listing_server_error_leaves_the_refusal_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake.fail(&endpoint("/me/joinedTeams"), forbidden());
+        fake.fail(
+            &endpoint("/me/memberOf"),
+            WorkspaceError::new("provider", "Microsoft returned 503"),
+        );
+        let (core, c) = refusal_core(dir.path(), fake, vec!["channels".into()]);
+        assert!(core.discover_teams_channels(&c).await.is_err());
+        assert!(core
+            .repo()
+            .unwrap()
+            .connection(&c.id)
+            .unwrap()
+            .refused
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn connection_that_never_enabled_channels_stays_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake.fail(&endpoint("/me/joinedTeams"), forbidden());
+        fake.fail(&endpoint("/me/memberOf"), forbidden());
+        let (core, c) = refusal_core(dir.path(), fake, vec!["chats".into()]);
+        assert!(core.discover_teams_channels(&c).await.is_err());
+        assert!(core
+            .repo()
+            .unwrap()
+            .connection(&c.id)
+            .unwrap()
+            .refused
+            .is_empty());
+    }
+
+    #[test]
+    fn declined_channel_consent_is_a_refusal_only_when_channels_were_requested() {
+        let caps = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let chat = caps(&["Chat.Read"]);
+        let channel = caps(&["Chat.Read", "channelmessage.read.all"]);
+        assert_eq!(
+            refused_after_consent(&caps(&["channels", "chats"]), &chat),
+            vec!["channels".to_string()]
+        );
+        assert!(refused_after_consent(&caps(&["channels"]), &channel).is_empty());
+        assert!(refused_after_consent(&caps(&["chats"]), &chat).is_empty());
     }
 
     fn connected(core: &Core) -> Connection {

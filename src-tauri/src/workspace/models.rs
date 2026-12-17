@@ -256,6 +256,11 @@ pub struct Connection {
     pub photo: Option<String>,
     #[serde(default)]
     pub profile_at: Option<i64>,
+    /// Capabilities Microsoft refused for this account, as `["channels"]` once the tenant said no
+    /// to Teams channel access. Set by the channel listing or a sign-in without channel consent,
+    /// cleared by the next successful listing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<String>,
     #[serde(skip)]
     pub job_fence: Option<(String, i64)>,
 }
