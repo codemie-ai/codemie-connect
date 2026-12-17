@@ -1,29 +1,50 @@
-//! The "Chosen Teams chats" Read item: every message of the chats an automation names, for its
-//! period, read from Microsoft as the run starts (the Inbox keeps only a chat's newest messages).
-//! A link keeps its address, and files and quoted replies are named, so Claude knows they are
-//! there. The newest pictures go to Claude as images, each "[picture N]" where its message shows
-//! it; the others stay `[image]`. Nothing read here is stored but the ids and times of the
-//! messages given, in the run's `coverage.given`.
+//! The "Teams conversations I choose" Read item: every message of the chats and channels an
+//! automation names, for its period, read from Microsoft as the run starts (the Inbox keeps only
+//! a conversation's newest messages). A link keeps its address, and files and quoted replies are
+//! named, so Claude knows they are there. The newest pictures go to Claude as images, each
+//! "[picture N]" where its message shows it; the others stay `[image]`. Nothing read here is
+//! stored but the ids and times of the messages given, in the run's `coverage.given`.
 use super::coverage::{chat_message_key, Covered};
 use super::rules::{ReadSet, MAX_CHAT_DAYS};
 use crate::ai::command::RunImage;
 use crate::workspace::{graph, models::*, pictures, Core};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-/// Pages of 50 read per chat: 300 messages, more than a busy chat writes in a week.
-const MAX_PAGES: usize = 6;
-/// Pictures one run gives Claude: the newest of all the chosen chats.
+/// Messages read per conversation, the newest kept: more than a busy chat writes in a week.
+pub const MAX_MESSAGES: usize = 300;
+/// Microsoft reads per channel: root pages and one replies read per thread.
+pub const CHANNEL_CALLS: usize = 40;
+/// How long the whole read of the chosen conversations may take.
+pub const READ_DEADLINE_SECS: u64 = 120;
+/// A chat's messages come in pages of 50.
+const CHAT_PAGE: usize = 50;
+/// Pictures one run gives Claude: the newest of all the chosen conversations.
 pub const MAX_RUN_PICTURES: usize = 8;
 /// Where a picture was in a message's text, until the run knows which pictures Claude gets.
 const PICTURE_MARK: char = '\u{FFFC}';
 
-/// One chosen chat as the run read it.
+/// A conversation whose read stopped early: lines before `read_back_to` were not shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadCut {
+    /// The chat id, or `channel:<team>:<channel>`.
+    pub conversation: String,
+    pub label: String,
+    /// When the oldest line shown was written (the read's time when none was).
+    pub read_back_to: i64,
+    /// `cap` (message limit), `calls` (Microsoft call limit), `deadline` or `budget`.
+    pub reason: &'static str,
+}
+
+/// One chosen chat or channel as the run read it.
 #[derive(Debug, Clone, Default)]
-pub struct ChatRead {
-    pub chat_id: String,
-    pub title: String,
+pub struct ConversationRead {
+    /// The chat id, or `channel:<team>:<channel>` (the coverage key).
+    pub conversation: String,
+    /// The chat's title, or `Team · #channel`.
+    pub label: String,
     /// From when it was read: the period's start, or a few minutes before the automation's last
     /// run read it ([`super::coverage::CHAT_OVERLAP_SECS`]).
     pub since: i64,
@@ -31,12 +52,19 @@ pub struct ChatRead {
     pub new_since_last_run: bool,
     /// Its messages of the period, oldest first, without those the last runs gave Claude.
     pub lines: Vec<ChatLine>,
-    /// Older messages of the period were left unread.
-    pub more: bool,
-    /// Why the chat could not be read (Microsoft's sentence).
+    /// Why older messages of the period were left unread.
+    pub cut: Option<ReadCut>,
+    /// Why the conversation could not be read (Microsoft's sentence, or Connect's).
     pub error: Option<String>,
-    /// The pictures of this chat Claude gets, labelled as its lines name them.
+    /// The pictures of this conversation Claude gets, labelled as its lines name them.
     pub pictures: Vec<RunImage>,
+}
+
+impl ConversationRead {
+    /// A Teams channel, not a chat.
+    pub fn is_channel(&self) -> bool {
+        self.conversation.starts_with("channel:")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +77,12 @@ pub struct ChatLine {
     /// What it says; a picture is `[picture N]` when Claude gets it, else `[image]`.
     pub text: String,
     /// The address of each picture in `text`, in order (`None`: one Connect cannot download).
-    /// Read by [`Core::read_chosen_chats`] and then cleared.
+    /// Read by [`Core::read_chosen_conversations`] and then cleared.
     pub pictures: Vec<Option<String>>,
+    /// A channel message's thread, keyed like the Inbox: `channel:<team>:<channel>:<root>`.
+    pub thread: Option<String>,
+    /// A thread's first post written before the period, shown for its replies in the period.
+    pub context: bool,
 }
 
 /// The first day the run reads: `days` (1 to 7) before `now`.
@@ -58,89 +90,149 @@ pub fn period_start(read: &ReadSet, now: i64) -> i64 {
     now - i64::from(read.chats_days.clamp(1, MAX_CHAT_DAYS)) * 86_400
 }
 
+/// What one chosen conversation is.
+enum Chosen<'a> {
+    Chat(&'a str),
+    Channel(String, String),
+}
+
 impl Core {
-    /// Each chat of `read.chats`, in the order chosen, from the period's start or, for a chat
-    /// the automation's last run read (`covered`), from a few minutes before it, without the
-    /// messages the last runs gave Claude. A chat Microsoft refuses or no longer has is read as
-    /// its error; signing out, going offline or throttling stops the run.
-    pub(super) async fn read_chosen_chats(
+    /// Each chat of `read.chats`, then each channel of `read.channels`, in the order chosen,
+    /// from the period's start or, for one the automation's last run read (`covered`), from a
+    /// few minutes before it, without the messages the last runs gave Claude. A conversation
+    /// Microsoft refuses or no longer has, or a channel the account cannot read, is read as its
+    /// error; signing out, going offline or throttling stops the run. The whole read stops after
+    /// [`READ_DEADLINE_SECS`]: the conversations left are cut.
+    pub(super) async fn read_chosen_conversations(
         &self,
         c: &Connection,
         read: &ReadSet,
         now: i64,
         covered: Option<&Covered>,
         cancel: &CancellationToken,
-    ) -> Result<Vec<ChatRead>> {
-        if !graph::permitted(c, "chats") {
+    ) -> Result<Vec<ConversationRead>> {
+        if !read.chats.is_empty() && !graph::permitted(c, "chats") {
             return Err(WorkspaceError::new(
                 "permission_required",
                 "Turn on Teams chats in Settings → Microsoft 365. This automation reads chats you chose.",
             ));
         }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(READ_DEADLINE_SECS);
         let period = period_start(read, now);
-        let catalog = self
-            .repo()?
-            .record("catalog", "chats", Some(&c.id), None)
-            .map(|r| r.data["values"].clone())
-            .unwrap_or(Value::Null);
+        let catalog = |name: &str| {
+            self.repo()
+                .and_then(|r| r.record("catalog", name, Some(&c.id), None))
+                .map(|r| r.data)
+                .unwrap_or(Value::Null)
+        };
+        let chats = catalog("chats");
+        let channels = if read.channels.is_empty() {
+            Value::Null
+        } else {
+            catalog("channels")
+        };
+        let chosen = read.chats.iter().map(|id| Chosen::Chat(id)).chain(
+            read.channels
+                .iter()
+                .filter_map(|r| graph::parse_channel_ref(r).map(|(t, ch)| Chosen::Channel(t, ch))),
+        );
         let mut out = Vec::new();
-        for id in &read.chats {
-            let chat = catalog
-                .as_array()
-                .and_then(|all| all.iter().find(|x| x["id"].as_str() == Some(id)))
-                .cloned()
-                .unwrap_or(Value::Null);
+        for target in chosen {
+            let (conversation, label) = match &target {
+                Chosen::Chat(id) => {
+                    let chat = chats["values"]
+                        .as_array()
+                        .and_then(|all| all.iter().find(|x| x["id"].as_str() == Some(id)))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    (id.to_string(), graph::chat_title(&chat, &c.user_id))
+                }
+                Chosen::Channel(t, ch) => (
+                    format!("channel:{t}:{ch}"),
+                    graph::channel_label(&channels, t, ch),
+                ),
+            };
             let last = covered
-                .and_then(|cv| cv.chat_since(id))
+                .and_then(|cv| cv.chat_since(&conversation))
                 .filter(|t| *t > period);
             let since = last.unwrap_or(period);
-            let mut one = ChatRead {
-                chat_id: id.clone(),
-                title: graph::chat_title(&chat, &c.user_id),
+            let mut one = ConversationRead {
+                conversation,
+                label,
                 since,
                 new_since_last_run: last.is_some(),
-                ..ChatRead::default()
+                ..ConversationRead::default()
+            };
+            if let Chosen::Channel(..) = target {
+                if c.refused.iter().any(|s| s == "channels") {
+                    one.error =
+                        Some("Microsoft refused Teams channel access for this account.".into());
+                } else if !graph::permitted(c, "channels") {
+                    one.error = Some(
+                        "Turn on Teams channels in Settings → Microsoft 365 to read this channel."
+                            .into(),
+                    );
+                }
+                if one.error.is_some() {
+                    out.push(one);
+                    continue;
+                }
+            }
+            let fetch = async {
+                match &target {
+                    Chosen::Chat(id) => self
+                        .chat_messages_since(c, id, since, MAX_MESSAGES / CHAT_PAGE)
+                        .await
+                        .map(|(items, more)| (items, more.then_some("cap"))),
+                    Chosen::Channel(t, ch) => {
+                        self.channel_messages_since(c, t, ch, since, CHANNEL_CALLS, MAX_MESSAGES)
+                            .await
+                    }
+                }
             };
             let answer = tokio::select! {
                 _ = cancel.cancelled() => {
                     return Err(WorkspaceError::new("cancelled", "The run was stopped."));
                 }
-                answer = self.chat_messages_since(c, id, since, MAX_PAGES) => answer,
+                answer = tokio::time::timeout_at(deadline, fetch) => answer,
             };
-            match answer {
-                Ok((items, more)) => {
-                    one.lines = items
-                        .iter()
-                        .map(|m| chat_line(m, &c.user_id, id))
-                        .filter(|l| {
-                            !l.text.is_empty()
-                                && covered.is_none_or(|cv| !cv.gave(&chat_message_key(id, &l.id)))
-                        })
-                        .collect();
-                    one.more = more;
+            let stopped = match answer {
+                Err(_) => Some("deadline"),
+                Ok(Ok((items, stopped))) => {
+                    one.lines = conversation_lines(&target, &items, &c.user_id, |key| {
+                        covered.is_some_and(|cv| cv.gave(&chat_message_key(&one.conversation, key)))
+                    });
+                    stopped
                 }
-                Err(e)
+                Ok(Err(e))
                     if matches!(
                         e.code.as_str(),
                         "not_found" | "permission_required" | "provider"
                     ) =>
                 {
                     one.error = Some(e.message);
+                    None
                 }
-                Err(e) => return Err(e),
-            }
+                Ok(Err(e)) => return Err(e),
+            };
+            one.cut = stopped.map(|reason| ReadCut {
+                conversation: one.conversation.clone(),
+                label: one.label.clone(),
+                read_back_to: one.lines.first().map_or(now, |l| l.at),
+                reason,
+            });
             out.push(one);
         }
         self.give_pictures(c, &mut out, cancel).await;
         Ok(out)
     }
 
-    /// Reads the newest [`MAX_RUN_PICTURES`] pictures of `chats`, numbers the ones read in
+    /// Reads the newest [`MAX_RUN_PICTURES`] pictures of the conversations `chats`, numbers the ones read in
     /// reading order, and names every picture in its line: `[picture N]` or `[image]`.
     async fn give_pictures(
         &self,
         c: &Connection,
-        chats: &mut [ChatRead],
+        chats: &mut [ConversationRead],
         cancel: &CancellationToken,
     ) {
         // (when, chat, line, picture in the line, address)
@@ -208,25 +300,74 @@ fn label_marks(text: &str, labels: &[Option<String>]) -> String {
     out
 }
 
+/// The lines of one conversation's messages, without empty ones and those `given` (by message
+/// id) to the last runs; a channel's earlier post stays only while a reply of it does.
+fn conversation_lines(
+    target: &Chosen<'_>,
+    items: &[Value],
+    me: &str,
+    given: impl Fn(&str) -> bool,
+) -> Vec<ChatLine> {
+    let lines: Vec<ChatLine> = items
+        .iter()
+        .map(|m| match target {
+            Chosen::Chat(id) => chat_line(m, me, id),
+            Chosen::Channel(t, ch) => channel_line(m, me, t, ch),
+        })
+        .filter(|l| !l.text.is_empty() && (l.context || !given(&l.id)))
+        .collect();
+    let answered: HashSet<&Option<String>> = lines
+        .iter()
+        .filter(|l| !l.context)
+        .map(|l| &l.thread)
+        .collect();
+    lines
+        .iter()
+        .filter(|l| !l.context || answered.contains(&l.thread))
+        .cloned()
+        .collect()
+}
+
 /// One Graph message of chat `chat_id` as a line: who, when and what it says, its pictures
 /// marked.
 pub fn chat_line(m: &Value, me: &str, chat_id: &str) -> ChatLine {
+    let id = m["id"].as_str().unwrap_or("");
+    message_line(m, me, &pictures::PictureHome::chat(chat_id, id))
+}
+
+/// One Graph message of channel `team`:`channel` as a line, with its thread (`replyToId`, or
+/// its own id for a thread's first post) and whether it is an earlier post shown as context.
+fn channel_line(m: &Value, me: &str, team: &str, channel: &str) -> ChatLine {
+    let id = m["id"].as_str().unwrap_or("");
+    let root = m["replyToId"]
+        .as_str()
+        .filter(|r| !r.is_empty())
+        .unwrap_or(id);
+    let home = pictures::PictureHome::channel(team, channel, root, id);
+    ChatLine {
+        thread: Some(format!("channel:{team}:{channel}:{root}")),
+        context: m["context"] == Value::Bool(true),
+        ..message_line(m, me, &home)
+    }
+}
+
+fn message_line(m: &Value, me: &str, home: &pictures::PictureHome) -> ChatLine {
     let from = m["from"]["user"]["displayName"]
         .as_str()
         .or_else(|| m["from"]["application"]["displayName"].as_str())
         .unwrap_or("Someone")
         .trim()
         .to_string();
-    let id = m["id"].as_str().unwrap_or("");
-    let home = pictures::PictureHome::chat(chat_id, id);
-    let (text, pictures) = marked_message_text(m, Some(&home));
+    let (text, pictures) = marked_message_text(m, Some(home));
     ChatLine {
-        id: id.to_string(),
+        id: m["id"].as_str().unwrap_or("").to_string(),
         at: graph::timestamp(m["createdDateTime"].as_str().unwrap_or("")),
         from,
         mine: !me.is_empty() && m["from"]["user"]["id"].as_str() == Some(me),
         text,
         pictures,
+        thread: None,
+        context: false,
     }
 }
 

@@ -38,7 +38,7 @@ pub struct Covered {
     pub started: i64,
     /// The sections it read; `None` for a run from before coverage (taken as all).
     sections: Option<HashSet<String>>,
-    /// The chosen chats it read in full.
+    /// The chosen conversations it read: chat ids and `channel:<team>:<channel>`.
     chats: HashSet<String>,
     /// What it and the runs before it gave Claude that may still look new, with when each was
     /// written: record ids, and [`chat_message_key`]s of chosen chats' messages.
@@ -124,7 +124,8 @@ impl Covered {
             })
     }
 
-    /// From when chosen chat `chat_id` is read, when the last run read it in full.
+    /// From when chosen conversation `chat_id` (a chat id or `channel:<team>:<channel>`) is
+    /// read, when the last run read it.
     pub fn chat_since(&self, chat_id: &str) -> Option<i64> {
         self.chats
             .contains(chat_id)
@@ -150,7 +151,8 @@ impl Fresh<'_> {
     }
 }
 
-/// How a chosen chat's message is named in `coverage.given`.
+/// How a chosen conversation's message is named in `coverage.given` (`chat_id` is a chat id or
+/// `channel:<team>:<channel>`).
 pub fn chat_message_key(chat_id: &str, message_id: &str) -> String {
     format!("chat-message:{chat_id}:{message_id}")
 }

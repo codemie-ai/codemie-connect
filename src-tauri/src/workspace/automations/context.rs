@@ -3,7 +3,7 @@
 //! triggering conversation (exactly as a reply draft reads it) and `<item>` blocks for
 //! everything else. Every block carries a short id ("s3") that Claude cites; other people's
 //! words are sanitised as for drafts, and the whole input keeps to the drafts' budget.
-use super::chats::ChatRead;
+use super::chats::ConversationRead;
 use super::checks::CheckResult;
 use super::coverage::{Covered, Fresh};
 use super::rules::{Automation, PROMPT_MAX};
@@ -58,8 +58,9 @@ pub struct Run<'a> {
     /// Who "me" is (the active account's name, aliases and address), so the user's own tasks
     /// read as theirs; the default (only "You") when no account is known.
     pub me: &'a MeAlias,
-    /// The chosen Teams chats as Microsoft gave them for the period (`read.chats`).
-    pub chats: &'a [ChatRead],
+    /// The chosen Teams chats and channels as Microsoft gave them for the period
+    /// (`read.chats`, then `read.channels`).
+    pub chats: &'a [ConversationRead],
     /// What the automation's last run read: messages, replies owed, Twin activity and done
     /// tasks are then only what is new since.
     pub covered: Option<&'a Covered>,
@@ -561,24 +562,35 @@ pub fn nothing_new(run: &Run, built: &RunInput) -> bool {
     let chats_quiet = run
         .chats
         .iter()
-        .all(|c| c.lines.is_empty() && c.error.is_none());
+        .all(|c| c.lines.is_empty() && c.error.is_none() && c.cut.is_none());
     let other_given = built.sources.iter().any(|s| s.kind != "chat");
     only_stream && reads_any && chats_quiet && !other_given
 }
 
-/// One `<item kind="teams-chat">` per chosen chat: its messages since it was read from (the
-/// period's start, or the automation's last run), oldest first, one line each
-/// (`[Thu 3 Dec 14:02] Ann Lee: …`). A chat over its share of the budget keeps its newest lines
-/// and says how many it shows; one Microsoft refused says why.
-fn chosen_chats(reads: &[ChatRead], tz: Tz, now: i64) -> Vec<Block> {
+/// One `<item kind="teams-chat">` per chosen chat and `<item kind="teams-channel">` per chosen
+/// channel: its messages since it was read from (the period's start, or the automation's last
+/// run), oldest first, one line each (`[Thu 3 Dec 14:02] Ann Lee: …`; a channel's lines name
+/// their thread, `(thread 2)`, and an earlier post shown for its replies). A conversation over
+/// its share of the budget keeps its newest lines and says how many it shows; one read only in
+/// part says why; one Microsoft refused says why.
+fn chosen_chats(reads: &[ConversationRead], tz: Tz, now: i64) -> Vec<Block> {
     let share = CHOSEN_CHATS_CHARS / reads.len().max(1);
     let to = prompts::local(now, tz, "%a %-d %b %H:%M");
     reads
         .iter()
         .enumerate()
         .map(|(order, chat)| {
+            let what = if chat.is_channel() { "channel" } else { "chat" };
             let from = prompts::local(chat.since, tz, "%a %-d %b %H:%M");
-            let title = prompts::sanitize_line(&chat.title, 200);
+            let title = prompts::sanitize_line(&chat.label, 200);
+            let mut threads: Vec<&str> = Vec::new();
+            for line in &chat.lines {
+                if let Some(t) = line.thread.as_deref() {
+                    if !threads.contains(&t) {
+                        threads.push(t);
+                    }
+                }
+            }
             let mut lines: Vec<String> = Vec::new();
             let mut used = 0;
             for line in chat.lines.iter().rev() {
@@ -588,8 +600,19 @@ fn chosen_chats(reads: &[ChatRead], tz: Tz, now: i64) -> Vec<Block> {
                     prompts::sanitize_line(&line.from, 120)
                 };
                 let text = prompts::sanitize_text(&line.text, CHAT_LINE_CHARS);
+                let thread = match line.thread.as_deref() {
+                    Some(t) => {
+                        let n = threads.iter().position(|x| *x == t).unwrap_or(0) + 1;
+                        if line.context {
+                            format!("(thread {n}, earlier post) ")
+                        } else {
+                            format!("(thread {n}) ")
+                        }
+                    }
+                    None => String::new(),
+                };
                 let row = format!(
-                    "[{}] {who}: {text}",
+                    "[{}] {thread}{who}: {text}",
                     prompts::local(line.at, tz, "%a %-d %b %H:%M")
                 );
                 let cost = row.chars().count() + 1;
@@ -600,20 +623,25 @@ fn chosen_chats(reads: &[ChatRead], tz: Tz, now: i64) -> Vec<Block> {
                 lines.push(row);
             }
             lines.reverse();
-            let total = chat.lines.len();
+            let total = chat.lines.iter().filter(|l| !l.context).count();
             let mut attrs = format!(" period=\"{from} – {to}\" messages=\"{total}\"");
             if chat.new_since_last_run {
                 attrs.push_str(" new-since-last-run=\"true\"");
             }
-            if lines.len() < total {
+            if lines.len() < chat.lines.len() {
                 attrs.push_str(&format!(" shown=\"newest {}\"", lines.len()));
             }
-            if chat.more {
-                attrs.push_str(" older=\"not read: the chat had more messages in the period\"");
+            if let Some(cut) = &chat.cut {
+                let why = match cut.reason {
+                    "calls" => format!("the {what} had more threads than Connect reads at once"),
+                    "deadline" => "reading the chosen conversations took too long".to_string(),
+                    _ => format!("the {what} had more messages in the period"),
+                };
+                attrs.push_str(&format!(" older=\"not read: {why}\""));
             }
             let body = match &chat.error {
                 Some(why) => format!(
-                    "Connect could not read this chat: {}",
+                    "Connect could not read this {what}: {}",
                     prompts::sanitize_line(why, 300)
                 ),
                 None if lines.is_empty() && chat.new_since_last_run => {
@@ -623,24 +651,29 @@ fn chosen_chats(reads: &[ChatRead], tz: Tz, now: i64) -> Vec<Block> {
                 None => lines.join("\n"),
             };
             let at = chat.lines.last().map_or(0, |l| l.at);
+            let (kind, heading, record_id) = if chat.is_channel() {
+                ("teams-channel", "Channel", chat.conversation.clone())
+            } else {
+                ("teams-chat", "Chat", format!("chat:{}", chat.conversation))
+            };
             Block {
                 section: "chosenChats",
                 order,
                 template: format!(
-                    "<item {ID} kind=\"teams-chat\"{attrs}>\nChat: {title}\n\n{body}\n</item>"
+                    "<item {ID} kind=\"{kind}\"{attrs}>\n{heading}: {title}\n\n{body}\n</item>"
                 ),
                 source: Source {
                     handle: String::new(),
                     section: "chosenChats",
                     kind: "chat",
-                    record_id: format!("chat:{}", chat.chat_id),
+                    record_id,
                     title: if title.is_empty() {
-                        "Teams chat".into()
+                        format!("Teams {what}")
                     } else {
                         title
                     },
                     at,
-                    channel: Some("chat".into()),
+                    channel: Some(what.into()),
                 },
             }
         })

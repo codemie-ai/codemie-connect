@@ -1090,9 +1090,15 @@ impl Core {
         };
         let generated_at = now();
         let chats = match &account {
-            Some(c) if !a.read.chats.is_empty() => {
-                self.read_chosen_chats(c, &a.read, generated_at, covered.as_ref(), &started.cancel)
-                    .await?
+            Some(c) if !a.read.chats.is_empty() || !a.read.channels.is_empty() => {
+                self.read_chosen_conversations(
+                    c,
+                    &a.read,
+                    generated_at,
+                    covered.as_ref(),
+                    &started.cancel,
+                )
+                .await?
             }
             _ => Vec::new(),
         };
@@ -1161,19 +1167,22 @@ impl Core {
             let chats_read: Vec<String> = chats
                 .iter()
                 .filter(|c| c.error.is_none())
-                .map(|c| c.chat_id.clone())
+                .map(|c| c.conversation.clone())
                 .collect();
             // What Claude is given that a later run could read again as new: the records of
-            // the stream sections, and the chosen chats' messages.
+            // the stream sections, and the chosen conversations' messages of the period.
             let given = built
                 .sources
                 .iter()
                 .filter(|s| s.kind != "chat" && coverage::STREAM_SECTIONS.contains(&s.section))
                 .map(|s| (s.record_id.clone(), s.at))
                 .chain(chats.iter().flat_map(|chat| {
-                    chat.lines
-                        .iter()
-                        .map(|line| (coverage::chat_message_key(&chat.chat_id, &line.id), line.at))
+                    chat.lines.iter().filter(|line| !line.context).map(|line| {
+                        (
+                            coverage::chat_message_key(&chat.conversation, &line.id),
+                            line.at,
+                        )
+                    })
                 }));
             coverage::record(
                 covered.as_ref(),
@@ -1891,6 +1900,7 @@ mod tests {
     use serde_json::{json, Value};
     use std::sync::Arc;
     use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
 
     const ACCT: &str = "acct";
     const BASE: i64 = 1_795_000_000;
@@ -2310,6 +2320,398 @@ mod tests {
             run.data["sources"][0],
             json!({"id": "chat:19:llm@thread.v2", "kind": "chat", "title": "LLM chat", "at": at - 600, "channel": "chat"})
         );
+    }
+
+    /// The account of [`seed`] with Teams channels turned on as well.
+    fn with_channels(core: &Core) {
+        let mut r = core.repo().unwrap();
+        let mut c = r.connection(ACCT).unwrap();
+        c.enabled.push("channels".into());
+        c.scopes.push("ChannelMessage.Read.All".into());
+        r.save_connection(&c).unwrap();
+    }
+
+    /// The stored channel catalog: team T ("Platform") with #general (C) and #ops (D).
+    fn channel_catalog(core: &Core, at: i64) {
+        put(
+            core,
+            Record {
+                id: "channels".into(),
+                kind: "catalog".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: "catalog".into(),
+                revision: "v1".into(),
+                updated_at: at,
+                data: json!({"values": [
+                    {"teamId": "T", "channelId": "C", "teamName": "Platform", "channelName": "general"},
+                    {"teamId": "T", "channelId": "D", "teamName": "Platform", "channelName": "ops"}
+                ]}),
+            },
+        );
+    }
+
+    fn roots_url(team: &str, channel: &str) -> String {
+        crate::workspace::graph::endpoint(&format!(
+            "/teams/{team}/channels/{channel}/messages?$top=50"
+        ))
+    }
+
+    fn replies_url(team: &str, channel: &str, root: &str) -> String {
+        crate::workspace::graph::endpoint(&format!(
+            "/teams/{team}/channels/{channel}/messages/{root}/replies?$top=50"
+        ))
+    }
+
+    /// Channel T:C over the period: a root written two days ago with a reply in the period (shown
+    /// as context), and a root of the period with no replies; both new enough to stay in
+    /// `coverage.given`.
+    fn answer_general(graph: &FakeGraph, at: i64) {
+        graph.answer(
+            &roots_url("T", "C"),
+            json!({"value": [
+                chat_msg("r2", at - 1200, ("u-bob", "Bob Stone"), "<p>deploy done</p>"),
+                chat_msg("r1", at - 2 * 86_400, ("u-ann", "Ann Lee"), "<p>old plan</p>"),
+            ]}),
+        );
+        graph.answer(&replies_url("T", "C", "r2"), json!({"value": []}));
+        graph.answer(
+            &replies_url("T", "C", "r1"),
+            json!({"value": [chat_msg("p1", at - 900, ("me-1", "Taylor Reed"), "<p>still on?</p>")]}),
+        );
+    }
+
+    #[tokio::test]
+    async fn chosen_chats_and_channels_are_read_as_one_set_of_conversations() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(brief_answer())]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        with_channels(&core);
+        channel_catalog(&core, at);
+        let since = "2026-11-17T21:06:40Z";
+        graph.answer(
+            &chat_url("19:llm@thread.v2", since),
+            chat_page(
+                vec![chat_msg("3", at - 600, ("u-ann", "Ann Lee"), "<p>hi</p>")],
+                None,
+            ),
+        );
+        answer_general(&graph, at);
+        // Microsoft refuses channel D: it is read as its error and the run goes on.
+        graph.fail(
+            &roots_url("T", "D"),
+            WorkspaceError::new("permission_required", "Microsoft refused this channel."),
+        );
+        save(
+            &core,
+            morning_brief(json!({"chats": ["19:llm@thread.v2"], "channels": ["T:C", "T:D"]})),
+        )
+        .await;
+        run_now(&core, "auto-brief").await;
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        let spec = &fake.calls()[0];
+        let items = spec.input["chosenChats"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        assert!(items[0].as_str().unwrap().contains("kind=\"teams-chat\""));
+        assert_eq!(
+            items[1].as_str().unwrap(),
+            "<item id=\"s2\" kind=\"teams-channel\" period=\"Tue 17 Nov 21:06 – Wed 18 Nov 21:06\" messages=\"2\">\nChannel: Platform · #general\n\n\
+             [Mon 16 Nov 21:06] (thread 1, earlier post) Ann Lee: old plan\n\
+             [Wed 18 Nov 20:46] (thread 2) Bob Stone: deploy done\n\
+             [Wed 18 Nov 20:51] (thread 1) You: still on?\n</item>"
+        );
+        assert_eq!(
+            items[2].as_str().unwrap(),
+            "<item id=\"s3\" kind=\"teams-channel\" period=\"Tue 17 Nov 21:06 – Wed 18 Nov 21:06\" messages=\"0\">\nChannel: Platform · #ops\n\n\
+             Connect could not read this channel: Microsoft refused this channel.\n</item>"
+        );
+        let run = runs(&core).into_iter().next().unwrap();
+        assert_eq!(
+            run.data["coverage"]["chats"],
+            json!(["19:llm@thread.v2", "channel:T:C"])
+        );
+        let given = run.data["coverage"]["given"].as_object().unwrap();
+        assert!(given.contains_key("chat-message:19:llm@thread.v2:3"));
+        assert!(given.contains_key("chat-message:channel:T:C:p1"));
+        assert!(given.contains_key("chat-message:channel:T:C:r2"));
+        assert!(
+            !given.contains_key("chat-message:channel:T:C:r1"),
+            "a context post is not of the period"
+        );
+        assert_eq!(run.data["sources"][1]["id"], "channel:T:C");
+    }
+
+    #[tokio::test]
+    async fn channel_lines_carry_their_thread_and_the_catalog_label() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(
+            dir.path(),
+            Arc::new(FakeRunner::new(vec![])),
+            ready(),
+            graph.clone(),
+        );
+        seed(&core);
+        with_channels(&core);
+        channel_catalog(&core, at);
+        answer_general(&graph, at);
+        graph.answer(&roots_url("U", "X"), json!({"value": []}));
+        let c = core.repo().unwrap().connection(ACCT).unwrap();
+        let read = super::super::rules::ReadSet {
+            channels: vec!["T:C".into(), "U:X".into()],
+            ..Default::default()
+        };
+        let reads = core
+            .read_chosen_conversations(&c, &read, at, None, &CancellationToken::new())
+            .await
+            .unwrap();
+        let one = &reads[0];
+        assert_eq!(
+            (one.conversation.as_str(), one.label.as_str()),
+            ("channel:T:C", "Platform · #general")
+        );
+        let lines: Vec<(&str, Option<&str>, bool)> = one
+            .lines
+            .iter()
+            .map(|l| (l.id.as_str(), l.thread.as_deref(), l.context))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("r1", Some("channel:T:C:r1"), true),
+                ("r2", Some("channel:T:C:r2"), false),
+                ("p1", Some("channel:T:C:r1"), false),
+            ]
+        );
+        assert!(one.cut.is_none() && one.error.is_none());
+        // Not in the catalog: named by its ids.
+        assert_eq!(reads[1].label, "U · #X");
+    }
+
+    #[tokio::test]
+    async fn channels_not_turned_on_or_refused_are_read_as_their_error() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(
+            dir.path(),
+            Arc::new(FakeRunner::new(vec![])),
+            ready(),
+            graph.clone(),
+        );
+        seed(&core);
+        graph.answer(
+            &chat_url("19:llm@thread.v2", "2026-11-17T21:06:40Z"),
+            chat_page(
+                vec![chat_msg("3", at - 600, ("u-ann", "Ann Lee"), "<p>hi</p>")],
+                None,
+            ),
+        );
+        let read = super::super::rules::ReadSet {
+            chats: vec!["19:llm@thread.v2".into()],
+            channels: vec!["T:C".into()],
+            ..Default::default()
+        };
+        let c = core.repo().unwrap().connection(ACCT).unwrap();
+        let reads = core
+            .read_chosen_conversations(&c, &read, at, None, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(reads[0].lines.len(), 1);
+        assert_eq!(
+            reads[1].error.as_deref(),
+            Some("Turn on Teams channels in Settings → Microsoft 365 to read this channel.")
+        );
+        let mut refused = c.clone();
+        refused.enabled.push("channels".into());
+        refused.scopes.push("ChannelMessage.Read.All".into());
+        refused.refused = vec!["channels".into()];
+        let reads = core
+            .read_chosen_conversations(&refused, &read, at, None, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            reads[1].error.as_deref(),
+            Some("Microsoft refused Teams channel access for this account.")
+        );
+        assert!(graph.calls().iter().all(|u| !u.contains("/teams/")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_past_its_deadline_cuts_the_remaining_conversations() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(
+            dir.path(),
+            Arc::new(FakeRunner::new(vec![])),
+            ready(),
+            graph.clone(),
+        );
+        seed(&core);
+        with_channels(&core);
+        channel_catalog(&core, at);
+        let since = "2026-11-17T21:06:40Z";
+        graph.answer(
+            &chat_url("19:a@thread.v2", since),
+            chat_page(
+                vec![chat_msg("1", at - 600, ("u-ann", "Ann Lee"), "<p>hi</p>")],
+                None,
+            ),
+        );
+        answer_general(&graph, at);
+        graph.slow(&roots_url("T", "C"), Duration::from_secs(121));
+        graph.answer(
+            &chat_url("19:b@thread.v2", since),
+            chat_page(
+                vec![chat_msg("2", at - 600, ("u-ann", "Ann Lee"), "<p>yo</p>")],
+                None,
+            ),
+        );
+        let read = super::super::rules::ReadSet {
+            chats: vec!["19:a@thread.v2".into(), "19:b@thread.v2".into()],
+            channels: vec!["T:C".into()],
+            ..Default::default()
+        };
+        let c = core.repo().unwrap().connection(ACCT).unwrap();
+        let reads = core
+            .read_chosen_conversations(&c, &read, at, None, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(reads[0].cut.is_none());
+        assert_eq!(reads[0].lines.len(), 1);
+        assert_eq!(reads[1].conversation, "19:b@thread.v2");
+        assert_eq!(reads[1].lines.len(), 1);
+        let cut = reads[2].cut.as_ref().expect("the channel is cut");
+        assert_eq!(
+            (
+                cut.conversation.as_str(),
+                cut.label.as_str(),
+                cut.reason,
+                cut.read_back_to
+            ),
+            ("channel:T:C", "Platform · #general", "deadline", at)
+        );
+        assert!(reads[2].lines.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_chat_past_its_message_cap_is_cut_at_its_oldest_line() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(
+            dir.path(),
+            Arc::new(FakeRunner::new(vec![])),
+            ready(),
+            graph.clone(),
+        );
+        seed(&core);
+        let page = |n: usize| {
+            crate::workspace::graph::endpoint(&format!(
+                "/chats/19%3Abusy%40thread.v2/messages?$skiptoken={n}"
+            ))
+        };
+        let first = chat_url("19:busy@thread.v2", "2026-11-17T21:06:40Z");
+        for n in 0..7 {
+            let url = if n == 0 { first.clone() } else { page(n) };
+            let t = at - 60 * (n as i64 + 1);
+            graph.answer(
+                &url,
+                chat_page(
+                    vec![chat_msg(
+                        &format!("m{n}"),
+                        t,
+                        ("u-ann", "Ann Lee"),
+                        "<p>x</p>",
+                    )],
+                    Some(&page(n + 1)),
+                ),
+            );
+        }
+        let read = super::super::rules::ReadSet {
+            chats: vec!["19:busy@thread.v2".into()],
+            ..Default::default()
+        };
+        let c = core.repo().unwrap().connection(ACCT).unwrap();
+        let reads = core
+            .read_chosen_conversations(&c, &read, at, None, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(reads[0].lines.len(), 6);
+        let cut = reads[0].cut.as_ref().unwrap();
+        assert_eq!(
+            (cut.conversation.as_str(), cut.reason, cut.read_back_to),
+            ("19:busy@thread.v2", "cap", at - 360)
+        );
+    }
+
+    #[tokio::test]
+    async fn pictures_stay_eight_per_run_across_chats_and_channels() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(
+            dir.path(),
+            Arc::new(FakeRunner::new(vec![])),
+            ready(),
+            graph.clone(),
+        );
+        seed(&core);
+        with_channels(&core);
+        let png: &[u8] = b"\x89PNG\r\n\x1a\n0000";
+        let mut chat_msgs = Vec::new();
+        let mut roots = Vec::new();
+        for i in 0..5 {
+            let id = format!("c{i}");
+            let url = format!("https://graph.microsoft.com/v1.0/chats/19:llm@thread.v2/messages/{id}/hostedContents/h/$value");
+            graph.answer_bytes(&url, png);
+            chat_msgs.push(chat_msg(
+                &id,
+                at - 600 - i,
+                ("u-ann", "Ann Lee"),
+                &format!(r#"<p><img src="{url}"></p>"#),
+            ));
+            let id = format!("k{i}");
+            let url = format!("https://graph.microsoft.com/v1.0/teams/T/channels/C/messages/{id}/hostedContents/h/$value");
+            graph.answer_bytes(&url, png);
+            roots.push(chat_msg(
+                &id,
+                at - 900 - i,
+                ("u-bob", "Bob Stone"),
+                &format!(r#"<p><img src="{url}"></p>"#),
+            ));
+            graph.answer(&replies_url("T", "C", &id), json!({"value": []}));
+        }
+        graph.answer(
+            &chat_url("19:llm@thread.v2", "2026-11-17T21:06:40Z"),
+            chat_page(chat_msgs, None),
+        );
+        graph.answer(&roots_url("T", "C"), json!({"value": roots}));
+        let read = super::super::rules::ReadSet {
+            chats: vec!["19:llm@thread.v2".into()],
+            channels: vec!["T:C".into()],
+            ..Default::default()
+        };
+        let c = core.repo().unwrap().connection(ACCT).unwrap();
+        let reads = core
+            .read_chosen_conversations(&c, &read, at, None, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(reads[0].pictures.len(), 5);
+        assert_eq!(reads[1].pictures.len(), 3, "the newest eight of both");
     }
 
     #[tokio::test]

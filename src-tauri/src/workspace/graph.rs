@@ -1236,8 +1236,6 @@ impl Core {
     /// `max_messages` messages. The second value says why the read stopped early: `"calls"` when
     /// roots were left unvisited, `"cap"` when older messages were dropped. System events and
     /// deleted messages are left out. Nothing is stored.
-    // The automation conversation reader calls it (plan task 8).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::workspace) async fn channel_messages_since(
         &self,
         c: &Connection,
@@ -2513,24 +2511,7 @@ fn queue_new_match_notifications(
             if old.is_some_and(|o| o.pairs.iter().any(|p| p.0 == *team && p.1 == *channel)) {
                 continue;
             }
-            let entry = catalog["values"].as_array().and_then(|vs| {
-                vs.iter().find(|v| {
-                    v["teamId"].as_str() == Some(team) && v["channelId"].as_str() == Some(channel)
-                })
-            });
-            let text = |key: &str| {
-                entry
-                    .and_then(|v| v[key].as_str())
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-            };
-            let label = format!(
-                "{} · #{}",
-                text("teamName").unwrap_or(team),
-                text("channelName")
-                    .or_else(|| text("displayName"))
-                    .unwrap_or(channel)
-            );
+            let label = channel_label(catalog, team, channel);
             let policy = repo.policy(Some(&m.workspace_id), None)?;
             repo.enqueue(&super::new_job(
                 "notification",
@@ -2545,6 +2526,29 @@ fn queue_new_match_notifications(
         }
     }
     Ok(())
+}
+
+/// `Team · #channel` for a channel of the stored catalog (its `data`), its ids where the catalog
+/// does not name it.
+pub(in crate::workspace) fn channel_label(catalog: &Value, team: &str, channel: &str) -> String {
+    let entry = catalog["values"].as_array().and_then(|vs| {
+        vs.iter().find(|v| {
+            v["teamId"].as_str() == Some(team) && v["channelId"].as_str() == Some(channel)
+        })
+    });
+    let text = |key: &str| {
+        entry
+            .and_then(|v| v[key].as_str())
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+    };
+    format!(
+        "{} · #{}",
+        text("teamName").unwrap_or(team),
+        text("channelName")
+            .or_else(|| text("displayName"))
+            .unwrap_or(channel)
+    )
 }
 
 fn channel_names_from_catalog(
