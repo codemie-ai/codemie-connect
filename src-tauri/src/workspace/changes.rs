@@ -191,7 +191,11 @@ impl Core {
             record_rows.retain(|c| {
                 !matches!(
                     c.kind.as_str(),
-                    "automation_state" | "twin_state" | "ai_run" | super::message_text::KIND
+                    "automation_state"
+                        | "twin_state"
+                        | "task_sync"
+                        | "ai_run"
+                        | super::message_text::KIND
                 )
             });
             if record_rows.len() > MAX_RECORDS
@@ -407,6 +411,30 @@ mod tests {
         let mut list = items(1);
         list[0]["id"] = json!("p1");
         read(core, 0, 1_800_000_000, Ok(list));
+    }
+
+    #[tokio::test]
+    async fn task_sync_bookkeeping_is_not_in_a_delta() {
+        use crate::workspace::task_sync::store::{entry_row, Entry, Fields};
+        let (_dir, core) = core();
+        connect(&core);
+        let before = snapshot(&core).await;
+        let e = Entry {
+            id: "a".into(),
+            plugin: "todoist".into(),
+            op: "update".into(),
+            task_id: "t1".into(),
+            fields: Fields::default(),
+            state: "pending".into(),
+            at: 1,
+        };
+        core.repo()
+            .unwrap()
+            .put_bookkeeping(&[entry_row(&e)], &[])
+            .unwrap();
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false);
+        assert!(!ids(&delta, "records").contains(&"e:todoist:a".to_string()));
     }
 
     #[tokio::test]

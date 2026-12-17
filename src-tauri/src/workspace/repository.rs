@@ -784,7 +784,7 @@ impl Repository {
         let active = &scope.active;
         let visible = scope.visible.as_ref();
         let cid = visible.map(|c| c.id.as_str()).unwrap_or("__unavailable__");
-        let mut local_stmt=self.db.prepare(&format!("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id='' AND (workspace_id=?1 OR (workspace_id='' AND kind IN ('plugin_item','plugin_widget'))) AND kind NOT IN ('automation_run','automation_state','twin_state'){wanted} ORDER BY updated_at DESC"))?;
+        let mut local_stmt=self.db.prepare(&format!("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id='' AND (workspace_id=?1 OR (workspace_id='' AND kind IN ('plugin_item','plugin_widget'))) AND kind NOT IN ('automation_run','automation_state','twin_state','task_sync'){wanted} ORDER BY updated_at DESC"))?;
         let mut raw = local_stmt
             .query_map([&active.id], record_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -934,6 +934,22 @@ impl Repository {
     pub fn put_record_unversioned(&mut self, record: &Record) -> Result<()> {
         let tx = self.db.transaction()?;
         put_record(&tx, record)?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Writes and deletes the task sync's bookkeeping rows in one transaction, with no revision
+    /// bump. `deletes` are (kind, id) pairs of rows with no account and workspace `personal`.
+    pub fn put_bookkeeping(&mut self, puts: &[Record], deletes: &[(&str, &str)]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for r in puts {
+            put_record(&tx, r)?;
+        }
+        for (kind, id) in deletes {
+            tx.execute(
+                "DELETE FROM records WHERE kind=?1 AND id=?2 AND connection_id='' AND workspace_id='personal'",
+                params![kind, id],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
