@@ -2049,6 +2049,7 @@ impl Core {
             Operation::AutomationSave
             | Operation::AutomationDelete
             | Operation::AutomationToggle
+            | Operation::TrackedMove
             | Operation::AutomationRunNow => self.automation_op(&req)?,
             Operation::MeetingCheck
             | Operation::MeetingDownload
@@ -2255,6 +2256,7 @@ impl Core {
             })?;
         inbox_source_check(&source, &c, &w)?;
         let action = required(&req.data, "action", 30)?;
+        let thread = prompts::conversation_key(&source);
         let existing = self
             .repo()?
             .record("decision", rid, Some(&c.id), Some(&w.id))
@@ -2338,15 +2340,14 @@ impl Core {
         };
         let mut writes = vec![r];
         writes.extend(siblings);
-        {
-            let mut repo = self.repo()?;
-            if action == "archive" {
-                // Done acknowledges the Critical messages it closes, in the same write.
-                let incidents = archive_incidents(&items, &writes);
-                repo.put_records_acknowledging(&writes, &c.id, &incidents, now())?;
-            } else {
-                repo.put_records(&writes)?;
-            }
+        self.repo()?.put_records(&writes)?;
+        let tracked_kind = match (action, req.data["lane"].as_str()) {
+            ("archive", _) => Some(automations::StageKind::Done),
+            ("lane", Some("waiting")) => Some(automations::StageKind::Waiting),
+            _ => None,
+        };
+        if let Some(kind) = tracked_kind {
+            self.tracked_inbox_move(&c.id, &thread, kind)?;
         }
         if action == "acknowledge" || req.data["acknowledge"].as_bool() == Some(true) {
             self.acknowledge_incident(&c.id, source.data["incidentId"].as_str().unwrap_or(rid))?;
@@ -5094,6 +5095,67 @@ mod tests {
             lifecycles(&core, &["m-1", "m-3", "t-1"]),
             vec![None, None, Some("open".to_string())]
         );
+    }
+
+    #[tokio::test]
+    async fn inbox_done_on_tracked_sets_first_done_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = thread_core(dir.path());
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            json!({"id":"auto-t","name":"Budget","enabled":true,
+                "trigger":{"kind":"event","event":"mail_from","senders":["@epam.com"]},
+                "prompt":"Draft.","ai":{},"deliver":{"today":true},
+                "track":{"stages":[
+                    {"id":"needs","label":"Needs you","kind":"needs_us"},
+                    {"id":"wait","label":"Waiting","kind":"waiting"},
+                    {"id":"set","label":"Set","kind":"done"}]}}),
+        ))
+        .await
+        .unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "mail:conv-t".into(),
+                kind: "tracked_item".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: Some("personal".into()),
+                source: "tracked".into(),
+                revision: "1".into(),
+                updated_at: 1,
+                data: json!({"automationId":"auto-t","conversationKey":"mail:conv-t",
+                    "stageId":"needs","stageSince":1,"openedAt":1,"lastMessageAt":1,
+                    "lastSourceId":"t-3","title":"Q3 budget","channel":"mail"}),
+            })
+            .unwrap();
+        let item = |core: &Core| {
+            core.repo()
+                .unwrap()
+                .record(
+                    "tracked_item",
+                    "mail:conv-t",
+                    Some("acct"),
+                    Some("personal"),
+                )
+                .unwrap()
+                .data
+        };
+        core.request(mutation(
+            &core,
+            Operation::InboxDecision,
+            json!({"id":"t-3","action":"lane","lane":"waiting"}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(item(&core)["manualStageId"], "wait");
+        decide(&core, "t-3", "archive").await.unwrap();
+        let data = item(&core);
+        assert_eq!(data["manualStageId"], "set");
+        assert!(data["doneAt"].is_i64());
+        assert_eq!(data["stageId"], "needs", "the stored stage is untouched");
+        // Today's decision writes are the same as before.
+        assert_eq!(lifecycle(&core, "t-3").as_deref(), Some("archived"));
     }
 
     #[tokio::test]

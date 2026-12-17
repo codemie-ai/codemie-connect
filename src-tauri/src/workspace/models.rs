@@ -129,6 +129,8 @@ pub enum Operation {
     AutomationSave,
     AutomationDelete,
     AutomationToggle,
+    /// Inbox and Today: moves a tracked item by hand (a stage of its flow, or done).
+    TrackedMove,
     AutomationRunNow,
     AutomationRuns,
     /// Read-style: "Describe the flow" builds an unsaved draft with a tool-free Claude run.

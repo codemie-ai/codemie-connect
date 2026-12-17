@@ -856,10 +856,41 @@ impl Core {
         Ok(())
     }
 
-    /// `automation_save`, `automation_delete`, `automation_toggle` and `automation_run_now`.
+    /// Inbox Done or Waiting on a message of a tracked conversation: the item moves by hand to
+    /// the first stage of that kind (`tracked::set_manual_first`). Nothing when no flow tracks it.
+    pub(in crate::workspace) fn tracked_inbox_move(
+        &self,
+        conn: &str,
+        key: &str,
+        kind: StageKind,
+    ) -> Result<()> {
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = self.repo()?;
+        let Some(mut item) = tracked::list_tracked(&r, conn, PERSONAL)
+            .into_iter()
+            .find(|i| i.conversation_key == key)
+        else {
+            return Ok(());
+        };
+        let Ok(flow) = stored(&r, &item.automation_id) else {
+            return Ok(());
+        };
+        if tracked::set_manual_first(&mut item, &flow, kind, now()) {
+            tracked::save_tracked(&mut r, conn, PERSONAL, &item)?;
+        }
+        Ok(())
+    }
+
+    /// `automation_save`, `automation_delete`, `automation_toggle` `automation_run_now` and `tracked_move`.
     pub(in crate::workspace) fn automation_op(&self, req: &Request) -> Result<Value> {
         // Same order as the background rounds (state lock, then the repository).
         let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // `active_workspace` reads the repository itself, so it runs before this call holds it.
+        let account = if req.op == Operation::TrackedMove {
+            self.active_workspace(req, true)?.1
+        } else {
+            None
+        };
         let mut r = self.repo()?;
         match req.op {
             Operation::AutomationSave => {
@@ -909,10 +940,34 @@ impl Core {
                 });
                 let record = automation_record(&a)?;
                 r.save_automation(&record, card.as_ref())?;
+                if previous.is_some() && a.track.is_none() {
+                    tracked::delete_for_flow(&mut r, &a.id)?;
+                }
                 if sends_changed {
                     bump_send_revision(&mut r, PERSONAL)?;
                 }
                 Ok(json!({"record": record, "todayCard": card.is_some()}))
+            }
+            Operation::TrackedMove => {
+                let c = account
+                    .ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft."))?;
+                let key = required(&req.data, "itemId", 2000)?;
+                let mut item = tracked::list_tracked(&r, &c.id, PERSONAL)
+                    .into_iter()
+                    .find(|i| i.conversation_key == key)
+                    .ok_or_else(|| WorkspaceError::new("not_found", "This item is gone."))?;
+                let flow = stored(&r, &item.automation_id)?;
+                let moved = if req.data["done"].as_bool() == Some(true) {
+                    tracked::set_manual_first(&mut item, &flow, StageKind::Done, now())
+                } else {
+                    let stage = required(&req.data, "stageId", 200)?;
+                    tracked::set_manual(&mut item, &flow, stage, now())
+                };
+                if !moved {
+                    return Err(invalid("Choose a stage of this flow."));
+                }
+                tracked::save_tracked(&mut r, &c.id, PERSONAL, &item)?;
+                Ok(json!({"moved": true}))
             }
             Operation::AutomationDelete => {
                 let aid = required(&req.data, "id", 200)?;
@@ -922,6 +977,7 @@ impl Core {
                     bump_send_revision(&mut r, PERSONAL)?;
                 }
                 r.delete_automation_runs(aid)?;
+                tracked::delete_for_flow(&mut r, aid)?;
                 // A queued run never starts; a running one is stopped, and as its claim is gone
                 // its result is discarded.
                 for mut job in r.jobs()? {
@@ -1646,6 +1702,134 @@ mod engine_tests {
             .collect();
         keys.sort();
         assert_eq!(keys, ["mail:open", "mail:recent"]);
+    }
+
+    fn put_item(core: &Core, key: &str, stage: &str) {
+        let t = now();
+        let item = super::super::tracked::TrackedItem {
+            automation_id: "auto-event".into(),
+            conversation_key: key.into(),
+            stage_id: stage.into(),
+            stage_since: t - 100,
+            opened_at: t - 200,
+            last_message_at: t - 100,
+            last_source_id: "m-1".into(),
+            title: "Q3 budget".into(),
+            channel: "mail".into(),
+            ..Default::default()
+        };
+        let mut r = core.repo().unwrap();
+        super::super::tracked::save_tracked(&mut r, "acct", "personal", &item).unwrap();
+    }
+    async fn tracked_move(core: &Arc<Core>, data: Value) -> Result<Value> {
+        core.request(mutation(core, Operation::TrackedMove, data))
+            .await
+    }
+
+    #[tokio::test]
+    async fn tracked_move_rejects_unknown_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_tracked_flow(&core).await;
+        put_item(&core, "mail:c-x", "needs");
+        let err = tracked_move(&core, json!({"itemId": "mail:c-x", "stageId": "nope"}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "validation");
+        let err = tracked_move(&core, json!({"itemId": "mail:gone", "stageId": "wait"}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "not_found");
+        assert_eq!(items(&core)[0].manual_stage_id, None);
+    }
+
+    #[tokio::test]
+    async fn tracked_move_stale_revision_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_tracked_flow(&core).await;
+        put_item(&core, "mail:c-x", "needs");
+        let mut req = mutation(
+            &core,
+            Operation::TrackedMove,
+            json!({"itemId": "mail:c-x", "stageId": "wait"}),
+        );
+        req.expected_revision = Some(req.expected_revision.unwrap() - 1);
+        let err = core.request(req).await.unwrap_err();
+        assert_eq!(err.code, "stale_view");
+        assert_eq!(items(&core)[0].manual_stage_id, None);
+    }
+
+    #[tokio::test]
+    async fn tracked_move_writes_only_manual_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_tracked_flow(&core).await;
+        put_item(&core, "mail:c-x", "needs");
+        let before = items(&core).remove(0);
+        tracked_move(&core, json!({"itemId": "mail:c-x", "stageId": "wait"}))
+            .await
+            .unwrap();
+        let moved = items(&core).remove(0);
+        assert_eq!(moved.manual_stage_id.as_deref(), Some("wait"));
+        assert!(moved.manual_at.is_some());
+        assert_eq!(moved.done_at, None);
+        let mut rest = moved.clone();
+        rest.manual_stage_id = None;
+        rest.manual_at = None;
+        assert_eq!(rest, before, "nothing but the manual fields changed");
+        tracked_move(&core, json!({"itemId": "mail:c-x", "done": true}))
+            .await
+            .unwrap();
+        let done = items(&core).remove(0);
+        assert_eq!(done.manual_stage_id.as_deref(), Some("set"));
+        assert!(done.done_at.is_some());
+        assert_eq!(done.stage_id, "needs");
+        assert_eq!(done.last_source_id, before.last_source_id);
+    }
+
+    #[tokio::test]
+    async fn deleting_flow_releases_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_tracked_flow(&core).await;
+        put_item(&core, "mail:c-x", "needs");
+        // Removing the Track block releases the conversation.
+        core.request(mutation(&core, Operation::AutomationSave, event_json()))
+            .await
+            .unwrap();
+        assert!(items(&core).is_empty());
+        save_tracked_flow(&core).await;
+        put_item(&core, "mail:c-x", "needs");
+        core.request(mutation(
+            &core,
+            Operation::AutomationDelete,
+            json!({"id": "auto-event"}),
+        ))
+        .await
+        .unwrap();
+        assert!(items(&core).is_empty());
+    }
+
+    #[tokio::test]
+    async fn switched_off_owner_keeps_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_tracked_flow(&core).await;
+        put_item(&core, "mail:c-x", "needs");
+        core.request(mutation(
+            &core,
+            Operation::AutomationToggle,
+            json!({"id": "auto-event", "enabled": false}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(items(&core).len(), 1, "hidden, not deleted");
     }
 
     #[tokio::test]

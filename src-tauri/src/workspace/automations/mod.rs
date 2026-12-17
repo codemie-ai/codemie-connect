@@ -22,3 +22,4 @@ pub(in crate::workspace) use rules::{
     Automation, CatalogChannel, ChannelSelector, Mention, Outcome,
 };
 pub(in crate::workspace) use run::current_workflow_rule;
+pub(in crate::workspace) use tracked::StageKind;

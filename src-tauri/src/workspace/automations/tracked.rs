@@ -83,7 +83,6 @@ impl Track {
     /// always has a needs-us and a done stage. Unset: their reply and an acknowledgement go to
     /// the first needs-us stage, my reply and an our-side reply to the first waiting stage (the
     /// first done stage when there is none), a closing phrase to the first done stage.
-    #[allow(dead_code)] // used by the sync pass in a later task
     pub fn target(&self, event: Event) -> &Stage {
         use StageKind::*;
         let (set, prefer): (&Option<String>, &[StageKind]) = match event {
@@ -171,14 +170,13 @@ fn read_item(r: &Record) -> Option<TrackedItem> {
 }
 
 /// The flow that owns the conversation `key`, if any.
-#[allow(dead_code)] // used by the sync pass in a later task
+#[allow(dead_code)] // no caller yet: the projection reads it
 pub fn tracked_owner(repo: &Repository, conn: &str, ws: &str, key: &str) -> Option<String> {
     let r = repo.record(KIND, key, Some(conn), Some(ws)).ok()?;
     read_item(&r).map(|i| i.automation_id)
 }
 
 /// The current connection's and workspace's items.
-#[allow(dead_code)] // used by the sync pass in a later task
 pub fn list_tracked(repo: &Repository, conn: &str, ws: &str) -> Vec<TrackedItem> {
     repo.records_of_kind(KIND)
         .unwrap_or_default()
@@ -191,7 +189,6 @@ pub fn list_tracked(repo: &Repository, conn: &str, ws: &str) -> Vec<TrackedItem>
 }
 
 /// Writes `item` (id = its conversation key), replacing the stored one.
-#[allow(dead_code)] // used by the sync pass in a later task
 pub fn save_tracked(repo: &mut Repository, conn: &str, ws: &str, item: &TrackedItem) -> Result<()> {
     repo.put_record(&item_record(conn, ws, item))
 }
@@ -199,7 +196,6 @@ pub fn save_tracked(repo: &mut Repository, conn: &str, ws: &str, item: &TrackedI
 /// Opens an item for `key` in `flow`'s first needs-us stage, unless a flow owns the
 /// conversation already (then `None`, and nothing changes). `title` and `channel` are filled
 /// by the first `apply_messages`.
-#[allow(dead_code)] // used by the sync pass in a later task
 pub fn open_tracked(
     repo: &mut Repository,
     conn: &str,
@@ -239,7 +235,6 @@ pub fn open_tracked(
 
 /// `open_tracked` for several flows that matched in the same round: the flow whose name sorts
 /// first (ignoring case), then by id, takes the conversation.
-#[allow(dead_code)] // used by the sync pass in a later task
 pub fn open_tracked_among(
     repo: &mut Repository,
     conn: &str,
@@ -270,7 +265,6 @@ fn kind_of(track: &Track, stage_id: &str) -> Option<StageKind> {
 /// Applies a round's messages of one conversation to its item, in `(at, id)` order. A message
 /// older than the item's latest, or the one it already holds, moves nothing. An
 /// acknowledgement only advances the latest message. Returns whether the item changed.
-#[allow(dead_code)] // used by the sync pass in a later task
 pub fn apply_messages(item: &mut TrackedItem, flow: &Automation, msgs: &mut [MessageIn]) -> bool {
     let Some(track) = &flow.track else {
         return false;
@@ -313,7 +307,6 @@ pub fn apply_messages(item: &mut TrackedItem, flow: &Automation, msgs: &mut [Mes
 /// The one place that resolves an item's stage: the manual stage when it names a stage of the
 /// flow, else the stored one. Hidden when the flow is missing or switched off, when the item
 /// has been done for over 7 days, or (`quiet`) when it is open with no message for 30 days.
-#[allow(dead_code)] // used by the sync pass in a later task
 pub fn current_stage(item: &TrackedItem, flow: Option<&Automation>, now: i64) -> Current {
     let track = flow.and_then(|f| f.track.as_ref());
     let pick = |id: &str| {
@@ -339,9 +332,61 @@ pub fn current_stage(item: &TrackedItem, flow: Option<&Automation>, now: i64) ->
     }
 }
 
+/// Puts `item` by hand in `stage_id` of `flow`: writes only `manual_stage_id`, `manual_at` and
+/// `done_at` (set when the stage is a done stage and the item is not done already, cleared
+/// otherwise). `false` when the flow has no such stage.
+pub fn set_manual(item: &mut TrackedItem, flow: &Automation, stage_id: &str, now: i64) -> bool {
+    let Some(track) = &flow.track else {
+        return false;
+    };
+    let Some(kind) = kind_of(track, stage_id) else {
+        return false;
+    };
+    let shown = item.manual_stage_id.as_deref().unwrap_or(&item.stage_id);
+    let was_done = kind_of(track, shown) == Some(StageKind::Done);
+    item.manual_stage_id = Some(stage_id.to_string());
+    item.manual_at = Some(now);
+    if kind != StageKind::Done {
+        item.done_at = None;
+    } else if !was_done || item.done_at.is_none() {
+        item.done_at = Some(now);
+    }
+    true
+}
+
+/// `set_manual` into the flow's first stage of `kind` (Inbox Done and Waiting on a tracked
+/// conversation). `false` when the flow has none.
+pub fn set_manual_first(
+    item: &mut TrackedItem,
+    flow: &Automation,
+    kind: StageKind,
+    now: i64,
+) -> bool {
+    let id = flow
+        .track
+        .as_ref()
+        .and_then(|t| t.stages.iter().find(|s| s.kind == kind))
+        .map(|s| s.id.clone());
+    id.is_some_and(|id| set_manual(item, flow, &id, now))
+}
+
+/// Deletes every item `flow_id` owns (the flow was deleted or lost its Track block).
+pub fn delete_for_flow(repo: &mut Repository, flow_id: &str) -> Result<()> {
+    let owned: Vec<Record> = repo
+        .records_of_kind(KIND)?
+        .into_iter()
+        .filter(|r| read_item(r).is_some_and(|i| i.automation_id == flow_id))
+        .collect();
+    for r in owned {
+        if let (Some(c), Some(w)) = (&r.connection_id, &r.workspace_id) {
+            repo.delete_record(KIND, &r.id, c, w)?;
+        }
+    }
+    Ok(())
+}
+
 /// Whether `p` is the sender of `m`. A mail matches on address (case-insensitive), a Teams
 /// message on `user_id == from_id` only; a display name never matches.
-#[allow(dead_code)] // used by the sync pass in a later task
 pub fn person_matches(p: &Person, m: &MessageIn) -> bool {
     if m.channel == "mail" {
         let from = m.from_address.trim();
@@ -359,7 +404,6 @@ pub fn person_matches(p: &Person, m: &MessageIn) -> bool {
 /// The message's own text: for mail, the text before the first quoted-history marker
 /// (`-----Original Message-----`, a `From:` header line, an `On ... wrote:` line) or signature
 /// delimiter (`-- `). Other channels are read whole.
-#[allow(dead_code)] // used by the sync pass in a later task
 pub fn own_text(m: &MessageIn) -> String {
     if m.channel != "mail" {
         return m.text.clone();
@@ -386,7 +430,6 @@ pub fn own_text(m: &MessageIn) -> String {
 /// (from me or our side unless `anyone_may_close`, and no question); mine; our side (not older
 /// than the item's latest message); theirs. Pure: no store, no I/O. `text` is the message's own
 /// text (`own_text`, or the text read on demand).
-#[allow(dead_code)] // used by the sync pass in a later task
 pub fn classify(item: &TrackedItem, track: &Track, m: &MessageIn, text: &str) -> Event {
     if is_pure_ack(text) {
         return Event::Ack;
