@@ -276,7 +276,7 @@ fn is_ack_punctuation(c: char) -> bool {
     )
 }
 
-fn is_pure_ack(text: &str) -> bool {
+pub(crate) fn is_pure_ack(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty()
         || trimmed.chars().count() > MAX_ACK_CHARS

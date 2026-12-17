@@ -650,6 +650,8 @@ pub struct MessageIn {
     pub channel_ref: String,
     pub channel_name: String,
     pub from_address: String,
+    /// The sender's Teams id (`fromId`); `None` for mail or when the record has none.
+    pub from_id: Option<String>,
     pub from_name: String,
     pub title: String,
     pub text: String,
@@ -2051,6 +2053,11 @@ impl MessageIn {
             channel_ref,
             channel_name,
             from_address: text("fromAddress"),
+            from_id: r.data["fromId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(String::from),
             from_name: text("from"),
             title: text("title"),
             text: text("text"),
