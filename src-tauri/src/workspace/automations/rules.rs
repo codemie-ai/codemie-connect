@@ -1,5 +1,6 @@
 //! Automations (DESIGN 6.6): the model, its validation, when a run is due and which new
 //! messages or ended meetings start one. A due run is queued as an `automation_run` job.
+use super::tracked::{self, Track};
 use crate::workspace::models::*;
 use crate::workspace::twin::triage::{matches_name_alias, relevance_text_for_message};
 use serde::{Deserialize, Serialize};
@@ -53,6 +54,10 @@ pub struct Automation {
     /// `outcomes` is non-empty (`validate`) (spec `2026-12-15-workflow-check-role` Design 3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckRef>,
+    /// The Track block: conversations this workflow matches become tracked items with
+    /// stages. Allowed on mail, chat and channel message triggers only (`validate`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<Track>,
 }
 
 /// One plugin check the Decide step may consult for an outcome workflow.
@@ -560,6 +565,7 @@ impl Default for Automation {
             category: None,
             outcomes: Vec::new(),
             checks: Vec::new(),
+            track: None,
         }
     }
 }
@@ -722,6 +728,9 @@ impl Automation {
     pub fn normalize(&mut self) {
         self.name = self.name.trim().to_string();
         self.prompt = self.prompt.trim().to_string();
+        if let Some(t) = &mut self.track {
+            t.normalize();
+        }
         self.template_id = self
             .template_id
             .take()
@@ -822,6 +831,21 @@ impl Automation {
     /// Reply drafts and reply actions apply when a message started the run.
     pub fn replies_to_message(&self) -> bool {
         matches!(self.trigger, Trigger::Event { event, .. } if is_message_event(event))
+    }
+    /// Whether a run does anything with Claude: the prompt is set, or a delivery option or an
+    /// outcome is. A flow that only tracks and marks has none and never starts a run.
+    pub fn runs_claude(&self) -> bool {
+        let d = &self.deliver;
+        !self.prompt.trim().is_empty()
+            || self.has_outcomes()
+            || d.report
+            || d.today
+            || d.notify
+            || d.draft_reply
+            || d.write_reply_mode.is_some()
+            || d.post_target.is_some()
+            || d.create_tasks
+            || d.stage_vault_note
     }
     /// The outcomes the Decide step may pick from; empty for a record with today's single reply.
     pub fn outcomes(&self) -> &[Outcome] {
@@ -930,7 +954,7 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
         ));
     }
     let prompt = a.prompt.trim();
-    if prompt.is_empty() {
+    if prompt.is_empty() && (a.runs_claude() || a.track.is_none()) {
         return Err(invalid_at(
             "prompt",
             "Write the instructions for the automation.",
@@ -1149,6 +1173,7 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
         }
         Trigger::Manual => {}
     }
+    tracked::validate(a)?;
     let channel_flow = !a.read.channels.is_empty()
         || matches!(&a.trigger, Trigger::Event { channel_patterns, .. } if !channel_patterns.is_empty());
     if channel_flow {
@@ -2091,6 +2116,7 @@ pub fn ended_meetings(events: &[Record], last_check: i64, now: i64) -> Vec<Meeti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::automations::tracked::{Event as TrackEvent, Person, Stage, StageKind};
     use chrono::DateTime;
 
     fn ts(v: &str) -> i64 {
@@ -4154,5 +4180,163 @@ mod tests {
         assert_eq!(serde_json::from_value::<Trigger>(v).unwrap(), t);
         let empty = serde_json::to_value(channel_trigger(&[], vec![])).unwrap();
         assert!(empty.get("channelPatterns").is_none());
+    }
+    fn stage(id: &str, kind: StageKind) -> Stage {
+        Stage {
+            id: id.into(),
+            label: id.into(),
+            kind,
+        }
+    }
+    fn track() -> Track {
+        Track {
+            stages: vec![
+                stage("needs", StageKind::NeedsUs),
+                stage("waiting", StageKind::Waiting),
+                stage("set", StageKind::Done),
+            ],
+            ..Track::default()
+        }
+    }
+    fn tracked_mail() -> Automation {
+        Automation {
+            track: Some(track()),
+            prompt: String::new(),
+            ..event("t", EventKind::MailFrom, &["a@example.test"], &[])
+        }
+    }
+    fn field(a: &Automation) -> String {
+        validate(a).unwrap_err().field.unwrap_or_default()
+    }
+
+    #[test]
+    fn track_validation_names_field() {
+        assert!(validate(&tracked_mail()).is_ok());
+        let edit = |f: &dyn Fn(&mut Track)| {
+            let mut a = tracked_mail();
+            f(a.track.as_mut().unwrap());
+            field(&a)
+        };
+        assert_eq!(edit(&|t| t.stages.truncate(1)), "track.stages");
+        assert_eq!(edit(&|t| t.stages.truncate(2)), "track.stages");
+        assert_eq!(
+            edit(&|t| t.stages.retain(|s| s.kind != StageKind::NeedsUs)),
+            "track.stages"
+        );
+        assert_eq!(edit(&|t| t.stages[1].id = "needs".into()), "track.stages");
+        assert_eq!(
+            edit(&|t| t.stages[1].label = "x".repeat(41)),
+            "track.stages"
+        );
+        assert_eq!(edit(&|t| t.stages[1].label = " ".into()), "track.stages");
+        let many: Vec<Stage> = (0..9)
+            .map(|i| stage(&format!("s{i}"), StageKind::Waiting))
+            .collect();
+        assert_eq!(edit(&|t| t.stages.extend(many.clone())), "track.stages");
+        assert_eq!(
+            edit(&|t| t.on_my_reply = Some("nope".into())),
+            "track.onMyReply"
+        );
+        assert_eq!(
+            edit(&|t| t.on_their_reply = Some("nope".into())),
+            "track.onTheirReply"
+        );
+        assert_eq!(
+            edit(&|t| t.on_our_side_reply = Some("nope".into())),
+            "track.onOurSideReply"
+        );
+        assert_eq!(
+            edit(&|t| t.on_closing_phrase = Some("nope".into())),
+            "track.onClosingPhrase"
+        );
+        assert_eq!(
+            edit(&|t| t.closing_phrases = vec!["set".into(); 11]),
+            "track.closingPhrases"
+        );
+        assert_eq!(
+            edit(&|t| t.closing_phrases = vec!["x".repeat(101)]),
+            "track.closingPhrases"
+        );
+        assert_eq!(
+            edit(&|t| t.closing_phrases = vec![" ".into()]),
+            "track.closingPhrases"
+        );
+        assert_eq!(
+            edit(&|t| t.our_side = vec![Person::default(); 21]),
+            "track.ourSide"
+        );
+        let critical = Automation {
+            track: Some(track()),
+            ..event("c", EventKind::Critical, &[], &[])
+        };
+        assert_eq!(field(&critical), "track");
+        let mut scheduled = schedule(&[1], "08:45");
+        scheduled.track = Some(track());
+        assert_eq!(field(&scheduled), "track");
+    }
+
+    #[test]
+    fn track_only_saves_without_prompt() {
+        let a = tracked_mail();
+        assert!(!a.runs_claude());
+        assert!(validate(&a).is_ok());
+        // Claude steps bring the prompt requirement back.
+        let mut with_delivery = tracked_mail();
+        with_delivery.deliver.notify = true;
+        assert!(with_delivery.runs_claude());
+        assert_eq!(field(&with_delivery), "prompt");
+        let mut with_prompt = tracked_mail();
+        with_prompt.prompt = "Say hi.".into();
+        assert!(with_prompt.runs_claude());
+        assert!(validate(&with_prompt).is_ok());
+        // An untracked workflow still needs its prompt.
+        let mut plain = event("p", EventKind::MailFrom, &["a@example.test"], &[]);
+        plain.prompt = String::new();
+        assert_eq!(field(&plain), "prompt");
+    }
+
+    #[test]
+    fn old_record_round_trips_byte_identical() {
+        let old = serde_json::to_string(&event(
+            "o",
+            EventKind::MailFrom,
+            &["a@example.test"],
+            &["budget"],
+        ))
+        .unwrap();
+        assert!(!old.contains("track"), "{old}");
+        let parsed: Automation = serde_json::from_str(&old).unwrap();
+        assert!(parsed.track.is_none());
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), old);
+        // A tracked record keeps its fields in camelCase and round-trips too.
+        let mut tracked = parsed.clone();
+        tracked.track = Some(track());
+        let text = serde_json::to_string(&tracked).unwrap();
+        assert!(text.contains("\"kind\":\"needs_us\""), "{text}");
+        assert!(!text.contains("onMyReply"), "{text}");
+        assert_eq!(serde_json::from_str::<Automation>(&text).unwrap(), tracked);
+    }
+
+    #[test]
+    fn transition_defaults_pick_first_of_kind() {
+        let mut t = track();
+        t.stages.insert(1, stage("also-needs", StageKind::NeedsUs));
+        t.stages.push(stage("waiting-2", StageKind::Waiting));
+        assert_eq!(t.target(TrackEvent::Theirs).id, "needs");
+        assert_eq!(t.target(TrackEvent::Mine).id, "waiting");
+        assert_eq!(t.target(TrackEvent::OurSide).id, "waiting");
+        assert_eq!(t.target(TrackEvent::Closing).id, "set");
+        t.on_their_reply = Some("also-needs".into());
+        t.on_my_reply = Some("waiting-2".into());
+        t.on_our_side_reply = Some("set".into());
+        t.on_closing_phrase = Some("waiting".into());
+        assert_eq!(t.target(TrackEvent::Theirs).id, "also-needs");
+        assert_eq!(t.target(TrackEvent::Mine).id, "waiting-2");
+        assert_eq!(t.target(TrackEvent::OurSide).id, "set");
+        assert_eq!(t.target(TrackEvent::Closing).id, "waiting");
+        // No waiting stage: my reply and the our-side reply settle on the first done stage.
+        let mut no_wait = track();
+        no_wait.stages.retain(|s| s.kind != StageKind::Waiting);
+        assert_eq!(no_wait.target(TrackEvent::Mine).id, "set");
     }
 }

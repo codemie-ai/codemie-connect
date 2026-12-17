@@ -12,6 +12,7 @@ mod known;
 mod mention;
 mod rules;
 mod run;
+mod tracked;
 
 pub(in crate::workspace) use engine::hold_automation_sends;
 pub use engine::ROUND_TICKS;

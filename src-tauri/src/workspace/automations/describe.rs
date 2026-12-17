@@ -1128,6 +1128,7 @@ mod tests {
             }],
             ..Default::default()
         };
+        full.track = Some(Default::default());
         full.read.chats = vec!["c".into()];
         full.read.channels = vec!["t:c".into()];
         full.read.chats_days = 1;
@@ -1191,6 +1192,7 @@ mod tests {
             "enabled",
             "id",
             "catchUp",
+            "track",
         ] {
             assert!(
                 schema["properties"].get(k).is_none(),
