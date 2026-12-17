@@ -369,15 +369,17 @@ function providerSection(s) {
   if (!p) return '';
   const own = (s.settings.meetings || {}).taskList === 'connect' ? 'connect' : 'provider';
   const choice = (value, label) => radio({ name: 'taskList', value, checked: own === value, label, attrs: { 'data-action': 'meetings-settings-set', 'data-key': 'taskList' } });
-  let status;
-  if (p.state === 'read' && p.readAt) {
+  // With Connect's own list chosen no read runs, so there is nothing to report.
+  let status = '';
+  if (own === 'provider' && p.state === 'read' && p.readAt) {
     const at = zonedParts(p.readAt < 1e12 ? p.readAt * 1000 : p.readAt, s.settings.timeZone);
     status = `Read at ${pad(at.hour)}:${pad(at.minute)}`;
-  } else if (p.state === 'read') status = 'Read';
-  else status = 'Connect couldn’t read your provider’s tasks. Connect’s own list shows meanwhile.';
+  } else if (own === 'provider' && p.state === 'read') status = 'Read';
+  else if (own === 'provider' && p.state === 'pending') status = 'Connect hasn’t read your provider’s tasks yet. Connect’s own list shows meanwhile.';
+  else if (own === 'provider') status = 'Connect couldn’t read your provider’s tasks. Connect’s own list shows meanwhile.';
   return card({
     title: 'Task list', iconName: 'board',
-    body: `${choice('provider', p.name || p.plugin)}${choice('connect', 'Connect’s own list')}<small class="ws-field-hint">${e(status)}</small>`,
+    body: `${choice('provider', p.name || p.plugin)}${choice('connect', 'Connect’s own list')}${status ? `<small class="ws-field-hint">${e(status)}</small>` : ''}`,
   });
 }
 

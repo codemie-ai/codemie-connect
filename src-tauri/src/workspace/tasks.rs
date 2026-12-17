@@ -663,7 +663,7 @@ pub(crate) fn due_today_reminders(core: &Core, now: i64) -> Result<()> {
         .and_then(|id| r.connection(id).ok())
         .map(|c| core.me_alias(&c, &s.meetings))
         .unwrap_or_default();
-    let bodies: Vec<Value> = match core.provider_tasks() {
+    let bodies: Vec<Value> = match core.provider_tasks_read() {
         Some(list) => list,
         None => {
             let mut local = r.local_records(PERSONAL, KIND)?;
@@ -1702,6 +1702,31 @@ mod tests {
         e.core.provider_answer(seq, Ok(due_list()), NINE + 3600);
         due_today_reminders(&e.core, NINE + 3600).unwrap();
         assert_eq!(reminders(&e.core)[0].payload["title"], "2 tasks due today");
+    }
+
+    #[tokio::test]
+    async fn reminder_counts_provider_tasks_with_another_workspace_active() {
+        use crate::workspace::task_provider::tests::read;
+        let e = env();
+        choose_provider(&e.core);
+        save(
+            &e.core,
+            json!({"id": "l1", "text": "Local", "owner": "You", "due": TODAY}),
+            NOW,
+        )
+        .unwrap();
+        {
+            let mut r = e.core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_workspace = "work".into();
+            r.settings_update(&s).unwrap();
+        }
+        read(&e.core, 0, NINE, Ok(due_list()));
+        due_today_reminders(&e.core, NINE).unwrap();
+        let queued = reminders(&e.core);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].payload["title"], "2 tasks due today");
+        assert_eq!(queued[0].payload["body"], "Mine · No owner");
     }
 
     #[tokio::test]

@@ -22,7 +22,8 @@ import { renderShell, NAV } from '../workspace/shell.js';
 import { bootWorkspace, notificationWorkspaceToSelect } from '../workspace/boot.js';
 import { controlSelector, soleMatch } from '../workspace/ui.js';
 import { tasksPage } from '../workspace/view-tasks.js';
-import { dueInfo, newTasksView, quickDates } from '../workspace/tasks-model.js';
+import { dueInfo, newTasksView, quickDates, tasksOf } from '../workspace/tasks-model.js';
+import { tasksTab as meetingTasksTab } from '../workspace/view-meeting-tabs.js';
 import { meetings, makeNotesBody, shownCall } from '../workspace/view-meetings.js';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
 import { callOfMeeting, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
@@ -2575,6 +2576,26 @@ test('tasks_board_lists_every_provider_task_once_in_todo', () => {
   for (const id of ['p-today', 'p-late', 'p-next', 'p-none']) assert.equal(html.split(`data-task="${id}"`).length - 1, 1, id);
   assert.match(html, /data-col="todo"/);
   for (const c of ['review', 'doing', 'waiting', 'done']) assert.doesNotMatch(html, new RegExp(`data-col="${c}"`));
+});
+
+test('tasks_page_lists_the_contract_task_provider', () => {
+  const s = buildSnapshot(PROV_NOW, { photo: false, zone: 'UTC', connected: true });
+  s.taskProvider = JSON.parse(readFileSync(new URL('./fixtures/contract/task-provider.json', import.meta.url), 'utf8'));
+  const html = tasksPage(s, { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
+  assert.match(html, new RegExp(`Your open tasks from ${s.taskProvider.name}`));
+  for (const id of ['p1', 'p2']) assert.equal(html.split(`data-task="${id}"`).length - 1, 1, id);
+});
+
+test('meeting_tasks_tab_shows_provider_tasks_read_only', () => {
+  const s = providerSnapshot();
+  const tasks = tasksOf(s).slice(0, 2);
+  const html = meetingTasksTab({ s, now: PROV_NOW, zone: 'UTC' }, { m: { id: 'mt1', state: 'ready' }, tasks, review: [], people: [], rec: null, segments: null });
+  assert.match(html, /Pay the invoice/);
+  assert.match(html, /Renew the licence/);
+  for (const a of ['task-done', 'task-status', 'task-owner', 'task-due-pick', 'task-dismiss', 'task-accept', 'meeting-tasks-accept']) assert.doesNotMatch(html, new RegExp(`data-action="${a}"`), a);
+  assert.doesNotMatch(html, /data-commit="task-due"/);
+  assert.doesNotMatch(html, /data-form="meeting-task"/);
+  assert.match(html, /Changes to these tasks come with sync\./);
 });
 
 test('provider_mode_hides_controls_and_shows_sync_line', () => {

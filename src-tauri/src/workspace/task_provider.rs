@@ -56,6 +56,9 @@ pub(crate) struct ProviderList {
     not_before: i64,
     /// Last round: a provider was registered and `taskList` was `provider`.
     active: bool,
+    /// A read came due but could not start (in flight or backing off): it starts on the first
+    /// round that can.
+    owed: bool,
     /// From the settings, as the last round read them.
     chosen: bool,
     personal: bool,
@@ -64,7 +67,12 @@ pub(crate) struct ProviderList {
 
 impl ProviderList {
     fn in_use(&self) -> bool {
-        self.plugin.is_some() && self.chosen && self.personal && self.state == ReadState::Read
+        self.personal && self.read()
+    }
+
+    /// The list is chosen and read, whichever workspace is active.
+    fn read(&self) -> bool {
+        self.plugin.is_some() && self.chosen && self.state == ReadState::Read
     }
 
     /// What the window sees of the list, apart from its tasks and time.
@@ -227,9 +235,10 @@ impl Core {
             l.personal = settings.active_workspace == "personal";
             l.zone = Some(settings.time_zone.parse().unwrap_or(chrono_tz::UTC));
             let active = l.plugin.is_some() && l.chosen;
-            let due = active && (!l.active || ticks.is_multiple_of(READ_TICKS));
+            let due = active && (!l.active || l.owed || ticks.is_multiple_of(READ_TICKS));
             l.active = active;
             let start = due && !l.in_flight && now >= l.not_before;
+            l.owed = due && !start;
             if start {
                 l.seq += 1;
                 l.in_flight = true;
@@ -300,14 +309,22 @@ impl Core {
 
 // Readers of the list: the snapshot, the task operations and the reminder use them as they come.
 impl Core {
-    /// The provider's open tasks, only while its list is in use.
+    /// The provider's open tasks, only while its list is in use (the snapshot's `inUse`).
+    #[cfg(test)]
     pub(crate) fn provider_tasks(&self) -> Option<Vec<Value>> {
         let l = self.provider_list();
         l.in_use().then(|| l.tasks.clone())
     }
 
+    /// The provider's open tasks while chosen and read, whichever workspace is active: the
+    /// due-today reminder and the menu-bar Tasks count follow the personal list.
+    pub(crate) fn provider_tasks_read(&self) -> Option<Vec<Value>> {
+        let l = self.provider_list();
+        l.read().then(|| l.tasks.clone())
+    }
+
     /// The snapshot's `taskProvider`: null unless a provider is registered and `personal` is
-    /// the active workspace. A list not read yet shows as `unreadable`.
+    /// the active workspace. A list with no answer yet shows as `pending`.
     pub(crate) fn provider_view(&self) -> Value {
         let l = self.provider_list();
         let Some(plugin) = l.plugin.as_deref().filter(|_| l.personal) else {
@@ -316,7 +333,11 @@ impl Core {
         let mut view = json!({
             "plugin": plugin,
             "name": plugin,
-            "state": if l.state == ReadState::Read { "read" } else { "unreadable" },
+            "state": match l.state {
+                ReadState::Pending => "pending",
+                ReadState::Read => "read",
+                ReadState::Unreadable => "unreadable",
+            },
             "inUse": l.in_use(),
             "tasks": l.tasks,
         });
@@ -682,6 +703,80 @@ pub(super) mod tests {
         }
         read(&core, 300, T + 300, Ok(items(1)));
         assert!(core.provider_tasks().is_some());
+    }
+
+    #[test]
+    fn read_starts_when_an_odd_backoff_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = setup(dir.path());
+        read(
+            &core,
+            0,
+            T,
+            Err(AskError::Error("Todoist: rate_limited:301".into())),
+        );
+        assert_eq!(core.provider_round(300, T + 300), None);
+        assert!(
+            core.provider_round(301, T + 301).is_some(),
+            "the read owed at 300 starts when the backoff ends"
+        );
+    }
+
+    #[tokio::test]
+    async fn activation_during_backoff_reads_when_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = setup(dir.path());
+        read(
+            &core,
+            0,
+            T,
+            Err(AskError::Error("Todoist: rate_limited:100".into())),
+        );
+        set_task_list(&core, "connect").await;
+        assert_eq!(core.provider_round(10, T + 10), None);
+        set_task_list(&core, "provider").await;
+        assert_eq!(core.provider_round(20, T + 20), None, "still backing off");
+        assert_eq!(core.provider_round(60, T + 60), None);
+        assert!(
+            core.provider_round(100, T + 100).is_some(),
+            "the activation read is not lost to the backoff"
+        );
+    }
+
+    #[test]
+    fn pending_until_first_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = setup(dir.path());
+        let (seq, _) = core.provider_round(0, T).unwrap();
+        assert_eq!(core.provider_view()["state"], "pending");
+        core.provider_answer(seq, Err(AskError::Timeout), T);
+        assert_eq!(core.provider_view()["state"], "unreadable");
+    }
+
+    /// Regenerate with `UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures`.
+    #[test]
+    fn contract_fixtures_match_a_read_task_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = setup(dir.path());
+        read(
+            &core,
+            0,
+            T,
+            Ok(json!([
+                {"id": "p1", "text": "Pay the invoice", "notes": "By card", "due": "2027-01-15",
+                 "owner": {"name": "Ann Lee", "address": "ann@x.com"}, "meetingId": "mt1",
+                 "url": "https://todoist.test/p1", "labels": ["work"], "updatedAt": "2027-01-15T07:00:00Z",
+                 "kind": "task", "source": "todoist"},
+                {"id": "p2", "text": "Someday idea", "due": null, "owner": null},
+            ])),
+        );
+        let view = core.provider_view();
+        assert_eq!(view["plugin"], "todo");
+        assert_eq!(view["name"], "todo");
+        assert_eq!(view["readAt"], T);
+        assert_eq!(view["state"], "read");
+        assert_eq!(view["inUse"], true);
+        crate::plugins::testkit::contract_fixture("task-provider.json", &view);
     }
 
     #[test]

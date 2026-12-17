@@ -645,3 +645,26 @@ test('choosing_connect_sends_taskList_connect', async () => {
   await h.ctl.handle('meetings-settings-set', control({ key: 'taskList' }, { type: 'radio', checked: true, value: 'connect' }));
   assert.deepEqual(h.calls.mutate.at(-1), ['settings_update', { meetings: { taskList: 'connect' } }]);
 });
+
+const readProvider = () => JSON.parse(readFileSync(new URL('./fixtures/contract/task-provider.json', import.meta.url), 'utf8'));
+
+test('read_provider_fixture_names_plugin_and_read_time', () => {
+  const html = tasksTab(withProvider(readProvider()));
+  assert.match(html, /value="provider"[^>]*checked|checked[^>]*value="provider"/);
+  assert.match(html, /todo/);
+  assert.match(html, /Read at 08:00/);
+});
+
+test('pending_provider_does_not_say_it_could_not_be_read', () => {
+  const html = tasksTab(withProvider({ ...readProvider(), state: 'pending', inUse: false, tasks: [], readAt: undefined }));
+  assert.doesNotMatch(html, /couldn(’|')t read/);
+  assert.match(html, /Connect hasn(’|')t read your provider(’|')s tasks yet/);
+});
+
+test('connect_list_chosen_does_not_say_it_could_not_be_read', () => {
+  for (const state of ['pending', 'unreadable']) {
+    const html = tasksTab(withProvider({ ...readProvider(), state, inUse: false, tasks: [], readAt: undefined }, 'connect'));
+    assert.doesNotMatch(html, /couldn(’|')t read/, state);
+    assert.match(html, /value="connect"[^>]*checked|checked[^>]*value="connect"/, state);
+  }
+});

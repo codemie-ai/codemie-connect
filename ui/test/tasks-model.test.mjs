@@ -7,6 +7,7 @@ import {
   isArchived, archivedTasks, archiveGroups, newTasksView, tasksOf, providerInUse,
 } from '../workspace/tasks-model.js';
 import { formatDate, dateFromKey } from '../workspace/format.js';
+import { readFileSync } from 'node:fs';
 import { buildSnapshot, withTasks } from './fixtures/workspace-fixture.mjs';
 
 // Wed 18 Nov 2026, 12:00 UTC.
@@ -246,4 +247,15 @@ test('tasksOf_returns_commitments_when_not_in_use_or_unreadable', () => {
     assert.deepEqual(tasksOf(s).map(r => r.id), ['c1']);
     assert.equal(providerInUse(s), false);
   }
+});
+
+test('tasksOf_reads_the_contract_task_provider', () => {
+  const taskProvider = JSON.parse(readFileSync(new URL('./fixtures/contract/task-provider.json', import.meta.url), 'utf8'));
+  const list = tasksOf({ records: [{ id: 'c1', kind: 'commitment', data: { text: 'Local' } }], taskProvider });
+  assert.deepEqual(list.map(r => r.id), ['p1', 'p2']);
+  assert.equal(list[0].source, `plugin:${taskProvider.plugin}`);
+  assert.equal(list[0].data.ownerName, 'Ann Lee');
+  assert.equal(list[0].data.due, '2027-01-15');
+  assert.equal(list[0].data.meetingId, 'mt1');
+  assert.equal(list[1].data.owner, 'You');
 });

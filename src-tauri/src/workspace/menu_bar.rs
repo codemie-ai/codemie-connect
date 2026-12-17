@@ -204,14 +204,15 @@ impl Core {
         self.render_menu_bar()
     }
 
-    /// The task provider's open tasks due today or overdue (workspace zone), while its list is in
-    /// use and the count and the Tasks source are on. Unknown otherwise.
+    /// The task provider's open tasks due today or overdue (workspace zone), while its list is
+    /// chosen and read (whichever workspace is active) and the count and the Tasks source are on.
+    /// Unknown otherwise.
     fn menu_bar_tasks_count(&self) -> Result<Count> {
         let s = self.repo()?.settings()?;
         if !s.menu_bar.show || !s.menu_bar.is_on(TASKS) {
             return Ok(Count::Unknown);
         }
-        let Some(tasks) = self.provider_tasks() else {
+        let Some(tasks) = self.provider_tasks_read() else {
             return Ok(Count::Unknown);
         };
         let zone: chrono_tz::Tz = s.time_zone.parse().unwrap_or(chrono_tz::UTC);
@@ -653,6 +654,31 @@ mod tests {
             tasks_count(&core),
             Count::Known(2),
             "future and undated tasks are left out"
+        );
+    }
+
+    #[test]
+    fn tasks_source_counts_provider_tasks_with_another_workspace_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        {
+            let mut r = core.repo().unwrap();
+            let mut work = r.workspace("personal").unwrap();
+            work.id = "work".into();
+            work.name = "Work".into();
+            work.is_default = false;
+            r.save_workspace(&work).unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_workspace = "work".into();
+            r.settings_update(&s).unwrap();
+        }
+        read_provider_tasks(&core);
+        assert_eq!(core.provider_tasks(), None, "not in use outside personal");
+        core.recount_menu_bar().unwrap();
+        assert_eq!(
+            tasks_count(&core),
+            Count::Known(2),
+            "the personal provider list counts whatever workspace is active"
         );
     }
 
