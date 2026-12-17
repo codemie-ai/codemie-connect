@@ -1989,3 +1989,29 @@ test('the Read item offers channel picks into read.channels, sharing the 20 and 
   const many = { ...draftFromAutomation(a), chats: Array.from({ length: 15 }, (_, i) => `c${i}`), readChannels: Array.from({ length: 6 }, (_, i) => `t:c${i}`) };
   assert.throws(() => toAutomation(many), err => err.field === 'read' && /at most 20 Teams chats and channels/.test(err.message));
 });
+
+test('with channels refused, the editor says channel flows cannot run here and names each pick and rule; never enabled offers to turn them on', () => {
+  const a = v2({ ...WORKFLOWS.channel, channels: ['team-eng:chan-release'], channelPatterns: [{ teams: ['team-ops'], match: 'starts_with', text: 'Rel <x>' }] });
+  const draft = { ...draftFromAutomation(a), readChannels: ['team-ops:ops-general'] };
+  const html = unescape(automationEditor(draft, channelCtx(TEAMS, [], { refused: true })));
+  assert.match(html, /Channel flows can't run here/);
+  const notice = html.match(/data-refused-notice[^>]*>([^]*?)<\/ul>/g) || [];
+  assert.equal(notice.length, 2, 'the Match step and the Read item each say it');
+  assert.match(notice[0], /Engineering · #Release/);
+  assert.match(notice[0], /Name starts with[^<]*Rel <x>/);
+  assert.match(notice[1], /Ops <crew> · #General/);
+  // Not refused: no notice. Never turned on (no refusal): the editor offers access.
+  assert.doesNotMatch(automationEditor(draft, channelCtx(TEAMS)), /can&#39;t run here|can't run here/);
+  const off = automationEditor(draft, channelCtx(TEAMS, [], { off: true }));
+  assert.match(unescape(off), /Teams channels aren't turned on yet[^]*data-cap="channels"/);
+  assert.doesNotMatch(off, /run here/);
+});
+
+test('the Communication Rules dialog shows the refusal notice for channel targets only', () => {
+  const s = twinSnapshot();
+  s.connection = { ...s.connection, refused: ['channels'] };
+  assert.match(unescape(ruleForm({ targetKind: 'channel' }, { s })), /Channel flows can't run here/);
+  assert.doesNotMatch(unescape(ruleForm({ targetKind: 'dm' }, { s })), /run here/);
+  s.connection = { ...s.connection, refused: [] };
+  assert.doesNotMatch(unescape(ruleForm({ targetKind: 'channel' }, { s })), /run here/);
+});

@@ -139,9 +139,17 @@ export function pinnedChannels(s) {
     .filter(Boolean);
 }
 
+/** Whether Microsoft refused channel access for the connection (`connection.refused`). */
+export const channelsRefused = s => !!s?.connection?.refused?.includes('channels');
+
+/** Whether the connection exists, never turned channels on and was not refused them either. */
+const channelsOff = s => !!s?.connection && !channelsRefused(s) && !s.connection.enabled?.includes('channels');
+
 /** What the flow editor needs for its channel picks, rules and preview, from snapshot `s`. */
 export function channelContext(s, extra = {}) {
   return {
+    refused: channelsRefused(s),
+    off: channelsOff(s),
     catalog: channelCatalog(s),
     automations: records(s, 'automation').map(r => ({ ...r.data, id: r.id })),
     pinned: pinnedChannels(s),

@@ -21,7 +21,7 @@ import {
 } from './twin-model.js';
 import { readCutsBlock, renderReportsTab, renderThreadInspector } from './view-reports.js';
 import {
-  PATTERN_MATCHES, RULE_CHANNELS_MAX, channelChoices, channelTeams, exactPicks, isTeamEntry, overCapChannels, patternMatches, plainNameChannel,
+  PATTERN_MATCHES, RULE_CHANNELS_MAX, channelChoices, channelTeams, channelsRefused, exactPicks, isTeamEntry, overCapChannels, patternMatches, plainNameChannel,
 } from './channel-picker.js';
 
 /** The page's tabs as the hash names them (`#/automations/<tab>`), with their section tab. */
@@ -1006,7 +1006,7 @@ export function ruleForm(draft = {}, { s, pack, playbooks } = {}) {
       ? field('Channel', select([['', 'Choose a channel…'], ...channels], draft.targetRef || '', { name: 'rule-target-channel', id: 'rule-target' }))
       : listed.length ? `<p class="ws-inline-note">${icon('info')}<span>Every channel Connect listed has a rule already. Change one in the rules list.</span></p>`
       : `<div class="ws-auto2-channel-load"><p class="ws-muted ws-hint">Connect needs your list of Teams channels first.</p>${button(draft.channelsLoading ? 'Loading channels…' : 'Load my channels', { action: 'automation-load-channels', iconName: 'refresh', size: 'sm', disabled: !!draft.channelsLoading })}</div>`;
-    target += errorNote(draft.channelError);
+    target = refusedNotice(channelsRefused(s)) + target + errorNote(draft.channelError);
   } else if (kind === 'mail') {
     target = field('Sender or domain', textInput({ name: 'rule-target-mail', id: 'rule-target', value: draft.targetRef || '', placeholder: 'name@example.com or @example.com', autocomplete: 'off' }), 'An address, or a domain such as @example.com for everyone there.');
   } else target = '<p class="ws-muted ws-hint">Applies to every 1:1 chat that no other rule names.</p>';
@@ -1934,8 +1934,23 @@ function chatPicker(draft, chats) {
 /** The refresh (or first load) of the channel list, and a failed one's sentence with its access button. */
 function channelRefresh(ctx) {
   const label = ctx.loading ? 'Loading channels…' : ctx.catalog.length ? 'Refresh list' : 'Load my channels';
-  return `<div class="ws-auto-label-row">${button(label, { action: 'automation-channels-refresh', iconName: 'refresh', size: 'sm', variant: 'ghost', disabled: !!ctx.loading })}</div>${errorNote(ctx.error)}`;
+  // Channels never turned on: offer access, as the rule dialog does when its list is refused.
+  const offer = ctx.off && !ctx.error ? errorNote({ message: 'Teams channels aren\'t turned on yet. Allow channel access, then load your channels.', consent: 'channels' }) : '';
+  return `<div class="ws-auto-label-row">${button(label, { action: 'automation-channels-refresh', iconName: 'refresh', size: 'sm', variant: 'ghost', disabled: !!ctx.loading })}</div>${errorNote(ctx.error)}${offer}`;
 }
+
+/**
+ * Said when Microsoft refused channel access: channel flows can't run, and saving removes what is
+ * named in `names` (picks and rules). Without `names` (the rule dialog) it only says so.
+ */
+function refusedNotice(refused, names = []) {
+  if (!refused) return '';
+  const list = names.length ? `<p>Saving removes:</p><ul>${names.map(n => `<li>${e(n)}</li>`).join('')}</ul>` : '';
+  return `<div class="ws-auto2-error ws-draft-error ws-draft-tone-warning" role="alert" data-refused-notice>${icon('alert')}<div><p><strong>Channel flows can't run here</strong></p><p>Microsoft refused access to Teams channels for this account.</p>${list}</div></div>`;
+}
+
+/** A name rule as the refusal notice names it. */
+const ruleName = p => `${(PATTERN_MATCHES.find(([v]) => v === p.match) || [])[1] || 'Name matches'} “${p.text}”`;
 
 /** One ticked-or-not channel row of a pick list (`name`), with `label` and an optional note. */
 function channelRow(name, id, label, on, note = '') {
@@ -2037,6 +2052,7 @@ function triggerChannels(draft, ctx, { editor, error }) {
   return `<div class="ws-auto-chats ws-auto-channels" id="auto-channels-box">
     <div class="ws-auto-label-row"><span class="ws-field-label" id="auto-channels-label">Channels (optional)</span><span class="ws-muted ws-hint">${chosen.length ? `${chosen.length} chosen` : 'None chosen'}</span></div>
     <p class="ws-muted ws-hint">Tick channels, add a name rule, or leave both empty for every channel Connect watches.</p>
+    ${refusedNotice(ctx.refused && (chosen.length || rules.length) ? true : false, [...chosen.map(x => byId.get(x.replace(/^channel:/, '').trim())?.label || x), ...rules.map(ruleName)])}
     ${channelRefresh(ctx)}
     ${field('Find a channel', textInput({ type: 'search', id: 'auto-channels', 'data-filter-list': 'auto-channels-list', placeholder: 'Team or channel', autocomplete: 'off', 'aria-controls': 'auto-channels-list', ...unresolvedAttrs(editor, 'auto-channels'), ...invalid('auto-channels', error) }))}
     ${errorText('auto-channels', error)}${unresolvedText(editor, 'auto-channels')}
@@ -2069,6 +2085,7 @@ function readChannelPicker(draft, ctx, withPeriod) {
   return `<div class="ws-auto-chats" id="auto-read-channels">
     <div class="ws-auto-label-row"><span class="ws-field-label" id="auto-read-channels-label">Teams channels I choose</span><span class="ws-muted ws-hint">${chosen.length ? `${chosen.length} chosen` : 'None chosen'}</span></div>
     <p class="ws-muted ws-hint">Every post and reply of the period. Up to ${CHATS_MAX} chats and channels together.</p>
+    ${refusedNotice(ctx.refused && chosen.length, chosen.map(id => byId.get(id)?.label || id))}
     ${channelRefresh(ctx)}
     ${period}
     ${rows.length ? `${field('Find a channel', textInput({ type: 'search', id: 'auto-read-channels-find', 'data-filter-list': 'auto-read-channels-list', placeholder: 'Team or channel', autocomplete: 'off', 'aria-controls': 'auto-read-channels-list' }))}

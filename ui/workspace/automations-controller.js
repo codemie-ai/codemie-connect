@@ -10,7 +10,7 @@ import {
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
   conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, withOutcomeAdded, triggerContext, PROMPT_MAX, channelRulePreviewAt,
 } from './view-automations.js';
-import { channelContext, refreshChannels } from './channel-picker.js';
+import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
 import { records } from './selectors.js';
 import { saveTask } from './tasks-controller.js';
 import { controlSelector, soleMatch } from './ui.js';
@@ -269,6 +269,9 @@ export function createAutomationsController({
    */
   async function save(draft) {
     let data;
+    // Microsoft's refusal is read as it is now, not as it was when the editor opened: while it
+    // stands the channel picks, name rules and the Read item's channels are dropped.
+    if (channelsRefused(snap())) draft = { ...draft, channels: [], channelPatterns: [], readChannels: [] };
     try {
       data = toAutomation(draft);
       const result = await mutate('automation_save', data);

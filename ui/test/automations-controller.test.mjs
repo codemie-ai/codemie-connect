@@ -1188,3 +1188,40 @@ test('adding and removing a name rule redraws the editor, and typing updates its
   assert.match(preview.innerHTML, /Engineering · #Design/);
   assert.doesNotMatch(preview.innerHTML, /Release/);
 });
+
+test('saving a flow re-reads the refusal: channel picks, name rules and read picks go, the rest stays; a cleared refusal removes nothing', async () => {
+  const event = {
+    ...draftFromAutomation(automationContract().automation.event.data),
+    family: 'message', events: { message: 'channel_message' }, channels: ['team-eng:chan-release'], channelPatterns: [{ teams: ['team-eng'], match: 'contains', text: 'rel' }],
+    readChannels: ['team-eng:chan-general'], chats: ['chat:chat-jordan'], keywords: 'urgent',
+  };
+  const h = hubHarness({ onMutate: (_op, data) => ({ record: { id: 'auto-7', data } }) });
+  // The editor opened before the refusal: save reads the connection as it is now.
+  h.snapshot.connection = { ...h.snapshot.connection, refused: ['channels'] };
+  const kept = await h.ctl.save(event);
+  const t = h.calls.mutate.at(-1)[1];
+  assert.equal(t.trigger.event, 'channel_message');
+  assert.equal('channels' in t.trigger, false);
+  assert.equal('channelPatterns' in t.trigger, false);
+  assert.equal('channels' in (t.read || {}), false);
+  assert.deepEqual(t.trigger.keywords, ['urgent'], 'the rest of the flow stays');
+  assert.deepEqual(t.read.chats, ['chat:chat-jordan']);
+  assert.ok(kept.record);
+  // The refusal cleared: nothing is removed.
+  h.snapshot.connection = { ...h.snapshot.connection, refused: [] };
+  await h.ctl.save(event);
+  const u = h.calls.mutate.at(-1)[1];
+  assert.deepEqual(u.trigger.channels, ['team-eng:chan-release']);
+  assert.equal(u.trigger.channelPatterns.length, 1);
+  assert.deepEqual(u.read.channels, ['team-eng:chan-general']);
+});
+
+test('the flow editor draws the refusal notice from the connection', async () => {
+  const h = hubHarness({ request: async () => listChecksFixture() });
+  h.snapshot.connection = { ...h.snapshot.connection, refused: ['channels'] };
+  await h.ctl.handle('automation-new', control());
+  const form = editorForm({ 'auto-family': 'message', 'auto-event-message': 'channel_message', 'auto-channel': 'team-eng:chan-release' });
+  await h.ctl.handle('automation-channels-refresh', control({}, { closest: () => form }));
+  assert.match(form.body.innerHTML, /Channel flows can(&#39;|')t run here/);
+  assert.match(form.body.innerHTML, /Engineering · #Release/);
+});
