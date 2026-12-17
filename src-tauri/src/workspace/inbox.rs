@@ -488,7 +488,7 @@ pub fn project_in_memory(
                 StageKind::NeedsUs if critical => Some("critical"),
                 StageKind::NeedsUs => Some("reply"),
                 StageKind::Waiting => Some("waiting"),
-                StageKind::Done => None,
+                StageKind::Done => Some("low"),
             }
         });
         let (lane, reason) = match (stage_lane, item) {
@@ -1177,6 +1177,33 @@ mod tests {
             assert!(d.get("trackedHidden").is_none() && d.get("trackedQuiet").is_none());
         }
         assert_eq!(attention_count(&rows, NOW), 1, "once per conversation");
+    }
+
+    #[test]
+    fn done_item_last_row_leaves_the_lanes() {
+        let rows = project_tracked(
+            &[
+                flow_record(true, false),
+                item_record("conn-1", "mail:conv-1", "set", "c", json!({})),
+            ],
+            &[
+                ("a", "conv-1", 100, false, "Can you set the budget?"),
+                ("c", "conv-1", 120, false, "Can you confirm?"),
+            ],
+            vec![],
+        );
+        assert_eq!(row(&rows, "c")["trackedKind"], "done");
+        assert_eq!(
+            row(&rows, "c")["lane"],
+            "low",
+            "done: out of the open lanes"
+        );
+        assert_eq!(
+            row(&rows, "a")["lane"],
+            "reply",
+            "an older row keeps today's lane"
+        );
+        assert_eq!(attention_count(&rows, NOW), 0, "done never counts");
     }
 
     #[test]
