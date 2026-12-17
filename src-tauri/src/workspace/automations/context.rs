@@ -2461,6 +2461,7 @@ mod tests {
             event: super::super::rules::EventKind::MeetingTranscriptReady,
             senders: Vec::new(),
             channels: Vec::new(),
+            channel_patterns: Vec::new(),
             keywords: Vec::new(),
             unanswered_mins: None,
             before_mins: None,

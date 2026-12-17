@@ -1149,6 +1149,35 @@ mod tests {
         for k in keys(&schema["properties"]["deliver"]["properties"]) {
             assert!(full["deliver"].get(&k).is_some(), "deliver.{k}");
         }
+        let trigger = serde_json::to_value(Trigger::Event {
+            event: EventKind::ChannelMessage,
+            senders: vec!["s".into()],
+            channels: vec!["c".into()],
+            channel_patterns: vec![ChannelPattern {
+                teams: vec!["t".into()],
+                kind: PatternMatch::Is,
+                text: "x".into(),
+            }],
+            keywords: vec!["k".into()],
+            unanswered_mins: Some(5),
+            before_mins: Some(5),
+            scope: Some("channel".into()),
+            mention_or_name: true,
+            recipient_filter: RecipientFilter::To,
+            keyword_scope: KeywordScope::Subject,
+        })
+        .unwrap();
+        let trigger_props = &schema["properties"]["trigger"]["properties"];
+        for k in ["channelPatterns", "channels", "senders", "keywords"] {
+            assert!(trigger[k].is_array(), "trigger.{k}");
+            assert!(trigger_props.get(k).is_some(), "schema trigger.{k}");
+        }
+        for k in keys(&trigger_props["channelPatterns"]["items"]["properties"]) {
+            assert!(
+                trigger["channelPatterns"][0].get(&k).is_some(),
+                "channelPatterns.{k}"
+            );
+        }
         for k in keys(&schema["properties"]["outcomes"]["items"]["properties"]) {
             assert!(full["outcomes"][0].get(&k).is_some(), "outcomes.{k}");
         }
