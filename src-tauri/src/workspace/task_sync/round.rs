@@ -5,6 +5,7 @@
 //! ends with [`Core::provider_answer`] (its read) or [`Core::provider_push_failed`]. A push ask
 //! is not cut at the read's deadline, so `in_flight` stays set until it resolves and no second
 //! round sends the same entry.
+use super::derive;
 use super::problems::{classify, Problem};
 use super::store::{self, entry_row, Entry, KIND};
 use crate::workspace::models::{now, Result};
@@ -19,10 +20,10 @@ use std::time::Instant;
 /// The most entries one round sends.
 const PUSH_MAX: usize = 50;
 
-/// Whether `plugin` has changes waiting to be sent: a round runs for them. Task 6 adds the
-/// derived creates and linked-copy edits here.
+/// Whether `plugin` has changes waiting to be sent: queued entries, derived creates or
+/// linked-copy edits. A round runs for them.
 pub(crate) fn push_waiting(r: &Repository, plugin: &str) -> Result<bool> {
-    Ok(!store::entries(r, plugin)?.is_empty())
+    Ok(!store::entries(r, plugin)?.is_empty() || derive::waiting(r, plugin)?)
 }
 
 /// Runs round `seq` for `plugin`: the push, then one `list`.
@@ -30,7 +31,7 @@ pub(crate) async fn run_round(core: Arc<Core>, seq: u64, plugin: String) {
     run_round_at(core, seq, plugin, now).await;
 }
 
-async fn run_round_at<F>(core: Arc<Core>, seq: u64, plugin: String, clock: F)
+pub(super) async fn run_round_at<F>(core: Arc<Core>, seq: u64, plugin: String, clock: F)
 where
     F: Fn() -> i64 + Send,
 {
@@ -38,8 +39,12 @@ where
         core.provider_answer(seq, Err(AskError::NotLoaded), clock());
         return;
     };
-    // Derived pushes (Task 6) go here, before the stored entries.
-    if let Err(p) = push_entries(&core, caller.as_ref(), seq, &plugin).await {
+    // The derived creates and linked-copy edits go first, then the stored entries.
+    let pushed = match derive::push(&core, caller.as_ref(), seq, &plugin, PUSH_MAX).await {
+        Ok(n) => push_entries(&core, caller.as_ref(), seq, &plugin, PUSH_MAX - n).await,
+        Err(p) => Err(p),
+    };
+    if let Err(p) = pushed {
         core.provider_push_failed(seq, p, clock());
         return;
     }
@@ -49,10 +54,11 @@ where
         .await
         .unwrap_or(Err(AskError::Timeout));
     core.provider_answer(seq, answer, clock());
+    derive::confirm(&core, &plugin);
 }
 
 /// A repository failure while pushing: the round stops and tries again later.
-fn retry<E>(_: E) -> Problem {
+pub(super) fn retry<E>(_: E) -> Problem {
     log::warn!("tasks: the sync's queued changes could not be read or saved");
     Problem::Retry
 }
@@ -93,13 +99,14 @@ fn delete(core: &Core, plugin: &str, id: &str) -> std::result::Result<(), Proble
         .map_err(retry)
 }
 
-/// Sends up to `PUSH_MAX` entries in order, each marked `sent` first. An answered, refused or
+/// Sends up to `limit` entries in order, each marked `sent` first. An answered, refused or
 /// provider-gone entry is deleted; any other failure ends the push with the entry kept.
 async fn push_entries(
     core: &Core,
     caller: &dyn PluginCaller,
     seq: u64,
     plugin: &str,
+    limit: usize,
 ) -> std::result::Result<(), Problem> {
     if !core.provider_may_push(seq, plugin) {
         return Ok(());
@@ -107,7 +114,7 @@ async fn push_entries(
     let ids: Vec<String> = {
         let r = core.repo().map_err(retry)?;
         let queued = store::entries(&r, plugin).map_err(retry)?;
-        queued.into_iter().take(PUSH_MAX).map(|e| e.id).collect()
+        queued.into_iter().take(limit).map(|e| e.id).collect()
     };
     for id in ids {
         if !core.provider_may_push(seq, plugin) {
@@ -134,7 +141,7 @@ async fn push_entries(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::run_round_at;
     use crate::workspace::ai::tests::{mutation, ready};
     use crate::workspace::models::Operation;
@@ -150,10 +157,10 @@ mod tests {
     use std::time::Instant;
     use tokio::sync::oneshot;
 
-    const S: i64 = 1_800_000_000;
-    const PLUGIN: &str = "todo";
+    pub(in crate::workspace::task_sync) const S: i64 = 1_800_000_000;
+    pub(in crate::workspace::task_sync) const PLUGIN: &str = "todo";
 
-    type Answer = Result<Value, AskError>;
+    pub(in crate::workspace::task_sync) type Answer = Result<Value, AskError>;
 
     enum Reply {
         Now(Answer),
@@ -163,34 +170,34 @@ mod tests {
     /// A task provider answering each op from its own queue: `list` answers three items and
     /// any other op `{}` once its queue is empty.
     #[derive(Default)]
-    struct Script {
+    pub(in crate::workspace::task_sync) struct Script {
         replies: Mutex<HashMap<String, VecDeque<Reply>>>,
         asks: Mutex<Vec<(String, Value)>>,
     }
 
     impl Script {
-        fn answer(&self, op: &str, a: Answer) {
+        pub(in crate::workspace::task_sync) fn answer(&self, op: &str, a: Answer) {
             let mut r = self.replies.lock().unwrap();
             r.entry(op.into()).or_default().push_back(Reply::Now(a));
         }
 
         /// The next `op` answers when the sender is used.
-        fn late(&self, op: &str) -> oneshot::Sender<Answer> {
+        pub(in crate::workspace::task_sync) fn late(&self, op: &str) -> oneshot::Sender<Answer> {
             let (tx, rx) = oneshot::channel();
             let mut r = self.replies.lock().unwrap();
             r.entry(op.into()).or_default().push_back(Reply::Late(rx));
             tx
         }
 
-        fn asks(&self) -> Vec<(String, Value)> {
+        pub(in crate::workspace::task_sync) fn asks(&self) -> Vec<(String, Value)> {
             self.asks.lock().unwrap().clone()
         }
 
-        fn ops(&self) -> Vec<String> {
+        pub(in crate::workspace::task_sync) fn ops(&self) -> Vec<String> {
             self.asks().into_iter().map(|(op, _)| op).collect()
         }
 
-        fn clear(&self) {
+        pub(in crate::workspace::task_sync) fn clear(&self) {
             self.asks.lock().unwrap().clear();
         }
     }
@@ -206,7 +213,7 @@ mod tests {
         }
 
         fn task_provider(&self) -> Option<(String, Vec<String>)> {
-            let ops = ["list", "update", "complete", "remove"];
+            let ops = ["list", "create", "update", "complete", "remove"];
             Some((PLUGIN.into(), ops.map(String::from).to_vec()))
         }
 
@@ -217,14 +224,20 @@ mod tests {
             args: Value,
             _deadline: Instant,
         ) -> BoxFuture<'static, Result<Value, AskError>> {
-            self.asks.lock().unwrap().push((op.into(), args));
+            self.asks.lock().unwrap().push((op.into(), args.clone()));
             let next = self
                 .replies
                 .lock()
                 .unwrap()
                 .get_mut(op)
                 .and_then(VecDeque::pop_front);
-            let fallback = if op == "list" { items(3) } else { json!({}) };
+            let fallback = match op {
+                "list" => items(3),
+                "create" => {
+                    json!({"id": format!("p-{}", args["key"].as_str().unwrap_or_default())})
+                }
+                _ => json!({}),
+            };
             match next {
                 None => Box::pin(async move { Ok(fallback) }),
                 Some(Reply::Now(a)) => Box::pin(async move { a }),
@@ -236,13 +249,15 @@ mod tests {
     }
 
     /// Starts a round at `ticks` and runs it to its end with the clock at `now`.
-    async fn round(core: &Arc<Core>, ticks: u64, now: i64) {
+    pub(in crate::workspace::task_sync) async fn round(core: &Arc<Core>, ticks: u64, now: i64) {
         let (seq, plugin) = core.provider_round(ticks, now).expect("a round starts");
         run_round_at(core.clone(), seq, plugin, move || now).await;
     }
 
     /// A core whose task list is the provider's, read once as `t0`, `t1` and `t2`.
-    async fn setup(dir: &std::path::Path) -> (Arc<Core>, Arc<Script>) {
+    pub(in crate::workspace::task_sync) async fn setup(
+        dir: &std::path::Path,
+    ) -> (Arc<Core>, Arc<Script>) {
         let core = test_core(
             dir,
             Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
@@ -271,7 +286,11 @@ mod tests {
         ids
     }
 
-    async fn edit(core: &Arc<Core>, id: &str, text: &str) -> String {
+    pub(in crate::workspace::task_sync) async fn edit(
+        core: &Arc<Core>,
+        id: &str,
+        text: &str,
+    ) -> String {
         let req = mutation(
             core,
             Operation::ProviderTask,
@@ -289,12 +308,12 @@ mod tests {
         entries(core).into_iter().map(|e| e.id).collect()
     }
 
-    fn error(msg: &str) -> Answer {
+    pub(in crate::workspace::task_sync) fn error(msg: &str) -> Answer {
         Err(AskError::Error(msg.into()))
     }
 
     /// Waits until the script has seen `n` asks.
-    async fn asked(script: &Script, n: usize) {
+    pub(in crate::workspace::task_sync) async fn asked(script: &Script, n: usize) {
         for _ in 0..1000 {
             if script.asks().len() >= n {
                 return;

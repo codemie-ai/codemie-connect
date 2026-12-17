@@ -1,0 +1,806 @@
+//! Derived pushes (todoist-tasks-provider-sync, spec B6 and B7): the personal records to create
+//! at the provider, and the edits of linked local copies, found from the records at push time.
+//!
+//! A create stores its link `{requestId, state: sent}` before the ask, so a resend after a crash
+//! carries the same `requestId` and key; the answer's id completes the link, and a read showing
+//! an item with `key == recordId` confirms it. A refused create is kept `confirmed` with no
+//! provider id: it is never sent again. Columns, owners, notes and labels are never sent.
+use super::problems::{classify, Problem};
+use super::round::retry;
+use super::store::{self, Entry, Fields, Link, Period, Sent};
+use crate::workspace::models::{self, Record, Result};
+use crate::workspace::plugin_data::PluginCaller;
+use crate::workspace::repository::Repository;
+use crate::workspace::task_provider::DEADLINE;
+use crate::workspace::tasks::{self, status_of};
+use crate::workspace::Core;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::time::Instant;
+
+const PERSONAL: &str = "personal";
+/// The statuses a record is created from; To review and Dismissed never are.
+const CREATED: [&str; 4] = ["todo", "doing", "waiting", "done"];
+/// The most characters of a provider id kept.
+const PROVIDER_ID_MAX: usize = 200;
+
+type Pushed = std::result::Result<(), Problem>;
+
+/// Done or dismissed: completed at the provider.
+fn closed(status: &str) -> bool {
+    matches!(status, "done" | "dismissed")
+}
+
+fn personal(r: &Record) -> bool {
+    r.kind == tasks::KIND && r.workspace_id.as_deref() == Some(PERSONAL)
+}
+
+/// The record's text, due and status as a link stores them.
+fn values(r: &Record) -> Sent {
+    Sent {
+        text: r.data["text"].as_str().unwrap_or_default().into(),
+        due: r.data["due"].as_str().map(String::from),
+        status: status_of(&r.data).into(),
+    }
+}
+
+fn in_periods(at: i64, periods: &[Period]) -> bool {
+    periods
+        .iter()
+        .any(|p| p.from <= at && p.to.is_none_or(|to| at <= to))
+}
+
+/// The personal records to create at the provider, oldest first: a commitment in To do, In
+/// progress, Waiting or Done, with no link for this plugin, created in one of its periods.
+pub(crate) fn creates(records: &[Record], links: &[Link], periods: &[Period]) -> Vec<Record> {
+    let mut found: Vec<Record> = records
+        .iter()
+        .filter(|r| personal(r) && CREATED.contains(&status_of(&r.data)))
+        .filter(|r| !links.iter().any(|l| l.record_id == r.id))
+        .filter(|r| {
+            r.data["createdAt"]
+                .as_i64()
+                .is_some_and(|at| in_periods(at, periods))
+        })
+        .cloned()
+        .collect();
+    found.sort_by(|a, b| {
+        let at = |r: &Record| r.data["createdAt"].as_i64().unwrap_or_default();
+        at(a).cmp(&at(b)).then_with(|| a.id.cmp(&b.id))
+    });
+    found
+}
+
+/// The text and due that changed since `sent`; an empty due clears it.
+fn patch(sent: &Sent, now: &Sent) -> Fields {
+    Fields {
+        text: (sent.text != now.text).then(|| now.text.clone()),
+        due: (sent.due != now.due).then(|| now.due.clone().unwrap_or_default()),
+    }
+}
+
+/// What a linked copy's change asks: `update` for its text or due, `complete` when it came
+/// into Done or Dismissed. A move between columns asks nothing.
+fn ops(sent: &Sent, now: &Sent) -> Vec<&'static str> {
+    let p = patch(sent, now);
+    let mut ops = Vec::new();
+    if p.text.is_some() || p.due.is_some() {
+        ops.push("update");
+    }
+    if closed(&now.status) && !closed(&sent.status) {
+        ops.push("complete");
+    }
+    ops
+}
+
+/// The confirmed links whose record changed since it was last sent, with the op each needs.
+pub(crate) fn linked_edits(records: &[Record], links: &[Link]) -> Vec<(Link, &'static str)> {
+    let by_id: HashMap<&str, &Record> = records
+        .iter()
+        .filter(|r| personal(r))
+        .map(|r| (r.id.as_str(), r))
+        .collect();
+    links
+        .iter()
+        .filter(|l| l.state == "confirmed" && l.provider_id.is_some())
+        .filter_map(|l| Some((l, by_id.get(l.record_id.as_str())?)))
+        .flat_map(|(l, r)| {
+            ops(&l.sent, &values(r))
+                .into_iter()
+                .map(move |op| (l.clone(), op))
+        })
+        .collect()
+}
+
+/// Links whose create was sent and never answered (a crash or a failed ask): resent with the
+/// same `requestId` while their record is there.
+fn resends(records: &[Record], links: &[Link]) -> Vec<Link> {
+    links
+        .iter()
+        .filter(|l| l.state == "sent" && l.provider_id.is_none())
+        .filter(|l| records.iter().any(|r| personal(r) && r.id == l.record_id))
+        .cloned()
+        .collect()
+}
+
+fn personal_records(r: &Repository) -> Result<Vec<Record>> {
+    Ok(r.records_of_kind(tasks::KIND)?
+        .into_iter()
+        .filter(personal)
+        .collect())
+}
+
+fn periods_of(r: &Repository, plugin: &str) -> Result<Vec<Period>> {
+    Ok(store::periods(r, plugin)?
+        .map(|p| p.periods)
+        .unwrap_or_default())
+}
+
+/// Whether a create, a resend or a linked-copy edit waits for `plugin`.
+pub(crate) fn waiting(r: &Repository, plugin: &str) -> Result<bool> {
+    let links = store::links(r, plugin)?;
+    let periods = periods_of(r, plugin)?;
+    if links.is_empty() && periods.is_empty() {
+        return Ok(false);
+    }
+    let records = personal_records(r)?;
+    Ok(!linked_edits(&records, &links).is_empty()
+        || !resends(&records, &links).is_empty()
+        || !creates(&records, &links, &periods).is_empty())
+}
+
+/// Sends the linked-copy edits, then the resends and creates, at most `limit` items, while round
+/// `seq` may push. How many it took; a retryable failure ends it.
+pub(crate) async fn push(
+    core: &Core,
+    caller: &dyn PluginCaller,
+    seq: u64,
+    plugin: &str,
+    limit: usize,
+) -> std::result::Result<usize, Problem> {
+    if !core.provider_may_push(seq, plugin) {
+        return Ok(0);
+    }
+    let (edits, made) = {
+        let r = core.repo().map_err(retry)?;
+        let links = store::links(&r, plugin).map_err(retry)?;
+        let periods = periods_of(&r, plugin).map_err(retry)?;
+        let records = personal_records(&r).map_err(retry)?;
+        let edits: Vec<(String, &str)> = linked_edits(&records, &links)
+            .into_iter()
+            .map(|(l, op)| (l.record_id, op))
+            .collect();
+        let mut made: Vec<String> = resends(&records, &links)
+            .into_iter()
+            .map(|l| l.record_id)
+            .collect();
+        made.extend(
+            creates(&records, &links, &periods)
+                .into_iter()
+                .map(|r| r.id),
+        );
+        (edits, made)
+    };
+    let mut used = 0;
+    for (id, op) in edits {
+        if used >= limit || !core.provider_may_push(seq, plugin) {
+            return Ok(used);
+        }
+        used += 1;
+        send_edit(core, caller, seq, plugin, &id, op).await?;
+    }
+    for id in made {
+        if used >= limit || !core.provider_may_push(seq, plugin) {
+            return Ok(used);
+        }
+        used += 1;
+        send_create(core, caller, seq, plugin, &id).await?;
+    }
+    Ok(used)
+}
+
+/// The personal record `id` as stored now.
+fn record(r: &Repository, id: &str) -> Result<Option<Record>> {
+    Ok(r.records_with_id(tasks::KIND, id)?
+        .into_iter()
+        .find(personal))
+}
+
+/// Changes the link of `record_id` as stored now, never a copy taken before an await.
+fn update_link(core: &Core, plugin: &str, record_id: &str, f: impl FnOnce(&mut Link)) -> Pushed {
+    let mut r = core.repo().map_err(retry)?;
+    let link = store::links(&r, plugin)
+        .map_err(retry)?
+        .into_iter()
+        .find(|l| l.record_id == record_id);
+    if let Some(mut link) = link {
+        f(&mut link);
+        r.put_bookkeeping(&[store::link_row(&link)], &[])
+            .map_err(retry)?;
+    }
+    Ok(())
+}
+
+fn ask(caller: &dyn PluginCaller, plugin: &str, op: &str, args: Value) -> AskFuture {
+    caller.ask_tasks(plugin, op, args, Instant::now() + DEADLINE)
+}
+
+type AskFuture = futures_util::future::BoxFuture<
+    'static,
+    std::result::Result<Value, crate::workspace::plugin_data::AskError>,
+>;
+
+/// Shows the provider's refusal of a derived change to `text`.
+fn refused(core: &Core, seq: u64, plugin: &str, op: &str, task_id: &str, text: &str) {
+    let e = Entry {
+        id: String::new(),
+        plugin: plugin.into(),
+        op: op.into(),
+        task_id: task_id.into(),
+        fields: Fields {
+            text: Some(text.into()),
+            due: None,
+        },
+        state: "sent".into(),
+        at: 0,
+    };
+    core.provider_refused(seq, &e);
+}
+
+/// Sends one linked-copy change of record `id` with its values now. Answered, refused or gone,
+/// the link's last-sent values take them, so it is not sent again.
+async fn send_edit(
+    core: &Core,
+    caller: &dyn PluginCaller,
+    seq: u64,
+    plugin: &str,
+    id: &str,
+    op: &str,
+) -> Pushed {
+    let (pid, now, args) = {
+        let r = core.repo().map_err(retry)?;
+        let Some(rec) = record(&r, id).map_err(retry)? else {
+            return Ok(());
+        };
+        let link = store::links(&r, plugin)
+            .map_err(retry)?
+            .into_iter()
+            .find(|l| l.record_id == id && l.state == "confirmed");
+        let Some((link, pid)) = link.and_then(|l| l.provider_id.clone().map(|p| (l, p))) else {
+            return Ok(());
+        };
+        let now = values(&rec);
+        if !ops(&link.sent, &now).contains(&op) {
+            return Ok(());
+        }
+        let mut args = json!({"id": pid, "requestId": models::id()});
+        if op == "update" {
+            let p = patch(&link.sent, &now);
+            if let Some(text) = p.text {
+                args["text"] = text.into();
+            }
+            if let Some(due) = p.due {
+                args["due"] = due.into();
+            }
+        }
+        (pid, now, args)
+    };
+    match ask(caller, plugin, op, args)
+        .await
+        .map_err(|e| classify(&e))
+    {
+        Ok(_) | Err(Problem::Gone) => {}
+        Err(Problem::Refused(_)) => refused(core, seq, plugin, op, &pid, &now.text),
+        Err(p) => return Err(p),
+    }
+    update_link(core, plugin, id, |l| {
+        if op == "update" {
+            l.sent.text = now.text;
+            l.sent.due = now.due;
+        } else {
+            l.sent.status = now.status;
+        }
+    })
+}
+
+/// Marks a create as out for as long as it lives; a second one for the same record is not sent.
+struct Creating<'a> {
+    core: &'a Core,
+    key: String,
+}
+
+impl<'a> Creating<'a> {
+    fn start(core: &'a Core, plugin: &str, id: &str) -> Option<Self> {
+        let key = format!("{plugin}:{id}");
+        core.provider_create_start(&key)
+            .then_some(Creating { core, key })
+    }
+}
+
+impl Drop for Creating<'_> {
+    fn drop(&mut self) {
+        self.core.provider_create_end(&self.key);
+    }
+}
+
+/// The provider's id in a create's answer, at most `PROVIDER_ID_MAX` characters.
+fn provider_id(answer: &Value) -> Option<String> {
+    let id = match &answer["id"] {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    (!id.is_empty()).then(|| id.chars().take(PROVIDER_ID_MAX).collect())
+}
+
+/// Creates record `id` with its values now: the link is stored `sent` first (or the unanswered
+/// one reused, with its `requestId`), then `create` is asked, then `complete` for a Done record.
+async fn send_create(
+    core: &Core,
+    caller: &dyn PluginCaller,
+    seq: u64,
+    plugin: &str,
+    id: &str,
+) -> Pushed {
+    let Some(_out) = Creating::start(core, plugin, id) else {
+        return Ok(());
+    };
+    let (status, link) = {
+        let mut r = core.repo().map_err(retry)?;
+        let Some(rec) = record(&r, id).map_err(retry)? else {
+            return Ok(());
+        };
+        let links = store::links(&r, plugin).map_err(retry)?;
+        let mut link = match links.into_iter().find(|l| l.record_id == id) {
+            Some(l) if l.state == "sent" && l.provider_id.is_none() => l,
+            Some(_) => return Ok(()),
+            None => {
+                let periods = periods_of(&r, plugin).map_err(retry)?;
+                if creates(std::slice::from_ref(&rec), &[], &periods).is_empty() {
+                    return Ok(());
+                }
+                Link {
+                    plugin: plugin.into(),
+                    record_id: id.into(),
+                    request_id: models::id(),
+                    provider_id: None,
+                    state: "sent".into(),
+                    sent: values(&rec),
+                }
+            }
+        };
+        let now = values(&rec);
+        // A Done record is created open, then completed.
+        link.sent = Sent {
+            status: if closed(&now.status) {
+                "todo".into()
+            } else {
+                now.status.clone()
+            },
+            ..now.clone()
+        };
+        r.put_bookkeeping(&[store::link_row(&link)], &[])
+            .map_err(retry)?;
+        (now.status, link)
+    };
+    let mut args = json!({"text": link.sent.text, "key": id, "requestId": link.request_id});
+    if let Some(due) = &link.sent.due {
+        args["due"] = due.clone().into();
+    }
+    let pid = match ask(caller, plugin, "create", args)
+        .await
+        .map_err(|e| classify(&e))
+    {
+        Ok(answer) => provider_id(&answer),
+        Err(Problem::Gone | Problem::Refused(_)) => {
+            refused(core, seq, plugin, "create", id, &link.sent.text);
+            return update_link(core, plugin, id, |l| l.state = "confirmed".into());
+        }
+        Err(p) => return Err(p),
+    };
+    let Some(pid) = pid else {
+        return Ok(());
+    };
+    update_link(core, plugin, id, |l| l.provider_id = Some(pid.clone()))?;
+    if !closed(&status) {
+        return Ok(());
+    }
+    let args = json!({"id": pid, "requestId": models::id()});
+    match ask(caller, plugin, "complete", args)
+        .await
+        .map_err(|e| classify(&e))
+    {
+        Ok(_) | Err(Problem::Gone) => {}
+        Err(Problem::Refused(_)) => refused(core, seq, plugin, "complete", &pid, &link.sent.text),
+        Err(p) => return Err(p),
+    }
+    update_link(core, plugin, id, |l| l.sent.status = status)
+}
+
+/// After a read: every `sent` link whose record's key is in the provider's list is confirmed,
+/// taking the item's id when the create's answer was lost.
+pub(crate) fn confirm(core: &Core, plugin: &str) {
+    let Some(tasks) = core.provider_tasks_read() else {
+        return;
+    };
+    let keys: HashMap<&str, &str> = tasks
+        .iter()
+        .filter_map(|t| Some((t["key"].as_str()?, t["id"].as_str()?)))
+        .collect();
+    if keys.is_empty() {
+        return;
+    }
+    let written = core.repo().and_then(|mut r| {
+        let puts: Vec<Record> = store::links(&r, plugin)?
+            .into_iter()
+            .filter(|l| l.state == "sent")
+            .filter_map(|mut l| {
+                let pid = keys.get(l.record_id.as_str())?;
+                l.state = "confirmed".into();
+                if l.provider_id.is_none() {
+                    l.provider_id = Some(pid.chars().take(PROVIDER_ID_MAX).collect());
+                }
+                Some(store::link_row(&l))
+            })
+            .collect();
+        if puts.is_empty() {
+            return Ok(());
+        }
+        r.put_bookkeeping(&puts, &[])
+    });
+    if written.is_err() {
+        log::warn!("tasks: the sent tasks' links could not be saved");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{creates, linked_edits};
+    use crate::workspace::models::Record;
+    use crate::workspace::task_sync::round::run_round_at;
+    use crate::workspace::task_sync::round::tests::{
+        asked, error, round, setup, Script, PLUGIN, S,
+    };
+    use crate::workspace::task_sync::store::{self, Link, Period, Sent};
+    use crate::workspace::{tasks, test_core, Core};
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+
+    fn rec(id: &str, ws: &str, status: &str, created: i64) -> Record {
+        Record {
+            id: id.into(),
+            kind: tasks::KIND.into(),
+            connection_id: None,
+            workspace_id: Some(ws.into()),
+            source: "local".into(),
+            revision: String::new(),
+            updated_at: 0,
+            data: json!({"text": id, "status": status, "createdAt": created}),
+        }
+    }
+
+    fn link(record: &str, state: &str, sent_text: &str) -> Link {
+        Link {
+            plugin: PLUGIN.into(),
+            record_id: record.into(),
+            request_id: format!("q-{record}"),
+            provider_id: Some(format!("p-{record}")),
+            state: state.into(),
+            sent: Sent {
+                text: sent_text.into(),
+                due: None,
+                status: "todo".into(),
+            },
+        }
+    }
+
+    /// Saves a task in `ws` created at `created`; its id.
+    fn add(core: &Core, ws: &str, data: Value, created: i64) -> String {
+        let mut data = data;
+        data["createdAt"] = created.into();
+        let mut r = core.repo().unwrap();
+        tasks::task_save(&mut r, ws, &data, created).unwrap().id
+    }
+
+    fn change(core: &Core, id: &str, data: Value) {
+        let mut data = data;
+        data["id"] = id.into();
+        let mut r = core.repo().unwrap();
+        tasks::task_save(&mut r, "personal", &data, S).unwrap();
+    }
+
+    fn links(core: &Core) -> Vec<Link> {
+        store::links(&core.repo().unwrap(), PLUGIN).unwrap()
+    }
+
+    fn the_link(core: &Core) -> Link {
+        let all = links(core);
+        assert_eq!(all.len(), 1, "{all:?}");
+        all.into_iter().next().unwrap()
+    }
+
+    fn new_core(dir: &std::path::Path) -> (Arc<Core>, Arc<Script>) {
+        let core = test_core(
+            dir,
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+        );
+        let script = Arc::new(Script::default());
+        core.set_plugin_caller(script.clone());
+        (core, script)
+    }
+
+    #[test]
+    fn creates_follow_the_predicate() {
+        let periods = [
+            Period {
+                from: 10,
+                to: Some(20),
+            },
+            Period { from: 30, to: None },
+        ];
+        let records = [
+            rec("in", "personal", "todo", 15),
+            rec("doing", "personal", "doing", 31),
+            rec("waiting", "personal", "waiting", 40),
+            rec("done", "personal", "done", 40),
+            rec("review", "personal", "review", 40),
+            rec("dismissed", "personal", "dismissed", 40),
+            rec("work", "work", "todo", 40),
+            rec("before", "personal", "todo", 5),
+            rec("between", "personal", "todo", 25),
+            rec("linked", "personal", "todo", 40),
+        ];
+        let made: Vec<String> = creates(&records, &[link("linked", "sent", "x")], &periods)
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(
+            made,
+            ["in", "doing", "done", "waiting"],
+            "oldest first, then by id"
+        );
+    }
+
+    #[test]
+    fn linked_edits_only_for_confirmed_differences() {
+        let mut done = rec("done", "personal", "done", 40);
+        done.data["text"] = "done".into();
+        let mut moved = rec("moved", "personal", "doing", 40);
+        moved.data["text"] = "moved".into();
+        let records = [
+            rec("same", "personal", "todo", 40),
+            rec("edited", "personal", "todo", 40),
+            rec("unconfirmed", "personal", "todo", 40),
+            done,
+            moved,
+        ];
+        let links = [
+            link("same", "confirmed", "same"),
+            link("edited", "confirmed", "old"),
+            link("unconfirmed", "sent", "old"),
+            link("done", "confirmed", "done"),
+            link("moved", "confirmed", "moved"),
+        ];
+        let found: Vec<(String, &str)> = linked_edits(&records, &links)
+            .into_iter()
+            .map(|(l, op)| (l.record_id, op))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("edited".to_string(), "update"),
+                ("done".to_string(), "complete")
+            ],
+            "a column move is never sent"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_sent_once_across_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        let id = add(&core, "personal", json!({"text": "Buy milk"}), S - 500);
+
+        let tx = script.late("create");
+        let (seq, plugin) = core.provider_round(1, S).expect("a create starts a round");
+        let task = tokio::spawn(run_round_at(core.clone(), seq, plugin, move || S));
+        asked(&script, 1).await;
+        let sent = the_link(&core);
+        assert_eq!(sent.state, "sent");
+        assert_eq!(sent.provider_id, None);
+        assert_eq!(
+            script.asks()[0],
+            (
+                "create".to_string(),
+                json!({"text": "Buy milk", "key": id, "requestId": sent.request_id})
+            )
+        );
+        for (ticks, now) in [(2, S + 1), (60, S + 11), (120, S + 600)] {
+            assert_eq!(
+                core.provider_round(ticks, now),
+                None,
+                "the create is in flight"
+            );
+        }
+        tx.send(Ok(json!({"id": "p1"}))).unwrap();
+        task.await.unwrap();
+        assert_eq!(script.ops(), ["create", "list"]);
+        assert_eq!(the_link(&core).provider_id.as_deref(), Some("p1"));
+
+        script.clear();
+        round(&core, 180, S + 700).await;
+        assert_eq!(script.ops(), ["list"], "no second create");
+
+        // A restart after the create was sent but before its answer was stored.
+        let mut lost = the_link(&core);
+        lost.provider_id = None;
+        core.repo()
+            .unwrap()
+            .put_bookkeeping(&[store::link_row(&lost)], &[])
+            .unwrap();
+        drop(core);
+        let (core, script) = new_core(dir.path());
+        round(&core, 0, S + 800).await;
+        let creates: Vec<Value> = script
+            .asks()
+            .into_iter()
+            .filter(|(op, _)| op == "create")
+            .map(|(_, a)| a)
+            .collect();
+        assert_eq!(
+            creates,
+            [json!({"text": "Buy milk", "key": id, "requestId": sent.request_id})],
+            "the resend carries the same requestId and key"
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_replays_same_request_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        let id = add(&core, "personal", json!({"text": "Call Ann"}), S - 500);
+        let _tx = script.late("create");
+        let (seq, plugin) = core.provider_round(1, S).expect("a round starts");
+        let task = tokio::spawn(run_round_at(core.clone(), seq, plugin, move || S));
+        asked(&script, 1).await;
+        let first = script.asks()[0].1.clone();
+        // Connect quits while the create is out.
+        task.abort();
+        let _ = task.await;
+        drop(core);
+
+        let (core, script) = new_core(dir.path());
+        round(&core, 0, S + 100).await;
+        assert_eq!(script.ops(), ["create", "list"], "exactly one create");
+        assert_eq!(script.asks()[0].1, first, "same requestId and key");
+        assert_eq!(first["key"], json!(id));
+        let link = the_link(&core);
+        assert_eq!(link.request_id, first["requestId"].as_str().unwrap());
+        assert_eq!(link.provider_id, Some(format!("p-{id}")));
+
+        script.clear();
+        round(&core, 60, S + 200).await;
+        assert_eq!(script.ops(), ["list"]);
+    }
+
+    #[tokio::test]
+    async fn review_and_other_workspace_never_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        add(
+            &core,
+            "personal",
+            json!({"text": "Maybe", "status": "review"}),
+            S - 500,
+        );
+        add(&core, "work", json!({"text": "Work task"}), S - 500);
+        assert_eq!(core.provider_round(1, S), None, "nothing waits to be sent");
+        round(&core, 60, S + 60).await;
+        assert_eq!(script.ops(), ["list"]);
+        assert!(links(&core).is_empty());
+    }
+
+    #[tokio::test]
+    async fn created_outside_period_not_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        add(&core, "personal", json!({"text": "Older"}), S - 2000);
+        assert_eq!(core.provider_round(1, S), None);
+        round(&core, 60, S + 60).await;
+        assert_eq!(script.ops(), ["list"]);
+        assert!(links(&core).is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_carries_values_at_push_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        let a = add(&core, "personal", json!({"text": "First"}), S - 500);
+        let b = add(&core, "personal", json!({"text": "Draft"}), S - 400);
+        let tx = script.late("create");
+        let (seq, plugin) = core.provider_round(1, S).expect("a round starts");
+        let task = tokio::spawn(run_round_at(core.clone(), seq, plugin, move || S));
+        asked(&script, 1).await;
+        // Edited after it became eligible, before its create is sent.
+        change(&core, &b, json!({"text": "Final", "due": "2027-01-05"}));
+        tx.send(Ok(json!({"id": "pa"}))).unwrap();
+        task.await.unwrap();
+        let asks = script.asks();
+        assert_eq!(script.ops(), ["create", "create", "list"]);
+        assert_eq!(asks[0].1["key"], json!(a));
+        assert_eq!(asks[1].1["key"], json!(b));
+        assert_eq!(asks[1].1["text"], "Final");
+        assert_eq!(asks[1].1["due"], "2027-01-05");
+        let sent = links(&core)
+            .into_iter()
+            .find(|l| l.record_id == b)
+            .unwrap()
+            .sent;
+        assert_eq!(sent.text, "Final");
+    }
+
+    #[tokio::test]
+    async fn linked_copy_edit_sent_after_outage() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        let id = add(&core, "personal", json!({"text": "Buy milk"}), S - 500);
+        round(&core, 1, S).await;
+        assert_eq!(script.ops(), ["create", "list"]);
+        let pid = format!("p-{id}");
+        script.answer(
+            "list",
+            Ok(json!([{"id": pid, "text": "Buy milk", "key": id}])),
+        );
+        round(&core, 60, S + 60).await;
+        assert_eq!(the_link(&core).state, "confirmed", "a read shows its key");
+
+        // The list is unreadable, Connect's list shows, the local copy is edited.
+        script.clear();
+        script.answer("list", error("plugin_error: offline: no network"));
+        round(&core, 120, S + 120).await;
+        change(&core, &id, json!({"text": "Buy oat milk"}));
+        script.answer("update", error("plugin_error: offline: no network"));
+        let now = core.provider_sync().not_before;
+        round(&core, 121, now).await;
+        assert_eq!(script.ops(), ["list", "update"]);
+        let ask = &script.asks()[1].1;
+        assert_eq!(ask["id"], json!(pid));
+        assert_eq!(ask["text"], "Buy oat milk");
+        assert!(ask.get("due").is_none(), "only the changed field");
+        assert_eq!(the_link(&core).sent.text, "Buy milk", "not sent yet");
+
+        script.clear();
+        let now = core.provider_sync().not_before;
+        round(&core, 122, now).await;
+        assert_eq!(script.ops(), ["update", "list"]);
+        assert_eq!(the_link(&core).sent.text, "Buy oat milk");
+        assert_eq!(
+            core.provider_round(123, now + 1),
+            None,
+            "nothing waits any more"
+        );
+    }
+
+    #[tokio::test]
+    async fn done_record_created_then_completed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        let id = add(
+            &core,
+            "personal",
+            json!({"text": "Paid", "status": "done"}),
+            S - 500,
+        );
+        round(&core, 1, S).await;
+        assert_eq!(script.ops(), ["create", "complete", "list"]);
+        let asks = script.asks();
+        assert_eq!(asks[0].1["key"], json!(id));
+        assert_eq!(asks[1].1["id"], json!(format!("p-{id}")));
+        assert_eq!(the_link(&core).sent.status, "done");
+
+        script.clear();
+        round(&core, 60, S + 60).await;
+        assert_eq!(script.ops(), ["list"]);
+    }
+}

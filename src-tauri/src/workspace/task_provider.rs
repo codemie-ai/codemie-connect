@@ -16,6 +16,7 @@ use super::Core;
 use chrono::Datelike;
 use chrono_tz::Tz;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
@@ -89,6 +90,9 @@ pub(crate) struct ProviderList {
     problem: Option<Problem>,
     /// Reads before this `seq` started before the provider last turned on: not applied.
     fresh_from: u64,
+    /// The creates out now (`<plugin>:<recordId>`), kept when the provider changes: none is
+    /// sent again while it may still run.
+    creating: HashSet<String>,
 }
 
 /// A provider turning on or off as the task list. [`Core::provider_round`] finds it under
@@ -227,6 +231,8 @@ pub(crate) fn map_item(item: &Value, zone: Tz) -> Option<Value> {
         "url": item["url"].as_str(),
         "labels": labels,
         "updatedAt": item["updatedAt"],
+        // A task Connect created carries the local record's id (spec B6).
+        "key": trimmed(&item["key"]),
         "providerKind": item["kind"],
         "providerSource": item["source"],
     }))
@@ -316,11 +322,13 @@ impl Core {
         let lapsed = std::mem::take(&mut l.lapsed);
         if l.plugin != provider {
             let (seq, good, not_before) = (l.seq + 1, l.good_since_start, l.not_before);
+            let creating = std::mem::take(&mut l.creating);
             *l = ProviderList {
                 plugin: provider.clone(),
                 seq,
                 good_since_start: good,
                 not_before,
+                creating,
                 ..Default::default()
             };
         }
@@ -422,6 +430,16 @@ impl Core {
     pub(in crate::workspace) fn provider_may_push(&self, seq: u64, plugin: &str) -> bool {
         let l = self.provider_list();
         l.seq == seq && l.in_flight && !l.held(plugin) && !l.token_hold
+    }
+
+    /// Marks the create of `key` (`<plugin>:<recordId>`) as out; false when it already is.
+    pub(in crate::workspace) fn provider_create_start(&self, key: &str) -> bool {
+        self.provider_list().creating.insert(key.into())
+    }
+
+    /// The create of `key` resolved, or its round was dropped.
+    pub(in crate::workspace) fn provider_create_end(&self, key: &str) {
+        self.provider_list().creating.remove(key);
     }
 
     /// An entry the provider answered: overlaid on the list until a read is applied.
@@ -828,7 +846,7 @@ pub(super) mod tests {
                 "id": "1", "text": "t", "notes": "n", "due": null, "owner": "You",
                 "ownerName": null, "status": "todo", "meetingId": "m1", "url": "https://x",
                 "labels": ["a", "b"], "updatedAt": "2026-12-17T10:00:00Z",
-                "providerKind": "task", "providerSource": "todoist"
+                "providerKind": "task", "providerSource": "todoist", "key": "k"
             })
         );
     }

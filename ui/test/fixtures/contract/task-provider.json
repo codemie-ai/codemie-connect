@@ -8,6 +8,7 @@
     {
       "due": "2027-01-15",
       "id": "p1",
+      "key": null,
       "labels": [
         "work"
       ],
@@ -25,6 +26,7 @@
     {
       "due": null,
       "id": "p2",
+      "key": null,
       "labels": [],
       "meetingId": null,
       "notes": null,
