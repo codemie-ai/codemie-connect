@@ -42,6 +42,9 @@ pub const CHANNEL_KEEP_MESSAGES: i64 = CHAT_KEEP_MESSAGES * (1 + CHANNEL_THREAD_
 const CHANNEL_THREAD_FETCHES: usize = 10;
 /// Seconds before a background round tries again to list Teams channels after it failed.
 const CHANNEL_DISCOVERY_RETRY: i64 = 1800;
+/// Seconds a stored Teams channel catalog resolves name rules, plain names and team-only
+/// entries before a sync round lists the channels again.
+const CHANNEL_CATALOG_MAX_AGE: i64 = 1800;
 const CHAT_DISCOVERY: &str =
     "/me/chats?$top=50&$orderby=lastMessagePreview/createdDateTime%20desc&$expand=lastMessagePreview";
 const CHAT_MEMBERS: &str =
@@ -823,15 +826,8 @@ impl Core {
             }
         }
         if permitted(&c, "channels") {
-            let watched = watched_channels_for_connection(&*self.repo()?, &c.id)?.pairs;
+            let watched = self.channels_to_watch(&c, force).await?.pairs;
             if !watched.is_empty() {
-                let has_catalog = self
-                    .repo()?
-                    .record("catalog", "channels", Some(&c.id), None)
-                    .is_ok();
-                if !has_catalog {
-                    self.discover_channels_when_due(&c, force).await;
-                }
                 let window_start = now() - 86400 * sync_days.clamp(1, CHAT_WINDOW_MAX_DAYS);
                 let since_iso = rfc3339(window_start)?;
                 if let Err(e) = self.sync_watched_channels(&c, &watched, &since_iso).await {
@@ -1242,6 +1238,39 @@ impl Core {
         }
     }
 
+    /// The channels a sync round watches. Lists the account's Teams channels first when the
+    /// catalog is missing and a channel is watched or a trigger needs it, or when an enabled
+    /// trigger resolves names through it and it is older than [`CHANNEL_CATALOG_MAX_AGE`]; then
+    /// resolves again, so a new match syncs in this round. A refresh of an existing catalog
+    /// queues one notification per channel it added to a flow's matches.
+    pub(super) async fn channels_to_watch(&self, c: &Connection, force: bool) -> Result<Watched> {
+        let watched = watched_channels_for_connection(&*self.repo()?, &c.id)?;
+        let prior = self
+            .repo()?
+            .record("catalog", "channels", Some(&c.id), None)
+            .ok();
+        let due = match &prior {
+            None => watched.needs_catalog || !watched.pairs.is_empty(),
+            Some(rec) => watched.needs_catalog && now() - rec.updated_at > CHANNEL_CATALOG_MAX_AGE,
+        };
+        if !due {
+            return Ok(watched);
+        }
+        let before = rule_matches(&*self.repo()?, &c.id)?;
+        self.discover_channels_when_due(c, force).await;
+        let mut repo = self.repo()?;
+        if let (Some(prior), Ok(current)) = (
+            &prior,
+            repo.record("catalog", "channels", Some(&c.id), None),
+        ) {
+            if current.revision != prior.revision {
+                let after = rule_matches(&repo, &c.id)?;
+                queue_new_match_notifications(&mut repo, &before, &after, &current.data)?;
+            }
+        }
+        watched_channels_for_connection(&repo, &c.id)
+    }
+
     pub async fn discover_teams_channels(&self, c: &Connection) -> Result<Value> {
         if !permitted(c, "channels") {
             return Err(WorkspaceError::new(
@@ -1281,6 +1310,12 @@ impl Core {
             Err(e) => return Err(e),
         };
 
+        // A team whose channel list fails keeps what the last catalog had for it.
+        let prior = self
+            .repo()?
+            .record("catalog", "channels", Some(&c.id), None)
+            .map(|r| r.data)
+            .unwrap_or(Value::Null);
         let mut values = Vec::new();
         let mut teams = Vec::new();
         let mut tried = 0usize;
@@ -1314,6 +1349,16 @@ impl Core {
                 }
                 Err(e) => {
                     first_error.get_or_insert(e);
+                    let of_team = |list: &Value, key: &str| -> Vec<Value> {
+                        list.as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|v| v[key].as_str() == Some(team_id))
+                            .cloned()
+                            .collect()
+                    };
+                    values.extend(of_team(&prior["values"], "teamId"));
+                    teams.extend(of_team(&prior["teams"], "id"));
                     continue;
                 }
             };
@@ -2193,6 +2238,104 @@ pub fn watched_channels_for_connection(
     }
     Ok(w)
 }
+/// One enabled automation's channels added by its name rules, plain names and team-only
+/// entries (its exact picks left out).
+struct RuleMatches {
+    workspace_id: String,
+    automation_id: String,
+    name: String,
+    pairs: Vec<(String, String)>,
+}
+
+/// [`RuleMatches`] of every enabled automation that resolves names, in the stored catalog.
+fn rule_matches(repo: &super::repository::Repository, cid: &str) -> Result<Vec<RuleMatches>> {
+    use super::automations::{Automation, ChannelSelector};
+    let catalog = catalog_channels(repo, cid);
+    let mut out = Vec::new();
+    for ws in repo
+        .workspaces()?
+        .into_iter()
+        .filter(|ws| !ws.archived && ws.connection_id.as_deref() == Some(cid))
+    {
+        for rec in repo.local_records(&ws.id, "automation")? {
+            let Ok(a) = serde_json::from_value::<Automation>(rec.data) else {
+                continue;
+            };
+            let selector = ChannelSelector::from_trigger(&a.trigger);
+            if !a.enabled || !selector.needs_catalog() {
+                continue;
+            }
+            let picks = selector.resolve(&[]);
+            let pairs = selector
+                .resolve(&catalog)
+                .into_iter()
+                .filter(|p| !picks.contains(p))
+                .collect();
+            out.push(RuleMatches {
+                workspace_id: ws.id.clone(),
+                automation_id: rec.id,
+                name: a.name,
+                pairs,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Queues one notification per channel in `after` that was not in `before`, naming the channel
+/// (`Team · #channel`) and the flow, when notifications are on. The job key
+/// `channels:<automation>:<team>:<channel>` keeps a channel from being announced twice.
+fn queue_new_match_notifications(
+    repo: &mut super::repository::Repository,
+    before: &[RuleMatches],
+    after: &[RuleMatches],
+    catalog: &Value,
+) -> Result<()> {
+    if !repo.settings()?.notifications {
+        return Ok(());
+    }
+    for m in after {
+        let old = before
+            .iter()
+            .find(|b| b.workspace_id == m.workspace_id && b.automation_id == m.automation_id);
+        for (team, channel) in &m.pairs {
+            if old.is_some_and(|o| o.pairs.iter().any(|p| p.0 == *team && p.1 == *channel)) {
+                continue;
+            }
+            let entry = catalog["values"].as_array().and_then(|vs| {
+                vs.iter().find(|v| {
+                    v["teamId"].as_str() == Some(team) && v["channelId"].as_str() == Some(channel)
+                })
+            });
+            let text = |key: &str| {
+                entry
+                    .and_then(|v| v[key].as_str())
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+            };
+            let label = format!(
+                "{} · #{}",
+                text("teamName").unwrap_or(team),
+                text("channelName")
+                    .or_else(|| text("displayName"))
+                    .unwrap_or(channel)
+            );
+            let policy = repo.policy(Some(&m.workspace_id), None)?;
+            repo.enqueue(&super::new_job(
+                "notification",
+                format!("channels:{}:{team}:{channel}", m.automation_id),
+                Some(m.workspace_id.clone()),
+                None,
+                now(),
+                policy,
+                json!({"title": m.name, "body": format!("New channel matched: {label}"),
+                    "automationId": m.automation_id, "expiresAt": now() + 3600}),
+            ))?;
+        }
+    }
+    Ok(())
+}
+
 fn channel_names_from_catalog(
     catalog: &Value,
     team_id: &str,
@@ -4166,5 +4309,268 @@ mod tests {
         assert!(w.needs_catalog);
         assert!(w.pairs.is_empty());
         assert!(w.over_cap.is_empty());
+    }
+
+    fn catalog_core(
+        dir: &std::path::Path,
+        fake_graph: Arc<crate::workspace::ai_jobs::FakeGraph>,
+    ) -> (Arc<crate::workspace::Core>, Connection) {
+        let core = crate::workspace::test_core_with_graph(
+            dir,
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake_graph,
+        );
+        let c = Connection {
+            id: "conn-1".into(),
+            account_key: "acct-1".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec!["ChannelMessage.Read.All".into()],
+            enabled: vec!["channels".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        let mut r = core.repo().unwrap();
+        r.save_connection(&c).unwrap();
+        let mut s = r.settings().unwrap();
+        s.active_connection = Some(c.id.clone());
+        s.notifications = true;
+        r.settings_update(&s).unwrap();
+        r.auto_bind(&c.id).unwrap();
+        let c = r.connection(&c.id).unwrap();
+        drop(r);
+        (core, c)
+    }
+
+    /// Stores a channel catalog last refreshed `age` seconds ago.
+    fn stored_catalog(core: &crate::workspace::Core, age: i64, values: Value, teams: Value) {
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "channels".into(),
+                kind: "catalog".into(),
+                connection_id: Some("conn-1".into()),
+                workspace_id: None,
+                source: "catalog".into(),
+                revision: id(),
+                updated_at: now() - age,
+                data: json!({ "values": values, "teams": teams }),
+            })
+            .unwrap();
+    }
+
+    fn ops_rule(core: &crate::workspace::Core) {
+        core.repo()
+            .unwrap()
+            .put_record(&local(
+                "auto-ops",
+                "automation",
+                json!({"id": "auto-ops", "name": "Ops watch", "enabled": true,
+                    "trigger": {"kind": "event", "event": "channel_message",
+                    "channelPatterns": [{"teams": ["T"], "match": "contains", "text": "ops"}]}}),
+            ))
+            .unwrap();
+    }
+
+    fn team_t_answers(fake_graph: &crate::workspace::ai_jobs::FakeGraph, channels: Value) {
+        fake_graph.answer(
+            &endpoint("/me/joinedTeams"),
+            json!({"value": [{"id": "T", "displayName": "Team"}]}),
+        );
+        fake_graph.answer(
+            &endpoint("/teams/T/channels?$select=id,displayName,membershipType"),
+            json!({ "value": channels }),
+        );
+    }
+
+    fn joined_calls(fake_graph: &crate::workspace::ai_jobs::FakeGraph) -> usize {
+        let joined = endpoint("/me/joinedTeams");
+        fake_graph.calls().iter().filter(|u| **u == joined).count()
+    }
+
+    fn notifications(core: &crate::workspace::Core) -> Vec<Job> {
+        core.repo()
+            .unwrap()
+            .jobs()
+            .unwrap()
+            .into_iter()
+            .filter(|j| j.kind == "notification")
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn rule_with_no_catalog_discovers_channels_and_syncs_the_match_in_the_same_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        team_t_answers(
+            &fake_graph,
+            json!([{"id": "c7", "displayName": "ops-new", "membershipType": "standard"}]),
+        );
+        let messages = endpoint("/teams/T/channels/c7/messages?$top=25");
+        fake_graph.answer(&messages, json!({ "value": [] }));
+        let (core, c) = catalog_core(dir.path(), fake_graph.clone());
+        ops_rule(&core);
+
+        let _ = core.sync(c, false).await;
+
+        assert_eq!(joined_calls(&fake_graph), 1);
+        assert!(
+            fake_graph.calls().contains(&messages),
+            "{:?}",
+            fake_graph.calls()
+        );
+        // The first catalog is not news: nothing is announced.
+        assert!(notifications(&core).is_empty());
+    }
+
+    #[tokio::test]
+    async fn catalog_refreshes_past_its_max_age_and_only_when_a_trigger_needs_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        let ops_a = json!([{"id": "c1", "displayName": "ops-a"}]);
+        team_t_answers(&fake_graph, ops_a.clone());
+        let (core, c) = catalog_core(dir.path(), fake_graph.clone());
+        let values = json!([{"teamId": "T", "channelId": "c1", "teamName": "Team",
+            "channelName": "ops-a"}]);
+        assert_eq!(CHANNEL_CATALOG_MAX_AGE, 1800);
+
+        // Only an exact pick: a stale catalog is not refreshed.
+        core.repo()
+            .unwrap()
+            .put_record(&local(
+                "auto-pick",
+                "automation",
+                json!({"enabled": true, "trigger": {"kind": "event",
+                    "event": "channel_message", "channels": ["T:c1"]}}),
+            ))
+            .unwrap();
+        stored_catalog(&core, 5000, values.clone(), json!([]));
+        core.channels_to_watch(&c, false).await.unwrap();
+        assert_eq!(joined_calls(&fake_graph), 0);
+
+        ops_rule(&core);
+        stored_catalog(
+            &core,
+            CHANNEL_CATALOG_MAX_AGE - 1,
+            values.clone(),
+            json!([]),
+        );
+        core.channels_to_watch(&c, false).await.unwrap();
+        assert_eq!(joined_calls(&fake_graph), 0);
+
+        stored_catalog(&core, CHANNEL_CATALOG_MAX_AGE + 1, values, json!([]));
+        let w = core.channels_to_watch(&c, false).await.unwrap();
+        assert_eq!(joined_calls(&fake_graph), 1);
+        assert_eq!(w.pairs, vec![("T".to_string(), "c1".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn a_team_that_fails_on_refresh_keeps_its_catalog_entries_and_watched_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake_graph.answer(
+            &endpoint("/me/joinedTeams"),
+            json!({"value": [{"id": "T", "displayName": "Team"},
+                             {"id": "U", "displayName": "Uteam"}]}),
+        );
+        fake_graph.answer(
+            &endpoint("/teams/T/channels?$select=id,displayName,membershipType"),
+            json!({"value": [{"id": "c1", "displayName": "general"}]}),
+        );
+        fake_graph.fail(
+            &endpoint("/teams/U/channels?$select=id,displayName,membershipType"),
+            WorkspaceError::new("provider", "Microsoft is unavailable."),
+        );
+        let (core, c) = catalog_core(dir.path(), fake_graph.clone());
+        core.repo()
+            .unwrap()
+            .put_record(&local(
+                "auto-u",
+                "automation",
+                json!({"enabled": true, "trigger": {"kind": "event",
+                    "event": "channel_message",
+                    "channelPatterns": [{"teams": ["U"], "match": "is", "text": "ops-u"}]}}),
+            ))
+            .unwrap();
+        stored_catalog(
+            &core,
+            CHANNEL_CATALOG_MAX_AGE + 1,
+            json!([
+                {"id": "T:c0", "teamId": "T", "channelId": "c0", "teamName": "Team",
+                 "channelName": "old"},
+                {"id": "U:u1", "teamId": "U", "channelId": "u1", "teamName": "Uteam",
+                 "channelName": "ops-u"}
+            ]),
+            json!([
+                {"id": "T", "displayName": "Team", "channels": [{"id": "c0"}]},
+                {"id": "U", "displayName": "Uteam", "channels": [{"id": "u1"}]}
+            ]),
+        );
+
+        let w = core.channels_to_watch(&c, false).await.unwrap();
+
+        assert_eq!(joined_calls(&fake_graph), 1);
+        assert_eq!(w.pairs, vec![("U".to_string(), "u1".to_string())]);
+        let stored = core
+            .repo()
+            .unwrap()
+            .record("catalog", "channels", Some("conn-1"), None)
+            .unwrap();
+        let ids: Vec<&str> = stored.data["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["T:c1", "U:u1"], "{}", stored.data);
+        let teams: Vec<&str> = stored.data["teams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["id"].as_str())
+            .collect();
+        assert_eq!(teams, vec!["T", "U"]);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_adds_a_rule_match_queues_one_notification_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        team_t_answers(
+            &fake_graph,
+            json!([{"id": "c1", "displayName": "ops-a"}, {"id": "c7", "displayName": "ops-new"}]),
+        );
+        let (core, c) = catalog_core(dir.path(), fake_graph.clone());
+        ops_rule(&core);
+        let prior = json!([{"teamId": "T", "channelId": "c1", "teamName": "Team",
+            "channelName": "ops-a"}]);
+        stored_catalog(&core, CHANNEL_CATALOG_MAX_AGE + 1, prior, json!([]));
+
+        let w = core.channels_to_watch(&c, false).await.unwrap();
+        assert!(w.pairs.contains(&("T".to_string(), "c7".to_string())));
+        let notes = notifications(&core);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].key, "channels:auto-ops:T:c7");
+        let text = notes[0].payload.to_string();
+        assert!(text.contains("Team · #ops-new"), "{text}");
+        assert!(text.contains("Ops watch"), "{text}");
+
+        // The same catalog again, once it is old: nothing new to announce.
+        let current = core
+            .repo()
+            .unwrap()
+            .record("catalog", "channels", Some("conn-1"), None)
+            .unwrap();
+        stored_catalog(
+            &core,
+            CHANNEL_CATALOG_MAX_AGE + 1,
+            current.data["values"].clone(),
+            current.data["teams"].clone(),
+        );
+        core.channels_to_watch(&c, false).await.unwrap();
+        assert_eq!(joined_calls(&fake_graph), 2);
+        assert_eq!(notifications(&core).len(), 1);
     }
 }
