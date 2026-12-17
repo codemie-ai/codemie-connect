@@ -30,6 +30,7 @@ pub(crate) mod reply_context;
 pub mod repository;
 pub mod schedules;
 mod slots;
+mod task_provider;
 pub(crate) mod tasks;
 mod today;
 pub mod twin;
@@ -203,6 +204,8 @@ pub struct Core {
     menu_bar_dirty: AtomicBool,
     /// What the tray shows now; `None` until the first recount.
     menu_bar_shown: Mutex<Option<menu_bar::Display>>,
+    /// The task provider's open tasks, held in memory only (`task_provider`).
+    task_provider: Mutex<task_provider::ProviderList>,
 }
 
 /// What `Core` keeps for the meeting recorder (`crate::recording`), which has `Core` as its sink:
@@ -588,6 +591,7 @@ impl Core {
             }),
             menu_bar_dirty: AtomicBool::new(true),
             menu_bar_shown: Default::default(),
+            task_provider: Default::default(),
         });
         if let Some(app) = &core.app {
             core.meeting_popup
@@ -1123,6 +1127,7 @@ impl Core {
             *last_sync = now();
             let _ = self.queue_sync();
         }
+        self.maybe_read_provider(*ticks);
         if self.menu_bar_dirty.swap(false, Ordering::SeqCst) || ticks.is_multiple_of(30) {
             if let Err(e) = self.recount_menu_bar() {
                 eprintln!("menu bar: recount failed: {}", e.message);
