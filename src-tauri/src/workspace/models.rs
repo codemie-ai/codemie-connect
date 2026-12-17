@@ -155,6 +155,8 @@ pub enum Operation {
     MeetingRuleOrder,
     TaskSave,
     TaskDelete,
+    /// A change to a task of the task provider's list, queued to be sent (`task_sync::op`).
+    ProviderTask,
     AnalyticsStatus,
     AnalyticsRefresh,
     AnalyticsRetry,

@@ -352,8 +352,14 @@ impl Core {
 
     /// Whether `id` is a task of the provider's list in use.
     pub(crate) fn provider_owns(&self, id: &str) -> bool {
+        self.provider_owner(id).is_some()
+    }
+
+    /// The provider plugin whose list in use holds `id`, if any.
+    pub(crate) fn provider_owner(&self, id: &str) -> Option<String> {
         let l = self.provider_list();
-        l.in_use() && l.tasks.iter().any(|t| t["id"] == id)
+        let owns = l.in_use() && l.tasks.iter().any(|t| t["id"] == id);
+        owns.then(|| l.plugin.clone()).flatten()
     }
 }
 

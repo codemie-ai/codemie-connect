@@ -718,7 +718,7 @@ impl Core {
         match data["id"].as_str() {
             Some(id) if self.provider_owns(id) => Err(WorkspaceError::new(
                 "validation",
-                "This task comes from your task provider. Changes to it come with sync.",
+                "This task comes from your task provider. Change it with provider_task.",
             )),
             _ => Ok(()),
         }
@@ -1617,7 +1617,7 @@ mod tests {
         crate::plugins::testkit::contract_fixture("task-delete.json", &deleted);
     }
 
-    const REFUSED: &str = "This task comes from your task provider. Changes to it come with sync.";
+    const REFUSED: &str = "This task comes from your task provider. Change it with provider_task.";
 
     /// Registers a task provider, chooses it in the settings and applies one good read of `p1`.
     fn use_provider(core: &Arc<Core>) {

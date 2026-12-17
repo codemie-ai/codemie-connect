@@ -2052,6 +2052,7 @@ impl Core {
             | Operation::MeetingRuleOrder
             | Operation::MeetingTextSave => self.library_op(&req)?,
             Operation::TaskSave | Operation::TaskDelete => self.task_op(&req)?,
+            Operation::ProviderTask => self.provider_task_op(&req)?,
             Operation::CommRuleSave => self.comm_rule_save(&req)?,
             Operation::CommRuleDelete => self.comm_rule_delete(&req)?,
             Operation::AutopilotSet => self.autopilot_set(&req)?,
