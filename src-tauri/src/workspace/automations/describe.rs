@@ -1129,6 +1129,7 @@ mod tests {
             ..Default::default()
         };
         full.read.chats = vec!["c".into()];
+        full.read.channels = vec!["t:c".into()];
         full.read.chats_days = 1;
         full.read.extra_ref_dirs = vec!["d".into()];
         full.deliver.write_reply_mode = Some("ask_approval".into());

@@ -439,7 +439,10 @@ pub struct ReadSet {
     /// Teams chats (chat ids) read in full for the period, from Microsoft as the run starts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chats: Vec<String>,
-    /// How many days of `chats` the run reads, 1 to 7 (0 reads one).
+    /// Teams channels (exact `team:channel` refs) read in full for the period, with `chats`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<String>,
+    /// How many days of `chats` and `channels` the run reads, 1 to 7 (0 reads one).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub chats_days: u8,
 }
@@ -715,7 +718,13 @@ impl Automation {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty() && seen.insert(s.clone()))
             .collect();
-        if self.read.chats.is_empty() {
+        let mut seen_channels = HashSet::new();
+        self.read.channels = std::mem::take(&mut self.read.channels)
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && seen_channels.insert(s.clone()))
+            .collect();
+        if self.read.chats.is_empty() && self.read.channels.is_empty() {
             self.read.chats_days = 0;
         } else if self.read.chats_days == 0 {
             self.read.chats_days = 1;
@@ -1101,6 +1110,24 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
         }
         Trigger::Manual => {}
     }
+    let channel_flow = !a.read.channels.is_empty()
+        || matches!(&a.trigger, Trigger::Event { channel_patterns, .. } if !channel_patterns.is_empty());
+    if channel_flow {
+        if a.deliver.write_reply_mode.as_deref() == Some("auto_confident") {
+            return Err(invalid_at(
+                "deliver.writeReplyMode",
+                "A flow that involves channels cannot send replies on its own. Choose ask_approval or draft_only.",
+            ));
+        }
+        for (i, o) in a.outcomes().iter().enumerate() {
+            if !matches!(o.send_mode.as_str(), "ask_approval" | "draft_only") {
+                return Err(invalid_at(
+                    &format!("outcomes[{i}].sendMode"),
+                    "A flow that involves channels must ask for approval or only draft the reply.",
+                ));
+            }
+        }
+    }
     if a.has_outcomes() {
         if a.deliver.write_reply_mode.is_some()
             || a.deliver.post_target.is_some()
@@ -1231,8 +1258,27 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
     if a.read.extra_ref_dirs.len() > 20 {
         return Err(invalid_at("read", "Attach at most 20 reference folders."));
     }
-    if a.read.chats.len() > MAX_CHATS {
-        return Err(invalid_at("read", "Choose at most 20 Teams chats to read."));
+    if a.read.chats.len() + a.read.channels.len() > MAX_CHATS {
+        let field = if a.read.channels.is_empty() {
+            "read"
+        } else {
+            "read.channels"
+        };
+        return Err(invalid_at(
+            field,
+            "Choose at most 20 Teams chats and channels to read.",
+        ));
+    }
+    for (i, c) in a.read.channels.iter().enumerate() {
+        if slot_skipped(skip, "channels", i, None) {
+            continue;
+        }
+        if c.chars().count() > 400 || crate::workspace::graph::parse_channel_ref(c).is_none() {
+            return Err(invalid_at(
+                &format!("read.channels[{i}]"),
+                "Choose the Teams channels from the list.",
+            ));
+        }
     }
     // A chat id is one path segment of Microsoft's chat URL.
     for (i, id) in a.read.chats.iter().enumerate() {
@@ -3931,6 +3977,80 @@ mod tests {
             &miss,
             &HashSet::new(),
         ));
+    }
+
+    #[test]
+    fn read_channels_must_be_team_channel_refs_and_count_toward_the_twenty_cap() {
+        let mut a = event("v", EventKind::MailFrom, &["@example.org"], &[]);
+        a.read.channels = vec!["t1:c1".into(), "no-colon".into()];
+        a.read.chats_days = 1;
+        assert_eq!(
+            validate(&a).unwrap_err().field.as_deref(),
+            Some("read.channels[1]")
+        );
+        a.read.channels = vec!["bad".into()];
+        assert_eq!(
+            validate(&a).unwrap_err().field.as_deref(),
+            Some("read.channels[0]")
+        );
+        a.read.channels = (0..5).map(|i| format!("t:c{i}")).collect();
+        a.read.chats = (0..16).map(|i| format!("chat{i}")).collect();
+        assert_eq!(
+            validate(&a).unwrap_err().field.as_deref(),
+            Some("read.channels")
+        );
+        a.read.chats.truncate(15);
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn chats_days_normalises_to_one_when_only_channels_are_chosen() {
+        let mut a = event("v", EventKind::MailFrom, &["@example.org"], &[]);
+        a.read.channels = vec![" t:c ".into(), "t:c".into(), " ".into()];
+        a.normalize();
+        assert_eq!(a.read.channels, vec!["t:c".to_string()]);
+        assert_eq!(a.read.chats_days, 1);
+        a.read.channels.clear();
+        a.normalize();
+        assert_eq!(a.read.chats_days, 0);
+        let v = serde_json::to_value(&a.read).unwrap();
+        assert!(v.get("channels").is_none());
+    }
+
+    #[test]
+    fn channel_flows_refuse_auto_confident_and_sends_beyond_approval() {
+        let mut a = event("v", EventKind::MailFrom, &["@example.org"], &[]);
+        a.read.channels = vec!["t:c".into()];
+        a.read.chats_days = 1;
+        a.deliver.write_reply_mode = Some("auto_confident".into());
+        assert_eq!(
+            validate(&a).unwrap_err().field.as_deref(),
+            Some("deliver.writeReplyMode")
+        );
+        a.deliver.write_reply_mode = Some("draft_only".into());
+        assert!(validate(&a).is_ok());
+
+        let mut b = event("v", EventKind::ChannelMessage, &[], &[]);
+        b.trigger = channel_trigger(&[], vec![pattern(&["T"], PatternMatch::Is, "ok")]);
+        b.deliver.write_reply_mode = Some("auto_confident".into());
+        assert_eq!(
+            validate(&b).unwrap_err().field.as_deref(),
+            Some("deliver.writeReplyMode")
+        );
+
+        let mut c = event("v", EventKind::MailFrom, &["@example.org"], &[]);
+        c.read.channels = vec!["t:c".into()];
+        c.read.chats_days = 1;
+        c.outcomes = vec![
+            outcome("o1", "ask_approval", None),
+            outcome("o2", "auto_confident", None),
+        ];
+        assert_eq!(
+            validate(&c).unwrap_err().field.as_deref(),
+            Some("outcomes[1].sendMode")
+        );
+        c.outcomes = vec![outcome("o1", "ask_approval", None)];
+        assert!(validate(&c).is_ok());
     }
 
     #[test]
