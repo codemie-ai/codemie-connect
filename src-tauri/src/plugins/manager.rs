@@ -1140,6 +1140,27 @@ mod tests {
         }
     "#;
 
+    /// A plugin installed before Connect judged it at load is judged again: one needing a
+    /// feature Connect lacks gets the install sentence and nothing registered.
+    #[tokio::test]
+    async fn a_plugin_needing_a_feature_connect_lacks_is_not_run() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install(
+            "needy",
+            "1.0.0",
+            json!({"requires": ["sessions"]}),
+            PING,
+            true,
+        );
+        s.manager.reload().await;
+        assert!(s.manager.loaded().is_empty());
+        assert_eq!(
+            s.manager.problems()["needy"],
+            "It needs sessions, which Connect doesn't have."
+        );
+        assert!(s.manager.services().granted("needy").is_err());
+    }
+
     #[tokio::test]
     async fn manager_loads_enabled_and_reloads_on_change() {
         let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);

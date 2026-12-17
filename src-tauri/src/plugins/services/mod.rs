@@ -156,14 +156,15 @@ pub(crate) fn resolve_namespace(paths: &PluginPaths, installed: &Installed) -> (
 }
 
 impl Granted {
-    /// What an install grants: its manifest, read again from the installed package, with only
-    /// the `uses` keys the user agreed to.
+    /// What an install grants: its manifest, read again from the installed package and judged
+    /// again (`install::admission`), with only the `uses` keys the user agreed to.
     pub fn of(paths: &PluginPaths, id: &str, installed: &Installed) -> Result<Granted, String> {
         let dir = paths.installed().join(id).join(&installed.version);
         let m = parse_manifest(&dir).map_err(|e| e.to_string())?;
         if m.id != id {
             return Err(format!("its manifest names it “{}”", m.id));
         }
+        crate::plugins::install::admission(&m, env!("CARGO_PKG_VERSION"))?;
         let mut uses: Map<String, Value> = m
             .uses
             .into_iter()
