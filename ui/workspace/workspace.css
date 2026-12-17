@@ -1828,6 +1828,10 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-auto-chat span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ws-auto-chat small{flex-shrink:0;font-size:11px}
 .ws-auto-chat[hidden]{display:none}
+.ws-auto-channel-rules{display:grid;gap:8px}
+.ws-auto-channel-rule{display:grid;gap:8px;padding:10px;border:1px solid var(--ws-border);border-radius:8px}
+.ws-auto-rule-teams{display:flex;flex-wrap:wrap;gap:4px 14px}
+.ws-auto-rule-matches{margin:0;padding-left:18px;font-size:13px;line-height:18px}
 /* Communication Rules */
 .ws-auto2-rules{display:grid;gap:10px}
 .ws-auto2-rule{display:grid;gap:12px;min-width:0;padding:12px 14px;border:1px solid var(--ws-border);border-radius:var(--ws-radius-lg);background:var(--ws-card)}

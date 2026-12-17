@@ -20,6 +20,9 @@ import {
   interruptedApprovals, interruptedNote, coverageLabel, approvalOutcome,
 } from './twin-model.js';
 import { readCutsBlock, renderReportsTab, renderThreadInspector } from './view-reports.js';
+import {
+  PATTERN_MATCHES, RULE_CHANNELS_MAX, channelChoices, channelTeams, exactPicks, isTeamEntry, overCapChannels, patternMatches, plainNameChannel,
+} from './channel-picker.js';
 
 /** The page's tabs as the hash names them (`#/automations/<tab>`), with their section tab. */
 export const AUTOMATION_TABS = [['catchup', 'auto-catchup'], ['reports', 'auto-reports'], ['rules', 'auto-rules'], ['workflows', 'auto-list'], ['studio', 'auto-studio'], ['runs', 'auto-runs']];
@@ -977,11 +980,6 @@ export function ruleForTarget(s, targetKind, targetRef) {
   const ref = String(targetRef || '').trim().toLowerCase();
   return commRules(s).find(r => r.targetKind === targetKind && String(r.targetRef || '').trim().toLowerCase() === ref) || null;
 }
-/** Team channels Connect has listed (`sources_more`, the `channels` catalog): `[team:channel, label]`. */
-function channelChoices(s) {
-  const values = records(s, 'catalog').find(r => r.id === 'channels')?.data?.values || [];
-  return values.map(v => [v.id || `${v.teamId}:${v.channelId}`, v.label || `${v.teamName || v.teamId} · #${v.channelName || v.displayName || v.channelId}`]).filter(([id]) => id && id.includes(':'));
-}
 
 /**
  * The new rule dialog's body for `draft` (`targetKind`, `targetRef`, `label`, `mode`, `relevance`,
@@ -1452,7 +1450,10 @@ export function draftFromAutomation(a = {}) {
     catchUp: !!a.catchUp,
     events: { ...FIRST_EVENT, ...(event ? { [family]: event } : {}) },
     scope: event && t.scope ? t.scope : '',
-    senders: (t.senders || []).join(', '), channels: (t.channels || []).join(', '), keywords: (t.keywords || []).join(', '),
+    senders: (t.senders || []).join(', '), keywords: (t.keywords || []).join(', '),
+    // Picks (`team:channel`, a team-only `team`, a saved plain name) and name rules, as saved.
+    channels: (t.channels || []).map(String),
+    channelPatterns: (t.channelPatterns || []).map(p => ({ teams: (p.teams || []).map(String), match: p.match, text: String(p.text || '') })),
     mentionOrName: !!t.mentionOrName,
     unanswered: t.unansweredMins != null, unansweredMins: t.unansweredMins != null ? String(t.unansweredMins) : '60',
     beforeMins: t.beforeMins != null ? String(t.beforeMins) : '15',
@@ -1466,7 +1467,7 @@ export function draftFromAutomation(a = {}) {
     },
     senderDays: positive(r.mailFromSenderDays) || 7, completedDays: positive(r.tasksCompletedDays) || 7,
     extraRefDirs: (r.extraRefDirs || []).map(String),
-    chats: (r.chats || []).map(String), chatsDays: String(positive(r.chatsDays) || 1),
+    chats: (r.chats || []).map(String), readChannels: (r.channels || []).map(String), chatsDays: String(positive(r.chatsDays) || 1),
     prompt: a.prompt || '', profile: a.ai?.profile || '', model: a.ai?.model || '', cap: a.capUsd != null ? String(a.capUsd) : '',
     deliver: { report: !!d.report, today: !!d.today, notify: !!d.notify, createTasks: !!d.createTasks, stageVaultNote: !!d.stageVaultNote },
     reply, replyMode: mode === 'auto_confident' ? 'auto_confident' : 'ask_approval', postTarget,
@@ -1574,14 +1575,16 @@ export function editorDraft(form) {
     days: form.getAll('auto-day').map(Number).filter(d => d >= 1 && d <= 7),
     time: str('auto-time'), everyMins: str('auto-every'), windowEnd: str('auto-window-end'), catchUp: form.has('auto-catchup'),
     events: { message: ev('message'), meeting: ev('meeting'), flag: ev('flag') },
-    scope: str('auto-scope'), senders: str('auto-senders'), channels: str('auto-channels'), keywords: str('auto-keywords'),
+    scope: str('auto-scope'), senders: str('auto-senders'), keywords: str('auto-keywords'),
+    channels: form.getAll('auto-channel').map(String).filter(Boolean), channelPatterns: channelRulesFromForm(form),
     mentionOrName: form.has('auto-mention'), unanswered: form.has('auto-unanswered-on'), unansweredMins: str('auto-unanswered'), beforeMins: str('auto-before'),
     recipientFilter: RECIPIENT_FILTERS.some(([v]) => v === str('auto-recipient-filter')) ? str('auto-recipient-filter') : 'anywhere',
     keywordScope: form.has('auto-keyword-scope') ? 'subject' : 'subject_and_body',
     read: Object.fromEntries(READ_KEYS.map(key => [key, read.has(key)])),
     senderDays: positive(str('auto-sender-days')) || 7, completedDays: positive(str('auto-completed-days')) || 7,
     extraRefDirs: form.getAll('auto-ref-dir').map(String).filter(Boolean),
-    chats: form.getAll('auto-chat').map(String).filter(Boolean), chatsDays: str('auto-chats-days') || '1',
+    chats: form.getAll('auto-chat').map(String).filter(Boolean), readChannels: form.getAll('auto-read-channel').map(String).filter(Boolean),
+    chatsDays: str('auto-chats-days') || '1',
     prompt: str('auto-prompt'), profile: str('auto-profile'), model: str('auto-model'), cap: str('auto-cap').trim(),
     deliver: { report: deliver.has('report'), today: deliver.has('today'), notify: deliver.has('notify'), createTasks: deliver.has('createTasks'), stageVaultNote: deliver.has('stageVaultNote') },
     reply: REPLY_ACTIONS.some(([v]) => v === str('auto-reply')) ? str('auto-reply') : 'off',
@@ -1595,6 +1598,40 @@ export function editorDraft(form) {
 }
 
 const splitList = text => String(text || '').split(/[,;\n]+/).map(x => x.trim()).filter(Boolean);
+/** A list field that is an array in a draft, or (from older callers) text separated by commas. */
+const listOfDraft = value => (Array.isArray(value) ? value.map(x => String(x).trim()).filter(Boolean) : splitList(value));
+
+/** The editor's name rules (`auto-rule-<i>-*`), each `{teams, match, text}` and, for a saved plain
+ *  name shown as a rule, `legacy` (that name). */
+function channelRulesFromForm(form) {
+  const rules = [];
+  for (let i = 0; form.has(`auto-rule-${i}-match`); i++) {
+    const legacy = String(form.get(`auto-rule-${i}-legacy`) ?? '').trim();
+    rules.push({
+      teams: form.getAll(`auto-rule-${i}-team`).map(String).filter(Boolean),
+      match: String(form.get(`auto-rule-${i}-match`)), text: String(form.get(`auto-rule-${i}-text`) ?? ''),
+      ...(legacy ? { legacy } : {}),
+    });
+  }
+  return rules;
+}
+
+/**
+ * A trigger's `channels` and `channelPatterns` from the draft: a saved plain name shown as a rule
+ * stays a plain name until teams are chosen for it; a rule left blank is dropped.
+ */
+function channelSelection(d) {
+  const channels = [...new Set(listOfDraft(d.channels))];
+  const patterns = [];
+  for (const p of d.channelPatterns || []) {
+    const teams = [...new Set((p.teams || []).map(t => String(t).trim()).filter(Boolean))];
+    const text = String(p.text || '').trim();
+    if (!teams.length && p.legacy) {
+      if (!channels.includes(p.legacy)) channels.push(p.legacy);
+    } else if (teams.length || text) patterns.push({ teams, match: p.match, text });
+  }
+  return { channels, patterns };
+}
 const invalidAt = (field, message) => Object.assign(new Error(message), { code: 'validation', field });
 /** A whole number from a field, or the backend's own sentence for that field. */
 function whole(value, field, message) {
@@ -1615,8 +1652,11 @@ function scheduleTrigger(d) {
 function eventTrigger(d, event) {
   const people = MESSAGE_EVENTS.has(event);
   const t = { kind: 'event', event, senders: people ? splitList(d.senders) : [] };
-  const channels = event === 'channel_message' ? splitList(d.channels) : [];
-  if (channels.length) t.channels = channels;
+  if (event === 'channel_message') {
+    const { channels, patterns } = channelSelection(d);
+    if (channels.length) t.channels = channels;
+    if (patterns.length) t.channelPatterns = patterns;
+  }
   t.keywords = splitList(d.keywords);
   if (people && d.unanswered) t.unansweredMins = whole(d.unansweredMins, 'unansweredMins', 'Choose an unanswered wait time between 5 and 720 minutes (12 hours).');
   if (event === 'meeting_soon') t.beforeMins = whole(d.beforeMins, 'beforeMins', 'Choose a meeting lead time between 1 and 240 minutes.');
@@ -1657,9 +1697,10 @@ export function toAutomation(d) {
   const r = d.read || {};
   const extraRefDirs = (d.extraRefDirs || []).filter(Boolean);
   const chats = [...new Set((d.chats || []).map(String).filter(Boolean))];
+  const readChannels = [...new Set((d.readChannels || []).map(String).filter(Boolean))];
   // The chats digest has nothing to summarize without a chat.
   if (d.templateId === 'chats-digest' && !chats.length) throw invalidAt('read', 'Choose at least one Teams chat to summarize.');
-  if (chats.length > CHATS_MAX) throw invalidAt('read', `Choose at most ${CHATS_MAX} Teams chats to read.`);
+  if (chats.length + readChannels.length > CHATS_MAX) throw invalidAt('read', `Choose at most ${CHATS_MAX} Teams chats and channels to read.`);
   const read = {
     calendarToday: !!r.calendarToday, calendarWeek: !!r.calendarWeek, calendarPrep: !!r.calendarPrep,
     needsReply: !!r.needsReply, waiting: !!r.waiting, overnightMessages: !!r.overnightMessages,
@@ -1669,7 +1710,8 @@ export function toAutomation(d) {
     tasksCompletedDays: r.tasksCompleted ? positive(d.completedDays) || 7 : 0,
     twinActivity: !!r.twinActivity, knowledgeVault: !!r.knowledgeVault,
     ...(extraRefDirs.length ? { extraRefDirs } : {}),
-    ...(chats.length ? { chats, chatsDays: Math.min(7, positive(d.chatsDays) || 1) } : {}),
+    ...(chats.length ? { chats } : {}), ...(readChannels.length ? { channels: readChannels } : {}),
+    ...(chats.length || readChannels.length ? { chatsDays: Math.min(7, positive(d.chatsDays) || 1) } : {}),
   };
   const dv = d.deliver || {};
   const deliver = {
@@ -1699,7 +1741,7 @@ const ERROR_FIELDS = [
   [/^Enter the time as/, 'auto-time'],
   [/^Choose an interval between/, 'auto-every'],
   [/^Enter the end time as|^End time must be/, 'auto-window-end'],
-  [/^Use up to 50 channels/, 'auto-channels'],
+  [/^Use up to 50 channels|^Choose at least one team for the channel name rule|^Enter the channel name text/, 'auto-channels'],
   [/^Use up to 20 keywords/, 'auto-keywords'],
   [/^Choose an unanswered wait time/, 'auto-unanswered'],
   [/^Choose a meeting lead time/, 'auto-before'],
@@ -1707,7 +1749,7 @@ const ERROR_FIELDS = [
   [/^Only a message trigger can wait/, 'auto-mention'],
   [/^Choose daily, weekly, meeting, or custom/, 'auto-category'],
   [/^Reply drafts are only available|^Reply actions are only available|^Choose auto_confident|^Tasks are made from a report|^Choose a valid chat or channel target/, 'auto-deliver'],
-  [/^Read the sender|^Read completed tasks|^Attach at most 20 reference folders|^Choose at most 20 Teams chats|^Choose the Teams chats|^Read the chosen chats|^Choose at least one Teams chat/, 'auto-read'],
+  [/^Read the sender|^Read completed tasks|^Attach at most 20 reference folders|^Choose at most 20 Teams chats|^Choose the Teams chats|^Read the chosen chats|^Choose at least one Teams chat|^Choose the Teams channels from the list/, 'auto-read'],
   [/^The cost cap|^Enter the cost cap/, 'auto-cap'],
 ];
 /** The editor field a validation sentence is about, or null for the form as a whole. */
@@ -1725,8 +1767,14 @@ const FIELD_IDS = {
 };
 /** The editor id for a native field name; `outcomes.<i>` is that outcome's card. */
 function fieldId(name) {
-  const outcome = /^outcomes\.(\d+)$/.exec(String(name || ''));
-  return outcome ? `auto-outcome-${outcome[1]}` : FIELD_IDS[name] || null;
+  const text = String(name || '');
+  const outcome = /^outcomes\.(\d+)$/.exec(text);
+  if (outcome) return `auto-outcome-${outcome[1]}`;
+  // `trigger.channelPatterns[i].teams|text` is that name rule's card; `read.channels[i]` the Read item.
+  const rule = /^trigger\.channelPatterns\[(\d+)\]/.exec(text);
+  if (rule) return `auto-channel-rule-${rule[1]}`;
+  if (/^read\.channels/.test(text)) return 'auto-read';
+  return FIELD_IDS[name] || null;
 }
 
 /** Whether the editor shows the field `id` for this draft (a hidden or disabled one can't hold an error). */
@@ -1749,6 +1797,7 @@ export function fieldShown(draft, id, ai = {}) {
     case 'auto-step-outcomes': return (draft.outcomes || []).length > 0;
     default: {
       const outcome = /^auto-outcome-(\d+)$/.exec(id);
+      if (/^auto-channel-rule-\d+$/.test(id)) return event === 'channel_message';
       return outcome ? Number(outcome[1]) < (draft.outcomes || []).length : true;
     }
   }
@@ -1855,10 +1904,11 @@ const CHAT_DAYS = [['1', 'Last 24 hours'], ['2', 'Last 2 days'], ['3', 'Last 3 d
  * chat no longer listed stays, named as such, so it can be unticked. Without a list (not signed
  * in) it says how to get one.
  */
+const chatPickerShown = (draft, chats) => (Array.isArray(chats) && chats.length > 0) || (draft.chats || []).length > 0;
 function chatPicker(draft, chats) {
   const chosen = draft.chats || [];
   const known = Array.isArray(chats) ? chats : [];
-  if (!known.length && !chosen.length) {
+  if (!chatPickerShown(draft, chats)) {
     return `<div class="ws-auto-chats" id="auto-chats"><span class="ws-field-label">Teams chats I choose</span><p class="ws-muted ws-hint">${icon('info')}<span>Sign in to Microsoft 365 with Teams chats on to choose chats to read in full.</span></p></div>`;
   }
   const byId = new Map(known.map(x => [x.id, x]));
@@ -1876,6 +1926,153 @@ function chatPicker(draft, chats) {
       ${field('Period', select(CHAT_DAYS, days, { id: 'auto-chats-days', name: 'auto-chats-days' }))}
     </div>
     <div class="ws-auto-chat-list" id="auto-chats-list" role="group" aria-labelledby="auto-chats-label">${rows.map(row).join('')}</div>
+  </div>`;
+}
+
+// ---------------------------------------------------------------- Teams channels
+
+/** The refresh (or first load) of the channel list, and a failed one's sentence with its access button. */
+function channelRefresh(ctx) {
+  const label = ctx.loading ? 'Loading channels…' : ctx.catalog.length ? 'Refresh list' : 'Load my channels';
+  return `<div class="ws-auto-label-row">${button(label, { action: 'automation-channels-refresh', iconName: 'refresh', size: 'sm', variant: 'ghost', disabled: !!ctx.loading })}</div>${errorNote(ctx.error)}`;
+}
+
+/** One ticked-or-not channel row of a pick list (`name`), with `label` and an optional note. */
+function channelRow(name, id, label, on, note = '') {
+  return `<label class="ws-auto-chat" data-filter-text="${e(label.toLowerCase())}"><input type="checkbox" name="${name}" value="${e(id)}"${on ? ' checked' : ''}><span>${e(label)}</span>${note ? `<small class="ws-muted">${e(note)}</small>` : ''}</label>`;
+}
+
+/**
+ * A trigger's saved plain names that the catalog doesn't resolve (several teams have the name, or
+ * none): the editor shows each as an "is" rule that asks for teams.
+ */
+function unresolvedNames(draft, catalog) {
+  const entries = listOfDraft(draft.channels).map(x => x.replace(/^channel:/, '').trim());
+  const picks = exactPicks(entries);
+  return entries.filter(x => x && !x.includes(':') && !isTeamEntry(x, catalog) && !plainNameChannel(x, catalog, picks));
+}
+
+/** The draft's name rules as the editor shows them: its own, then its unresolved saved names. */
+function shownRules(draft, catalog) {
+  return [...(draft.channelPatterns || []), ...unresolvedNames(draft, catalog).map(name => ({ teams: [], match: 'is', text: name, legacy: name }))];
+}
+
+/** The channels the cap leaves out with this draft's trigger in place of its saved one (as if on). */
+function draftOverCap(draft, ctx) {
+  const patterns = (draft.channelPatterns || []).filter(p => (p.teams || []).length && String(p.text || '').trim());
+  const mine = { id: draft.id, enabled: true, trigger: { kind: 'event', channels: listOfDraft(draft.channels), channelPatterns: patterns } };
+  const saved = ctx.automations || [];
+  const all = draft.id && saved.some(a => a.id === draft.id) ? saved.map(a => (a.id === draft.id ? mine : a)) : [...saved, mine];
+  return new Set(overCapChannels(all, ctx.catalog, { pinned: ctx.pinned || [] }));
+}
+
+/** What name rule `rule` matches in the catalog, under it: the channels, those the cap leaves out marked. */
+export function channelRulePreview(rule, ctx, overCap = new Set()) {
+  if (!(rule.teams || []).length) {
+    return rule.legacy
+      ? `<p class="ws-muted ws-hint">${icon('info')}<span>“${e(rule.legacy)}” was saved as a channel name that ${ctx.catalog.length ? 'several teams have, or none' : 'Connect can’t find yet'}. Choose the teams to look in.</span></p>`
+      : `<p class="ws-muted ws-hint">Choose the teams to look in.</p>`;
+  }
+  if (!String(rule.text || '').trim()) return '<p class="ws-muted ws-hint">Type the text to match.</p>';
+  const matches = patternMatches(rule, ctx.catalog);
+  if (!matches.length) return '<p class="ws-muted ws-hint">No channel matches yet</p>';
+  const item = c => {
+    const out = overCap.has(`${c.teamId}:${c.channelId}`);
+    return `<li${out ? ' data-over-cap' : ''}>${e(c.label)}${out ? `<small class="ws-muted"> left out: over the ${RULE_CHANNELS_MAX}-channel limit</small>` : ''}</li>`;
+  };
+  return `<ul class="ws-auto-rule-matches">${matches.map(item).join('')}</ul>`;
+}
+
+/** The preview of the `index`th name rule of `draft`, for the controller to redraw while its text is typed. */
+export function channelRulePreviewAt(draft, index, channels) {
+  const ctx = { catalog: [], automations: [], pinned: [], ...(channels || {}) };
+  const rule = shownRules(draft, ctx.catalog)[index];
+  return rule ? channelRulePreview(rule, ctx, draftOverCap(draft, ctx)) : '';
+}
+
+/** One name rule's card: the teams to look in, how the name matches, its text and what it matches now. */
+function channelRuleCard(rule, i, ctx, overCap, error) {
+  const part = name => `auto-rule-${i}-${name}`;
+  const known = channelTeams(ctx.catalog);
+  const teams = [...known, ...(rule.teams || []).filter(t => !known.some(k => k.id === t)).map(id => ({ id, name: id }))];
+  const teamBoxes = teams.length
+    ? teams.map(t => checkbox({ name: part('team'), value: t.id, label: t.name, checked: (rule.teams || []).includes(t.id), action: 'automation-form' })).join('')
+    : '<p class="ws-muted ws-hint">Load your channels to choose teams.</p>';
+  return `<div class="ws-auto-channel-rule" id="auto-channel-rule-${i}">
+    <div class="ws-form-row">
+      ${field('Match', select(PATTERN_MATCHES, rule.match || 'contains', { name: part('match'), id: part('match'), 'data-action': 'automation-form' }))}
+      ${field('Text', textInput({ name: part('text'), id: part('text'), value: rule.text || '', maxlength: 100, autocomplete: 'off', placeholder: 'support', 'data-channel-rule': String(i) }))}
+    </div>
+    ${rule.legacy ? `<input type="hidden" name="${part('legacy')}" value="${e(rule.legacy)}">` : ''}
+    <div class="ws-field-wrap"><span class="ws-field-label">In teams</span><div class="ws-auto-rule-teams" role="group">${teamBoxes}</div></div>
+    <div class="ws-auto-rule-preview" data-rule-preview="${i}" aria-live="polite">${channelRulePreview(rule, ctx, overCap)}</div>
+    ${errorText(`auto-channel-rule-${i}`, error)}
+    ${button('Remove rule', { action: 'automation-channel-rule-remove', iconName: 'trash', size: 'sm', variant: 'ghost', attrs: { 'data-index': String(i) } })}
+  </div>`;
+}
+
+/**
+ * The Match step's channels: picks ticked in the catalog list (a saved team-only entry or plain
+ * name stays, named), the name rules with their live matches, and the refresh. Leaving both empty
+ * watches every channel Connect watches.
+ */
+function triggerChannels(draft, ctx, { editor, error }) {
+  const catalog = ctx.catalog;
+  const rules = shownRules(draft, catalog);
+  const legacy = new Set(rules.filter(r => r.legacy).map(r => r.legacy));
+  const chosen = listOfDraft(draft.channels).filter(x => !legacy.has(x));
+  const picks = exactPicks(chosen);
+  const byId = new Map(catalog.map(c => [c.id, c]));
+  const chosenRow = entry => {
+    const id = entry.replace(/^channel:/, '').trim();
+    if (byId.has(id)) return channelRow('auto-channel', entry, byId.get(id).label, true);
+    if (id.includes(':')) return channelRow('auto-channel', entry, 'A channel no longer in your list', true, id);
+    const team = catalog.find(c => c.teamId.toLowerCase() === id.toLowerCase());
+    if (team) return channelRow('auto-channel', entry, `Every channel in ${team.teamName}`, true);
+    const one = plainNameChannel(id, catalog, picks);
+    return channelRow('auto-channel', entry, one ? one.label : `#${id}`, true, 'saved by name');
+  };
+  const rows = [...chosen.map(chosenRow), ...catalog.filter(c => !chosen.includes(c.id)).map(c => channelRow('auto-channel', c.id, c.label, false))];
+  const overCap = rules.length ? draftOverCap(draft, ctx) : new Set();
+  return `<div class="ws-auto-chats ws-auto-channels" id="auto-channels-box">
+    <div class="ws-auto-label-row"><span class="ws-field-label" id="auto-channels-label">Channels (optional)</span><span class="ws-muted ws-hint">${chosen.length ? `${chosen.length} chosen` : 'None chosen'}</span></div>
+    <p class="ws-muted ws-hint">Tick channels, add a name rule, or leave both empty for every channel Connect watches.</p>
+    ${channelRefresh(ctx)}
+    ${field('Find a channel', textInput({ type: 'search', id: 'auto-channels', 'data-filter-list': 'auto-channels-list', placeholder: 'Team or channel', autocomplete: 'off', 'aria-controls': 'auto-channels-list', ...unresolvedAttrs(editor, 'auto-channels'), ...invalid('auto-channels', error) }))}
+    ${errorText('auto-channels', error)}${unresolvedText(editor, 'auto-channels')}
+    ${rows.length ? `<div class="ws-auto-chat-list" id="auto-channels-list" role="group" aria-labelledby="auto-channels-label">${rows.join('')}</div>` : '<p class="ws-muted ws-hint" id="auto-channels-list">Connect needs your list of Teams channels first.</p>'}
+    <div class="ws-auto-channel-rules" id="auto-channel-rules">
+      <span class="ws-field-label">Channels by name</span>
+      ${rules.map((rule, i) => channelRuleCard(rule, i, ctx, overCap, error)).join('')}
+      ${button('Add a name rule', { action: 'automation-channel-rule-add', iconName: 'plus', size: 'sm', variant: 'ghost' })}
+      <p class="ws-muted ws-hint">Rules and saved names add at most ${RULE_CHANNELS_MAX} channels across your flows.</p>
+    </div>
+  </div>`;
+}
+
+/**
+ * "Teams channels I choose" in the Read item: exact picks from the catalog (no name rules), read
+ * in full for the chats' period and counted with the chats. `withPeriod` shows the period here
+ * when the chats list doesn't.
+ */
+function readChannelPicker(draft, ctx, withPeriod) {
+  const chosen = draft.readChannels || [];
+  const days = CHAT_DAYS.some(([v]) => v === String(draft.chatsDays)) ? String(draft.chatsDays) : '1';
+  const period = withPeriod
+    ? (chosen.length || ctx.catalog.length ? field('Period', select(CHAT_DAYS, days, { id: 'auto-chats-days', name: 'auto-chats-days' })) : `<input type="hidden" name="auto-chats-days" value="${e(days)}">`)
+    : '';
+  const byId = new Map(ctx.catalog.map(c => [c.id, c]));
+  const rows = [
+    ...chosen.map(id => channelRow('auto-read-channel', id, byId.get(id)?.label || 'A channel no longer in your list', true, byId.has(id) ? '' : id)),
+    ...ctx.catalog.filter(c => !chosen.includes(c.id)).map(c => channelRow('auto-read-channel', c.id, c.label, false)),
+  ];
+  return `<div class="ws-auto-chats" id="auto-read-channels">
+    <div class="ws-auto-label-row"><span class="ws-field-label" id="auto-read-channels-label">Teams channels I choose</span><span class="ws-muted ws-hint">${chosen.length ? `${chosen.length} chosen` : 'None chosen'}</span></div>
+    <p class="ws-muted ws-hint">Every post and reply of the period. Up to ${CHATS_MAX} chats and channels together.</p>
+    ${channelRefresh(ctx)}
+    ${period}
+    ${rows.length ? `${field('Find a channel', textInput({ type: 'search', id: 'auto-read-channels-find', 'data-filter-list': 'auto-read-channels-list', placeholder: 'Team or channel', autocomplete: 'off', 'aria-controls': 'auto-read-channels-list' }))}
+    <div class="ws-auto-chat-list" id="auto-read-channels-list" role="group" aria-labelledby="auto-read-channels-label">${rows.join('')}</div>` : ''}
   </div>`;
 }
 
@@ -1980,10 +2177,12 @@ function matchSummary(draft, event) {
   const message = MESSAGE_EVENTS.has(event);
   const parts = [];
   const senders = splitList(draft.senders);
-  const channels = splitList(draft.channels);
+  const channels = listOfDraft(draft.channels);
+  const rules = (draft.channelPatterns || []).filter(p => String(p.text || '').trim());
   const keywords = splitList(draft.keywords);
   if (message && senders.length) parts.push(`From ${senders.join(', ')}`);
   if (event === 'channel_message' && channels.length) parts.push(`In ${channels.join(', ')}`);
+  if (event === 'channel_message' && rules.length) parts.push(rules.map(p => `${(PATTERN_MATCHES.find(([v]) => v === p.match)?.[1] || 'Name').toLowerCase().replace(/^name/, 'Channel name')} “${String(p.text).trim()}”`).join(', '));
   if (event === 'mail_from' && draft.recipientFilter !== 'anywhere') parts.push(draft.recipientFilter === 'to' ? 'I’m in To' : 'I’m in To or Cc');
   if (keywords.length) parts.push(`${event === 'mail_from' && draft.keywordScope === 'subject' ? 'Subject mentions' : 'Mentions'} ${quoted(keywords)}`);
   if (message && draft.mentionOrName) parts.push('Names me');
@@ -2012,8 +2211,10 @@ function readSummary(draft, event) {
   const applies = key => (key !== 'triggerConversation' || !!event) && (key !== 'senderMail' || MESSAGE_EVENTS.has(event));
   const parts = READ_KEYS.filter(key => draft.read?.[key] && applies(key)).map(key => readLabel(draft, key)[0]);
   const chats = (draft.chats || []).length;
+  const channels = (draft.readChannels || []).length;
   const folders = (draft.extraRefDirs || []).length;
   if (chats) parts.push(plural(chats, 'Teams chat'));
+  if (channels) parts.push(plural(channels, 'Teams channel'));
   if (folders) parts.push(plural(folders, 'reference folder'));
   return parts.join(' · ') || 'Nothing chosen yet';
 }
@@ -2128,7 +2329,8 @@ function describeBox(draft, editor) {
  * Every record field keeps its `auto-*` input, so `editorDraft` reads the same FormData; a family
  * or step not shown stays in the form, hidden, so switching back keeps what was typed.
  */
-export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, chats = null, checks = null, editor = null } = {}) {
+export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, chats = null, checks = null, editor = null, channels = null } = {}) {
+  const channelCtx = { catalog: [], automations: [], pinned: [], ...(channels || {}) };
   const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
   const event = eventOf({ ...draft, family });
   const message = !!event && MESSAGE_EVENTS.has(event);
@@ -2141,7 +2343,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
   const outcomesMode = outcomes.length > 0;
   const added = editor?.added instanceof Set ? editor.added : new Set();
   const flagged = id => unresolvedAt(editor, id).length > 0;
-  const readInUse = READ_KEYS.some(key => draft.read?.[key]) || (draft.chats || []).length > 0 || (draft.extraRefDirs || []).length > 0
+  const readInUse = READ_KEYS.some(key => draft.read?.[key]) || (draft.chats || []).length > 0 || (draft.readChannels || []).length > 0 || (draft.extraRefDirs || []).length > 0
     || replying || draft.templateId === 'chats-digest' || added.has('read') || error?.field === 'auto-read' || flagged('auto-step-read');
   const checkInUse = (draft.checks || []).length > 0 || added.has('check') || error?.field === 'auto-step-check' || flagged('auto-step-check');
   const outcomesShown = outcomesMode || added.has('outcomes') || flagged('auto-step-outcomes');
@@ -2203,7 +2405,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
 
   const matchBody = `
         ${shownIf(message, `${errorField(senderHint[0], textInput({ id: 'auto-senders', name: 'auto-senders', value: draft.senders, placeholder: senderHint[2], autocomplete: 'off', ...unresolvedAttrs(editor, 'auto-senders'), ...invalid('auto-senders', error) }), senderHint[1], 'auto-senders', error)}${senderNames(draft, editor)}${unresolvedText(editor, 'auto-senders')}`)}
-        ${shownIf(event === 'channel_message', errorField('Channels (optional)', textInput({ id: 'auto-channels', name: 'auto-channels', value: draft.channels, placeholder: 'team-id:channel-id or the channel’s name', autocomplete: 'off', ...unresolvedAttrs(editor, 'auto-channels'), ...invalid('auto-channels', error) }), 'Separated by commas. Leave it empty for every channel Connect watches.', 'auto-channels', error) + unresolvedText(editor, 'auto-channels'))}
+        ${shownIf(event === 'channel_message', triggerChannels(draft, channelCtx, { editor, error }))}
         ${errorField(FAMILY_OF[event] === 'meeting' ? 'Only meetings whose title mentions (optional)' : event === 'task_overdue' ? 'Only tasks that mention (optional)' : 'Only when it mentions (optional)', textInput({ id: 'auto-keywords', name: 'auto-keywords', value: draft.keywords, placeholder: 'budget, Q3', autocomplete: 'off', ...invalid('auto-keywords', error) }), 'Words or phrases, separated by commas. Leave it empty to match everything.', 'auto-keywords', error)}
         ${shownIf(mail, `<div class="ws-form-row">
             ${field('Only when I’m in', select(RECIPIENT_FILTERS, draft.recipientFilter || 'anywhere', { id: 'auto-recipient-filter', name: 'auto-recipient-filter' }), 'Group or distribution-list membership doesn’t count.')}
@@ -2232,6 +2434,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
       </div>
       ${readsFolders && (draft.extraRefDirs || []).length ? `<p class="ws-muted ws-hint">${icon('folder')}<span>Also reads ${draft.extraRefDirs.length} reference folder${draft.extraRefDirs.length === 1 ? '' : 's'}.</span></p>` : ''}
       ${chatPicker(draft, chats)}
+      ${readChannelPicker(draft, channelCtx, !chatPickerShown(draft, chats))}
       ${errorText('auto-read', error)}
     </div>`;
 

@@ -8,8 +8,9 @@
 import {
   automationEditor, draftFromAutomation, editorDraft, toAutomation, errorTarget, outputText, newAutomationDraft, duplicateDraft, needsSenders,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
-  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, withOutcomeAdded, triggerContext, PROMPT_MAX,
+  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, withOutcomeAdded, triggerContext, PROMPT_MAX, channelRulePreviewAt,
 } from './view-automations.js';
+import { channelContext, refreshChannels } from './channel-picker.js';
 import { records } from './selectors.js';
 import { saveTask } from './tasks-controller.js';
 import { controlSelector, soleMatch } from './ui.js';
@@ -303,7 +304,12 @@ export function createAutomationsController({
   // The open dialog's editor-only state (`newEditorState`): steps added but empty, Build's results,
   // the run in flight. Replaced each time the editor opens.
   let editorState = newEditorState();
-  const editorCtx = (error = null) => ({ zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()), checks: offeredChecks, editor: editorState });
+  // The editor's channel list refresh: on its way (`loading`) and a failed one's sentence (`error`).
+  let editorChannels = { loading: false, error: null };
+  const editorCtx = (error = null) => ({
+    zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()), checks: offeredChecks, editor: editorState,
+    channels: channelContext(snap(), editorChannels),
+  });
 
   /** Renders the editor again from its own form (a family, event, profile, report or reply change, or an error). */
   function refreshEditor(form, change = {}, error = null) {
@@ -442,6 +448,7 @@ export function createAutomationsController({
     // The Checks section's toggles; a failure (the plugin manager isn't ready) leaves none to offer.
     offeredChecks = await request('list_checks').then(result => (Array.isArray(result?.checks) ? result.checks : [])).catch(() => []);
     editorState = newEditorState();
+    editorChannels = { loading: false, error: null };
     const creating = !draft.id;
     const dialog = openModal({
       title: title || (creating ? 'New workflow / report' : `Edit “${draft.name}”`),
@@ -932,11 +939,7 @@ export function createAutomationsController({
     const draft = ruleDialog.draft;
     Object.assign(draft, { targetKind: 'channel', channelsLoading: true, channelError: null });
     refreshRuleForm(form, { channelsLoading: true });
-    try {
-      await mutate('sources_more', { kind: 'channels' });
-    } catch (err) {
-      draft.channelError = { message: messageOf(err), ...(err?.code === 'permission_required' ? { consent: 'channels' } : {}) };
-    }
+    draft.channelError = await refreshChannels(mutate);
     draft.channelsLoading = false;
     refreshRuleForm(form, { channelsLoading: false, channelError: draft.channelError });
   }
@@ -1055,8 +1058,25 @@ export function createAutomationsController({
 
   // ---------------------------------------------------------------- actions
 
+  /** Lists the Teams channels again for the flow editor and draws it with them (or the refusal). */
+  async function refreshEditorChannels(form) {
+    editorChannels = { loading: true, error: null };
+    refreshEditor(form);
+    editorChannels = { loading: false, error: await refreshChannels(mutate) };
+    return refreshEditor(form);
+  }
+
+  /** A name rule's text typed: only that rule's match preview is drawn again, so the caret stays. */
+  function channelRuleTyped(el) {
+    const form = el.closest?.('form');
+    const preview = form?.querySelector(`[data-rule-preview="${el.dataset.channelRule}"]`);
+    if (preview) preview.innerHTML = channelRulePreviewAt(editorDraft(formDataOf(form)), Number(el.dataset.channelRule), channelContext(snap(), editorChannels));
+    return true;
+  }
+
   /** The text a control holds, kept across renders: `data-keep` fields and the inspector's follow-up. */
   function input(el) {
+    if (el?.dataset?.channelRule !== undefined) return channelRuleTyped(el);
     const keep = el?.dataset?.keep;
     if (keep) {
       ui().text[keep] = el.value;
@@ -1166,6 +1186,24 @@ export function createAutomationsController({
         if (!form) return undefined;
         const index = Number(el.dataset.index);
         return refreshEditor(form, { outcomes: editorDraft(formDataOf(form)).outcomes.filter((_, i) => i !== index) });
+      }
+
+      // The Match step's channels: a name rule added or removed, and the channel list refreshed.
+      case 'automation-channel-rule-add': {
+        const form = el.closest('form');
+        if (!form) return undefined;
+        const current = editorDraft(formDataOf(form));
+        return refreshEditor(form, { channelPatterns: [...current.channelPatterns, { teams: [], match: 'contains', text: '' }] });
+      }
+      case 'automation-channel-rule-remove': {
+        const form = el.closest('form');
+        if (!form) return undefined;
+        const index = Number(el.dataset.index);
+        return refreshEditor(form, { channelPatterns: editorDraft(formDataOf(form)).channelPatterns.filter((_, i) => i !== index) });
+      }
+      case 'automation-channels-refresh': {
+        const form = el.closest('form');
+        return form && refreshEditorChannels(form);
       }
 
       // The heading.

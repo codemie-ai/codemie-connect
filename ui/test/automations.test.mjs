@@ -10,6 +10,7 @@ import {
   newEditorState, templateDraft, withOutcomeAdded,
 } from '../workspace/view-automations.js';
 import { escapeHtml as e } from '../workspace/store.js';
+import { channelCatalog, overCapChannels, resolveChannels } from '../workspace/channel-picker.js';
 import { createAutomationsController } from '../workspace/automations-controller.js';
 import { activateTab, moveTab, normalizeDock, visibleTabs } from '../workspace/dock-model.js';
 import { draftError } from '../workspace/draft-state.js';
@@ -1865,4 +1866,126 @@ test('the run log names each conversation read only in part, from the run record
   // No cuts: nothing said.
   delete budget.data.readCuts;
   assert.doesNotMatch(runLog([budget], { s, expanded: [run.id], ai: AI }), /read back to/);
+});
+
+// ---------------------------------------------------------------- channel picks and name rules
+
+/** A snapshot-like object whose channel catalog holds `values`. */
+const catalogOf = values => ({ records: [{ kind: 'catalog', id: 'channels', data: { values } }] });
+/** Task 3's watched-set scenario: 25 channels named chNN-support in team T. */
+const SUPPORT = Array.from({ length: 25 }, (_, i) => ({ teamId: 'T', channelId: `c${i + 1}`, channelName: `ch${String(i + 1).padStart(2, '0')}-support` }));
+const ruleTrigger = { kind: 'event', event: 'channel_message', senders: [], channels: ['T:c1'], channelPatterns: [{ teams: ['T'], match: 'ends_with', text: 'support' }], keywords: [] };
+const TEAMS = [
+  { teamId: 'team-eng', channelId: 'chan-release', teamName: 'Engineering', channelName: 'Release' },
+  { teamId: 'team-eng', channelId: 'chan-general', teamName: 'Engineering', channelName: 'General' },
+  { teamId: 'team-ops', channelId: 'ops-general', teamName: 'Ops <crew>', channelName: 'General' },
+  { teamId: 'team-ops', channelId: 'ops-release', teamName: 'Ops <crew>', channelName: 'Release-notes' },
+];
+const channelCtx = (values, automations = [], extra = {}) => ({ zone: 'UTC', ai: AI, channels: { catalog: channelCatalog(catalogOf(values)), automations, pinned: [], ...extra } });
+
+test('overCapChannels copies the watched-set cap: exact picks first, then the first 20 additions', () => {
+  const catalog = channelCatalog(catalogOf(SUPPORT));
+  const automations = [{ id: 'auto-rule', enabled: true, trigger: ruleTrigger }];
+  assert.deepEqual(overCapChannels(automations, catalog, { pinned: ['T2:ops'] }), ['T:c22', 'T:c23', 'T:c24', 'T:c25']);
+  // A disabled flow adds nothing; exact picks never count toward the cap.
+  assert.deepEqual(overCapChannels([{ ...automations[0], enabled: false }], catalog), []);
+  const picks = { id: 'auto-picks', enabled: true, trigger: { kind: 'event', event: 'channel_message', channels: SUPPORT.slice(0, 22).map(c => `T:${c.channelId}`) } };
+  assert.deepEqual(overCapChannels([picks, automations[0]], catalog), [], '22 exact picks are not counted; the rule adds the 3 left');
+});
+
+test('a name rule matches catalogued channels of its teams by kind, ignoring case', () => {
+  const catalog = channelCatalog(catalogOf(TEAMS));
+  const ids = (match, text, teams = ['team-eng', 'team-ops']) => resolveChannels({ channelPatterns: [{ teams, match, text }] }, catalog);
+  assert.deepEqual(ids('starts_with', 'RELEASE'), ['team-eng:chan-release', 'team-ops:ops-release']);
+  assert.deepEqual(ids('ends_with', 'notes'), ['team-ops:ops-release']);
+  assert.deepEqual(ids('contains', 'enera'), ['team-eng:chan-general', 'team-ops:ops-general']);
+  assert.deepEqual(ids('is', 'release'), ['team-eng:chan-release']);
+  assert.deepEqual(ids('is', 'general', ['team-ops']), ['team-ops:ops-general'], 'only within the chosen teams');
+  // Plain names resolve when unique, or unique within the picked teams; team-only entries take the team.
+  assert.deepEqual(resolveChannels({ channels: ['release-notes'] }, catalog), ['team-ops:ops-release']);
+  assert.deepEqual(resolveChannels({ channels: ['General'] }, catalog), []);
+  assert.deepEqual(resolveChannels({ channels: ['team-eng:chan-release', 'General'] }, catalog), ['team-eng:chan-release', 'team-eng:chan-general']);
+  assert.deepEqual(resolveChannels({ channels: ['team-ops'] }, catalog), ['team-ops:ops-general', 'team-ops:ops-release']);
+});
+
+test('trigger channels are picks from the catalog, not free text, and a refresh button reloads it', () => {
+  const draft = draftFromAutomation(v2(WORKFLOWS.channel));
+  const html = automationEditor(draft, channelCtx(TEAMS));
+  const match = stepOf(html, 'match');
+  assert.doesNotMatch(match, /name="auto-channels"/, 'no free-text channel field');
+  assert.match(tagWith(match, 'name="auto-channel"[^>]*value="team-eng:chan-release"'), /\bchecked\b/);
+  assert.ok(tagWith(match, 'name="auto-channel"[^>]*value="team-ops:ops-general"'));
+  assert.match(match, /Ops &lt;crew&gt; · #General/);
+  assert.doesNotMatch(match, /Ops <crew>/);
+  assert.ok(tagWith(match, 'data-action="automation-channels-refresh"'));
+  assert.ok(tagWith(match, 'data-action="automation-channel-rule-add"'));
+  // Picked and unticked back through the form.
+  assert.deepEqual(toAutomation(editorDraft(formOf(html))).trigger.channels, ['team-eng:chan-release']);
+  // While the list loads the button says so; a refusal is shown with its access button.
+  const loading = automationEditor(draft, channelCtx(TEAMS, [], { loading: true, error: { message: 'Enable Teams channel read access first.', consent: 'channels' } }));
+  assert.match(tagWith(loading, 'data-action="automation-channels-refresh"'), /disabled/);
+  assert.match(loading, /Enable Teams channel read access first\.[^]*data-cap="channels"/);
+});
+
+test('a name rule round-trips as channelPatterns through the record and the form', () => {
+  const a = v2({ ...WORKFLOWS.channel, channelPatterns: [{ teams: ['team-eng', 'team-ops'], match: 'starts_with', text: 'Release' }] });
+  assert.deepEqual(toAutomation(draftFromAutomation(a)), a);
+  const html = automationEditor(draftFromAutomation(a), channelCtx(TEAMS));
+  assert.deepEqual(toAutomation(editorDraft(formOf(html))), a);
+  // Without a catalog the rule and the pick are kept as saved.
+  assert.deepEqual(toAutomation(editorDraft(formOf(automationEditor(draftFromAutomation(a), { zone: 'UTC', ai: AI })))), a);
+  // No rules: the key is absent.
+  assert.equal('channelPatterns' in toAutomation(draftFromAutomation(v2(WORKFLOWS.channel))).trigger, false);
+  // A rule just added and left empty is not saved.
+  assert.equal('channelPatterns' in toAutomation({ ...draftFromAutomation(v2(WORKFLOWS.channel)), channelPatterns: [{ teams: [], match: 'contains', text: '' }] }).trigger, false);
+});
+
+test('under each name rule the editor lists its matches, says when none, and marks those over the 20 cap', () => {
+  const a = v2({ ...WORKFLOWS.channel, channelPatterns: [{ teams: ['team-eng', 'team-ops'], match: 'starts_with', text: 'release' }, { teams: ['team-eng'], match: 'is', text: 'Nope' }] });
+  const html = unescape(automationEditor(draftFromAutomation(a), channelCtx(TEAMS)));
+  const rule0 = html.match(/data-rule-preview="0"[^>]*>([^]*?)<\/div>/)?.[1] || '';
+  assert.match(rule0, /Engineering · #Release/);
+  assert.match(rule0, /Ops <crew> · #Release-notes/);
+  assert.doesNotMatch(rule0, /General/);
+  assert.match(html.match(/data-rule-preview="1"[^>]*>([^]*?)<\/div>/)?.[1] || '', /No channel matches yet/);
+  // Task 3's scenario: the last four matches are left out by the cap.
+  const capped = v2({ ...ruleTrigger });
+  const preview = automationEditor(draftFromAutomation(capped), channelCtx(SUPPORT, [{ id: 'auto-x', ...capped }])).match(/data-rule-preview="0"[^>]*>([^]*?)<\/div>/)?.[1] || '';
+  const over = [...preview.matchAll(/<li[^>]*data-over-cap[^>]*>([^<]*)/g)].map(m => m[1]);
+  assert.deepEqual(over, ['T · #ch22-support', 'T · #ch23-support', 'T · #ch24-support', 'T · #ch25-support']);
+  assert.match(preview, /left out: over the 20-channel limit/);
+});
+
+test('a saved ambiguous plain name shows as an “is” rule asking for teams', () => {
+  const a = v2({ ...WORKFLOWS.channel, channels: ['General'] });
+  const html = automationEditor(draftFromAutomation(a), channelCtx(TEAMS));
+  const match = stepOf(html, 'match');
+  assert.match(match, /<select[^>]*name="auto-rule-0-match"[^>]*>[^]*<option value="is" selected>/);
+  assert.match(tagWith(match, 'name="auto-rule-0-text"'), /value="General"/);
+  assert.match(unescape(match), /Choose the teams to look in/);
+  assert.doesNotMatch(match, /name="auto-channel"[^>]*value="General"/);
+  // Left without teams it is saved as it was; with a team it becomes a name rule.
+  assert.deepEqual(toAutomation(editorDraft(formOf(html))).trigger.channels, ['General']);
+  const fields = formOf(html);
+  fields.append('auto-rule-0-team', 'team-ops');
+  const saved = toAutomation(editorDraft(fields)).trigger;
+  assert.equal('channels' in saved, false);
+  assert.deepEqual(saved.channelPatterns, [{ teams: ['team-ops'], match: 'is', text: 'General' }]);
+  // A plain name that resolves stays a pick, named from the catalog.
+  const unique = automationEditor(draftFromAutomation(v2({ ...WORKFLOWS.channel, channels: ['Release-notes'] })), channelCtx(TEAMS));
+  assert.match(tagWith(unique, 'name="auto-channel"[^>]*value="Release-notes"'), /\bchecked\b/);
+  assert.doesNotMatch(unique, /name="auto-rule-0-match"/);
+});
+
+test('the Read item offers channel picks into read.channels, sharing the 20 and the period', () => {
+  const a = v2(WORKFLOWS.scheduleTime, { read: { ...READ_OFF, channels: ['team-ops:ops-general'], chatsDays: 3 } });
+  assert.deepEqual(toAutomation(draftFromAutomation(a)), a);
+  const html = automationEditor(draftFromAutomation(a), channelCtx(TEAMS));
+  const read = stepOf(html, 'read');
+  assert.match(tagWith(read, 'name="auto-read-channel"[^>]*value="team-ops:ops-general"'), /\bchecked\b/);
+  assert.ok(tagWith(read, 'name="auto-read-channel"[^>]*value="team-eng:chan-release"'));
+  assert.doesNotMatch(read, /auto-rule-/, 'no name rules in the Read item');
+  assert.deepEqual(toAutomation(editorDraft(formOf(html))), a);
+  const many = { ...draftFromAutomation(a), chats: Array.from({ length: 15 }, (_, i) => `c${i}`), readChannels: Array.from({ length: 6 }, (_, i) => `t:c${i}`) };
+  assert.throws(() => toAutomation(many), err => err.field === 'read' && /at most 20 Teams chats and channels/.test(err.message));
 });

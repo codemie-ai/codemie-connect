@@ -1148,3 +1148,43 @@ test('pipeline_actions_add_a_step_and_add_or_remove_an_outcome', async () => {
   html = one.body.innerHTML;
   assert.match(inputTag(html, 'auto-outcome-1-id'), /value="outcome-2"/, 'a new card with a fresh id');
 });
+
+test('the flow editor refresh reloads the channel list with sources_more and draws the new channels', async () => {
+  let refused = false;
+  const h = hubHarness({ request: async () => listChecksFixture(), onMutate: (op) => {
+    if (op !== 'sources_more') return {};
+    if (refused) throw failure('permission_required', 'Enable Teams channel read access first.');
+    // Like native: the next snapshot carries the refreshed catalog.
+    h.snapshot.records.find(r => r.kind === 'catalog' && r.id === 'channels').data.values.push({ id: 'team-new:chan-new', teamId: 'team-new', channelId: 'chan-new', teamName: 'Newcomers', channelName: 'Welcome' });
+    return {};
+  } });
+  await h.ctl.handle('automation-new', control());
+  const form = editorForm({ 'auto-family': 'message', 'auto-event-message': 'channel_message', 'auto-channel': 'team-eng:chan-release' });
+  await h.ctl.handle('automation-channels-refresh', control({}, { closest: () => form }));
+  assert.deepEqual(h.calls.mutate.at(-1), ['sources_more', { kind: 'channels' }]);
+  assert.match(form.body.innerHTML, /name="auto-channel"[^>]*value="team-new:chan-new"/);
+  assert.match(form.body.innerHTML, /name="auto-channel"[^>]*value="team-eng:chan-release"[^>]*checked/);
+  // A refusal is shown in the editor with its access button, and the editor is drawn again.
+  refused = true;
+  await h.ctl.handle('automation-channels-refresh', control({}, { closest: () => form }));
+  assert.match(form.body.innerHTML, /Enable Teams channel read access first\.[^]*data-cap="channels"/);
+});
+
+test('adding and removing a name rule redraws the editor, and typing updates its match preview', async () => {
+  const h = await openedEditor();
+  const base = { 'auto-family': 'message', 'auto-event-message': 'channel_message' };
+  const form = editorForm(base);
+  await h.ctl.handle('automation-channel-rule-add', control({}, { closest: () => form }));
+  assert.match(form.body.innerHTML, /name="auto-rule-0-match"/);
+  const two = editorForm({ ...base, 'auto-rule-0-match': 'contains', 'auto-rule-0-text': 'a', 'auto-rule-1-match': 'is', 'auto-rule-1-text': 'Design', 'auto-rule-1-team': 'team-eng' });
+  await h.ctl.handle('automation-channel-rule-remove', control({ index: '0' }, { closest: () => two }));
+  assert.match(two.body.innerHTML, /name="auto-rule-0-text"[^>]*value="Design"/);
+  assert.doesNotMatch(two.body.innerHTML, /name="auto-rule-1-match"/);
+  // Typing the rule's text redraws only its preview.
+  const preview = { innerHTML: '' };
+  const typed = editorForm({ ...base, 'auto-rule-0-match': 'starts_with', 'auto-rule-0-text': 'des', 'auto-rule-0-team': 'team-eng' });
+  typed.querySelector = sel => (sel === '[data-rule-preview="0"]' ? preview : null);
+  assert.equal(h.ctl.input({ dataset: { channelRule: '0' }, closest: () => typed }), true);
+  assert.match(preview.innerHTML, /Engineering · #Design/);
+  assert.doesNotMatch(preview.innerHTML, /Release/);
+});
