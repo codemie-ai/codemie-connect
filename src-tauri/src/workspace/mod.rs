@@ -587,6 +587,7 @@ impl Core {
             menu_bar: Mutex::new({
                 let mut sources = menu_bar::Sources::default();
                 sources.register(menu_bar::INBOX, "Inbox: needs you");
+                sources.register(menu_bar::TASKS, "Tasks due or overdue");
                 sources
             }),
             menu_bar_dirty: AtomicBool::new(true),

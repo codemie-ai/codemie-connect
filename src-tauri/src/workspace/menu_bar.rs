@@ -62,6 +62,9 @@ impl MenuBarSettings {
 /// The Inbox source: its "needs you" count, as the Inbox list shows it.
 pub const INBOX: &str = "inbox";
 
+/// The tasks source: the task provider's open tasks due today or overdue.
+pub const TASKS: &str = "tasks";
+
 /// A source's count; `Unknown` (no account yet, a failed read) adds nothing to the total.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Count {
@@ -165,6 +168,7 @@ impl Core {
                 }
             }
         };
+        let tasks = self.menu_bar_tasks_count()?;
         let count = match work {
             None => Count::Unknown,
             Some((w, c, mut records, inputs)) => {
@@ -193,7 +197,33 @@ impl Core {
             .lock()
             .map_err(|_| poisoned())?
             .report(INBOX, count);
+        self.menu_bar
+            .lock()
+            .map_err(|_| poisoned())?
+            .report(TASKS, tasks);
         self.render_menu_bar()
+    }
+
+    /// The task provider's open tasks due today or overdue (workspace zone), while its list is in
+    /// use and the count and the Tasks source are on. Unknown otherwise.
+    fn menu_bar_tasks_count(&self) -> Result<Count> {
+        let s = self.repo()?.settings()?;
+        if !s.menu_bar.show || !s.menu_bar.is_on(TASKS) {
+            return Ok(Count::Unknown);
+        }
+        let Some(tasks) = self.provider_tasks() else {
+            return Ok(Count::Unknown);
+        };
+        let zone: chrono_tz::Tz = s.time_zone.parse().unwrap_or(chrono_tz::UTC);
+        let today = chrono::Utc::now()
+            .with_timezone(&zone)
+            .format("%Y-%m-%d")
+            .to_string();
+        let due = tasks
+            .iter()
+            .filter(|t| t["due"].as_str().is_some_and(|d| d <= today.as_str()))
+            .count();
+        Ok(Count::Known(due as u32))
     }
 
     /// The tray text for the current total and the menu bar settings.
@@ -579,6 +609,92 @@ mod tests {
         );
         core.recount_menu_bar().unwrap();
         assert_eq!(inbox_count(&core), Count::Known(1), "chats are off");
+    }
+
+    fn tasks_count(core: &crate::workspace::Core) -> Count {
+        let sources = core.menu_bar.lock().unwrap();
+        sources.0.iter().find(|(id, ..)| id == TASKS).unwrap().2
+    }
+
+    /// Chooses the provider and applies one good read of tasks due yesterday, today, tomorrow
+    /// and never.
+    fn read_provider_tasks(core: &Arc<crate::workspace::Core>) {
+        use crate::workspace::task_provider::tests::{read, Fake};
+        core.set_plugin_caller(Fake::new("todo"));
+        let zone: chrono_tz::Tz = {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.meetings.task_list = "provider".into();
+            r.settings_update(&s).unwrap();
+            s.time_zone.parse().unwrap_or(chrono_tz::UTC)
+        };
+        let today = chrono::Utc::now().with_timezone(&zone).date_naive();
+        let day = |d: i64| {
+            (today + chrono::Duration::days(d))
+                .format("%Y-%m-%d")
+                .to_string()
+        };
+        let list = json!([
+            {"id": "a", "text": "Yesterday", "due": day(-1)},
+            {"id": "b", "text": "Today", "due": day(0)},
+            {"id": "c", "text": "Tomorrow", "due": day(1)},
+            {"id": "d", "text": "Undated"},
+        ]);
+        read(core, 0, now(), Ok(list));
+    }
+
+    #[test]
+    fn tasks_source_counts_due_or_overdue_provider_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        read_provider_tasks(&core);
+        core.recount_menu_bar().unwrap();
+        assert_eq!(
+            tasks_count(&core),
+            Count::Known(2),
+            "future and undated tasks are left out"
+        );
+    }
+
+    #[test]
+    fn tasks_source_unknown_without_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        connect(&core, &["mail"]);
+        message(
+            &core,
+            "m-reply",
+            "mail:inbox",
+            "reply",
+            json!({"channel": "mail"}),
+        );
+        core.recount_menu_bar().unwrap();
+        assert_eq!(tasks_count(&core), Count::Unknown);
+        assert_eq!(inbox_count(&core), Count::Known(1));
+        let total = core.menu_bar.lock().unwrap().total(&settings(true, &[]));
+        assert_eq!(total, 1, "the total is the Inbox's alone");
+    }
+
+    #[test]
+    fn tasks_source_off_reports_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        read_provider_tasks(&core);
+        let set = |show: bool, off: &[&str]| {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.menu_bar = settings(show, off);
+            r.settings_update(&s).unwrap();
+        };
+        set(true, &[TASKS]);
+        core.recount_menu_bar().unwrap();
+        assert_eq!(tasks_count(&core), Count::Unknown, "the source is off");
+        set(false, &[]);
+        core.recount_menu_bar().unwrap();
+        assert_eq!(tasks_count(&core), Count::Unknown, "the count is off");
+        set(true, &[]);
+        core.recount_menu_bar().unwrap();
+        assert_eq!(tasks_count(&core), Count::Known(2));
     }
 
     #[test]

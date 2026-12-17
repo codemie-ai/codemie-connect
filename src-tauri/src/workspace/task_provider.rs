@@ -299,7 +299,6 @@ impl Core {
 }
 
 // Readers of the list: the snapshot, the task operations and the reminder use them as they come.
-#[allow(dead_code)]
 impl Core {
     /// The provider's open tasks, only while its list is in use.
     pub(crate) fn provider_tasks(&self) -> Option<Vec<Value>> {

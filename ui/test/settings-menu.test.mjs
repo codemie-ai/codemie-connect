@@ -166,3 +166,16 @@ test('an Inbox source left out reads as off', () => {
   assert.match(menuBarSwitch(html, 'show'), /\schecked/);
   assert.doesNotMatch(menuBarSwitch(html, 'source'), /\schecked/);
 });
+
+const sourceSwitch = (html, id) => html.match(new RegExp(`<input [^>]*data-action="menu-bar-toggle"[^>]*data-source="${id}"[^>]*>`))?.[0] || '';
+
+test('General draws a Tasks due or overdue source after Inbox, on unless left out', () => {
+  const on = general({ menuBar: undefined });
+  assert.ok(on.indexOf('Tasks due or overdue') > on.indexOf('Inbox: needs you'), 'the row follows Inbox');
+  assert.match(on, /Your provider(?:'|&#39;)s tasks due today or overdue\./);
+  assert.match(sourceSwitch(on, 'tasks'), /data-key="source"/);
+  assert.match(sourceSwitch(on, 'tasks'), /\schecked/);
+  const off = general({ menuBar: { show: true, off: ['tasks'] } });
+  assert.doesNotMatch(sourceSwitch(off, 'tasks'), /\schecked/);
+  assert.match(sourceSwitch(off, 'inbox'), /\schecked/);
+});
