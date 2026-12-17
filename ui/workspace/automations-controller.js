@@ -11,6 +11,7 @@ import {
   conversationRuleSave, ruleForTarget, namedChats,
 } from './view-automations.js';
 import { records } from './selectors.js';
+import { saveTask } from './tasks-controller.js';
 import { controlSelector, soleMatch } from './ui.js';
 import { unfinishedParts } from './draft-state.js';
 import { autopilotArmed, commRules, reportRuns, reportTasks, ruleForConversation } from './twin-model.js';
@@ -615,7 +616,7 @@ export function createAutomationsController({
     if (!pending.length) return toast('These tasks are already in Tasks.', 'info');
     const failed = await sendOnce(`report-tasks:${id}`, async () => {
       for (const t of pending) {
-        await mutate('task_save', { text: t.title, status: 'todo', owner: 'You', log: `Created by workflow "${name}"`, ...(t.due ? { due: t.due } : {}) });
+        await saveTask({ mutate }, null, { text: t.title, status: 'todo', owner: 'You', log: `Created by workflow "${name}"`, ...(t.due ? { due: t.due } : {}) });
       }
     });
     if (failed === BUSY) return undefined;

@@ -9,7 +9,7 @@
 // browser. No optimistic updates: every change is an operation and the snapshot after it.
 import { escapeHtml } from './store.js';
 import { DEFAULT_FILTERS } from './tasks-model.js';
-import { quoted } from './tasks-controller.js';
+import { quoted, saveTask } from './tasks-controller.js';
 import { formatDate, formatTime } from './format.js';
 import {
   TABS, callOfMeeting, catchUpLine, failedNotesJob, isHidden, laneFor, pickerGroups, lineAt, listModel, listOrder, meetingItems, meetingTasks, parseGlossary, quoteLine, readHidden, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf, viewLines,
@@ -1028,7 +1028,7 @@ export function createMeetingsController({
     const review = meetingTasks(snap(), id).filter(t => t.data.status === 'review');
     await Promise.all(review.map(t => (moveTask
       ? moveTask(t.id, 'todo', { log: 'Accepted from review' })
-      : mutate('task_save', { id: t.id, status: 'todo', log: 'Accepted from review' }))));
+      : saveTask({ mutate }, t, { id: t.id, status: 'todo', log: 'Accepted from review' }))));
     if (review.length) toast(`${plural(review.length, 'task')} accepted. They’re on your board.`, 'success');
   }
 
@@ -1037,7 +1037,7 @@ export function createMeetingsController({
     if (!text) return focus(`[data-form="meeting-task"][data-id="${quoted(id)}"] [name=text]`);
     const owner = String(f.get('owner') || '').trim();
     const name = owner ? (item(id)?.ev?.data?.attendees || []).concat(item(id)?.ev?.data?.organizer || []).find(p => String(p?.address || '').toLowerCase() === owner.toLowerCase())?.name || null : null;
-    await mutate('task_save', { text, owner: owner || null, ownerName: name || (owner === snap().connection?.email ? snap().connection?.displayName : null), status: 'todo', meetingId: id });
+    await saveTask({ mutate }, null, { text, owner: owner || null, ownerName: name || (owner === snap().connection?.email ? snap().connection?.displayName : null), status: 'todo', meetingId: id });
     focus(`[data-form="meeting-task"][data-id="${quoted(id)}"] [name=text]`);
     return null;
   }

@@ -673,3 +673,15 @@ test('connect_list_chosen_does_not_say_it_could_not_be_read', () => {
     assert.match(html, /value="connect"[^>]*checked|checked[^>]*value="connect"/, state);
   }
 });
+
+test('shows token sentence, pending count and refused change', () => {
+  const base = { plugin: 'todoist', name: 'Todoist', inUse: true, tasks: [] };
+  const html = tasksTab(withProvider({ ...base, state: 'token', syncMessage: '<b>x', pending: 3, refused: { text: 'Pay' } }));
+  assert.match(html, /&lt;b&gt;x/);
+  assert.doesNotMatch(html, /<b>x/);
+  assert.match(html, /3 changes waiting to be sent/);
+  assert.match(html, /Todoist didn(’|')t accept a change to (’|')|'Pay(’|')|'/);
+  assert.ok(html.includes('Todoist didn’t accept a change to ‘Pay’') || html.includes("Todoist didn't accept a change to 'Pay'") || html.includes('Todoist didn’t accept a change to &#39;Pay&#39;'));
+  assert.match(tasksTab(withProvider({ ...base, state: 'offline' })), /Offline/);
+  assert.match(tasksTab(withProvider({ ...base, state: 'slowed', retryAt: Date.UTC(2026, 10, 18, 15, 30) / 1000 })), /Slowed/);
+});

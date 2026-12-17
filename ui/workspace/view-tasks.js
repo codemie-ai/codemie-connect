@@ -39,15 +39,6 @@ function pageOf(s, ctx) {
 
 export function tasksPage(s, ctx = {}) {
   const p = pageOf(s, ctx);
-  if (p.provider) {
-    // The provider's list: To do only, read-only.
-    return `<div class="ws-tasks">
-    <header class="ws-page-heading ws-tasks-heading"><div><h1>Tasks</h1><p class="ws-description">Your open tasks from ${e(s.taskProvider.name || 'your task provider')}. Changes to these tasks come with sync.</p></div></header>
-    ${ctx.banners || ''}
-    ${toolbar(p)}
-    <div class="ws-task-board" data-board style="--cols:1">${column(p, 'todo')}</div>
-  </div>`;
-  }
   if (p.v.archive) {
     return `<div class="ws-tasks ws-tasks-archive">
     ${archiveHeading(p)}
@@ -67,11 +58,11 @@ function heading(p) {
   const views = [['board', 'Board', 'board'], ['list', 'List', 'list']];
   const archived = p.archived.length;
   return `<header class="ws-page-heading ws-tasks-heading">
-    <div><h1>Tasks</h1><p class="ws-description">What people agreed to do in your meetings, and anything you add yourself. Drag cards between columns, or use a card’s menu.</p></div>
+    <div><h1>Tasks</h1><p class="ws-description">${p.provider ? `Your open tasks from ${e(p.s.taskProvider.name || 'your task provider')}, and what Connect found in your meetings.` : 'What people agreed to do in your meetings, and anything you add yourself.'} Drag cards between columns, or use a card’s menu.</p></div>
     <div class="ws-actions">
       <div class="ws-segmented" role="tablist" aria-label="View">${views.map(([id, label, ico]) => `<button type="button" role="tab" data-action="tasks-view" data-view="${id}" aria-selected="${p.v.view === id}">${icon(ico)}${label}</button>`).join('')}</div>
       <button type="button" class="ws-btn ws-btn-secondary ws-tasks-archive-open" data-action="tasks-archive" title="Done tasks put away">${icon('archive')}<span>Archive</span>${archived ? `<span class="ws-count" aria-label="${plural(archived, 'task')}">${archived}</span>` : ''}</button>
-      ${button('New task', { action: 'task-new', variant: 'primary', iconName: 'plus' })}
+      ${p.provider ? '' : button('New task', { action: 'task-new', variant: 'primary', iconName: 'plus' })}
     </div>
   </header>`;
 }
@@ -128,7 +119,7 @@ function column(p, c) {
       ${!review && !p.provider ? button('', { action: 'task-quick', iconName: 'plus', variant: 'ghost', size: 'sm', title: `Add a task to ${name}`, attrs: { 'data-col': c } }) : ''}
     </header>
     ${review ? `<p class="ws-task-col-note">${icon('sparkles')}<span>Found in meeting notes. Check the owner and date, then accept.</span></p>` : ''}
-    <div class="ws-task-col-body"${review || p.provider ? '' : ` data-drop="${c}"`}>
+    <div class="ws-task-col-body"${review ? '' : ` data-drop="${c}"`}>
       ${items.map(r => taskCard(p, r)).join('')}
       ${!items.length && !adding ? `<div class="ws-task-col-empty">${e(empty)}</div>` : ''}
       ${adding ? quickForm(p, c, name) : ''}
@@ -159,22 +150,7 @@ function menuItem(action, iconName, label, attrs, danger = false) {
   return `<button type="button" class="ws-menu-item${danger ? ' ws-menu-danger' : ''}" data-action="${action}"${extra}>${icon(iconName)}<span>${e(label)}</span></button>`;
 }
 
-/** A provider task: read-only, no drag, menu, check or editing. */
-function providerCard(p, r) {
-  const d = r.data;
-  const due = dueInfo(d.due, p.now, p.zone);
-  const owner = ownerOf(r, p.me);
-  return `<article class="ws-task${due?.tone === 'overdue' ? ' ws-task-overdue' : ''}" data-task="${e(r.id)}" aria-label="${e(d.text)}">
-    <p class="ws-task-title"><span>${e(d.text)}</span></p>
-    <div class="ws-task-foot">
-      <span class="ws-task-owner" title="${e(owner.name)}">${face(owner, 20)}<span>${e(owner.first)}</span></span>
-      ${dueChip(due)}
-    </div>
-  </article>`;
-}
-
 function taskCard(p, r) {
-  if (r.provider) return providerCard(p, r);
   const d = r.data;
   const id = r.id;
   const status = taskStatus(r);
@@ -196,10 +172,11 @@ function taskCard(p, r) {
         ${menuItem('task-edit', 'edit', 'Edit…', { 'data-id': id })}
         ${m ? menuItem('task-open-meeting', 'video', 'Open the meeting', { 'data-id': m.id }) : ''}
         ${m && d.quote ? menuItem('task-quote', 'quote', 'Show where it was said', { 'data-id': id }) : ''}
-        <hr>${done ? menuItem('task-archive', 'archive', 'Archive', { 'data-id': id }) : ''}
+        <hr>${done && !r.provider ? menuItem('task-archive', 'archive', 'Archive', { 'data-id': id }) : ''}
         ${menuItem('task-delete', 'trash', 'Delete', { 'data-id': id }, true)}
       </div></details>`;
   const quick = review ? ''
+    : done && r.provider ? ''
     : done ? `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon" data-action="task-archive" data-id="${e(id)}" title="Archive" aria-label="Archive “${e(d.text)}”">${icon('archive')}</button>`
       : `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon ws-task-check" data-action="task-done" data-id="${e(id)}" title="Mark as done" aria-label="Mark “${e(d.text)}” as done">${icon('check')}</button>`;
   return `<article class="${classes}" draggable="true" data-task="${e(id)}" aria-label="${e(d.text)}">
@@ -208,10 +185,10 @@ function taskCard(p, r) {
     ${review && d.confidence === 'low' ? `<span class="ws-task-low">${icon('alert')}Check the owner</span>` : ''}
     ${review && d.quote ? `<p class="ws-task-said" title="${e(d.quote)}">“${e(d.quote)}”</p>` : ''}
     <div class="ws-task-foot">
-      <span class="ws-task-owner" title="${e(owner.name)}">${face(owner, 20)}<span>${e(owner.first)}</span></span>
+      ${r.provider ? '' : `<span class="ws-task-owner" title="${e(owner.name)}">${face(owner, 20)}<span>${e(owner.first)}</span></span>`}
       ${dueChip(due)}
       ${!review && d.quote ? `<span class="ws-task-mark" title="${e(`“${d.quote}”`)}">${icon('quote')}</span>` : ''}
-      ${d.notes ? `<span class="ws-task-mark" title="Has notes">${icon('note')}</span>` : ''}
+      ${d.notes && !r.provider ? `<span class="ws-task-mark" title="Has notes">${icon('note')}</span>` : ''}
     </div>
     ${review ? `<div class="ws-task-actions">${button('Dismiss', { action: 'task-dismiss', variant: 'ghost', size: 'sm', iconName: 'close', attrs: { 'data-id': id } })}${button('Accept', { action: 'task-accept', variant: 'primary', size: 'sm', iconName: 'check', attrs: { 'data-id': id } })}</div>` : ''}
   </article>`;
@@ -393,7 +370,7 @@ function drawer(p) {
   <aside class="ws-task-drawer" role="dialog" aria-modal="false" aria-label="Task details">
     <header class="ws-task-drawer-head">
       ${badge(columnName(status, p.s.settings), BADGE[status], review ? 'sparkles' : undefined)}
-      ${archived ? `${badge('Archived', 'neutral', 'archive')}${button('Restore', { action: 'task-unarchive', variant: 'ghost', size: 'sm', iconName: 'undo', title: 'Back to Done', attrs: { 'data-id': r.id } })}` : ''}
+      ${archived && !r.provider ? `${badge('Archived', 'neutral', 'archive')}${button('Restore', { action: 'task-unarchive', variant: 'ghost', size: 'sm', iconName: 'undo', title: 'Back to Done', attrs: { 'data-id': r.id } })}` : ''}
       <span class="ws-spacer"></span>
       ${button('', { action: 'task-delete', iconName: 'trash', variant: 'ghost', title: 'Delete task', attrs: { 'data-id': r.id } })}
       ${button('', { action: 'task-close', iconName: 'close', variant: 'ghost', title: 'Close' })}
@@ -404,12 +381,12 @@ function drawer(p) {
       <div class="ws-task-fields">
         <span class="ws-task-field-label">Status</span>
         <div class="ws-segmented ws-task-status" role="group" aria-label="Status">${statuses}</div>
-        <span class="ws-task-field-label">Owner</span>
-        <span class="ws-task-owner-field">${face(owner, 24)}${selectBox(`data-action="task-owner" data-id="${id}" aria-label="Owner"`, ownerOptions(p, r))}</span>
+        ${r.provider ? '' : `<span class="ws-task-field-label">Owner</span>
+        <span class="ws-task-owner-field">${face(owner, 24)}${selectBox(`data-action="task-owner" data-id="${id}" aria-label="Owner"`, ownerOptions(p, r))}</span>`}
         <span class="ws-task-field-label">Due</span>
         <div class="ws-task-due-field"><input type="date" class="ws-input" data-commit="task-due" data-id="${id}" value="${e(d.due || '')}" aria-label="Due date">${dueChip(status === 'done' ? null : info)}<div class="ws-task-due-quick">${picks}</div></div>
       </div>
-      <label class="ws-field"><span class="ws-field-label">Notes</span><textarea class="ws-textarea" rows="3" maxlength="20000" data-change="task-notes" data-id="${id}" placeholder="Links, context, what “done” means…">${e(d.notes || '')}</textarea></label>
+      ${r.provider ? '' : `<label class="ws-field"><span class="ws-field-label">Notes</span><textarea class="ws-textarea" rows="3" maxlength="20000" data-change="task-notes" data-id="${id}" placeholder="Links, context, what “done” means…">${e(d.notes || '')}</textarea></label>`}
       ${source}
       ${history ? `<section class="ws-task-history"><span class="ws-field-label">History</span><ol>${history}</ol></section>` : ''}
     </div>

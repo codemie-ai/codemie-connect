@@ -16,6 +16,30 @@ import { formatDate } from './format.js';
 
 const plural = (n, one) => `${n} ${n === 1 ? one : `${one}s`}`;
 const short = text => (String(text).length > 40 ? `${String(text).slice(0, 40)}…` : String(text));
+
+/**
+ * Saves a change to a task through the one door that knows where it lives. A provider task goes to
+ * `provider_task` (`remove` for a delete, `withdraw` for an Undo); any other task to `task_save`,
+ * or `task_delete` for `remove`. `store` is `{ mutate }`; `task` may be null for a new task.
+ */
+export function saveTask(store, task, change = {}) {
+  const id = task?.id ?? change.id;
+  if (task?.provider) return store.mutate('provider_task', { id, ...change });
+  if (change.remove) return store.mutate('task_delete', { id });
+  return store.mutate('task_save', task?.id && change.id === undefined ? { id, ...change } : change);
+}
+
+/** The toast action that takes a provider change back, only while its queued entry is still
+ *  waiting to be sent (`taskProvider.pendingIds`). `store` is `{ mutate, snap }`. */
+export function providerUndo(store, task, answer) {
+  const entryId = answer?.entryId;
+  if (!task?.provider || !entryId || !(store.snap()?.taskProvider?.pendingIds || []).includes(entryId)) return null;
+  return { label: 'Undo', run: () => saveTask(store, task, { withdraw: entryId }) };
+}
+
+/** Actions a provider task doesn't have: its owner, notes and the Archive stay with Connect's own tasks. */
+const PROVIDER_FREE = new Set(['task-owner', 'task-notes', 'task-archive', 'task-unarchive']);
+
 /** A value inside a CSS attribute selector's quotes. */
 export const quoted = value => String(value).replace(/["\\]/g, '\\$&');
 /** Below this gap between two neighbours a dropped card gets no order of its own (orders near
@@ -36,8 +60,10 @@ export function createTasksController({
 }) {
   const ui = () => state.tasks;
   const find = id => tasksOf(snap()).find(r => r.id === id);
-  /** The provider's tasks are read-only: nothing moves, opens, edits or goes away. */
-  const readOnly = id => providerInUse(snap()) && (id == null || !!find(id)?.provider);
+  const store = { mutate, snap };
+  const save = (task, change) => saveTask(store, task, change);
+  /** With the provider's list in use nothing is added to it here (new tasks come from the provider). */
+  const readOnly = id => providerInUse(snap()) && id == null;
   const me = () => meOf(snap());
   const zone = () => snap().settings.timeZone;
   const sec = () => Math.floor(now() / 1000);
@@ -95,15 +121,23 @@ export function createTasksController({
 
   /** Moves a task to the end of `status` (the Move to menu, Accept, the drawer, the list). */
   async function move(id, status, { log } = {}) {
-    if (readOnly(id)) return null;
     const t = find(id);
     if (!t) throw missing();
     const from = taskStatus(t);
     if (from === status || !COLUMNS.includes(status)) return null;
+    if (t.provider) return providerSave(t, { status }, from);
     const data = { id, status, order: endOf(status, id) };
     const why = log || acceptance(from, status);
     if (why) data.log = why;
-    return mutate('task_save', data);
+    return save(t, data);
+  }
+
+  /** A provider task's change; a column move or a completion can be taken back while it waits. */
+  async function providerSave(t, change, from) {
+    const answer = await save(t, change);
+    const undo = from !== undefined && !change.remove ? providerUndo(store, t, answer) : null;
+    if (undo) toast(`${change.status === 'done' ? 'Done' : 'Moved'}: “${short(t.data.text)}”`, 'info', undo);
+    return answer;
   }
 
   /**
@@ -115,10 +149,10 @@ export function createTasksController({
    * A card dropped where it already is, on To review or gone saves nothing.
    */
   async function onDrop(taskId, column, beforeId = null) {
-    if (readOnly(taskId)) return null;
     const t = find(taskId);
     if (!t || !COLUMNS.includes(column) || column === 'review') return null;
     const from = taskStatus(t);
+    if (t.provider) return from === column ? null : providerSave(t, { status: column }, from);
     const overdue = late(t, column);
     const cards = shown(column);
     const rest = cards.filter(r => r.id !== taskId);
@@ -142,7 +176,7 @@ export function createTasksController({
       const log = acceptance(from, column);
       if (log) data.log = log;
     }
-    return mutate('task_save', data);
+    return save(t, data);
   }
 
   /** Gives `group` (one column's cards of one kind, as shown) orders one apart, leaving room at
@@ -151,7 +185,7 @@ export function createTasksController({
     const base = Math.floor(taskOrder(group[0]));
     const place = k => base + (k < index ? k : k + 1);
     for (const [k, r] of group.entries()) {
-      if (taskOrder(r) !== place(k)) await mutate('task_save', { id: r.id, order: place(k) });
+      if (!r.provider && taskOrder(r) !== place(k)) await save(r, { id: r.id, order: place(k) });
     }
     return base + index;
   }
@@ -176,22 +210,22 @@ export function createTasksController({
     if (!t) throw missing();
     const was = archiveTimes(t);
     const landing = landingAfter(id);
-    const saving = mutate('task_save', { id, archivedAt: sec(), log: 'Archived' });
+    const saving = save(t, { id, archivedAt: sec(), log: 'Archived' });
     focus(landing);
     await saving;
-    toast(`Archived “${short(t.data.text)}”`, 'info', { label: 'Undo', run: () => mutate('task_save', { id, ...was, log: 'Back from the archive' }) });
+    toast(`Archived “${short(t.data.text)}”`, 'info', { label: 'Undo', run: () => save(t, { id, ...was, log: 'Back from the archive' }) });
   }
 
   /** Every card the Done column shows (its filters apply) into the Archive, queued together. */
   async function archiveAll() {
-    const list = shown('done');
+    const list = shown('done').filter(t => !t.provider);
     if (!list.length) return;
     const was = list.map(t => ({ id: t.id, ...archiveTimes(t) }));
     const at = sec();
-    const saving = Promise.all(list.map(t => mutate('task_save', { id: t.id, archivedAt: at, log: 'Archived' })));
+    const saving = Promise.all(list.map(t => save(t, { id: t.id, archivedAt: at, log: 'Archived' })));
     focus('[data-action="tasks-archive"]');
     await saving;
-    toast(`Archived ${plural(list.length, 'done task')}`, 'info', { label: 'Undo', run: () => Promise.all(was.map(w => mutate('task_save', { ...w, log: 'Back from the archive' }))) });
+    toast(`Archived ${plural(list.length, 'done task')}`, 'info', { label: 'Undo', run: () => Promise.all(was.map(w => save(null, { ...w, log: 'Back from the archive' }))) });
   }
 
   /** Back from the Archive to Done; its days towards the Archive start again. */
@@ -200,10 +234,10 @@ export function createTasksController({
     if (!t) throw missing();
     const was = archiveTimes(t);
     const landing = landingAfter(id);
-    const saving = mutate('task_save', { id, archivedAt: null, restoredAt: sec(), log: 'Back from the archive' });
+    const saving = save(t, { id, archivedAt: null, restoredAt: sec(), log: 'Back from the archive' });
     focus(landing);
     await saving;
-    toast(`Back in Done: “${short(t.data.text)}”`, 'success', { label: 'Undo', run: () => mutate('task_save', { id, ...was, log: 'Archived' }) });
+    toast(`Back in Done: “${short(t.data.text)}”`, 'success', { label: 'Undo', run: () => save(t, { id, ...was, log: 'Archived' }) });
   }
 
   /** Deletes every task in the Archive (whatever its search shows), once the person says so. */
@@ -217,7 +251,7 @@ export function createTasksController({
       confirm: `Delete ${plural(n, 'task')}`,
       variant: 'danger',
       onConfirm: async () => {
-        await Promise.all(list.map(t => mutate('task_delete', { id: t.id })));
+        await Promise.all(list.map(t => save(t, { remove: true })));
         toast(`Deleted ${plural(n, 'archived task')}.`, 'info');
         focus('#tasks-archive-search');
       },
@@ -237,6 +271,7 @@ export function createTasksController({
     if (!t) throw missing();
     const from = taskStatus(t);
     if (el.type === 'checkbox') return move(id, el.checked ? 'done' : from === 'done' ? 'todo' : from);
+    if (t.provider) return providerSave(t, { status: 'done' }, from);
     await move(id, 'done');
     toast(`Done: “${short(t.data.text)}”`, 'success', { label: 'Undo', run: () => move(id, from) });
     return undefined;
@@ -249,11 +284,12 @@ export function createTasksController({
     if (!t) throw missing();
     const landing = landingAfter(id);
     if (ui().drawer === id) ui().drawer = null;
-    const deleting = mutate('task_delete', { id });
+    const deleting = save(t, { remove: true });
     focus(landing);
     // Undo needs the body native kept, so this toast waits for its answer.
     const result = await deleting;
-    toast(`${done} “${short(t.data.text)}”`, 'info', result?.body ? { label: 'Undo', run: () => mutate('task_save', { ...result.body, id }) } : null);
+    const undo = t.provider ? providerUndo(store, t, result) : result?.body ? { label: 'Undo', run: () => save(null, { ...result.body, id }) } : null;
+    toast(`${done} “${short(t.data.text)}”`, 'info', undo);
   }
 
   async function rename(id, value) {
@@ -263,14 +299,14 @@ export function createTasksController({
     // A blank title is not saved: the next render shows the old one again.
     if (!text) return render();
     if (text === t.data.text) return null;
-    return mutate('task_save', { id, text });
+    return save(t, { id, text });
   }
 
   async function notes(id, value) {
     const t = find(id);
     if (!t) throw missing();
     if (String(value ?? '') === String(t.data.notes ?? '')) return null;
-    return mutate('task_save', { id, notes: value });
+    return save(t, { id, notes: value });
   }
 
   /** Quick add at the foot of a column: stays open for the next task. */
@@ -279,7 +315,7 @@ export function createTasksController({
     const value = String(text ?? '').trim();
     if (!value || !COLUMNS.includes(col) || col === 'review') return null;
     const key = String(owner ?? '').trim();
-    const result = await mutate('task_save', { text: value, owner: key || null, ownerName: nameOf(key), due: due || null, status: col });
+    const result = await save(null, { text: value, owner: key || null, ownerName: nameOf(key), due: due || null, status: col });
     focus('[data-form="task-quick"] textarea');
     return result;
   }
@@ -307,7 +343,7 @@ export function createTasksController({
         const text = String(f.get('text') || '').trim();
         if (!text) throw new Error('Write what needs doing.');
         const owner = String(f.get('owner') || '').trim();
-        const result = await mutate('task_save', {
+        const result = await save(null, {
           text, owner: owner || null, ownerName: nameOf(owner), due: f.get('due') || null, status: f.get('status') || 'todo', meetingId: f.get('meetingId') || null,
         });
         toast('Task added.', 'success', result?.id ? { label: 'Open', run: () => openDrawer(result.id) } : null);
@@ -320,7 +356,8 @@ export function createTasksController({
     const id = el.dataset?.id;
     el.closest?.('details')?.removeAttribute('open');
     const v = ui();
-    if (action.startsWith('task-') && !action.startsWith('task-open-') && readOnly(id)) return undefined;
+    // A provider task has no owner, notes or archive here.
+    if (PROVIDER_FREE.has(action) && find(id)?.provider) return undefined;
     switch (action) {
       case 'tasks-view':
         v.view = el.dataset.view === 'list' ? 'list' : 'board';
@@ -366,8 +403,8 @@ export function createTasksController({
       }
       case 'task-status': return move(id, el.value);
       case 'task-done': return done(id, el);
-      case 'task-owner': return mutate('task_save', { id, owner: el.value || null, ownerName: nameOf(el.value) });
-      case 'task-due-pick': return mutate('task_save', { id, due: el.dataset.value || null });
+      case 'task-owner': return save(find(id), { id, owner: el.value || null, ownerName: nameOf(el.value) });
+      case 'task-due-pick': return save(find(id), { id, due: el.dataset.value || null });
       case 'task-due': {
         // A typed date is saved when it is left (blur or Enter), once, and only when it changed.
         const t = find(id);
@@ -375,7 +412,7 @@ export function createTasksController({
         // A date typed only in part reads "" (`validity.badInput`): the due date stays.
         if (el.validity?.badInput) return null;
         if ((el.value || null) === (t.data.due || null)) return null;
-        return mutate('task_save', { id, due: el.value || null });
+        return save(t, { id, due: el.value || null });
       }
       case 'task-title': return rename(id, el.value);
       case 'task-notes': return notes(id, el.value);

@@ -355,13 +355,16 @@ test('Accept and Dismiss move focus with the click; their toasts wait for native
   assert.ok(calls.toasts.some(t => t.message.startsWith('Dismissed “')), 'dismissed, once native had it');
 });
 
-test('controller_ignores_drag_edit_and_dismiss_on_provider_tasks', async () => {
+test('controller_sends_provider_task_changes_to_provider_task_and_never_owner_or_order', async () => {
   const snapshot = buildSnapshot(NOW, { photo: false, zone: 'UTC' });
-  snapshot.taskProvider = { plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, tasks: [{ id: 'p1', text: 'Provider task', status: 'todo', owner: 'You', due: null, updatedAt: 5 }] };
-  const { ctl, calls, state } = harness({ snapshot });
-  await ctl.onDrop('p1', 'done', null);
-  await ctl.move('p1', 'done');
-  for (const action of ['task-edit', 'task-open', 'task-dismiss', 'task-delete', 'task-move', 'task-done', 'task-accept']) await ctl.handle(action, control({ id: 'p1', col: 'done' }));
-  assert.deepEqual(calls.mutate, []);
-  assert.equal(state.tasks.drawer, null);
+  snapshot.taskProvider = { plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, pendingIds: ['e1'], tasks: [{ id: 'p1', text: 'Provider task', status: 'todo', owner: 'You', due: null, updatedAt: 5, provider: true }] };
+  const { ctl, calls, state } = harness({ snapshot, answers: { provider_task: () => ({ entryId: 'e1' }) } });
+  await ctl.onDrop('p1', 'doing', null);
+  await ctl.handle('task-owner', control({ id: 'p1' }, { value: 'ann@x.com' }));
+  await ctl.handle('task-notes', control({ id: 'p1' }, { value: 'n' }));
+  await ctl.handle('task-delete', control({ id: 'p1' }));
+  assert.deepEqual(calls.mutate, [['provider_task', { id: 'p1', status: 'doing' }], ['provider_task', { id: 'p1', remove: true }]]);
+  assert.ok(calls.toasts.every(t => t.action?.label === 'Undo'), 'Undo while the entry is waiting');
+  await ctl.handle('task-open', control({ id: 'p1' }));
+  assert.equal(state.tasks.drawer, 'p1');
 });

@@ -22,6 +22,7 @@ import { renderShell, NAV } from '../workspace/shell.js';
 import { bootWorkspace, notificationWorkspaceToSelect } from '../workspace/boot.js';
 import { controlSelector, soleMatch } from '../workspace/ui.js';
 import { tasksPage } from '../workspace/view-tasks.js';
+import { saveTask, providerUndo } from '../workspace/tasks-controller.js';
 import { dueInfo, newTasksView, quickDates, tasksOf } from '../workspace/tasks-model.js';
 import { tasksTab as meetingTasksTab } from '../workspace/view-meeting-tabs.js';
 import { meetings, makeNotesBody, shownCall } from '../workspace/view-meetings.js';
@@ -2575,7 +2576,6 @@ test('tasks_board_lists_every_provider_task_once_in_todo', () => {
   const html = tasksPage(providerSnapshot(), { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
   for (const id of ['p-today', 'p-late', 'p-next', 'p-none']) assert.equal(html.split(`data-task="${id}"`).length - 1, 1, id);
   assert.match(html, /data-col="todo"/);
-  for (const c of ['review', 'doing', 'waiting', 'done']) assert.doesNotMatch(html, new RegExp(`data-col="${c}"`));
 });
 
 test('tasks_page_lists_the_contract_task_provider', () => {
@@ -2605,8 +2605,31 @@ test('provider_mode_hides_controls_and_shows_sync_line', () => {
   assert.doesNotMatch(t, /data-form="commitment-add"/);
   assert.doesNotMatch(t, /data-action="task-delete"/);
   assert.match(t, /Changes to these tasks come with sync\./);
-  const b = tasksPage(s, { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
-  assert.doesNotMatch(b, /draggable="true"/);
-  for (const a of ['task-edit', 'task-delete', 'task-done', 'task-dismiss', 'task-quick', 'task-move', 'task-new']) assert.doesNotMatch(b, new RegExp(`data-action="${a}"`), a);
-  assert.match(b, /Changes to these tasks come with sync\./);
+  const b = tasksPage(s, { state: { tasks: { ...newTasksView(), drawer: 'p-today' } }, now: PROV_NOW, banners: '' });
+  // Owner, notes, archive and quick add are Connect's own; status, due date and delete go to the provider.
+  for (const a of ['task-owner', 'task-notes', 'task-archive', 'task-quick', 'task-new']) assert.doesNotMatch(b, new RegExp(`data-(action|change)="${a}"`), a);
+  for (const a of ['task-done', 'task-move', 'task-delete', 'task-due-pick']) assert.match(b, new RegExp(`data-action="${a}"`), a);
+});
+
+test('saveTask routes provider tasks to provider_task', async () => {
+  const calls = [];
+  const snapshot = { taskProvider: { pendingIds: ['e1'] } };
+  const store = { mutate: async (op, data) => { calls.push([op, data]); return { entryId: 'e1' }; }, snap: () => snapshot };
+  const answer = await saveTask(store, { id: 'p1', provider: true }, { status: 'done' });
+  await saveTask(store, { id: 'c1' }, { status: 'done' });
+  await saveTask(store, { id: 'p1', provider: true }, { remove: true });
+  await saveTask(store, { id: 'c1' }, { remove: true });
+  assert.deepEqual(calls, [
+    ['provider_task', { id: 'p1', status: 'done' }],
+    ['task_save', { id: 'c1', status: 'done' }],
+    ['provider_task', { id: 'p1', remove: true }],
+    ['task_delete', { id: 'c1' }],
+  ]);
+  const undo = providerUndo(store, { id: 'p1', provider: true }, answer);
+  assert.equal(undo.label, 'Undo');
+  await undo.run();
+  assert.deepEqual(calls.at(-1), ['provider_task', { id: 'p1', withdraw: 'e1' }]);
+  snapshot.taskProvider.pendingIds = [];
+  assert.equal(providerUndo(store, { id: 'p1', provider: true }, answer), null);
+  assert.equal(providerUndo(store, { id: 'c1' }, answer), null);
 });

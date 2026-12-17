@@ -27,7 +27,10 @@ export const providerInUse = s => !!s?.taskProvider?.inUse;
 /** The task list every reader uses: the provider's open tasks while in use (read-only, never in
  *  `records`), else the `commitment` records. */
 export const tasksOf = s => (providerInUse(s)
-  ? (s.taskProvider.tasks || []).map(t => ({ id: t.id, kind: 'commitment', source: `plugin:${s.taskProvider.plugin}`, provider: true, updatedAt: t.updatedAt, data: t }))
+  ? (s.taskProvider.tasks || []).map(t => (t.provider === false
+    // A Connect task (a review suggestion, a local record): its data plus its record id.
+    ? { id: t.id, kind: 'commitment', source: 'connect', updatedAt: t.updatedAt, data: t }
+    : { id: t.id, kind: 'commitment', source: `plugin:${s.taskProvider.plugin}`, provider: true, updatedAt: t.updatedAt, data: t }))
   : s.records.filter(r => r.kind === 'commitment'));
 
 /** A column's name: the one set in Settings › Meetings › Tasks, or the built-in one. */

@@ -363,6 +363,9 @@ function glossaryPanel(s, { v }) {
 
 const COLUMN_TONE = { review: 'purple', todo: 'muted', doing: 'blue', waiting: 'amber', done: 'green' };
 
+/** Native sends the token sentence already escaped; read it back to text so it is escaped once. */
+const unescapeOnce = t => String(t).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&amp;/g, '&');
+
 /** The provider section: which list Today and Tasks use, and whether the provider was read. */
 function providerSection(s) {
   const p = s.taskProvider;
@@ -377,9 +380,20 @@ function providerSection(s) {
   } else if (own === 'provider' && p.state === 'read') status = 'Read';
   else if (own === 'provider' && p.state === 'pending') status = 'Connect hasn’t read your provider’s tasks yet. Connect’s own list shows meanwhile.';
   else if (own === 'provider') status = 'Connect couldn’t read your provider’s tasks. Connect’s own list shows meanwhile.';
+  const lines = [];
+  if (own === 'provider') {
+    if (p.state === 'token' && p.syncMessage) lines.push(e(unescapeOnce(p.syncMessage)));
+    if (p.state === 'offline') lines.push('Offline. Changes wait until Connect is back online.');
+    if (p.state === 'slowed') {
+      const at = p.retryAt ? zonedParts(p.retryAt < 1e12 ? p.retryAt * 1000 : p.retryAt, s.settings.timeZone) : null;
+      lines.push(`Slowed by ${e(p.name || p.plugin)}${at ? `. Next try at ${pad(at.hour)}:${pad(at.minute)}` : ''}.`);
+    }
+    if (p.pending > 0) lines.push(`${p.pending} ${p.pending === 1 ? 'change' : 'changes'} waiting to be sent`);
+    if (p.refused?.text) lines.push(`${e(p.name || p.plugin)} didn't accept a change to '${e(p.refused.text)}'`);
+  }
   return card({
     title: 'Task list', iconName: 'board',
-    body: `${choice('provider', p.name || p.plugin)}${choice('connect', 'Connect’s own list')}${status ? `<small class="ws-field-hint">${e(status)}</small>` : ''}`,
+    body: `${choice('provider', p.name || p.plugin)}${choice('connect', 'Connect’s own list')}${status ? `<small class="ws-field-hint">${e(status)}</small>` : ''}${lines.map(l => `<small class="ws-field-hint">${l}</small>`).join('')}`,
   });
 }
 
