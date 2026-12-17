@@ -78,6 +78,24 @@ export function plainNameChannel(entry, catalog, picks = []) {
   return picked.length === 1 ? picked[0] : null;
 }
 
+/**
+ * A stored `trigger.channels` entry as text: a `{teamId, channelId}` object saved by older versions
+ * reads as the `team:channel` pick it names, as native's `RawChannelEntry` does.
+ */
+export function channelEntryText(v) {
+  if (v && typeof v === 'object') return v.teamId && v.channelId ? `${str(v.teamId)}:${str(v.channelId)}` : '';
+  return String(v ?? '');
+}
+
+/** The catalogued channels a saved `Team · #Channel` title names (team and channel name, case ignored). */
+export function titledChannels(entry, catalog) {
+  const at = entry.indexOf(' · #');
+  if (at < 0) return [];
+  const team = lower(entry.slice(0, at));
+  const name = lower(entry.slice(at + 4));
+  return catalog.filter(c => lower(c.teamName) === team && lower(c.name) === name);
+}
+
 /** The exact `team:channel` picks among `channels`. */
 export const exactPicks = channels => (channels || []).map(entryOf).map(channelRef).filter(Boolean);
 /** Whether `entry` names a team of `catalog` (a team-only entry). */
@@ -95,6 +113,10 @@ export function resolveChannels(trigger, catalog) {
   picks.forEach(push);
   for (const entry of (trigger?.channels || []).map(entryOf)) {
     if (!entry || entry.includes(':')) continue;
+    if (entry.includes(' · #')) {
+      titledChannels(entry, catalog).forEach(c => push(`${c.teamId}:${c.channelId}`));
+      continue;
+    }
     const team = catalog.filter(c => lower(c.teamId) === lower(entry));
     if (team.length) {
       team.forEach(c => push(`${c.teamId}:${c.channelId}`));

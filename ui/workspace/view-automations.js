@@ -21,7 +21,7 @@ import {
 } from './twin-model.js';
 import { readCutsBlock, renderReportsTab, renderThreadInspector } from './view-reports.js';
 import {
-  PATTERN_MATCHES, RULE_CHANNELS_MAX, channelChoices, channelTeams, channelsRefused, exactPicks, isTeamEntry, overCapChannels, patternMatches, plainNameChannel,
+  PATTERN_MATCHES, RULE_CHANNELS_MAX, channelChoices, channelEntryText, channelTeams, channelsRefused, exactPicks, isTeamEntry, overCapChannels, patternMatches, plainNameChannel, titledChannels,
 } from './channel-picker.js';
 
 /** The page's tabs as the hash names them (`#/automations/<tab>`), with their section tab. */
@@ -1452,7 +1452,7 @@ export function draftFromAutomation(a = {}) {
     scope: event && t.scope ? t.scope : '',
     senders: (t.senders || []).join(', '), keywords: (t.keywords || []).join(', '),
     // Picks (`team:channel`, a team-only `team`, a saved plain name) and name rules, as saved.
-    channels: (t.channels || []).map(String),
+    channels: (t.channels || []).map(channelEntryText).filter(Boolean),
     channelPatterns: (t.channelPatterns || []).map(p => ({ teams: (p.teams || []).map(String), match: p.match, text: String(p.text || '') })),
     mentionOrName: !!t.mentionOrName,
     unanswered: t.unansweredMins != null, unansweredMins: t.unansweredMins != null ? String(t.unansweredMins) : '60',
@@ -1964,7 +1964,7 @@ function channelRow(name, id, label, on, note = '') {
 function unresolvedNames(draft, catalog) {
   const entries = listOfDraft(draft.channels).map(x => x.replace(/^channel:/, '').trim());
   const picks = exactPicks(entries);
-  return entries.filter(x => x && !x.includes(':') && !isTeamEntry(x, catalog) && !plainNameChannel(x, catalog, picks));
+  return entries.filter(x => x && !x.includes(':') && !isTeamEntry(x, catalog) && !titledChannels(x, catalog).length && !plainNameChannel(x, catalog, picks));
 }
 
 /** The draft's name rules as the editor shows them: its own, then its unresolved saved names. */
@@ -2044,6 +2044,8 @@ function triggerChannels(draft, ctx, { editor, error }) {
     if (id.includes(':')) return channelRow('auto-channel', entry, 'A channel no longer in your list', true, id);
     const team = catalog.find(c => c.teamId.toLowerCase() === id.toLowerCase());
     if (team) return channelRow('auto-channel', entry, `Every channel in ${team.teamName}`, true);
+    const titled = titledChannels(id, catalog)[0];
+    if (titled) return channelRow('auto-channel', entry, titled.label, true);
     const one = plainNameChannel(id, catalog, picks);
     return channelRow('auto-channel', entry, one ? one.label : `#${id}`, true, 'saved by name');
   };

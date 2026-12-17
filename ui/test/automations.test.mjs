@@ -1977,6 +1977,33 @@ test('a saved ambiguous plain name shows as an “is” rule asking for teams', 
   assert.doesNotMatch(unique, /name="auto-rule-0-match"/);
 });
 
+test('a legacy {teamId, channelId} channel entry opens as its team:channel pick and saves as one', () => {
+  const a = v2({ ...WORKFLOWS.channel, channels: [{ teamId: 'team-eng', channelId: 'chan-release' }] });
+  assert.deepEqual(draftFromAutomation(a).channels, ['team-eng:chan-release']);
+  // With the catalog it is the ticked catalog channel, named.
+  const html = automationEditor(draftFromAutomation(a), channelCtx(TEAMS));
+  assert.doesNotMatch(html, /object Object/);
+  assert.match(tagWith(stepOf(html, 'match'), 'name="auto-channel"[^>]*value="team-eng:chan-release"'), /\bchecked\b/);
+  assert.deepEqual(toAutomation(editorDraft(formOf(html))).trigger.channels, ['team-eng:chan-release']);
+  // Without one it stays ticked as its id.
+  const bare = automationEditor(draftFromAutomation(a), { zone: 'UTC', ai: AI });
+  assert.doesNotMatch(bare, /object Object/);
+  assert.deepEqual(toAutomation(editorDraft(formOf(bare))).trigger.channels, ['team-eng:chan-release']);
+});
+
+test('a saved “Team · #Channel” title shows as the channel it names and is kept on save', () => {
+  const catalog = channelCatalog(catalogOf(TEAMS));
+  assert.deepEqual(resolveChannels({ channels: ['engineering · #release'] }, catalog), ['team-eng:chan-release']);
+  const a = v2({ ...WORKFLOWS.channel, channels: ['Engineering · #Release'] });
+  const html = automationEditor(draftFromAutomation(a), channelCtx(TEAMS));
+  const match = stepOf(html, 'match');
+  assert.doesNotMatch(match, /name="auto-rule-0-match"/, 'not shown as an unresolved name');
+  const row = match.match(/<label[^>]*>(?:(?!<\/label>)[^])*value="Engineering · #Release"(?:(?!<\/label>)[^])*<\/label>/)?.[0] || '';
+  assert.match(row, /\bchecked\b/);
+  assert.doesNotMatch(row, /saved by name/);
+  assert.deepEqual(toAutomation(editorDraft(formOf(html))).trigger.channels, ['Engineering · #Release']);
+});
+
 test('the Read item offers channel picks into read.channels, sharing the 20 and the period', () => {
   const a = v2(WORKFLOWS.scheduleTime, { read: { ...READ_OFF, channels: ['team-ops:ops-general'], chatsDays: 3 } });
   assert.deepEqual(toAutomation(draftFromAutomation(a)), a);
