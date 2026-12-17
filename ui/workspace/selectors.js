@@ -28,12 +28,66 @@ export const laneLabel = lane => LANES.find(([key]) => key === lane)?.[1] || 'In
  */
 export function visibleMessages(s, { archived = false, snoozed = false, waiting = false } = {}) {
   const now = Date.now() / 1000;
+  const lastRows = trackedLastRows(s);
   return records(s, 'message')
-    .filter(r => !r.data.deleted && !r.data.isMine
-      && (archived ? r.data.lifecycle === 'archived' : r.data.lifecycle !== 'archived' && (!r.data.threadAnswered || (waiting && r.data.lane === 'waiting')))
-      && (snoozed || !(r.data.snoozedUntil > now)))
+    .filter(r => {
+      const d = r.data;
+      // The last row of a tracked item stays whoever wrote it: its stage, not who spoke last, decides the lane.
+      const last = !!d.trackedItemId && lastRows.get(d.trackedItemId) === r;
+      return !d.deleted && !d.trackedHidden
+        && (last || !d.isMine)
+        && (archived ? d.lifecycle === 'archived' : d.lifecycle !== 'archived' && (!d.threadAnswered || last || (waiting && d.lane === 'waiting')))
+        && (snoozed || !(d.snoozedUntil > now));
+    })
     .sort((a, b) => (b.data.at || 0) - (a.data.at || 0));
 }
+
+/** The newest message row of each tracked item (`trackedItemId`), by item. Row fields only. */
+function trackedLastRows(s) {
+  const last = new Map();
+  for (const r of records(s, 'message')) {
+    const id = r.data.trackedItemId;
+    if (!id || r.data.deleted) continue;
+    const cur = last.get(id);
+    if (!cur || (r.data.at || 0) > (cur.data.at || 0)) last.set(id, r);
+  }
+  return last;
+}
+
+const flowOf = (s, id) => records(s, 'automation').find(r => r.id === id);
+/** A tracking flow's name for display (its id when the record is gone). */
+export const trackedFlowName = (s, id) => flowOf(s, id)?.data.name || id;
+
+/**
+ * Tracked items for the Tracked filter, one entry per item (its newest row), grouped by flow:
+ * `[{ flow, name, items: [{ id, row, quiet }] }]`. An item hidden because its flow is off or it
+ * was done for over a week is left out; a quiet one (no message for 30 days) stays, marked.
+ * Flow names come from the automation records; the rest reads row fields only.
+ */
+export function trackedItems(s, { search = '', channel = 'all' } = {}) {
+  const q = search.trim().toLowerCase();
+  const groups = new Map();
+  for (const row of [...trackedLastRows(s).values()].sort((a, b) => (b.data.at || 0) - (a.data.at || 0))) {
+    const d = row.data;
+    if (d.trackedHidden && !d.trackedQuiet) continue;
+    if (channel !== 'all' && (d.channel === 'chat' ? 'chat' : 'mail') !== channel) continue;
+    if (q && ![d.title, messageText(d), d.from, d.fromAddress].some(v => String(v || '').toLowerCase().includes(q))) continue;
+    const g = groups.get(d.trackedFlow) || { flow: d.trackedFlow, name: trackedFlowName(s, d.trackedFlow), items: [] };
+    g.items.push({ id: d.trackedItemId, row, quiet: !!d.trackedQuiet });
+    groups.set(d.trackedFlow, g);
+  }
+  return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** A tracked row's badge words, "Flow · Stage" (the stage's label from its flow, else its id). */
+export function trackedBadgeText(s, d) {
+  const flow = flowOf(s, d.trackedFlow);
+  const stage = flow?.data.track?.stages?.find(x => x.id === d.trackedStage);
+  return `${flow?.data.name || d.trackedFlow} · ${stage?.label || d.trackedStage}`;
+}
+
+/** The stages a tracked row can be moved to (its flow's, in order); empty when the flow is gone. */
+export const trackedStages = (s, d) => flowOf(s, d.trackedFlow)?.data.track?.stages || [];
 
 /**
  * Teams chats arrive as many short messages; lists show one row per chat (its newest message in
@@ -69,11 +123,33 @@ export function collapseChats(messages) {
  * per Teams chat. A chat with a critical message is represented by that message, never hidden
  * behind a newer reply in the same chat.
  */
-export function attentionMessages(s, all = visibleMessages(s)) {
+export function attentionMessages(s) {
+  const all = visibleMessages(s).filter(m => !m.data.trackedItemId);
   const critical = collapseChats(all.filter(m => m.data.lane === 'critical' && !m.data.acknowledgedAt)).items;
   const taken = new Set(critical.map(messageKey));
   const replies = collapseChats(all.filter(m => m.data.lane === 'reply' && !taken.has(messageKey(m)))).items;
-  return [...critical, ...replies];
+  // A tracked item that needs us counts once, by its stage kind: whoever wrote last, an
+  // acknowledgement or a thread you answered change nothing (native `attention_count`).
+  const tracked = trackedNeedsUs(s);
+  const byAge = (a, b) => (b.data.at || 0) - (a.data.at || 0);
+  return [
+    ...[...critical, ...tracked.filter(m => m.data.lane === 'critical')].sort(byAge),
+    ...[...replies, ...tracked.filter(m => m.data.lane !== 'critical')].sort(byAge),
+  ];
+}
+
+/** One row per tracked item whose stage needs us: its newest listed row (not deleted, archived,
+ *  snoozed or `trackedHidden`). */
+function trackedNeedsUs(s) {
+  const now = Date.now() / 1000;
+  const items = new Map();
+  for (const r of records(s, 'message')) {
+    const d = r.data;
+    if (!d.trackedItemId || d.deleted || d.lifecycle === 'archived' || d.snoozedUntil > now || d.trackedHidden || d.trackedKind !== 'needs_us') continue;
+    const cur = items.get(d.trackedItemId);
+    if (!cur || (d.at || 0) > (cur.data.at || 0)) items.set(d.trackedItemId, r);
+  }
+  return [...items.values()];
 }
 
 /**

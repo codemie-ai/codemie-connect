@@ -3,7 +3,7 @@ import { escapeHtml as e } from './store.js';
 import { icon, microsoftLogo, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, button, card, emptyState, badge } from './ui.js';
 import { eventsOnDay, layoutColumns, freeSlots, visibleEvents, calendarColors } from './calendar-model.js';
-import { attentionMessages, attentionSplit, records, active, connectionState, messageTitle, messageText, decisions, draftKeyOf } from './selectors.js';
+import { attentionMessages, trackedFlowName, records, active, connectionState, messageTitle, messageText, decisions, draftKeyOf } from './selectors.js';
 import { claudeAvailable } from './draft-state.js';
 import { decisionCount } from './updates-model.js';
 import { dayKey, addDaysToKey, formatDate, formatTime, durationLabel, countdownLabel, greeting, firstName, zonedParts, relativeAge, hourLabel } from './format.js';
@@ -455,17 +455,27 @@ function attentionCard(s, m, connected, ai, o) {
   if (!connected) {
     return card({ title: 'Needs you', iconName: 'reply', className: 'ws-attention', body: emptyState({ iconName: 'inbox', title: 'Critical items and replies you owe, in one list', text: 'Critical messages and direct questions from Outlook and Teams, with the newest first.' }) });
   }
-  const items = m.attention.filter(msg => o.sources.includes(msg.data.channel === 'chat' ? 'chat' : 'mail')).slice(0, Number(o.max));
+  const shown = m.attention.filter(msg => o.sources.includes(msg.data.channel === 'chat' ? 'chat' : 'mail'));
+  // Tracked items that need us have their own section below, per flow: not twice.
+  const items = shown.filter(msg => !msg.data.trackedItemId).slice(0, Number(o.max));
+  const trackedSection = trackedTodaySection(s, shown.filter(msg => msg.data.trackedItemId), m.zone);
   const canDraft = claudeAvailable(ai);
   return card({
-    title: 'Needs you', iconName: 'reply', className: 'ws-attention',
-    actions: button(m.split.total ? `Inbox · ${m.split.total}` : 'Inbox', { action: 'route', variant: 'ghost', iconRight: 'arrow', attrs: { 'data-route': 'inbox', 'data-lane': attentionLane(m) } }),
-    body: '<p class="ws-description">Critical and needs reply</p>' + (items.length ? `<div class="ws-msg-list">${items.map(msg => messageRow(s, msg, m.zone, canDraft)).join('')}</div>` : emptyState({ iconName: 'check-circle', title: "You're all caught up", text: 'Nothing in Outlook or Teams is critical or waiting for your reply.' })),
+    title: 'Needs your reply', iconName: 'reply', className: 'ws-attention',
+    actions: button(m.attention.length ? `Inbox · ${m.attention.length}` : 'Inbox', { action: 'route', variant: 'ghost', iconRight: 'arrow', attrs: { 'data-route': 'inbox', 'data-lane': 'reply' } }),
+    body: (items.length ? `<div class="ws-msg-list">${items.map(msg => messageRow(s, msg, m.zone, canDraft)).join('')}</div>` : trackedSection ? '' : emptyState({ iconName: 'check-circle', title: "You're all caught up", text: 'Nothing in Outlook or Teams is waiting for your reply.' })) + trackedSection,
   });
 }
 
-/** Where "Needs you" leads: Critical while it has unseen items, otherwise Needs reply. */
-const attentionLane = m => (m.split.critical > 0 ? 'critical' : 'reply');
+/** The compact Tracked section: tracked items whose stage needs us, per flow, each opening its
+ *  conversation in the Inbox. Built from the rows `attentionMessages` returns (row fields only);
+ *  the flow's name is the one place it asks the flow record. */
+function trackedTodaySection(s, rows, zone) {
+  if (!rows.length) return '';
+  const byFlow = new Map();
+  for (const msg of rows) byFlow.set(msg.data.trackedFlow, [...(byFlow.get(msg.data.trackedFlow) || []), msg]);
+  return `<div class="ws-today-tracked"><h3 class="ws-today-tracked-h">${icon('merge')}Tracked</h3>${[...byFlow].map(([flow, list]) => `<div class="ws-today-tracked-flow"><strong>${e(trackedFlowName(s, flow))}</strong><span class="ws-count">${list.length}</span></div><div class="ws-msg-list">${list.map(msg => messageRow(s, msg, zone, false)).join('')}</div>`).join('')}</div>`;
+}
 
 // ---------------------------------------------------------------- Tasks
 

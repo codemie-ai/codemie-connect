@@ -16,8 +16,7 @@ import { GRID, todayOf } from './today-grid.js';
 import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './dock-model.js';
 import { attachDock, markTabOverflow } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
-import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread } from './view-inbox.js';
-import { markDone } from './inbox-done.js';
+import { inbox, trackedMove, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread } from './view-inbox.js';
 import { createMessageTexts, frameHtml, textKey } from './message-text.js';
 import { fillMailFrames, refitMailFrames } from './mail-frame.js';
 import {
@@ -2574,6 +2573,12 @@ async function handle(action, el, ev) {
     // Instant, not smooth: every click re-renders right after, keeping the strip where it is then.
     case 'lanes-scroll': { const strip = el.parentElement.querySelector('.ws-lanes'); strip.scrollLeft += Number(el.dataset.dir) * strip.clientWidth * 0.7; syncLaneEdges(); return undefined; }
     case 'channel': state.channel = el.dataset.channel; state.selectedMessage = null; return render();
+    case 'tracked-filter': state.tracked = !state.tracked; state.selectedMessage = null; return render();
+    // The tracked badge's menu: another stage, or done. A flow that changed meanwhile answers with a stale_view toast.
+    case 'tracked-move':
+      el.closest('details')?.removeAttribute('open');
+      await trackedMove(mutate, el.dataset);
+      return toast(el.dataset.done ? 'Marked done.' : 'Moved.', 'success');
     case 'select-message': return selectMessage(id);
     // A row's Done: that row's thread only, without selecting, opening or acknowledging another.
     case 'message-done': return markDone({ mutate, toast }, [id]);
@@ -2581,6 +2586,7 @@ async function handle(action, el, ev) {
       const m = getRecord('message', id);
       if (m) {
         state.lane = m.data.lane || 'reply';
+        state.tracked = false;
         state.channel = 'all';
         state.search = '';
         state.selectedMessage = id;

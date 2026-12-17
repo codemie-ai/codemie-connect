@@ -624,6 +624,20 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       if (todayCard) w.layout = [...w.layout, 'automations'];
       return { record, todayCard };
     },
+    // As native `tracked_move`: a stage of the owning flow, or done (its first done stage); every row of
+    // the item takes the stage's fields and its last row the lane (needs us -> reply, waiting, done -> low).
+    tracked_move: d => {
+      calls.push(['tracked_move', d]);
+      const rows = s.records.filter(r => r.kind === 'message' && r.data.trackedItemId === d.itemId);
+      if (!rows.length) throw Object.assign(new Error('Not found.'), { code: 'not_found' });
+      const stages = find('automation', rows[0].data.trackedFlow).data.track?.stages || [];
+      const stage = d.done ? stages.find(x => x.kind === 'done') : stages.find(x => x.id === d.stageId);
+      if (!stage) throw Object.assign(new Error('That stage does not exist.'), { code: 'validation', field: 'stageId' });
+      const last = rows.reduce((a, b) => ((b.data.at || 0) > (a.data.at || 0) ? b : a));
+      for (const r of rows) Object.assign(r.data, { trackedStage: stage.id, trackedKind: stage.kind });
+      last.data.lane = { needs_us: 'reply', waiting: 'waiting', done: 'low' }[stage.kind];
+      return { moved: true };
+    },
     automation_toggle: d => {
       calls.push(['automation_toggle', d]);
       const r = find('automation', d.id);

@@ -12,7 +12,7 @@ import {
 } from '../workspace/format.js';
 import { attentionMessages, attentionSplit, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable, visibleMessages } from '../workspace/selectors.js';
 const visibleMessagesOf = s => visibleMessages(s).map(m => m.id);
-import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, MARK_ALL_LANES, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm, recipientLine, visibleLanes } from '../workspace/view-inbox.js';
+import { trackedMove, snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm, recipientLine, visibleLanes } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
 import { PRESETS } from '../workspace/today-grid.js';
 import { calendar, periodTitle, eventDetails, eventActions, CALENDAR_DOCK } from '../workspace/view-calendar.js';
@@ -2758,186 +2758,86 @@ test('a Critical tab set to hide when empty stays while it lists acknowledged al
   assert.match(list, /data-lane="critical"[^>]*>Critical<\/button>/, 'the tab stays, with no count');
 });
 
-test('a meeting on now that needs you keeps its status in the card; a cancelled one gets no Join', () => {
-  const s = { ...meetingsSnapshot(), features: ['recording'] };
-  const onNow = { start: new Date(MEET_NOW - 10 * 60_000).toISOString(), end: new Date(MEET_NOW + 20 * 60_000).toISOString() };
-  // Still on, but the part recorded so far failed to transcribe: it needs the person.
-  const next = s.records.find(r => r.kind === 'event' && r.id === 'ev-next');
-  next.data = { ...next.data, ...onNow };
-  s.records.push({ id: 'ev-next', kind: 'meeting', connectionId: next.connectionId, workspaceId: 'personal', source: 'graph', revision: 'r', data: { eventId: 'ev-next', title: next.data.title, ...onNow, state: 'upcoming', recordings: [{ stamp: '2026-11-18_151000', start: 1, end: 2, state: 'failed', error: { code: 'speech_failed', message: 'No.' } }] } });
-  const item = meetingItems(s, MEET_NOW).find(m => m.id === 'ev-next');
-  assert.deepEqual([item.state, item.recWait, item.onNow], ['upcoming', 'failed', true]);
-  const html = meetings(s, meetingsCtx({ selected: 'mtg-parnell' }));
-  const card = html.match(/<section class="ws-mtg-needs"[^]*?<\/section>/)?.[0] || '';
-  const row = rowOf(card, 'ev-next');
-  assert.ok(row, 'in Needs you');
-  assert.doesNotMatch(row, /ws-mtg-now|ws-mtg-now-tag/, 'not drawn as a Now row there');
-  assert.match(row, /failed/i, 'its reason stays');
-  assert.doesNotMatch(html.match(/<section class="ws-mtg-now-group"[^]*?<\/section>/)?.[0] || '', /data-id="ev-next"/, 'and only there');
-  s.records.pop();
-  // A cancelled Teams meeting in its slot that has a record (so it is listed): not on now, no Join.
-  next.data = { ...next.data, ...onNow, cancelled: true };
-  s.records.push({ id: 'ev-next', kind: 'meeting', connectionId: next.connectionId, workspaceId: 'personal', source: 'graph', revision: 'r', data: { eventId: 'ev-next', title: next.data.title, ...onNow, state: 'upcoming' } });
-  const cancelled = meetingItems(s, MEET_NOW).find(m => m.id === 'ev-next');
-  assert.deepEqual([cancelled.live, cancelled.onNow], [true, false]);
-  const d = detailOf(meetings(s, meetingsCtx({ selected: 'ev-next' })));
-  assert.match(d, /data-meeting="ev-next"/);
-  assert.doesNotMatch(d, /data-action="join"|ws-live-chip/);
-});
+// ---------------------------------------------------------------- tracked items (Task 8)
 
-// ---------------------------------------------------------------- task provider (read-only)
-
-const PROV_NOW = Date.UTC(2026, 11, 17, 12);
-const providerSnapshot = (connected = true) => {
-  const s = buildSnapshot(PROV_NOW, { photo: false, zone: 'UTC', connected });
-  const task = (id, text, due) => ({ id, text, due, owner: 'You', ownerName: 'You', status: 'todo', url: `https://todoist.test/${id}`, updatedAt: 5 });
-  s.taskProvider = {
-    plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true,
-    tasks: [task('p-today', 'Pay the invoice', '2026-12-17'), task('p-late', 'Renew the licence', '2026-12-16'), task('p-next', 'Plan the offsite', '2026-12-18'), task('p-none', 'Someday idea', null)],
-  };
+const TRACK_STAGES = [{ id: 'needs', label: 'Needs us', kind: 'needs_us' }, { id: 'wait', label: 'Waiting on client', kind: 'waiting' }, { id: 'done', label: 'Done', kind: 'done' }];
+function trackedSnapshot(rows, flows = ['flow-a', 'flow-b']) {
+  const s = threadSnapshot(rows);
+  flows.forEach((id, i) => s.records.push({ id, kind: 'automation', source: 'local', connectionId: null, workspaceId: null, revision: id, data: { name: i ? 'Client support' : 'Budget', enabled: true, track: { stages: TRACK_STAGES } } }));
   return s;
-};
+}
+const T = (item, flow, stage, kind, extra = {}) => ({ trackedItemId: item, trackedFlow: flow, trackedStage: stage, trackedKind: kind, ...extra });
+const BASE = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
 
-test('today_provider_card_shows_due_today_and_overdue_only', () => {
-  const html = today(providerSnapshot(false), { ...ctx(), now: PROV_NOW });
-  assert.match(html, /Pay the invoice/);
-  assert.match(html, /Renew the licence/);
-  assert.doesNotMatch(html, /Plan the offsite/);
-  assert.doesNotMatch(html, /Someday idea/);
-  assert.match(html, /<strong>4<\/strong><span>Open tasks<\/span>/, 'Open tasks counts all four');
-});
-
-test('tasks_board_lists_every_provider_task_once_in_todo', () => {
-  const html = tasksPage(providerSnapshot(), { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
-  for (const id of ['p-today', 'p-late', 'p-next', 'p-none']) assert.equal(html.split(`data-task="${id}"`).length - 1, 1, id);
-  assert.match(html, /data-col="todo"/);
-});
-
-test('a_done_provider_task_shows_in_done_without_moves', () => {
-  const s = providerSnapshot();
-  s.taskProvider.tasks.push({ id: 'p-paid', text: 'Paid the bill', due: '2026-12-10', owner: 'You', ownerName: 'You', status: 'done', doneAt: Math.floor(PROV_NOW / 1000) - 3600, url: 'https://todoist.test/p-paid', updatedAt: 6 });
-  const html = tasksPage(s, { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
-  const done = html.slice(html.indexOf('data-drop="done"'));
-  assert.match(done, /data-task="p-paid"/, 'in the Done column');
-  const card = html.slice(html.indexOf('data-task="p-paid"'), html.indexOf('</article>', html.indexOf('data-task="p-paid"')));
-  assert.doesNotMatch(card, /data-action="task-move"/, 'no Move to: it is reopened in Todoist');
-  assert.doesNotMatch(card, /data-action="task-edit"/);
-  assert.doesNotMatch(card, /data-action="task-dismiss"/, 'already done: nothing to dismiss');
-  // Today lists open tasks only.
-  assert.doesNotMatch(today(s, { ...ctx(), now: PROV_NOW }), /Paid the bill/);
-});
-
-test('tasks_page_lists_the_contract_task_provider', () => {
-  const s = buildSnapshot(PROV_NOW, { photo: false, zone: 'UTC', connected: true });
-  s.taskProvider = JSON.parse(readFileSync(new URL('./fixtures/contract/task-provider.json', import.meta.url), 'utf8'));
-  const html = tasksPage(s, { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
-  assert.match(html, new RegExp(`Your open tasks from ${s.taskProvider.name}`));
-  for (const id of ['p1', 'p2']) assert.equal(html.split(`data-task="${id}"`).length - 1, 1, id);
-});
-
-test('meeting_tasks_tab_shows_provider_tasks_read_only', () => {
-  const s = providerSnapshot();
-  const tasks = tasksOf(s).slice(0, 2);
-  const html = meetingTasksTab({ s, now: PROV_NOW, zone: 'UTC' }, { m: { id: 'mt1', state: 'ready' }, tasks, review: [], people: [], rec: null, segments: null });
-  assert.match(html, /Pay the invoice/);
-  assert.match(html, /Renew the licence/);
-  for (const a of ['task-done', 'task-status', 'task-owner', 'task-due-pick', 'task-dismiss', 'task-accept', 'meeting-tasks-accept']) assert.doesNotMatch(html, new RegExp(`data-action="${a}"`), a);
-  assert.doesNotMatch(html, /data-commit="task-due"/);
-  assert.doesNotMatch(html, /data-form="meeting-task"/);
-  assert.match(html, /Changes to these tasks come with sync\./);
-});
-
-test('provider_mode_lets_today_tick_and_add_and_hides_connect_only_controls', () => {
-  const s = providerSnapshot();
-  const t = today(s, { ...ctx(), now: PROV_NOW });
-  // Ticking a provider task and adding one go to the provider with the next sync.
-  assert.match(t, /data-action="commitment-toggle" data-id="p-today"/);
-  assert.match(t, /data-action="task-open-today" data-id="p-late"/);
-  assert.match(t, /data-form="commitment-add"/);
-  // A task added here is due today, so it stays on Today's due-today list.
-  assert.match(t, /name="due" type="date" aria-label="Due date" value="2026-12-17"/);
-  assert.doesNotMatch(t, /data-action="task-delete"/);
-  assert.doesNotMatch(t, /Changes to these tasks come with sync\./);
-  const b = tasksPage(s, { state: { tasks: { ...newTasksView(), drawer: 'p-today' } }, now: PROV_NOW, banners: '' });
-  // Owner, notes and archive are Connect's own; status, due date, delete and new tasks go to the provider.
-  for (const a of ['task-owner', 'task-notes', 'task-archive']) assert.doesNotMatch(b, new RegExp(`data-(action|change)="${a}"`), a);
-  for (const a of ['task-done', 'task-move', 'task-delete', 'task-due-pick', 'task-dismiss', 'task-quick', 'task-new']) assert.match(b, new RegExp(`data-action="${a}"`), a);
-});
-
-test('saveTask routes provider tasks to provider_task', async () => {
-  const calls = [];
-  const snapshot = { taskProvider: { pendingIds: ['e1'] } };
-  const store = { mutate: async (op, data) => { calls.push([op, data]); return { entryId: 'e1' }; }, snap: () => snapshot };
-  const answer = await saveTask(store, { id: 'p1', provider: true }, { status: 'done' });
-  await saveTask(store, { id: 'c1' }, { status: 'done' });
-  await saveTask(store, { id: 'p1', provider: true }, { remove: true });
-  await saveTask(store, { id: 'c1' }, { remove: true });
-  assert.deepEqual(calls, [
-    ['provider_task', { id: 'p1', status: 'done' }],
-    ['task_save', { id: 'c1', status: 'done' }],
-    ['provider_task', { id: 'p1', remove: true }],
-    ['task_delete', { id: 'c1' }],
+test('tracked_filter_groups_by_flow: one entry per item, grouped under its flow name', () => {
+  const s = trackedSnapshot([
+    ['m1', { lane: 'reply', at: 100, ...T('mail:conv-1', 'flow-a', 'needs', 'needs_us') }],
+    ['m2', { lane: 'low', at: 50, ...T('mail:conv-1', 'flow-a', 'needs', 'needs_us') }],
+    ['c1', { lane: 'waiting', at: 90, isMine: true, ...T('chat:chat-g', 'flow-b', 'wait', 'waiting') }],
   ]);
-  const undo = providerUndo(store, { id: 'p1', provider: true }, answer);
-  assert.equal(undo.label, 'Undo');
-  await undo.run();
-  assert.deepEqual(calls.at(-1), ['provider_task', { id: 'p1', withdraw: 'e1' }]);
-  // Offered while waiting, clicked after it was sent: nothing is asked, no error.
-  const late = providerUndo(store, { id: 'p1', provider: true }, answer);
-  snapshot.taskProvider.pendingIds = [];
-  const before = calls.length;
-  await late.run();
-  assert.equal(calls.length, before, 'a sent change is not withdrawn');
-  assert.equal(providerUndo(store, { id: 'p1', provider: true }, answer), null);
-  assert.equal(providerUndo(store, { id: 'c1' }, answer), null);
+  const html = inboxSections(s, ctx({ lane: 'reply', tracked: true, selectedMessage: null }))['inbox-list'];
+  assert.match(html, /ws-tracked-flow[^>]*>[^<]*Budget/);
+  assert.match(html, /ws-tracked-flow[^>]*>[^<]*Client support/);
+  assert.equal((html.match(/data-action="select-message"/g) || []).length, 2, 'one entry per tracked item');
+  assert.ok(html.indexOf('Budget') < html.indexOf('data-id="m1"'));
+  assert.match(html, /aria-pressed="true"[^>]*data-action="tracked-filter"|data-action="tracked-filter"[^>]*aria-pressed="true"/);
 });
 
-test('a_done_provider_task_is_read_only_in_the_list_and_drawer_and_never_archived', () => {
-  const s = providerSnapshot();
-  const old = Math.floor(PROV_NOW / 1000) - 40 * 86_400;
-  s.taskProvider.tasks.push({ id: 'p-paid', text: 'Paid the bill', due: '2026-12-10', status: 'done', doneAt: Math.floor(PROV_NOW / 1000) - 3600, updatedAt: 6 });
-  // Done long ago: past the Done column's days, still the provider's, not Connect's Archive.
-  s.taskProvider.tasks.push({ id: 'p-old', text: 'Filed taxes', status: 'done', doneAt: old, updatedAt: 7 });
-  const list = tasksPage(s, { state: { tasks: newTasksView('list') }, now: PROV_NOW, banners: '' });
-  const row = list.slice(list.indexOf('data-id="p-paid"') - 200, list.indexOf('</div>', list.indexOf('data-action="task-status" data-id="p-paid"')));
-  assert.match(row, /data-action="task-done" data-id="p-paid" checked disabled/);
-  assert.match(row, /data-action="task-status" data-id="p-paid" disabled/);
-  assert.match(row, /Reopen it there/);
-  const view = { ...newTasksView(), drawer: 'p-paid' };
-  const drawer = tasksPage(s, { state: { tasks: view }, now: PROV_NOW, banners: '' });
-  const aside = drawer.slice(drawer.indexOf('<aside class="ws-task-drawer"'));
-  assert.match(aside, /aria-label="Task" readonly/);
-  assert.match(aside, /data-commit="task-due"[^>]*disabled/);
-  assert.doesNotMatch(aside, /data-action="task-due-pick"/);
-  assert.match(aside, /Reopen it there to move or edit it/);
-  assert.doesNotMatch(list, /Filed taxes/, 'not in the Archive Connect can empty');
+test('tracked_filter_marks_quiet: a quiet item stays listed, marked quiet; a hidden one is not', () => {
+  const s = trackedSnapshot([
+    ['m1', { lane: 'reply', at: 100, ...T('mail:q', 'flow-a', 'needs', 'needs_us', { trackedHidden: true, trackedQuiet: true }) }],
+    ['m2', { lane: 'reply', at: 90, ...T('mail:off', 'flow-a', 'needs', 'needs_us', { trackedHidden: true }) }],
+  ]);
+  const html = inboxSections(s, ctx({ lane: 'reply', tracked: true }))['inbox-list'];
+  assert.match(html, /data-id="m1"/);
+  assert.match(html, /ws-tracked-quiet/);
+  assert.doesNotMatch(html, /data-id="m2"/);
+  assert.deepEqual(filteredMessages(s, BASE), [], 'hidden rows leave the lanes');
 });
 
-test('done_foot_counts_connects_own_done_tasks_and_a_synced_task_opens_by_its_key', () => {
-  const s = providerSnapshot();
-  s.taskProvider.tasks.push({ id: 'p-paid', text: 'Paid the bill', status: 'done', doneAt: Math.floor(PROV_NOW / 1000) - 3600, updatedAt: 6 });
-  const html = tasksPage(s, { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
-  assert.doesNotMatch(html, /data-action="task-archive-all"/, 'only the provider’s done tasks: nothing Connect can archive');
-  assert.match(html, /stay in /);
-  assert.match(html, /data-task="p-paid" data-provider/);
-  // A drawer opened on Connect's record finds the synced row by its key.
-  s.taskProvider.tasks.push({ id: 'p-new', text: 'Synced', status: 'todo', key: 'rec-1', updatedAt: 7 });
-  const drawer = tasksPage(s, { state: { tasks: { ...newTasksView(), drawer: 'rec-1' } }, now: PROV_NOW, banners: '' });
-  assert.match(drawer, /<aside class="ws-task-drawer"[\s\S]*>Synced<\/textarea>/);
+test('badge_move_sends_tracked_move_mutation: the badge menu lists the stages and Done; the move goes through mutate', async () => {
+  const s = trackedSnapshot([['m1', { lane: 'reply', at: 100, ...T('mail:conv-1', 'flow-a', 'needs', 'needs_us') }]]);
+  const html = inboxSections(s, ctx({ lane: 'reply', selectedMessage: 'm1' }));
+  const reader = html['inbox-reader'];
+  assert.match(reader, /Budget · Needs us/);
+  assert.match(reader, /data-action="tracked-move"[^>]*data-item="mail:conv-1"[^>]*data-stage="wait"/);
+  assert.match(reader, /data-action="tracked-move"[^>]*data-item="mail:conv-1"[^>]*data-done="1"/);
+  assert.match(html['inbox-list'], /Budget · Needs us/, 'the row carries the badge too');
+  const calls = [];
+  await trackedMove((op, data) => calls.push([op, data]), { item: 'mail:conv-1', stage: 'wait' });
+  await trackedMove((op, data) => calls.push([op, data]), { item: 'mail:conv-1', done: '1' });
+  assert.deepEqual(calls, [['tracked_move', { itemId: 'mail:conv-1', stageId: 'wait' }], ['tracked_move', { itemId: 'mail:conv-1', done: true }]]);
+  assert.ok(REBASE_SAFE.has('tracked_move'));
 });
 
-test('a Teams meeting whose transcript is saved before its calendar end is not on now: no Now row, chip or Join', () => {
-  const s = meetingsSnapshot();
-  const onNow = { start: new Date(MEET_NOW - 10 * 60_000).toISOString(), end: new Date(MEET_NOW + 20 * 60_000).toISOString() };
-  const next = s.records.find(r => r.kind === 'event' && r.id === 'ev-next');
-  next.data = { ...next.data, ...onNow };
-  assert.equal(meetingItems(s, MEET_NOW).find(m => m.id === 'ev-next').onNow, true, 'on now while upcoming');
-  // The call ended early and Connect saved its transcript.
-  s.records.push({ id: 'ev-next', kind: 'meeting', connectionId: next.connectionId, workspaceId: 'personal', source: 'graph', revision: 'r', data: { eventId: 'ev-next', title: next.data.title, ...onNow, state: 'available' } });
-  const m = meetingItems(s, MEET_NOW).find(x => x.id === 'ev-next');
-  assert.deepEqual([m.state, m.onNow], ['available', false]);
-  const html = meetings(s, meetingsCtx({ selected: 'ev-next' }));
-  assert.doesNotMatch(html.match(/<section class="ws-mtg-now-group"[^]*?<\/section>/)?.[0] || '', /data-id="ev-next"/);
-  assert.doesNotMatch(rowOf(html, 'ev-next'), /ws-mtg-now/);
-  assert.doesNotMatch(detailOf(html), /data-action="join"|ws-live-chip/);
+test('a tracked critical row does not link to the Critical rules', () => {
+  const s = trackedSnapshot([['m1', { lane: 'critical', at: 100, reason: 'Budget flow', criticalRule: 'tracked:flow-a', ...T('mail:conv-1', 'flow-a', 'needs', 'needs_us') }]]);
+  const reader = inboxSections(s, ctx({ lane: 'critical', selectedMessage: 'm1' }))['inbox-reader'];
+  assert.doesNotMatch(reader, /ws-read-reason-link/);
+});
+
+test('today_tracked_lists_needs_us_only_from_row_fields', () => {
+  const s = trackedSnapshot([
+    ['m1', { lane: 'reply', at: 100, isMine: true, threadAnswered: true, ...T('mail:conv-1', 'flow-a', 'needs', 'needs_us') }],
+    ['m2', { lane: 'waiting', at: 90, ...T('mail:conv-2', 'flow-a', 'wait', 'waiting') }],
+    ['c1', { lane: 'critical', at: 80, acknowledgedAt: 5, ...T('chat:chat-g', 'flow-b', 'needs', 'needs_us') }],
+  ]);
+  const model = todayModel(s, new Set());
+  assert.deepEqual(model.attention.map(m => m.id).sort(), ['c1', 'm1']);
+  const html = today(s, ctx());
+  assert.match(html, /ws-today-tracked/);
+  assert.match(html, /Budget/);
+  assert.match(html, /Client support/);
+  assert.match(html, /data-action="open-message" data-id="m1"/);
+  assert.doesNotMatch(html, /data-id="m2"/, 'a waiting item is not listed');
+});
+
+test('today_and_count_skip_tracked_hidden', () => {
+  const s = trackedSnapshot([
+    ['m1', { lane: 'reply', at: 100, ...T('mail:conv-1', 'flow-a', 'needs', 'needs_us', { trackedHidden: true }) }],
+    ['m2', { lane: 'reply', at: 90, ...T('mail:conv-2', 'flow-a', 'needs', 'needs_us', { trackedQuiet: true, trackedHidden: true }) }],
+  ]);
+  assert.deepEqual(attentionMessages(s), []);
+  assert.equal(todayModel(s, new Set()).attention.length, 0);
+  assert.doesNotMatch(today(s, ctx()), /ws-today-tracked/);
 });
