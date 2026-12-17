@@ -728,6 +728,8 @@ pub(in crate::plugins) mod tests {
                     .cloned()
                     .unwrap_or(Value::Null)),
                 "log" | "widgets.provide" | "deliver.provide" => Ok(Value::Null),
+                // Answers the operations it was given, as the real one does for known ones.
+                "tasks.provide" => Ok(args[0].clone()),
                 // Accepts a call unless its first source is `reject`; answers the source ids, as the real one.
                 "replyContext.provide" => {
                     if args[0]["sources"][0]["id"] == "reject" {
@@ -1357,6 +1359,46 @@ pub(in crate::plugins) mod tests {
             s.host.revive_due();
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// A task provider registers again when its worker starts again, and its operations answer.
+    #[tokio::test]
+    async fn a_task_provider_answers_and_is_still_registered_after_a_restart() {
+        let s = Setup::new(Limits {
+            restart: Duration::from_millis(300),
+            restart_max: Duration::from_secs(5),
+            ..quick()
+        });
+        s.load(
+            "todo",
+            r#"
+            export function apply(ctx) {
+              ctx.tasks.provide({ list() { return [1] } })
+              ctx.command('spin', () => { for (;;) {} })
+            }
+            "#,
+        )
+        .await;
+        assert_eq!(s.services.heard("tasks.provide").len(), 1);
+        assert_eq!(
+            s.host.ask("todo", "tasks:list", json!({})).await,
+            Ok(json!([1]))
+        );
+        let e = bounded(s.call("todo", "spin", Value::Null))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Timeout, "{e}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while s.services.heard("tasks.provide").len() < 2 {
+            assert!(Instant::now() < deadline, "it didn't start again");
+            s.host.revive_due();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(s.services.heard("tasks.provide").len(), 2);
+        assert_eq!(
+            s.host.ask("todo", "tasks:list", json!({})).await,
+            Ok(json!([1]))
+        );
     }
 
     #[test]

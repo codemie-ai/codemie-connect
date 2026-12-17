@@ -1161,6 +1161,30 @@ mod tests {
         assert!(s.manager.services().granted("needy").is_err());
     }
 
+    /// A task provider loads, and its operations make it Connect's task provider (AC1).
+    #[tokio::test]
+    async fn a_task_provider_plugin_loads_and_is_the_provider() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install(
+            "todo",
+            "1.0.0",
+            json!({"requires": ["tasks_provider"], "provides": ["tasks"]}),
+            "export function apply(ctx) { ctx.tasks.provide({ list() { return [] }, status() { return {} } }) }",
+            true,
+        );
+        s.manager.reload().await;
+        assert_eq!(s.manager.loaded(), ["todo"]);
+        assert!(
+            s.manager.problems().is_empty(),
+            "{:?}",
+            s.manager.problems()
+        );
+        assert_eq!(
+            s.manager.services().task_provider(),
+            Some(("todo".into(), vec!["status".into(), "list".into()]))
+        );
+    }
+
     #[tokio::test]
     async fn manager_loads_enabled_and_reloads_on_change() {
         let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
