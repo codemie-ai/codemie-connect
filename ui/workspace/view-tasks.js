@@ -180,7 +180,7 @@ function taskCard(p, r) {
     : done && r.provider ? ''
     : done ? `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon" data-action="task-archive" data-id="${e(id)}" title="Archive" aria-label="Archive “${e(d.text)}”">${icon('archive')}</button>`
       : `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon ws-task-check" data-action="task-done" data-id="${e(id)}" title="Mark as done" aria-label="Mark “${e(d.text)}” as done">${icon('check')}</button>`;
-  return `<article class="${classes}" draggable="true" data-task="${e(id)}" aria-label="${e(d.text)}">
+  return `<article class="${classes}" data-task="${e(id)}" aria-label="${e(d.text)}">
     <div class="ws-task-top">${source}<span class="ws-task-tools">${quick}${menu}</span></div>
     <button type="button" class="ws-task-title" data-action="task-open" data-id="${e(id)}">${done ? icon('check-circle', 'ws-task-done-icon') : ''}<span>${e(d.text)}</span></button>
     ${review && d.confidence === 'low' ? `<span class="ws-task-low">${icon('alert')}Check the owner</span>` : ''}

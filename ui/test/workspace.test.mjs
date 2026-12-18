@@ -1517,8 +1517,9 @@ test('tasks board renders five columns, review cards with Accept/Dismiss, overdu
   // Owners by name with initials; mine says You; nobody's says Nobody.
   assert.match(cardOf(html, 'task-demo'), /<span class="ws-avatar[^"]*"[^>]*>TM<\/span><span>You<\/span>/);
   assert.match(cardOf(html, 'task-tenant'), /Nobody/);
-  // Every card can be dragged and has a Move to menu for the keyboard.
-  assert.match(legal, /draggable="true"/);
+  // Every card is dragged by pointer (board-drag.test.mjs), never as an HTML5 drag the macOS
+  // window would swallow, and has a Move to menu for the keyboard.
+  assert.doesNotMatch(legal, /draggable=/);
   assert.match(legal, /Move to[^]*?data-action="task-move" data-id="task-legal" data-col="doing"/);
   // Its title is the one task-open control on the card, so focus finds it again after a render.
   assert.equal([...legal.matchAll(/data-action="task-open"/g)].length, 1);

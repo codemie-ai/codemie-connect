@@ -2,7 +2,7 @@
 // done), the drawer's fields, quick add, the New task dialog, delete and Dismiss with Undo, the
 // Archive (archive, Archive all, restore, delete everything) and Escape. app.js routes the
 // `task-*` and `tasks-*` actions here, the drawer's fields on `change`, quick add on submit and
-// the board's drag events. Everything it touches is injected, so node:test drives it without a
+// the board's pointer drags. Everything it touches is injected, so node:test drives it without a
 // browser; only `attachBoardDrag` and the dialog's form are DOM.
 // Every change is a `task_save` / `task_delete`. The store shows it at once (tasks-model.js
 // `previewTaskSave`, `previewTaskDelete`) and the snapshot after it confirms it, so focus follows
@@ -13,6 +13,7 @@ import {
 } from './tasks-model.js';
 import { field, select, textArea, textInput } from './ui.js';
 import { formatDate } from './format.js';
+import { trackPress } from './press.js';
 
 const plural = (n, one) => `${n} ${n === 1 ? one : `${one}s`}`;
 const short = text => (String(text).length > 40 ? `${String(text).slice(0, 40)}…` : String(text));
@@ -470,14 +471,18 @@ export function createTasksController({
 }
 
 /**
- * Drag and drop on the board, over HTML5 drag events on `doc`: the column a card is over lights
- * up and a line shows where it would land; a drop saves through `ctl.onDrop`. `dragging(on)` says
- * when a drag starts and ends (app.js holds re-renders meanwhile); `fail` shows a failed save.
+ * Drag and drop on the board, over pointer events on `doc` (`trackPress`): the column a card is
+ * over lights up and a line shows where it would land; a release saves through `ctl.onDrop`.
+ * Not HTML5 drag events: on macOS the window's file-drop handler takes every drag before the
+ * page sees it, so a dragged card never got its drop. `dragging(on)` says when a drag starts and
+ * ends (app.js holds re-renders meanwhile); `fail` shows a failed save.
  */
 export function attachBoardDrag(doc, ctl, { dragging = () => {}, fail = () => {} } = {}) {
   let dragId = null;
+  let dragged = null;
   let marker = null;
   const zoneOf = target => target?.closest?.('.ws-task-board [data-drop]') || null;
+  const zoneAt = (x, y) => zoneOf(doc.elementFromPoint?.(x, y));
   const before = (zone, y) => [...zone.querySelectorAll('[data-task]:not(.ws-dragging)')]
     .find(card => { const r = card.getBoundingClientRect(); return y < r.top + r.height / 2; }) || null;
   const clear = () => {
@@ -485,50 +490,51 @@ export function attachBoardDrag(doc, ctl, { dragging = () => {}, fail = () => {}
     marker?.remove();
   };
   const end = () => {
-    doc.querySelectorAll('.ws-task.ws-dragging').forEach(card => card.classList.remove('ws-dragging'));
+    dragged?.classList.remove('ws-dragging');
+    dragged = null;
     clear();
     if (dragId) {
       dragId = null;
       dragging(false);
     }
   };
-  doc.addEventListener('dragstart', ev => {
-    const card = ev.target.closest?.('.ws-task-board [data-task]');
-    if (!card) return;
-    dragId = card.dataset.task;
-    dragging(true);
-    ev.dataTransfer.effectAllowed = 'move';
-    ev.dataTransfer.setData('text/plain', dragId);
-    requestAnimationFrame(() => card.classList.add('ws-dragging'));
-  });
-  doc.addEventListener('dragover', ev => {
-    if (!dragId) return;
-    const zone = zoneOf(ev.target);
-    if (!zone) {
-      clear();
-      return;
-    }
-    ev.preventDefault();
-    ev.dataTransfer.dropEffect = 'move';
+  const over = (x, y) => {
+    const zone = zoneAt(x, y);
+    if (!zone) return clear();
     const col = zone.closest('.ws-task-col');
-    doc.querySelectorAll('.ws-task-col.ws-drop-on').forEach(x => { if (x !== col) x.classList.remove('ws-drop-on'); });
-    col.classList.add('ws-drop-on');
+    doc.querySelectorAll('.ws-task-col.ws-drop-on').forEach(c => { if (c !== col) c.classList.remove('ws-drop-on'); });
+    col?.classList.add('ws-drop-on');
     if (!marker) {
       marker = doc.createElement('div');
       marker.className = 'ws-task-insert';
       marker.setAttribute('aria-hidden', 'true');
     }
-    const anchor = before(zone, ev.clientY) || zone.querySelector(':scope > .ws-task-col-empty, :scope > .ws-task-quick');
+    const anchor = before(zone, y) || zone.querySelector(':scope > .ws-task-col-empty, :scope > .ws-task-quick');
     if (marker.parentNode !== zone || marker.nextSibling !== anchor) zone.insertBefore(marker, anchor);
+  };
+  doc.addEventListener('pointerdown', ev => {
+    const card = ev.target?.closest?.('.ws-task-board [data-task]');
+    // The card's own controls (its menu, the tick, the quick buttons) keep their clicks.
+    if (!card || ev.target.closest('.ws-task-tools, .ws-task-actions, input, textarea, select, details')) return;
+    trackPress(ev, {
+      cursor: 'move',
+      onStart: () => {
+        if (!card.isConnected) return false;
+        dragId = card.dataset.task;
+        dragged = card;
+        dragging(true);
+        card.classList.add('ws-dragging');
+        return true;
+      },
+      onMove: at => over(at.clientX, at.clientY),
+      onEnd: at => {
+        const id = dragId;
+        const zone = zoneAt(at.clientX, at.clientY);
+        const target = zone && before(zone, at.clientY);
+        end();
+        if (id && zone) ctl.onDrop(id, zone.dataset.drop, target?.dataset.task || null).catch(fail);
+      },
+      onCancel: end,
+    });
   });
-  doc.addEventListener('drop', ev => {
-    const zone = dragId && zoneOf(ev.target);
-    if (!zone) return;
-    ev.preventDefault();
-    const id = dragId;
-    const card = before(zone, ev.clientY);
-    end();
-    ctl.onDrop(id, zone.dataset.drop, card?.dataset.task || null).catch(fail);
-  });
-  doc.addEventListener('dragend', end);
 }
