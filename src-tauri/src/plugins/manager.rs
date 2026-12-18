@@ -187,6 +187,17 @@ fn ask_error(e: HostError) -> AskError {
     }
 }
 
+/// A retirement's pause on one plugin's scripts, ended when dropped.
+struct ScriptPauseGuard(Option<(Arc<PluginManager>, String, u64)>);
+
+impl Drop for ScriptPauseGuard {
+    fn drop(&mut self) {
+        if let Some((manager, id, token)) = self.0.take() {
+            manager.resume_plugin_scripts(&id, token);
+        }
+    }
+}
+
 /// What a loaded plugin was loaded from: a change to any of it reloads the plugin.
 #[derive(Debug, Clone, PartialEq)]
 struct LoadedFrom {
@@ -363,6 +374,37 @@ impl PluginManager {
     /// Releases a retirement operation's pause token on plugin `id`.
     pub fn resume_plugin_scripts(&self, id: &str, token: u64) {
         self.services.scripts.resume_plugin(id, token);
+    }
+
+    /// Runs a change to what is installed (`work`) on the blocking pool. `work` gets a
+    /// `before_retire(id)` that closes plugin `id`'s scripts before its files or data are
+    /// replaced or deleted. When the change succeeded after such a pause, the retiring generation
+    /// is unloaded (`reload`) before the pause ends, so its worker can't start a script in
+    /// between; then the plugins are reloaded as for any registry change.
+    pub async fn run_replacing<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&mut dyn FnMut(&str)) -> crate::workspace::models::Result<T> + Send + 'static,
+    ) -> crate::workspace::models::Result<T> {
+        let manager = self.clone();
+        let (res, pause) = crate::storage::commands::blocking(move || {
+            let mut pause = ScriptPauseGuard(None);
+            let res = work(&mut |id: &str| {
+                let token = manager.pause_plugin_scripts(id);
+                pause.0 = Some((manager.clone(), id.to_string(), token));
+            });
+            (res, pause)
+        })
+        .await?;
+        if res.is_ok() {
+            if pause.0.is_some() {
+                self.reload().await;
+            }
+            drop(pause);
+            self.on_registry_change();
+        } else {
+            drop(pause);
+        }
+        res
     }
 
     async fn unload(&self, id: &str) {
@@ -1104,6 +1146,7 @@ mod tests {
     use crate::ai::fake::FakeRunner;
     use crate::plugins::registry::Source;
     use crate::plugins::services::testing::{FakeGh, Picked};
+    use crate::plugins::testkit;
     use crate::workspace::test_core;
 
     pub struct Setup {
@@ -1183,6 +1226,41 @@ mod tests {
             })
             .unwrap();
         }
+    }
+
+    /// A folder marketplace `local` at `dir` offering plugin `pkg` at `version`.
+    fn offer_p(dir: &std::path::Path, version: &str) {
+        let _ = testkit::upstream(dir, "local", &[testkit::manifest("pkg", version)], "x");
+    }
+
+    /// Settings' update through the manager: the retiring generation is unloaded before its
+    /// scripts are let go, and the new one is loaded when the call returns.
+    #[tokio::test]
+    async fn run_replacing_updates_loaded_plugin_and_reloads_before_resume() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let paths = s.manager.paths.clone();
+        let up = tempfile::tempdir().unwrap();
+        let dir = up.path().join("m");
+        offer_p(&dir, "1.0.0");
+        crate::plugins::market::add(&paths, &testkit::NoGit, dir.to_str().unwrap()).unwrap();
+        testkit::install_from(&paths, "local", "pkg");
+        s.manager.reload().await;
+        assert_eq!(lock(&s.manager.loaded)["pkg"].version, "1.0.0");
+
+        offer_p(&dir, "1.1.0");
+        let work_paths = paths.clone();
+        let out = s
+            .manager
+            .run_replacing(move |before_retire| {
+                crate::plugins::install::update_with(&work_paths, "pkg", None, || {
+                    before_retire("pkg")
+                })
+            })
+            .await
+            .unwrap();
+        assert!(matches!(out, crate::plugins::install::Outcome::Installed(ref id) if id == "pkg"));
+        assert_eq!(lock(&s.manager.loaded)["pkg"].version, "1.1.0");
+        assert!(!paths.installed().join("pkg/1.0.0").exists());
     }
 
     const PING: &str = r#"
