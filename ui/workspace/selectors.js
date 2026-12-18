@@ -24,7 +24,9 @@ export const laneLabel = lane => LANES.find(([key]) => key === lane)?.[1] || 'In
  * rows (the conversation view still shows them), and a thread whose newest message is yours
  * (`threadAnswered`, set by native's projection) leaves the open lanes until someone writes again.
  * With `waiting`, a thread you track as Waiting stays: your reply is what it waits on (the Inbox
- * page's Waiting tab passes it; Today, the counts and the menu bar don't).
+ * page's Waiting tab passes it; Today, the counts and the menu bar don't). A `trackedHidden` row
+ * (its flow switched off, done over a week, or quiet) hides only the tracking: it is listed as an
+ * untracked row, in today's lane.
  */
 export function visibleMessages(s, { archived = false, snoozed = false, waiting = false } = {}) {
   const now = Date.now() / 1000;
@@ -33,8 +35,10 @@ export function visibleMessages(s, { archived = false, snoozed = false, waiting 
     .filter(r => {
       const d = r.data;
       // The last row of a tracked item stays whoever wrote it: its stage, not who spoke last, decides the lane.
-      const last = !!d.trackedItemId && lastRows.get(d.trackedItemId) === r;
-      return !d.deleted && !d.trackedHidden
+      const last = !!d.trackedItemId && !d.trackedHidden && lastRows.get(d.trackedItemId) === r;
+      // A done item's last row leaves the lanes (Done, when archived, still lists it).
+      if (last && d.trackedKind === 'done' && !archived) return false;
+      return !d.deleted
         && (last || !d.isMine)
         && (archived ? d.lifecycle === 'archived' : d.lifecycle !== 'archived' && (!d.threadAnswered || last || (waiting && d.lane === 'waiting')))
         && (snoozed || !(d.snoozedUntil > now));
@@ -124,7 +128,7 @@ export function collapseChats(messages) {
  * behind a newer reply in the same chat.
  */
 export function attentionMessages(s) {
-  const all = visibleMessages(s).filter(m => !m.data.trackedItemId);
+  const all = visibleMessages(s).filter(m => !m.data.trackedItemId || m.data.trackedHidden);
   const critical = collapseChats(all.filter(m => m.data.lane === 'critical' && !m.data.acknowledgedAt)).items;
   const taken = new Set(critical.map(messageKey));
   const replies = collapseChats(all.filter(m => m.data.lane === 'reply' && !taken.has(messageKey(m)))).items;

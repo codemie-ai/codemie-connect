@@ -1,5 +1,5 @@
 {
-  "_comment": "Records that the Inbox needs-you count must agree on: attentionMessages (ui/workspace/selectors.js) and inbox::attention_count (src-tauri). Counted: critical-open, reply-mail, reply-snooze-ended, chat-a, chat-b (its critical), chat:empty-e, chat:empty-f. Not counted: your own messages (isMine) and threads you answered last (threadAnswered). Tracked rows (trackedItemId set) count by trackedKind, once per trackedItemId, ignoring isMine, threadAnswered and acknowledgedAt; trackedHidden rows never count. Counted: mail:conv-t1 (a manual needs-us stage after your own reply, once), mail:conv-t3 (an acknowledged tracked-critical row while its stage needs you). Not counted: chat:chat-t2 (Inbox Done on a needs-us item: its stage is done).",
+  "_comment": "Records that the Inbox needs-you count must agree on: attentionMessages (ui/workspace/selectors.js) and inbox::attention_count (src-tauri). Counted: critical-open, reply-mail, reply-snooze-ended, chat-a, chat-b (its critical), chat:empty-e, chat:empty-f. Not counted: your own messages (isMine) and threads you answered last (threadAnswered). Tracked rows (trackedItemId set) count by trackedKind, once per trackedItemId, ignoring isMine, threadAnswered and acknowledgedAt; A trackedHidden row (its flow switched off, done over a week, or quiet) counts as an untracked row by its lane. Counted: mail:conv-t1 (a manual needs-us stage after your own reply, once), mail:conv-t3 (an acknowledged tracked-critical row while its stage needs you). Not counted: chat:chat-t2 (Inbox Done on a needs-us item: its stage is done). Counted: tracked-off-inbound (a new reply in a switched-off flow's conversation, as untracked). Not counted: tracked-off-mine (your own message), tracked-off-fyi (FYI lane).",
   "records": [
     {
       "id": "critical-open",
@@ -435,7 +435,71 @@
         "trackedStage": "needs",
         "trackedKind": "needs_us"
       }
+    },
+    {
+      "id": "tracked-off-inbound",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:tracked-off-inbound",
+      "revision": "rev-tracked-off-inbound",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "at": 126,
+        "text": "Budget update",
+        "conversationId": "conv-t4",
+        "trackedItemId": "mail:conv-t4",
+        "trackedFlow": "flow-off",
+        "trackedStage": "wait",
+        "trackedKind": "waiting",
+        "trackedHidden": true,
+        "lane": "reply"
+      }
+    },
+    {
+      "id": "tracked-off-mine",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:tracked-off-mine",
+      "revision": "rev-tracked-off-mine",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "at": 125,
+        "text": "Budget update",
+        "conversationId": "conv-t4",
+        "trackedItemId": "mail:conv-t4",
+        "trackedFlow": "flow-off",
+        "trackedStage": "wait",
+        "trackedKind": "waiting",
+        "trackedHidden": true,
+        "lane": "fyi",
+        "isMine": true
+      }
+    },
+    {
+      "id": "tracked-off-fyi",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:tracked-off-fyi",
+      "revision": "rev-tracked-off-fyi",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "at": 124,
+        "text": "Budget update",
+        "conversationId": "conv-t5",
+        "trackedItemId": "mail:conv-t5",
+        "trackedFlow": "flow-off",
+        "trackedStage": "wait",
+        "trackedKind": "waiting",
+        "trackedHidden": true,
+        "lane": "fyi"
+      }
     }
   ],
-  "expected": 9
+  "expected": 10
 }

@@ -468,13 +468,21 @@ pub fn project_in_memory(
             )
         };
         // A tracked conversation: only the row of the item's latest message takes the stage's
-        // lane, unless an Inbox decision on it is newer than the item's opening and manual move.
+        // lane, unless the user chose its lane (a lane move or Done) after the item's opening and
+        // manual move. Acknowledge and snooze choose no lane. A decision saved before `laneAt`
+        // was recorded counts from its last write when it holds a lane or is done.
         let item = tracked.get(conversation_key(r).as_str());
         let stage_lane = item.and_then(|(item, flow, cur)| {
             if cur.hidden || r.id != item.last_source_id {
                 return None;
             }
-            let decided_at = decision.and_then(|d| d["decisionAt"].as_i64());
+            let decided_at = decision.and_then(|d| {
+                d["laneAt"].as_i64().or_else(|| {
+                    (d["lane"].is_string() || d["lifecycle"] == "archived")
+                        .then(|| d["decisionAt"].as_i64())
+                        .flatten()
+                })
+            });
             if decided_at
                 .is_some_and(|at| at > item.opened_at && at > item.manual_at.unwrap_or(i64::MIN))
             {
@@ -593,8 +601,9 @@ pub fn raises_alerts(m: &Record) -> bool {
 /// replies, one per Teams chat, a chat with a critical message counted once. Your own messages
 /// and threads you answered last never count. `messages` must be projected already (`data.lane`
 /// and `data.threadAnswered` set). A tracked row (`trackedItemId`) counts by its stage kind,
-/// once per item, whatever `isMine`, `threadAnswered` and `acknowledgedAt` say; a
-/// `trackedHidden` row never counts.
+/// once per item, whatever `isMine`, `threadAnswered` and `acknowledgedAt` say. A
+/// `trackedHidden` row (its flow switched off, done over a week, or quiet) hides only the
+/// tracking: it counts as an untracked row, by its lane.
 pub fn attention_count(messages: &[Record], now: i64) -> u32 {
     // JavaScript truthiness, as the window reads these fields.
     fn truthy(v: &Value) -> bool {
@@ -627,11 +636,12 @@ pub fn attention_count(messages: &[Record], now: i64) -> u32 {
                 .as_f64()
                 .is_some_and(|until| until > now as f64)
     };
-    let is_tracked = |m: &Record| truthy(&m.data["trackedItemId"]);
+    let is_tracked =
+        |m: &Record| truthy(&m.data["trackedItemId"]) && !truthy(&m.data["trackedHidden"]);
     let tracked: HashSet<&str> = messages
         .iter()
         .filter(listed)
-        .filter(|m| is_tracked(m) && !truthy(&m.data["trackedHidden"]))
+        .filter(|m| is_tracked(m))
         .filter(|m| m.data["trackedKind"] == "needs_us")
         .filter_map(|m| m.data["trackedItemId"].as_str())
         .collect();
@@ -1235,6 +1245,28 @@ mod tests {
     }
 
     #[test]
+    fn acknowledge_or_snooze_keeps_the_stage_lane() {
+        let mut acked = decision("c", "", 300);
+        acked.data = json!({"lane": null, "lifecycle": "open", "acknowledgedAt": 300});
+        let mut moved = decision("d", "fyi", 300);
+        moved.data["laneAt"] = 300.into();
+        let rows = project_tracked(
+            &[
+                flow_record(true, false),
+                item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+                item_record("conn-1", "mail:conv-2", "needs", "d", json!({})),
+            ],
+            &[
+                ("c", "conv-1", 120, false, "Thanks"),
+                ("d", "conv-2", 120, false, "Thanks"),
+            ],
+            vec![acked, moved],
+        );
+        assert_eq!(row(&rows, "c")["lane"], "reply", "no lane was chosen");
+        assert_eq!(row(&rows, "d")["lane"], "fyi", "a lane move wins");
+    }
+
+    #[test]
     fn other_connection_items_ignored() {
         let rows = project_tracked(
             &[
@@ -1272,7 +1304,7 @@ mod tests {
     }
 
     #[test]
-    fn hidden_item_row_has_no_lane_and_no_count() {
+    fn hidden_item_row_counts_as_untracked() {
         let rows = project_tracked(
             &[
                 flow_record(false, false),
@@ -1285,7 +1317,11 @@ mod tests {
         assert_eq!(d["trackedHidden"], true);
         assert!(d.get("trackedQuiet").is_none());
         assert_eq!(d["lane"], "reply", "no stage lane: today's chain");
-        assert_eq!(attention_count(&rows, NOW), 0, "a hidden row never counts");
+        assert_eq!(
+            attention_count(&rows, NOW),
+            1,
+            "a switched-off flow hides only its tracking: the reply counts as untracked"
+        );
     }
 
     #[test]

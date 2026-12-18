@@ -41,12 +41,16 @@ fn load_automations(r: &Repository) -> Result<Vec<(Record, Automation)>> {
 /// conversation moves its item, in `(at, id)` order, whether or not it passes the trigger's
 /// filters; a conversation no flow owns is opened by the first message a tracking flow's
 /// trigger takes (ties: name, then id). Outside the cooldown, the hourly cap and Claude.
+/// A mail is classified on its own text when it was read (`Core::read_tracked_mail_texts`), else
+/// on its preview. Returns the tracked conversations whose new messages were all
+/// acknowledgements: no event, so no run either (spec Approach 3).
 fn track_round(
     r: &mut Repository,
     conn: &str,
     flows: &[Automation],
     batch: &EventBatch<'_>,
-) -> Result<()> {
+) -> Result<HashSet<String>> {
+    let mut acks = HashSet::new();
     let mut items: std::collections::HashMap<String, TrackedItem> =
         tracked::list_tracked(r, conn, PERSONAL)
             .into_iter()
@@ -64,12 +68,35 @@ fn track_round(
         } else {
             m.conversation.clone()
         };
-        by_conversation.entry(key).or_default().push(m.clone());
+        let mut m = m.clone();
+        if m.channel == "mail" {
+            if let Some(text) = r
+                .record("message", &m.id, Some(conn), None)
+                .ok()
+                .and_then(|rec| crate::workspace::message_text::stored(r, &rec))
+            {
+                m.text = crate::workspace::message_text::for_ai(&text);
+            }
+        }
+        by_conversation.entry(key).or_default().push(m);
     }
     for (key, mut msgs) in by_conversation {
         msgs.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
         let (mut item, opened) = match items.remove(&key) {
-            Some(i) => (i, false),
+            Some(i) => {
+                let fresh: Vec<&MessageIn> = msgs
+                    .iter()
+                    .filter(|m| m.at >= i.last_message_at && m.id != i.last_source_id)
+                    .collect();
+                if !fresh.is_empty()
+                    && fresh
+                        .iter()
+                        .all(|m| crate::workspace::twin::triage::is_pure_ack(&tracked::own_text(m)))
+                {
+                    acks.insert(key.clone());
+                }
+                (i, false)
+            }
             None => {
                 let first = msgs.iter().find_map(|m| {
                     let matched: Vec<&Automation> = openers
@@ -100,7 +127,7 @@ fn track_round(
             tracked::save_tracked(r, conn, PERSONAL, &item)?;
         }
     }
-    Ok(())
+    Ok(acks)
 }
 
 /// The conversations whose tracked item is not in a needs-us stage now: a tracking flow starts
@@ -803,8 +830,9 @@ impl Core {
                             ..EventBatch::default()
                         };
                         // Items move first; then only conversations still needing us may run.
-                        track_round(&mut r, &c.id, &flows, &batch)?;
-                        let skip = tracked_skip(&r, &c.id, now())?;
+                        let acks = track_round(&mut r, &c.id, &flows, &batch)?;
+                        let mut skip = tracked_skip(&r, &c.id, now())?;
+                        skip.extend(acks);
                         batch.skip_conversations = Some(&skip);
                         for (aid, source) in
                             match_event_batch(&automations, &batch, &mut state, now())
@@ -881,6 +909,97 @@ impl Core {
         Ok(())
     }
 
+    /// Undo of an Inbox Done on a tracked conversation: the manual done stage it set goes
+    /// (`tracked::undo_manual_done`). Nothing when no flow tracks it.
+    pub(in crate::workspace) fn tracked_inbox_undo_done(
+        &self,
+        conn: &str,
+        key: &str,
+    ) -> Result<()> {
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = self.repo()?;
+        let Some(mut item) = tracked::list_tracked(&r, conn, PERSONAL)
+            .into_iter()
+            .find(|i| i.conversation_key == key)
+        else {
+            return Ok(());
+        };
+        let Ok(flow) = stored(&r, &item.automation_id) else {
+            return Ok(());
+        };
+        if tracked::undo_manual_done(&mut item, &flow, now()) {
+            tracked::save_tracked(&mut r, conn, PERSONAL, &item)?;
+        }
+        Ok(())
+    }
+
+    /// Before a sync round's automations (`automations_after_sync`): reads the own text
+    /// (`message_text`) of each new mail in a tracked conversation, outside the round's locks,
+    /// so the tracking pass classifies what the sender wrote and not the 255-character preview.
+    /// A mail that cannot be read is classified on its preview.
+    pub(in crate::workspace) async fn read_tracked_mail_texts(&self) {
+        let wanted = match self.new_tracked_mail() {
+            Ok(Some(wanted)) => wanted,
+            Ok(None) => return,
+            Err(e) => {
+                log::warn!("automations: tracked mail not listed ({})", e.code);
+                return;
+            }
+        };
+        let (c, mails) = wanted;
+        for m in &mails {
+            if let Err(e) = self.message_full_text(&c, m).await {
+                log::warn!("automations: tracked mail text unavailable ({})", e.code);
+            }
+        }
+    }
+
+    /// The account and the mail of tracked conversations that the next round will see as new.
+    fn new_tracked_mail(&self) -> Result<Option<(Connection, Vec<Record>)>> {
+        if !workspace_id_active(PERSONAL) {
+            return Ok(None);
+        }
+        let r = self.repo()?;
+        let Some(c) = r
+            .settings()?
+            .active_connection
+            .and_then(|id| r.connection(&id).ok())
+            .filter(|c| c.status == "connected")
+        else {
+            return Ok(None);
+        };
+        let keys: HashSet<String> = tracked::list_tracked(&r, &c.id, PERSONAL)
+            .into_iter()
+            .map(|i| i.conversation_key)
+            .collect();
+        if keys.is_empty() {
+            return Ok(None);
+        }
+        let state = load_state(&r, &r.jobs()?);
+        if !state.initialized || state.connection_id.as_deref() != Some(c.id.as_str()) {
+            return Ok(None);
+        }
+        let seen: HashSet<&String> = state.seen_messages.iter().collect();
+        let added: Vec<String> = r
+            .provider_message_flags(&c.id)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| !seen.contains(id))
+            .collect();
+        if added.is_empty() {
+            return Ok(None);
+        }
+        let mails: Vec<Record> = r
+            .provider_records_by_ids(&c.id, "message", &added)?
+            .into_iter()
+            .filter(|m| {
+                m.data["channel"] == "mail"
+                    && keys.contains(&crate::workspace::prompts::conversation_key(m))
+            })
+            .collect();
+        Ok((!mails.is_empty()).then_some((c, mails)))
+    }
+
     /// `automation_save`, `automation_delete`, `automation_toggle` `automation_run_now` and `tracked_move`.
     pub(in crate::workspace) fn automation_op(&self, req: &Request) -> Result<Value> {
         // Same order as the background rounds (state lock, then the repository).
@@ -940,8 +1059,12 @@ impl Core {
                 });
                 let record = automation_record(&a)?;
                 r.save_automation(&record, card.as_ref())?;
-                if previous.is_some() && a.track.is_none() {
-                    tracked::delete_for_flow(&mut r, &a.id)?;
+                if previous.is_some() {
+                    if a.track.is_none() {
+                        tracked::delete_for_flow(&mut r, &a.id)?;
+                    } else {
+                        tracked::reconcile_for_flow(&mut r, &a, now())?;
+                    }
                 }
                 if sends_changed {
                     bump_send_revision(&mut r, PERSONAL)?;
@@ -1021,6 +1144,9 @@ impl Core {
             Operation::AutomationRunNow => {
                 let aid = required(&req.data, "id", 200)?;
                 let a = stored(&r, aid)?;
+                if !a.runs_claude() {
+                    return Err(invalid("This flow only tracks; there is nothing to run."));
+                }
                 let running = r.jobs()?.into_iter().any(|j| {
                     j.kind == "automation_run"
                         && matches!(j.state.as_str(), "queued" | "running")
@@ -1830,6 +1956,204 @@ mod engine_tests {
         .await
         .unwrap();
         assert_eq!(items(&core).len(), 1, "hidden, not deleted");
+    }
+
+    #[tokio::test]
+    async fn their_acknowledgement_on_needs_us_item_queues_no_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_tracked_flow(&core).await;
+        core.automations_after_sync().unwrap();
+        put_item(&core, "mail:c-x", "needs");
+        let mut thanks = in_conversation(fresh_mail("ack"), "c-x", now());
+        thanks.data["text"] = "Thanks!".into();
+        core.repo().unwrap().put_record(&thanks).unwrap();
+        core.automations_after_sync().unwrap();
+        assert!(jobs_of(&core).is_empty(), "an acknowledgement is no event");
+        assert_eq!(items(&core)[0].stage_id, "needs");
+        // A real message in the same conversation still runs.
+        core.repo()
+            .unwrap()
+            .put_record(&in_conversation(fresh_mail("q"), "c-x", now() + 1))
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        let keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        assert_eq!(keys, ["automation:auto-event:event:q"]);
+    }
+
+    #[tokio::test]
+    async fn closing_phrase_past_the_preview_is_read_from_the_own_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_tracked_flow(&core).await;
+        core.automations_after_sync().unwrap();
+        put_item(&core, "mail:c-x", "needs");
+        let mut mine = in_conversation(mail("r1", "taylor@epam.com", true), "c-x", now());
+        mine.data["text"] = "Thanks for the numbers, I went through each line".into();
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&mine).unwrap();
+            crate::workspace::message_text::store(
+                &mut r,
+                &mine,
+                "Thanks for the numbers, I went through each line.\n\nBudget set for Q3.",
+            )
+            .unwrap();
+        }
+        core.automations_after_sync().unwrap();
+        assert_eq!(items(&core)[0].stage_id, "set", "the closing phrase counts");
+    }
+
+    #[tokio::test]
+    async fn removing_a_stage_puts_its_items_back_in_a_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_tracked_flow(&core).await;
+        put_item(&core, "mail:c-x", "wait");
+        put_item(&core, "mail:c-y", "needs");
+        tracked_move(&core, json!({"itemId": "mail:c-y", "stageId": "wait"}))
+            .await
+            .unwrap();
+        let mut a = event_json();
+        a["track"] = track_json();
+        a["track"]["stages"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|s| s["id"] != "wait");
+        core.request(mutation(&core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+        let mut now_items = items(&core);
+        now_items.sort_by(|a, b| a.conversation_key.cmp(&b.conversation_key));
+        assert_eq!(now_items[0].stage_id, "needs", "the removed stage's item");
+        assert_eq!(now_items[0].done_at, None);
+        assert_eq!(now_items[1].stage_id, "needs");
+        assert_eq!(
+            now_items[1].manual_stage_id, None,
+            "the manual stage is gone too"
+        );
+        assert!(tracked_skip(&core.repo().unwrap(), "acct", now())
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn run_now_refuses_a_track_only_flow() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let mut a = event_json();
+        a["prompt"] = "".into();
+        a["deliver"] = json!({});
+        a["track"] = track_json();
+        core.request(mutation(&core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+        let err = core
+            .request(mutation(
+                &core,
+                Operation::AutomationRunNow,
+                json!({"id": "auto-event"}),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "validation");
+        assert!(jobs_of(&core).is_empty());
+    }
+
+    #[tokio::test]
+    async fn unanswered_tick_skips_a_waiting_tracked_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let mut a = event_json();
+        a["trigger"]["unansweredMins"] = 30.into();
+        a["track"] = track_json();
+        core.request(mutation(&core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+        let t0 = now() - 31 * 60;
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&in_conversation(fresh_mail("w"), "c-w", t0))
+                .unwrap();
+            r.put_record(&in_conversation(fresh_mail("n"), "c-n", t0))
+                .unwrap();
+        }
+        put_item(&core, "mail:c-w", "wait");
+        put_item(&core, "mail:c-n", "needs");
+        core.automations_round_at(now(), t0 - 60).unwrap();
+        assert_eq!(
+            keys_of(&core, "automation:auto-event:"),
+            vec!["automation:auto-event:event:n".to_string()],
+            "only the conversation that needs us"
+        );
+    }
+
+    #[tokio::test]
+    async fn tracked_critical_row_starts_no_critical_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let mut tracking = event_json();
+        tracking["track"] = track_json();
+        tracking["track"]["critical"] = true.into();
+        core.request(mutation(&core, Operation::AutomationSave, tracking))
+            .await
+            .unwrap();
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            json!({"id":"auto-crit","name":"Critical triage","enabled":true,
+                "trigger":{"kind":"event","event":"critical","unansweredMins":30},
+                "prompt":"Triage this.","deliver":{"notify":true}}),
+        ))
+        .await
+        .unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "rule-1".into(),
+                kind: "rule".into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: "v1".into(),
+                updated_at: 1,
+                data: json!({"enabled":true,"lane":"critical","keyword":"outage"}),
+            })
+            .unwrap();
+        let t0 = now() - 31 * 60;
+        {
+            let mut r = core.repo().unwrap();
+            for (id, conv) in [("tracked", "c-t"), ("plain", "c-p")] {
+                let mut m = in_conversation(mail(id, "ops@other.com", false), conv, t0);
+                m.data["text"] = "Production outage in progress".into();
+                r.put_record(&m).unwrap();
+            }
+        }
+        let t = now();
+        let item = super::super::tracked::TrackedItem {
+            automation_id: "auto-event".into(),
+            conversation_key: "mail:c-t".into(),
+            stage_id: "needs".into(),
+            stage_since: t0,
+            opened_at: t0 - 1,
+            last_message_at: t,
+            last_source_id: "tracked".into(),
+            ..Default::default()
+        };
+        super::super::tracked::save_tracked(&mut core.repo().unwrap(), "acct", "personal", &item)
+            .unwrap();
+        core.automations_round_at(t, t0 - 60).unwrap();
+        assert_eq!(
+            keys_of(&core, "automation:auto-crit:"),
+            vec!["automation:auto-crit:event:plain".to_string()],
+            "a tracked-critical row is display only"
+        );
     }
 
     #[tokio::test]

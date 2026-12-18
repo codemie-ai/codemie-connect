@@ -81,14 +81,14 @@ pub struct Track {
 impl Track {
     /// The stage `event` moves an item to. Callers hold a validated track (`validate`), which
     /// always has a needs-us and a done stage. Unset: their reply and an acknowledgement go to
-    /// the first needs-us stage, my reply and an our-side reply to the first waiting stage (the
-    /// first done stage when there is none), a closing phrase to the first done stage.
+    /// the first needs-us stage, my reply to the first waiting stage (the first done stage when
+    /// there is none), an our-side reply and a closing phrase to the first done stage.
     pub fn target(&self, event: Event) -> &Stage {
         use StageKind::*;
         let (set, prefer): (&Option<String>, &[StageKind]) = match event {
             Event::Theirs | Event::Ack => (&self.on_their_reply, &[NeedsUs]),
             Event::Mine => (&self.on_my_reply, &[Waiting, Done]),
-            Event::OurSide => (&self.on_our_side_reply, &[Waiting, Done]),
+            Event::OurSide => (&self.on_our_side_reply, &[Done]),
             Event::Closing => (&self.on_closing_phrase, &[Done]),
         };
         set.as_deref()
@@ -368,6 +368,67 @@ pub fn set_manual_first(
         .and_then(|t| t.stages.iter().find(|s| s.kind == kind))
         .map(|s| s.id.clone());
     id.is_some_and(|id| set_manual(item, flow, &id, now))
+}
+
+/// Undoes an Inbox Done (`set_manual_first` into a done stage): the manual done stage goes and
+/// the item shows its flow's stage again, `manual_at` marking the undo. `false` when the item's
+/// manual stage is not a done stage of `flow`.
+pub fn undo_manual_done(item: &mut TrackedItem, flow: &Automation, now: i64) -> bool {
+    let Some(track) = &flow.track else {
+        return false;
+    };
+    let manual_done = item
+        .manual_stage_id
+        .as_deref()
+        .is_some_and(|id| kind_of(track, id) == Some(StageKind::Done));
+    if !manual_done {
+        return false;
+    }
+    item.manual_stage_id = None;
+    item.manual_at = Some(now);
+    if kind_of(track, &item.stage_id) != Some(StageKind::Done) {
+        item.done_at = None;
+    }
+    true
+}
+
+/// After `flow` was saved with its Track block: an item whose stage (or manual stage) the flow
+/// no longer has goes back to the stage their reply leads to, rather than reading as done.
+pub fn reconcile_for_flow(repo: &mut Repository, flow: &Automation, now: i64) -> Result<()> {
+    let Some(track) = &flow.track else {
+        return Ok(());
+    };
+    for r in repo.records_of_kind(KIND)? {
+        let Some(mut item) = read_item(&r).filter(|i| i.automation_id == flow.id) else {
+            continue;
+        };
+        let (Some(conn), Some(ws)) = (&r.connection_id, &r.workspace_id) else {
+            continue;
+        };
+        let mut changed = false;
+        if kind_of(track, &item.stage_id).is_none() {
+            item.stage_id = track.target(Event::Theirs).id.clone();
+            item.stage_since = now;
+            changed = true;
+        }
+        if item
+            .manual_stage_id
+            .as_deref()
+            .is_some_and(|id| kind_of(track, id).is_none())
+        {
+            item.manual_stage_id = None;
+            changed = true;
+        }
+        if !changed {
+            continue;
+        }
+        let shown = item.manual_stage_id.as_deref().unwrap_or(&item.stage_id);
+        if kind_of(track, shown) != Some(StageKind::Done) {
+            item.done_at = None;
+        }
+        save_tracked(repo, conn, ws, &item)?;
+    }
+    Ok(())
 }
 
 /// Deletes every item `flow_id` owns (the flow was deleted or lost its Track block).

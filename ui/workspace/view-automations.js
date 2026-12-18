@@ -1127,7 +1127,7 @@ function automationRow(s, rec, highlight = false) {
     </div>
     <div class="ws-auto-last" aria-label="Last run">${last}</div>
     <div class="ws-auto-actions">
-      ${button('Run now', { action: 'automation-run', iconName: 'play', disabled: !!job, title: job ? 'This workflow is running' : 'Run it once now', attrs: { 'data-id': a.id } })}
+      ${tracksOnly(a) ? '' : button('Run now', { action: 'automation-run', iconName: 'play', disabled: !!job, title: job ? 'This workflow is running' : 'Run it once now', attrs: { 'data-id': a.id } })}
       <details class="ws-menu ws-menu-right" data-menu="automation-${e(a.id)}"><summary class="ws-btn ws-btn-ghost ws-btn-icon" aria-label="More for ${e(a.name)}" title="More">${icon('dots')}</summary><div class="ws-menu-panel">
         ${menuItem('automation-edit', 'edit', 'Edit')}
         ${menuItem('automation-duplicate', 'copy', 'Duplicate')}
@@ -1606,6 +1606,9 @@ function trackFromForm(form) {
 export const runsClaude = d => !!String(d.prompt || '').trim() || (Array.isArray(d.outcomes) && d.outcomes.length > 0)
   || !!(d.deliver?.report || d.deliver?.today || d.deliver?.notify || d.deliver?.createTasks || d.deliver?.stageVaultNote)
   || (d.reply && d.reply !== 'off');
+
+/** A saved workflow that only tracks and marks: nothing to run, so no Run now (native refuses it). */
+const tracksOnly = a => !!a.track && !runsClaude(a) && !a.deliver?.draftReply && !a.deliver?.writeReplyMode && !a.deliver?.postTarget;
 
 /** A copy of a saved automation that stays off until it is turned on. */
 export function duplicateDraft(rec) {

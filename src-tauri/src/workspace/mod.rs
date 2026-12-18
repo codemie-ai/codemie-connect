@@ -1320,6 +1320,7 @@ impl Core {
                 // Plugins hear once per round which sources changed.
                 self.after_sync_round(started);
                 // New messages may start automations or Reply Twin settling; a failure here must not fail the sync.
+                self.read_tracked_mail_texts().await;
                 if let Err(e) = self.automations_after_sync() {
                     eprintln!("automations: matching new messages failed: {}", e.message);
                 }
@@ -2268,7 +2269,7 @@ impl Core {
                 if !["critical", "reply", "waiting", "fyi", "low", "decisions"].contains(&lane) {
                     return Err(WorkspaceError::new("validation", "Unknown Inbox lane."));
                 }
-                if source.data["lane"] == "critical"
+                if inbox::raises_alerts(&source)
                     && lane != "critical"
                     && req.data["acknowledge"].as_bool() != Some(true)
                 {
@@ -2278,13 +2279,18 @@ impl Core {
                     ));
                 }
                 data["lane"] = lane.into();
+                // When the user last chose where it goes: only that outranks a tracked stage.
+                data["laneAt"] = now().into();
                 data["waitingSince"] = if lane == "waiting" {
                     now().into()
                 } else {
                     Value::Null
                 };
             }
-            "archive" => data["lifecycle"] = "archived".into(),
+            "archive" => {
+                data["lifecycle"] = "archived".into();
+                data["laneAt"] = now().into();
+            }
             "restore" => data["lifecycle"] = "open".into(),
             "snooze" => {
                 let until = req.data["until"].as_i64().unwrap_or(0);
@@ -2295,7 +2301,7 @@ impl Core {
                     ));
                 }
                 data["snoozedUntil"] = until.into();
-                if source.data["lane"] == "critical" {
+                if inbox::raises_alerts(&source) {
                     if req.data["confirmGlobal"].as_bool() != Some(true) {
                         return Err(WorkspaceError::new("review_required","Critical snooze pauses this incident across workspaces. Confirm the global pause."));
                     }
@@ -2348,6 +2354,8 @@ impl Core {
         };
         if let Some(kind) = tracked_kind {
             self.tracked_inbox_move(&c.id, &thread, kind)?;
+        } else if action == "restore" {
+            self.tracked_inbox_undo_done(&c.id, &thread)?;
         }
         if action == "acknowledge" || req.data["acknowledge"].as_bool() == Some(true) {
             self.acknowledge_incident(&c.id, source.data["incidentId"].as_str().unwrap_or(rid))?;
@@ -2402,6 +2410,8 @@ impl Core {
         let (mut changed, mut skipped, mut writes) = (Vec::new(), Vec::new(), Vec::new());
         // Every id the request has written, so a thread asked for twice is written once.
         let mut done = std::collections::HashSet::new();
+        // The conversations it marks done or brings back, for their tracked items.
+        let mut threads = std::collections::BTreeSet::new();
         for rid in ids_in_order {
             let Some(source) = messages.get(rid) else {
                 skipped.push(json!({"id":rid,"code":"not_found"}));
@@ -2411,6 +2421,11 @@ impl Core {
                 skipped.push(json!({"id":rid,"code":e.code}));
                 continue;
             }
+            if lifecycle == "archived" && inbox::raises_alerts(source) {
+                skipped.push(json!({"id":rid,"code":"review_required"}));
+                continue;
+            }
+            threads.insert(prompts::conversation_key(source));
             if !done.contains(rid) {
                 let mut data = decisions.get(rid).map(|r| r.data.clone()).unwrap_or_else(
                     || json!({"lane":null,"lifecycle":"open","snoozedUntil":null,"sourceRevision":source.revision}),
@@ -2419,6 +2434,9 @@ impl Core {
                     skipped.push(json!({"id":rid,"code":"unchanged"}));
                 } else {
                     data["lifecycle"] = lifecycle.into();
+                    if lifecycle == "archived" {
+                        data["laneAt"] = now().into();
+                    }
                     writes.push(Record {
                         id: rid.into(),
                         kind: "decision".into(),
@@ -2444,6 +2462,15 @@ impl Core {
         if !writes.is_empty() {
             let incidents = archive_incidents(&items, &writes);
             repo.put_records_acknowledging(&writes, &c.id, &incidents, now())?;
+        }
+        // The tracked moves take the state lock before the repository.
+        drop(repo);
+        for thread in &threads {
+            if lifecycle == "archived" {
+                self.tracked_inbox_move(&c.id, thread, automations::StageKind::Done)?;
+            } else {
+                self.tracked_inbox_undo_done(&c.id, thread)?;
+            }
         }
         Ok(json!({"changed":changed,"skipped":skipped}))
     }
@@ -3686,6 +3713,7 @@ fn thread_lifecycle(
                 && inbox::thread_key(m) == thread
                 && inbox_source_check(m, c, w).is_ok()
                 && (m.data["lifecycle"] == "archived") != archive
+                && !(archive && keep_critical && inbox::raises_alerts(m))
         })
         .collect();
     siblings
@@ -5156,6 +5184,132 @@ mod tests {
         assert_eq!(data["stageId"], "needs", "the stored stage is untouched");
         // Today's decision writes are the same as before.
         assert_eq!(lifecycle(&core, "t-3").as_deref(), Some("archived"));
+    }
+
+    /// [`thread_core`] with flow `auto-t` tracking `conv-t` (its item in `needs`, last row `t-3`,
+    /// with a recent message so it is shown), the flow showing it as critical when `critical`.
+    /// `t-crit` is an ordinary message here: no decision makes it critical.
+    async fn tracked_thread_core(dir: &Path, critical: bool) -> Arc<Core> {
+        let core = thread_core(dir);
+        core.repo()
+            .unwrap()
+            .delete_record("decision", "t-crit", "acct", "personal")
+            .unwrap();
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            json!({"id":"auto-t","name":"Budget","enabled":true,
+                "trigger":{"kind":"event","event":"mail_from","senders":["@epam.com"]},
+                "prompt":"Draft.","ai":{},"deliver":{"today":true},
+                "track":{"critical": critical, "stages":[
+                    {"id":"needs","label":"Needs you","kind":"needs_us"},
+                    {"id":"wait","label":"Waiting","kind":"waiting"},
+                    {"id":"set","label":"Set","kind":"done"}]}}),
+        ))
+        .await
+        .unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "mail:conv-t".into(),
+                kind: "tracked_item".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: Some("personal".into()),
+                source: "tracked".into(),
+                revision: "1".into(),
+                updated_at: 1,
+                data: json!({"automationId":"auto-t","conversationKey":"mail:conv-t",
+                    "stageId":"needs","stageSince":1,"openedAt":1,"lastMessageAt":now(),
+                    "lastSourceId":"t-3","title":"Q3 budget","channel":"mail"}),
+            })
+            .unwrap();
+        core
+    }
+
+    fn tracked_conv_t(core: &Core) -> Value {
+        core.repo()
+            .unwrap()
+            .record(
+                "tracked_item",
+                "mail:conv-t",
+                Some("acct"),
+                Some("personal"),
+            )
+            .unwrap()
+            .data
+    }
+
+    #[tokio::test]
+    async fn undo_of_inbox_done_reopens_the_tracked_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = tracked_thread_core(dir.path(), false).await;
+        decide(&core, "t-3", "archive").await.unwrap();
+        assert_eq!(tracked_conv_t(&core)["manualStageId"], "set");
+        decide(&core, "t-3", "restore").await.unwrap();
+        let data = tracked_conv_t(&core);
+        assert!(data.get("manualStageId").is_none(), "{data}");
+        assert!(data.get("doneAt").is_none(), "{data}");
+        assert_eq!(data["stageId"], "needs");
+    }
+
+    #[tokio::test]
+    async fn mark_all_done_moves_the_tracked_item_and_undo_reopens_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = tracked_thread_core(dir.path(), false).await;
+        bulk(&core, &["t-3"], "archive").await.unwrap();
+        let data = tracked_conv_t(&core);
+        assert_eq!(data["manualStageId"], "set");
+        assert!(data["doneAt"].is_i64());
+        bulk(&core, &["t-3"], "restore").await.unwrap();
+        let data = tracked_conv_t(&core);
+        assert!(data.get("manualStageId").is_none(), "{data}");
+        assert!(data.get("doneAt").is_none(), "{data}");
+    }
+
+    #[tokio::test]
+    async fn a_tracked_critical_row_snoozes_moves_and_raises_no_incident() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = tracked_thread_core(dir.path(), true).await;
+        // conv-t's incident (`m-crit`, critical in another conversation, has its own).
+        let iid = graph::canonical_id("incident:acct:manual", "incident", "conv-t");
+        let incident = |core: &Core| {
+            core.repo()
+                .unwrap()
+                .record("incident", &iid, Some("acct"), None)
+                .is_ok()
+        };
+        core.refresh_incidents().unwrap();
+        assert!(!incident(&core), "display only");
+        core.request(mutation(
+            &core,
+            Operation::InboxDecision,
+            json!({"id":"t-3","action":"snooze","until": now() + 3600}),
+        ))
+        .await
+        .unwrap();
+        core.request(mutation(
+            &core,
+            Operation::InboxDecision,
+            json!({"id":"t-3","action":"lane","lane":"fyi"}),
+        ))
+        .await
+        .unwrap();
+        // A real critical message in the same conversation still opens one.
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "t-crit".into(),
+                kind: "decision".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: Some("personal".into()),
+                source: "mail:inbox".into(),
+                revision: "2".into(),
+                updated_at: 150,
+                data: json!({"lane":"critical","lifecycle":"open","snoozedUntil":null}),
+            })
+            .unwrap();
+        core.refresh_incidents().unwrap();
+        assert!(incident(&core));
     }
 
     #[tokio::test]

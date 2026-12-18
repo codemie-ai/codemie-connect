@@ -2792,7 +2792,7 @@ test('tracked_filter_marks_quiet: a quiet item stays listed, marked quiet; a hid
   assert.match(html, /data-id="m1"/);
   assert.match(html, /ws-tracked-quiet/);
   assert.doesNotMatch(html, /data-id="m2"/);
-  assert.deepEqual(filteredMessages(s, BASE), [], 'hidden rows leave the lanes');
+  assert.deepEqual(filteredMessages(s, BASE).map(m => m.id), ['m1', 'm2'], 'hidden rows hide only their tracking: they keep today\'s lanes');
 });
 
 test('badge_move_sends_tracked_move_mutation: the badge menu lists the stages and Done; the move goes through mutate', async () => {
@@ -2832,12 +2832,36 @@ test('today_tracked_lists_needs_us_only_from_row_fields', () => {
   assert.doesNotMatch(html, /data-id="m2"/, 'a waiting item is not listed');
 });
 
-test('today_and_count_skip_tracked_hidden', () => {
+test('tracked_hidden_rows_count_as_untracked_and_leave_today_tracked', () => {
   const s = trackedSnapshot([
-    ['m1', { lane: 'reply', at: 100, ...T('mail:conv-1', 'flow-a', 'needs', 'needs_us', { trackedHidden: true }) }],
-    ['m2', { lane: 'reply', at: 90, ...T('mail:conv-2', 'flow-a', 'needs', 'needs_us', { trackedQuiet: true, trackedHidden: true }) }],
+    ['m1', { lane: 'reply', at: 100, conversationId: 'conv-1', ...T('mail:conv-1', 'flow-a', 'wait', 'waiting', { trackedHidden: true }) }],
+    ['m2', { lane: 'fyi', at: 90, conversationId: 'conv-2', ...T('mail:conv-2', 'flow-a', 'needs', 'needs_us', { trackedQuiet: true, trackedHidden: true }) }],
+    ['m3', { lane: 'fyi', at: 95, isMine: true, threadAnswered: true, conversationId: 'conv-3', ...T('mail:conv-3', 'flow-a', 'wait', 'waiting', { trackedHidden: true }) }],
   ]);
-  assert.deepEqual(attentionMessages(s), []);
-  assert.equal(todayModel(s, new Set()).attention.length, 0);
-  assert.doesNotMatch(today(s, ctx()), /ws-today-tracked/);
+  assert.deepEqual(attentionMessages(s).map(m => m.id), ['m1'], 'by its lane, as an untracked row');
+  assert.deepEqual(filteredMessages(s, BASE).map(m => m.id), ['m1', 'm2'], 'rows stay in today\'s lanes; your own message is still no row');
+  const html = today(s, ctx());
+  assert.doesNotMatch(html, /ws-today-tracked/);
+  assert.match(html, /data-action="open-message" data-id="m1"/, 'listed with the other replies');
+  const list = inboxSections(s, ctx({ lane: 'reply', selectedMessage: 'm1' }));
+  assert.doesNotMatch(Object.values(list).join(''), /ws-tracked-badge/, 'no badge or stage');
+});
+
+test('tracked_last_row_stays_in_its_lane_whoever_wrote_it', () => {
+  const s = trackedSnapshot([
+    ['m1', { lane: 'waiting', at: 100, isMine: true, threadAnswered: true, conversationId: 'conv-1', ...T('mail:conv-1', 'flow-a', 'wait', 'waiting') }],
+    ['m2', { lane: 'waiting', at: 100, isMine: true, threadAnswered: true, conversationId: 'conv-2' }],
+  ]);
+  assert.deepEqual(filteredMessages(s, { ...BASE, lane: 'waiting' }).map(m => m.id), ['m1'], 'the tracked last row, not the untracked one');
+});
+
+test('tracked_done_last_row_leaves_the_lanes', () => {
+  const s = trackedSnapshot([
+    ['m1', { lane: 'low', at: 100, conversationId: 'conv-1', ...T('mail:conv-1', 'flow-a', 'done', 'done') }],
+    ['m0', { lane: 'reply', at: 90, conversationId: 'conv-1', ...T('mail:conv-1', 'flow-a', 'done', 'done') }],
+    ['m2', { lane: 'low', at: 80, conversationId: 'conv-2' }],
+    ['m3', { lane: 'low', at: 70, lifecycle: 'archived', conversationId: 'conv-3', ...T('mail:conv-3', 'flow-a', 'done', 'done') }],
+  ]);
+  assert.deepEqual(filteredMessages(s, BASE).map(m => m.id), ['m0', 'm2'], 'an older row keeps its lane');
+  assert.deepEqual(filteredMessages(s, { ...BASE, showArchived: true }).map(m => m.id), ['m3'], 'Done still lists it');
 });

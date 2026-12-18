@@ -42,7 +42,10 @@ struct DescribeRequest {
 }
 
 /// The builder's subset of the record ([`prompts::DESCRIBE_SCHEMA`]). Anything else Claude
-/// returns (profile, cost cap, reference folders, template, id) is dropped here.
+/// returns (profile, cost cap, reference folders, template, id) is dropped here. The schema lets
+/// `prompt` be empty: whether the result needs instructions is `Automation::runs_claude`, the one
+/// predicate native validation uses, checked on the laid-over draft (`validate_tolerating`), so
+/// a rebuilt flow that only tracks needs none.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Built {
@@ -1312,6 +1315,43 @@ mod tests {
             .await
             .unwrap();
         assert!(out["automation"].get("track").is_none());
+    }
+
+    /// The builder asks for instructions as native validation does (`Automation::runs_claude`): a
+    /// rebuilt track-only flow needs none, an untracked flow with nothing to run still does.
+    #[tokio::test]
+    async fn describe_needs_instructions_only_when_the_flow_runs_claude() {
+        let track = json!({"stages": [
+            {"id": "needs", "label": "Needs you", "kind": "needs_us"},
+            {"id": "set", "label": "Set", "kind": "done"}]});
+        let output = json!({
+            "name": "Budget tracking",
+            "trigger": {"kind": "event", "event": "mail_from", "senders": ["maria@example.test"]},
+            "read": {}, "prompt": "", "deliver": {},
+        });
+        let run = |current: Value| {
+            let output = output.clone();
+            async move {
+                let dir = tempfile::tempdir().unwrap();
+                let fake = Arc::new(FakeRunner::new(vec![]));
+                fake.push_json(output);
+                let core = core_with(fake, dir.path());
+                core.request(describe(json!({
+                    "description": "Track budget mail", "checks": [], "chats": [],
+                    "current": current,
+                })))
+                .await
+            }
+        };
+        let tracked = run(json!({"name": "x", "trigger": {"kind": "manual"}, "track": track}))
+            .await
+            .unwrap();
+        assert_eq!(tracked["automation"]["track"], track);
+        assert_eq!(tracked["automation"]["prompt"], "");
+        let err = run(json!({"name": "x", "trigger": {"kind": "manual"}}))
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("instructions"), "{}", err.message);
     }
 
     /// The JSON the editor reads. Regenerate with

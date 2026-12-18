@@ -26,7 +26,10 @@ import { menu, dotsSummary } from './view-meeting-tabs.js';
 export const trackedMove = (mutate, { item, stage, done }) => mutate('tracked_move', done ? { itemId: item, done: true } : { itemId: item, stageId: stage });
 
 /** `Flow · Stage` badge of a tracked row, quiet when it has had no message for 30 days. */
-const trackedBadge = (s, d) => d.trackedItemId ? `<span class="ws-tracked-badge${d.trackedQuiet ? ' ws-tracked-quiet' : ''}" title="${e(d.trackedQuiet ? 'Quiet: no message for 30 days' : 'Tracked by a flow')}">${icon('merge')}${e(trackedBadgeText(s, d))}${d.trackedQuiet ? ' · quiet' : ''}</span>` : '';
+/** Whether a row shows its tracked badge: a hidden item shows none (its flow is off or it was done
+ *  over a week ago), except a quiet one, which the Tracked filter still lists, marked. */
+const badged = d => !!d.trackedItemId && (!d.trackedHidden || !!d.trackedQuiet);
+const trackedBadge = (s, d) => badged(d) ?`<span class="ws-tracked-badge${d.trackedQuiet ? ' ws-tracked-quiet' : ''}" title="${e(d.trackedQuiet ? 'Quiet: no message for 30 days' : 'Tracked by a flow')}">${icon('merge')}${e(trackedBadgeText(s, d))}${d.trackedQuiet ? ' · quiet' : ''}</span>` : '';
 
 const LANE_TONE = { critical: 'error', reply: 'info', waiting: 'warning', fyi: 'neutral', low: 'neutral', decisions: 'purple' };
 
@@ -325,7 +328,7 @@ function reader(s, m, zone, state = {}) {
 /** The reader's tracked badge, `Flow · Stage`, as a menu that moves the item to another stage or
  *  marks it done (`tracked_move`). Empty for an untracked row. */
 function trackedControl(s, d) {
-  if (!d.trackedItemId) return '';
+  if (!badged(d)) return '';
   const item = { 'data-item': d.trackedItemId };
   const stages = trackedStages(s, d);
   const items = [['#', 'Move to stage'], ...stages.map(x => [x.label, 'tracked-move', { ...item, 'data-stage': x.id, 'aria-checked': String(x.id === d.trackedStage) }]), '-', ['Mark done', 'tracked-move', { ...item, 'data-done': '1' }, 'check']];

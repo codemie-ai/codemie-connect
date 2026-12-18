@@ -4381,7 +4381,7 @@ mod tests {
         t.stages.push(stage("waiting-2", StageKind::Waiting));
         assert_eq!(t.target(TrackEvent::Theirs).id, "needs");
         assert_eq!(t.target(TrackEvent::Mine).id, "waiting");
-        assert_eq!(t.target(TrackEvent::OurSide).id, "waiting");
+        assert_eq!(t.target(TrackEvent::OurSide).id, "set");
         assert_eq!(t.target(TrackEvent::Closing).id, "set");
         t.on_their_reply = Some("also-needs".into());
         t.on_my_reply = Some("waiting-2".into());
@@ -4391,7 +4391,7 @@ mod tests {
         assert_eq!(t.target(TrackEvent::Mine).id, "waiting-2");
         assert_eq!(t.target(TrackEvent::OurSide).id, "set");
         assert_eq!(t.target(TrackEvent::Closing).id, "waiting");
-        // No waiting stage: my reply and the our-side reply settle on the first done stage.
+        // No waiting stage: my reply settles on the first done stage.
         let mut no_wait = track();
         no_wait.stages.retain(|s| s.kind != StageKind::Waiting);
         assert_eq!(no_wait.target(TrackEvent::Mine).id, "set");

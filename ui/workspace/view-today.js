@@ -457,8 +457,10 @@ function attentionCard(s, m, connected, ai, o) {
   }
   const shown = m.attention.filter(msg => o.sources.includes(msg.data.channel === 'chat' ? 'chat' : 'mail'));
   // Tracked items that need us have their own section below, per flow: not twice.
-  const items = shown.filter(msg => !msg.data.trackedItemId).slice(0, Number(o.max));
-  const trackedSection = trackedTodaySection(s, shown.filter(msg => msg.data.trackedItemId), m.zone);
+  // A hidden item's rows (its flow switched off) are ordinary replies: only its tracking is hidden.
+  const tracked = msg => msg.data.trackedItemId && !msg.data.trackedHidden;
+  const items = shown.filter(msg => !tracked(msg)).slice(0, Number(o.max));
+  const trackedSection = trackedTodaySection(s, shown.filter(tracked), m.zone);
   const canDraft = claudeAvailable(ai);
   return card({
     title: 'Needs your reply', iconName: 'reply', className: 'ws-attention',
