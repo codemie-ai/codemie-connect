@@ -1,0 +1,1182 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "Targeted verifier: 15/15 fix-set ids resolved (CR-015 by user decision); CR-008/CR-017 fix-later by user; CR-010 fixed in the window only. Medium confidence: tests not run in the check (qa-gates runs them)."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "Full roster ran; diff oversized (5334 lines) so confidence low. 40 findings, 17 blocking (CR-001..CR-017), 3 decision_needed (CR-008, CR-015, CR-017). Risk flags breaking-change, public-api."
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User (low-confidence + breaking-change escalation): fix all blocking in one round then check; CR-008/CR-017 deferred to working-hours/outcome-actions children (story AC4/AC5 amended); CR-015 hide only the tracking."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "Targeted verifier: 15/15 fix-set ids resolved (CR-015 by user decision); CR-008/CR-017 fix-later by user; CR-010 fixed in the window only. Medium confidence: tests not run in the check (qa-gates runs them)."
+    }
+  ],
+  "reviewed_head": "799e9699468a7721d1d6f8b4f0556b66f9488cbe",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 15 fix-set findings are resolved: 14 code findings confirmed in the source at HEAD, and CR-015 by the user's decision 'hide only the tracking', which is also implemented. CR-008 and CR-017 were waived as fix-later, with story AC4 and AC5 amended. Confidence is medium because the new tests were read but not run (Stage 7 runs them) and CR-010 is fixed only in the window's visibleMessages, with native stage_lane still mapping done to low; business_review and standards_review are carried forward unchanged.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "breaking-change",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 14,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 2
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "title": "Builder schema does not share runs_claude",
+      "problem": "Spec Approach 6 requires one runs_claude() predicate shared by validation, the run gate, the editor and the builder schema. describe.rs never calls runs_claude; the diff only drops `track` from the schema properties.",
+      "impact": "The builder and native validation can disagree on whether a prompt is required, an approved design point left out. No user-visible failure confirmed today, because the builder cannot emit a Track block.",
+      "recommendation": "Drive the builder schema's prompt requirement from Automation::runs_claude, as spec Approach 6 says, or record a spec change if the builder is meant to stay unaware of Track.",
+      "status": "resolved",
+      "check_notes": "describe.rs:169 checks the laid-over draft with validate_tolerating, which reads runs_claude (rules.rs:962). Documented on Built, with a new test.",
+      "fix": {
+        "change": "Builder's prompt requirement is runs_claude via validate_tolerating on the laid-over draft; documented on Built",
+        "test": "describe::tests::describe_needs_instructions_only_when_the_flow_runs_claude"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 108,
+      "title": "Acknowledgement still starts a tracking run",
+      "problem": "Spec Approach 3: an acknowledgement is no event, with no stage change and no run. classify returns Ack and apply_messages leaves the stage, but tracked_skip only skips conversations whose item is not needs-us, and match_event_batch (rules.rs:1831 `dropped`) never consults is_pure_ack. A 'thanks' from the other side on a needs-us item passes the run gate.",
+      "impact": "A tracking flow with Claude steps starts a run (cost, drafts or posts) on every short acknowledgement in a conversation that needs us. Confirmed live: the skip set is the only tracked gate before cooldown and cap.",
+      "recommendation": "Drop pure-acknowledgement messages of tracked conversations from the run paths (for example, add their conversation key to the round's skip set, or check is_pure_ack(own_text) in the tracked branch of match_event_batch) and add an engine test: a needs-us item plus their \"thanks\" queues no job.",
+      "status": "resolved",
+      "check_notes": "track_round returns conversations whose fresh messages are all is_pure_ack, and these are added to the round's skip set (engine.rs:828-830). New test.",
+      "fix": {
+        "change": "track_round returns tracked conversations whose new messages are all acknowledgements; they join the round's skip set",
+        "test": "engine_tests::their_acknowledgement_on_needs_us_item_queues_no_run"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 402,
+      "title": "Unanswered tick skip wiring has no test",
+      "problem": "Regression gap: the timed/unanswered tick passes tracked_skip into EventBatch.skip_conversations, but only rules.rs unanswered_reoffer_skipped_when_waiting covers skipping, with a hand-built set. Every engine test added in the diff drives automations_after_sync or automation_op; none uses unanswered_mins with a tracked flow.",
+      "impact": "Consumer: the background tick's match_event_batch call that enqueues unanswered-message runs. If the wiring regresses (None, or the wrong connection), conversations already answered or closed get unanswered-reminder runs and their Claude cost, and no test fails.",
+      "recommendation": "Add an engine_tests case: save a tracked flow with unanswered_mins set, store a tracked_item in the 'wait' stage for the conversation, let the unanswered wait pass, run the tick, and assert jobs_of(core) is empty; the same setup with the item in 'needs' queues the run.",
+      "status": "resolved",
+      "check_notes": "New test unanswered_tick_skips_a_waiting_tracked_conversation: a wait item is skipped and a needs item runs.",
+      "fix": {
+        "change": "Test added for the unanswered tick's tracked skip wiring",
+        "test": "engine_tests::unanswered_tick_skips_a_waiting_tracked_conversation"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 938,
+      "title": "Removing a stage silently finishes its items",
+      "problem": "On automation_save only a dropped Track block cleans up (`previous.is_some() && a.track.is_none()`). Removing or re-iding a stage leaves items whose stage_id or manual_stage_id names no stage, and current_stage (tracked.rs:310) falls back to (stage_id, Done).",
+      "impact": "Those items count as done: they leave the lanes and the count, tracked_skip suppresses the flow's runs for them, and delete_old_done (engine.rs:128) deletes them once stage_since is over 7 days old. Reachable from the editor's remove-stage action; tracking state is lost without warning.",
+      "recommendation": "On save, move items whose stage_id or manual_stage_id is no longer in the new track to a valid stage (for example track.target(Event::Theirs)), or refuse the save while items sit in a removed stage; add a test.",
+      "status": "resolved",
+      "check_notes": "On save, tracked::reconcile_for_flow sends a removed stage to target(Theirs), drops a removed manual stage and clears doneAt. New test.",
+      "fix": {
+        "change": "Saving a flow with a Track block moves items in a removed stage to their-reply stage and drops a removed manual stage (tracked::reconcile_for_flow)",
+        "test": "engine_tests::removing_a_stage_puts_its_items_back_in_a_stage"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 1016,
+      "title": "Run now queues a run for track-only flow",
+      "problem": "AutomationRunNow loads the flow and enqueues a run without checking runs_claude(); a track-and-mark-only flow has an empty prompt and no delivery.",
+      "impact": "Run now on a track-only flow queues a Claude run with an empty prompt and no output, against story AC23 (a track-and-mark-only flow starts no Claude run). The native operation accepts it; whether the window exposes Run now for such flows was not confirmed.",
+      "recommendation": "Refuse with invalid(\"This flow only tracks; there is nothing to run.\") when !a.runs_claude(), and hide Run now for such flows in the window.",
+      "status": "resolved",
+      "check_notes": "AutomationRunNow refuses when !runs_claude (engine.rs:1142), and the list hides Run now when tracksOnly. New test.",
+      "fix": {
+        "change": "AutomationRunNow refuses a flow that does not run Claude; the list hides Run now for track-only flows",
+        "test": "engine_tests::run_now_refuses_a_track_only_flow"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 91,
+      "title": "Our-side reply defaults to Waiting, not Done",
+      "problem": "Spec New data shapes: an unset our-side transition defaults to the first done stage. Track::target maps Event::OurSide to [Waiting, Done], and rules.rs transition_defaults_pick_first_of_kind asserts \"waiting\".",
+      "impact": "With default transitions, a colleague on the our-side list answering moves the item to Waiting instead of Done: it stays open in the Waiting lane and is never removed by the 7-day done cleanup.",
+      "recommendation": "Change the our-side default preference to the first done stage (and the doc comment and transition_defaults_pick_first_of_kind), per the spec's \"our-side reply -> done\".",
+      "status": "resolved",
+      "check_notes": "Track::target now maps OurSide to [Done]; the doc comment and transition_defaults_pick_first_of_kind are updated.",
+      "fix": {
+        "change": "Unset our-side transition defaults to the first done stage",
+        "test": "rules::tests::transition_defaults_pick_first_of_kind"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 407,
+      "title": "Classifier reads the mail preview, not own text",
+      "problem": "Spec Approach 3: the classifier reads the message's own text, never the raw preview (the text before quoted history, or the own text read on demand through message_text.rs). Mail sync stores Graph bodyPreview as data.text (graph.rs:2234, $select at graph.rs:1107); own_text cuts that preview at line markers, and message_text.rs is not used.",
+      "impact": "Closing phrases past the preview cut-off are never seen, and quoted history inside the flattened preview can let a '?' or a phrase into classification, so items move to the wrong stage on ordinary mail.",
+      "recommendation": "Classify mail on the own text read on demand (message_text.rs), as the spec states, falling back to the preview only when that read fails; add a test with a closing phrase past the preview.",
+      "status": "resolved",
+      "check_notes": "The sync round calls read_tracked_mail_texts first, which stores the own text through message_full_text. track_round classifies mail on that stored text (for_ai), else on the preview. New test.",
+      "fix": {
+        "change": "Sync job reads the own text (message_text) of new mail in tracked conversations before the round; track_round classifies on it, falling back to the preview",
+        "test": "engine_tests::closing_phrase_past_the_preview_is_read_from_the_own_text"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "title": "Manual stage does not reach notifications, task",
+      "problem": "Story AC5 requires a manual stage to apply to the Inbox lane, Today, the menu-bar count, pending notifications and the linked task. Lane, Today and count follow manualStageId; nothing makes pending notifications or the linked task follow it. The spec narrows AC5 (Non-goals, Decisions) with no product-owner attribution.",
+      "impact": "A required story criterion ships partly met: an item moved by hand can still notify, and its linked task stays out of step.",
+      "recommendation": "Product owner decides: make pending notifications and the linked task follow a manual stage in this child, or amend story AC5 to move them to the working-hours / outcome-actions children.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "User decision: defer. Pending notifications and the linked task follow the manual stage in the working-hours and outcome-actions children, reading the same current stage; story AC5 is amended accordingly.",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/inbox.rs",
+      "line": 477,
+      "title": "Ack or snooze drops the tracked stage lane",
+      "problem": "stage_lane treats any decision whose decisionAt (the decision record's updated_at, inbox.rs:123) is newer than openedAt and manualAt as a winning Inbox override. Acknowledge, snooze and restore rewrite the same decision record (mod.rs:2254-2302) and bump updated_at without choosing a lane.",
+      "impact": "After acknowledging or snoozing the item's last row, the row falls back to today's lane while the item stays needs-us and keeps counting. Spec Approach 5 means a manual Inbox override, not any decision write. Realistic path: acknowledge or snooze on a tracked row.",
+      "recommendation": "Compare against lane decisions only: record a lane timestamp when the action is a lane move (or archive) and use it in stage_lane instead of decisionAt; add a test that acknowledging the last row keeps the stage lane.",
+      "status": "resolved",
+      "check_notes": "Lane moves and archive write laneAt, and stage_lane compares laneAt. A legacy decision counts only when it holds a lane or is archived; acknowledge and snooze no longer win. New test.",
+      "fix": {
+        "change": "Lane moves and Done record laneAt; stage_lane compares laneAt (legacy decisions with a lane or archived fall back to decisionAt)",
+        "test": "inbox::tests::acknowledge_or_snooze_keeps_the_stage_lane"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/inbox.rs",
+      "line": 491,
+      "title": "Done stage keeps the row in Low priority",
+      "problem": "Story AC3 and spec Approach 5: done leaves the lanes (no lane). stage_lane maps StageKind::Done to Some(\"low\"); 'low' is the visible 'Low priority' lane (selectors.js:17), and visibleMessages does not filter done tracked rows.",
+      "impact": "A done tracked item still shows in a lane tab, so required story criterion AC3 is only partly met.",
+      "recommendation": "Make a done stage take the row out of the lanes (no stage lane, filtered from visibleMessages and the native lists), and cover it in the parity fixture.",
+      "status": "resolved",
+      "check_notes": "visibleMessages drops a done item's last row from the open lanes, and the archived view still lists it. New test. Native stage_lane still maps done to low; the native count already ignores done rows.",
+      "fix": {
+        "change": "visibleMessages drops a done item's last row from the open lanes; Done view still lists it",
+        "test": "workspace.test.mjs tracked_done_last_row_leaves_the_lanes"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/mod.rs",
+      "line": 2287,
+      "title": "Snoozing a tracked-critical row fails",
+      "problem": "Tracked-critical rows get lane 'critical' with criticalRule 'tracked:<flow>' and are display only, so the alert pass (mod.rs:2847, raises_alerts) creates no incident for them. Inbox snooze still keys on `source.data[\"lane\"] == \"critical\"`: it demands confirmGlobal, then `repo.record(\"incident\", iid)?` fails on the missing incident. Other lane == \"critical\" consumers were not switched to raises_alerts either (lane-move acknowledge check mod.rs:2260, bulk archive mod.rs:2411, keep_critical mod.rs:3617).",
+      "impact": "With 'Show it as critical' set, the user cannot snooze the row (an error after a misleading global-pause prompt), and lane moves demand acknowledging an incident that does not exist. Broken runtime path on a live operation.",
+      "recommendation": "Use inbox::raises_alerts(&source) instead of lane == \"critical\" at mod.rs:2260, 2287, 2411 and 3617 so a tracked-critical row snoozes and moves like an ordinary row; add a test snoozing a tracked-critical row.",
+      "status": "resolved",
+      "check_notes": "The lane move, snooze, bulk archive and thread_lifecycle checks named in the finding now use inbox::raises_alerts. New test snoozes and moves a tracked-critical row.",
+      "fix": {
+        "change": "Lane move, snooze, bulk archive and thread_lifecycle use inbox::raises_alerts instead of lane == critical",
+        "test": "workspace::tests::a_tracked_critical_row_snoozes_moves_and_raises_no_incident"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/mod.rs",
+      "line": 2339,
+      "title": "Undo of Inbox Done leaves item done",
+      "problem": "inbox_decision maps archive to a manual done stage, but restore (the Undo of Done) has no tracked counterpart, so manual_stage_id and done_at stay set.",
+      "impact": "After Done then Undo the conversation is back in the Inbox but the item stays done: not counted, its runs skipped by tracked_skip, and deleted after 7 days.",
+      "recommendation": "On restore, clear the manual stage the archive set (manual_stage_id, manual_at, done_at) on the conversation's item; add a test next to inbox_done_on_tracked_sets_first_done_stage.",
+      "status": "resolved",
+      "check_notes": "inbox_decision restore calls tracked_inbox_undo_done, which uses undo_manual_done to clear the manual done stage and doneAt. New test.",
+      "fix": {
+        "change": "Inbox restore undoes the manual done stage (tracked::undo_manual_done via tracked_inbox_undo_done)",
+        "test": "workspace::tests::undo_of_inbox_done_reopens_the_tracked_item"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/mod.rs",
+      "line": 2356,
+      "title": "Bulk Done does not move tracked items",
+      "problem": "Spec Approach 5 / AC8: Inbox Done on a tracked conversation sets the first done stage. Only the single inbox_decision calls tracked_inbox_move; inbox_bulk_decision (Mark all done, bulk archive and its restore) has no tracked call, and no test covers it (inbox_done_on_tracked_sets_first_done_stage drives InboxDecision only).",
+      "impact": "After Mark all done the item stays needs-us: the flow keeps running, the badge and Tracked filter show it open, it keeps counting, and the 7-day done cleanup never applies.",
+      "recommendation": "For each archived thread in inbox_bulk_decision call tracked_inbox_move(.., StageKind::Done), and clear it on bulk restore; add a mod.rs test with InboxBulkDecision archive asserting the item's manualStageId is the first done stage and doneAt is set.",
+      "status": "resolved",
+      "check_notes": "inbox_bulk_decision moves each thread's item to Done on archive and undoes it on restore, after the repository is dropped (lock order). New test.",
+      "fix": {
+        "change": "inbox_bulk_decision moves each archived thread's item to Done and undoes it on restore",
+        "test": "workspace::tests::mark_all_done_moves_the_tracked_item_and_undo_reopens_it"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/mod.rs",
+      "line": 2847,
+      "title": "Display-only tracked-critical callers untested",
+      "problem": "Regression gap: raises_alerts is only asserted directly on one record (inbox.rs tracked_critical_no_incident_no_trigger). Neither caller, the alert/incident pass here nor the Critical-trigger set at engine.rs:618, runs with a tracked-critical row; no engine test saves a track with critical=true.",
+      "impact": "Consumers: the critical alert pass and the Critical-trigger id collection. Reverting either to lane == \"critical\" would open incidents, reminders and Critical-trigger runs for 'Show it as critical' flows, with no failing test.",
+      "recommendation": "Add a mod.rs test that projects a tracked item whose flow has track.critical=true, runs the critical alert pass, and asserts no incident or reminder is created; plus an engine test asserting a Critical-trigger flow queues no run for that row.",
+      "status": "resolved",
+      "check_notes": "Two new tests: a mod.rs test asserts a tracked-critical row raises no incident, and an engine test asserts it starts no Critical-trigger run.",
+      "fix": {
+        "change": "Tests added for the alert pass and the Critical-trigger set with a tracked-critical row",
+        "test": "workspace::tests::a_tracked_critical_row_snoozes_moves_and_raises_no_incident; engine_tests::tracked_critical_row_starts_no_critical_run"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "ui/workspace/selectors.js",
+      "line": 37,
+      "title": "Switched-off flow hides its conversations entirely",
+      "problem": "Every row of a tracked conversation carries trackedItemId and, when the item is hidden, trackedHidden (inbox.rs:530). visibleMessages drops trackedHidden rows, and attention_count leaves tracked rows out of the normal set and hidden ones out of the tracked set. A switched-off owner keeps its items, so the conversation's rows, new inbound messages included, leave the Inbox and the count, although native stage_lane falls back to today's lane for them.",
+      "impact": "Turning a tracking flow off makes new mail in its conversations invisible in every lane and the needs-you count until the flow is turned back on or deleted. Spec line 168 hides the items from lanes, Today and the count, but does not say whether the conversation's messages go too.",
+      "recommendation": "Decide whether a hidden item hides only its tracked projection (rows fall back to today's lanes and count as untracked) or the whole conversation. If the former, treat trackedHidden rows as untracked in visibleMessages and attention_count.",
+      "status": "decided",
+      "check_notes": "Decision 'Hide only the tracking' is recorded with a rationale in fix_evidence. It is implemented in attention_count, visibleMessages, attentionMessages, Today and the badge, with parity cases.",
+      "fix": {
+        "change": "A trackedHidden row counts and lists as untracked in its normal lane (attention_count, visibleMessages, attentionMessages, Today), with no badge; parity fixture gains three hidden-row cases",
+        "test": "inbox::tests::hidden_item_row_counts_as_untracked; attention_count_matches_the_shared_fixture; attention-parity.test.mjs; workspace.test.mjs tracked_hidden_rows_count_as_untracked_and_leave_today_tracked"
+      },
+      "decision": {
+        "outcome": "Hide only the tracking",
+        "rationale": "The user chose that a hidden item (its owner flow switched off) hides only its tracked projection: the conversation's rows fall back to today's lanes and count as untracked in visibleMessages and attention_count, native and JS in parity; only the badge and stage disappear, so new inbound messages stay visible and counted."
+      },
+      "disposition": {
+        "rationale": "User decision: hide only the tracking. When the owner flow is switched off (item hidden), the conversation's rows fall back to today's normal lanes and count as untracked in visibleMessages and attention_count (native and JS parity); only the badge and stage disappear. Add parity cases.",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/workspace/selectors.js",
+      "line": 37,
+      "title": "visibleMessages last-row exemption untested",
+      "problem": "Regression gap: visibleMessages keeps a tracked item's newest row when it is isMine or threadAnswered (`last || !d.isMine`, `!d.threadAnswered || last`). No UI test runs visibleMessages/filteredMessages with such a row; the tracked tests reach isMine rows only through trackedItems or trackedNeedsUs.",
+      "impact": "Consumer: the Inbox lane list and lane counts (inboxSections via filteredMessages). Dropping the exemption hides the common 'I replied, now waiting' row from the Waiting lane, with no failing test.",
+      "recommendation": "Add a workspace.test.mjs case: a tracked item whose newest row has isMine: true, lane 'waiting', trackedKind 'waiting'; assert filteredMessages(s, { ...BASE, lane: 'waiting' }) lists that row and an untracked row with the same fields does not.",
+      "status": "resolved",
+      "check_notes": "New test tracked_last_row_stays_in_its_lane_whoever_wrote_it: the tracked isMine last row stays in Waiting and the untracked row does not.",
+      "fix": {
+        "change": "Test added for the tracked last-row exemption in filteredMessages",
+        "test": "workspace.test.mjs tracked_last_row_stays_in_its_lane_whoever_wrote_it"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "ui/workspace/view-today.js",
+      "line": 472,
+      "title": "Today Tracked section omits overdue items",
+      "problem": "Story AC4 lists tracked items that need the user or are overdue. trackedTodaySection lists needs-us items only; the spec moves overdue to the working-hours child (Non-goals) without a product-owner attribution.",
+      "impact": "A required story criterion is partly met.",
+      "recommendation": "Product owner decides: add overdue tracked items to Today's Tracked section in this child, or amend story AC4 so overdue arrives with the working-hours child.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "User decision: defer. Overdue tracked items on Today's Tracked section arrive with the working-hours child; story AC4 is amended accordingly.",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 179,
+      "title": "teamsPeople is uncapped and rescans records",
+      "problem": "describe returns teamsPeople without the MAX_KNOWN_PEOPLE cap applied to mail people (describe.rs:176), and teams_people loads the known records a second time per describe request.",
+      "impact": "Larger describe payloads and a second scan on accounts with many Teams posters; no wrong behaviour. Narrow trigger: very large Teams histories.",
+      "recommendation": "Cap teamsPeople with .take(MAX_KNOWN_PEOPLE) and reuse the records already loaded.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 96,
+      "title": "Switched-off flow's items keep moving",
+      "problem": "track_round looks up an item's owner among all flows, disabled ones included; only openers are filtered by enabled. A switched-off flow's items keep changing stage while hidden.",
+      "impact": "Narrow: only while the owner is off and another flow is enabled; the items come back in a different stage when it is turned on.",
+      "recommendation": "Question: should a switched-off owner's items keep moving while hidden, or freeze until the flow is turned back on?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 717,
+      "title": "Tracking pass skipped when every flow is off",
+      "problem": "track_round runs only inside the new-message block when at least one enabled automation exists. With every flow off, new messages are not applied, and later rounds skip them as older than last_message_at.",
+      "impact": "Narrow trigger: every flow disabled at once; on re-enable items keep a stale stage until the next message moves them.",
+      "recommendation": "Run track_round whenever tracked items exist, independent of enabled automations.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 787,
+      "title": "New-message critical set still checks lane",
+      "problem": "The Critical-trigger set for new messages filters on lane == \"critical\", while the path at engine.rs:618 uses inbox::raises_alerts.",
+      "impact": "Reachability unconfirmed: track_round runs after this projection, so a new message is rarely an item's lastSourceId; if it were, a display-only row would fire Critical-trigger runs.",
+      "recommendation": "Use inbox::raises_alerts(m) here as well, for consistency with engine.rs:618.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "title": "TrackedMove error names no field",
+      "problem": "TrackedMove returns invalid(\"Choose a stage of this flow.\") with no field, while the e2e bridge fake (ui/test/browser/workspace-e2e.mjs tracked_move) returns field 'stageId'.",
+      "impact": "Browser tests exercise an error shape the real backend never produces; no user-visible defect confirmed.",
+      "recommendation": "Return the error with field stageId natively, or make the fake match the native error.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/automations/rules.rs",
+      "line": 1831,
+      "title": "Second tracking flow follows owner's stage",
+      "problem": "dropped applies the conversation-keyed skip set to every flow with a Track block, so a second tracking flow matching a conversation owned by another flow whose item is waiting or done never runs its Claude steps.",
+      "impact": "Narrow: two tracking flows matching one conversation. The spec says the second flow creates nothing and never moves the item, but is silent on its Claude steps.",
+      "recommendation": "Question: should a non-owning tracking flow's Claude steps follow the owner's stage, or run as an untracked flow would?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/rules.rs",
+      "line": 1954,
+      "title": "Held-back source without conversation not skipped",
+      "problem": "The held-back loop checks dropped(&h.conversation) while new messages use conversation_or_id; track_round keys a message with no conversation by its id.",
+      "impact": "Narrow trigger: a held-back message with an empty conversation id, which may still run while its item is waiting or done.",
+      "recommendation": "Use the same conversation-or-id key for held-back entries.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 182,
+      "title": "list_tracked swallows repository errors",
+      "problem": "list_tracked uses records_of_kind(KIND).unwrap_or_default(); tracked_skip, track_round, delete_old_done and the Inbox projection then see no items on a read failure.",
+      "impact": "Narrow trigger: a store read failure; that round, tracking flows run on waiting or done conversations and tracked badges vanish. The next round recovers.",
+      "recommendation": "Return Result from list_tracked and propagate the error with ?.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 275,
+      "title": "Equal-time message can be applied twice",
+      "problem": "apply_messages skips only m.at < last_message_at or m.id == last_source_id; a re-seen message with the same at that sorts before last_source_id by id is applied again. The spec asks for (at, id) order.",
+      "impact": "Narrow trigger: two messages in one conversation with the same timestamp, one re-seen in a later batch; the item can move back to an older stage.",
+      "recommendation": "Skip when (m.at, m.id) <= (last_message_at, last_source_id).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 290,
+      "title": "stage_since ignores the manual stage",
+      "problem": "apply_messages updates stage_since only when the stored stage_id's kind differs from the target, ignoring manual_stage_id; a manually done item reopened by their reply keeps the old stage_since.",
+      "impact": "No behaviour consequence found today: done_at is set whenever an item becomes done, so the stage_since fallback is not reached; only the recorded since-time is stale.",
+      "recommendation": "Compare against the shown stage (manual, else stored) when deciding whether the kind changed.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-028",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 407,
+      "title": "own_text markers miss and over-cut",
+      "problem": "own_text cuts at any line starting with 'from:', even the first line of a reply, and misses a wrapped two-line 'On ... / ... wrote:' header. Same root cause as CR-007.",
+      "impact": "Narrow: unusual first lines or wrapped reply headers let quoted history reach the closing-phrase and '?' checks, or cut the whole reply.",
+      "recommendation": "Ignore a marker on the first line and detect the wrapped On/wrote header across two lines.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-029",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 443,
+      "title": "Closing phrase matches inside longer words",
+      "problem": "classify matches closing phrases by substring, so 'budget set' matches 'budget settings'.",
+      "impact": "A message from me or our side containing a phrase inside a longer word closes the item. Story AC2 says a message 'contains' the phrase, so substring may be intended.",
+      "recommendation": "Question: should closing phrases match on word boundaries rather than as substrings?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-030",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/changes.rs",
+      "line": 223,
+      "title": "Any write to a tracking flow resets delta",
+      "problem": "changes.rs returns a full reset for any automation row change when the flow tracks or owns items, including prompt-only edits; the spec asks for a reset on an enabled or track change.",
+      "impact": "Extra full Inbox re-projections; no wrong state. Whether run bookkeeping rewrites automation records was not confirmed.",
+      "recommendation": "Reset only when enabled or track changed, as the spec's changes.rs line says.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-031",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/inbox.rs",
+      "line": 473,
+      "title": "Critical rule loses to the tracked stage",
+      "problem": "stage_lane replaces the lane of a tracked item's last row even when a Critical rule matched it; the stage lane (reply) then raises no incident and no Critical-trigger run.",
+      "impact": "This follows the spec's precedence (manual > tracked > rules), but a real Critical-rule match in a tracked conversation stops alerting.",
+      "recommendation": "Question: should a Critical-rule match keep its critical lane and alerts over a tracked stage?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-032",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/inbox.rs",
+      "line": 634,
+      "title": "Tracked count ignores the Inbox lane override",
+      "problem": "attention_count and trackedNeedsUs count a tracked row by trackedKind; an Inbox lane decision newer than openedAt/manualAt changes the row's lane but not the item (only Done and Waiting move it). A needs-us row moved to FYI still counts; a waiting or done row moved to Reply shows in Reply but does not count or reopen runs.",
+      "impact": "Lane and count disagree after a manual lane move on a tracked row; narrow and user-initiated.",
+      "recommendation": "Question: should Inbox Reply/Critical/FYI moves also move the tracked item (for example Reply to the first needs-us stage), or should the count follow the row's lane?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-033",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/mod.rs",
+      "line": 2347,
+      "title": "Inbox Done write and tracked move not atomic",
+      "problem": "inbox_decision persists the decision with put_records before tracked_inbox_move; if the move fails the request errors after the decision was written and acknowledge_incident is skipped.",
+      "impact": "Narrow trigger: a store write failure inside the move; retrying the decision re-applies it.",
+      "recommendation": "Make the move part of the same write, or make its failure non-fatal and logged.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-034",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/test/fixtures/contract/changes-tracked-move.json",
+      "title": "Fixture delta lists updated item as removed",
+      "problem": "The fixture's delta lists tracked_item mail:conv-1 under removed although the operation only updated it.",
+      "impact": "Reachability unconfirmed: if the snapshot never carries tracked_item records the removal is a no-op; otherwise the delta mislabels writes.",
+      "recommendation": "Confirm the snapshot excludes tracked_item and say so beside the changes.rs arm, or report the item as changed.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-035",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/test/fixtures/contract/changes-tracked-move.json",
+      "title": "Fixture rows all hidden, lane untested",
+      "problem": "The fixture is captured with every row trackedHidden and trackedQuiet because lastMessageAt 300 predates the pinned clock; m3's lane stays fyi before and after the move.",
+      "impact": "The contract fixture never exercises the visible stage-lane projection a move should produce; the response shape is still covered.",
+      "recommendation": "Capture it with a lastMessageAt near the pinned clock so the move changes the visible lane.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-036",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/selectors.js",
+      "line": 46,
+      "title": "Last row picked by time, not lastSourceId",
+      "problem": "trackedLastRows takes each item's newest row by at, while native gives the stage lane to the lastSourceId row.",
+      "impact": "Narrow trigger: equal-time ties or a newer row not yet applied to the item; the wrong row is exempted from isMine/threadAnswered and the stage-lane row can be hidden.",
+      "recommendation": "Project a native trackedLast flag (r.id == item.last_source_id) and read it in trackedLastRows.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-037",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/store.js",
+      "line": 31,
+      "title": "Stale tracked_move is retried, not refused",
+      "problem": "tracked_move is in REBASE_SAFE, so a stale-revision refusal is retried on the newer revision, while app.js says a changed flow answers with a stale_view toast.",
+      "impact": "Narrow timing: a move made from a stale view overrides a stage a newer message just set; native still rejects an unknown stage.",
+      "recommendation": "Remove tracked_move from REBASE_SAFE, or update the app.js comment if the retry is intended.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-038",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-automations.js",
+      "line": 1595,
+      "title": "Our-side picker saves duplicate people",
+      "problem": "trackFromForm builds ourSide as [...picked, ...typed] without removing typed addresses that are already picked.",
+      "impact": "Duplicates count toward the 20-person cap; workaround: do not retype a picked address.",
+      "recommendation": "Dedupe by lower-cased address or userId before saving.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-039",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-automations.js",
+      "line": 1606,
+      "title": "Editor runsClaude differs from native",
+      "problem": "The JS runsClaude checks d.reply !== 'off' and ignores postTarget, writeReplyMode and draftReply, which native runs_claude reads.",
+      "impact": "Reachability unconfirmed: the editor may label instructions optional for a flow native then rejects with a prompt error at save; the save shows the error.",
+      "recommendation": "Mirror native runs_claude field by field and add a parity test.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-040",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-today.js",
+      "line": 472,
+      "title": "Today Tracked section ignores card limit",
+      "problem": "trackedTodaySection renders every needs-us row, ignoring the card's o.max limit that the reply list applies.",
+      "impact": "Many needs-us tracked items make an unbounded Today card; no wrong state.",
+      "recommendation": "Apply o.max and link the rest to the Tracked filter.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: a matching tracking flow makes the conversation a tracked item in the first needs-us stage, once; a new message updates it",
+      "status": "pass",
+      "notes": "engine.rs track_round, tracked.rs open_tracked; tests track_only_flow_opens_item_without_run, second_match_same_conversation_updates_item"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: replies and closing phrases move the item to the flow's stage; an ack does not reopen; done never starts an outcome draft",
+      "status": "pass",
+      "notes": "tracked.rs classify/apply_messages/Track::target; engine.rs tracked_skip"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: Inbox badge with flow and stage; lane follows stage kind (done leaves the lanes); Tracked filter grouped by flow",
+      "status": "partial",
+      "notes": "badge and Tracked filter present; done maps to the visible lane \"low\" (inbox.rs:491)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: tracked items that need the user or are overdue listed per flow in Today's Tracked section",
+      "status": "partial",
+      "notes": "needs-us only (view-today.js trackedTodaySection); overdue deferred by spec Non-goals without product-owner attribution"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: manual stage wins until a new message, applies to lane, Today, menu-bar count, pending notifications and linked task",
+      "status": "fail",
+      "notes": "lane/Today/count follow manualStageId; notifications and linked task do not; spec narrowing has no product-owner attribution"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: manual Inbox override wins, then tracked stage, then rules; count includes tracked needs-us once per conversation",
+      "status": "pass",
+      "notes": "inbox.rs stage_lane decided_at rule; attention_count tracked set"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC23: a track-and-mark-only flow starts no Claude run",
+      "status": "pass",
+      "notes": "rules.rs runs_claude filter in match_event_batch (Run now gap: CR-005)"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 1: optional track on Automation; allowed on mail_from, chat_from, channel_message only",
+      "status": "pass",
+      "notes": "tracked.rs Track, trackable(); validation test track_validation_names_field"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 2: tracked_item keyed by conversation_key, carries connection/workspace, readers keep current connection",
+      "status": "pass",
+      "notes": "tracked.rs list_tracked filter; test other_connection_items_ignored"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 2: open_tracked in first needs-us stage beside automations_after_sync, ignoring cooldown, cap and Claude",
+      "status": "pass",
+      "notes": "engine.rs track_round before match_event_batch"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 2: no backfill; first-sync baseline applies",
+      "status": "pass",
+      "notes": "track_round inside !first_round block; test baseline_round_opens_nothing"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 2: tracked_owner(conversationKey) answers ownership",
+      "status": "pass",
+      "notes": "tracked.rs tracked_owner; test owned_conversation_ignores_second_flow"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 2: every later message moves the item; (at, id) order; older or already-held message is not an event",
+      "status": "pass",
+      "notes": "apply_messages; tests readded_old_message_no_move, round_applied_twice_no_move"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 3: classifier order ack, closing, mine, our side, theirs; an ack is no event: no stage change and no run",
+      "status": "partial",
+      "notes": "order correct; an ack on a needs-us item is not dropped from runs (CR-002)"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 3: classifier reads the message's own text, never the raw preview",
+      "status": "partial",
+      "notes": "own_text cuts the mail bodyPreview (graph.rs:2234); message_text.rs not used (CR-007)"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 3: our-side matching by address for mail, fromId for Teams via person_matches",
+      "status": "pass",
+      "notes": "tracked.rs person_matches; test teams_same_name_other_id_is_theirs"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 4: one native current_stage projected as tracked row fields; readers use only row fields",
+      "status": "pass",
+      "notes": "tracked.rs current_stage; inbox.rs project_in_memory"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 5: only the lastSourceId row carries the stage lane; done -> no lane; older rows keep today's lane",
+      "status": "partial",
+      "notes": "done yields lane \"low\" (CR-010)"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 5: an Inbox decision wins only when newer than openedAt and manualAt",
+      "status": "pass",
+      "notes": "inbox.rs decided_at; any decision write counts (CR-009)"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 5: Inbox Done sets first done stage, Inbox Waiting first waiting stage",
+      "status": "partial",
+      "notes": "single inbox_decision only; bulk Done untouched (CR-013)"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 5: counts take a tracked row by stage kind keyed by conversation",
+      "status": "pass",
+      "notes": "inbox.rs attention_count; selectors.js trackedNeedsUs"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 5: tracked-critical is display only, excluded from incidents, reminders, Critical-trigger set",
+      "status": "pass",
+      "notes": "raises_alerts in alert pass and engine critical set; other lane==critical consumers remain (CR-011)"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 6: tracking pass first, then non-needs-us conversations dropped on all offer paths",
+      "status": "pass",
+      "notes": "track_round then tracked_skip; rules.rs dropped()"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 6: one runs_claude() shared by validation, run gate, editor and builder schema",
+      "status": "partial",
+      "notes": "builder schema in describe.rs does not use it (CR-001)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: one item per conversation in first needs-us stage; later messages update it",
+      "status": "pass",
+      "notes": "same evidence as story AC1"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: one owner per conversation; second flow creates nothing; delete or tracking off releases",
+      "status": "pass",
+      "notes": "open_tracked_among; delete_for_flow; tests same_round_tie_goes_to_name_then_id"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: event moves; ack no reopen; done never starts an outcome draft",
+      "status": "pass",
+      "notes": "tracked.rs classify tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: tracking flow with Claude steps runs only when item ends round needs-us",
+      "status": "pass",
+      "notes": "rules.rs dropped(); engine.rs tracked_skip"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: our-side picker from mail people and Teams posters; mail by address, Teams by fromId",
+      "status": "pass",
+      "notes": "known.rs teams_people; describe.rs teamsPeople; view-automations.js ourSideOptions"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: Inbox badge, lane by stage kind (done leaves the lanes), Tracked filter grouped by flow",
+      "status": "partial",
+      "notes": "done row gets lane \"low\" (CR-010)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: Today compact Tracked section lists needs-us items per flow, each opens its conversation",
+      "status": "pass",
+      "notes": "view-today.js trackedTodaySection"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: manual move from badge or Tracked filter; Inbox Done/Waiting do the same; own fenced op",
+      "status": "pass",
+      "notes": "TrackedMove op and tests; bulk Done gap on Approach 5 row"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: precedence manual > tracked > rules; count once per conversation",
+      "status": "pass",
+      "notes": "inbox.rs stage_lane; attention_count"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: track-and-mark-only flow starts no Claude run",
+      "status": "pass",
+      "notes": "rules.rs runs_claude filter"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: validation names the field; track-only saves without prompt",
+      "status": "pass",
+      "notes": "tracked.rs validate; tests track_validation_names_field, track_only_saves_without_prompt"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: workflows without track and untracked rows behave and serialize as before",
+      "status": "pass",
+      "notes": "skip_serializing_if; tests old_record_round_trips_byte_identical, untracked_rows_unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: tests use FakeRunner, Graph fakes and the browser fake; nothing sends real mail",
+      "status": "pass",
+      "notes": "FakeRunner in engine/describe tests; e2e tracked_move fake"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: re-added message and twice-processed round leave the stage unchanged; (at, id) order",
+      "status": "pass",
+      "notes": "apply_messages; equal-at tie noted (CR-026)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: new parity cases pass in Rust and JS",
+      "status": "pending-stage-7",
+      "notes": "cases added to attention-parity.json; passing is run evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC16: manual stage change, flow off, tracking off and 7-day deletion update lanes and badge without reload",
+      "status": "pass",
+      "notes": "changes.rs tracked_item in INBOX; automation reset"
+    },
+    {
+      "kind": "spec",
+      "item": "Data shapes: track, tracked_item and row fields as specified, added only when used",
+      "status": "pass",
+      "notes": "serde camelCase with skip_serializing_if"
+    },
+    {
+      "kind": "spec",
+      "item": "Unset transitions default: my reply -> waiting, their reply -> needs us, our-side reply -> done, closing -> done",
+      "status": "fail",
+      "notes": "Track::target maps OurSide to [Waiting, Done] (CR-006)"
+    },
+    {
+      "kind": "spec",
+      "item": "stageSince is the at of the message that changed stage kind; manual move sets only manualAt",
+      "status": "pass",
+      "notes": "apply_messages kind comparison"
+    },
+    {
+      "kind": "spec",
+      "item": "Done items stay 7 days after doneAt then deleted every sync round",
+      "status": "pass",
+      "notes": "engine.rs delete_old_done"
+    },
+    {
+      "kind": "spec",
+      "item": "Open item quiet 30 days hidden from lanes, Today and count, kept in Tracked filter",
+      "status": "pass",
+      "notes": "current_stage quiet; selectors.js trackedItems"
+    },
+    {
+      "kind": "spec",
+      "item": "Flow deleted or tracking off deletes its items; switched-off flow's items hidden",
+      "status": "pass",
+      "notes": "delete_for_flow; whole conversation hidden (CR-015)"
+    },
+    {
+      "kind": "spec",
+      "item": "Pruning spares the message named by an open item's lastSourceId",
+      "status": "pass",
+      "notes": "repository.rs prune; test prune_spares_open_item_last_source"
+    },
+    {
+      "kind": "spec",
+      "item": "Contract fixtures updated (automation-describe, delta fixture, attention-parity)",
+      "status": "pass",
+      "notes": "teamsPeople, changes-tracked-move.json, parity cases"
+    },
+    {
+      "kind": "spec",
+      "item": "changes.rs: tracked_item joins INBOX; automation enabled/track change resets",
+      "status": "pass",
+      "notes": "resets on any write to a tracking flow (CR-030)"
+    },
+    {
+      "kind": "spec",
+      "item": "Builder schema key-parity test covers track",
+      "status": "pass",
+      "notes": "describe.rs excludes track from schema properties"
+    },
+    {
+      "kind": "spec",
+      "item": "Editor gains a Track step",
+      "status": "pass",
+      "notes": "trackStepBody, stage add/remove; tests track_step_round_trips_draft"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 10 subjects in b2393ce..HEAD follow git-workflow.md Commit Message Format R1: Conventional Commit with type feat/fix from type-enum, scope (automations), longest subject 91 chars (limit 100), no body line over 300; R2 Jira key is required only in the PR title, not branch commits"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": ".ai-run/guides/standards/code-quality.md is absent from the repo and no code_quality ref was passed; absent standard, nothing adjudicated"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": ".ai-run/guides/security/security-practices.md is absent and no security ref was passed; absent standard. Spot-check found no concrete security issue: new Track editor, Inbox Tracked list and Today tracked section render user and sender-derived text (stage labels, person names/addresses, flow names) through escaping helpers (e(), attrsOf, select, checkbox, field, textArea in ui/workspace/ui.js); new Rust fs/temp_dir use is test-only"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All 4 lenses and the standards audit ran (code-quality and security guides are absent, so those rows are n/a, not a gap); the diff was oversized (~242 KB), so the lenses and the reachability pass covered hunks and windows around each claim, not every changed line. 40 findings: 17 blocking, including unmet story AC3 (done keeps a lane), spec misses (ack runs, preview text, our-side default, bulk Done), and 3 decision_needed (story AC4 overdue, AC5 notifications/task, hiding conversations of switched-off flows), plus 23 advisory; 0 deferred; 3 dismissed (see code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change",
+      "public-api"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Workflow engine: Track block, tracked items, event classifier and run gate",
+        "level": "critical",
+        "why": "Adds a stored record kind (tracked_item) and a new field on every saved workflow, and lets messages from outside senders decide an item's stage and whether a run starts.",
+        "files": 6
+      },
+      {
+        "name": "Inbox projection, attention count and delta",
+        "level": "medium",
+        "why": "Changes lane precedence for rows in a tracked conversation and how the menu-bar count keys tracked rows.",
+        "files": 2
+      },
+      {
+        "name": "Workspace operations and the critical alert pass",
+        "level": "medium",
+        "why": "A manual stage change goes through the store's mutate; the Critical flag feeds the projected critical lane that alerts read.",
+        "files": 1
+      },
+      {
+        "name": "Message cache pruning and record storage",
+        "level": "medium",
+        "why": "Stores tracked items and decides whether a tracked conversation's messages survive pruning.",
+        "files": 1
+      },
+      {
+        "name": "Acknowledgement classifier",
+        "level": "minor",
+        "why": "The built-in acknowledgement list is shared with the Reply Twin's check; its behaviour is unchanged.",
+        "files": 1
+      },
+      {
+        "name": "Window: Track editor step, Inbox badge and Tracked filter, Today section, badge count",
+        "level": "medium",
+        "why": "A Track step in the workflow editor, a badge and Tracked filter in the Inbox, a Tracked section on Today, and attentionMessages keyed by item.",
+        "files": 8
+      },
+      {
+        "name": "Contract and parity fixtures",
+        "level": "minor",
+        "why": "automation*.json, automation-describe.json and attention-parity.json gain tracked cases; existing cases pass unchanged.",
+        "files": 8
+      }
+    ],
+    "critical_hits": [
+      "Workflow engine: Track block, tracked items, event classifier and run gate"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "docs/stories/2026-12-17-reusable-flow-blocks/children/tracked-state/story.md",
+      "src-tauri/src/workspace/models.rs"
+    ],
+    "outside_plan": [
+      "docs/stories/2026-12-17-reusable-flow-blocks/children/tracked-state/story.md",
+      "src-tauri/src/workspace/automations/known.rs",
+      "ui/workspace/app.js",
+      "ui/workspace/workspace.css"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Workflow engine: Track block, tracked items, event classifier and run gate touched"
+  }
+}
