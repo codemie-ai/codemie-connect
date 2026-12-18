@@ -148,33 +148,52 @@ pub async fn plugins_request(
     );
     let maybe_manager = manager_of(&window).ok();
     let listing = op == "installed";
+    struct ScriptPauseGuard(Option<(Arc<PluginManager>, String, u64)>);
+    impl Drop for ScriptPauseGuard {
+        fn drop(&mut self) {
+            if let Some((manager, id, token)) = self.0.take() {
+                manager.resume_plugin_scripts(&id, token);
+            }
+        }
+    }
+    let pause_manager = maybe_manager.clone();
     let op_for_work = op.clone();
-    let data = data.unwrap_or(Value::Null);
     // The count ends with the work itself, even if this future is dropped first.
-    let answer = match maybe_manager.as_ref().filter(|_| changes) {
-        // A change pauses the scripts of the plugin it retires, and reloads (`run_replacing`).
-        Some(manager) => {
-            manager
-                .run_replacing(move |before_retire| {
-                    let _running = running;
-                    dispatch_with(
-                        &paths,
-                        &CliGit::default(),
-                        &op_for_work,
-                        data,
-                        before_retire,
-                    )
-                })
-                .await
+    let (res, pause_guard) = blocking(move || {
+        let _running = running;
+        let mut guard = ScriptPauseGuard(None);
+        let res = dispatch_with(
+            &paths,
+            &CliGit::default(),
+            &op_for_work,
+            data.unwrap_or(Value::Null),
+            |target_id| {
+                if let Some(m) = pause_manager.as_ref() {
+                    let token = m.pause_plugin_scripts(target_id);
+                    guard.0 = Some((m.clone(), target_id.to_string(), token));
+                }
+            },
+        );
+        (res, guard)
+    })
+    .await?;
+    // When a package retirement modified the registry, unload the retiring generation in `reload`
+    // BEFORE releasing this operation's pause token, so an overlapping reload never reopens
+    // admission early and the outgoing worker cannot start a script before it is unloaded.
+    if changes && res.is_ok() {
+        if pause_guard.0.is_some() {
+            if let Some(manager) = maybe_manager.as_ref() {
+                manager.reload().await;
+            }
         }
-        None => {
-            blocking(move || {
-                let _running = running;
-                dispatch(&paths, &CliGit::default(), &op_for_work, data)
-            })
-            .await?
+        drop(pause_guard);
+        if let Some(manager) = maybe_manager.as_ref() {
+            manager.on_registry_change();
         }
-    };
+    } else {
+        drop(pause_guard);
+    }
+    let answer = res;
     match (listing, maybe_manager) {
         (true, Some(manager)) => answer.map(|list| with_load_errors(list, &manager.problems())),
         _ => answer,
@@ -833,16 +852,6 @@ fn installed_view(paths: &PluginPaths, id: &str) -> Result<InstalledView> {
     view_of(paths, &Registry::load(paths)?, id)
 }
 
-/// The newer version plugin `id`'s marketplace offers, if any. Only its own marketplace offers it
-/// updates: the same name and the same source.
-pub(crate) fn update_offered(paths: &PluginPaths, reg: &Registry, id: &str) -> Option<Version> {
-    let p = reg.installed.get(id)?;
-    reg.market(&p.market)
-        .filter(|m| p.from_market(m) && market::is_ready(paths, m))
-        .and_then(|m| install::offered_version(paths, m, id))
-        .filter(|v| Version::parse(&p.version).is_ok_and(|have| v > &have))
-}
-
 fn view_of(paths: &PluginPaths, reg: &Registry, id: &str) -> Result<InstalledView> {
     let p = reg.installed.get(id).ok_or_else(|| {
         WorkspaceError::new(
@@ -851,7 +860,13 @@ fn view_of(paths: &PluginPaths, reg: &Registry, id: &str) -> Result<InstalledVie
         )
     })?;
     let manifest = install::installed_manifest(paths, id, p);
-    let update = update_offered(paths, reg, id).map(|v| v.to_string());
+    // Only its own marketplace offers it updates: the same name and the same source.
+    let update = reg
+        .market(&p.market)
+        .filter(|m| p.from_market(m) && market::is_ready(paths, m))
+        .and_then(|m| install::offered_version(paths, m, id))
+        .filter(|v| Version::parse(&p.version).is_ok_and(|have| v > &have))
+        .map(|v| v.to_string());
     Ok(InstalledView {
         id: id.to_string(),
         name: manifest
