@@ -1302,18 +1302,42 @@ mod tests {
 
         offer_p(&dir, "1.1.0");
         let work_paths = paths.clone();
-        let out = s
-            .manager
-            .run_replacing(move |before_retire| {
-                crate::plugins::install::update_with(&work_paths, "pkg", None, || {
-                    before_retire("pkg")
+        let in_work = s.manager.clone();
+        // Hold the reload lock so run_replacing parks at its reload with the work done.
+        let reload_held = s.manager.reloading.lock().await;
+        let running = s.manager.clone();
+        let task = tokio::spawn(async move {
+            running
+                .run_replacing(move |before_retire| {
+                    crate::plugins::install::update_with(&work_paths, "pkg", None, || {
+                        before_retire("pkg");
+                        assert!(in_work.services.scripts.is_paused("pkg"));
+                    })
                 })
-            })
-            .await
-            .unwrap();
+                .await
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while paths.installed().join("pkg/1.0.0").exists() {
+            assert!(
+                Instant::now() < deadline,
+                "the update did not replace 1.0.0"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!task.is_finished());
+        assert_eq!(lock(&s.manager.loaded)["pkg"].version, "1.0.0");
+        assert!(
+            s.manager.services.scripts.is_paused("pkg"),
+            "scripts resumed before the retiring generation was unloaded"
+        );
+        drop(reload_held);
+
+        let out = task.await.unwrap().unwrap();
         assert!(matches!(out, crate::plugins::install::Outcome::Installed(ref id) if id == "pkg"));
         assert_eq!(lock(&s.manager.loaded)["pkg"].version, "1.1.0");
         assert!(!paths.installed().join("pkg/1.0.0").exists());
+        assert!(!s.manager.services.scripts.is_paused("pkg"));
     }
 
     // ------------------------------------------------------------- codemie move
