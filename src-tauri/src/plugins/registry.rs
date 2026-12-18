@@ -29,7 +29,8 @@ pub const BUILT_IN_NAME: &str = "onetest";
 /// Its source, as `owner/repo` on GitHub.
 pub const BUILT_IN_REPO: &str = "onetest-ai/echo-plugins";
 /// Connect's own marketplace (`codemie-connect-plugins`: plugins that turn Connect features on),
-/// built in beside `onetest` and, like it, fetched only when the user asks.
+/// built in beside `onetest` and, like it, fetched only when the user asks. The one exception is
+/// the start-up move off its old address (`market::migrate_codemie`).
 pub const CODEMIE_NAME: &str = "codemie";
 /// Its source, as `owner/repo` on GitHub.
 pub const CODEMIE_REPO: &str = "codemie-ai/codemie-connect-plugins";

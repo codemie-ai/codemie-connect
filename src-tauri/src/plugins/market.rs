@@ -10,12 +10,15 @@
 //!   (`codemie-ai/codemie-connect-plugins`), listed from the start and fetched only when the user
 //!   asks.
 //!
-//! Connect reaches the network only when the user adds or refreshes a git marketplace. Every
+//! Connect reaches the network only when the user adds or refreshes a git marketplace, with one
+//! exception: at start, `migrate_codemie` moves a built-in `codemie` still on the old
+//! `codemie-connect-marketplace` address to the new one, fetching it (at `CODEMIE_MIGRATION_TAG`)
+//! only when plugins were installed from it. Every
 //! other address (http, ssh, git, file) is refused, here and again by git's own protocol
 //! allowlist. A clone keeps only its checked-out files (its `.git` folder is deleted once the
 //! commit is read) and must stay within 5000 files and 64 MB.
 use super::git::{Git, GitAuth};
-use super::registry::{io_error, now, Locked, Market, PluginPaths, Registry, Source};
+use super::registry::{io_error, now, Locked, Market, PluginPaths, Registry, Source, CODEMIE_NAME};
 use super::tree::{check_market_tree, delete_path, open_plain};
 use crate::workspace::models::{Result, WorkspaceError};
 use serde::Deserialize;
@@ -550,17 +553,35 @@ pub fn refresh_with(
         .iter_mut()
         .find(|m| m.name == name && m.source == market.source)
         .ok_or_else(|| no_market(name))?;
-    let old = match &fetched {
-        Some(f) => place_clone(paths, current, &f.dir)?,
-        None => None,
-    };
-    if let Some(f) = &fetched {
-        current.commit = Some(f.commit.clone());
-    }
     if use_git_signin {
         if let Source::Git { git_signin, .. } = &mut current.source {
             *git_signin = true;
         }
+    }
+    let old = record_fetch(paths, current, fetched.as_ref(), declared)?;
+    let updated = current.clone();
+    locked.save()?;
+    drop(locked);
+    if let Some(old) = old {
+        discard(&old);
+    }
+    Ok(updated)
+}
+
+/// Records a read or a fetch on the locked marketplace `current`: places the fetched clone (the
+/// previous one is returned, moved aside), its commit, its declared name and the time.
+fn record_fetch(
+    paths: &PluginPaths,
+    current: &mut Market,
+    fetched: Option<&Fetched>,
+    declared: Option<String>,
+) -> Result<Option<PathBuf>> {
+    let old = match fetched {
+        Some(f) => place_clone(paths, current, &f.dir)?,
+        None => None,
+    };
+    if let Some(f) = fetched {
+        current.commit = Some(f.commit.clone());
     }
     if current.declared.is_none() {
         let legacy_ns = current.name.to_lowercase();
@@ -579,13 +600,91 @@ pub fn refresh_with(
         }
     }
     current.fetched_at = Some(now());
-    let updated = current.clone();
-    locked.save()?;
-    drop(locked);
-    if let Some(old) = old {
-        discard(&old);
+    Ok(old)
+}
+
+/// Connect's own marketplace's address before it moved to `codemie-connect-plugins`.
+pub const OLD_CODEMIE_URL: &str = "https://github.com/codemie-ai/codemie-connect-marketplace";
+/// The tag of `codemie-connect-plugins` the move fetches: the release that publishes Todoist
+/// 1.2.0. `git clone --branch` takes a branch or a tag, never a commit, so it must be a tag, and
+/// it must exist in that repository before a Connect carrying this one is released.
+pub const CODEMIE_MIGRATION_TAG: &str = "todoist-1.2.0";
+
+/// The built-in `codemie` still on the old address (no ref; sign-in doesn't matter).
+fn is_old_codemie(m: &Market) -> bool {
+    let old = Source::Git {
+        url: OLD_CODEMIE_URL.into(),
+        reference: None,
+        git_signin: false,
+    };
+    m.name == CODEMIE_NAME && m.built_in && m.source.same_place(&old)
+}
+
+/// Moves the built-in `codemie` off the old address onto `Source::codemie()`, the one exception
+/// to "fetched only when the user asks": when plugins were installed from it, the new address is
+/// fetched at `CODEMIE_MIGRATION_TAG` first, and those plugins are attributed to it. `None` when
+/// there is nothing to move; otherwise the ids attributed to the new address (maybe none).
+pub fn migrate_codemie(paths: &PluginPaths, git: &dyn Git) -> Result<Option<Vec<String>>> {
+    let reg = Registry::load(paths)?;
+    let Some(old) = reg.markets.iter().find(|m| is_old_codemie(m)) else {
+        return Ok(None);
+    };
+    let old_text = old.source.text();
+    let carried = |p: &super::registry::Installed| p.market == CODEMIE_NAME && p.source == old_text;
+    let fetched = if reg.installed.values().any(carried) {
+        let Source::Git { url, .. } = Source::codemie() else {
+            unreachable!("Connect's own marketplace is a git one")
+        };
+        let pinned = Source::Git {
+            url,
+            reference: Some(CODEMIE_MIGRATION_TAG.into()),
+            git_signin: false,
+        };
+        Some(fetch(paths, git, &pinned)?)
+    } else {
+        None
+    };
+    let mut locked = Locked::take(paths)?;
+    // Changed while it was fetched: the fetch is dropped, its tmp folder with it.
+    let Some(current) = locked.reg.markets.iter_mut().find(|m| is_old_codemie(m)) else {
+        return Ok(None);
+    };
+    let old_dir = current.dir(paths);
+    current.source = Source::codemie();
+    let aside = match &fetched {
+        Some(f) => {
+            let declared = Some(f.catalog.name.trim().to_string()).filter(|s| !s.is_empty());
+            record_fetch(paths, current, Some(f), declared)?
+        }
+        None => {
+            current.commit = None;
+            current.fetched_at = None;
+            current.declared = None;
+            None
+        }
+    };
+    let new_text = current.source.text();
+    let new_dir = current.dir(paths);
+    let mut ids = Vec::new();
+    for (id, p) in locked.reg.installed.iter_mut() {
+        if carried(p) {
+            p.source = new_text.clone();
+            ids.push(id.clone());
+        }
     }
-    Ok(updated)
+    if let Err(e) = locked.save() {
+        if fetched.is_some() {
+            discard(&new_dir);
+        }
+        return Err(e);
+    }
+    drop(locked);
+    for left in aside.into_iter().chain(Some(old_dir)) {
+        if std::fs::symlink_metadata(&left).is_ok() {
+            discard(&left);
+        }
+    }
+    Ok(Some(ids))
 }
 
 /// Removes a marketplace the user added, and its clone. Its installed plugins stay installed;
@@ -1041,5 +1140,230 @@ mod tests {
         .unwrap();
         let refreshed = refresh(&env.paths, &git, &added.name).unwrap();
         assert_eq!(refreshed.declared.as_deref(), Some("orig-ns"));
+    }
+
+    // ------------------------------------------------------------- codemie move
+
+    use crate::plugins::registry::CODEMIE_NAME;
+    use testkit::NoGit;
+
+    fn todoist(version: &str) -> Value {
+        let mut m = testkit::manifest("todoist", version);
+        m["uses"] = serde_json::json!({"network": {"hosts": ["api.todoist.com"]}});
+        m
+    }
+
+    fn codemie(paths: &PluginPaths) -> Market {
+        Registry::load(paths)
+            .unwrap()
+            .market(CODEMIE_NAME)
+            .cloned()
+            .unwrap()
+    }
+
+    /// An older Connect's data: `codemie` on the old address, fetched, with `installed` installed
+    /// from it at 1.1.0; and git serving the new address at 1.2.0.
+    struct Moved {
+        env: testkit::Env,
+        new: FakeGit,
+    }
+
+    fn moved(installed: &[&str], git_signin: bool) -> Moved {
+        let env = testkit::env();
+        let root = env.dir.path().to_path_buf();
+        let old = testkit::upstream(&root.join("old"), "codemie", &[todoist("1.1.0")], "old111");
+        let new = testkit::upstream(&root.join("new"), "codemie", &[todoist("1.2.0")], "new222");
+        testkit::old_codemie(&env.paths, git_signin);
+        refresh(&env.paths, &old, CODEMIE_NAME).unwrap();
+        for id in installed {
+            testkit::install_from(&env.paths, CODEMIE_NAME, id);
+        }
+        Moved { env, new }
+    }
+
+    #[test]
+    fn migrate_codemie_repoints_fetches_pinned_tag_and_reattributes() {
+        let m = moved(&["todoist"], false);
+        let paths = &m.env.paths;
+        let old_dir = codemie(paths).dir(paths);
+        assert!(old_dir.join(CATALOG_FILE).is_file());
+
+        assert_eq!(
+            migrate_codemie(paths, &m.new).unwrap(),
+            Some(vec!["todoist".to_string()])
+        );
+        let market = codemie(paths);
+        assert_eq!(market.source, Source::codemie());
+        assert!(market.built_in);
+        assert_eq!(market.commit.as_deref(), Some("new222"));
+        assert!(market.fetched_at.is_some());
+        assert_eq!(
+            m.new.calls(),
+            [(
+                "https://github.com/codemie-ai/codemie-connect-plugins".to_string(),
+                Some(CODEMIE_MIGRATION_TAG.to_string())
+            )]
+        );
+        let reg = Registry::load(paths).unwrap();
+        assert_eq!(reg.installed["todoist"].source, Source::codemie().text());
+        assert_eq!(reg.installed["todoist"].market, CODEMIE_NAME);
+        assert_eq!(reg.installed["todoist"].version, "1.1.0");
+        assert!(!old_dir.exists());
+        assert!(market.dir(paths).join(CATALOG_FILE).is_file());
+        assert_eq!(testkit::count(&paths.tmp()), 0);
+    }
+
+    #[test]
+    fn migrate_codemie_without_plugins_repoints_without_fetch() {
+        let m = moved(&[], false);
+        let paths = &m.env.paths;
+        assert!(codemie(paths).declared.is_some());
+
+        assert_eq!(migrate_codemie(paths, &m.new).unwrap(), Some(vec![]));
+        assert!(m.new.calls().is_empty());
+        let market = codemie(paths);
+        assert_eq!(market.source, Source::codemie());
+        assert_eq!(
+            (market.commit, market.fetched_at, market.declared),
+            (None, None, None)
+        );
+        assert_eq!(migrate_codemie(paths, &m.new).unwrap(), None);
+        assert!(m.new.calls().is_empty());
+    }
+
+    #[test]
+    fn migrate_codemie_leaves_user_added_or_other_place_alone() {
+        let git = |url: &str, r: Option<&str>| Source::Git {
+            url: url.into(),
+            reference: r.map(str::to_string),
+            git_signin: false,
+        };
+        for (built_in, source) in [
+            (false, git(OLD_CODEMIE_URL, None)),
+            (true, git(OLD_CODEMIE_URL, Some("main"))),
+            (
+                true,
+                git("https://github.com/acme/codemie-connect-marketplace", None),
+            ),
+        ] {
+            let env = testkit::env();
+            Registry::update(&env.paths, |r| {
+                let c = r
+                    .markets
+                    .iter_mut()
+                    .find(|m| m.name == CODEMIE_NAME)
+                    .unwrap();
+                c.built_in = built_in;
+                c.source = source.clone();
+                Ok(())
+            })
+            .unwrap();
+            let before = std::fs::read(env.paths.registry()).unwrap();
+            assert_eq!(
+                migrate_codemie(&env.paths, &NoGit).unwrap(),
+                None,
+                "{source:?}"
+            );
+            assert_eq!(std::fs::read(env.paths.registry()).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn migrate_codemie_ignores_signin_and_saves_it_off() {
+        let m = moved(&["todoist"], true);
+        let paths = &m.env.paths;
+        assert_eq!(
+            migrate_codemie(paths, &m.new).unwrap(),
+            Some(vec!["todoist".to_string()])
+        );
+        assert_eq!(codemie(paths).source, Source::codemie());
+        let auths: Vec<GitAuth> = m.new.auth_calls().into_iter().map(|c| c.2).collect();
+        assert_eq!(auths, [GitAuth::None]);
+    }
+
+    #[test]
+    fn migrate_codemie_fetch_failure_changes_nothing() {
+        let m = moved(&["todoist"], false);
+        let paths = &m.env.paths;
+        let old_dir = codemie(paths).dir(paths);
+        let before = std::fs::read(paths.registry()).unwrap();
+        m.new.fail_with("offline");
+
+        assert_eq!(
+            migrate_codemie(paths, &m.new).unwrap_err().code,
+            "fetch_failed"
+        );
+        assert_eq!(std::fs::read(paths.registry()).unwrap(), before);
+        assert!(old_dir.join(CATALOG_FILE).is_file());
+        assert_eq!(testkit::count(&paths.tmp()), 0);
+    }
+
+    #[test]
+    fn migrate_codemie_skips_plugin_from_other_source_text() {
+        let m = moved(&["todoist"], false);
+        let paths = &m.env.paths;
+        let other = format!("{OLD_CODEMIE_URL}#v1");
+        Registry::update(paths, |r| {
+            r.installed.get_mut("todoist").unwrap().source = other.clone();
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(migrate_codemie(paths, &m.new).unwrap(), Some(vec![]));
+        assert!(m.new.calls().is_empty());
+        let reg = Registry::load(paths).unwrap();
+        assert_eq!(reg.installed["todoist"].source, other);
+    }
+
+    /// Git that, while it fetches, lets the user's own change reach the registry.
+    struct Meddling<'a> {
+        inner: &'a FakeGit,
+        paths: PluginPaths,
+    }
+
+    impl Git for Meddling<'_> {
+        fn clone_at(
+            &self,
+            url: &str,
+            reference: Option<&str>,
+            dest: &Path,
+            auth: &GitAuth,
+        ) -> std::result::Result<String, String> {
+            let out = self.inner.clone_at(url, reference, dest, auth);
+            Registry::update(&self.paths, |r| {
+                let c = r
+                    .markets
+                    .iter_mut()
+                    .find(|m| m.name == CODEMIE_NAME)
+                    .unwrap();
+                c.built_in = false;
+                Ok(())
+            })
+            .unwrap();
+            out
+        }
+    }
+
+    #[test]
+    fn migrate_codemie_discards_the_fetch_when_the_entry_changed_meanwhile() {
+        let m = moved(&["todoist"], false);
+        let paths = &m.env.paths;
+        let meddling = Meddling {
+            inner: &m.new,
+            paths: paths.clone(),
+        };
+
+        assert_eq!(migrate_codemie(paths, &meddling).unwrap(), None);
+        let market = codemie(paths);
+        assert!(!market.built_in);
+        assert_eq!(market.source.text(), OLD_CODEMIE_URL);
+        let would_be = Market {
+            source: Source::codemie(),
+            ..market
+        };
+        assert!(!would_be.dir(paths).exists());
+        assert_eq!(testkit::count(&paths.tmp()), 0);
+        let reg = Registry::load(paths).unwrap();
+        assert_eq!(reg.installed["todoist"].source, OLD_CODEMIE_URL);
     }
 }

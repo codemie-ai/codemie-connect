@@ -2,7 +2,7 @@
 use super::git::{Git, GitAuth};
 use super::manifest::MANIFEST_FILE;
 use super::market::{self, CATALOG_FILE};
-use super::registry::{Market, PluginPaths};
+use super::registry::{Market, PluginPaths, Registry, Source, CODEMIE_NAME};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -130,6 +130,61 @@ pub fn local_market(env: &Env, manifests: &[Value]) -> Market {
         .collect();
     write_catalog(&env.market, "local", &entries);
     market::add(&env.paths, &NoGit, env.market.to_str().unwrap()).unwrap()
+}
+
+/// A git marketplace's upstream at `root`, named `name`, offering these manifests (each under
+/// `plugins/<id>`, with a host half that loads), and a `FakeGit` serving it at `commit`.
+pub fn upstream(root: &Path, name: &str, manifests: &[Value], commit: &str) -> FakeGit {
+    let mut entries = Vec::new();
+    for m in manifests {
+        let id = m["id"].as_str().unwrap().to_string();
+        let dir = root.join("plugins").join(&id);
+        write_plugin(&dir, m.clone());
+        std::fs::write(dir.join("main.js"), "export function apply(ctx) {}\n").unwrap();
+        entries.push((id.clone(), format!("./plugins/{id}")));
+    }
+    let entries: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|(id, s)| (id.as_str(), s.as_str()))
+        .collect();
+    write_catalog(root, name, &entries);
+    FakeGit::new(root, commit)
+}
+
+/// Saves Connect's own `codemie` marketplace as an older Connect did: built in, on the old
+/// `codemie-connect-marketplace` address.
+pub fn old_codemie(paths: &PluginPaths, git_signin: bool) {
+    Registry::update(paths, |r| {
+        let m = r
+            .markets
+            .iter_mut()
+            .find(|m| m.name == CODEMIE_NAME)
+            .unwrap();
+        m.source = Source::Git {
+            url: market::OLD_CODEMIE_URL.into(),
+            reference: None,
+            git_signin,
+        };
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Installs `id` from marketplace `market`, agreeing to the whole sheet it shows.
+pub fn install_from(paths: &PluginPaths, market: &str, id: &str) {
+    let m = Registry::load(paths)
+        .unwrap()
+        .market(market)
+        .cloned()
+        .unwrap();
+    let offer = super::install::offer(paths, &m, id).unwrap();
+    let keys: Vec<String> = offer.sheet.iter().map(|l| l.key.clone()).collect();
+    let hash = super::install::sheet_hash(&offer.sheet);
+    let agreement = super::install::Agreement {
+        keys: &keys,
+        sheet_hash: &hash,
+    };
+    super::install::install(paths, market, id, agreement).unwrap();
 }
 
 /// How many entries a folder has (0 when it isn't there).
