@@ -833,6 +833,16 @@ fn installed_view(paths: &PluginPaths, id: &str) -> Result<InstalledView> {
     view_of(paths, &Registry::load(paths)?, id)
 }
 
+/// The newer version plugin `id`'s marketplace offers, if any. Only its own marketplace offers it
+/// updates: the same name and the same source.
+pub(crate) fn update_offered(paths: &PluginPaths, reg: &Registry, id: &str) -> Option<Version> {
+    let p = reg.installed.get(id)?;
+    reg.market(&p.market)
+        .filter(|m| p.from_market(m) && market::is_ready(paths, m))
+        .and_then(|m| install::offered_version(paths, m, id))
+        .filter(|v| Version::parse(&p.version).is_ok_and(|have| v > &have))
+}
+
 fn view_of(paths: &PluginPaths, reg: &Registry, id: &str) -> Result<InstalledView> {
     let p = reg.installed.get(id).ok_or_else(|| {
         WorkspaceError::new(
@@ -841,13 +851,7 @@ fn view_of(paths: &PluginPaths, reg: &Registry, id: &str) -> Result<InstalledVie
         )
     })?;
     let manifest = install::installed_manifest(paths, id, p);
-    // Only its own marketplace offers it updates: the same name and the same source.
-    let update = reg
-        .market(&p.market)
-        .filter(|m| p.from_market(m) && market::is_ready(paths, m))
-        .and_then(|m| install::offered_version(paths, m, id))
-        .filter(|v| Version::parse(&p.version).is_ok_and(|have| v > &have))
-        .map(|v| v.to_string());
+    let update = update_offered(paths, reg, id).map(|v| v.to_string());
     Ok(InstalledView {
         id: id.to_string(),
         name: manifest

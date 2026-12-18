@@ -4,13 +4,17 @@
 //! Today's plugin records to the plugins that are on, and on its tick asks the plugins' widget
 //! and work-row providers (on load, after `refresh`, after `changed()`), refreshes what
 //! `ctx.profiles()` answers, and starts again plugins stopped for a fault.
+use super::git::{CliGit, Git};
 use super::host::{ErrorCode, Grants, HostError, Limits, PluginHost};
+use super::install::{self, Outcome};
 use super::manifest::WidgetDef;
+use super::market;
 use super::registry::{Installed, PluginPaths, Registry};
 use super::services::events::HostEvents;
 use super::services::signin::{self, GhCli};
 use super::services::today::{validate_widget_data, widget_record, work_record};
 use super::services::{http, lock, FolderPicker, Granted, Outside, Services};
+use crate::storage::commands::blocking;
 use crate::workspace::plugin_data::{AskError, ReplySourceInfo};
 use crate::workspace::reply_context::validate::{validate_playbooks, PlaybookItem};
 use crate::workspace::Core;
@@ -275,6 +279,9 @@ impl PluginManager {
         let first = manager.ask_reload();
         tauri::async_runtime::spawn(async move {
             first.await;
+            running
+                .migrate_codemie_market(Arc::new(CliGit::default()))
+                .await;
             while !running.core.stop.load(std::sync::atomic::Ordering::Relaxed) {
                 tokio::time::sleep(TICK).await;
                 running.tick().await;
@@ -371,6 +378,52 @@ impl PluginManager {
         self.services.scripts.pause_and_drain(id)
     }
 
+    /// Once, after the first reload at start: moves Connect's own marketplace off its old address
+    /// (`market::migrate_codemie`), then updates each plugin it carried over that the new address
+    /// offers newer, with the consent already given, as Settings' update does. An update that
+    /// asks for consent or is refused stays offered in Settings; nothing is retried or stored.
+    pub async fn migrate_codemie_market(self: &Arc<Self>, git: Arc<dyn Git + Send + Sync>) {
+        let paths = self.paths.clone();
+        let moved = blocking(move || market::migrate_codemie(&paths, git.as_ref())).await;
+        let ids = match moved.and_then(|r| r) {
+            Ok(Some(ids)) => ids,
+            Ok(None) => return,
+            Err(e) => {
+                log::warn!(
+                    "plugins: Connect's own marketplace stays on its old address: {}",
+                    e.message
+                );
+                return;
+            }
+        };
+        let mut notified = false;
+        for id in ids {
+            let offered = Registry::load(&self.paths)
+                .ok()
+                .and_then(|reg| super::commands::update_offered(&self.paths, &reg, &id));
+            let Some(version) = offered else {
+                continue;
+            };
+            let (paths, target) = (self.paths.clone(), id.clone());
+            let res = self
+                .run_replacing(move |before_retire| {
+                    install::update_with(&paths, &target, None, || before_retire(&target))
+                })
+                .await;
+            match &res {
+                Ok(Outcome::Installed(_)) => log::info!("[plugin:{id}] updated to {version}"),
+                Ok(Outcome::NeedsConsent { .. }) => {
+                    log::info!("[plugin:{id}] {version} waits for consent in Settings")
+                }
+                Err(e) => log::info!("[plugin:{id}] not updated to {version}: {}", e.message),
+            }
+            notified |= res.is_ok();
+        }
+        if !notified {
+            self.on_registry_change();
+        }
+    }
+
     /// Releases a retirement operation's pause token on plugin `id`.
     pub fn resume_plugin_scripts(&self, id: &str, token: u64) {
         self.services.scripts.resume_plugin(id, token);
@@ -386,7 +439,7 @@ impl PluginManager {
         work: impl FnOnce(&mut dyn FnMut(&str)) -> crate::workspace::models::Result<T> + Send + 'static,
     ) -> crate::workspace::models::Result<T> {
         let manager = self.clone();
-        let (res, pause) = crate::storage::commands::blocking(move || {
+        let (res, pause) = blocking(move || {
             let mut pause = ScriptPauseGuard(None);
             let res = work(&mut |id: &str| {
                 let token = manager.pause_plugin_scripts(id);
@@ -1261,6 +1314,211 @@ mod tests {
         assert!(matches!(out, crate::plugins::install::Outcome::Installed(ref id) if id == "pkg"));
         assert_eq!(lock(&s.manager.loaded)["pkg"].version, "1.1.0");
         assert!(!paths.installed().join("pkg/1.0.0").exists());
+    }
+
+    // ------------------------------------------------------------- codemie move
+
+    use crate::plugins::registry::CODEMIE_NAME;
+
+    fn plugin(id: &str, version: &str, uses: Value) -> Value {
+        let mut m = testkit::manifest(id, version);
+        m["uses"] = uses;
+        m
+    }
+
+    fn todoist(version: &str) -> Value {
+        plugin(
+            "todoist",
+            version,
+            json!({"network": {"hosts": ["api.todoist.com"]}}),
+        )
+    }
+
+    /// An older Connect's plugins: `codemie` on the old address, fetched with `old`, each of them
+    /// installed from it (and on); and git serving the new address with `new`.
+    fn on_old_codemie(
+        s: &Setup,
+        up: &std::path::Path,
+        old: &[Value],
+        new: &[Value],
+    ) -> Arc<testkit::FakeGit> {
+        let paths = &s.manager.paths;
+        let old_git = testkit::upstream(&up.join("old"), "codemie", old, "old111");
+        testkit::old_codemie(paths, false);
+        crate::plugins::market::refresh(paths, &old_git, CODEMIE_NAME).unwrap();
+        for m in old {
+            testkit::install_from(paths, CODEMIE_NAME, m["id"].as_str().unwrap());
+        }
+        Arc::new(testkit::upstream(&up.join("new"), "codemie", new, "new222"))
+    }
+
+    fn installed_of(s: &Setup, id: &str) -> Installed {
+        Registry::load(&s.manager.paths).unwrap().installed[id].clone()
+    }
+
+    /// Every file under `dir`, with its bytes.
+    fn files(dir: &std::path::Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                if e.file_type().unwrap().is_dir() {
+                    todo.push(e.path());
+                } else {
+                    out.insert(e.path(), std::fs::read(e.path()).unwrap());
+                }
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn migrate_codemie_market_updates_todoist_keeping_token_settings_and_grants() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let paths = s.manager.paths.clone();
+        let up = tempfile::tempdir().unwrap();
+        let git = on_old_codemie(&s, up.path(), &[todoist("1.1.0")], &[todoist("1.2.0")]);
+        let token = paths.secrets_of("todoist").join("token");
+        let settings = paths.data_of("todoist").join("settings.json");
+        for (file, text) in [(&token, "secret"), (&settings, r#"{"project":"Inbox"}"#)] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        Registry::update(&paths, |r| {
+            let p = r.installed.get_mut("todoist").unwrap();
+            p.installed_at = "2026-01-01T00:00:00Z".into();
+            p.withdrawn = vec!["network".into()];
+            Ok(())
+        })
+        .unwrap();
+        s.manager.reload().await;
+
+        s.manager.migrate_codemie_market(git.clone()).await;
+
+        let p = installed_of(&s, "todoist");
+        assert_eq!(p.version, "1.2.0");
+        assert_eq!(p.market, CODEMIE_NAME);
+        assert_eq!(p.source, Source::codemie().text());
+        assert!(p.enabled);
+        assert_eq!(p.installed_at, "2026-01-01T00:00:00Z");
+        assert_eq!(p.withdrawn, ["network"]);
+        assert_eq!(std::fs::read(&token).unwrap(), b"secret");
+        assert_eq!(std::fs::read(&settings).unwrap(), br#"{"project":"Inbox"}"#);
+        assert_eq!(git.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn migrate_codemie_market_updates_every_plugin_from_old_entry() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let up = tempfile::tempdir().unwrap();
+        let git = on_old_codemie(
+            &s,
+            up.path(),
+            &[
+                todoist("1.1.0"),
+                plugin("other", "1.0.0", json!({})),
+                plugin("gone", "1.0.0", json!({})),
+            ],
+            &[todoist("1.2.0"), plugin("other", "1.1.0", json!({}))],
+        );
+        s.manager.reload().await;
+
+        s.manager.migrate_codemie_market(git).await;
+
+        assert_eq!(installed_of(&s, "todoist").version, "1.2.0");
+        assert_eq!(installed_of(&s, "other").version, "1.1.0");
+        let gone = installed_of(&s, "gone");
+        assert_eq!(gone.version, "1.0.0");
+        assert_eq!(gone.source, Source::codemie().text());
+        assert!(gone.enabled);
+    }
+
+    #[tokio::test]
+    async fn migrate_codemie_market_leaves_refused_updates_for_the_badge() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let paths = s.manager.paths.clone();
+        let up = tempfile::tempdir().unwrap();
+        let mut too_new = plugin("later", "1.1.0", json!({}));
+        too_new["connect"] = json!({"min": "9.0.0"});
+        let git = on_old_codemie(
+            &s,
+            up.path(),
+            &[
+                plugin("needy", "1.0.0", json!({})),
+                plugin("later", "1.0.0", json!({})),
+            ],
+            &[
+                plugin(
+                    "needy",
+                    "1.1.0",
+                    json!({"network": {"hosts": ["api.example.com"]}}),
+                ),
+                too_new,
+            ],
+        );
+        let settings = paths.data_of("needy").join("settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, "{}").unwrap();
+        s.manager.reload().await;
+        let agreed = |id: &str| {
+            (
+                installed_of(&s, id).agreed,
+                installed_of(&s, id).agreed_text,
+            )
+        };
+        let agreed_before = [agreed("needy"), agreed("later")];
+
+        s.manager.migrate_codemie_market(git.clone()).await;
+
+        for (id, before) in ["needy", "later"].into_iter().zip(agreed_before) {
+            let p = installed_of(&s, id);
+            assert_eq!(p.version, "1.0.0", "{id}");
+            assert!(p.enabled, "{id}");
+            assert_eq!(p.source, Source::codemie().text(), "{id}");
+            assert_eq!(
+                agreed(id),
+                before,
+                "{id}: nothing is agreed on the user's behalf"
+            );
+        }
+        assert_eq!(std::fs::read(&settings).unwrap(), b"{}");
+        let calls = git.calls().len();
+
+        s.manager.migrate_codemie_market(git.clone()).await;
+
+        assert_eq!(git.calls().len(), calls);
+        assert_eq!(installed_of(&s, "needy").version, "1.0.0");
+        assert_eq!(installed_of(&s, "later").version, "1.0.0");
+    }
+
+    #[tokio::test]
+    async fn migrate_codemie_market_second_start_is_a_no_op() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let paths = s.manager.paths.clone();
+        let up = tempfile::tempdir().unwrap();
+        let git = on_old_codemie(&s, up.path(), &[todoist("1.1.0")], &[todoist("1.2.0")]);
+        std::fs::create_dir_all(paths.secrets_of("todoist")).unwrap();
+        std::fs::write(paths.secrets_of("todoist").join("token"), "secret").unwrap();
+        std::fs::create_dir_all(paths.data_of("todoist")).unwrap();
+        std::fs::write(paths.data_of("todoist").join("settings.json"), "{}").unwrap();
+        s.manager.reload().await;
+        s.manager.migrate_codemie_market(git.clone()).await;
+        assert_eq!(installed_of(&s, "todoist").version, "1.2.0");
+        let snapshot = || {
+            (
+                std::fs::read(paths.registry()).unwrap(),
+                files(&paths.installed()),
+                files(&paths.data_of("todoist")),
+                files(&paths.secrets),
+            )
+        };
+        let before = snapshot();
+        let calls = git.calls().len();
+
+        s.manager.migrate_codemie_market(git.clone()).await;
+
+        assert!(before == snapshot());
+        assert_eq!(git.calls().len(), calls);
     }
 
     const PING: &str = r#"
