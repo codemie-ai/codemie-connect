@@ -617,6 +617,10 @@ test('tasks_tab_names_provider_and_offers_connect_list', () => {
   const html = tasksTab(withProvider({ plugin: 'todoist', name: 'todoist', state: 'read', inUse: true, tasks: [] }));
   assert.match(html, /todoist/);
   assert.match(html, /Connect(’|')s own list/);
+  // Both options sit in one radio group, one per line, apart from the status under them.
+  const group = html.match(/<div class="ws-task-list-choice" role="radiogroup"[^>]*>([\s\S]*?)<\/div><small/);
+  assert.ok(group, 'the two options are one radio group, before the status line');
+  assert.equal(group[1].match(/name="taskList"/g).length, 2);
   const provider = html.match(/<input[^>]*value="provider"[^>]*>/)[0];
   assert.match(provider, /type="radio"/);
   assert.match(provider, /data-key="taskList"/);

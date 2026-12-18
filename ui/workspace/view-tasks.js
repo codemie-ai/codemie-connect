@@ -62,7 +62,7 @@ function heading(p) {
     <div class="ws-actions">
       <div class="ws-segmented" role="tablist" aria-label="View">${views.map(([id, label, ico]) => `<button type="button" role="tab" data-action="tasks-view" data-view="${id}" aria-selected="${p.v.view === id}">${icon(ico)}${label}</button>`).join('')}</div>
       <button type="button" class="ws-btn ws-btn-secondary ws-tasks-archive-open" data-action="tasks-archive" title="Done tasks put away">${icon('archive')}<span>Archive</span>${archived ? `<span class="ws-count" aria-label="${plural(archived, 'task')}">${archived}</span>` : ''}</button>
-      ${p.provider ? '' : button('New task', { action: 'task-new', variant: 'primary', iconName: 'plus' })}
+      ${button('New task', { action: 'task-new', variant: 'primary', iconName: 'plus' })}
     </div>
   </header>`;
 }
@@ -110,13 +110,13 @@ function column(p, c) {
   if (c === 'done') items = splitDone(items, p.doneDays, p.now).shown;
   const name = columnName(c, p.s.settings);
   const review = c === 'review';
-  const adding = p.v.quickAdd === c && !review && !p.provider;
+  const adding = p.v.quickAdd === c && !review;
   const empty = review ? 'Nothing to review. New tasks from notes land here.' : c === 'waiting' ? 'Tasks blocked on someone else.' : 'Drop cards here';
   return `<section class="ws-task-col${review ? ' ws-task-col-review' : ''}" data-col="${c}" style="--col:var(--ws-${TONES[c]})" aria-label="${e(name)}">
     <header class="ws-task-col-head">
       <span class="ws-task-col-dot" aria-hidden="true"></span><h2>${e(name)}</h2><span class="ws-task-col-count" aria-label="${plural(items.length, 'task')}">${items.length}</span>
       <span class="ws-spacer"></span>
-      ${!review && !p.provider ? button('', { action: 'task-quick', iconName: 'plus', variant: 'ghost', size: 'sm', title: `Add a task to ${name}`, attrs: { 'data-col': c } }) : ''}
+      ${!review ? button('', { action: 'task-quick', iconName: 'plus', variant: 'ghost', size: 'sm', title: `Add a task to ${name}`, attrs: { 'data-col': c } }) : ''}
     </header>
     ${review ? `<p class="ws-task-col-note">${icon('sparkles')}<span>Found in meeting notes. Check the owner and date, then accept.</span></p>` : ''}
     <div class="ws-task-col-body"${review ? '' : ` data-drop="${c}"`}>
@@ -124,7 +124,7 @@ function column(p, c) {
       ${!items.length && !adding ? `<div class="ws-task-col-empty">${e(empty)}</div>` : ''}
       ${adding ? quickForm(p, c, name) : ''}
     </div>
-    ${!review && !adding && c !== 'done' && !p.provider ? `<button type="button" class="ws-task-col-add" data-action="task-quick" data-col="${c}">${icon('plus')}<span>Add a task</span></button>` : ''}
+    ${!review && !adding && c !== 'done' ? `<button type="button" class="ws-task-col-add" data-action="task-quick" data-col="${c}">${icon('plus')}<span>Add a task</span></button>` : ''}
     ${review && items.length > 1 ? `<button type="button" class="ws-task-col-add" data-action="task-accept-all">${icon('check')}<span>Accept all ${items.length}</span></button>` : ''}
     ${c === 'done' && !adding ? doneFoot(p, items) : ''}
   </section>`;

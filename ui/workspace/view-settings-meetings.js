@@ -396,7 +396,7 @@ function providerSection(s) {
   }
   return card({
     title: 'Task list', iconName: 'board',
-    body: `${choice('provider', p.name || p.plugin)}${choice('connect', 'Connect’s own list')}${status ? `<small class="ws-field-hint">${e(status)}</small>` : ''}${lines.map(l => `<small class="ws-field-hint">${l}</small>`).join('')}`,
+    body: `<div class="ws-task-list-choice" role="radiogroup" aria-label="Task list">${choice('provider', p.name || p.plugin)}${choice('connect', 'Connect’s own list')}</div>${status ? `<small class="ws-field-hint ws-task-list-hint">${e(status)}</small>` : ''}${lines.map(l => `<small class="ws-field-hint ws-task-list-hint">${l}</small>`).join('')}`,
   });
 }
 

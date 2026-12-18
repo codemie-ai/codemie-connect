@@ -2598,17 +2598,21 @@ test('meeting_tasks_tab_shows_provider_tasks_read_only', () => {
   assert.match(html, /Changes to these tasks come with sync\./);
 });
 
-test('provider_mode_hides_controls_and_shows_sync_line', () => {
+test('provider_mode_lets_today_tick_and_add_and_hides_connect_only_controls', () => {
   const s = providerSnapshot();
   const t = today(s, { ...ctx(), now: PROV_NOW });
-  assert.doesNotMatch(t, /commitment-toggle/);
-  assert.doesNotMatch(t, /data-form="commitment-add"/);
+  // Ticking a provider task and adding one go to the provider with the next sync.
+  assert.match(t, /data-action="commitment-toggle" data-id="p-today"/);
+  assert.match(t, /data-action="task-open-today" data-id="p-late"/);
+  assert.match(t, /data-form="commitment-add"/);
+  // A task added here is due today, so it stays on Today's due-today list.
+  assert.match(t, /name="due" type="date" aria-label="Due date" value="2026-12-17"/);
   assert.doesNotMatch(t, /data-action="task-delete"/);
-  assert.match(t, /Changes to these tasks come with sync\./);
+  assert.doesNotMatch(t, /Changes to these tasks come with sync\./);
   const b = tasksPage(s, { state: { tasks: { ...newTasksView(), drawer: 'p-today' } }, now: PROV_NOW, banners: '' });
-  // Owner, notes, archive and quick add are Connect's own; status, due date and delete go to the provider.
-  for (const a of ['task-owner', 'task-notes', 'task-archive', 'task-quick', 'task-new']) assert.doesNotMatch(b, new RegExp(`data-(action|change)="${a}"`), a);
-  for (const a of ['task-done', 'task-move', 'task-delete', 'task-due-pick', 'task-dismiss']) assert.match(b, new RegExp(`data-action="${a}"`), a);
+  // Owner, notes and archive are Connect's own; status, due date, delete and new tasks go to the provider.
+  for (const a of ['task-owner', 'task-notes', 'task-archive']) assert.doesNotMatch(b, new RegExp(`data-(action|change)="${a}"`), a);
+  for (const a of ['task-done', 'task-move', 'task-delete', 'task-due-pick', 'task-dismiss', 'task-quick', 'task-new']) assert.match(b, new RegExp(`data-action="${a}"`), a);
 });
 
 test('saveTask routes provider tasks to provider_task', async () => {
