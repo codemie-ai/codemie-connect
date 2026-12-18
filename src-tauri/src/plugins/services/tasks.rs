@@ -22,8 +22,9 @@ pub fn call(s: &Services, p: &Granted, name: &str, args: &Value) -> Result<Value
         "tasks.provide" => {
             if !p.provides.iter().any(|r| r == "tasks") {
                 return Err(permission(format!(
-                    "{} doesn't provide tasks (provides in its manifest)",
-                    p.id
+                    "{} may not hold your tasks: it doesn't provide them, or you haven't agreed to \
+                     it yet (turn it off and on in Settings › Plugins)",
+                    p.name
                 )));
             }
             let ops = ops_of(at(args, 0))?;

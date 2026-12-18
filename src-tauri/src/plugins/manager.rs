@@ -1147,10 +1147,17 @@ mod tests {
             }
             std::fs::write(dir.join("echo-plugin.json"), m.to_string()).unwrap();
             std::fs::write(dir.join("main.js"), main).unwrap();
-            let agreed: Vec<String> = m["uses"]
+            let mut agreed: Vec<String> = m["uses"]
                 .as_object()
                 .map(|u| u.keys().cloned().collect())
                 .unwrap_or_default();
+            // Installed as Settings does: the whole sheet agreed, the tasks role's line too.
+            if m["provides"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|r| r == "tasks"))
+            {
+                agreed.push(crate::plugins::capabilities::TASKS_KEY.into());
+            }
             Registry::update(paths, |r| {
                 r.installed.insert(
                     id.to_string(),

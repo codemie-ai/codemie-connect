@@ -192,7 +192,18 @@ impl Granted {
             settings: m.settings,
             widgets: m.widgets,
             dashboards: m.dashboards,
-            provides: m.provides,
+            // The `tasks` role only once the user agreed to its sheet line.
+            provides: m
+                .provides
+                .into_iter()
+                .filter(|r| {
+                    r != "tasks"
+                        || installed
+                            .agreed
+                            .iter()
+                            .any(|a| a == crate::plugins::capabilities::TASKS_KEY)
+                })
+                .collect(),
             namespace,
             owns_namespace,
         })
