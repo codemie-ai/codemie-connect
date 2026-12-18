@@ -85,6 +85,9 @@ pub(crate) struct ProviderList {
     chosen: bool,
     personal: bool,
     zone: Option<Tz>,
+    /// Days a done task stays in Done (the archive's `doneDays`): `list` also brings the tasks
+    /// completed in them.
+    done_days: i64,
     /// The last failure's wait (seconds), 0 after a good round.
     backoff: i64,
     /// A `needs_token:` failure holds pushes until a good read or a settings change.
@@ -276,16 +279,22 @@ fn due_day(due: &str, zone: Tz) -> Option<String> {
         .map(|d| d.format("%Y-%m-%d").to_string())
 }
 
+/// A completion time (RFC 3339) as seconds, or `None` when it can't be read.
+fn done_at(v: &Value) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(v.as_str()?)
+        .ok()
+        .map(|t| t.timestamp())
+}
+
 fn trimmed(v: &Value) -> Option<&str> {
     v.as_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// One provider item as the task body every reader uses; `None` for a done item or one with no
-/// id or text.
+/// One provider item as the task body every reader uses; `None` for one with no id or text. A
+/// done item (completed recently, `completedAt`) is in Done, `doneAt` its completion in seconds,
+/// so the archive takes it as it takes Connect's own.
 pub(crate) fn map_item(item: &Value, zone: Tz) -> Option<Value> {
-    if item["done"] == true {
-        return None;
-    }
+    let done = item["done"] == true;
     let id = trimmed(&item["id"])?;
     let text = item["text"].as_str()?;
     let due = item["due"]
@@ -305,7 +314,8 @@ pub(crate) fn map_item(item: &Value, zone: Tz) -> Option<Value> {
         "due": due,
         "owner": owner,
         "ownerName": name,
-        "status": "todo",
+        "status": if done { "done" } else { "todo" },
+        "doneAt": done.then(|| done_at(&item["completedAt"])).flatten(),
         "meetingId": item["meetingId"].as_str(),
         "url": item["url"].as_str(),
         "labels": labels,
@@ -376,8 +386,17 @@ fn sync_rows(r: &Repository, plugin: &str) -> super::models::Result<Rows> {
 /// Lays an entry's fields over a provider task (an empty due clears it); false when it hides
 /// the task (complete or remove).
 fn overlay(task: &mut Value, e: &Entry) -> bool {
-    if matches!(e.op.as_str(), "complete" | "remove") {
-        return false;
+    match e.op.as_str() {
+        "remove" => return false,
+        // Completed in Connect: in Done at once, as the next read will show it.
+        "complete" => {
+            if task["status"] != "done" {
+                task["status"] = json!("done");
+                task["doneAt"] = json!(e.at);
+            }
+            return true;
+        }
+        _ => {}
     }
     if let Some(text) = &e.fields.text {
         task["text"] = json!(text);
@@ -421,7 +440,7 @@ fn compose(tasks: &[Value], answered: &[Entry], rows: &Rows) -> Vec<Value> {
                     return None;
                 }
             }
-            if let Some(status) = columns.get(id) {
+            if let Some(status) = columns.get(id).filter(|_| t["status"] != "done") {
                 t["status"] = json!(status);
             }
             t["provider"] = json!(true);
@@ -555,6 +574,7 @@ impl Core {
         l.chosen = settings.meetings.task_list == "provider";
         l.personal = settings.active_workspace == "personal";
         l.zone = Some(settings.time_zone.parse().unwrap_or(chrono_tz::UTC));
+        l.done_days = settings.meetings.done_days;
         let active = l.plugin.is_some() && l.chosen;
         let close_open = l.boot(active, now);
         let on = active && (lapsed || was != l.plugin);
@@ -858,6 +878,20 @@ impl Core {
     pub(crate) fn provider_tasks(&self) -> Option<Vec<Value>> {
         let l = self.provider_list();
         l.in_use().then(|| l.tasks.clone())
+    }
+
+    /// What a round asks `list`: the days of completed tasks Done shows.
+    pub(crate) fn provider_list_args(&self) -> Value {
+        json!({"doneDays": self.provider_list().done_days})
+    }
+
+    /// Whether the provider's task `id` is done (completed in the provider, or by Connect and
+    /// waiting to be sent): it stays in Done until reopened there.
+    pub(crate) fn provider_task_done(&self, id: &str) -> bool {
+        self.provider_view()["tasks"].as_array().is_some_and(|ts| {
+            ts.iter()
+                .any(|t| t["id"] == id && t["provider"] == true && t["status"] == "done")
+        })
     }
 
     /// The provider's open tasks while chosen and read, whichever workspace is active: the
@@ -1208,20 +1242,32 @@ pub(super) mod tests {
             t,
             json!({
                 "id": "1", "text": "t", "notes": "n", "due": null, "owner": "You",
-                "ownerName": null, "status": "todo", "meetingId": "m1", "url": "https://x",
-                "labels": ["a", "b"], "updatedAt": "2026-12-17T10:00:00Z",
+                "ownerName": null, "status": "todo", "doneAt": null, "meetingId": "m1",
+                "url": "https://x", "labels": ["a", "b"], "updatedAt": "2026-12-17T10:00:00Z",
                 "providerKind": "task", "providerSource": "todoist", "key": "k"
             })
         );
     }
 
     #[test]
-    fn done_items_dropped() {
+    fn done_items_are_in_done_with_their_completion() {
+        let done = map_item(
+            &json!({"id": "1", "text": "t", "done": true, "completedAt": "2026-12-18T07:55:00.277700Z"}),
+            MOSCOW,
+        )
+        .unwrap();
+        assert_eq!(done["status"], "done");
+        assert_eq!(done["doneAt"], 1_797_580_500);
+        let unread = map_item(&json!({"id": "1", "text": "t", "done": true}), MOSCOW).unwrap();
         assert_eq!(
-            map_item(&json!({"id": "1", "text": "t", "done": true}), MOSCOW),
-            None
+            (unread["status"].as_str(), unread["doneAt"].is_null()),
+            (Some("done"), true)
         );
-        assert!(map_item(&json!({"id": "1", "text": "t", "done": false}), MOSCOW).is_some());
+        let open = map_item(&json!({"id": "1", "text": "t", "done": false}), MOSCOW).unwrap();
+        assert_eq!(
+            (open["status"].as_str(), open["doneAt"].is_null()),
+            (Some("todo"), true)
+        );
     }
 
     // Validation
@@ -1912,7 +1958,12 @@ pub(super) mod tests {
             &[store::entry_row(&queued("e2", "complete", "p2", None))],
         );
         let view = core.provider_view();
-        assert_eq!(shown(&view, "p2"), None, "a pending complete hides it");
+        let done = shown(&view, "p2").expect("a pending complete keeps it shown");
+        assert_eq!(
+            done["status"], "done",
+            "in Done at once, its column set aside"
+        );
+        assert!(done["doneAt"].as_i64().is_some_and(|at| at > 0));
         assert_eq!(view["pendingIds"], json!(["e1", "e2"]));
         assert_eq!(view["pending"], 3, "two entries and one create");
     }

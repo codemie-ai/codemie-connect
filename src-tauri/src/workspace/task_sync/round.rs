@@ -48,7 +48,12 @@ where
         Ok(n) => push_entries(&core, caller.as_ref(), seq, &plugin, PUSH_MAX - n).await,
         Err(p) => Err(p),
     };
-    let ask = caller.ask_tasks(&plugin, "list", json!({}), Instant::now() + DEADLINE);
+    let ask = caller.ask_tasks(
+        &plugin,
+        "list",
+        core.provider_list_args(),
+        Instant::now() + DEADLINE,
+    );
     // The host may run a started call past its deadline: the read ends at it anyway.
     let answer = tokio::time::timeout(DEADLINE, ask)
         .await
@@ -342,6 +347,21 @@ pub(super) mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         }
         panic!("{n} asks never came: {:?}", script.ops());
+    }
+
+    #[tokio::test]
+    async fn list_asks_for_the_tasks_done_in_the_archive_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        queue(&core, 1).await;
+        round(&core, 1, S).await;
+        let asks = script.asks();
+        let (_, args) = asks.iter().find(|(op, _)| op == "list").expect("a list");
+        assert_eq!(
+            args,
+            &json!({"doneDays": 14}),
+            "the archive's default 14 days"
+        );
     }
 
     #[tokio::test]

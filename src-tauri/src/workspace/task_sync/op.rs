@@ -49,6 +49,18 @@ impl Core {
             .provider_owner(id)
             .ok_or_else(|| invalid("This task is not in your task provider's list."))?;
         let has = |k: &str| data.contains_key(k);
+        // A done task stays in Done until it is reopened in the provider (read before the
+        // repository is taken: the view takes it too).
+        let reopens = matches!(
+            data.get("status").and_then(Value::as_str),
+            Some("todo" | "doing" | "waiting")
+        ) || has("text")
+            || has("due");
+        if reopens && self.provider_task_done(id) {
+            return Err(invalid(
+                "This task is done in your task provider. Reopen it there to move or edit it.",
+            ));
+        }
         let mut r = self.repo()?;
         let queued = store::entries(&r, &plugin)?;
 
@@ -283,9 +295,7 @@ mod tests {
             "a withdrawn entry is gone"
         );
 
-        let b = op(&core, json!({"id": "t0", "status": "done"}))
-            .await
-            .unwrap();
+        let b = op(&core, json!({"id": "t0", "text": "b"})).await.unwrap();
         let mut sent = entries(&core).remove(0);
         sent.state = "sent".into();
         core.repo()
@@ -303,5 +313,32 @@ mod tests {
             "a sent entry is never rewritten"
         );
         assert_eq!(entries(&core)[0], sent);
+    }
+
+    #[tokio::test]
+    async fn a_done_task_stays_in_done_until_reopened_in_the_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = setup(dir.path());
+        op(&core, json!({"id": "t0", "status": "done"}))
+            .await
+            .unwrap();
+        for change in [
+            json!({"id": "t0", "status": "todo"}),
+            json!({"id": "t0", "status": "doing"}),
+            json!({"id": "t0", "text": "edited"}),
+            json!({"id": "t0", "due": "2027-01-01"}),
+        ] {
+            let e = op(&core, change.clone()).await.unwrap_err();
+            assert!(
+                e.message.contains("Reopen it there"),
+                "{change}: {}",
+                e.message
+            );
+        }
+        assert_eq!(entries(&core).len(), 1, "only the completion is queued");
+        // Removing it is still allowed.
+        op(&core, json!({"id": "t0", "remove": true}))
+            .await
+            .unwrap();
     }
 }

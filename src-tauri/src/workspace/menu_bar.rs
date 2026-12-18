@@ -222,7 +222,9 @@ impl Core {
             .to_string();
         let due = tasks
             .iter()
-            .filter(|t| t["due"].as_str().is_some_and(|d| d <= today.as_str()))
+            .filter(|t| {
+                t["status"] != "done" && t["due"].as_str().is_some_and(|d| d <= today.as_str())
+            })
             .count();
         Ok(Count::Known(due as u32))
     }
@@ -618,7 +620,7 @@ mod tests {
     }
 
     /// Chooses the provider and applies one good read of tasks due yesterday, today, tomorrow
-    /// and never.
+    /// and never, and one done yesterday.
     fn read_provider_tasks(core: &Arc<crate::workspace::Core>) {
         use crate::workspace::task_provider::tests::{read, Fake};
         core.set_plugin_caller(Fake::new("todo"));
@@ -640,6 +642,7 @@ mod tests {
             {"id": "b", "text": "Today", "due": day(0)},
             {"id": "c", "text": "Tomorrow", "due": day(1)},
             {"id": "d", "text": "Undated"},
+            {"id": "e", "text": "Paid", "due": day(-1), "done": true, "completedAt": "2026-12-17T10:00:00Z"},
         ]);
         read(core, 0, now(), Ok(list));
     }
@@ -653,7 +656,7 @@ mod tests {
         assert_eq!(
             tasks_count(&core),
             Count::Known(2),
-            "future and undated tasks are left out"
+            "future, undated and done tasks are left out"
         );
     }
 

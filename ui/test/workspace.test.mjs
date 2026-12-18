@@ -2579,6 +2579,20 @@ test('tasks_board_lists_every_provider_task_once_in_todo', () => {
   assert.match(html, /data-col="todo"/);
 });
 
+test('a_done_provider_task_shows_in_done_without_moves', () => {
+  const s = providerSnapshot();
+  s.taskProvider.tasks.push({ id: 'p-paid', text: 'Paid the bill', due: '2026-12-10', owner: 'You', ownerName: 'You', status: 'done', doneAt: Math.floor(PROV_NOW / 1000) - 3600, url: 'https://todoist.test/p-paid', updatedAt: 6 });
+  const html = tasksPage(s, { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
+  const done = html.slice(html.indexOf('data-drop="done"'));
+  assert.match(done, /data-task="p-paid"/, 'in the Done column');
+  const card = html.slice(html.indexOf('data-task="p-paid"'), html.indexOf('</article>', html.indexOf('data-task="p-paid"')));
+  assert.doesNotMatch(card, /data-action="task-move"/, 'no Move to: it is reopened in Todoist');
+  assert.doesNotMatch(card, /data-action="task-edit"/);
+  assert.doesNotMatch(card, /data-action="task-dismiss"/, 'already done: nothing to dismiss');
+  // Today lists open tasks only.
+  assert.doesNotMatch(today(s, { ...ctx(), now: PROV_NOW }), /Paid the bill/);
+});
+
 test('tasks_page_lists_the_contract_task_provider', () => {
   const s = buildSnapshot(PROV_NOW, { photo: false, zone: 'UTC', connected: true });
   s.taskProvider = JSON.parse(readFileSync(new URL('./fixtures/contract/task-provider.json', import.meta.url), 'utf8'));

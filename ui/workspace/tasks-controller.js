@@ -123,11 +123,19 @@ export function createTasksController({
   const acceptance = (from, to) => (from === 'review' && to !== 'review' ? 'Accepted from review' : null);
 
   /** Moves a task to the end of `status` (the Move to menu, Accept, the drawer, the list). */
+  /** A provider's done task is reopened in the provider, never moved out of Done here. */
+  function doneInProvider(t, to) {
+    if (!t.provider || taskStatus(t) !== 'done' || to === 'done') return false;
+    toast(`“${short(t.data.text)}” is done in ${snap()?.taskProvider?.name || 'your task provider'}. Reopen it there to move it.`, 'info');
+    return true;
+  }
+
   async function move(id, status, { log } = {}) {
     const t = find(id);
     if (!t) throw missing();
     const from = taskStatus(t);
     if (from === status || !COLUMNS.includes(status)) return null;
+    if (doneInProvider(t, status)) return null;
     if (t.provider) return providerSave(t, { status }, from);
     const data = { id, status, order: endOf(status, id) };
     const why = log || acceptance(from, status);
@@ -155,6 +163,7 @@ export function createTasksController({
     const t = find(taskId);
     if (!t || !COLUMNS.includes(column) || column === 'review') return null;
     const from = taskStatus(t);
+    if (doneInProvider(t, column)) return null;
     if (t.provider) return from === column ? null : providerSave(t, { status: column }, from);
     const overdue = late(t, column);
     const cards = shown(column);

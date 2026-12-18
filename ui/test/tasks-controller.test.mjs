@@ -381,3 +381,27 @@ test('dismissing_a_provider_task_completes_it_with_undo', async () => {
   const toast = calls.toasts.find(t => t.message.startsWith('Dismissed'));
   assert.equal(toast?.action?.label, 'Undo');
 });
+
+// ---------------------------------------------------------------- a provider's done task
+
+function providerHarness() {
+  const snapshot = buildSnapshot(NOW, { photo: false, zone: 'UTC' });
+  const task = (id, status, extra = {}) => ({ id, text: id, due: null, owner: 'You', ownerName: 'You', status, provider: true, url: `https://todoist.test/${id}`, updatedAt: 5, ...extra });
+  snapshot.taskProvider = {
+    plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true,
+    tasks: [task('p-open', 'todo'), task('p-done', 'done', { doneAt: Math.floor(NOW / 1000) - 3600 })],
+  };
+  return harness({ snapshot });
+}
+
+test('a provider task done in Todoist stays in Done: a drop or a move out of it is refused with a toast', async () => {
+  const h = providerHarness();
+  assert.equal(await h.ctl.onDrop('p-done', 'todo', null), null);
+  assert.equal(await h.ctl.onDrop('p-done', 'doing', null), null);
+  assert.deepEqual(h.calls.mutate, [], 'nothing is sent');
+  assert.equal(h.calls.toasts.length, 2);
+  assert.match(h.calls.toasts[0].message, /done in Todoist\. Reopen it there/);
+  // Its open neighbour still moves to Done, through the provider.
+  await h.ctl.onDrop('p-open', 'done', null);
+  assert.deepEqual(h.calls.mutate.at(-1), ['provider_task', { id: 'p-open', status: 'done' }]);
+});

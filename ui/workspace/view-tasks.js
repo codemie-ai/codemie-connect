@@ -164,16 +164,18 @@ function taskCard(p, r) {
   const source = m
     ? `<button type="button" class="ws-task-src" data-action="task-open-meeting" data-id="${e(m.id)}" title="${e(`${m.title}${when ? ` · ${when}` : ''}`)}">${teamsGlyph}<span>${e(m.title)}</span>${when ? `<em>${e(when)}</em>` : ''}</button>`
     : `<span class="ws-task-src ws-task-src-own">${d.meetingId ? teamsGlyph : icon(d.sourceId ? 'mail' : 'edit')}<span>${origin(d)}</span></span>`;
-  const moves = COLUMNS.filter(c => c !== status && c !== 'review')
+  // A provider's done task is reopened in the provider: no moves and no edits here.
+  const settled = r.provider && done;
+  const moves = settled ? '' : COLUMNS.filter(c => c !== status && c !== 'review')
     .map(c => menuItem('task-move', 'arrow', columnName(c, p.s.settings), { 'data-id': id, 'data-col': c })).join('');
   const menu = `<details class="ws-menu ws-menu-right ws-task-menu" data-menu="task-${e(id)}">
       <summary class="ws-btn ws-btn-ghost ws-btn-icon ws-btn-sm" data-menu-trigger="${e(id)}" aria-label="Actions for “${e(d.text)}”" title="Task actions">${icon('dots')}</summary>
-      <div class="ws-menu-panel"><div class="ws-menu-label">Move to</div>${moves}<hr>
-        ${menuItem('task-edit', 'edit', 'Edit…', { 'data-id': id })}
+      <div class="ws-menu-panel">${moves ? `<div class="ws-menu-label">Move to</div>${moves}<hr>` : ''}
+        ${settled ? '' : menuItem('task-edit', 'edit', 'Edit…', { 'data-id': id })}
         ${m ? menuItem('task-open-meeting', 'video', 'Open the meeting', { 'data-id': m.id }) : ''}
         ${m && d.quote ? menuItem('task-quote', 'quote', 'Show where it was said', { 'data-id': id }) : ''}
         <hr>${done && !r.provider ? menuItem('task-archive', 'archive', 'Archive', { 'data-id': id }) : ''}
-        ${r.provider ? menuItem('task-dismiss', 'close', 'Dismiss', { 'data-id': id }) : ''}
+        ${r.provider && !done ? menuItem('task-dismiss', 'close', 'Dismiss', { 'data-id': id }) : ''}
         ${menuItem('task-delete', 'trash', 'Delete', { 'data-id': id }, true)}
       </div></details>`;
   const quick = review ? ''

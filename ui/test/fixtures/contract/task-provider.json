@@ -8,6 +8,7 @@
   "state": "read",
   "tasks": [
     {
+      "doneAt": null,
       "due": "2027-01-15",
       "id": "p1",
       "key": null,
@@ -27,6 +28,7 @@
       "url": "https://todoist.test/p1"
     },
     {
+      "doneAt": null,
       "due": null,
       "id": "p2",
       "key": null,
