@@ -303,6 +303,9 @@ pub struct Settings {
     /// Settings › Microsoft 365 › Outlook signature: sanitized HTML added to replies sent from
     /// Connect (`mail_html`), as Graph adds none; empty adds nothing.
     pub mail_signature: String,
+    /// Settings › General › Working hours: when response limits count. Always sent, the window
+    /// reads it.
+    pub working_hours: super::working_hours::WorkingHours,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -330,6 +333,7 @@ impl Default for Settings {
             meetings: Default::default(),
             menu_bar: Default::default(),
             mail_signature: String::new(),
+            working_hours: Default::default(),
         }
     }
 }

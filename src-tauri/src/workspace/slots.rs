@@ -115,7 +115,7 @@ fn all_day_dates(e: &Record, zone: Tz) -> Option<(NaiveDate, NaiveDate)> {
 
 /// `minutes` after midnight of `day` in `zone`, as unix seconds. An hour skipped by a clock
 /// change resolves to the first time after it; a repeated hour to its first occurrence.
-fn local(zone: Tz, day: NaiveDate, minutes: i64) -> i64 {
+pub(super) fn local(zone: Tz, day: NaiveDate, minutes: i64) -> i64 {
     let naive = day.and_hms_opt(0, 0, 0).unwrap_or_default() + Duration::minutes(minutes);
     match zone.from_local_datetime(&naive) {
         LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => t.timestamp(),

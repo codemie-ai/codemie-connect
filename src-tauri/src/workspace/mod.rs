@@ -36,6 +36,7 @@ pub(crate) mod tasks;
 mod today;
 pub mod twin;
 pub(crate) mod voice;
+mod working_hours;
 
 use crate::ai::{
     profiles::{DetectEnv, ProfileCache},
@@ -2099,6 +2100,16 @@ impl Core {
         if let Some(menu_bar) = data.get("menuBar") {
             s.menu_bar.apply(menu_bar)?;
         }
+        if let Some(hours) = data.get("workingHours") {
+            let hours: working_hours::WorkingHours = serde_json::from_value(hours.clone())
+                .map_err(|_| {
+                    let mut e = WorkspaceError::new("validation", "Use days, start and end.");
+                    e.field = Some("workingHours".into());
+                    e
+                })?;
+            working_hours::validate(&hours, "workingHours")?;
+            s.working_hours = hours;
+        }
         let old_registration = (s.client_id.clone(), s.tenant.clone());
         if let Some(theme) = data["theme"].as_str() {
             if !matches!(theme, "light" | "dark" | "system") {
@@ -3959,6 +3970,41 @@ mod tests {
         assert_eq!(core.repo().unwrap().settings().unwrap().sync_every_min, 5);
         assert_eq!(core.request(set(3)).await.unwrap_err().code, "validation");
         assert_eq!(core.repo().unwrap().settings().unwrap().sync_every_min, 5);
+    }
+
+    #[tokio::test]
+    async fn settings_update_validates_working_hours() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            ready(),
+        );
+        let set = |v: Value| {
+            mutation(
+                &core,
+                Operation::SettingsUpdate,
+                json!({ "workingHours": v }),
+            )
+        };
+        let e = core
+            .request(set(json!({"days": [], "start": "09:00", "end": "18:00"})))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "validation");
+        assert_eq!(e.field.as_deref(), Some("workingHours.days"));
+        assert_eq!(
+            core.repo().unwrap().settings().unwrap().working_hours,
+            working_hours::WorkingHours::default()
+        );
+        core.request(set(
+            json!({"days": [1, 2], "start": "08:30", "end": "17:00"}),
+        ))
+        .await
+        .unwrap();
+        let saved = core.repo().unwrap().settings().unwrap().working_hours;
+        assert_eq!(saved.days, vec![1, 2]);
+        assert_eq!(saved.start, "08:30");
     }
 
     #[tokio::test]

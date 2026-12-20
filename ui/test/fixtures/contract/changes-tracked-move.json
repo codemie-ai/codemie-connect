@@ -268,7 +268,18 @@
         "syncEveryMin": 1,
         "tenant": "common",
         "theme": "system",
-        "timeZone": "UTC"
+        "timeZone": "UTC",
+        "workingHours": {
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "end": "18:00",
+          "start": "09:00"
+        }
       },
       "workspaces": [
         {
@@ -573,7 +584,18 @@
         "syncEveryMin": 1,
         "tenant": "common",
         "theme": "system",
-        "timeZone": "UTC"
+        "timeZone": "UTC",
+        "workingHours": {
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "end": "18:00",
+          "start": "09:00"
+        }
       },
       "workspaces": [
         {
@@ -856,7 +878,18 @@
       "syncEveryMin": 1,
       "tenant": "common",
       "theme": "system",
-      "timeZone": "UTC"
+      "timeZone": "UTC",
+      "workingHours": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "end": "18:00",
+        "start": "09:00"
+      }
     },
     "workspaces": [
       {
