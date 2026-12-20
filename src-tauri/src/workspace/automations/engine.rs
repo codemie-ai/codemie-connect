@@ -123,7 +123,7 @@ fn track_round(
         let Some(flow) = flows.iter().find(|f| f.id == item.automation_id) else {
             continue;
         };
-        if tracked::apply_messages(&mut item, flow, &mut msgs) || opened {
+        if tracked::apply_messages(&mut item, flow, &mut msgs, batch.me_aliases) || opened {
             tracked::save_tracked(r, conn, PERSONAL, &item)?;
         }
     }

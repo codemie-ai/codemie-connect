@@ -54,6 +54,8 @@ pub enum Event {
     Ack,
     Closing,
     Mine,
+    /// An @mention of the user with `mentionsAtOnce` on: needs us, whoever wrote it.
+    Mention,
     OurSide,
     Theirs,
 }
@@ -104,7 +106,7 @@ impl Track {
     pub fn target(&self, event: Event) -> &Stage {
         use StageKind::*;
         let (set, prefer): (&Option<String>, &[StageKind]) = match event {
-            Event::Theirs | Event::Ack => (&self.on_their_reply, &[NeedsUs]),
+            Event::Theirs | Event::Ack | Event::Mention => (&self.on_their_reply, &[NeedsUs]),
             Event::Mine => (&self.on_my_reply, &[Waiting, Done]),
             Event::OurSide => (&self.on_our_side_reply, &[Done]),
             Event::Closing => (&self.on_closing_phrase, &[Done]),
@@ -303,7 +305,12 @@ fn note_needs_us(item: &mut TrackedItem, track: &Track, was: Option<StageKind>, 
 /// Applies a round's messages of one conversation to its item, in `(at, id)` order. A message
 /// older than the item's latest, or the one it already holds, moves nothing. An
 /// acknowledgement only advances the latest message. Returns whether the item changed.
-pub fn apply_messages(item: &mut TrackedItem, flow: &Automation, msgs: &mut [MessageIn]) -> bool {
+pub fn apply_messages(
+    item: &mut TrackedItem,
+    flow: &Automation,
+    msgs: &mut [MessageIn],
+    aliases: &[String],
+) -> bool {
     let Some(track) = &flow.track else {
         return false;
     };
@@ -320,7 +327,7 @@ pub fn apply_messages(item: &mut TrackedItem, flow: &Automation, msgs: &mut [Mes
         if item.channel.is_empty() {
             item.channel = m.channel.clone();
         }
-        let event = classify(item, track, m, &own_text(m));
+        let event = classify(item, track, m, &own_text(m), aliases);
         if event != Event::Ack {
             let was = shown_kind(item, track);
             let was_done = was == Some(StageKind::Done);
@@ -554,10 +561,16 @@ pub fn own_text(m: &MessageIn) -> String {
 }
 
 /// Sorts a new message of a tracked conversation, in order: acknowledgement; closing phrase
-/// (from me or our side unless `anyone_may_close`, and no question); mine; our side (not older
-/// than the item's latest message); theirs. Pure: no store, no I/O. `text` is the message's own
+/// (from me or our side unless `anyone_may_close`, and no question); mine; a mention of the user
+/// (`mentions_at_once`); our side (not older than the item's latest message); theirs. Pure: no store, no I/O. `text` is the message's own
 /// text (`own_text`, or the text read on demand).
-pub fn classify(item: &TrackedItem, track: &Track, m: &MessageIn, text: &str) -> Event {
+pub fn classify(
+    item: &TrackedItem,
+    track: &Track,
+    m: &MessageIn,
+    text: &str,
+    aliases: &[String],
+) -> Event {
     if is_pure_ack(text) {
         return Event::Ack;
     }
@@ -574,6 +587,9 @@ pub fn classify(item: &TrackedItem, track: &Track, m: &MessageIn, text: &str) ->
     }
     if m.is_mine {
         return Event::Mine;
+    }
+    if track.mentions_at_once && super::rules::mentions_me(m, aliases) {
+        return Event::Mention;
     }
     if ours && m.at >= item.last_message_at {
         return Event::OurSide;
@@ -738,7 +754,7 @@ mod tests {
         }
     }
     fn run(t: &Track, m: &MessageIn) -> Event {
-        classify(&item(), t, m, &own_text(m))
+        classify(&item(), t, m, &own_text(m), &[])
     }
 
     #[test]
@@ -965,7 +981,7 @@ mod tests {
                 .is_none()
         );
         let mut ms = vec![msg("m2", "me@y.test", "on it", 200, true)];
-        assert!(apply_messages(&mut it, &f, &mut ms));
+        assert!(apply_messages(&mut it, &f, &mut ms, &[]));
         save_tracked(&mut r, "acct", "personal", &it).unwrap();
         let all = list_tracked(&r, "acct", "personal");
         assert_eq!(all.len(), 1);
@@ -1028,7 +1044,7 @@ mod tests {
             msg("old", "me@y.test", "earlier", 50, true),
             msg("m1", "me@y.test", "same id", 100, true),
         ];
-        assert!(!apply_messages(&mut it, &f, &mut ms));
+        assert!(!apply_messages(&mut it, &f, &mut ms, &[]));
         assert_eq!(it, before);
     }
 
@@ -1047,13 +1063,13 @@ mod tests {
                 msg("m2", "me@y.test", "reply", 200, true),
             ]
         };
-        assert!(apply_messages(&mut it, &f, &mut round()));
+        assert!(apply_messages(&mut it, &f, &mut round(), &[]));
         let after = it.clone();
         assert_eq!(
             (after.stage_id.as_str(), after.last_source_id.as_str()),
             ("n", "m3")
         );
-        assert!(!apply_messages(&mut it, &f, &mut round()));
+        assert!(!apply_messages(&mut it, &f, &mut round(), &[]));
         assert_eq!(it, after);
     }
 
@@ -1069,7 +1085,7 @@ mod tests {
             ..TrackedItem::default()
         };
         let mut ms = vec![msg("m2", "x@y.test", "thanks!", 200, false)];
-        apply_messages(&mut it, &f, &mut ms);
+        apply_messages(&mut it, &f, &mut ms, &[]);
         assert_eq!(it.manual_stage_id.as_deref(), Some("d"));
         assert_eq!(it.last_message_at, 200);
         let mut ms = vec![msg(
@@ -1079,7 +1095,7 @@ mod tests {
             300,
             false,
         )];
-        apply_messages(&mut it, &f, &mut ms);
+        apply_messages(&mut it, &f, &mut ms, &[]);
         assert_eq!(it.manual_stage_id, None);
         assert_eq!(it.stage_id, "n");
     }
@@ -1098,6 +1114,7 @@ mod tests {
             &mut it,
             &f,
             &mut [msg("m2", "me@y.test", "reply", 200, true)],
+            &[],
         );
         assert_eq!((it.stage_id.as_str(), it.stage_since), ("w", 200));
         // a second waiting stage target is the same kind: since stays
@@ -1107,15 +1124,22 @@ mod tests {
             &mut it,
             &f2,
             &mut [msg("m3", "me@y.test", "again", 300, true)],
+            &[],
         );
         assert_eq!((it.stage_id.as_str(), it.stage_since), ("w2", 200));
         // an acknowledgement leaves stage and since alone
-        apply_messages(&mut it, &f, &mut [msg("m4", "x@y.test", "ok", 400, false)]);
+        apply_messages(
+            &mut it,
+            &f,
+            &mut [msg("m4", "x@y.test", "ok", 400, false)],
+            &[],
+        );
         assert_eq!((it.stage_id.as_str(), it.stage_since), ("w2", 200));
         apply_messages(
             &mut it,
             &f,
             &mut [msg("m5", "x@y.test", "but what about this", 500, false)],
+            &[],
         );
         assert_eq!((it.stage_id.as_str(), it.stage_since), ("n", 500));
     }
@@ -1133,18 +1157,21 @@ mod tests {
             &mut it,
             &f,
             &mut [msg("m2", "me@y.test", "budget set, all good", 200, true)],
+            &[],
         );
         assert_eq!((it.stage_id.as_str(), it.done_at), ("d", Some(200)));
         apply_messages(
             &mut it,
             &f,
             &mut [msg("m3", "me@y.test", "budget set indeed", 250, true)],
+            &[],
         );
         assert_eq!(it.done_at, Some(200));
         apply_messages(
             &mut it,
             &f,
             &mut [msg("m4", "x@y.test", "wait, a new request", 300, false)],
+            &[],
         );
         assert_eq!((it.stage_id.as_str(), it.done_at), ("n", None));
     }
@@ -1219,6 +1246,7 @@ mod tests {
             &mut it,
             &f,
             &mut [msg("m2", "x@y.test", "any news on this?", T0 + 600, false)],
+            &[],
         );
         assert_eq!(it.needs_us_since, Some(T0));
         assert_eq!(clock_start(&it, Some(&f), T0 + 700), Some(T0));
@@ -1260,6 +1288,7 @@ mod tests {
                 T0 + 300,
                 false,
             )],
+            &[],
         );
         assert_eq!(it.needs_us_since, Some(T0 + 300));
         let ws = WorkingHours::default();
@@ -1318,5 +1347,148 @@ mod tests {
         // no limit on the flow
         let none = flow("f2", "Plain");
         assert!(tracked_deadline(&it, Some(&none), &ws, z, T0 + 10).is_none());
+    }
+
+    // ---- mentions count at once ----
+    fn mention_track() -> Track {
+        Track {
+            mentions_at_once: true,
+            ..track()
+        }
+    }
+    fn with_mention(mut m: MessageIn) -> MessageIn {
+        m.mentions_me = true;
+        m
+    }
+
+    #[test]
+    fn our_side_mention_needs_us() {
+        let ours = with_mention(mail("ann@corp.test", "can you look at this", 200));
+        assert_eq!(
+            classify(&item(), &mention_track(), &ours, &own_text(&ours), &[]),
+            Event::Mention
+        );
+        // Off: our side is still our side (done).
+        assert_eq!(run(&track(), &ours), Event::OurSide);
+        // Through the aliases rather than the at-mention flag.
+        let by_name = MessageIn {
+            mention_text: "Taylor, can you look".into(),
+            ..mail("ann@corp.test", "Taylor, can you look", 200)
+        };
+        assert_eq!(
+            classify(
+                &item(),
+                &mention_track(),
+                &by_name,
+                &own_text(&by_name),
+                &["Taylor".to_string()]
+            ),
+            Event::Mention
+        );
+        // The stage it lands in is the first needs-us stage.
+        assert_eq!(mention_track().target(Event::Mention).id, "n");
+    }
+
+    #[test]
+    fn ack_with_mention_is_ack() {
+        let m = with_mention(mail("x@y.test", "thanks!", 200));
+        assert_eq!(
+            classify(&item(), &mention_track(), &m, &own_text(&m), &[]),
+            Event::Ack
+        );
+    }
+
+    #[test]
+    fn closing_and_mine_win_over_a_mention() {
+        let t = mention_track();
+        let mine = MessageIn {
+            is_mine: true,
+            mentions_me: true,
+            ..mail("me@y.test", "Looking into it", 200)
+        };
+        assert_eq!(
+            classify(&item(), &t, &mine, &own_text(&mine), &[]),
+            Event::Mine
+        );
+        let closing = MessageIn {
+            is_mine: true,
+            mentions_me: true,
+            ..mail("me@y.test", "the budget set is final", 200)
+        };
+        assert_eq!(
+            classify(&item(), &t, &closing, &own_text(&closing), &[]),
+            Event::Closing
+        );
+    }
+
+    #[test]
+    fn mention_already_needs_us_keeps_clock() {
+        let mut f = flow("f1", "Budget");
+        f.track.as_mut().unwrap().mentions_at_once = true;
+        let mut it = needs_us_item(T0);
+        it.last_message_at = T0;
+        it.last_source_id = "m1".into();
+        assert!(apply_messages(
+            &mut it,
+            &f,
+            &mut [with_mention(msg(
+                "m2",
+                "x@y.test",
+                "ping @me",
+                T0 + 100,
+                false
+            ))],
+            &[]
+        ));
+        assert_eq!(it.stage_id, "n");
+        assert_eq!(it.needs_us_since, Some(T0));
+        // From done, an our-side mention restarts the clock at the message.
+        let mut done = needs_us_item(T0);
+        done.stage_id = "d".into();
+        done.needs_us_since = None;
+        done.last_message_at = T0;
+        done.last_source_id = "m1".into();
+        apply_messages(
+            &mut done,
+            &f,
+            &mut [with_mention(msg(
+                "m3",
+                "ann@corp.test",
+                "look",
+                T0 + 200,
+                false,
+            ))],
+            &[],
+        );
+        assert_eq!(
+            (done.stage_id.as_str(), done.needs_us_since),
+            ("n", Some(T0 + 200))
+        );
+    }
+
+    #[test]
+    fn switch_off_unchanged() {
+        let f = flow("f1", "Budget");
+        let mut it = needs_us_item(T0);
+        it.last_message_at = T0;
+        it.last_source_id = "m1".into();
+        apply_messages(
+            &mut it,
+            &f,
+            &mut [with_mention(msg(
+                "m2",
+                "ann@corp.test",
+                "look",
+                T0 + 100,
+                false,
+            ))],
+            &[],
+        );
+        assert_eq!(
+            it.stage_id, "d",
+            "an our-side mention is a reply with the switch off"
+        );
+        let v = serde_json::to_value(&f.track).unwrap();
+        assert!(v.get("mentionsAtOnce").is_none());
     }
 }

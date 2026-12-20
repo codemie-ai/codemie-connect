@@ -1636,6 +1636,12 @@ fn keywords_match(keywords: &[String], text: &str) -> bool {
     })
 }
 
+/// Whether `m` @mentions the user or names them (`aliases`): the `mention_or_name` filter and
+/// the Track step's `mentionsAtOnce` switch.
+pub fn mentions_me(m: &MessageIn, aliases: &[String]) -> bool {
+    m.mentions_me || matches_name_alias(&m.mention_text, aliases)
+}
+
 fn sender_matches(senders: &[String], m: &MessageIn, chat: bool) -> bool {
     let address = m.from_address.trim().to_lowercase();
     let domain = address.rsplit_once('@').map(|(_, d)| d).unwrap_or("");
@@ -1676,6 +1682,7 @@ fn recipient_matches(filter: RecipientFilter, m: &MessageIn, me: &[String]) -> b
 fn message_matches(
     event: EventKind,
     senders: &[String],
+    any_sender: bool,
     channels: &ChannelSelector,
     keywords: &[String],
     recipient_filter: RecipientFilter,
@@ -1692,7 +1699,7 @@ fn message_matches(
             !m.is_channel && m.channel == "mail" && sender_matches(senders, m, false)
         }
         EventKind::ChatFrom => {
-            !m.is_channel && m.channel == "chat" && sender_matches(senders, m, true)
+            !m.is_channel && m.channel == "chat" && (any_sender || sender_matches(senders, m, true))
         }
         EventKind::ChannelMessage => {
             m.is_channel
@@ -1746,20 +1753,23 @@ fn trigger_fires(
     else {
         return false;
     };
+    // An @mention of the user opens or moves a tracked item whatever the senders and keywords
+    // say (`mentionsAtOnce`); the channel selector and the surface still apply.
+    let at_once =
+        a.track.as_ref().is_some_and(|t| t.mentions_at_once) && mentions_me(m, batch.me_aliases);
     message_matches(
         *event,
-        senders,
+        if at_once { &[] } else { senders },
+        at_once,
         selector,
-        keywords,
+        if at_once { &[] } else { keywords },
         *recipient_filter,
         *keyword_scope,
         batch.me_addresses,
         m,
         critical,
     ) && scope.as_deref().is_none_or(|s| s == m.surface)
-        && (!*mention_or_name
-            || m.mentions_me
-            || matches_name_alias(&m.mention_text, batch.me_aliases))
+        && (!*mention_or_name || mentions_me(m, batch.me_aliases))
 }
 
 /// Whether tracking flow `a` opens an item on new message `m`: the trigger takes it.
@@ -4087,6 +4097,94 @@ mod tests {
     }
 
     #[test]
+    fn mention_bypasses_keywords_and_senders_not_channel() {
+        let mut a = event(
+            "mn",
+            EventKind::ChannelMessage,
+            &["Sam Okafor"],
+            &["rollout"],
+        );
+        a.trigger = Trigger::Event {
+            event: EventKind::ChannelMessage,
+            senders: vec!["Sam Okafor".into()],
+            channels: vec!["T:c1".into()],
+            channel_patterns: Vec::new(),
+            keywords: vec!["rollout".into()],
+            unanswered_mins: None,
+            before_mins: None,
+            scope: None,
+            mention_or_name: false,
+            recipient_filter: RecipientFilter::default(),
+            keyword_scope: KeywordScope::default(),
+        };
+        a.track = Some(Track {
+            mentions_at_once: true,
+            ..Track::default()
+        });
+        let post = |cref: &str, from: &str, text: &str, mentions: bool| MessageIn {
+            id: format!("{cref}-{from}"),
+            channel: "chat".into(),
+            is_channel: true,
+            channel_ref: cref.into(),
+            from_name: from.into(),
+            text: text.into(),
+            mention_text: text.into(),
+            mentions_me: mentions,
+            ..MessageIn::default()
+        };
+        let aliases = vec!["Taylor".to_string()];
+        let batch = EventBatch {
+            me_aliases: &aliases,
+            ..EventBatch::default()
+        };
+        // Other sender, no keyword, but an @mention: opens on the watched channel.
+        assert!(opens_tracked(
+            &a,
+            &batch,
+            &post("T:c1", "Lee", "ping", true)
+        ));
+        assert!(opens_tracked(
+            &a,
+            &batch,
+            &post("T:c1", "Lee", "Taylor, ping", false)
+        ));
+        // No mention: the filters still apply.
+        assert!(!opens_tracked(
+            &a,
+            &batch,
+            &post("T:c1", "Lee", "ping", false)
+        ));
+        // Another channel: the selector still applies.
+        assert!(!opens_tracked(
+            &a,
+            &batch,
+            &post("T:c2", "Lee", "ping", true)
+        ));
+        // Switch off: a mention does not bypass.
+        a.track.as_mut().unwrap().mentions_at_once = false;
+        assert!(!opens_tracked(
+            &a,
+            &batch,
+            &post("T:c1", "Lee", "ping", true)
+        ));
+        // A chat trigger with senders: the bypass does not need the sender list.
+        let mut c = event("c", EventKind::ChatFrom, &["Sam Okafor"], &["rollout"]);
+        c.track = Some(Track {
+            mentions_at_once: true,
+            ..Track::default()
+        });
+        let dm = MessageIn {
+            id: "d".into(),
+            channel: "chat".into(),
+            from_name: "Lee".into(),
+            text: "hi".into(),
+            mentions_me: true,
+            ..MessageIn::default()
+        };
+        assert!(opens_tracked(&c, &batch, &dm));
+    }
+
+    #[test]
     fn channel_message_trigger_fires_only_on_name_rule_channels() {
         let mut a = event("np", EventKind::ChannelMessage, &[], &[]);
         a.trigger = channel_trigger(
@@ -4106,6 +4204,7 @@ mod tests {
         assert!(message_matches(
             EventKind::ChannelMessage,
             &[],
+            false,
             &ChannelSelector::from_trigger(&a.trigger),
             &[],
             RecipientFilter::default(),
@@ -4117,6 +4216,7 @@ mod tests {
         assert!(!message_matches(
             EventKind::ChannelMessage,
             &[],
+            false,
             &ChannelSelector::from_trigger(&a.trigger),
             &[],
             RecipientFilter::default(),
