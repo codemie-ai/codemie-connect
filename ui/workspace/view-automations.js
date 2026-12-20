@@ -1546,6 +1546,10 @@ function trackDraft(t) {
     onMyReply: t.onMyReply || '', onTheirReply: t.onTheirReply || '', onOurSideReply: t.onOurSideReply || '', onClosingPhrase: t.onClosingPhrase || '',
     ourSide: (t.ourSide || []).map(p => ({ name: String(p.name ?? ''), ...(p.address ? { address: p.address } : {}), ...(p.userId ? { userId: p.userId } : {}) })),
     closingPhrases: (t.closingPhrases || []).map(String), anyoneMayClose: !!t.anyoneMayClose, critical: !!t.critical,
+    // The response limit in working minutes ('' = none), the flow's own working hours (null = the workspace's) and the mention switch.
+    limitMins: t.limitMins == null ? '' : String(t.limitMins),
+    workingHours: t.workingHours ? { days: (t.workingHours.days || []).map(Number), start: String(t.workingHours.start ?? ''), end: String(t.workingHours.end ?? '') } : null,
+    mentionsAtOnce: !!t.mentionsAtOnce,
   };
 }
 
@@ -1561,6 +1565,11 @@ function trackOut(t) {
   if (phrases.length) out.closingPhrases = phrases;
   if (t.anyoneMayClose) out.anyoneMayClose = true;
   if (t.critical) out.critical = true;
+  // Left out when unset, so a flow saved before these fields saves the same bytes; a bad value goes to native, which names the field.
+  const limit = String(t.limitMins ?? '').trim();
+  if (limit && Number.isFinite(Number(limit))) out.limitMins = Math.round(Number(limit));
+  if (t.workingHours) out.workingHours = { days: t.workingHours.days, start: t.workingHours.start, end: t.workingHours.end };
+  if (t.mentionsAtOnce) out.mentionsAtOnce = true;
   return out;
 }
 
@@ -1595,6 +1604,9 @@ function trackFromForm(form) {
     ourSide: [...picked, ...typed],
     closingPhrases: str('auto-track-phrases').split(/\n+/),
     anyoneMayClose: form.has('auto-track-anyone'), critical: form.has('auto-track-critical'),
+    limitMins: str('auto-track-limit'),
+    workingHours: form.has('auto-track-hours-own') ? { days: form.getAll('auto-track-hours-day').map(Number), start: str('auto-track-hours-start'), end: str('auto-track-hours-end') } : null,
+    mentionsAtOnce: form.has('auto-track-mentions'),
   });
 }
 
@@ -1812,6 +1824,8 @@ export function toAutomation(d) {
     createTasks: !!dv.report && !!dv.createTasks, stageVaultNote: !!dv.stageVaultNote,
   };
   const track = TRACK_EVENTS.has(event) && d.track ? trackOut(d.track) : null;
+  // Native refuses the mention switch on a mail trigger.
+  if (track && event === 'mail_from') delete track.mentionsAtOnce;
   return {
     id: d.id, name: d.name, enabled: d.enabled, trigger, read,
     prompt: d.prompt, ai: { profile: d.profile || null, model: d.profile && d.model ? d.model : null }, capUsd,
@@ -1860,6 +1874,10 @@ const FIELD_IDS = {
   scope: 'auto-scope', mentionOrName: 'auto-mention', category: 'auto-category', deliver: 'auto-deliver', read: 'auto-read', capUsd: 'auto-cap',
   postTarget: 'auto-post-target', checks: 'auto-step-check', outcomes: 'auto-step-outcomes', track: 'auto-step-track',
 };
+const TRACK_FIELD_IDS = {
+  'track.limitMins': 'auto-track-limit', 'track.workingHours.days': 'auto-track-hours-days', 'track.workingHours.start': 'auto-track-hours-start',
+  'track.workingHours.end': 'auto-track-hours-end', 'track.mentionsAtOnce': 'auto-track-mentions',
+};
 /** The editor id for a native field name; `outcomes.<i>` is that outcome's card. */
 function fieldId(name) {
   const text = String(name || '');
@@ -1869,7 +1887,7 @@ function fieldId(name) {
   const rule = /^trigger\.channelPatterns\[(\d+)\]/.exec(text);
   if (rule) return `auto-channel-rule-${rule[1]}`;
   if (/^read\.channels/.test(text)) return 'auto-read';
-  if (/^track(\.|$)/.test(text)) return 'auto-step-track';
+  if (/^track(\.|$)/.test(text)) return TRACK_FIELD_IDS[text] || 'auto-step-track';
   return FIELD_IDS[name] || null;
 }
 
@@ -1891,7 +1909,9 @@ export function fieldShown(draft, id, ai = {}) {
     case 'auto-post-target': return writeAction(draft, message) === 'post';
     case 'auto-step-check': return (draft.checks || []).length > 0;
     case 'auto-step-outcomes': return (draft.outcomes || []).length > 0;
-    case 'auto-step-track': return !!draft.track && TRACK_EVENTS.has(event);
+    case 'auto-step-track': case 'auto-track-limit': return !!draft.track && TRACK_EVENTS.has(event);
+    case 'auto-track-hours-days': case 'auto-track-hours-start': case 'auto-track-hours-end': return !!draft.track?.workingHours && TRACK_EVENTS.has(event);
+    case 'auto-track-mentions': return !!draft.track && TRACK_EVENTS.has(event) && event !== 'mail_from';
     default: {
       const outcome = /^auto-outcome-(\d+)$/.exec(id);
       if (/^auto-channel-rule-\d+$/.test(id)) return event === 'channel_message';
@@ -2287,8 +2307,18 @@ function ourSideOptions(t, editor) {
   return rows;
 }
 
+/** The flow's own working days, start and end (the Settings form's fields). */
+function trackHoursFields(h, error) {
+  return `<div class="ws-field-wrap"><span class="ws-field-label">Working days</span>
+      <div class="ws-auto-days" role="group" id="auto-track-hours-days"${invalid('auto-track-hours-days', error)['aria-invalid'] ? ' aria-invalid="true" aria-describedby="auto-track-hours-days-error"' : ''}>${DAYS.map(([n, label]) => `<label class="ws-day"><input type="checkbox" name="auto-track-hours-day" value="${n}"${h.days.includes(n) ? ' checked' : ''}><span>${label}</span></label>`).join('')}</div>${errorText('auto-track-hours-days', error)}</div>
+    <div class="ws-form-row">
+      ${errorField('Working hours from', textInput({ type: 'time', id: 'auto-track-hours-start', name: 'auto-track-hours-start', value: h.start, ...invalid('auto-track-hours-start', error) }), '', 'auto-track-hours-start', error)}
+      ${errorField('until', textInput({ type: 'time', id: 'auto-track-hours-end', name: 'auto-track-hours-end', value: h.end, ...invalid('auto-track-hours-end', error) }), '', 'auto-track-hours-end', error)}
+    </div>`;
+}
+
 /** The Track step's body: stages, the stage each event moves an item to, and who is on our side. */
-function trackStepBody(t, editor, error) {
+function trackStepBody(t, editor, error, mail = false) {
   const stageOptions = [['', 'First matching stage'], ...t.stages.map(s => [s.id, s.label.trim() || s.id])];
   const people = ourSideOptions(t, editor);
   return `<input type="hidden" name="auto-track-on" value="1">
@@ -2313,6 +2343,10 @@ function trackStepBody(t, editor, error) {
     ${field('Closing phrases', textArea(t.closingPhrases.join('\n'), { id: 'auto-track-phrases', name: 'auto-track-phrases', rows: 3, placeholder: 'budget set' }), 'One per line, up to 10. A message from you or our side with one of these, and no question, moves the item to the closing stage.')}
     ${switchRow({ name: 'auto-track-anyone', id: 'auto-track-anyone', checked: t.anyoneMayClose, label: 'Anyone may close it', hint: 'Also count a closing phrase from the other side.' })}
     ${switchRow({ name: 'auto-track-critical', id: 'auto-track-critical', checked: t.critical, label: 'Show it as critical', hint: 'Marks its rows in the Inbox. It sends no alert and starts no run.' })}
+    ${errorField('Response limit (working minutes)', textInput({ id: 'auto-track-limit', name: 'auto-track-limit', type: 'number', min: 15, max: 2400, step: 1, value: t.limitMins, placeholder: 'No limit', autocomplete: 'off', ...invalid('auto-track-limit', error) }), 'From 15 to 2400. Counts working time only, from the message that made the item need us.', 'auto-track-limit', error)}
+    ${switchRow({ name: 'auto-track-hours-own', id: 'auto-track-hours-own', checked: !!t.workingHours, label: 'Use its own working hours', hint: 'Off: the workspace hours from Settings apply.' })}
+    ${shownIf(!!t.workingHours, trackHoursFields(t.workingHours || { days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00' }, error))}
+    ${shownIf(!mail, switchRow({ name: 'auto-track-mentions', id: 'auto-track-mentions', checked: t.mentionsAtOnce, label: 'Mentions of me count at once', hint: 'A message that mentions you puts the item in Needs us, whatever the filters say.' }) + errorText('auto-track-mentions', error))}
     <p>${button('Stop tracking', { action: 'automation-remove-track', iconName: 'trash', size: 'sm' })}</p>`;
 }
 
@@ -2654,7 +2688,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
       <div class="ws-menu-panel" role="menu">${addable.map(([key, label, hint]) => `<button type="button" class="ws-menu-item ws-auto-add-item" role="menuitem" data-action="automation-add-step" data-step="${key}"><strong>${e(label)}</strong><small>${e(hint)}</small></button>`).join('')}</div>
     </details>` : '';
 
-  const trackBody = track ? trackStepBody(track, editor, error) : '';
+  const trackBody = track ? trackStepBody(track, editor, error, mail) : '';
 
   const busy = !!editor?.busy;
   return `<input type="hidden" name="auto-id" value="${e(draft.id)}">

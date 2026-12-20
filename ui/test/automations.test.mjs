@@ -2117,6 +2117,54 @@ test('track_hidden_for_schedule_trigger', () => {
   assert.equal(errorTarget({ code: 'validation', field: 'track.stages', message: 'x' }, moved), null);
 });
 
+test('track_response_limit_fields_round_trip_and_stay_omitted', () => {
+  const hours = { days: [1, 2, 4], start: '08:30', end: '17:00' };
+  const full = { ...TRACK, limitMins: 480, workingHours: hours, mentionsAtOnce: true };
+  for (const trigger of [WORKFLOWS.dm, WORKFLOWS.channel]) {
+    const a = v2(trigger, { track: full });
+    assert.deepEqual(toAutomation(draftFromAutomation(a)).track, full, 'draft round trip');
+    assert.deepEqual(toAutomation(editorDraft(formOf(automationEditor(draftFromAutomation(a), trackCtx())))).track, full, 'form round trip');
+  }
+  // Fields never set are omitted, so an old flow saves the same bytes.
+  for (const trigger of [WORKFLOWS.mail, WORKFLOWS.dm]) {
+    const old = v2(trigger, { track: TRACK });
+    const out = toAutomation(editorDraft(formOf(automationEditor(draftFromAutomation(old), trackCtx())))).track;
+    assert.deepEqual(out, TRACK);
+    for (const key of ['limitMins', 'workingHours', 'mentionsAtOnce']) assert.equal(key in out, false, key);
+  }
+  // The override is opt-in: off, the flow follows the workspace hours.
+  const limited = v2(WORKFLOWS.dm, { track: { ...TRACK, limitMins: 60 } });
+  const html = automationEditor(draftFromAutomation(limited), trackCtx());
+  assert.equal('workingHours' in toAutomation(editorDraft(formOf(html))).track, false);
+  // Mail trigger: the mention switch is hidden and never saved; on a chat trigger it is shown.
+  const mailHtml = automationEditor(draftFromAutomation(v2(WORKFLOWS.mail, { track: TRACK })), trackCtx());
+  assert.match(mailHtml, /<div hidden>[^]*name="auto-track-mentions"/);
+  assert.doesNotMatch(automationEditor(draftFromAutomation(v2(WORKFLOWS.dm, { track: TRACK })), trackCtx()), /<div hidden>(?:(?!<\/div>)[^])*name="auto-track-mentions"/);
+  const mailDraft = { ...draftFromAutomation(v2(WORKFLOWS.dm, { track: full })), family: 'message', events: { message: 'mail_from', meeting: 'meeting_soon', flag: 'critical' }, senders: 'a@example.test' };
+  assert.equal('mentionsAtOnce' in toAutomation(mailDraft).track, false);
+  // Tracking off (or a trigger that cannot track): no fields shown and none saved.
+  const off = automationEditor(draftFromAutomation(v2(WORKFLOWS.dm)), trackCtx());
+  assert.doesNotMatch(off, /auto-track-limit|auto-track-mentions|auto-track-hours/);
+  const sched = { ...draftFromAutomation(v2(WORKFLOWS.dm, { track: full })), family: 'schedule' };
+  assert.equal('track' in toAutomation(sched), false);
+});
+
+test('track_limit_errors_name_their_field', () => {
+  const draft = draftFromAutomation(v2(WORKFLOWS.dm, { track: { ...TRACK, limitMins: 5, workingHours: { days: [], start: '18:00', end: '09:00' }, mentionsAtOnce: true } }));
+  const at = (field, message, d = draft) => errorTarget({ code: 'validation', field, message }, d);
+  assert.equal(at('track.limitMins', 'Use a limit of 15 to 2400 working minutes.').field, 'auto-track-limit');
+  assert.equal(at('track.workingHours.days', 'Pick at least one working day.').field, 'auto-track-hours-days');
+  assert.equal(at('track.workingHours.start', 'Working hours must start before they end.').field, 'auto-track-hours-start');
+  assert.equal(at('track.workingHours.end', 'Use an end time like 18:00.').field, 'auto-track-hours-end');
+  const mail = { ...draft, events: { ...draft.events, message: 'mail_from' } };
+  assert.equal(at('track.mentionsAtOnce', 'Mentions apply to chat and channel messages, not email.', mail), null, 'hidden on mail');
+  assert.equal(at('track.mentionsAtOnce', 'x').field, 'auto-track-mentions');
+  // The message and the aria wiring show at the field.
+  const html = automationEditor(draft, { ...trackCtx(), error: at('track.limitMins', 'Use a limit of 15 to 2400 working minutes.') });
+  assert.match(html, /id="auto-track-limit-error"[^>]*>Use a limit of 15 to 2400 working minutes\./);
+  assert.match(html, /name="auto-track-limit"[^>]*aria-invalid="true"|aria-invalid="true"[^>]*name="auto-track-limit"/);
+});
+
 test('our_side_picker_offers_mail_and_teams_people', () => {
   const people = [{ name: 'Maria Finance', address: 'maria@example.test' }, { name: 'Pavel Sidorov', address: 'pavel@example.test' }];
   const teamsPeople = [{ name: 'Ann Lee', userId: 'u-ann' }, { name: 'Bob Stone', userId: 'u-bob' }];
