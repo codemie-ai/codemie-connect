@@ -3,8 +3,9 @@
 //! declined) are busy, they are clipped to the day's window, and only gaps of at least
 //! `min_len` minutes count. An all-day event shown as out of office or busy takes the whole
 //! working day; `freeSlots` (Today's free time) follows the same rule.
+use super::working_hours::{minutes, WorkingHours};
 use super::{graph, models::Record};
-use chrono::{Datelike, Duration, LocalResult, NaiveDate, TimeZone, Weekday};
+use chrono::{Datelike, Duration, LocalResult, NaiveDate, TimeZone};
 use chrono_tz::Tz;
 
 /// The first free minute offered today is rounded up to a quarter hour.
@@ -12,13 +13,12 @@ const STEP_SECS: i64 = 15 * 60;
 /// Calendar days looked at before giving up on finding enough working days.
 const MAX_SCAN_DAYS: usize = 21;
 
-/// Free `(start, end)` ranges (unix seconds) on the next `days` working days (Monday to
-/// Friday) between `day_start_min` and `day_end_min` minutes of the day in `zone`.
+/// Free `(start, end)` ranges (unix seconds) on the next `days` working days within the
+/// weekly `hours` (days and start/end time) in `zone`.
 /// Today counts while its window is still open; time before `now` is never offered.
 pub fn free_slots(
     events: &[Record],
-    day_start_min: i64,
-    day_end_min: i64,
+    hours: &WorkingHours,
     days: usize,
     min_len: i64,
     zone: Tz,
@@ -45,6 +45,8 @@ pub fn free_slots(
         })
         .filter_map(|e| all_day_dates(e, zone))
         .collect();
+    let day_start_min = minutes(&hours.start).unwrap_or(9 * 60);
+    let day_end_min = minutes(&hours.end).unwrap_or(18 * 60);
     let min_len = min_len * 60;
     let first_free = (now + STEP_SECS - 1).div_euclid(STEP_SECS) * STEP_SECS;
     let mut day = match zone.timestamp_opt(now, 0) {
@@ -57,7 +59,9 @@ pub fn free_slots(
         if counted == days {
             break;
         }
-        let working = !matches!(day.weekday(), Weekday::Sat | Weekday::Sun)
+        let working = hours
+            .days
+            .contains(&(day.weekday().number_from_monday() as u8))
             && !away_days.iter().any(|(from, to)| *from <= day && day < *to);
         let (start, end) = (
             local(zone, day, day_start_min),
@@ -245,7 +249,7 @@ mod tests {
                 json!({}),
             ),
         ];
-        let slots = free_slots(&events, 9 * 60, 18 * 60, 3, 30, KYIV, now);
+        let slots = free_slots(&events, &WorkingHours::default(), 3, 30, KYIV, now);
         let expected = vec![
             // Friday: from now (16:00) to the 16:30 meeting, then 17:00-18:00.
             (at("2026-10-23T13:00:00Z"), at("2026-10-23T13:30:00Z")),
@@ -264,14 +268,14 @@ mod tests {
     fn free_slots_round_today_up_and_skip_a_finished_day() {
         // Wednesday 18 Nov 2026 10:07 in Kyiv (UTC+2): today starts at 10:15.
         let now = at("2026-11-18T08:07:00Z");
-        let slots = free_slots(&[], 9 * 60, 18 * 60, 1, 30, KYIV, now);
+        let slots = free_slots(&[], &WorkingHours::default(), 1, 30, KYIV, now);
         assert_eq!(
             slots,
             vec![(at("2026-11-18T08:15:00Z"), at("2026-11-18T16:00:00Z"))]
         );
         // After 18:00 today no longer counts: the next working day is Thursday.
         let late = at("2026-11-18T16:30:00Z");
-        let slots = free_slots(&[], 9 * 60, 18 * 60, 1, 30, KYIV, late);
+        let slots = free_slots(&[], &WorkingHours::default(), 1, 30, KYIV, late);
         assert_eq!(
             slots,
             vec![(at("2026-11-19T07:00:00Z"), at("2026-11-19T16:00:00Z"))]
@@ -305,7 +309,7 @@ mod tests {
                 json!({"allDay": true, "showAs": "free", "startDate": "2026-10-28", "endDate": "2026-10-29"}),
             ),
         ];
-        let slots = free_slots(&events, 9 * 60, 18 * 60, 2, 30, KYIV, now);
+        let slots = free_slots(&events, &WorkingHours::default(), 2, 30, KYIV, now);
         assert_eq!(
             slots,
             vec![
@@ -325,12 +329,35 @@ mod tests {
             "2026-10-26T16:00:00Z",
             json!({}),
         )];
-        let slots = free_slots(&events, 9 * 60, 18 * 60, 2, 30, KYIV, now);
+        let slots = free_slots(&events, &WorkingHours::default(), 2, 30, KYIV, now);
         assert_eq!(
             slots,
             vec![
                 (at("2026-10-27T07:00:00Z"), at("2026-10-27T16:00:00Z")),
                 (at("2026-10-28T07:00:00Z"), at("2026-10-28T16:00:00Z")),
+            ]
+        );
+    }
+
+    #[test]
+    fn free_slots_follow_working_hours() {
+        // Monday 26 Oct 2026, 08:00 Kyiv (EET, UTC+2); Tue-Sat 10:00-19:00.
+        let now = at("2026-10-26T06:00:00Z");
+        let hours = WorkingHours {
+            days: vec![2, 3, 4, 5, 6],
+            start: "10:00".into(),
+            end: "19:00".into(),
+        };
+        let slots = free_slots(&[], &hours, 5, 30, KYIV, now);
+        assert_eq!(
+            slots,
+            vec![
+                (at("2026-10-27T08:00:00Z"), at("2026-10-27T17:00:00Z")),
+                (at("2026-10-28T08:00:00Z"), at("2026-10-28T17:00:00Z")),
+                (at("2026-10-29T08:00:00Z"), at("2026-10-29T17:00:00Z")),
+                (at("2026-10-30T08:00:00Z"), at("2026-10-30T17:00:00Z")),
+                // Saturday is a working day and ends at 19:00.
+                (at("2026-10-31T08:00:00Z"), at("2026-10-31T17:00:00Z")),
             ]
         );
     }

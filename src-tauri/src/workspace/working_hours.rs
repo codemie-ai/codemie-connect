@@ -41,7 +41,7 @@ pub struct Deadline {
 }
 
 /// Minutes after midnight of an `HH:MM` text, `None` when malformed.
-fn minutes(text: &str) -> Option<i64> {
+pub(super) fn minutes(text: &str) -> Option<i64> {
     let (h, m) = text.split_once(':')?;
     if h.len() != 2 || m.len() != 2 || !text.bytes().all(|b| b == b':' || b.is_ascii_digit()) {
         return None;

@@ -23,10 +23,8 @@ pub const DRAFT_MESSAGES: usize = 12;
 /// Messages a summary is written from.
 pub const SUMMARY_MESSAGES: usize = 30;
 pub const MAX_INSTRUCTIONS_CHARS: usize = 1_000;
-/// Free slots offered to "Propose times": three working days, 09:00-18:00, 30 min or more.
+/// Free slots offered to "Propose times": three working days within the workspace working hours, 30 min or more.
 const SLOT_DAYS: usize = 3;
-const SLOT_DAY_START_MIN: i64 = 9 * 60;
-const SLOT_DAY_END_MIN: i64 = 18 * 60;
 const SLOT_MIN_LEN: i64 = 30;
 const MAX_SLOTS: usize = 12;
 /// Output limits: anything longer is not a usable draft or summary.
@@ -899,8 +897,7 @@ pub fn draft_context(
             .collect();
         let free = slots::free_slots(
             &events,
-            SLOT_DAY_START_MIN,
-            SLOT_DAY_END_MIN,
+            &repo.settings()?.working_hours,
             SLOT_DAYS,
             SLOT_MIN_LEN,
             tz,
