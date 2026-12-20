@@ -72,8 +72,15 @@ pub fn scope_hash_of(scope: &SnapshotScope) -> String {
             "generation": c.generation, "policyRevision": c.policy_revision,
             "sourceRevision": c.source_revision, "email": c.email})
     });
-    let key = json!({"workspace": scope.active.id, "workspaceAccount": scope.active.connection_id,
+    let mut key = json!({"workspace": scope.active.id, "workspaceAccount": scope.active.connection_id,
         "sources": scope.active.sources, "account": account});
+    // The tracked deadlines read the zone and the working hours; only a non-default value joins
+    // the key, so the hashes of a workspace that never set them stay as they were.
+    let (zone, hours) = (&scope.settings.time_zone, &scope.settings.working_hours);
+    if zone != "UTC" || *hours != Default::default() {
+        key["zone"] = json!(zone);
+        key["hours"] = json!(hours);
+    }
     format!("{:x}", Sha256::digest(key.to_string().as_bytes()))
 }
 

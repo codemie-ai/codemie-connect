@@ -1160,6 +1160,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn working_hours_or_zone_change_resets() {
+        let (_dir, core) = core();
+        connect(&core);
+        waiting_thread(&core);
+        let before = snapshot(&core).await;
+        let mut s = core.repo().unwrap().settings().unwrap();
+        s.working_hours.days = vec![1, 2, 3];
+        core.repo().unwrap().settings_update(&s).unwrap();
+        assert_eq!(since(&core, &before).await, json!({"reset": true}), "hours");
+        let before = snapshot(&core).await;
+        s.time_zone = "Europe/Vilnius".into();
+        core.repo().unwrap().settings_update(&s).unwrap();
+        assert_eq!(since(&core, &before).await, json!({"reset": true}), "zone");
+        let before = snapshot(&core).await;
+        core.repo().unwrap().settings_update(&s).unwrap();
+        assert_eq!(since(&core, &before).await["reset"], false, "unchanged");
+    }
+
+    #[tokio::test]
     async fn automation_prompt_change_no_reset() {
         let (_dir, core) = core();
         connect(&core);
@@ -1701,6 +1720,65 @@ mod tests {
         };
         crate::plugins::testkit::contract_fixture(
             "changes-tracked-move.json",
+            &json!({"before": steady(sorted(&before)), "delta": steady(delta), "after": steady(sorted(&after))}),
+        );
+    }
+
+    #[tokio::test]
+    async fn contract_fixture_changes_tracked_limit() {
+        let (_dir, core) = core();
+        connect(&core);
+        let at = 1_795_000_000;
+        let _pinned = models::pin_now(at + 60);
+        for mut rec in [
+            mail("m1", "conv-1", 100, false, "Can you review the Q3 budget?"),
+            mail("m3", "conv-1", 300, false, "The one from Monday."),
+        ] {
+            rec.updated_at = at;
+            put(&core, rec);
+        }
+        let mut f = flow(true, true, "Draft.");
+        f.data["track"]["limitMins"] = json!(120);
+        f.updated_at = at;
+        put(&core, f);
+        let before = snapshot(&core).await;
+        let mut item = tracked_item("mail:conv-1", "needs");
+        item.updated_at = at;
+        item.data["stageSince"] = json!(at);
+        item.data["lastMessageAt"] = json!(at);
+        put(&core, item);
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false, "{delta}");
+        let after = snapshot(&core).await;
+        assert_eq!(sorted(&apply(&before, &delta).unwrap()), sorted(&after));
+        let d = &record(&delta, "message", "m3")["data"];
+        assert_eq!(d["trackedClockStart"], at, "{d}");
+        assert!(d["trackedDueAt"].as_i64().unwrap() > at, "{d}");
+        assert!(!d["trackedSpans"].as_array().unwrap().is_empty(), "{d}");
+        // What varies from run to run: revisions, the install's client id and the temp folder.
+        fn steady_part(s: &mut Value) {
+            if let Some(records) = s.get_mut("records").and_then(Value::as_array_mut) {
+                for r in records.iter_mut() {
+                    r["revision"] = json!(format!("rev-{}", r["id"].as_str().unwrap()));
+                }
+            }
+            if s.get("settings").is_some() {
+                s["settings"]["clientId"] = json!("client-id");
+            }
+            if s.get("meetingsRoot").is_some() {
+                s["meetingsRoot"] =
+                    json!({"path": "/Users/taylor/CodeMie Connect/Meetings", "isDefault": true});
+            }
+        }
+        let steady = |mut v: Value| {
+            if v.get("snapshot").is_some() {
+                steady_part(&mut v["snapshot"]);
+            }
+            steady_part(&mut v);
+            v
+        };
+        crate::plugins::testkit::contract_fixture(
+            "changes-tracked-limit.json",
             &json!({"before": steady(sorted(&before)), "delta": steady(delta), "after": steady(sorted(&after))}),
         );
     }

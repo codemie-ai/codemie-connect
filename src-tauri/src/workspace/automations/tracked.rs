@@ -388,7 +388,6 @@ pub fn clock_start(item: &TrackedItem, flow: Option<&Automation>, now: i64) -> O
 
 /// The clock start and the deadline of `item` under its flow's limit and the hours in effect.
 /// `None` when the flow has no limit, the item is not on the clock, or no deadline fits the horizon.
-#[allow(dead_code)] // no caller yet: the projection and the deadline check read it
 pub fn tracked_deadline(
     item: &TrackedItem,
     flow: Option<&Automation>,

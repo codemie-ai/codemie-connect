@@ -1,11 +1,16 @@
 //! Deterministic Inbox projection; human decisions are separate from provider revisions.
 use super::{
-    automations::{current_stage, list_tracked, Automation, StageKind, TrackedItem},
+    automations::{
+        current_stage, hours_in_effect, list_tracked, tracked_deadline, Automation, StageKind,
+        TrackedItem,
+    },
     models::*,
     prompts::conversation_key,
     repository::{record_selected, Repository, CHAT_LANES},
+    working_hours::{spans, WorkingHours},
 };
-use serde_json::Value;
+use chrono_tz::Tz;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 /// Preloaded side-tables for [`project_in_memory`] so callers can project outside the repository lock.
@@ -16,6 +21,11 @@ pub struct InboxInputs {
     /// The connection's and workspace's tracked items by conversation key, each with the flow
     /// that owns it (`None` once the flow is gone).
     pub tracked: HashMap<String, (TrackedItem, Option<Automation>)>,
+    /// The workspace's working hours and time zone (Settings), and the projection's clock in unix
+    /// seconds: tracked deadlines are read against these.
+    pub hours: WorkingHours,
+    pub zone: Tz,
+    pub now: i64,
 }
 
 pub fn has_channel_messages_in(records: &[Record]) -> bool {
@@ -59,11 +69,15 @@ pub fn load_inputs(
             (i.conversation_key.clone(), (i, flow))
         })
         .collect();
+    let settings = repo.settings()?;
     Ok(InboxInputs {
         rules,
         incidents,
         acted,
         tracked,
+        zone: settings.time_zone.parse().unwrap_or(chrono_tz::UTC),
+        hours: settings.working_hours,
+        now: now(),
     })
 }
 
@@ -293,7 +307,7 @@ pub fn project_in_memory(
             )
         });
     }
-    let now_ts = now();
+    let now_ts = inputs.now;
     let tracked: HashMap<&str, _> = inputs
         .tracked
         .iter()
@@ -529,7 +543,7 @@ pub fn project_in_memory(
             }
             _ => rule_id.into(),
         };
-        if let Some((item, _, cur)) = item {
+        if let Some((item, flow, cur)) = item {
             r.data["trackedItemId"] = item.conversation_key.clone().into();
             r.data["trackedFlow"] = item.automation_id.clone().into();
             r.data["trackedStage"] = cur.stage_id.clone().into();
@@ -539,6 +553,21 @@ pub fn project_in_memory(
             }
             if cur.quiet {
                 r.data["trackedQuiet"] = true.into();
+            }
+            if let Some((start, d)) =
+                tracked_deadline(item, flow.as_ref(), &inputs.hours, inputs.zone, inputs.now)
+            {
+                // `limit_mins` is set: `tracked_deadline` returned a deadline for this flow.
+                let track = flow.as_ref().and_then(|f| f.track.as_ref());
+                let hours = track.map_or(&inputs.hours, |t| hours_in_effect(t, &inputs.hours));
+                let to = d.due_at.max(inputs.now) + 7 * 86_400;
+                r.data["trackedDueAt"] = d.due_at.into();
+                r.data["trackedClockStart"] = start.into();
+                r.data["trackedSpans"] = spans(hours, inputs.zone, start, to)
+                    .into_iter()
+                    .map(|(s, e)| json!([s, e]))
+                    .collect::<Vec<_>>()
+                    .into();
             }
         }
         r.data["lane"] = lane.into();
@@ -1102,6 +1131,16 @@ mod tests {
         rows: &[(&str, &str, i64, bool, &str)],
         extra: Vec<Record>,
     ) -> Vec<Record> {
+        project_tracked_at(stored, rows, extra, NOW)
+    }
+
+    /// [`project_tracked`] with the projection's clock injected as `at`.
+    fn project_tracked_at(
+        stored: &[Record],
+        rows: &[(&str, &str, i64, bool, &str)],
+        extra: Vec<Record>,
+        at: i64,
+    ) -> Vec<Record> {
         let _clock = crate::workspace::models::pin_now(NOW);
         let dir = tempfile::tempdir().unwrap();
         let mut repo = Repository::open(&dir.path().join("db")).unwrap();
@@ -1144,7 +1183,8 @@ mod tests {
             })
             .collect();
         records.extend(extra);
-        let inputs = load_inputs(&repo, &w, &c, false).unwrap();
+        let mut inputs = load_inputs(&repo, &w, &c, false).unwrap();
+        inputs.now = at;
         project_in_memory(&w, &c, &mut records, None, &inputs);
         records.retain(|r| r.kind == "message");
         records
@@ -1347,5 +1387,80 @@ mod tests {
             );
         }
         assert_ne!(row(&plain, "t"), row(&tracked, "t"));
+    }
+
+    /// A tracked flow whose Track step has a response limit of `mins` working minutes.
+    fn limited_flow(mins: i64) -> Record {
+        let mut f = flow_record(true, false);
+        f.data["track"]["limitMins"] = mins.into();
+        f
+    }
+
+    #[test]
+    fn limited_row_has_due_clock_spans() {
+        // 1970-01-01 is a Thursday: the default hours open at 09:00 UTC (32400).
+        let now = 40_000;
+        let rows = project_tracked_at(
+            &[
+                limited_flow(60),
+                item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+            ],
+            &[("c", "conv-1", 120, false, "Thanks")],
+            vec![],
+            now,
+        );
+        let d = row(&rows, "c");
+        assert_eq!(d["trackedClockStart"], 100);
+        assert_eq!(d["trackedDueAt"], 32_400 + 3_600);
+        let spans = d["trackedSpans"].as_array().unwrap();
+        assert_eq!(spans[0], json!([32_400, 32_400 + 9 * 3_600]));
+        assert!(spans.len() >= 5, "a week ahead of now: {spans:?}");
+        assert!(spans.iter().all(|s| s[0].as_i64() < s[1].as_i64()));
+    }
+
+    #[test]
+    fn unlimited_row_has_no_new_fields() {
+        let rows = project_tracked(
+            &[
+                flow_record(true, false),
+                item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+            ],
+            &[("c", "conv-1", 120, false, "Thanks")],
+            vec![],
+        );
+        let d = row(&rows, "c");
+        for k in ["trackedDueAt", "trackedClockStart", "trackedSpans"] {
+            assert!(d.get(k).is_none(), "{k}: {d}");
+        }
+    }
+
+    #[test]
+    fn lanes_and_attention_unchanged_when_overdue() {
+        let mut critical = limited_flow(60);
+        critical.data["track"]["critical"] = true.into();
+        let stored = [
+            critical,
+            item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+        ];
+        let msgs = [("c", "conv-1", 120, false, "Thanks")];
+        let early = project_tracked_at(&stored, &msgs, vec![], 1_000);
+        let late = project_tracked_at(&stored, &msgs, vec![], 400_000);
+        let (e, l) = (row(&early, "c"), row(&late, "c"));
+        assert!(l["trackedDueAt"].as_i64().unwrap() < 400_000, "overdue");
+        assert_eq!(l["lane"], "critical");
+        for k in [
+            "lane",
+            "reason",
+            "criticalRule",
+            "trackedStage",
+            "trackedKind",
+        ] {
+            assert_eq!(e[k], l[k], "{k}");
+        }
+        assert_eq!(
+            attention_count(&early, NOW),
+            attention_count(&late, NOW),
+            "overdue does not change the count"
+        );
     }
 }
