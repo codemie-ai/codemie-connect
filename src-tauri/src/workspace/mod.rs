@@ -1146,6 +1146,11 @@ impl Core {
         if ticks.is_multiple_of(meeting_alert::ROUND_TICKS) {
             self.meeting_alerts_round(now());
         }
+        if ticks.is_multiple_of(60) {
+            if let Err(e) = self.tracked_deadlines_round(now()) {
+                eprintln!("automations: deadline round failed: {}", e.message);
+            }
+        }
         *ticks += 1;
         // Views keep their own clocks; this only nudges an idle window to pick up
         // background changes that did not emit an event of their own.
@@ -2694,10 +2699,7 @@ impl Core {
                 }
             }
         }
-        if !critical
-            && (s.focus_until.is_some_and(|t| t > now())
-                || schedules::quiet(&s.time_zone, &s.quiet_start, &s.quiet_end, now()))
-        {
+        if !critical && quiet_or_focus(&s, now()) {
             note_run_notification(
                 &mut r,
                 job,
@@ -3080,6 +3082,11 @@ fn notification_text(s: &Settings, payload: &Value) -> (String, String) {
     (title.into(), body.into())
 }
 
+/// Whether focus or the quiet hours hold notifications back at `now`.
+fn quiet_or_focus(s: &Settings, now: i64) -> bool {
+    s.focus_until.is_some_and(|t| t > now)
+        || schedules::quiet(&s.time_zone, &s.quiet_start, &s.quiet_end, now)
+}
 fn new_job(
     kind: &str,
     key: String,

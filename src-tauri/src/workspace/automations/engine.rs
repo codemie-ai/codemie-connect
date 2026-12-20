@@ -1,14 +1,15 @@
 //! Engine glue: persistence, the job queue and the operations. The decisions are in `rules`.
 use super::rules::*;
-use super::tracked::{self, StageKind, TrackedItem};
+use super::tracked::{self, hours_in_effect, tracked_deadline, StageKind, TrackedItem};
 use crate::workspace::models::*;
 use crate::workspace::{
-    graph, inbox, new_job,
+    graph, inbox, new_job, prompts, quiet_or_focus,
     repository::{record_selected, source_available, source_permitted, Repository},
     twin::{
         digest::bump_send_revision,
         engine::{build_me_aliases, load_autopilot_settings},
     },
+    working_hours::sendable,
     workspace_id_active, Core, MAX_WIDGETS,
 };
 use serde_json::{json, Value};
@@ -1323,6 +1324,95 @@ fn automation_record(a: &Automation) -> Result<Record> {
         updated_at: now(),
         data: serde_json::to_value(a).map_err(|_| invalid_form())?,
     })
+}
+
+/// The "30 min left" and "Overdue" notifications due now for the tracked `items` of `conn`:
+/// one per moment that has come and may be sent now (working hours, or the grace after it),
+/// none while focus or quiet hours are on, and no "near" once the item is overdue. A moment
+/// already queued keeps its key, so `enqueue` makes a repeat a no-op; a changed limit moves the
+/// due moment and so the key. The jobs carry no policy: the caller sets it.
+pub(in crate::workspace) fn deadline_jobs(
+    items: &[TrackedItem],
+    flows: &[Automation],
+    s: &Settings,
+    conn: &str,
+    now: i64,
+) -> Vec<Job> {
+    if quiet_or_focus(s, now) {
+        return Vec::new();
+    }
+    let zone = prompts::time_zone(&s.time_zone);
+    let mut jobs = Vec::new();
+    for item in items {
+        let flow = flows.iter().find(|f| f.id == item.automation_id);
+        let Some((_, d)) = tracked_deadline(item, flow, &s.working_hours, zone, now) else {
+            continue;
+        };
+        let Some(track) = flow.and_then(|f| f.track.as_ref()) else {
+            continue;
+        };
+        let hours = hours_in_effect(track, &s.working_hours);
+        let overdue = now >= d.due_at;
+        let moments = [
+            (d.near_at.filter(|_| !overdue), "near", "30 min left"),
+            (Some(d.due_at), "over", "Overdue"),
+        ];
+        for (moment, tag, title) in moments {
+            if !moment.is_some_and(|m| now >= m && sendable(hours, zone, m, now)) {
+                continue;
+            }
+            jobs.push(new_job(
+                "notification",
+                format!(
+                    "tracked:{conn}:{}:{}:{tag}",
+                    item.conversation_key, d.due_at
+                ),
+                Some(PERSONAL.into()),
+                None,
+                now,
+                Value::Null,
+                json!({"title": title, "body": item.title, "itemId": item.last_source_id,
+                    "automationId": item.automation_id, "route": "inbox",
+                    "notificationKey": format!("tracked:{}:{tag}", item.automation_id)}),
+            ));
+        }
+    }
+    jobs
+}
+
+impl Core {
+    /// The background loop's once-a-minute look at response limits: queues the deadline
+    /// notifications of the active connection's tracked items in the personal workspace.
+    pub(in crate::workspace) fn tracked_deadlines_round(&self, now: i64) -> Result<()> {
+        if !workspace_id_active(PERSONAL) {
+            return Ok(());
+        }
+        let mut r = self.repo()?;
+        let s = r.settings()?;
+        let Some(c) = s
+            .active_connection
+            .as_deref()
+            .and_then(|id| r.connection(id).ok())
+            .filter(|c| c.status == "connected")
+        else {
+            return Ok(());
+        };
+        let items = tracked::list_tracked(&r, &c.id, PERSONAL);
+        if items.is_empty() {
+            return Ok(());
+        }
+        let flows: Vec<Automation> = load_automations(&r)?.into_iter().map(|(_, a)| a).collect();
+        let jobs = deadline_jobs(&items, &flows, &s, &c.id, now);
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        let policy = r.policy(Some(PERSONAL), None)?;
+        for mut job in jobs {
+            job.policy = policy.clone();
+            r.enqueue(&job)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -3485,6 +3575,214 @@ mod engine_tests {
         assert_eq!(
             keys_of(&core, "automation:auto-mention:"),
             vec!["automation:auto-mention:event:named".to_string()]
+        );
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use crate::ai::fake::FakeRunner;
+    use crate::workspace::ai::tests::ready;
+    use crate::workspace::test_core;
+    use crate::workspace::working_hours;
+    use chrono::TimeZone;
+    use std::sync::Arc;
+
+    const KYIV: chrono_tz::Tz = chrono_tz::Europe::Kyiv;
+
+    /// Kyiv wall time on Monday 2026-12-21 (`d` = 0) or the days after.
+    fn at(d: u32, h: u32, m: u32) -> i64 {
+        KYIV.with_ymd_and_hms(2026, 12, 21 + d, h, m, 0)
+            .unwrap()
+            .timestamp()
+    }
+    /// Kyiv, default hours (Mon–Fri 09:00–18:00), no quiet hours, no focus.
+    fn settings() -> Settings {
+        Settings {
+            time_zone: "Europe/Kyiv".into(),
+            quiet_start: "00:00".into(),
+            quiet_end: "00:00".into(),
+            ..Settings::default()
+        }
+    }
+    fn flow(limit: i64) -> Automation {
+        let mut a: Automation = serde_json::from_value(json!({"id":"flow-1","name":"Budget asks",
+            "enabled":true,
+            "trigger":{"kind":"event","event":"mail_from","senders":["@epam.com"]},
+            "read":{"triggerConversation":true},"prompt":"Track it.","ai":{},
+            "deliver":{"today":true},"catchUp":false,
+            "track":{"stages":[
+                {"id":"needs","label":"Needs you","kind":"needs_us"},
+                {"id":"wait","label":"Waiting","kind":"waiting"},
+                {"id":"set","label":"Set","kind":"done"}],
+                "limitMins": limit}}))
+        .unwrap();
+        a.id = "flow-1".into();
+        a
+    }
+    /// An item that started needing us at `since`.
+    fn item(since: i64) -> TrackedItem {
+        TrackedItem {
+            automation_id: "flow-1".into(),
+            conversation_key: "mail:conv-1".into(),
+            stage_id: "needs".into(),
+            stage_since: since,
+            opened_at: since,
+            last_message_at: since,
+            last_source_id: "m-1".into(),
+            title: "Q3 budget".into(),
+            channel: "mail".into(),
+            needs_us_since: Some(since),
+            ..Default::default()
+        }
+    }
+    fn keys(jobs: &[Job]) -> Vec<String> {
+        jobs.iter().map(|j| j.key.clone()).collect()
+    }
+    fn run_jobs(i: &TrackedItem, f: &Automation, s: &Settings, now: i64) -> Vec<Job> {
+        deadline_jobs(
+            std::slice::from_ref(i),
+            std::slice::from_ref(f),
+            s,
+            "acct",
+            now,
+        )
+    }
+    fn run(i: &TrackedItem, f: &Automation, s: &Settings, now: i64) -> Vec<String> {
+        keys(&run_jobs(i, f, s, now))
+    }
+
+    #[test]
+    fn near_then_over_once_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), ready());
+        // 10:00 + 60 working minutes: near at 10:30, due at 11:00.
+        let (i, f, s) = (item(at(0, 10, 0)), flow(60), settings());
+        let due = at(0, 11, 0);
+        let near = format!("tracked:acct:mail:conv-1:{due}:near");
+        let over = format!("tracked:acct:mail:conv-1:{due}:over");
+        assert!(run(&i, &f, &s, at(0, 10, 29)).is_empty());
+        let mut r = core.repo().unwrap();
+        for now in [at(0, 10, 31), at(0, 10, 32), at(0, 11, 1), at(0, 11, 2)] {
+            for job in run_jobs(&i, &f, &s, now) {
+                r.enqueue(&job).unwrap();
+            }
+        }
+        let stored: Vec<Job> = r
+            .jobs()
+            .unwrap()
+            .into_iter()
+            .filter(|j| j.key.starts_with("tracked:"))
+            .collect();
+        let mut got = keys(&stored);
+        got.sort();
+        assert_eq!(got, [near.clone(), over.clone()]);
+        let near_job = stored.iter().find(|j| j.key == near).unwrap();
+        assert_eq!(near_job.kind, "notification");
+        assert_eq!(near_job.due_at, at(0, 10, 31));
+        assert_eq!(near_job.workspace_id.as_deref(), Some(PERSONAL));
+        assert_eq!(near_job.payload["title"], "30 min left");
+        assert_eq!(near_job.payload["body"], "Q3 budget");
+        assert_eq!(near_job.payload["itemId"], "m-1");
+        assert_eq!(near_job.payload["automationId"], "flow-1");
+        assert_eq!(near_job.payload["route"], "inbox");
+        assert_eq!(near_job.payload["notificationKey"], "tracked:flow-1:near");
+        let over_job = stored.iter().find(|j| j.key == over).unwrap();
+        assert_eq!(over_job.payload["title"], "Overdue");
+        assert_eq!(over_job.payload["notificationKey"], "tracked:flow-1:over");
+        assert_eq!(over_job.due_at, at(0, 11, 1));
+    }
+
+    #[test]
+    fn none_outside_hours_then_at_next_start() {
+        // Monday 16:00 + 120 working minutes: near at 17:30, due at 18:00; the app was closed
+        // from 17:00 until the next morning.
+        let (i, f, s) = (item(at(0, 16, 0)), flow(120), settings());
+        let due = at(0, 18, 0);
+        assert!(run(&i, &f, &s, at(1, 7, 30)).is_empty());
+        assert_eq!(
+            run(&i, &f, &s, at(1, 9, 0)),
+            [format!("tracked:acct:mail:conv-1:{due}:over")]
+        );
+    }
+
+    #[test]
+    fn held_during_focus_or_quiet() {
+        let (i, f) = (item(at(0, 10, 0)), flow(60));
+        let now = at(0, 10, 31);
+        let mut focus = settings();
+        focus.focus_until = Some(now + 600);
+        assert!(run(&i, &f, &focus, now).is_empty());
+        let mut quiet = settings();
+        quiet.quiet_start = "10:00".into();
+        quiet.quiet_end = "11:00".into();
+        assert!(run(&i, &f, &quiet, now).is_empty());
+        let mut ended = settings();
+        ended.focus_until = Some(now - 1);
+        assert_eq!(run(&i, &f, &ended, now).len(), 1);
+    }
+
+    #[test]
+    fn none_when_not_needs_us_hidden_or_moved() {
+        let s = settings();
+        let now = at(0, 11, 1);
+        let open = item(at(0, 10, 0));
+        assert_eq!(run(&open, &flow(60), &s, now).len(), 1);
+        let mut moved = open.clone();
+        moved.stage_id = "wait".into();
+        assert!(run(&moved, &flow(60), &s, now).is_empty());
+        let mut by_hand = open.clone();
+        by_hand.manual_stage_id = Some("set".into());
+        assert!(run(&by_hand, &flow(60), &s, now).is_empty());
+        let mut off = flow(60);
+        off.enabled = false;
+        assert!(run(&open, &off, &s, now).is_empty());
+        let mut quiet = open.clone();
+        quiet.last_message_at = now - tracked::QUIET_SECS - 1;
+        assert!(run(&quiet, &flow(60), &s, now).is_empty());
+        let mut unlimited = flow(60);
+        unlimited.track.as_mut().unwrap().limit_mins = None;
+        assert!(run(&open, &unlimited, &s, now).is_empty());
+        assert!(deadline_jobs(std::slice::from_ref(&open), &[], &s, "acct", now).is_empty());
+        // The limit edited while the item is open: a new due moment, so a new key.
+        let later = at(0, 11, 31);
+        assert_eq!(
+            run(&open, &flow(90), &s, later),
+            [format!("tracked:acct:mail:conv-1:{}:over", at(0, 11, 30))]
+        );
+        assert_ne!(
+            run(&open, &flow(60), &s, later),
+            run(&open, &flow(90), &s, later)
+        );
+    }
+
+    #[test]
+    fn no_near_when_limit_30() {
+        let (i, f, s) = (item(at(0, 10, 0)), flow(30), settings());
+        for m in [0, 1, 15, 29] {
+            assert!(run(&i, &f, &s, at(0, 10, m)).is_empty(), "10:{m:02}");
+        }
+        assert_eq!(
+            run(&i, &f, &s, at(0, 10, 30)),
+            [format!("tracked:acct:mail:conv-1:{}:over", at(0, 10, 30))]
+        );
+    }
+
+    #[test]
+    fn window_end_grace() {
+        // Due at 18:00, the window end: it still goes out within five minutes after.
+        let (i, f, s) = (item(at(0, 16, 0)), flow(120), settings());
+        let due = at(0, 18, 0);
+        assert_eq!(
+            run(&i, &f, &s, due + 4 * 60),
+            [format!("tracked:acct:mail:conv-1:{due}:over")]
+        );
+        assert!(run(&i, &f, &s, due + working_hours::GRACE_SECS).is_empty());
+        // Near at 17:30 goes out inside the hours.
+        assert_eq!(
+            run(&i, &f, &s, at(0, 17, 30)),
+            [format!("tracked:acct:mail:conv-1:{due}:near")]
         );
     }
 }

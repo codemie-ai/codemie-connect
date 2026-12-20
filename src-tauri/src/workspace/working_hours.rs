@@ -1,7 +1,6 @@
 //! Working time: the weekly hours in which a response limit counts, and the arithmetic over them
 //! (due moments, "near" moments, free spans). Windows are built per local day with
 //! `slots::local`, so a clock change moves no window by more than its own hour.
-#![allow(dead_code)] // consumed by the tracked-item deadline tasks that follow
 
 use super::models::{Result, WorkspaceError};
 use super::slots::local;
