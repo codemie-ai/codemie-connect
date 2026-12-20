@@ -8,9 +8,9 @@ import {
   layoutColumns, freeSlots, groupCalendarEvents,
 } from '../workspace/calendar-model.js';
 import {
-  dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate,
+  dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate, formatDateTime,
 } from '../workspace/format.js';
-import { attentionMessages, attentionSplit, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable, visibleMessages } from '../workspace/selectors.js';
+import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable, visibleMessages, trackedDeadline } from '../workspace/selectors.js';
 const visibleMessagesOf = s => visibleMessages(s).map(m => m.id);
 import { trackedMove, snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm, recipientLine, visibleLanes } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
@@ -18,7 +18,7 @@ import { PRESETS } from '../workspace/today-grid.js';
 import { calendar, periodTitle, eventDetails, eventActions, CALENDAR_DOCK } from '../workspace/view-calendar.js';
 import { normalizeDock, resizePair, swapPanes } from '../workspace/dock-model.js';
 import { attachDock } from '../workspace/dock-controller.js';
-import { settings, jobLabel } from '../workspace/view-settings.js';
+import { settings, jobLabel, workingHoursFromForm } from '../workspace/view-settings.js';
 import { renderShell, NAV } from '../workspace/shell.js';
 import { applyOpenTarget, bootWorkspace, notificationWorkspaceToSelect } from '../workspace/boot.js';
 import { controlSelector, soleMatch } from '../workspace/ui.js';
@@ -2864,4 +2864,135 @@ test('tracked_done_last_row_leaves_the_lanes', () => {
   ]);
   assert.deepEqual(filteredMessages(s, BASE).map(m => m.id), ['m0', 'm2'], 'an older row keeps its lane');
   assert.deepEqual(filteredMessages(s, { ...BASE, showArchived: true }).map(m => m.id), ['m3'], 'Done still lists it');
+});
+
+// ---------------------------------------------------------------- response limits (working hours, Task 8)
+
+// Wed 18 Nov 2026 in UTC, hours 09:00–18:00. A 4 h limit from 15:00 runs 3 h today and 1 h on Thursday
+// morning (09:00–10:00): the spans are the working windows native projected, nights left out.
+const H = 3600;
+const WED = Date.UTC(2026, 10, 18) / 1000;
+const LIMIT_ROW = {
+  trackedClockStart: WED + 15 * H,
+  trackedDueAt: WED + 24 * H + 10 * H,
+  trackedSpans: [[WED + 15 * H, WED + 18 * H], [WED + 24 * H + 9 * H, WED + 24 * H + 18 * H], [WED + 48 * H + 9 * H, WED + 48 * H + 18 * H]],
+};
+
+test('tracked_deadline_counts_working_time_left_from_the_spans', () => {
+  const at = (sec) => sec * 1000;
+  const d = trackedDeadline(LIMIT_ROW, at(WED + 16 * H), 'UTC');
+  assert.equal(d.leftMins, 3 * 60, '2 h today and 1 h tomorrow; the night is not counted');
+  assert.equal(d.overdueMins, 0);
+  assert.equal(d.amber, false);
+  assert.equal(d.label, `${durationLabel(180)} left`);
+  const night = trackedDeadline(LIMIT_ROW, at(WED + 22 * H), 'UTC');
+  assert.equal(night.leftMins, 60, 'at night only Thursday’s hour is left');
+});
+
+test('tracked_deadline_turns_amber_under_30_minutes', () => {
+  const d = trackedDeadline(LIMIT_ROW, (WED + 24 * H + 9 * H + 35 * 60) * 1000, 'UTC');
+  assert.equal(d.leftMins, 25);
+  assert.equal(d.amber, true);
+  assert.equal(d.label, `${durationLabel(25)} left`);
+  assert.equal(trackedDeadline(LIMIT_ROW, (WED + 24 * H + 9 * H + 30 * 60) * 1000, 'UTC').amber, false, '30 minutes left is not under 30');
+});
+
+test('tracked_deadline_counts_overdue_in_working_time_across_a_projected_night', () => {
+  // Due Thu 10:00; now Fri 10:00: 8 h on Thursday, 1 h on Friday, the night between not counted.
+  const d = trackedDeadline(LIMIT_ROW, (WED + 48 * H + 10 * H) * 1000, 'UTC');
+  assert.equal(d.overdueMins, 9 * 60);
+  assert.equal(d.leftMins, 0);
+  assert.equal(d.amber, false);
+  assert.equal(d.label, `Overdue ${durationLabel(540)}`);
+});
+
+test('tracked_deadline_title_names_the_due_time_the_limit_and_the_clock_start', () => {
+  const now = (WED + 24 * H + 9 * H) * 1000;
+  const d = trackedDeadline(LIMIT_ROW, now, 'UTC');
+  assert.equal(d.title, `Due ${formatTime((WED + 34 * H) * 1000, 'UTC')}: 4 working hours from ${formatDateTime((WED + 15 * H) * 1000, 'UTC')}`);
+});
+
+test('tracked_deadline_is_null_without_projected_spans', () => {
+  assert.equal(trackedDeadline({ trackedItemId: 'mail:x' }, Date.now(), 'UTC'), null, 'old snapshots: no chip');
+  assert.equal(trackedDeadline({ trackedDueAt: 5, trackedClockStart: 1 }, Date.now(), 'UTC'), null);
+});
+
+test('tracked_chip_shows_on_the_inbox_row_and_in_the_reader; rows without a limit have none', () => {
+  const now = (WED + 16 * H) * 1000;
+  const s = trackedSnapshot([
+    ['m1', { lane: 'reply', at: WED + 15 * H, ...T('mail:conv-1', 'flow-a', 'needs', 'needs_us', LIMIT_ROW) }],
+    ['m2', { lane: 'reply', at: WED + 14 * H, conversationId: 'conv-2', ...T('mail:conv-2', 'flow-a', 'needs', 'needs_us') }],
+  ]);
+  const realNow = Date.now;
+  Date.now = () => now;
+  try {
+    const html = inboxSections(s, ctx({ lane: 'reply', selectedMessage: 'm1' }));
+    const row = id => html['inbox-list'].match(new RegExp(`<button[^>]*data-id="${id}"[^]*?</button>`))?.[0] || '';
+    assert.match(row('m1'), new RegExp(`class="ws-badge ws-badge-neutral ws-deadline" title="Due [^"]+">${durationLabel(180)} left<`));
+    assert.doesNotMatch(row('m2'), /ws-deadline/);
+    assert.match(html['inbox-reader'], /ws-deadline/);
+    assert.equal(filteredMessages(s, BASE).find(m => m.id === 'm1').data.lane, 'reply', 'the lane is not changed');
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('today_tracked_lists_overdue_first_and_counts_need_us_and_overdue', () => {
+  const now = (WED + 48 * H + 10 * H) * 1000;
+  const fresh = { trackedClockStart: WED + 48 * H + 9 * H, trackedDueAt: WED + 48 * H + 13 * H, trackedSpans: [[WED + 48 * H + 9 * H, WED + 48 * H + 18 * H]] };
+  const s = trackedSnapshot([
+    ['m1', { lane: 'reply', at: WED + 48 * H + 9 * H, conversationId: 'conv-1', ...T('mail:conv-1', 'flow-a', 'needs', 'needs_us', fresh) }],
+    ['m2', { lane: 'reply', at: WED + 15 * H, conversationId: 'conv-2', ...T('mail:conv-2', 'flow-a', 'needs', 'needs_us', LIMIT_ROW) }],
+    ['m3', { lane: 'reply', at: WED + 48 * H + 8 * H, conversationId: 'conv-3', ...T('mail:conv-3', 'flow-a', 'needs', 'needs_us') }],
+  ]);
+  s.settings.timeZone = 'UTC';
+  const html = today(s, { ...ctx(), now });
+  const section = html.slice(html.indexOf('ws-today-tracked'));
+  assert.match(section, /class="ws-today-tracked-h">[^]*?Tracked<span class="ws-count">3 need us · 1 overdue<\/span>/);
+  assert.ok(section.indexOf('data-id="m2"') < section.indexOf('data-id="m1"'), 'overdue first');
+  assert.match(section, new RegExp(`ws-badge-error ws-deadline[^>]*>Overdue ${durationLabel(540)}<`), 'with its red chip');
+  assert.equal(todayModel(s, new Set(), now).attention.length, 3, 'counts are unchanged');
+});
+
+test('today_free_time_and_workday_over_follow_the_working_hours', () => {
+  const at = (h, m = 0) => Date.UTC(2026, 10, 18, h, m);
+  const snap = hours => {
+    const s = buildSnapshot(at(12), { photo: false, zone: 'UTC' });
+    s.records = s.records.filter(r => r.kind !== 'event');
+    if (hours) s.settings.workingHours = hours;
+    return s;
+  };
+  const late = { days: [1, 2, 3, 4, 5], start: '10:00', end: '19:00' };
+  assert.equal(todayModel(snap(), new Set(), at(12)).freeMinutes, 6 * 60, 'default: until 18:00');
+  assert.equal(todayModel(snap(late), new Set(), at(12)).freeMinutes, 7 * 60, '10:00–19:00: until 19:00');
+  assert.equal(todayModel(snap(late), new Set(), at(9)).freeMinutes, 9 * 60, 'free time starts at 10:00');
+  const glance = (s, now) => tileOf(today(s, { ...ctx(), now }), 'focus');
+  assert.match(glance(snap(), at(18, 30)), /Workday over/, 'default: over at 18:30');
+  assert.doesNotMatch(glance(snap(late), at(18, 30)), /Workday over/);
+  assert.match(glance(snap(late), at(18, 30)), new RegExp(`<span>Until ${formatTime(at(19), 'UTC')}</span>`));
+  assert.match(glance(snap(late), at(19, 5)), /Workday over/);
+  // Wednesday is not a working day here: no free time, the workday is over.
+  const off = snap({ days: [1, 2], start: '09:00', end: '18:00' });
+  assert.equal(todayModel(off, new Set(), at(12)).freeMinutes, 0);
+  assert.match(glance(off, at(12)), /Workday over/);
+});
+
+test('settings_working_hours_form_posts_workingHours', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  s.settings.workingHours = { days: [1, 2, 3, 4], start: '08:30', end: '17:00' };
+  const html = settings(s, { ...ctx({ settingsTab: 'general' }), now: Date.now(), menu: { folded: [], collapsed: false, width: 272, query: '' } });
+  const form = html.match(/<form[^>]*data-form="working-hours"[^]*?<\/form>/)?.[0] || '';
+  assert.ok(form, 'the Working hours form is drawn');
+  assert.match(form, /name="start"[^>]*value="08:30"|value="08:30"[^>]*name="start"/);
+  assert.match(form, /name="end"[^>]*value="17:00"|value="17:00"[^>]*name="end"/);
+  assert.equal((form.match(/name="days"/g) || []).length, 7, 'one box per day');
+  assert.match(form, /name="days" value="4" checked/);
+  assert.doesNotMatch(form, /name="days" value="5" checked/);
+  const f = new FormData();
+  ['1', '3', '5'].forEach(d => f.append('days', d));
+  f.set('start', '10:00');
+  f.set('end', '19:00');
+  assert.deepEqual(workingHoursFromForm(f), { days: [1, 3, 5], start: '10:00', end: '19:00' });
+  const app = readFileSync(new URL('../workspace/app.js', import.meta.url), 'utf8');
+  assert.ok(/case 'working-hours': await mutate\('settings_update', \{ workingHours: workingHoursFromForm\(f\) \}\)/.test(app), 'submitForm saves it through mutate');
 });

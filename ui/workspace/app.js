@@ -23,7 +23,7 @@ import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
   anyVoiceLayerOn, withSkillOption, claudeText,
 } from './draft-state.js';
-import { settings, settingsTabFor, SETTINGS_GROUPS, SETTINGS_MENU } from './view-settings.js';
+import { settings, settingsTabFor, SETTINGS_GROUPS, SETTINGS_MENU, workingHoursFromForm } from './view-settings.js';
 import { renderMarkdown } from './markdown.js';
 import { trackPress } from './press.js';
 import { createCodemieService, prefCache } from './codemie/service.js';
@@ -2876,6 +2876,7 @@ async function submitForm(form) {
     case 'meeting-notes': case 'meeting-task': return meetingsUi.submit(form, f);
     case 'plugin-addresses': case 'plugin-setting': return pluginsUi.submit(form, f);
     case 'time-zone': await mutate('settings_update', { timeZone: String(f.get('timeZone')).trim() }); return toast('Time zone saved.', 'success');
+    case 'working-hours': await mutate('settings_update', { workingHours: workingHoursFromForm(f) }); return toast('Working hours saved.', 'success');
     case 'quiet-hours': await mutate('settings_update', { quietStart: f.get('quietStart'), quietEnd: f.get('quietEnd') }); return toast('Quiet hours saved.', 'success');
     case 'mail-signature': await mutate('settings_update', { mailSignature: String(f.get('mailSignature') || '') }); return toast('Signature saved.', 'success');
     case 'registration':

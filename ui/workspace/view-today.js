@@ -3,10 +3,10 @@ import { escapeHtml as e } from './store.js';
 import { icon, microsoftLogo, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, button, card, emptyState, badge } from './ui.js';
 import { eventsOnDay, layoutColumns, freeSlots, visibleEvents, calendarColors } from './calendar-model.js';
-import { attentionMessages, trackedFlowName, records, active, connectionState, messageTitle, messageText, decisions, draftKeyOf } from './selectors.js';
+import { attentionMessages, trackedFlowName, trackedDeadline, records, active, connectionState, messageTitle, messageText, decisions, draftKeyOf } from './selectors.js';
 import { claudeAvailable } from './draft-state.js';
 import { decisionCount } from './updates-model.js';
-import { dayKey, addDaysToKey, formatDate, formatTime, durationLabel, countdownLabel, greeting, firstName, zonedParts, relativeAge, hourLabel } from './format.js';
+import { dayKey, addDaysToKey, dateFromKey, formatDate, formatTime, durationLabel, countdownLabel, greeting, firstName, zonedParts, relativeAge, hourLabel } from './format.js';
 import { automationResultsCard } from './view-automations.js';
 import { PLUGINS_CARD, parseLayoutId, pluginWidgetCard, pluginsCard, showPluginsCard } from './today-plugins.js';
 import { isArchived, isMine, meOf, ownerOf, providerInUse, sortTasks, taskStatus, tasksOf } from './tasks-model.js';
@@ -105,8 +105,18 @@ export function drawnGrid(s, t, defs, { pluginsKnown = false, nowMs = Date.now()
   return { placed, away, below, rows };
 }
 
-const WORKDAY_START = 9 * 60;
-const WORKDAY_END = 18 * 60;
+const clockMins = hhmm => {
+  const [h, m] = String(hhmm || '').split(':').map(Number);
+  return h * 60 + (m || 0);
+};
+
+/** Today's working window in minutes of the day, from Settings → Working hours (days, start and
+ *  end; default Mon–Fri 09:00–18:00). A day the setting leaves out has none: `[0, 0]`. */
+function workday(s, todayKey) {
+  const hours = s.settings.workingHours || { days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00' };
+  const weekday = dateFromKey(todayKey).getDay() || 7;
+  return hours.days.includes(weekday) ? [clockMins(hours.start), clockMins(hours.end)] : [0, 0];
+}
 
 /** Everything Today needs, computed once per render. */
 export function todayModel(s, hidden, nowMs = Date.now()) {
@@ -117,15 +127,16 @@ export function todayModel(s, hidden, nowMs = Date.now()) {
   const today = eventsOnDay(events, todayKey, zone);
   const tomorrow = eventsOnDay(events, tomorrowKey, zone);
   const nowMin = zonedParts(nowMs, zone).hour * 60 + zonedParts(nowMs, zone).minute;
+  const [workStart, workEnd] = workday(s, todayKey);
   const timed = today.timed.map(t => ({ ...t, startMs: new Date(t.record.data.start).getTime(), endMs: new Date(t.record.data.end).getTime() }));
   const current = timed.filter(t => t.startMs <= nowMs && t.endMs > nowMs && t.record.data.showAs !== 'free');
   const upcoming = timed.filter(t => t.startMs > nowMs);
   const remaining = timed.filter(t => t.endMs > nowMs);
   const busyMinutes = timed.filter(t => t.record.data.showAs !== 'free').reduce((sum, t) => sum + (t.endMin - t.startMin), 0);
-  const free = freeSlots(timed, Math.max(nowMin, WORKDAY_START), WORKDAY_END, 15, today.allDay);
+  const free = freeSlots(timed, Math.max(nowMin, workStart), workEnd, 15, today.allDay);
   const freeMinutes = free.reduce((sum, [a, b]) => sum + (b - a), 0);
   return {
-    zone, nowMs, nowMin, todayKey, today, timed, current, upcoming, remaining, busyMinutes, freeMinutes,
+    zone, nowMs, nowMin, workStart, workEnd, todayKey, today, timed, current, upcoming, remaining, busyMinutes, freeMinutes,
     tomorrowFirst: tomorrow.timed[0] || null,
     attention: attentionMessages(s),
     split: attentionSplit(s),
@@ -239,14 +250,14 @@ function daySummary(m) {
   const parts = [];
   const left = m.remaining.length;
   parts.push(left ? `${left} meeting${left === 1 ? '' : 's'} left today` : m.timed.length ? 'No more meetings today' : 'No meetings today');
-  if (m.freeMinutes >= 15 && m.nowMin < WORKDAY_END) parts.push(`${durationLabel(m.freeMinutes)} free until ${formatTime(endOfWorkday(m), m.zone)}`);
+  if (m.freeMinutes >= 15 && m.nowMin < m.workEnd) parts.push(`${durationLabel(m.freeMinutes)} free until ${formatTime(endOfWorkday(m), m.zone)}`);
   const replies = m.attention.length;
   if (replies) parts.push(`${replies} message${replies === 1 ? '' : 's'} need${replies === 1 ? 's' : ''} you`);
   return parts.join(' · ');
 }
 
 function endOfWorkday(m) {
-  return m.nowMs + (WORKDAY_END - m.nowMin) * 60_000;
+  return m.nowMs + (m.workEnd - m.nowMin) * 60_000;
 }
 
 function connectHero(state) {
@@ -357,8 +368,8 @@ function glanceCard(s, m, connected, o, updates = 0) {
   const numbers = {
     left: () => stat(`${m.remaining.length}/${m.timed.length}`, 'Meetings left', 'calendar', 'route', { 'data-route': 'calendar' }),
     busy: () => stat(durationLabel(m.busyMinutes), 'In meetings', 'users'),
-    free: () => stat(m.nowMin >= WORKDAY_END ? '—' : durationLabel(m.freeMinutes), m.nowMin >= WORKDAY_END ? 'Workday over' : `Until ${formatTime(endOfWorkday(m), m.zone)}`, 'coffee'),
-    reply: () => stat(String(m.split.total), 'Needs you', 'reply', 'route', { title: 'Critical and needs reply', 'data-route': 'inbox', 'data-lane': attentionLane(m) }),
+    free: () => stat(m.nowMin >= m.workEnd ? '—' : durationLabel(m.freeMinutes), m.nowMin >= m.workEnd ? 'Workday over' : `Until ${formatTime(endOfWorkday(m), m.zone)}`, 'coffee'),
+    reply: () => stat(String(m.attention.length), 'Need reply', 'reply', 'route', { 'data-route': 'inbox', 'data-lane': 'reply' }),
     tasks: () => stat(String(openCommitments), 'Open tasks', 'check-circle'),
   };
   const stats = connected
@@ -407,7 +418,7 @@ function scheduleCard(s, m, connected, o) {
     const current = !past && new Date(d.start).getTime() <= m.nowMs;
     return `<button type="button" class="ws-tl-event${current ? ' ws-current' : ''}${past ? ' ws-past' : ''}${height < 34 ? ' ws-compact' : ''}${d.showAs === 'tentative' || d.response === 'tentativelyAccepted' ? ' ws-tentative' : ''}" data-action="event" data-id="${e(t.record.id)}" style="--event-color:${e(colors.get(d.calendarId) || 'var(--ws-accent)')};top:${top(t.startMin).toFixed(1)}px;height:${height.toFixed(1)}px;left:calc(${(t.col / t.cols) * 100}% + 2px);width:calc(${100 / t.cols}% - 4px)"><strong>${e(d.title || 'Untitled')}</strong><span>${e(formatTime(d.start, m.zone))}${d.joinUrl ? ' · Teams' : d.location ? ` · ${e(d.location)}` : ''}</span></button>`;
   }).join('');
-  const gaps = !o.free ? '' : freeSlots(all, Math.max(startHour * 60, WORKDAY_START, m.nowMin), Math.min(endHour * 60, WORKDAY_END), 60, allDay)
+  const gaps = !o.free ? '' : freeSlots(all, Math.max(startHour * 60, m.workStart, m.nowMin), Math.min(endHour * 60, m.workEnd), 60, allDay)
     .map(([a, b]) => `<div class="ws-tl-free" style="top:${top(a).toFixed(1)}px;height:${(top(b) - top(a)).toFixed(1)}px"><span>Free · ${e(durationLabel(b - a))}</span></div>`).join('');
   // What a narrow Schedule shows instead of the timeline (the CSS picks one by the tile's width).
   const agenda = all.map(t => {
@@ -430,7 +441,7 @@ function scheduleCard(s, m, connected, o) {
 
 // ---------------------------------------------------------------- Attention
 
-function messageRow(s, msg, zone, canDraft) {
+function messageRow(s, msg, zone, canDraft, chip = '') {
   const d = msg.data;
   const glyph = d.channel === 'chat' ? teamsGlyph : outlookGlyph;
   // Your own message gets a follow-up draft, to the people it went to (as in the Inbox reader).
@@ -439,7 +450,7 @@ function messageRow(s, msg, zone, canDraft) {
     : '';
   return `<div class="ws-msg-item${draft ? ' ws-has-action' : ''}"><button type="button" class="ws-msg-row" data-action="open-message" data-id="${e(msg.id)}">
     <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 28, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph">${glyph}</span></span>
-    <span class="ws-msg-main"><span class="ws-msg-top"><strong>${e(d.from || 'Unknown sender')}</strong><span class="ws-msg-title">${d.lane === 'critical' ? badge('Critical', 'error') : ''}<span class="ws-ellipsis">${e(listTitle(msg, s))}</span></span><time>${e(relativeAge(d.at, zone))}</time></span>
+    <span class="ws-msg-main"><span class="ws-msg-top"><strong>${e(d.from || 'Unknown sender')}</strong><span class="ws-msg-title">${d.lane === 'critical' ? badge('Critical', 'error') : ''}<span class="ws-ellipsis">${e(listTitle(msg, s))}</span></span>${chip}<time>${e(relativeAge(d.at, zone))}</time></span>
     <span class="ws-msg-preview">${e(messageText(d))}</span></span>
   </button>${draft}</div>`;
 }
@@ -460,7 +471,7 @@ function attentionCard(s, m, connected, ai, o) {
   // A hidden item's rows (its flow switched off) are ordinary replies: only its tracking is hidden.
   const tracked = msg => msg.data.trackedItemId && !msg.data.trackedHidden;
   const items = shown.filter(msg => !tracked(msg)).slice(0, Number(o.max));
-  const trackedSection = trackedTodaySection(s, shown.filter(tracked), m.zone);
+  const trackedSection = trackedTodaySection(s, shown.filter(tracked), m.zone, m.nowMs);
   const canDraft = claudeAvailable(ai);
   return card({
     title: 'Needs your reply', iconName: 'reply', className: 'ws-attention',
@@ -469,14 +480,28 @@ function attentionCard(s, m, connected, ai, o) {
   });
 }
 
-/** The compact Tracked section: tracked items whose stage needs us, per flow, each opening its
- *  conversation in the Inbox. Built from the rows `attentionMessages` returns (row fields only);
- *  the flow's name is the one place it asks the flow record. */
-function trackedTodaySection(s, rows, zone) {
+/** A tracked row's response-limit chip (`trackedDeadline`): red once overdue, amber under 30
+ *  minutes left. None for a row without a limit, or one that does not need us. */
+export function deadlineChip(d, nowMs, zone) {
+  const t = d.trackedKind === 'needs_us' && !d.trackedHidden ? trackedDeadline(d, nowMs, zone) : null;
+  if (!t) return '';
+  const tone = nowMs / 1000 >= d.trackedDueAt ? 'error' : t.amber ? 'warning' : 'neutral';
+  return `<span class="ws-badge ws-badge-${tone} ws-deadline" title="${e(t.title)}">${e(t.label)}</span>`;
+}
+
+/** The compact Tracked section: tracked items whose stage needs us, per flow, overdue ones first
+ *  (then those under 30 minutes), each with its chip and opening its conversation in the Inbox.
+ *  Built from the rows `attentionMessages` returns (row fields only); the flow's name is the one
+ *  place it asks the flow record. The header counts the items and the overdue ones. */
+function trackedTodaySection(s, rows, zone, nowMs) {
   if (!rows.length) return '';
+  const overdue = msg => !!trackedDeadline(msg.data, nowMs, zone) && nowMs / 1000 >= msg.data.trackedDueAt;
+  const rank = msg => (overdue(msg) ? 0 : trackedDeadline(msg.data, nowMs, zone)?.amber ? 1 : 2);
+  const sorted = rows.map((msg, i) => [rank(msg), i, msg]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
+  const late = rows.filter(overdue).length;
   const byFlow = new Map();
-  for (const msg of rows) byFlow.set(msg.data.trackedFlow, [...(byFlow.get(msg.data.trackedFlow) || []), msg]);
-  return `<div class="ws-today-tracked"><h3 class="ws-today-tracked-h">${icon('merge')}Tracked</h3>${[...byFlow].map(([flow, list]) => `<div class="ws-today-tracked-flow"><strong>${e(trackedFlowName(s, flow))}</strong><span class="ws-count">${list.length}</span></div><div class="ws-msg-list">${list.map(msg => messageRow(s, msg, zone, false)).join('')}</div>`).join('')}</div>`;
+  for (const msg of sorted) byFlow.set(msg.data.trackedFlow, [...(byFlow.get(msg.data.trackedFlow) || []), msg]);
+  return `<div class="ws-today-tracked"><h3 class="ws-today-tracked-h">${icon('merge')}Tracked<span class="ws-count">${rows.length} need us${late ? ` · ${late} overdue` : ''}</span></h3>${[...byFlow].map(([flow, list]) => `<div class="ws-today-tracked-flow"><strong>${e(trackedFlowName(s, flow))}</strong><span class="ws-count">${list.length}</span></div><div class="ws-msg-list">${list.map(msg => messageRow(s, msg, zone, false, deadlineChip(msg.data, nowMs, zone))).join('')}</div>`).join('')}</div>`;
 }
 
 // ---------------------------------------------------------------- Tasks

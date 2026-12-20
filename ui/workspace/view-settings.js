@@ -1,7 +1,7 @@
 // Settings. Microsoft 365 is one sign-in: every source syncs automatically.
 import { escapeHtml as e } from './store.js';
 import { icon, microsoftLogo, teamsGlyph, outlookGlyph } from './icons.js';
-import { avatar, badge, button, card, emptyState, field, select, settingRow, toggle, textArea, textInput, spinner } from './ui.js';
+import { avatar, badge, button, card, checkbox, emptyState, field, select, settingRow, toggle, textArea, textInput, spinner } from './ui.js';
 import { records, syncShown, SYNC_EVERY, sourceCounts, chatCatalog, connectionState, tasksDueJob, retryable } from './selectors.js';
 import { calendarCatalog } from './calendar-model.js';
 import { formatDateTime, agoLabel } from './format.js';
@@ -174,12 +174,29 @@ function generalPanel(s, storage = {}) {
         ${button('Save', { type: 'submit', variant: 'primary' })}
         ${button(`Use ${THIS_COMPUTER}’s zone`, { action: 'zone-detect', variant: 'ghost' })}
       </form>
+      ${workingHoursForm(s.settings.workingHours)}
       ${settingRow({ title: `Keep running in the ${MENU_BAR}`, text: `Closing the window keeps Connect syncing and reminding. Quit from the ${MENU_BAR} stops it.`, control: toggle({ action: 'setting-toggle', checked: s.settings.background, attrs: { 'data-key': 'background', 'aria-label': `Keep running in the ${MENU_BAR}` } }) })}
       ${menuBarRows(s.settings.menuBar || {})}
       ${settingRow({ title: 'Launch at login', text: 'Start Connect when you sign in to your computer.', control: toggle({ action: 'setting-toggle', checked: s.settings.launchAtLogin, attrs: { 'data-key': 'launchAtLogin', 'aria-label': 'Launch at login' } }) })}
       ${settingRow({ title: 'AI reply drafts', text: 'Choose Claude Code or a CodeMie profile for drafts and summaries. Connect never sends without your review.', control: button('Claude settings', { action: 'settings-tab', iconName: 'spark', attrs: { 'data-tab': 'ai' } }) })}`,
   }) + storageCard(storage.info, storage);
 }
+
+const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
+
+/** Working hours (days, start and end in the workspace time zone): response limits on tracked
+ *  flows count in them, and Today's free time and free-slot proposals stay inside them. */
+function workingHoursForm(hours = { days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00' }) {
+  return `<form class="ws-inline-form" data-form="working-hours">
+        ${field('Working days', `<span class="ws-actions">${WEEKDAYS.map(([day, label]) => checkbox({ name: 'days', value: day, checked: hours.days.includes(day), label })).join('')}</span>`, 'Response limits count working time only; Today’s free time follows these hours.')}
+        ${field('Working hours from', textInput({ type: 'time', name: 'start', value: hours.start, required: true }))}
+        ${field('until', textInput({ type: 'time', name: 'end', value: hours.end, required: true }))}
+        ${button('Save', { type: 'submit' })}
+      </form>`;
+}
+
+/** The Working hours form as `settings_update`'s `workingHours`; native validates it. */
+export const workingHoursFromForm = f => ({ days: f.getAll('days').map(Number), start: String(f.get('start') || ''), end: String(f.get('end') || '') });
 
 /** The count beside the menu bar icon: whether it shows, and the sources it adds up. */
 function menuBarRows(menuBar) {

@@ -7,7 +7,7 @@ import { icon, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, badge, button, emptyState, segmented, checkbox, select, textArea } from './ui.js';
 import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable, trackedItems, trackedBadgeText, trackedStages } from './selectors.js';
 import { formatDateTime, relativeAge } from './format.js';
-import { listTitle } from './view-today.js';
+import { deadlineChip, listTitle } from './view-today.js';
 import { decisionCount } from './updates-model.js';
 import {
   INTENTS, TONES, LENGTHS, MAX_INSTRUCTIONS, replyBox, runningLabel, provenanceLabel, draftError, draftChoices, draftGaps, claudeAvailable, providerLabel,
@@ -240,6 +240,7 @@ function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
     d.hasAttachments ? `<span title="Attachment">${icon('attachment')}Attachment</span>` : '',
     d.flagged ? `<span>${icon('flag')}Flagged</span>` : '',
     trackedBadge(s, d),
+    badged(d) ? deadlineChip(d, Date.now(), zone) : '',
   ].join('');
   return `<div class="ws-inbox-row-wrap" role="presentation"><button type="button" role="option" aria-selected="${isSelected}" class="ws-inbox-row${isSelected ? ' ws-selected' : ''}${unread ? ' ws-unread' : ''}${seen ? ' ws-seen' : ''}" data-action="select-message" data-id="${e(m.id)}">
     <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 36, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph">${d.channel === 'chat' ? teamsGlyph : outlookGlyph}</span></span>
@@ -303,7 +304,7 @@ function reader(s, m, zone, state = {}) {
     : `<span class="ws-read-reason" title="Why it's here: ${e(why)}">${e(why)}</span>`;
   return `<article class="ws-read" data-message-id="${e(m.id)}">
     <header class="ws-read-head">
-      <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${reason}${trackedControl(s, d)}${archived ? badge('Done in Connect', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}${twinPill(s, m)}</div>
+      <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${reason}${trackedControl(s, d)}${badged(d) ? deadlineChip(d, Date.now(), zone) : ''}${archived ? badge('Done in Connect', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}${twinPill(s, m)}</div>
       <h2>${e(isChat && messageTitle(m, s) === d.from ? `Chat with ${d.from}` : messageTitle(m, s))}</h2>
       <div class="ws-read-from">
         <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 32, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph" title="${isChat ? 'Teams' : 'Outlook'}">${isChat ? teamsGlyph : outlookGlyph}</span></span>

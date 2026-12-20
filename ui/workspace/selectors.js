@@ -1,5 +1,6 @@
 // Read-only projections of the native snapshot shared by every view.
 import { activeWorkspace } from './calendar-model.js';
+import { dayKey, durationLabel, formatDateTime, formatTime } from './format.js';
 
 export { activeWorkspace as active };
 
@@ -88,6 +89,36 @@ export function trackedBadgeText(s, d) {
   const flow = flowOf(s, d.trackedFlow);
   const stage = flow?.data.track?.stages?.find(x => x.id === d.trackedStage);
   return `${flow?.data.name || d.trackedFlow} · ${stage?.label || d.trackedStage}`;
+}
+
+/** Seconds of the working spans (`[[start, end], ...]`, unix seconds) inside `[from, to]`. */
+const workingSecs = (spans, from, to) => spans.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, to) - Math.max(a, from)), 0);
+
+/**
+ * A tracked row's response-limit chip, or null when the row carries no projected deadline (no
+ * limit, or a snapshot from before limits). Native projects the working spans in the flow's hours
+ * and zone; this only sums how they overlap with now, so the window does no working-time math.
+ * `{ leftMins, overdueMins, amber, label, title }`: amber under 30 minutes left, the title
+ * "Due <time>: <limit> working hours from <time>" (a date is added when it is not today in `zone`).
+ */
+export function trackedDeadline(d, nowMs = Date.now(), zone) {
+  const spans = d?.trackedSpans;
+  const due = d?.trackedDueAt;
+  const start = d?.trackedClockStart;
+  if (!Array.isArray(spans) || typeof due !== 'number' || typeof start !== 'number') return null;
+  const now = nowMs / 1000;
+  const over = now >= due;
+  const leftMins = over ? 0 : Math.ceil(workingSecs(spans, now, due) / 60);
+  const overdueMins = over ? Math.floor(workingSecs(spans, due, now) / 60) : 0;
+  const hours = Number((workingSecs(spans, start, due) / 3600).toFixed(2));
+  const when = sec => (dayKey(sec * 1000, zone) === dayKey(nowMs, zone) ? formatTime(sec * 1000, zone) : formatDateTime(sec * 1000, zone));
+  return {
+    leftMins,
+    overdueMins,
+    amber: !over && leftMins < 30,
+    label: over ? `Overdue ${durationLabel(overdueMins)}` : `${durationLabel(leftMins)} left`,
+    title: `Due ${when(due)}: ${hours} working hour${hours === 1 ? '' : 's'} from ${when(start)}`,
+  };
 }
 
 /** The stages a tracked row can be moved to (its flow's, in order); empty when the flow is gone. */
