@@ -5,6 +5,7 @@ use super::rules::{invalid_at, Automation, EventKind, MessageIn, Trigger};
 use crate::workspace::models::{Record, Result};
 use crate::workspace::repository::Repository;
 use crate::workspace::twin::triage::is_pure_ack;
+use crate::workspace::working_hours::{self, WorkingHours};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -14,6 +15,8 @@ pub const LABEL_MAX: usize = 40;
 pub const PHRASES_MAX: usize = 10;
 pub const PHRASE_MAX: usize = 100;
 pub const OUR_SIDE_MAX: usize = 20;
+pub const LIMIT_MIN: i64 = 15;
+pub const LIMIT_MAX: i64 = 2400;
 
 /// What a stage means to the lanes and the counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +79,21 @@ pub struct Track {
     pub anyone_may_close: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub critical: bool,
+    /// Working minutes a reply may wait on us (`track.limitMins`, 15 to 2400).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit_mins: Option<i64>,
+    /// Hours for this flow's limit; unset follows the workspace hours.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working_hours: Option<WorkingHours>,
+    /// A mention counts as a reply to us at once (chat and channel flows only).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mentions_at_once: bool,
+}
+
+/// The working hours that apply to `t`'s limit: its own override, else the workspace's.
+#[allow(dead_code)] // used by the limit clock in a later task
+pub fn hours_in_effect<'a>(t: &'a Track, ws: &'a WorkingHours) -> &'a WorkingHours {
+    t.working_hours.as_ref().unwrap_or(ws)
 }
 
 impl Track {
@@ -591,6 +609,31 @@ pub(super) fn validate(a: &Automation) -> Result<()> {
             "Use up to 20 people for our side.",
         ));
     }
+    if t.limit_mins
+        .is_some_and(|m| !(LIMIT_MIN..=LIMIT_MAX).contains(&m))
+    {
+        return Err(invalid_at(
+            "track.limitMins",
+            "Use a limit of 15 to 2400 working minutes.",
+        ));
+    }
+    if let Some(h) = &t.working_hours {
+        working_hours::validate(h, "track.workingHours")?;
+    }
+    if t.mentions_at_once
+        && matches!(
+            a.trigger,
+            Trigger::Event {
+                event: EventKind::MailFrom,
+                ..
+            }
+        )
+    {
+        return Err(invalid_at(
+            "track.mentionsAtOnce",
+            "Mentions apply to chat and channel messages, not email.",
+        ));
+    }
     Ok(())
 }
 
@@ -731,6 +774,68 @@ mod tests {
     fn our_side_before_their_latest_is_not_our_side() {
         let m = mail("ann@corp.test", "I will handle the rest of this", 50);
         assert_eq!(run(&track(), &m), Event::Theirs);
+    }
+
+    // ---- response limits ----
+    fn limit_flow(event: EventKind, edit: impl FnOnce(&mut Track)) -> Automation {
+        let mut a = flow("f", "F");
+        a.trigger = serde_json::from_value(json!({"kind": "event", "event": event})).unwrap();
+        edit(a.track.as_mut().unwrap());
+        a
+    }
+    fn field_of(a: &Automation) -> Option<String> {
+        validate(a).err().and_then(|e| e.field)
+    }
+
+    #[test]
+    fn track_limit_bounds() {
+        for (mins, ok) in [(14, false), (2401, false), (15, true), (2400, true)] {
+            let a = limit_flow(EventKind::ChatFrom, |t| t.limit_mins = Some(mins));
+            match ok {
+                true => assert!(validate(&a).is_ok(), "{mins}"),
+                false => assert_eq!(field_of(&a).as_deref(), Some("track.limitMins"), "{mins}"),
+            }
+        }
+    }
+
+    #[test]
+    fn track_override_validated() {
+        let a = limit_flow(EventKind::ChatFrom, |t| {
+            t.working_hours = Some(WorkingHours {
+                days: vec![],
+                ..WorkingHours::default()
+            })
+        });
+        assert_eq!(field_of(&a).as_deref(), Some("track.workingHours.days"));
+    }
+
+    #[test]
+    fn mention_switch_rejected_on_mail() {
+        let a = limit_flow(EventKind::MailFrom, |t| t.mentions_at_once = true);
+        assert_eq!(field_of(&a).as_deref(), Some("track.mentionsAtOnce"));
+        let a = limit_flow(EventKind::ChatFrom, |t| t.mentions_at_once = true);
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn old_track_serializes_unchanged() {
+        let raw = r#"{"stages":[{"id":"n","label":"Needs","kind":"needs_us"},{"id":"d","label":"Done","kind":"done"}],"onMyReply":"d"}"#;
+        let t: Track = serde_json::from_str(raw).unwrap();
+        assert_eq!(serde_json::to_string(&t).unwrap(), raw);
+    }
+
+    #[test]
+    fn override_replaces_workspace_hours() {
+        let ws = WorkingHours::default();
+        let mut t = Track::default();
+        assert_eq!(hours_in_effect(&t, &ws), &ws);
+        let own = WorkingHours {
+            days: vec![6],
+            start: "10:00".into(),
+            end: "12:00".into(),
+        };
+        t.working_hours = Some(own.clone());
+        assert_eq!(hours_in_effect(&t, &ws), &own);
     }
 
     // ---- the item store ----
