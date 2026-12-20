@@ -6,6 +6,7 @@ use crate::workspace::models::{Record, Result};
 use crate::workspace::repository::Repository;
 use crate::workspace::twin::triage::is_pure_ack;
 use crate::workspace::working_hours::{self, WorkingHours};
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -91,7 +92,6 @@ pub struct Track {
 }
 
 /// The working hours that apply to `t`'s limit: its own override, else the workspace's.
-#[allow(dead_code)] // used by the limit clock in a later task
 pub fn hours_in_effect<'a>(t: &'a Track, ws: &'a WorkingHours) -> &'a WorkingHours {
     t.working_hours.as_ref().unwrap_or(ws)
 }
@@ -151,6 +151,10 @@ pub struct TrackedItem {
     pub manual_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub done_at: Option<i64>,
+    /// When the item last started needing us (the response-limit clock). Absent on items
+    /// stored before the limit existed: `stage_since` stands in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_us_since: Option<i64>,
 }
 
 const DAY: i64 = 86_400;
@@ -242,6 +246,7 @@ pub fn open_tracked(
         conversation_key: key.into(),
         stage_id: stage.id.clone(),
         stage_since: at,
+        needs_us_since: (stage.kind == StageKind::NeedsUs).then_some(at),
         opened_at: at,
         last_message_at: at,
         last_source_id: source_id.into(),
@@ -280,6 +285,21 @@ fn kind_of(track: &Track, stage_id: &str) -> Option<StageKind> {
         .map(|s| s.kind)
 }
 
+/// The kind of the stage the item shows: the manual stage when one is set, else the stored one.
+fn shown_kind(item: &TrackedItem, track: &Track) -> Option<StageKind> {
+    kind_of(
+        track,
+        item.manual_stage_id.as_deref().unwrap_or(&item.stage_id),
+    )
+}
+
+/// Starts the limit clock at `at` when the shown kind went from `was` into needs-us.
+fn note_needs_us(item: &mut TrackedItem, track: &Track, was: Option<StageKind>, at: i64) {
+    if was != Some(StageKind::NeedsUs) && shown_kind(item, track) == Some(StageKind::NeedsUs) {
+        item.needs_us_since = Some(at);
+    }
+}
+
 /// Applies a round's messages of one conversation to its item, in `(at, id)` order. A message
 /// older than the item's latest, or the one it already holds, moves nothing. An
 /// acknowledgement only advances the latest message. Returns whether the item changed.
@@ -302,8 +322,8 @@ pub fn apply_messages(item: &mut TrackedItem, flow: &Automation, msgs: &mut [Mes
         }
         let event = classify(item, track, m, &own_text(m));
         if event != Event::Ack {
-            let shown = item.manual_stage_id.as_deref().unwrap_or(&item.stage_id);
-            let was_done = kind_of(track, shown) == Some(StageKind::Done);
+            let was = shown_kind(item, track);
+            let was_done = was == Some(StageKind::Done);
             let target = track.target(event);
             if kind_of(track, &item.stage_id) != Some(target.kind) {
                 item.stage_since = m.at;
@@ -315,6 +335,7 @@ pub fn apply_messages(item: &mut TrackedItem, flow: &Automation, msgs: &mut [Mes
             } else if !was_done || item.done_at.is_none() {
                 item.done_at = Some(m.at);
             }
+            note_needs_us(item, track, was, m.at);
         }
         item.last_message_at = m.at;
         item.last_source_id = m.id.clone();
@@ -350,6 +371,31 @@ pub fn current_stage(item: &TrackedItem, flow: Option<&Automation>, now: i64) ->
     }
 }
 
+/// When the limit clock of `item` started: `needs_us_since` (else `stage_since`) while the item
+/// shows a needs-us stage and is not hidden, otherwise `None`.
+pub fn clock_start(item: &TrackedItem, flow: Option<&Automation>, now: i64) -> Option<i64> {
+    let cur = current_stage(item, flow, now);
+    (cur.kind == StageKind::NeedsUs && !cur.hidden)
+        .then(|| item.needs_us_since.unwrap_or(item.stage_since))
+}
+
+/// The clock start and the deadline of `item` under its flow's limit and the hours in effect.
+/// `None` when the flow has no limit, the item is not on the clock, or no deadline fits the horizon.
+#[allow(dead_code)] // no caller yet: the projection and the deadline check read it
+pub fn tracked_deadline(
+    item: &TrackedItem,
+    flow: Option<&Automation>,
+    ws: &WorkingHours,
+    zone: Tz,
+    now: i64,
+) -> Option<(i64, working_hours::Deadline)> {
+    let track = flow?.track.as_ref()?;
+    let limit = track.limit_mins?;
+    let start = clock_start(item, flow, now)?;
+    let d = working_hours::deadline(hours_in_effect(track, ws), zone, start, limit)?;
+    Some((start, d))
+}
+
 /// Puts `item` by hand in `stage_id` of `flow`: writes only `manual_stage_id`, `manual_at` and
 /// `done_at` (set when the stage is a done stage and the item is not done already, cleared
 /// otherwise). `false` when the flow has no such stage.
@@ -360,10 +406,11 @@ pub fn set_manual(item: &mut TrackedItem, flow: &Automation, stage_id: &str, now
     let Some(kind) = kind_of(track, stage_id) else {
         return false;
     };
-    let shown = item.manual_stage_id.as_deref().unwrap_or(&item.stage_id);
-    let was_done = kind_of(track, shown) == Some(StageKind::Done);
+    let was = shown_kind(item, track);
+    let was_done = was == Some(StageKind::Done);
     item.manual_stage_id = Some(stage_id.to_string());
     item.manual_at = Some(now);
+    note_needs_us(item, track, was, now);
     if kind != StageKind::Done {
         item.done_at = None;
     } else if !was_done || item.done_at.is_none() {
@@ -423,6 +470,7 @@ pub fn reconcile_for_flow(repo: &mut Repository, flow: &Automation, now: i64) ->
         let (Some(conn), Some(ws)) = (&r.connection_id, &r.workspace_id) else {
             continue;
         };
+        let was = shown_kind(&item, track);
         let mut changed = false;
         if kind_of(track, &item.stage_id).is_none() {
             item.stage_id = track.target(Event::Theirs).id.clone();
@@ -440,10 +488,10 @@ pub fn reconcile_for_flow(repo: &mut Repository, flow: &Automation, now: i64) ->
         if !changed {
             continue;
         }
-        let shown = item.manual_stage_id.as_deref().unwrap_or(&item.stage_id);
-        if kind_of(track, shown) != Some(StageKind::Done) {
+        if shown_kind(&item, track) != Some(StageKind::Done) {
             item.done_at = None;
         }
+        note_needs_us(&mut item, track, was, now);
         save_tracked(repo, conn, ws, &item)?;
     }
     Ok(())
@@ -1144,5 +1192,131 @@ mod tests {
         // the stored record keeps the spec shape
         let v = serde_json::to_value(&open).unwrap();
         assert_eq!(v["stageId"], json!("n"));
+    }
+
+    // ---- the clock start and the deadline reader ----
+    const T0: i64 = 1_797_847_200; // Monday 10:00 UTC
+
+    fn needs_us_item(since: i64) -> TrackedItem {
+        TrackedItem {
+            stage_id: "n".into(),
+            stage_since: since,
+            needs_us_since: Some(since),
+            last_message_at: since,
+            last_source_id: "m1".into(),
+            ..TrackedItem::default()
+        }
+    }
+    fn limited(f: &mut Automation) {
+        f.track.as_mut().unwrap().limit_mins = Some(60);
+    }
+
+    #[test]
+    fn follow_up_does_not_move_clock() {
+        let f = flow("f1", "Budget");
+        let mut it = needs_us_item(T0);
+        apply_messages(
+            &mut it,
+            &f,
+            &mut [msg("m2", "x@y.test", "any news on this?", T0 + 600, false)],
+        );
+        assert_eq!(it.needs_us_since, Some(T0));
+        assert_eq!(clock_start(&it, Some(&f), T0 + 700), Some(T0));
+    }
+
+    #[test]
+    fn manual_move_into_needs_us_starts_clock_now() {
+        let f = flow("f1", "Budget");
+        let mut it = TrackedItem {
+            stage_id: "w".into(),
+            stage_since: T0 - 5000,
+            last_message_at: T0 - 5000,
+            ..TrackedItem::default()
+        };
+        assert!(set_manual(&mut it, &f, "n", T0));
+        assert_eq!(it.needs_us_since, Some(T0));
+        // moving between non-needs-us stages writes nothing
+        let mut it2 = TrackedItem {
+            stage_id: "w".into(),
+            ..TrackedItem::default()
+        };
+        assert!(set_manual(&mut it2, &f, "d", T0));
+        assert_eq!(it2.needs_us_since, None);
+    }
+
+    #[test]
+    fn manual_done_then_their_message_starts_clock_at_message() {
+        let mut f = flow("f1", "Budget");
+        limited(&mut f);
+        let mut it = needs_us_item(T0);
+        assert!(set_manual(&mut it, &f, "d", T0 + 100));
+        apply_messages(
+            &mut it,
+            &f,
+            &mut [msg(
+                "m2",
+                "x@y.test",
+                "one more question for you",
+                T0 + 300,
+                false,
+            )],
+        );
+        assert_eq!(it.needs_us_since, Some(T0 + 300));
+        let ws = WorkingHours::default();
+        let (start, d) = tracked_deadline(&it, Some(&f), &ws, chrono_tz::UTC, T0 + 400).unwrap();
+        assert_eq!(start, T0 + 300);
+        assert!(d.due_at > T0 + 400);
+    }
+
+    #[test]
+    fn undo_inbox_done_keeps_clock() {
+        let f = flow("f1", "Budget");
+        let mut it = needs_us_item(T0);
+        assert!(set_manual_first(&mut it, &f, StageKind::Done, T0 + 100));
+        assert!(undo_manual_done(&mut it, &f, T0 + 200));
+        assert_eq!(it.needs_us_since, Some(T0));
+        assert_eq!(clock_start(&it, Some(&f), T0 + 300), Some(T0));
+    }
+
+    #[test]
+    fn absent_field_falls_back_to_stage_since() {
+        let f = flow("f1", "Budget");
+        let it = TrackedItem {
+            stage_id: "n".into(),
+            stage_since: T0,
+            last_message_at: T0,
+            ..TrackedItem::default()
+        };
+        assert_eq!(clock_start(&it, Some(&f), T0 + 10), Some(T0));
+        // an old stored item neither gains the field nor loses bytes
+        let v = serde_json::to_value(&it).unwrap();
+        assert!(v.get("needsUsSince").is_none());
+        let back: TrackedItem = serde_json::from_value(v).unwrap();
+        assert_eq!(back, it);
+    }
+
+    #[test]
+    fn waiting_or_hidden_has_no_deadline() {
+        let mut f = flow("f1", "Budget");
+        limited(&mut f);
+        let ws = WorkingHours::default();
+        let z = chrono_tz::UTC;
+        let mut it = needs_us_item(T0);
+        assert!(tracked_deadline(&it, Some(&f), &ws, z, T0 + 10).is_some());
+        // waiting
+        it.stage_id = "w".into();
+        assert_eq!(clock_start(&it, Some(&f), T0 + 10), None);
+        assert!(tracked_deadline(&it, Some(&f), &ws, z, T0 + 10).is_none());
+        // hidden: quiet for over 30 days
+        let it = needs_us_item(T0);
+        assert!(tracked_deadline(&it, Some(&f), &ws, z, T0 + QUIET_SECS + 10).is_none());
+        // flow off, or missing
+        let mut off = f.clone();
+        off.enabled = false;
+        assert!(tracked_deadline(&it, Some(&off), &ws, z, T0 + 10).is_none());
+        assert!(tracked_deadline(&it, None, &ws, z, T0 + 10).is_none());
+        // no limit on the flow
+        let none = flow("f2", "Plain");
+        assert!(tracked_deadline(&it, Some(&none), &ws, z, T0 + 10).is_none());
     }
 }
