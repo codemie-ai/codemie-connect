@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Add matching, relevance and reusable checks to Connect workflows: regex filters, an optional batched cheapest-model meaning match with an hourly cap, a relevance step with link-first digests and optional Inbox FYI, Knowledge plugin folders as workflow reads, and a library of generic checks saved as reusable sets.",
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Five separate capabilities over the workflow engine: the rule model and sync-round matching (regex filters), a new batched meaning classifier with a per-(flow, source) cache and an hourly cap, a relevance step in run execution with link-first digest rendering, an Inbox FYI projection hook, Knowledge-plugin folder reads in place of the single Twin pack, and a new check library with a reusable-sets record. Several of these need new abstractions: a batch classifier, a check-set record and a multi-folder read." },
+    { "dimension": "technical_risk", "reason": "The closest pattern is the Communication Rules SmartTopic Haiku check: tool-free, with quarantined message text. It has no batching, no examples, no cache and no rate cap, and it runs one call per message. Batching across flows competes for the single background Claude slot (MAX_PARALLEL=2, background serialized). The PII and pattern checks are security-sensitive, user-supplied regex is a new input surface, and an Inbox FYI touches lane precedence, which reaches attention_count, the menu bar and the parity fixture. Without the PII bump the score would be L." },
+    { "dimension": "file_change_estimate", "reason": "Modified: automations rules, engine, run, context, describe and checks; twin pack resolution; the Inbox projection; the step editor view and controller; plus contract fixtures (automation, describe, run) and their tests. New: a meaning-match module, a check-library module, a check-set record and new test files. That is about 11-15 modified and 4-6 new files across native automations, twin, workspace projection, UI and fixtures." },
+    { "dimension": "affected_layers", "reason": "UI (step editor, Inbox), Service (workflow engine, matching, run), Persistence (Automation and ReadSet serde shape, new check-set record, contract fixtures, builder-schema key test) and External (Claude via ClaudeRunner, Knowledge plugin folder grants)." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: security-sensitive work (PII check, user-supplied regex) where the closest existing pattern (SmartTopic topic check) does not cover these validation and detection aspects"
+  ],
+  "split_recommendation": null
+}

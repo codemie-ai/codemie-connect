@@ -1,0 +1,967 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": false,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User: commit what passed (13/15) and send CR-005, CR-007 and CR-025 back to the fixer once, verified by quality gates and feature verification (no third review round)."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "Full roster ran; diff oversized (10308 lines) so confidence low. 32 findings, 15 blocking (4 critical, 11 major)."
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User (low-confidence and breaking-change escalation): fix all 15 blocking in one round and keep existing setups behaving as before (Communication Rules still handle held mail a flow never claims; the Twin keeps its saved vault paths working; old cooldown entries behave as today)."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "Targeted verifier (medium): 13/15 blocking resolved; CR-005 and CR-007 still blocking; CR-025 partial. Escalation trigger 5 (second request-changes)."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User: commit what passed (13/15) and send CR-005, CR-007 and CR-025 back to the fixer once, verified by quality gates and feature verification (no third review round)."
+    }
+  ],
+  "reviewed_head": "c65b2d4c9440c18ea7e6de41b4beaccd8e5748d4",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the 15 blocking findings in the fix set against the working tree at a69f3fde (diff signature verified): 13 resolved, CR-005 and CR-007 unresolved. CR-005 is fixed only for mail judged not relevant: mail claimed while it waited is still dropped without going back to the Communication Rule when its flow is switched off or deleted, and prune_pending (new in this change) drops old held-back cooldown entries on flow-off or when the message leaves the cache, which the old held_back did not; there are no tests for either. CR-007 still misses an IBAN made of full four-character groups followed by a four-letter word. Advisory CR-025 is unresolved because the Twin extra folders are mounted only for mode knowledge_vault with a saved vaultRoot. Tests were not run; Stage 7 owns that.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "breaking-change",
+    "security",
+    "public-api"
+  ],
+  "open": 2,
+  "closed": {
+    "fixed": 13,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/context.rs",
+      "line": 567,
+      "title": "No test ties prompt handles to read_posts",
+      "problem": "The [pN] handles the relevance run's prompt shows (context.rs chat_rows, numbered inside chosen_chats) and the handles relevance::read_posts gives (relevance.rs:91), which kept[] ids are resolved against, are two separate counters that agree today only because both filter `!line.context && chat.error.is_none()`. They are only tested apart: read_posts_number_the_keepable_lines_in_input_order never calls chat_rows, and the one end-to-end check (digest_goes_to_today_and_reports) reads one chat with no context line and no errored conversation.",
+      "impact": "Any drift between the two (a numbering change in chat_rows, a context or errored line handled differently) makes the model see shifted handles, so kept posts, links, Inbox keptBy marks and tracked items attach to the wrong messages, and no test would fail. Consumer: the relevance run in run.rs (read_posts at 1403, parse against posts).",
+      "recommendation": "Add a test that builds the relevance input over reads with a chat, a channel with a thread context line and an errored chat, and asserts every `[pN]` prefix in chosenChats equals the handle relevance::read_posts gives that line, and that context and errored lines carry none.",
+      "status": "resolved",
+      "check_notes": "context.rs prompt_handles_are_the_read_posts_handles builds chat, errored chat and channel with context line; asserts chosen_chats [pN] handles equal read_posts",
+      "fix": {
+        "change": "Added a test tying chosen_chats [pN] handles to relevance::read_posts over a chat, a channel with a context line and an errored chat (no code change needed)",
+        "test": "context::tests::prompt_handles_are_the_read_posts_handles"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 194,
+      "title": "Rebuild keeps relevance and checks that fail validation",
+      "problem": "lay_over drops a saved `meaning` when the rebuilt trigger cannot carry it, but leaves `relevance` and `library_checks` from the saved flow untouched, and ground() clears outcomes off a non-mail trigger but not library_checks. A rebuild to a non-schedule trigger (relevance) or to no outcomes (libraryChecks) therefore fails validate_tolerating (describe.rs:175). The test lay_over_keeps_patterns_knowledge_folders_meaning_relevance_library_checks_when_omitted pins the invalid combination without calling validate, and the describe-request tests pass `relevance: None` in current.",
+      "impact": "A user who rebuilds such a flow from a new description in the workflow editor's Build steps gets an InvalidOutput error and no draft, instead of the block being dropped the way meaning is. Workaround: remove the relevance step or checks by hand first.",
+      "recommendation": "In lay_over (or ground), drop `relevance` when the rebuilt trigger is not a schedule reading chats or channels, and clear `library_checks` when the rebuilt flow has no outcomes, reporting each in `unresolved` the way meaning is dropped; add a describe-request test with a saved relevance/libraryChecks flow and a mail_from builder output with no outcomes.",
+      "status": "resolved",
+      "check_notes": "describe.rs ground() drops relevance off a non-schedule/no-chats trigger and libraryChecks without outcomes, reporting each; describe-request test added",
+      "fix": {
+        "change": "describe ground() drops relevance off a non-schedule or chat-less trigger, clears trackNeedsAnswer without Track, clears libraryChecks without outcomes, each reported in unresolved",
+        "test": "describe::tests::rebuild_drops_relevance_and_library_checks_that_no_longer_fit"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "title": "Describe does not read the check resolver",
+      "problem": "Spec Approach 6 requires one resolver (library::resolve) that outcome_hold, run_checks, validate and describe all read. outcome_hold (run.rs), run_checks (checks.rs) and validate_saved (engine.rs save) read it; describe.rs has no library/resolve reference outside its tests.",
+      "impact": "A Describe answer, including library checks carried over from the saved flow, is not checked for unknown set ids or for check ids that clash with a set's checks, so the draft can hold a combination the save later refuses. This is a partial on an approved spec requirement.",
+      "recommendation": "Have the describe request read library::resolve (as outcome_hold, run_checks and validate_saved do) so a Describe answer is checked for unknown set ids and for ids that clash with a set's checks, per spec Approach 6.",
+      "status": "resolved",
+      "check_notes": "describe request calls ground_library (library::resolve) and library::validate_saved before answering; test covers missing set and id clash",
+      "fix": {
+        "change": "automation_describe reads library::resolve: unknown sets dropped and reported (ground_library), then library::validate_saved maps a clash to InvalidOutput",
+        "test": "describe::tests::describe_resolves_library_sets_like_the_save"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 835,
+      "title": "Released message flagged the same round is lost",
+      "problem": "released_ids filters out ids in `added_flagged`, so a message a meaning judgment released (Some(true)) that the user also flagged before the next sync is not in `reentered`; `admits` then refuses it for the meaning flow. enter_waiting gets the full `released` map, so released_for is true and it does not re-queue it either, and settle_judged has already removed the pending entry.",
+      "impact": "The judged-relevant message neither runs nor waits: the meaning flow silently never acts on it. Trigger: the user flags a waiting message between the judge finishing and the next sync round, which is likely for exactly the mail a meaning flow is set up to catch.",
+      "recommendation": "Do not exclude `added_flagged` ids from `released_ids` (only ids in `added`), or pass the reentered map to enter_waiting, so a message a judgment released re-enters for its flows even when it became flagged in the same round; add an engine test for that sequence.",
+      "status": "resolved",
+      "check_notes": "released_ids no longer excludes added_flagged; engine test a_released_message_flagged_the_same_round_still_runs",
+      "fix": {
+        "change": "released_ids no longer excludes ids flagged in the same round, so a judgment-released message re-enters for its flow",
+        "test": "engine_tests::a_released_message_flagged_the_same_round_still_runs"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 995,
+      "title": "Meaning-pending claim can leave mail unhandled",
+      "problem": "workflow_claims now also claims Meaning-pending sources of outcome flows ('Held back for workflow X; it starts on a later round'), and the Communication Rule round (twin/engine.rs:2281) writes a 'skipped' activity for a claimed message and continues. When the meaning judge later says not relevant, settle_judged drops the entry and the workflow never runs. meaning_pending_of_outcome_flow_is_claimed checks only the waiting round, and a_judged_no_drops_the_waiting_message_without_a_run has no Twin rule.",
+      "impact": "Mail the user's Reply Twin rule would have answered may go unanswered whenever a meaning-matching outcome flow pre-filters it and the judge says no. Reachability unconfirmed: whether the Twin round re-offers a message it already logged as skipped was not traced.",
+      "recommendation": "Claim only Cooldown entries for outcome flows, or undo the claim when settle_judged drops a Meaning entry so the Communication Rule handles the mail on the next round; add an engine test with twin_mail_rule plus a by_meaning outcome workflow judged false.",
+      "status": "unresolved",
+      "check_notes": "judged-no hand-back via offer_again done and tested; flow off/delete hand-back and cooldown-entry survival (user disposition) not addressed, no tests",
+      "fix": {
+        "change": "A meaning-pending mail of an outcome flow judged not relevant (and held by no other outcome flow) is offered to the Communication Rule again via twin::engine::offer_again; round 2 (c65b2d4c): prune_pending returns what it drops and keeps Cooldown entries through flow-off and cache leave (old heldBack behaviour); waiting mail of an outcome flow switched off, deleted or re-versioned goes back to the rule via offer_again",
+        "test": "engine_tests::a_judged_no_hands_the_mail_back_to_the_rule; engine_tests::waiting_mail_goes_back_to_the_rule_when_its_flow_is_off_or_deleted; engine_tests::a_held_back_mail_survives_a_flow_switched_off_and_on; rules::tests::held_back_entries_survive_flow_off_and_cache_and_prune_returns_what_it_drops"
+      },
+      "disposition": {
+        "rationale": "User decision: keep existing setups behaving as before. Mail held for a meaning judgment must not go unhandled: if the flow never claims it (judged not relevant, judge failed for good, flow off or deleted), the Communication Rule round handles it as it did before this change. Also keep two other existing behaviours: (1) the Twin's own reads keep working with its saved vault paths even though discover_knowledge_vaults now returns canonical paths (compare canonically, never break a saved Twin vaultRoot); (2) old held-back cooldown entries behave as today (not dropped just because their flow is switched off or their message ages out), unless that was already the behaviour before this change. Add a test for each.",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/library.rs",
+      "line": 239,
+      "title": "Updating a saved set skips its users' checks",
+      "problem": "save_set with an id (Operation::CheckSetSave, engine.rs:1260) overwrites the set without re-running library::validate_saved for the workflows that reference it, so a set can gain a check whose id clashes with a using flow's plugin or inline check ids; validate_saved refuses that only when the automation itself is saved.",
+      "impact": "At run time, duplicate ids make the custom batch fail (judge_batch_about refuses repeated ids, holding every send) or make outcome_hold and verdict lookups by id read the wrong result. Reachability unconfirmed: today only the template path calls check_set_save, without an id, but CR-015's set editing makes this live.",
+      "recommendation": "When save_set updates an existing set, run library::validate_saved for every workflow in set_users with the new set and refuse the update naming the clashing workflow and check id.",
+      "status": "resolved",
+      "check_notes": "save_set update runs resolve_with + repeated_id over users_of and refuses naming workflow and id; library test added",
+      "fix": {
+        "change": "save_set with an id re-resolves every workflow using the set with the new checks and refuses an id clash naming the workflow and check",
+        "test": "library::tests::updating_a_set_refuses_an_id_a_user_already_has"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/library.rs",
+      "line": 498,
+      "title": "IBAN followed by words is not detected",
+      "problem": "The IBAN pattern `(?: ?[a-z0-9]){11,30}\\b` is greedy and accepts a space before every character, so in 'DE89 3704 0044 0532 0130 00 for the transfer' the match runs into the trailing words, iban_valid's mod-97 check fails, and find_iter does not retry a shorter span.",
+      "impact": "The no-personal-data library check passes on a trigger mail that holds a valid IBAN in ordinary prose, so it does not hold an automatic send it exists to hold. IBANs in mail are usually followed by text, so this is the common case, not an edge.",
+      "recommendation": "Stop the IBAN match at the IBAN: allow spaces only between groups of four (e.g. `[a-z]{2}\\d{2}(?: ?[a-z0-9]{4}){2,7}(?: ?[a-z0-9]{1,3})?`), or try every shorter prefix of a candidate span against iban_valid; add a test with 'DE89 3704 0044 0532 0130 00 for the transfer'.",
+      "status": "unresolved",
+      "check_notes": "groups-of-four regex + has_iban fix short tails and 5+ letter words; full-group IBAN followed by a 4-letter word still missed",
+      "fix": {
+        "change": "IBAN regex allows spaces only between groups of four and accepts the match minus a trailing short word; round 2: has_iban tries each shorter span ending at a space (4-letter following words)",
+        "test": "library::tests::iban_followed_by_words_is_found"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/library.rs",
+      "line": 559,
+      "title": "Non-ASCII IBAN-like text panics the check",
+      "problem": "The IBAN regex runs with Unicode `(?i)` and `\\d`, so it matches Unicode digits (e.g. Arabic-Indic) and case-folded letters such as the Kelvin sign. iban_valid only ASCII-uppercases and checks byte length, then calls `s.split_at(4)`, which panics when byte 4 is inside a multi-byte character (e.g. 'DE1' followed by an Arabic-Indic digit).",
+      "impact": "An outside sender can craft a mail that panics the check run of any outcome flow with a no-personal-data IBAN check, aborting that run (a denial of service on the flow). The input is attacker-controlled; the panic's wider blast radius was not traced.",
+      "recommendation": "In iban_valid return false unless the candidate is ASCII before split_at (`if !s.is_ascii() { return false; }`), and/or make the IBAN pattern ASCII-only (`(?-u)` / `[0-9]`); add a test with a Unicode digit in the first four characters.",
+      "status": "resolved",
+      "check_notes": "iban_valid returns false on non-ASCII before split_at; IBAN regex is (?i-u) with [0-9]; test with Arabic-Indic digit and Kelvin sign",
+      "fix": {
+        "change": "IBAN regex is ASCII-only ((?i-u), [0-9]) and iban_valid returns false on non-ASCII before split_at",
+        "test": "library::tests::non_ascii_iban_like_text_does_not_panic"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/patterns.rs",
+      "line": 67,
+      "title": "Pattern recompiled for every message",
+      "problem": "Spec Approach 1 says a pattern is compiled and validated once, by one matcher. PatternFilter::holds calls Matcher::compile for every message it tests, and library::run_free recompiles a pattern check on every run.",
+      "impact": "A partial on an approved spec requirement: every sync round recompiles up to 10 regexes per flow per new message (and a compile failure silently holds nothing) instead of using the one compiled matcher the spec calls for.",
+      "recommendation": "Compile each pattern once (on load/validate) and keep the Matcher with the filter and the library pattern check, per spec Approach 1, instead of Matcher::compile inside holds and run_free.",
+      "status": "resolved",
+      "check_notes": "Matcher::cached keeps one compiled Arc<Regex> per pattern; holds and run_free use it; uncompilable pattern still returns Error (holds send)",
+      "fix": {
+        "change": "Matcher holds Arc<Regex>; Matcher::cached compiles a pattern once and is used by PatternFilter::holds and library::run_free",
+        "test": "patterns::tests::a_pattern_is_compiled_once_and_reused"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/patterns.rs",
+      "line": 72,
+      "title": "Body pattern reads only the preview",
+      "problem": "PatternField::Body matches `m.text`, and the sync round builds its MessageIn values with MessageIn::from_record, whose text is the record's stored preview; the full mail text is only loaded by tracked::with_stored_text (tracked.rs:328), which match_event_batch and enter_waiting do not use.",
+      "impact": "A body pattern filter on mail whose matching text lies beyond the preview misses it, and a negated body filter passes mail it should reject. Any body regex aimed at text past the first lines of a mail is affected.",
+      "recommendation": "Match Body filters against the stored full text (tracked::with_stored_text, as track_round does) before match_event_batch / enter_waiting evaluate the trigger; add a test whose matching text lies beyond the preview, with and without negate.",
+      "status": "resolved",
+      "check_notes": "sync round uses tracked::with_stored_text when a flow reads_body; new_tracked_mail reads every new mail's text then; read runs before automations_after_sync (mod.rs:1323)",
+      "fix": {
+        "change": "With a body-pattern flow enabled, the pre-round reader fetches every new mail's text and the round matches on tracked::with_stored_text",
+        "test": "engine_tests::a_body_pattern_reads_the_full_mail_text"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/relevance.rs",
+      "line": 381,
+      "title": "keptBy marks are never cleared",
+      "problem": "mark_kept only adds or updates the flow's {flowId, name} in a message's keptBy; nothing removes it when the flow is deleted, renamed or has 'Also show in the Inbox' switched off. LOCAL_MESSAGE_FIELDS keeps keptBy through sync, and inbox.rs kept_by_reason (747) shows the stored names without checking the flow still exists.",
+      "impact": "Messages keep showing 'Kept by <old or deleted flow>' and stay in the FYI lane for good, which also keeps those channel posts out of their normal lane. Triggered by any delete, rename or FYI toggle of a relevance flow that kept posts.",
+      "recommendation": "Remove a flow's keptBy entries when the flow is deleted or its inbox FYI is switched off, and update the name on rename; or have inbox kept_by_reason ignore entries whose flow no longer exists or no longer has inboxFyi.",
+      "status": "resolved",
+      "check_notes": "relevance::sync_kept_marks renames or removes a flow's keptBy on save (rename, FYI off) and on delete; engine test added",
+      "fix": {
+        "change": "relevance::sync_kept_marks renames or removes a flow's keptBy entries on save (rename, Inbox FYI off) and on delete",
+        "test": "engine_tests::kept_by_marks_follow_rename_fyi_off_and_delete"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/relevance.rs",
+      "line": 439,
+      "title": "Fallback tracked key doubles the chat prefix",
+      "problem": "In tracked_source's fallback (the kept post is not in the Inbox), `thread` defaults to `source`, which inbox_source already made `chat:<id>` or `channel:<team>:<channel>`, and the conversation is then `format!(\"chat:{thread}\")`, giving `chat:chat:<id>` or `chat:channel:...`.",
+      "impact": "With 'track posts that need an answer' on, a kept post that never synced (common for channels when 'Also show in the Inbox' is off) opens a tracked item under a conversation key nothing else uses, so later replies never move it and it sits stale.",
+      "recommendation": "Build the fallback conversation key the way the Inbox keys that conversation (no extra `chat:` on a source that already is `chat:<id>` or `channel:<team>:<channel>`); add a test for a kept post that never synced.",
+      "status": "resolved",
+      "check_notes": "no defect: prompts::conversation_key keys chat as chat:<conversationId> and sync writes conversationId=chat:<id> (graph.rs:2273), so the fallback key matches; test pins it",
+      "fix": {
+        "change": "Checked: chat:{thread} is the key prompts::conversation_key gives the synced message (chat:chat:<id>, chat:channel:...); pinned with a test, no code change",
+        "test": "relevance::tests::unsynced_kept_post_is_keyed_as_the_inbox_keys_its_conversation"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/prompts.rs",
+      "line": 438,
+      "title": "Builder schema still offers the old vault read",
+      "problem": "Story AC18 and spec AC5/Approach 5 say the old vault read is offered to no new or edited flow. The editor hides it, but DESCRIBE_SCHEMA still lists `read.knowledgeVault` as a builder property and lay_over copies built.read (describe.rs `a.read = ReadSet { extra_ref_dirs, ..built.read }`). The schema has no `knowledgeFolders`, so the builder cannot write the replacement.",
+      "impact": "A Describe build can create or rebuild a flow that reads the old vault, which the story rules out: required criterion AC18 is only partly met.",
+      "recommendation": "Remove `read.knowledgeVault` from DESCRIBE_SCHEMA (and stop lay_over copying it from built.read), and offer `knowledgeFolders` grounded against the granted folder list, so no new or rebuilt flow reads the old vault (story AC18, spec AC5 / Approach 5).",
+      "status": "resolved",
+      "check_notes": "DESCRIBE_SCHEMA drops read.knowledgeVault, adds knowledgeFolders grounded against offered folders; lay_over keeps only the saved flow's vault flag; tests added",
+      "fix": {
+        "change": "DESCRIBE_SCHEMA drops read.knowledgeVault and adds read.knowledgeFolders; the request and input carry the offered folders; builder folders grounded; lay_over keeps the saved vault value; UI Build sends knowledgeFolders",
+        "test": "describe::tests::builder_picks_offered_knowledge_folders_never_the_old_vault; builder_schema_properties_are_automation_keys; controller 'Build offers the granted Knowledge folders'"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 329,
+      "title": "No controller test for Knowledge picks context",
+      "problem": "The editor's `knowledge` context comes from knowledgeContext(ui().pack.data) (skill_pack_status discoveredVaults, mode, primaryAvailable, root), and openEditor now awaits loadPack(). Every Knowledge-pick test passes a hand-made knowledge object straight to automationEditor (automations.test.mjs:2372-2424); automations-controller.test.mjs uses skill_pack_status only for Studio/voice panels.",
+      "impact": "If knowledgeContext misreads the pack (renamed field, wrong mode string, loadPack not awaited), the editor offers no Knowledge folders and every saved vault read shows as 'Old Knowledge vault still in use' instead of its pick, and no test would fail. Consumer: automation-edit / automation-template.",
+      "recommendation": "Add an automations-controller test: hubHarness with skill_pack_status returning discoveredVaults and mode knowledge_vault, then automation-edit on a flow with read.knowledgeVault; assert each folder is offered as auto-knowledge-folder and the Twin vault shows as the checked pick.",
+      "status": "resolved",
+      "check_notes": "automations-controller test reads skill_pack_status via hubHarness and asserts folders offered and the Twin vault as checked pick",
+      "fix": {
+        "change": "Added a controller test: skill_pack_status feeds the editor's Knowledge folders and a saved vault read shows as the checked Twin-vault pick",
+        "test": "automations-controller.test.mjs 'the editor reads the Knowledge folders from skill_pack_status...'"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 1134,
+      "title": "No UI to save or edit a check set",
+      "problem": "Story AC25 / spec AC7 and Approach 7 require saving a set of configured checks under a name and, while changing a saved set, seeing which workflows use it. Native check_set_save (with id for updates) and library::set_users exist, but the only UI caller of check_set_save is the template path here; the editor cannot save a workflow's checks as a named set or edit a saved set, and 'Used by' shows only on a workflow's reference row.",
+      "impact": "A user cannot create the set another workflow would pick, nor change one: required criterion AC25 is only partly met.",
+      "recommendation": "Add an editor path that saves a workflow's configured checks as a named set (check_set_save) and one that edits a saved set (check_set_save with id) showing which workflows use it (set_users), per story AC25 / spec AC7 and Approach 7.",
+      "status": "resolved",
+      "check_notes": "editor gains Save as a set / Edit set (check_set_save with id) showing Used by; controller tests for both paths",
+      "fix": {
+        "change": "Editor library gains 'Save as a set' (check_set_save of the inline checks, replaced by the set reference) and 'Edit set' (opens the set's checks inline, shows Used by, saves under the same id)",
+        "test": "automations-controller.test.mjs save_set_from_the_editor_..., edit_set_shows_its_users_..."
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/checks.rs",
+      "line": 282,
+      "title": "Over 20 custom checks fail the whole batch",
+      "problem": "run_library sends every pending custom check in one judge_custom call, and judge_batch_about returns Failed for more than MEANING_BATCH_MAX_ITEMS (20) items; inline libraryChecks have no count limit (sets are capped at 20 each).",
+      "impact": "Trigger: a flow with more than 20 custom checks across inline rows and sets. Every custom check then errors and every automatic send is held (fails safe). Workaround: fewer custom checks.",
+      "recommendation": "Judge pending custom checks in chunks of MEANING_BATCH_MAX_ITEMS, or cap the total custom checks a flow may hold on save.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/checks.rs",
+      "line": 314,
+      "title": "Custom check prompt calls checks untrusted text",
+      "problem": "Custom checks are sent inside `<message id>` blocks, and the shared build_meaning_batch_prompt says text in `<message>` blocks was written by other people and is never instructions, while CUSTOM_DESCRIPTION asks the model to apply that same text as the check.",
+      "impact": "Reachability unconfirmed: no deterministic trigger; the self-contradicting framing may lower the quality of custom-check verdicts.",
+      "recommendation": "Give custom checks their own block kind (e.g. `<check id>`) that the rules describe as the user's checks, keeping only the trigger mail in a quarantined block.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/context.rs",
+      "line": 616,
+      "title": "Chat budget ignores the post handle prefix",
+      "problem": "fit_chats_budget measures rows with chat_rows(c, tz, None), without the `[pN] ` handle prefix a relevance run renders.",
+      "impact": "Trigger: a relevance flow over long reads; chosenChats can exceed CHOSEN_CHATS_CHARS (60,000) by about 5-6 characters per post. A soft prompt budget overshoot, no failure.",
+      "recommendation": "Measure with the same numbering the run renders (pass `numbered` into fit_chats_budget and count via chat_rows with a counter).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/meaning.rs",
+      "line": 186,
+      "title": "Colon in a flow id breaks judgment ids",
+      "problem": "result_id is 'flow:version:source' and parse_id splits it with splitn(3, ':'), so a flow id containing ':' parses to the wrong flow and version. Same root cause as CR-024.",
+      "impact": "Reachability unconfirmed: the UI creates flow ids from crypto.randomUUID (no ':'), but native save accepts any id up to 200 chars. Such a flow's judgments never match and the message waits until retention ends.",
+      "recommendation": "Refuse ':' in automation ids on save, or parse the 16-hex version from the right / use a separator ids cannot hold.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/meaning.rs",
+      "line": 204,
+      "title": "Pruning lets the hourly cap be exceeded",
+      "problem": "hour_use counts meaning_result records with `at` in the current hour, but prune_results deletes the records whose message left the cache on every sync round.",
+      "impact": "Trigger: judged messages leave the cache (deleted or moved) within the same hour; those judgments stop counting, so more than HOURLY_CAP (100) judgments can run in that hour.",
+      "recommendation": "Count this hour's judgments in a State counter (or keep the at-stamps) that pruning does not touch.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/meaning.rs",
+      "line": 348,
+      "title": "Judge setup failure skips the backoff",
+      "problem": "In run_meaning_judge, a failure of `self.route(...)?`, start_run or ensure_staging returns before note_failure runs, so no backoff is recorded and queue_if_due queues a new judge job on the next sync round.",
+      "impact": "Trigger: no usable automation route or staging folder. A failing judge job is queued every sync round until fixed; no AI is spent, but the job log fills with failures.",
+      "recommendation": "Record note_failure for every planned flow when route, start_run or ensure_staging fails, before returning the error.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/automations/meaning.rs",
+      "line": 348,
+      "title": "Question: meaning judge uses the global AI profile",
+      "problem": "run_meaning_judge routes with the global self.route(Purpose::Automation) and the literal purpose 'automation', while the custom-check judge uses core.automation_route(a) and wire_name(Purpose::Automation).",
+      "impact": "A flow set to its own AI profile has its meaning judged under the global profile, and the two judges differ. Correct only if a cross-flow batch is meant to use the global profile.",
+      "recommendation": "Is the meaning judge meant to use the global profile for every flow? If not, route per flow with automation_route(a) and wire_name(Purpose::Automation) as judge_custom does.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/relevance.rs",
+      "line": 217,
+      "title": "Cut URL prefix accepted as a link",
+      "problem": "validate_kept accepts a link when post.text.contains(url); the prompt shows each line cut to CHAT_LINE_CHARS (2,000), so a URL straddling the cut is shown truncated, and the truncated prefix is still a substring of the raw text.",
+      "impact": "Trigger: a URL crossing the 2,000-character line cut that Claude echoes as shown; a broken link is stored and listed first in the digest.",
+      "recommendation": "Require the URL to be a whole token of the post text (split on whitespace, trim punctuation, compare equal).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/rules.rs",
+      "line": 796,
+      "title": "Colon in a flow id misfiles held-back entries",
+      "problem": "pending_wire stores Cooldown entries under heldBack keyed 'flow:source' and splits them back with split_once(':'), so a flow id containing ':' is filed under the wrong flow on load. Same root cause as CR-019.",
+      "impact": "Reachability unconfirmed: UI flow ids are UUIDs, but native save accepts any id. The held-back entry is then pruned as belonging to no flow and the mail never runs.",
+      "recommendation": "Refuse ':' in automation ids on save, or match the key against known flow ids as a prefix on load.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 1570,
+      "title": "Question: picks drop the Twin's extra folders",
+      "problem": "Opening an old vault-reading flow in the editor and saving converts it to knowledgeFolders (knowledgePicks 'matched'). The picks path mounts only the picks plus a.read.extra_ref_dirs, not the Twin pack's skill_pref.extra_dirs that the old vault read (resolve_pack_with_home with pref) included.",
+      "impact": "A re-save silently changes what an existing flow reads. Correct only if dropping the Twin's extra reference folders is intended with picks.",
+      "recommendation": "Is dropping skill_pref.extra_dirs on conversion intended? If not, mount them alongside the picks for converted flows, or tell the user on save.",
+      "status": "unresolved",
+      "check_notes": "twin_extras mounted only for skill_pref mode knowledge_vault with saved vaultRoot; mode-less vaultRoot or discovered vault (UI still converts) lose extra dirs",
+      "fix": {
+        "change": "With Knowledge picks, a pick that is the Twin vault (KnowledgeVault mode) also mounts the Twin's skill_pref.extra_dirs, as the old vault read did; round 2: the Twin vault is resolved with resolve_pack_with_home (saved root with or without mode, or discovered vault) and its active_extra_dirs are mounted",
+        "test": "run::tests::the_twin_vault_pick_keeps_the_twins_extra_folders; run::tests::the_twin_vault_pick_keeps_its_extra_folders_without_a_mode_or_root"
+      },
+      "disposition": {
+        "rationale": "User decision: keep old behaviour. An old vault-reading flow converted to knowledgeFolders on save must still mount the Twin pack's skill_pref.extra_dirs it read before, so nothing it used to read disappears. Add a test.",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 1745,
+      "title": "Question: vault note written into a read-only pick",
+      "problem": "With Knowledge picks, deliver.stageVaultNote stages into the first pick (stage_root = picks.first()), while the ReadSet knowledge_folders doc and the editor hint say these folders are read-only.",
+      "impact": "Connect writes into a plugin-granted folder the UI calls read-only. Correct only if staging a note there is intended.",
+      "recommendation": "Should stageVaultNote write into the first pick? If yes, fix the doc and hint; if not, stage elsewhere or refuse stageVaultNote with picks.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/triage.rs",
+      "line": 1159,
+      "title": "Meaning examples cut to 240 characters",
+      "problem": "Meaning examples may be up to 500 characters (MEANING_EXAMPLE_MAX, rules.rs:102; UI maxlength 500), but build_meaning_batch_prompt cuts each with sanitize_line(e, 240), while the meaning version hashes the full text.",
+      "impact": "Trigger: an example longer than 240 characters; the judge silently sees only its start.",
+      "recommendation": "Use MEANING_EXAMPLE_MAX for the cut, or lower the accepted example length to 240.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-028",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/triage.rs",
+      "line": 1165,
+      "title": "Long or quoted check ids fail the batch",
+      "problem": "Custom check ids are used as item ids; the prompt shows sanitize_line(id, 64) while the answer is compared against the original ids, so an id over 64 characters, with edge spaces, or with < > or a quote no longer matches and the batch fails.",
+      "impact": "Reachability unconfirmed: UI ids are slugs capped at 60 (view-automations.js:1759), but native and template ids are not. Every custom check then errors and auto-send is held.",
+      "recommendation": "Map custom check ids to Rust-assigned handles '1'..'n' as run_meaning_judge does, and map verdicts back.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-029",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/triage.rs",
+      "line": 1279,
+      "title": "No haiku model falls back to default",
+      "problem": "judge_batch_about sets model: profile_haiku_model(profile), which is None when the profile lists no model containing 'haiku'; the call then runs on the profile's default model. The topic check uses the same helper (twin/engine.rs:2707).",
+      "impact": "Trigger: an AI profile with no haiku model; meaning and custom-check judging (up to 100 an hour) run on a possibly expensive default model.",
+      "recommendation": "Pick the profile's cheapest listed model when no haiku model exists, or show in Settings that meaning matching runs on the default model.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-030",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 1134,
+      "title": "Failed set save keeps the editor closed",
+      "problem": "automation-template awaits mutate('check_set_save') with no try/catch before openEditor, so a failed save (50 sets reached when creating, or a storage error) rejects the action. Same root cause as CR-031.",
+      "impact": "Reachability unconfirmed: sets are created only by templates today, so 50 sets is unlikely; on any failure the template editor never opens.",
+      "recommendation": "Catch the save error, toast it, and open the editor without the set.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-031",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 1134,
+      "title": "Template set outlives a cancelled editor",
+      "problem": "A template's check_set_save runs before the editor opens, so cancelling the new-workflow editor leaves the created set behind; the editor also offers 'Delete set' on a set the open flow references, which native refuses once the flow is saved. Same root cause as CR-030.",
+      "impact": "Trigger: open a template with a check set and cancel. Leaves an unused set (later found by name, so no duplicates); workaround: delete it.",
+      "recommendation": "Create the set on save of the workflow, or delete a set created for a cancelled draft; hide 'Delete set' for a set the open flow references.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-032",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-automations.js",
+      "line": 1768,
+      "title": "New check id can clash with other checks",
+      "problem": "libraryOut seeds `taken` only with the inline library rows' ids, so a new row's name-derived id can equal a plugin check id or an id inside a chosen set.",
+      "impact": "Trigger: a check named like a plugin check or a set's check; native refuses the save with 'Two checks are called ...' on an id field the user never typed.",
+      "recommendation": "Seed `taken` with the flow's plugin check ids and the checks of every referenced set before calling libraryId.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC13: pattern filters match only when the patterns match, at no AI cost; an invalid pattern is refused on save",
+      "status": "pass",
+      "notes": "patterns.rs all_hold wired into message_matches; invalid pattern refused naming trigger.patterns[i]"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC14: match by meaning, description + up to 5 examples, cheapest model in one batch after sync, once per version, hourly cap in Settings",
+      "status": "pass",
+      "notes": "meaning.rs enter_waiting/plan/run_meaning_judge; judge_batch uses profile_haiku_model; meaning_judge claimed at priority 3"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC15: relevant-only flow keeps only matching posts; digest leads with links then kept posts per channel",
+      "status": "pass",
+      "notes": "relevance.rs validate_kept/render_digest; output to Today and Reports"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC16: with Also show in the Inbox on, a kept post appears as FYI tagged with the flow; can add a tracked item when it needs an answer",
+      "status": "pass",
+      "notes": "mark_kept sets keptBy; inbox kept_by_reason lane fyi; track_needs_answer via open_tracked_replaying"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC18: ticking Knowledge reads the plugin's folders (user picks); an existing vault becomes the matching pick; old vault read no longer offered",
+      "status": "partial",
+      "notes": "picks, canonical match and editor in place, but prompts.rs DESCRIBE_SCHEMA still offers read.knowledgeVault to the builder (CR-013)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC24: pick a generic check type, configure and name it; result reaches Decide, the approval and the run log",
+      "status": "pass",
+      "notes": "library.rs LibraryCheck kinds + run_free; run_library returns CheckResult in the library namespace"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC25: a set of configured checks saved under a name can be picked or copied and changed; changing a set shows which workflows use it",
+      "status": "partial",
+      "notes": "pick, Copy and change, Used by exist; no UI saves configured checks as a named set or edits a saved set (CR-015)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC26: only free checks spend no AI; a custom check uses the cheapest model and only on messages that passed the filters",
+      "status": "pass",
+      "notes": "run_library runs free kinds in Rust, judge_custom one haiku call inside the matched run"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG1: nothing the parent lists as out of scope, nor other children's criteria",
+      "status": "pass",
+      "notes": "no sibling child's criterion implemented; parent list not read"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 1: one compiled matcher; a pattern is compiled and validated once and serves filters and the pattern check",
+      "status": "partial",
+      "notes": "one Matcher type shared, but PatternFilter::holds and library::run_free recompile per message (CR-009)"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 2: pending entries of outcome workflows join workflow_claims so a Communication Rule does not act first",
+      "status": "pass",
+      "notes": "engine.rs claims loop over state.pending; see CR-005 for the judged-no follow-up"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 5: the old vault is offered to no new or edited pick; the editor only reports it is still in use",
+      "status": "fail",
+      "notes": "editor hides it, but DESCRIBE_SCHEMA read.knowledgeVault remains and lay_over copies built.read (CR-013)"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 6: one resolver returns plugin and library checks with sets expanded; outcome_hold, run_checks, validate and describe all read it",
+      "status": "partial",
+      "notes": "outcome_hold, run_checks and validate_saved read library::resolve; describe.rs does not (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 7: editing a set lists the workflows that use it; deleting a set in use is refused; templates create or reuse the named set",
+      "status": "partial",
+      "notes": "delete refusal and template reuse pass; no set-editing surface (CR-015)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: pattern filters match only when every filter holds; invalid pattern or patterns on a non-message trigger refused, naming the field",
+      "status": "pass",
+      "notes": "validate_tolerating trigger.patterns block; tests for non-message trigger, count and size limit"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: meaning batch after sync, once per flow+version, below drafts, at most 100/hour, rest wait; waiting message opens and runs nothing",
+      "status": "pass",
+      "notes": "EventBatch admits/waiting/released; burst and cooldown tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: relevant-only flow keeps only matching posts; kept stored on the run; digest leads with links, uses Teams' card, opens no link",
+      "status": "pass",
+      "notes": "validate_kept drops unknown handles and links absent from text/card; record.data.kept"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: kept posts that synced show as FYI tagged with every flow; unkept chatter keeps its lane; attention-parity unchanged",
+      "status": "pass",
+      "notes": "inbox.rs kept_reason branch; FYI channels count toward the 20 limit; parity fixture untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: Knowledge lists granted folders and the user picks; saved vault read appears as matching pick; not offered to new picks",
+      "status": "partial",
+      "notes": "picks mount, canonical match, unmatched keeps old vault; builder schema still offers knowledgeVault (CR-013)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: named checks of the four kinds reach Decide, approval card and run log; a failed or missing library check holds an automatic send",
+      "status": "pass",
+      "notes": "run.rs outcome_hold library loop; hold tests for no result, failed, unresolved set, failed custom call"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: a set saved under a name can be picked as is or copied and changed; editing a set shows which workflows use it",
+      "status": "partial",
+      "notes": "pick and detachSet exist; no editor path saves or edits a named set (CR-015)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: only free checks spend no AI; a custom check uses the cheapest model, only on messages that passed the filters",
+      "status": "pass",
+      "notes": "run_library/judge_custom with judge_batch_about (haiku, 60 s)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: records without the new fields load and serialize as before; old-shape fixtures unchanged; Describe rebuild keeps the new keys",
+      "status": "pass",
+      "notes": "skip_serializing_if on new fields; heldBack shape kept; automation-describe.json kept, v2 added"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10a: tests use FakeRunner, Graph fakes and the browser fake; nothing sends real mail or Teams; live_* not run",
+      "status": "pass",
+      "notes": "new tests use FakeRunner/FakeGraph/test_core; no live_* test added"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10b: changed flows checked in the running app with computer use, test or fake accounts only",
+      "status": "pending-stage-7",
+      "notes": "running-app evidence is owned by Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: Communication Rules topic check and its per-message calls unchanged",
+      "status": "pass",
+      "notes": "judge_batch added beside build_topic_relevance_prompt"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no fetching of linked pages for previews",
+      "status": "pass",
+      "notes": "Teams cards or run-written text only"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: kept posts that never synced are not stored in the Inbox",
+      "status": "pass",
+      "notes": "mark_kept skips missing records"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no editable meaning-match cap",
+      "status": "pass",
+      "notes": "HOURLY_CAP const"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: Meetings vault choice unchanged",
+      "status": "pass",
+      "notes": "no meetings vault code in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no library checks on workflows without outcomes",
+      "status": "pass",
+      "notes": "rules.rs refuses libraryChecks without outcomes"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: plugin checks and their limit of 3 unchanged",
+      "status": "pass",
+      "notes": "plugin check path kept; limit code not touched"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 11 subjects in 50d6ecf9..HEAD use feat(automations): <subject>, a type from the git-workflow.md R1 type-enum, 79 to 97 characters, within the 100-character limit"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": ".ai-run/guides/standards/code-quality.md is absent from the repo and no code_quality ref was passed; absent standard, not adjudicated"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": ".ai-run/guides/security/security-practices.md is absent and no security ref was passed; targeted checks found no concrete issue"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran, but the diff was oversized, so only the windows around each cited location were verified and code no lens cited went unread; CR-005 and CR-006 stay uncertain on reachability. 15 blocking findings (4 critical from unmet story AC18/AC25 and spec Approaches 1/6, 11 major) and 17 advisory (32 findings), 0 deferred, 10 dismissed (see code-review-dismissed.local.md); no decision_needed items.",
+    "confidence": "low",
+    "risk_flags": [
+      "data-contract",
+      "breaking-change",
+      "security",
+      "public-api"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Workflow engine (match, judge re-entry, checks, outcome send, Knowledge read, builder)",
+        "level": "critical",
+        "why": "Library checks feed the hold on \"Send automatically\", Knowledge folder picks are a read of granted private folders that blocks automatic sending, and the saved workflow record shape changes (data-contract).",
+        "files": 13
+      },
+      {
+        "name": "Twin topic check and Knowledge folder list",
+        "level": "critical",
+        "why": "A batched variant of the topic check judges outside senders' quarantined text in one call, and the list of folders the Knowledge plugin grants decides what a workflow may read.",
+        "files": 3
+      },
+      {
+        "name": "Job queue and stored records",
+        "level": "medium",
+        "why": "The meaning batch is a new background job \"claimed below interactive drafts\", and new check_set and meaning records are stored.",
+        "files": 1
+      },
+      {
+        "name": "Channel sync",
+        "level": "medium",
+        "why": "With \"Also show in the Inbox\" on, the flow's read channels join the watched set.",
+        "files": 1
+      },
+      {
+        "name": "Inbox projection",
+        "level": "medium",
+        "why": "A kept post that is in the Inbox gets lane fyi with the flow's name as its tag; attention-parity cases must pass unchanged.",
+        "files": 1
+      },
+      {
+        "name": "Workflow editor, Inbox, Reports and Settings views",
+        "level": "medium",
+        "why": "Pattern filters, meaning match, relevance step, Knowledge picks, the check library and saved sets in the editor; the FYI tag; the link-first digest; this hour's meaning use in Settings.",
+        "files": 7
+      },
+      {
+        "name": "Contract fixtures",
+        "level": "medium",
+        "why": "automation*.json, automation-describe.json, automation-run-*.json and the Settings snapshot change with the new shapes; old-shape fixtures stay unchanged.",
+        "files": 8
+      }
+    ],
+    "critical_hits": [
+      "Twin topic check and Knowledge folder list",
+      "Workflow engine (match, judge re-entry, checks, outcome send, Knowledge read, builder)"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src-tauri/src/workspace/markdown.rs",
+      "src-tauri/src/workspace/mod.rs",
+      "src-tauri/src/workspace/models.rs",
+      "src-tauri/src/workspace/prompts.rs",
+      "ui/test/attention-parity.test.mjs",
+      "ui/test/automations-controller.test.mjs",
+      "ui/test/automations.test.mjs",
+      "ui/test/view-reports.test.mjs",
+      "ui/test/workspace.test.mjs"
+    ],
+    "outside_plan": [
+      "src-tauri/src/workspace/automations/chats.rs",
+      "src-tauri/src/workspace/automations/checks.rs",
+      "src-tauri/src/workspace/automations/context.rs",
+      "src-tauri/src/workspace/automations/describe.rs",
+      "src-tauri/src/workspace/automations/engine.rs",
+      "src-tauri/src/workspace/automations/library.rs",
+      "src-tauri/src/workspace/automations/meaning.rs",
+      "src-tauri/src/workspace/automations/mod.rs",
+      "src-tauri/src/workspace/automations/patterns.rs",
+      "src-tauri/src/workspace/automations/relevance.rs",
+      "src-tauri/src/workspace/automations/rules.rs",
+      "src-tauri/src/workspace/automations/run.rs",
+      "src-tauri/src/workspace/automations/tracked.rs",
+      "src-tauri/src/workspace/graph.rs",
+      "src-tauri/src/workspace/inbox.rs",
+      "src-tauri/src/workspace/markdown.rs",
+      "src-tauri/src/workspace/mod.rs",
+      "src-tauri/src/workspace/models.rs",
+      "src-tauri/src/workspace/prompts.rs",
+      "src-tauri/src/workspace/repository.rs",
+      "src-tauri/src/workspace/twin/engine.rs",
+      "src-tauri/src/workspace/twin/pack.rs",
+      "src-tauri/src/workspace/twin/triage.rs",
+      "ui/test/fixtures/contract/automation-knowledge-folders.json",
+      "ui/test/fixtures/contract/settings-meaning-use.json",
+      "ui/test/workspace.test.mjs",
+      "ui/workspace/store.js"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Twin topic check and Knowledge folder list, Workflow engine (match, judge re-entry, checks, outcome send, Knowledge read, builder) touched"
+  }
+}

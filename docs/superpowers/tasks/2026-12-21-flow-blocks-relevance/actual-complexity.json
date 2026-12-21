@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "generated": "2026-12-21T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 26,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 43,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New automations modules (patterns, meaning, relevance, checks, library) plus changes to engine, run, rules, tracked, describe, chats, context, the Twin triage/pack/engine, inbox, graph, markdown, prompts, repository and models, and the UI store, controller and four views. That is several subsystems with new abstractions (pending set with re-entry, meaning_result records, the shared compiled regex matcher, check sets). Bumped from XL because it touches shared core (models.rs, repository.rs, a shared regex matcher) and more than one workflow (automations, Twin triage, Inbox, Reports, Settings)." },
+    { "dimension": "technical_risk", "reason": "Batched LLM meaning judge with an hourly cap, batch timeout and backoff. User-supplied regex compiled under size and count limits. Fail-closed auto-send holds and stale-version invalidation by hash. The run reuses the existing engine and triage judge_batch, but there is no exact precedent for the pending-set state machine or fail-closed holds. Bumped from L for the security-sensitive fail-closed holds and untrusted-pattern surface." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat shows 43 files changed with 9443 insertions. Roughly 5 new Rust modules and 8 new contract fixtures, plus about 30 modified files across src-tauri/src/workspace (automations, twin), ui/workspace and ui/test. That maps to XXL (16+)." },
+    { "dimension": "affected_layers", "reason": "UI (automations, inbox, reports and settings views, store, selectors), API (workspace_request responses, confirmed by the regenerated contract fixtures), Service (engine, relevance, meaning, checks), Persistence (new repository record kinds and pending state), and External (LLM calls through the triage judge). This is the full stack plus an integration layer." },
+    { "dimension": "total", "reason": "26 is on the L/XL boundary. The borderline rule leans higher because Component Scope and Technical Risk are both at XL or above, so this delivery sits at the top of L and is effectively XL-sized. No dependency manifests changed: regex and sha2 were already dependencies. The nearest bundled XL example (epmcdme-10303, total 27) scores dependencies high for a new SDK. This change adds none, which accounts for most of the one-point gap." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL to XXL: touches core shared utilities (models, repository, the shared pattern matcher) and affects multiple workflows (automations, Twin triage, Inbox, Reports)",
+    "Technical Risk bumped from L to XL: security-sensitive fail-closed auto-send holds and untrusted user regex input"
+  ],
+  "split_recommendation": null
+}
