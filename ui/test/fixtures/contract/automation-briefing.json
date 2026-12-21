@@ -1,0 +1,82 @@
+{
+  "automation": {
+    "data": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "briefing": {
+        "sections": [
+          {
+            "id": "s0",
+            "source": {
+              "flow": "auto-budget"
+            },
+            "title": "Critical"
+          },
+          {
+            "id": "s1",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s3",
+            "source": {
+              "read": "tasksDue"
+            },
+            "title": "Tasks due"
+          },
+          {
+            "id": "s4",
+            "source": {
+              "read": "fyi"
+            },
+            "title": "FYI"
+          }
+        ]
+      },
+      "capUsd": null,
+      "catchUp": true,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": true
+      },
+      "enabled": true,
+      "id": "auto-briefing",
+      "name": "Morning briefing",
+      "prompt": "",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:00"
+      }
+    }
+  }
+}

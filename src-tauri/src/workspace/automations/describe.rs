@@ -253,6 +253,10 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
     if !super::tracked::trackable(&a) {
         a.track = None;
     }
+    // The builder never writes briefing sections; a trigger that is not a schedule takes them away.
+    if !matches!(a.trigger, Trigger::Schedule { .. }) {
+        a.briefing = None;
+    }
     a.read = ReadSet {
         extra_ref_dirs,
         knowledge_vault,
@@ -1393,6 +1397,7 @@ mod tests {
             "id",
             "catchUp",
             "track",
+            "briefing",
         ] {
             assert!(
                 schema["properties"].get(k).is_none(),

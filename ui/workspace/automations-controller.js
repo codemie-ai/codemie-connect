@@ -8,7 +8,7 @@
 import {
   automationEditor, draftFromAutomation, editorDraft, toAutomation, errorTarget, outputText, newAutomationDraft, duplicateDraft, needsSenders,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
-  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, triggerContext, PROMPT_MAX, channelRulePreviewAt,
+  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, withSectionAdded, withSectionMoved, automationList, triggerContext, PROMPT_MAX, channelRulePreviewAt,
 } from './view-automations.js';
 import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
 import { records } from './selectors.js';
@@ -327,6 +327,7 @@ export function createAutomationsController({
   };
   const editorCtx = (error = null) => ({
     zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()), checks: offeredChecks, checkSets: checkSetsOf(snap()), editor: editorState,
+    flows: automationList(snap()).map(r => ({ id: r.data.id, name: r.data.name })),
     channels: channelContext(snap(), editorChannels), knowledge: knowledgeContext(ui().pack.data),
   });
 
@@ -1243,6 +1244,7 @@ export function createAutomationsController({
       case 'automation-add-step': {
         const form = el.closest('form');
         if (el.dataset.step === 'outcomes') return form && refreshEditor(form, withOutcomeAdded(editorDraft(formDataOf(form))));
+        if (el.dataset.step === 'briefing') return form && refreshEditor(form, withSectionAdded({ ...editorDraft(formDataOf(form)), briefing: [] }));
         editorState.added.add(el.dataset.step);
         return refreshEditor(form);
       }
@@ -1262,6 +1264,25 @@ export function createAutomationsController({
         if (!form) return undefined;
         editorState.added.delete('track');
         return refreshEditor(form, { track: null });
+      }
+      // The Briefing step: a section added, moved or removed, or the whole step taken away.
+      case 'automation-brief-add': {
+        const form = el.closest('form');
+        return form && refreshEditor(form, withSectionAdded(editorDraft(formDataOf(form))));
+      }
+      case 'automation-brief-up': case 'automation-brief-down': {
+        const form = el.closest('form');
+        return form && refreshEditor(form, withSectionMoved(editorDraft(formDataOf(form)), Number(el.dataset.index), action === 'automation-brief-up' ? -1 : 1));
+      }
+      case 'automation-brief-remove': {
+        const form = el.closest('form');
+        if (!form) return undefined;
+        const index = Number(el.dataset.index);
+        return refreshEditor(form, { briefing: editorDraft(formDataOf(form)).briefing.filter((_, i) => i !== index) });
+      }
+      case 'automation-remove-briefing': {
+        const form = el.closest('form');
+        return form && refreshEditor(form, { briefing: null });
       }
       case 'automation-add-outcome': {
         const form = el.closest('form');

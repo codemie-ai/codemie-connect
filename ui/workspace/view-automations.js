@@ -1494,6 +1494,8 @@ export function draftFromAutomation(a = {}) {
     libraryChecks: Array.isArray(a.libraryChecks) ? a.libraryChecks : [],
     // The Track step (mail, chat and channel triggers): null when the flow does not track.
     track: a.track ? trackDraft(a.track) : null,
+    // The Briefing step's sections, `{id, title, source: 'flow:<id>' | 'read:<name>'}`; null without one.
+    briefing: Array.isArray(a.briefing?.sections) ? a.briefing.sections.map(sectionDraft) : null,
     // "Describe the flow": the text Build steps sends; never saved.
     describe: '',
   };
@@ -1533,6 +1535,41 @@ export function withOutcomeAdded(draft) {
     deliver: { ...draft.deliver, report: false, createTasks: false },
     reply: 'off', postTarget: '', both: false,
   };
+}
+
+// ---------------------------------------------------------------- the Briefing step's draft
+
+/** The built-in reads a briefing section may take, as native's `BriefRead` names them. */
+const BRIEF_READS = [['needsReply', 'Needs reply'], ['tasksDue', 'Tasks due'], ['fyi', 'FYI'], ['chats', 'Group chats']];
+export const BRIEFING_SECTIONS_MAX = 10;
+const sectionDraft = x => ({ id: String(x?.id || ''), title: String(x?.title || ''), source: x?.source?.flow != null ? `flow:${x.source.flow}` : `read:${x?.source?.read || 'needsReply'}` });
+const sectionOut = x => ({ id: x.id, title: String(x.title || '').trim(), source: String(x.source).startsWith('flow:') ? { flow: String(x.source).slice(5) } : { read: String(x.source).slice(5) } });
+/** Whether the briefing has a Group chats section, the only part Claude writes (native's `briefing_needs_claude`). */
+const briefingChats = d => Array.isArray(d.briefing) && d.briefing.some(x => x.source === 'read:chats');
+
+/** The draft with one more section, reading Needs reply until the source is chosen; its id is minted once here. */
+export function withSectionAdded(draft) {
+  const sections = Array.isArray(draft.briefing) ? draft.briefing : [];
+  const used = new Set(sections.map(x => x.id));
+  let n = Math.max(0, ...sections.map(x => Number(/^s(\d+)$/.exec(x.id)?.[1]) || 0)) + 1;
+  while (used.has(`s${n}`)) n++;
+  return { ...draft, briefing: [...sections, { id: `s${n}`, title: '', source: 'read:needsReply' }] };
+}
+/** The draft with section `index` moved by `by` places (-1 up, 1 down); out of range changes nothing. */
+export function withSectionMoved(draft, index, by) {
+  const sections = [...(draft.briefing || [])];
+  const to = index + by;
+  if (index < 0 || index >= sections.length || to < 0 || to >= sections.length) return draft;
+  [sections[index], sections[to]] = [sections[to], sections[index]];
+  return { ...draft, briefing: sections };
+}
+/** The sections from the form (`auto-brief-<i>-*`), in order; null when the step is off. */
+function briefingFromForm(form) {
+  if (!form.has('auto-brief-on')) return null;
+  const str = name => String(form.get(name) ?? '');
+  const out = [];
+  for (let i = 0; form.has(`auto-brief-${i}-id`); i++) out.push({ id: str(`auto-brief-${i}-id`), title: str(`auto-brief-${i}-title`), source: str(`auto-brief-${i}-source`) });
+  return out;
 }
 
 // ---------------------------------------------------------------- the Track step's draft
@@ -1729,6 +1766,7 @@ export function editorDraft(form) {
     checks: form.getAll('auto-check').map(decodeCheckKey).filter(Boolean),
     libraryChecks: libraryFromForm(form),
     track: form.has('auto-track-on') ? trackFromForm(form) : null,
+    briefing: briefingFromForm(form),
     describe: str('auto-describe'),
   };
 }
@@ -1941,6 +1979,7 @@ export function toAutomation(d) {
     ...(track ? { track } : {}),
     ...(meaning ? { meaning } : {}),
     ...(relevance ? { relevance } : {}),
+    ...(family === 'schedule' && Array.isArray(d.briefing) ? { briefing: { sections: d.briefing.map(sectionOut) } } : {}),
   };
 }
 
@@ -1999,6 +2038,10 @@ function fieldId(name) {
   if (text === 'meaning') return 'auto-meaning-on';
   if (text === 'meaning.description') return 'auto-meaning-description';
   if (text === 'meaning.examples') return 'auto-meaning-example-0';
+  const section = /^briefing\.sections\[(\d+)\]\.(id|title|source)$/.exec(text);
+  if (section) return `auto-brief-${section[1]}-${section[2] === 'title' ? 'title' : 'source'}`;
+  if (text === 'briefing' || text === 'briefing.sections') return 'auto-step-briefing';
+  if (/^read\.\w+$/.test(text)) return 'auto-read';
   if (text === 'relevance') return 'auto-relevance-on';
   if (text === 'relevance.description') return 'auto-relevance-description';
   if (text === 'relevance.trackNeedsAnswer' || text === 'relevance.inboxFyi') return text === 'relevance.inboxFyi' ? 'auto-relevance-inbox' : 'auto-relevance-track';
@@ -2025,6 +2068,7 @@ export function fieldShown(draft, id, ai = {}) {
     case 'auto-post-target': return writeAction(draft, message) === 'post';
     case 'auto-step-check': return (draft.checks || []).length > 0 || (draft.libraryChecks || []).length > 0;
     case 'auto-step-outcomes': return (draft.outcomes || []).length > 0;
+    case 'auto-step-briefing': return Array.isArray(draft.briefing) && draft.family === 'schedule';
     case 'auto-step-track': case 'auto-track-limit': return !!draft.track && canTrack(draft);
     case 'auto-track-hours-days': case 'auto-track-hours-start': case 'auto-track-hours-end': return !!draft.track?.workingHours && canTrack(draft);
     case 'auto-track-mentions': return !!draft.track && TRACK_EVENTS.has(event) && event !== 'mail_from';
@@ -2034,6 +2078,7 @@ export function fieldShown(draft, id, ai = {}) {
       const outcome = /^auto-outcome-(\d+)$/.exec(id);
       if (/^auto-channel-rule-\d+$/.test(id)) return event === 'channel_message';
       if (/^auto-pattern-\d+-text$/.test(id)) return PATTERN_EVENTS.has(event);
+      if (/^auto-brief-\d+-/.test(id)) return Array.isArray(draft.briefing) && draft.family === 'schedule';
       if (/^auto-lib-\d+-/.test(id)) return (draft.outcomes || []).length > 0;
       if (id === 'auto-meaning-on') return PATTERN_EVENTS.has(event);
       if (id === 'auto-meaning-description' || /^auto-meaning-example-\d+$/.test(id)) return PATTERN_EVENTS.has(event) && !!draft.meaningOn;
@@ -2548,13 +2593,14 @@ function libraryBody(draft, sets, error, editor) {
 
 // ---------------------------------------------------------------- the step pipeline
 
-const STEP_LABELS = { when: 'When', match: 'Match', read: 'Read', check: 'Check', decide: 'Decide', outcomes: 'Outcomes', track: 'Track', do: 'Do' };
+const STEP_LABELS = { when: 'When', match: 'Match', read: 'Read', check: 'Check', decide: 'Decide', outcomes: 'Outcomes', track: 'Track', briefing: 'Briefing', do: 'Do' };
 /** What "+ Add step" offers, in order; Check and Outcomes only on a mail trigger. */
 const ADDABLE_STEPS = [
   ['read', 'Read', 'What Claude reads: calendar, mail, chats, tasks or notes.'],
   ['check', 'Check', 'A fact a plugin checks before Claude decides.'],
   ['outcomes', 'Outcomes', 'Claude picks one and prepares its reply for you to approve.'],
   ['track', 'Track', 'Keeps one item per conversation and moves it through stages as people reply.'],
+  ['briefing', 'Briefing', 'Sections of other flows’ items and your Needs reply, Tasks due, FYI and Group chats.'],
 ];
 
 /** The editor id an `unresolved` item from Build points at: a field, an outcome's part or a step card. */
@@ -2640,6 +2686,30 @@ function trackStepBody(t, editor, error, mail = false) {
     ${shownIf(!!t.workingHours, trackHoursFields(t.workingHours || { days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00' }, error))}
     ${shownIf(!mail, switchRow({ name: 'auto-track-mentions', id: 'auto-track-mentions', checked: t.mentionsAtOnce, label: 'Mentions of me count at once', hint: 'A message that mentions you puts the item in Needs us, whatever the filters say.' }) + errorText('auto-track-mentions', error))}
     <p>${button('Stop tracking', { action: 'automation-remove-track', iconName: 'trash', size: 'sm' })}</p>`;
+}
+
+function briefingSummary(sections) {
+  return sections.length ? sections.map(x => x.title.trim() || 'Untitled').join(' · ') : 'No section yet';
+}
+
+/** The Briefing step: each section's title and source, with move and remove, and "Add section". */
+function briefingBody(sections, flows, selfId, error) {
+  const sourceOptions = current => {
+    const known = flows.filter(f => f.id !== selfId);
+    const extra = current.startsWith('flow:') && !known.some(f => `flow:${f.id}` === current) ? [[current, current.slice(5)]] : [];
+    return [...BRIEF_READS.map(([key, label]) => [`read:${key}`, label]), ...known.map(f => [`flow:${f.id}`, f.name || f.id]), ...extra];
+  };
+  return `<input type="hidden" name="auto-brief-on" value="1">
+    <div class="ws-auto-stages">${sections.map((x, i) => `<div class="ws-form-row ws-auto-stage">
+        <input type="hidden" name="auto-brief-${i}-id" value="${e(x.id)}">
+        ${errorField('', textInput({ id: `auto-brief-${i}-title`, name: `auto-brief-${i}-title`, value: x.title, maxlength: 60, placeholder: 'Section title', autocomplete: 'off', 'aria-label': `Section ${i + 1} title`, ...invalid(`auto-brief-${i}-title`, error) }), '', `auto-brief-${i}-title`, error)}
+        ${errorField('', select(sourceOptions(x.source), x.source, { id: `auto-brief-${i}-source`, name: `auto-brief-${i}-source`, 'aria-label': `Section ${i + 1} source`, ...invalid(`auto-brief-${i}-source`, error) }), '', `auto-brief-${i}-source`, error)}
+        ${button('', { action: 'automation-brief-up', iconName: 'chevron-up', title: 'Move up', size: 'sm', disabled: i === 0, attrs: { 'data-index': i } })}
+        ${button('', { action: 'automation-brief-down', iconName: 'chevron-down', title: 'Move down', size: 'sm', disabled: i === sections.length - 1, attrs: { 'data-index': i } })}
+        ${button('', { action: 'automation-brief-remove', iconName: 'trash', title: `Remove ${x.title.trim() ? `“${x.title.trim()}”` : 'this section'}`, size: 'sm', attrs: { 'data-index': i } })}
+      </div>`).join('')}</div>
+    ${sections.length < BRIEFING_SECTIONS_MAX ? button('Add section', { action: 'automation-brief-add', iconName: 'plus', size: 'sm' }) : ''}
+    <p>${button('Stop briefing', { action: 'automation-remove-briefing', iconName: 'trash', size: 'sm' })}</p>`;
 }
 
 /** One step card: a one-line summary that folds open to edit the step in place. */
@@ -2838,7 +2908,7 @@ function describeBox(draft, editor) {
  * Every record field keeps its `auto-*` input, so `editorDraft` reads the same FormData; a family
  * or step not shown stays in the form, hidden, so switching back keeps what was typed.
  */
-export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, chats = null, checks = null, checkSets = null, editor = null, channels = null, knowledge = null } = {}) {
+export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, flows = [], chats = null, checks = null, checkSets = null, editor = null, channels = null, knowledge = null } = {}) {
   const channelCtx = { catalog: [], automations: [], pinned: [], ...(channels || {}) };
   const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
   const event = eventOf({ ...draft, family });
@@ -2859,7 +2929,8 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
   const trackable = canTrack(draft);
   // A track kept on a trigger that cannot track stays in the form, hidden, so moving back keeps it.
   const track = draft.track || (trackable && added.has('track') ? defaultTrack() : null);
-  const addable = ADDABLE_STEPS.filter(([key]) => (key === 'read' ? !readInUse : key === 'track' ? trackable && !track : mail && (key === 'check' ? !checkInUse : !outcomesShown)));
+  const briefing = Array.isArray(draft.briefing) ? draft.briefing : null;
+  const addable = ADDABLE_STEPS.filter(([key]) => (key === 'briefing' ? family === 'schedule' && !briefing : key === 'read' ? !readInUse : key === 'track' ? trackable && !track : mail && (key === 'check' ? !checkInUse : !outcomesShown)));
   // A reply or post (not a report) is written in your voice from the reply layers and reads no
   // folders, so the vault and the extra reference folders show only where they are read: as
   // native's writes_reply_or_post decides, a post counts only with a target.
@@ -2958,7 +3029,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
     ...(draft.libraryChecks || []).map(c => (c && 'set' in c ? `Set ${c.set}` : c?.name || 'New check'))].join(' · ') || 'No check chosen yet';
 
   // A tracking flow that runs no Claude needs no instructions (native's `runs_claude`).
-  const promptOptional = !!track && !runsClaude(draft);
+  const promptOptional = (!!track && !runsClaude(draft)) || (!!briefing && !briefingChats(draft));
   const instructions = `<div class="ws-field-wrap">
       <span class="ws-auto-label-row"><label class="ws-field-label" for="auto-prompt">${outcomesMode ? 'Instructions for deciding' : promptOptional ? 'Instructions (optional)' : 'Instructions'}</label><span class="ws-draft-count" data-auto-count>${count.toLocaleString('en-US')} / 4,000</span></span>
       ${textArea(draft.prompt, { id: 'auto-prompt', name: 'auto-prompt', rows: 5, maxlength: PROMPT_MAX, placeholder: outcomesMode ? 'What Claude looks for before it picks an outcome.' : 'What should Claude do with what it reads? e.g. List what needs my attention today, most urgent first.', ...invalid('auto-prompt', error) })}
@@ -3026,6 +3097,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
         ${checkInUse ? step('check', { summary: checkSummary, body: checksBody(draft.checks, checks) + libraryBody(draft, checkSets, error, editor) }) : ''}
         ${outcomesMode ? step('decide', { summary: `Claude picks one of ${plural(outcomes.length, 'outcome')}`, body: instructions }) : ''}
         ${outcomesShown ? step('outcomes', { summary: outcomesMode ? `${outcomes.map(o => o?.name || 'New outcome').join(' · ')} · ${outcomes.some(o => o?.sendMode === 'auto_confident') ? 'Some send automatically' : 'Ask me'}` : 'No outcome yet', body: outcomesBody }) : ''}
+        ${briefing ? step('briefing', { summary: briefingSummary(briefing), body: briefingBody(briefing, flows, draft.id, error), shown: family === 'schedule' }) : ''}
         ${track ? step('track', { summary: trackSummary(track), body: trackBody, shown: trackable }) : ''}
         ${addStep}
         ${step('do', { summary: doSummary(draft, action, outcomesMode), body: doBody })}

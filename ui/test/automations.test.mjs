@@ -7,7 +7,7 @@ import {
   automations, automationEditor, draftFromAutomation, editorDraft, toAutomation, fieldForError, runLog, outputText,
   triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK,
   AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats, CHECKS_MAX,
-  newEditorState, templateDraft, withOutcomeAdded,
+  newEditorState, templateDraft, withOutcomeAdded, withSectionAdded, withSectionMoved,
 } from '../workspace/view-automations.js';
 import { escapeHtml as e } from '../workspace/store.js';
 import { channelCatalog, overCapChannels, resolveChannels } from '../workspace/channel-picker.js';
@@ -1554,7 +1554,7 @@ test('add_step_offers_check_and_outcomes_only_for_mail', () => {
   const schedule = automationEditor(draftFromAutomation(v2(WORKFLOWS.scheduleTime)), ctx);
   assert.deepEqual(shownSteps(schedule), ['when', 'do']);
   assert.match(schedule, /\+ Add step/);
-  assert.deepEqual(addable(schedule), ['read']);
+  assert.deepEqual(addable(schedule), ['read', 'briefing']);
   assert.ok(!shownSteps(schedule).includes('track'), 'no Track step on a schedule');
   assert.deepEqual(addable(automationEditor(draftFromAutomation(v2(WORKFLOWS.dm)), ctx)), ['read', 'track']);
   // A mail trigger: Match shows, and Read, Check and Outcomes can be added.
@@ -2477,4 +2477,40 @@ test('the relevance step round-trips on a scheduled chat flow, and lets it track
   assert.equal(at('relevance'), 'auto-relevance-on');
   assert.equal(at('relevance.description'), 'auto-relevance-description');
   assert.equal(at('relevance.trackNeedsAnswer'), 'auto-relevance-track');
+});
+
+test('the briefing round-trips through the editor draft and the contract fixture', () => {
+  const { automation } = contract('automation-briefing');
+  const saved = automation.data;
+  assert.equal(saved.briefing.sections.length, 4);
+  const draft = draftFromAutomation(saved);
+  assert.equal(draft.briefing.length, 4);
+  assert.deepEqual(toAutomation(draft).briefing, saved.briefing);
+  // A flow without sections saves without the key.
+  assert.equal('briefing' in toAutomation(draftFromAutomation({ ...saved, briefing: undefined })), false);
+  // Only a scheduled flow carries it.
+  assert.equal('briefing' in toAutomation({ ...draft, family: 'manual' }), false);
+});
+
+test('the sections editor adds, moves and removes sections, and the prompt is optional without Group chats', () => {
+  const ctx = { zone: 'UTC', ai: {}, flows: [{ id: 'auto-budget', name: 'Budget requests' }] };
+  const html = d => unescape(automationEditor(d, ctx));
+  const base = draftFromAutomation({ ...contract('automation-briefing').automation.data, prompt: '' });
+  const shown = html(base);
+  assert.match(shown, /auto-brief-3-title/);
+  assert.match(shown, /Budget requests/);
+  assert.match(shown, /Instructions \(optional\)/);
+  // A Group chats section makes the instructions required again.
+  const withChats = withSectionAdded(base);
+  assert.equal(withChats.briefing.length, 5);
+  assert.equal(new Set(withChats.briefing.map(x => x.id)).size, 5);
+  const chats = { ...withChats, briefing: withChats.briefing.map((x, i) => (i === 4 ? { ...x, title: 'Chats', source: 'read:chats' } : x)) };
+  assert.doesNotMatch(html(chats), /Instructions \(optional\)/);
+  assert.deepEqual(toAutomation(chats).briefing.sections[4].source, { read: 'chats' });
+  // Reorder.
+  const moved = withSectionMoved(base, 0, 1);
+  assert.deepEqual(moved.briefing.map(x => x.id), ['s1', 's0', 's3', 's4']);
+  assert.deepEqual(withSectionMoved(base, 0, -1).briefing.map(x => x.id), ['s0', 's1', 's3', 's4']);
+  // A native error lands on the section's field.
+  assert.equal(errorTarget({ code: 'validation', field: 'briefing.sections[1].title', message: 'x' }, base)?.field, 'auto-brief-1-title');
 });

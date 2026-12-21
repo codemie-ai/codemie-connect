@@ -74,6 +74,45 @@ pub struct Automation {
     /// that match this, stored on its run as `kept[]` (`relevance::validate`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relevance: Option<Relevance>,
+    /// A scheduled flow's composed briefing: ordered sections, each from a saved flow's items
+    /// or one built-in read (`validate_briefing`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub briefing: Option<Briefing>,
+}
+
+/// `automation.briefing`: 1 to [`BRIEFING_SECTIONS_MAX`] sections, in the order shown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Briefing {
+    pub sections: Vec<Section>,
+}
+pub const BRIEFING_SECTIONS_MAX: usize = 10;
+pub const SECTION_TITLE_MAX: usize = 60;
+
+/// One briefing section: a stable id, a title and where its items come from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Section {
+    pub id: String,
+    pub title: String,
+    pub source: SectionSource,
+}
+
+/// A section's source: the items of a saved flow (checked for shape only), or one read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SectionSource {
+    Flow { flow: String },
+    Read { read: BriefRead },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BriefRead {
+    NeedsReply,
+    TasksDue,
+    Fyi,
+    Chats,
 }
 
 /// `automation.relevance`: what matters in the chats and channels the flow reads, whether its
@@ -632,6 +671,7 @@ impl Default for Automation {
             track: None,
             meaning: None,
             relevance: None,
+            briefing: None,
         }
     }
 }
@@ -1085,6 +1125,19 @@ impl Automation {
     }
     /// Whether a run does anything with Claude: the prompt is set, or a delivery option or an
     /// outcome is. A flow that only tracks and marks has none and never starts a run.
+    /// Whether the briefing has a Group chats section, the only part Claude writes.
+    pub fn briefing_needs_claude(&self) -> bool {
+        self.briefing.as_ref().is_some_and(|b| {
+            b.sections.iter().any(|s| {
+                matches!(
+                    s.source,
+                    SectionSource::Read {
+                        read: BriefRead::Chats
+                    }
+                )
+            })
+        })
+    }
     pub fn runs_claude(&self) -> bool {
         let d = &self.deliver;
         !self.prompt.trim().is_empty()
@@ -1236,6 +1289,91 @@ fn validate_meaning(a: &Automation) -> Result<()> {
     Ok(())
 }
 
+/// `automation.briefing`: a scheduled flow, 1 to 10 sections with their own ids and titles of
+/// 1 to 60 characters, flow ids of the usual shape (never looked up), and no read of its own
+/// beyond Teams chats and channels (the section sources are its only reads).
+fn validate_briefing(a: &Automation) -> Result<()> {
+    let Some(b) = &a.briefing else {
+        return Ok(());
+    };
+    if !matches!(a.trigger, Trigger::Schedule { .. }) {
+        return Err(invalid_at(
+            "briefing",
+            "A briefing works on a scheduled flow.",
+        ));
+    }
+    if !(1..=BRIEFING_SECTIONS_MAX).contains(&b.sections.len()) {
+        return Err(invalid_at(
+            "briefing.sections",
+            format!("Add 1 to {BRIEFING_SECTIONS_MAX} sections to the briefing."),
+        ));
+    }
+    let id_shape = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 100
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+    };
+    let mut seen = HashSet::new();
+    for (i, s) in b.sections.iter().enumerate() {
+        if !id_shape(&s.id) || !seen.insert(s.id.as_str()) {
+            return Err(invalid_at(
+                &format!("briefing.sections[{i}].id"),
+                "Each section needs its own id.",
+            ));
+        }
+        let len = s.title.trim().chars().count();
+        if !(1..=SECTION_TITLE_MAX).contains(&len) || s.title.contains('\0') {
+            return Err(invalid_at(
+                &format!("briefing.sections[{i}].title"),
+                format!("Section titles are 1 to {SECTION_TITLE_MAX} characters."),
+            ));
+        }
+        if let SectionSource::Flow { flow } = &s.source {
+            if !id_shape(flow) {
+                return Err(invalid_at(
+                    &format!("briefing.sections[{i}].source"),
+                    "Choose a flow for the section.",
+                ));
+            }
+        }
+    }
+    let r = &a.read;
+    let other = if r.calendar_today || r.calendar_week || r.calendar_prep {
+        Some("read.calendar")
+    } else if r.needs_reply {
+        Some("read.needsReply")
+    } else if r.waiting {
+        Some("read.waiting")
+    } else if r.overnight_messages {
+        Some("read.overnightMessages")
+    } else if r.trigger_conversation {
+        Some("read.triggerConversation")
+    } else if r.mail_from_sender_days > 0 {
+        Some("read.mailFromSenderDays")
+    } else if r.commitments_notes {
+        Some("read.commitmentsNotes")
+    } else if r.tasks_due {
+        Some("read.tasksDue")
+    } else if r.tasks_completed_days > 0 {
+        Some("read.tasksCompletedDays")
+    } else if r.twin_activity {
+        Some("read.twinActivity")
+    } else if reads_private_folders(a) {
+        Some("read.knowledgeFolders")
+    } else {
+        None
+    };
+    if let Some(field) = other {
+        return Err(invalid_at(
+            field,
+            "A briefing reads only through its sections. Remove this read.",
+        ));
+    }
+    Ok(())
+}
+
 /// Whether the flow reads private folders (the old vault, reference folders or Knowledge folder
 /// picks): such a flow never sends on its own. `validate` and the Describe rebuild both ask this.
 pub fn reads_private_folders(a: &Automation) -> bool {
@@ -1259,7 +1397,10 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
         ));
     }
     let prompt = a.prompt.trim();
-    if prompt.is_empty() && (a.runs_claude() || a.track.is_none()) {
+    if prompt.is_empty()
+        && (a.runs_claude() || a.track.is_none())
+        && !(a.briefing.is_some() && !a.briefing_needs_claude())
+    {
         return Err(invalid_at(
             "prompt",
             "Write the instructions for the automation.",
@@ -1512,6 +1653,7 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
     tracked::validate(a)?;
     validate_meaning(a)?;
     super::relevance::validate(a)?;
+    validate_briefing(a)?;
     let channel_flow = !a.read.channels.is_empty()
         || matches!(&a.trigger, Trigger::Event { channel_patterns, .. } if !channel_patterns.is_empty());
     if channel_flow {
@@ -3568,6 +3710,199 @@ mod tests {
         assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].addTask"));
         a.track = Some(track());
         assert!(validate(&a).is_ok());
+    }
+
+    fn section(id: &str, title: &str, source: SectionSource) -> Section {
+        Section {
+            id: id.into(),
+            title: title.into(),
+            source,
+        }
+    }
+    fn briefing_flow(sections: Vec<Section>) -> Automation {
+        let mut a = schedule(&[1, 2, 3, 4, 5], "08:00");
+        a.prompt = String::new();
+        a.briefing = Some(Briefing { sections });
+        a
+    }
+    fn needs_reply_section() -> Section {
+        section(
+            "s1",
+            "Needs reply",
+            SectionSource::Read {
+                read: BriefRead::NeedsReply,
+            },
+        )
+    }
+
+    #[test]
+    fn briefing_section_limits_name_field() {
+        let mut a = briefing_flow(vec![needs_reply_section()]);
+        assert!(validate(&a).is_ok());
+        a.briefing = Some(Briefing { sections: vec![] });
+        assert_eq!(flag_field(&a).as_deref(), Some("briefing.sections"));
+        let many = (0..11)
+            .map(|i| {
+                section(
+                    &format!("s{i}"),
+                    "T",
+                    SectionSource::Read {
+                        read: BriefRead::Fyi,
+                    },
+                )
+            })
+            .collect();
+        a.briefing = Some(Briefing { sections: many });
+        assert_eq!(flag_field(&a).as_deref(), Some("briefing.sections"));
+        for title in ["", &"x".repeat(61)] {
+            a.briefing = Some(Briefing {
+                sections: vec![section(
+                    "s1",
+                    title,
+                    SectionSource::Read {
+                        read: BriefRead::Fyi,
+                    },
+                )],
+            });
+            assert_eq!(
+                flag_field(&a).as_deref(),
+                Some("briefing.sections[0].title")
+            );
+        }
+        a.briefing = Some(Briefing {
+            sections: vec![
+                needs_reply_section(),
+                section(
+                    "s1",
+                    "Again",
+                    SectionSource::Read {
+                        read: BriefRead::Fyi,
+                    },
+                ),
+            ],
+        });
+        assert_eq!(flag_field(&a).as_deref(), Some("briefing.sections[1].id"));
+    }
+
+    #[test]
+    fn briefing_rejects_other_reads() {
+        let mut a = briefing_flow(vec![needs_reply_section()]);
+        a.read.calendar_today = true;
+        assert_eq!(flag_field(&a).as_deref(), Some("read.calendar"));
+        a.read.calendar_today = false;
+        a.read.chats = vec!["19:chat".into()];
+        a.read.channels = vec!["t:c".into()];
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn briefing_needs_a_schedule_trigger() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.briefing = Some(Briefing {
+            sections: vec![needs_reply_section()],
+        });
+        assert_eq!(flag_field(&a).as_deref(), Some("briefing"));
+    }
+
+    #[test]
+    fn briefing_without_chats_saves_without_prompt() {
+        let mut a = briefing_flow(vec![
+            needs_reply_section(),
+            section(
+                "s2",
+                "Budget",
+                SectionSource::Flow {
+                    flow: "auto-1".into(),
+                },
+            ),
+        ]);
+        assert!(!a.briefing_needs_claude());
+        assert!(validate(&a).is_ok());
+        a.briefing.as_mut().unwrap().sections.push(section(
+            "s3",
+            "Group chats",
+            SectionSource::Read {
+                read: BriefRead::Chats,
+            },
+        ));
+        assert!(a.briefing_needs_claude());
+        assert_eq!(flag_field(&a).as_deref(), Some("prompt"));
+        a.prompt = "Summarise the chats.".into();
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn briefing_flow_id_shape_only() {
+        let mut a = briefing_flow(vec![section(
+            "s1",
+            "Gone",
+            SectionSource::Flow {
+                flow: "never-saved".into(),
+            },
+        )]);
+        assert!(validate(&a).is_ok());
+        a.briefing.as_mut().unwrap().sections[0].source = SectionSource::Flow {
+            flow: "bad id!".into(),
+        };
+        assert_eq!(
+            flag_field(&a).as_deref(),
+            Some("briefing.sections[0].source")
+        );
+    }
+
+    #[test]
+    fn briefing_does_not_change_runs_claude_and_serializes_only_when_set() {
+        let a = briefing_flow(vec![needs_reply_section()]);
+        assert!(a.runs_claude()); // today delivery
+        let plain = schedule(&[1], "09:00");
+        assert!(serde_json::to_value(&plain)
+            .unwrap()
+            .get("briefing")
+            .is_none());
+        let v = serde_json::to_value(&a).unwrap();
+        assert_eq!(
+            v["briefing"]["sections"][0]["source"],
+            serde_json::json!({"read": "needsReply"})
+        );
+        let back: Automation = serde_json::from_value(v).unwrap();
+        assert_eq!(back, a);
+        let f: SectionSource = serde_json::from_value(serde_json::json!({"flow": "x"})).unwrap();
+        assert_eq!(f, SectionSource::Flow { flow: "x".into() });
+    }
+
+    #[test]
+    fn contract_fixtures_match_the_briefing_shape() {
+        let mut a = briefing_flow(vec![
+            section(
+                "s0",
+                "Critical",
+                SectionSource::Flow {
+                    flow: "auto-budget".into(),
+                },
+            ),
+            needs_reply_section(),
+            section(
+                "s3",
+                "Tasks due",
+                SectionSource::Read {
+                    read: BriefRead::TasksDue,
+                },
+            ),
+            section(
+                "s4",
+                "FYI",
+                SectionSource::Read {
+                    read: BriefRead::Fyi,
+                },
+            ),
+        ]);
+        a.id = "auto-briefing".into();
+        a.name = "Morning briefing".into();
+        validate(&a).unwrap();
+        crate::plugins::testkit::contract_fixture(
+            "automation-briefing.json",
+            &serde_json::json!({"automation": {"data": serde_json::to_value(&a).unwrap()}}),
+        );
     }
 
     #[test]
