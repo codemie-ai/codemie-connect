@@ -3021,6 +3021,9 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 .ws-mtg-spk-item .ws-mtg-unknown .ws-icon{width:11px;height:11px}
 .ws-mtg-spk.ws-mtg-on{color:var(--ws-text);border-color:var(--ws-accent);background:color-mix(in srgb,var(--ws-accent) 12%,var(--ws-card))}
 .ws-mtg-tr-info{font-size:12px;padding:0 4px}
+.ws-mtg-tr-win{font-size:12px;padding:0 4px;margin:0}
+.ws-mtg-tr-win .ws-link{font-size:12px}
+.ws-mtg-tr-win .ws-link[aria-pressed="true"]{font-weight:600}
 .ws-mtg-lines{padding:6px 0}
 /* A long transcript's chunk (transcript-window.js): its rows, or a box of their height while they wait in its template. */
 .ws-mtg-chunk{display:flex;flex-direction:column;flex:none;min-width:0}

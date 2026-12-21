@@ -65,6 +65,8 @@ function pageOf(s, ctx = {}) {
     s, v, now, zone, items, byId: new Map(items.map(m => [m.id, m])), reads: ctx.reads || (() => ({})), glossary: ctx.glossary || null,
     rules: rulesOf(s), tasksBy: tasksByMeeting(s), callSlots: Array.isArray(ctx.callSlots) ? ctx.callSlots : [],
     knowledge: normalizeKnowledge(ctx.knowledge),
+    // The live box's first line while the person reads up it (live-scroll.js), by meeting.
+    liveFrom: typeof ctx.liveFrom === 'function' ? ctx.liveFrom : () => null,
     // The list as it shows: the Needs you card and the days.
     model: listModel(s, v, { now, zone, items }),
   };

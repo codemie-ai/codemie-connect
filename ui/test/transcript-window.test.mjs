@@ -27,7 +27,7 @@ test('no rows show the empty state', () => {
 test('a long transcript comes as chunks of rows waiting in templates, sized by their guess', () => {
   const many = rows(CHUNK * 2 + 5).map((r, i) => ({ ...r, est: 30 + (i % 3) }));
   const html = linesBox(many, 'mtg-1|best|me:Taylor|deck & plan');
-  assert.match(html, /^<div class="ws-card ws-mtg-lines ws-mtg-lines-win" data-tr-key="mtg-1\|best\|me:Taylor\|deck &amp; plan">/);
+  assert.match(html, /<div class="ws-card ws-mtg-lines ws-mtg-lines-win" data-tr-key="mtg-1\|best\|me:Taylor\|deck &amp; plan">/);
   const found = chunks(html);
   assert.deepEqual(found.map(c => Number(c[1])), [0, 1, 2]);
   // Every row once, in order, each in the chunk of its number.
@@ -106,4 +106,20 @@ test('the live box shows the newest lines and says how many came before', () => 
   assert.doesNotMatch(html, /data-live-n="36"/);
   assert.match(html, /data-live-n="37"[^]*<strong>Taylor Morgan<\/strong>/, 'the first shown line names its speaker');
   assert.doesNotMatch(liveRows(lines.slice(0, 5), 0, 'UTC'), /earlier/);
+});
+
+test('a long transcript offers "Show every line" first, which draws every row with its buttons', () => {
+  const many = rows(CHUNK + 1);
+  const windowed = linesBox(many, 'k', '', { id: 'mtg-1' });
+  const toggle = /<p class="ws-mtg-tr-win ws-muted">([^<]*) <button type="button" class="ws-link" data-action="meeting-transcript-whole" data-id="mtg-1" aria-pressed="(true|false)"[^>]*>Show every line<\/button><\/p>/;
+  assert.ok(windowed.indexOf('ws-mtg-tr-win') < windowed.indexOf('ws-mtg-lines-win'), 'before the lines, so a screen reader and Tab reach it first');
+  assert.equal(toggle.exec(windowed)?.[2], 'false');
+  assert.match(toggle.exec(windowed)?.[1] || '', /drawn as you scroll/);
+  const whole = linesBox(many, 'k', '', { id: 'mtg-1', whole: true });
+  assert.equal(toggle.exec(whole)?.[2], 'true');
+  assert.match(toggle.exec(whole)?.[1] || '', /Every line is drawn/);
+  assert.ok(whole.endsWith(`<div class="ws-card ws-mtg-lines">${many.map(r => r.html).join('')}</div>`), 'every row drawn, none in a template');
+  assert.doesNotMatch(whole, /template|ws-mtg-lines-win/);
+  // A short transcript is drawn whole anyway: no button.
+  assert.doesNotMatch(linesBox(rows(CHUNK), 'k', '', { id: 'mtg-1' }), /meeting-transcript-whole/);
 });

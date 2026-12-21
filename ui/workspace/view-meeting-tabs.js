@@ -595,7 +595,7 @@ export function transcriptTab(p, mc) {
       <div class="ws-mtg-speakers" role="group" aria-label="Filter by speaker"><button type="button" class="ws-mtg-spk${!p.v.speaker ? ' ws-mtg-on' : ''}" data-action="meeting-speaker-filter" data-key="" aria-pressed="${!p.v.speaker}">Everyone</button>${inRow.map(chip).join('')}${more}</div>
     </div>
     <p class="ws-mtg-tr-info ws-muted">${plural(lines.length, 'line')}${minutes ? ` · ${e(durationLabel(minutes))}` : ''} · started ${e(formatTime(base, p.zone))}${mc.imported ? ` · imported from ${e(mc.r.imported)}` : ''}${fixes ? ` · <mark class="ws-mtg-fix">${plural(fixes, 'term')}</mark> spelled by your glossary` : ''}${q ? ` · ${plural(shown.length, 'match', 'matches')}` : ''}</p>
-    ${linesBox(rows, `${m.id}|teams|${p.v.speaker || ''}|${q}`, emptyState({ iconName: 'search', title: 'No lines match', text: 'Try another word or speaker.' }))}
+    ${linesBox(rows, `${m.id}|teams|${p.v.speaker || ''}|${q}`, emptyState({ iconName: 'search', title: 'No lines match', text: 'Try another word or speaker.' }), { id: m.id, whole: p.v.trWhole === m.id })}
   </div>`;
 }
 

@@ -187,7 +187,7 @@ export function recTranscript(p, mc, rec, view) {
       ${speakersBar(p, mc, rec, recLines)}
     </div>
     <p class="ws-mtg-tr-info ws-muted">${info}</p>
-    ${linesBox(rows, `${mc.m.id}|${view}|${p.v.speaker || ''}|${q}`, emptyState({ iconName: 'search', title: 'No lines match', text: 'Try another word or speaker.' }))}`;
+    ${linesBox(rows, `${mc.m.id}|${view}|${p.v.speaker || ''}|${q}`, emptyState({ iconName: 'search', title: 'No lines match', text: 'Try another word or speaker.' }), { id: mc.m.id, whole: p.v.trWhole === mc.m.id })}`;
 }
 
 // ---------------------------------------------------------------- live, while recording
@@ -206,12 +206,18 @@ function liveStatus(p, rec) {
 /** Live lines shown while recording: the newest ones. Each new line redraws the box, and a call of
  *  a few hours has thousands. */
 export const LIVE_SHOWN = 200;
+/** At most this many while the person reads up the box: their lines stay until they are this far back. */
+export const LIVE_KEEP = 600;
 
 /** The live lines as rows of the transcript, oldest first (the newest `LIVE_SHOWN`, under how many
- *  earlier ones there are), or "Listening…" before the first; `since` is the part's start (Unix s). */
-export function liveRows(lines, since, zone) {
+ *  earlier ones there are), or "Listening…" before the first; `since` is the part's start (Unix s).
+ *  `from`: while the person reads up the box, the line `n` it goes on drawing from, so lines
+ *  don't leave the top under them (the newest `LIVE_KEEP` at most). */
+export function liveRows(lines, since, zone, from = null) {
   if (!lines.length) return '<p class="ws-muted ws-hint rec-pad">Listening…</p>';
-  const earlier = Math.max(0, lines.length - LIVE_SHOWN);
+  let earlier = Math.max(0, lines.length - LIVE_SHOWN);
+  const pinned = Number.isFinite(from) ? lines.findIndex(l => l.n >= from) : -1;
+  if (pinned >= 0) earlier = Math.min(earlier, Math.max(pinned, lines.length - LIVE_KEEP));
   const note = earlier ? `<p class="ws-muted ws-hint rec-pad rec-live-earlier">${plural(earlier, 'earlier line')} · all of them are in the transcript made when the call ends</p>` : '';
   let prev = null;
   return note + lines.slice(earlier).map(l => {
@@ -230,7 +236,7 @@ export function liveRows(lines, since, zone) {
 export function livePanel(p, mc, rec) {
   if (!recordingNow(rec)) return '';
   const mode = liveMode(rec.recorder, p.s.settings?.meetings?.recording);
-  const lines = mode === 'after' ? '' : `<div class="ws-card ws-mtg-lines rec-live-lines" data-live-lines="${e(mc.m.id)}" aria-live="polite">${liveRows(rec.liveLines, rec.recorder.since, p.zone)}</div>`;
+  const lines = mode === 'after' ? '' : `<div class="ws-card ws-mtg-lines rec-live-lines" data-live-lines="${e(mc.m.id)}" aria-live="polite">${liveRows(rec.liveLines, rec.recorder.since, p.zone, p.liveFrom?.(mc.m.id) ?? null)}</div>`;
   return `<div class="rec-live">${liveStatus(p, rec)}${lines}</div>`;
 }
 

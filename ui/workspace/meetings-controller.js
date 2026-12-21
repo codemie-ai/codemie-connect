@@ -1213,6 +1213,10 @@ export function createMeetingsController({
         const shown = el.dataset.name || (/^@\d+$/.test(voice) ? `Speaker ${voice.slice(1)}` : voice);
         return toast(`${shown} is ${name}`, 'success');
       }
+      case 'meeting-transcript-whole':
+        // A long transcript drawn whole, or again as the person scrolls.
+        view.trWhole = view.trWhole === id ? '' : id;
+        return render();
       case 'meeting-speaker-filter':
         // A speaker picked from the "+N" list closes the list as they join the row.
         el.closest?.('details.ws-menu')?.removeAttribute('open');

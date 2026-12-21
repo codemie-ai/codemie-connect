@@ -109,6 +109,8 @@ export const newMeetingsView = ({ hidden = null, gapSeen = 0, batchVault = '', r
   editing: null, docView: {}, compareWith: {}, version: {}, tq: '', speaker: '', peopleAll: null,
   // A recorded meeting's transcript source: 'best' (Best of both), 'teams' or 'recording'.
   trSource: '',
+  // The meeting whose long transcript is drawn whole ("Show every line"), else ''.
+  trWhole: '',
   // The Notes tab's Make notes form by meeting id ({templateId, wishes, findTasks, remember}, each
   // only once changed), so a background render shows what was chosen and typed.
   makeForm: {},
@@ -379,9 +381,10 @@ export function meetingItems(s, now = Date.now()) {
       id, ev, rec, title: d.title || r.title || 'Untitled meeting', start, end, ended: Number.isFinite(end) && end <= now,
       // A Teams meeting on now by its calendar times: Check now may find it ended early.
       live: start <= now && !(end <= now) && hasLink(d),
-      // On now: by its calendar times (an all-day, cancelled or declined one isn't), or being
-      // recorded on this computer, a call past its end included. The list shows these first.
-      onNow: recording || (start <= now && now < end && d.allDay !== true && d.cancelled !== true && lower(d.response) !== 'declined'),
+      // On now: by its calendar times while it is still upcoming (not once its transcript is found,
+      // a call that ended early; an all-day, cancelled or declined one isn't), or being recorded
+      // on this computer, a call past its end included. The list shows these first.
+      onNow: recording || (state === 'upcoming' && start <= now && now < end && d.allDay !== true && d.cancelled !== true && lower(d.response) !== 'declined'),
       ...(recording ? { recording: true } : {}),
       online: ev ? isOnline(d) : r.state !== 'offline', state, run,
       // Found or waiting for Teams, but nothing can get it now: why (`signin` while Microsoft

@@ -60,7 +60,7 @@ import { createPluginsController } from './settings-plugins.js';
 import { createRecordingController } from './recording-settings-controller.js';
 import { clockOf, recorderView } from './recorder-model.js';
 import { popLines, chooseBody, CHOOSE_TITLE } from './view-recorder.js';
-import { liveScroll } from './live-scroll.js';
+import { holdAt, liveScroll } from './live-scroll.js';
 import { transcriptWindows } from './transcript-window.js';
 import { morphChildren } from './morph.js';
 import { liveRows } from './view-meeting-sources.js';
@@ -551,7 +551,7 @@ async function render() {
         : state.route === 'automations' ? automations(s, ctx)
           : state.route === 'analytics' ? analyticsView(state.analytics, { ...analyticsUi.viewData(), banners: ctx.banners, profileNames: state.ai.profiles })
           : state.route === 'tasks' ? tasksPage(s, ctx)
-          : state.route === 'meetings' ? meetings(s, { ...ctx, reads: meetingsUi.data, glossary: meetingsUi.glossary(), knowledge: meetingsUi.knowledge(), callSlots: pluginHost?.callSlots() || [] })
+          : state.route === 'meetings' ? meetings(s, { ...ctx, reads: meetingsUi.data, glossary: meetingsUi.glossary(), knowledge: meetingsUi.knowledge(), callSlots: pluginHost?.callSlots() || [], liveFrom: id => liveBoxes.fromOf(id) })
           : state.route === 'plugin' ? pluginPageHtml()
             : state.route === 'boards' ? pluginBoardHtml(s)
               : settings(s, ctx);
@@ -2007,8 +2007,12 @@ function liveHeard(payload) {
   }
   const rec = snap()?.recorder;
   if (lines && rec?.state === 'recording' && rec.meetingId === payload.meetingId) {
-    const html = liveRows(lines, rec.since, snap().settings?.timeZone);
-    for (const el of document.querySelectorAll(`[data-live-lines="${CSS.escape(payload.meetingId)}"]`)) set(el, html);
+    // At the newest line it follows them; read up, the person's line stays where it is.
+    for (const el of document.querySelectorAll(`[data-live-lines="${CSS.escape(payload.meetingId)}"]`)) {
+      const at = liveBoxes.note(el);
+      el.innerHTML = liveRows(lines, rec.since, snap().settings?.timeZone, at === 'end' ? null : at.from);
+      holdAt(el, at);
+    }
   }
 }
 // Back in the window (after allowing a permission in System Settings, say): read the status again.
@@ -3147,6 +3151,8 @@ const followTranscripts = () => {
 };
 document.addEventListener('scroll', followTranscripts, true);
 window.addEventListener('resize', followTranscripts);
+// Tab into a long transcript's last drawn button: the next chunk is drawn, so Tab goes on there.
+document.addEventListener('focusin', ev => transcripts.focused(ev.target));
 // Enter in "What should change?" revises the draft, as its Revise button does.
 document.addEventListener('keydown', ev => {
   if (ev.key !== 'Enter' || ev.isComposing || ev.target?.id !== 'draft-revise') return;

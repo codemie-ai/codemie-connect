@@ -26,17 +26,23 @@ export function rowEstimate(text, same = false, tasks = 0) {
  * The transcript's lines box. `rows` are `{html, est}` in order; `key` names what is drawn (the
  * meeting, the source, the speaker and the search), so heights measured for one view are not
  * used for another; `empty` shows when there are no rows.
+ *
+ * A long one has "Show every line" before it (`id`: the meeting): a screen reader, the keyboard
+ * and select-all reach only what is drawn, so `whole` draws every row with its buttons, slower.
  */
-export function linesBox(rows, key, empty = '') {
+export function linesBox(rows, key, empty = '', { id = '', whole = false } = {}) {
   if (!rows.length) return `<div class="ws-card ws-mtg-lines">${empty}</div>`;
   if (rows.length <= CHUNK) return `<div class="ws-card ws-mtg-lines">${rows.map(r => r.html).join('')}</div>`;
+  // The label stays and `aria-pressed` says the state, so focus stays on the button through the render.
+  const all = `<p class="ws-mtg-tr-win ws-muted">${whole ? 'Every line is drawn, so the page is slower.' : 'A long transcript: its lines are drawn as you scroll.'} <button type="button" class="ws-link" data-action="meeting-transcript-whole" data-id="${e(id)}" aria-pressed="${whole}" title="Draws every line with its buttons, for a screen reader, moving with the keyboard or copying it all">Show every line</button></p>`;
+  if (whole) return `${all}<div class="ws-card ws-mtg-lines">${rows.map(r => r.html).join('')}</div>`;
   let chunks = '';
   for (let k = 0; k * CHUNK < rows.length; k++) {
     const part = rows.slice(k * CHUNK, (k + 1) * CHUNK);
     const est = Math.round(part.reduce((n, r) => n + (Number(r.est) || 0), 0));
     chunks += `<div class="ws-mtg-chunk" data-chunk="${k}" data-est="${est}" style="height:${est}px"><template>${part.map(r => r.html).join('')}</template></div>`;
   }
-  return `<div class="ws-card ws-mtg-lines ws-mtg-lines-win" data-tr-key="${e(key)}">${chunks}</div>`;
+  return `${all}<div class="ws-card ws-mtg-lines ws-mtg-lines-win" data-tr-key="${e(key)}">${chunks}</div>`;
 }
 
 const BOX = '.ws-mtg-lines-win';
@@ -179,6 +185,19 @@ export function transcriptWindows({ margin = 1, keep = 3 } = {}) {
     /** Draws the chunk holding line `id` (an element id), so it can be scrolled to. */
     reveal(root, id) {
       for (const box of root.querySelectorAll(BOX)) change(box, chunksOf(box).filter(c => !filled(c) && holds(c, id)));
+    },
+    /** Focus moved to `target`: in a chunk, the chunks before and after it are drawn too, so Tab
+     *  and Shift+Tab go on through the transcript, not past it (the top row held in place). */
+    focused(target) {
+      const chunk = target?.closest?.('.ws-mtg-chunk');
+      const box = chunk?.parentElement;
+      if (!box?.matches(BOX)) return;
+      const into = [chunk.previousElementSibling, chunk.nextElementSibling].filter(c => c?.classList.contains('ws-mtg-chunk') && !filled(c));
+      if (!into.length) return;
+      const scroller = scrollerOf(box);
+      const anchor = scroller ? anchorOf(box, scroller) : null;
+      change(box, into);
+      if (scroller) hold(box, scroller, anchor);
     },
     /** Takes class `cls` off line `id`, drawn or waiting in its template (a chunk drawn again
      *  would otherwise bring it back). */

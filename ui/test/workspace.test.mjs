@@ -2569,21 +2569,23 @@ test('a Critical tab set to hide when empty stays while it lists acknowledged al
 });
 
 test('a meeting on now that needs you keeps its status in the card; a cancelled one gets no Join', () => {
-  const s = meetingsSnapshot();
+  const s = { ...meetingsSnapshot(), features: ['recording'] };
   const onNow = { start: new Date(MEET_NOW - 10 * 60_000).toISOString(), end: new Date(MEET_NOW + 20 * 60_000).toISOString() };
-  const vendor = s.records.find(r => r.id === 'mtg-vendor' && r.kind === 'event') || s.records.find(r => r.id === 'mtg-vendor');
-  vendor.data = { ...vendor.data, ...onNow };
-  const item = meetingItems(s, MEET_NOW).find(m => m.id === 'mtg-vendor');
-  assert.equal(item.onNow, true);
+  // Still on, but the part recorded so far failed to transcribe: it needs the person.
+  const next = s.records.find(r => r.kind === 'event' && r.id === 'ev-next');
+  next.data = { ...next.data, ...onNow };
+  s.records.push({ id: 'ev-next', kind: 'meeting', connectionId: next.connectionId, workspaceId: 'personal', source: 'graph', revision: 'r', data: { eventId: 'ev-next', title: next.data.title, ...onNow, state: 'upcoming', recordings: [{ stamp: '2026-11-18_151000', start: 1, end: 2, state: 'failed', error: { code: 'speech_failed', message: 'No.' } }] } });
+  const item = meetingItems(s, MEET_NOW).find(m => m.id === 'ev-next');
+  assert.deepEqual([item.state, item.recWait, item.onNow], ['upcoming', 'failed', true]);
   const html = meetings(s, meetingsCtx({ selected: 'mtg-parnell' }));
   const card = html.match(/<section class="ws-mtg-needs"[^]*?<\/section>/)?.[0] || '';
-  const row = rowOf(card, 'mtg-vendor');
-  assert.ok(row, 'still in Needs you');
+  const row = rowOf(card, 'ev-next');
+  assert.ok(row, 'in Needs you');
   assert.doesNotMatch(row, /ws-mtg-now|ws-mtg-now-tag/, 'not drawn as a Now row there');
-  assert.match(row, /Couldn’t get the transcript|Couldn't get the transcript|ws-tone-/, 'its reason stays');
-  assert.doesNotMatch(html.match(/<section class="ws-mtg-now-group"[^]*?<\/section>/)?.[0] || '', /data-id="mtg-vendor"/, 'and only there');
+  assert.match(row, /failed/i, 'its reason stays');
+  assert.doesNotMatch(html.match(/<section class="ws-mtg-now-group"[^]*?<\/section>/)?.[0] || '', /data-id="ev-next"/, 'and only there');
+  s.records.pop();
   // A cancelled Teams meeting in its slot that has a record (so it is listed): not on now, no Join.
-  const next = s.records.find(r => r.kind === 'event' && r.id === 'ev-next');
   next.data = { ...next.data, ...onNow, cancelled: true };
   s.records.push({ id: 'ev-next', kind: 'meeting', connectionId: next.connectionId, workspaceId: 'personal', source: 'graph', revision: 'r', data: { eventId: 'ev-next', title: next.data.title, ...onNow, state: 'upcoming' } });
   const cancelled = meetingItems(s, MEET_NOW).find(m => m.id === 'ev-next');
@@ -2732,4 +2734,20 @@ test('done_foot_counts_connects_own_done_tasks_and_a_synced_task_opens_by_its_ke
   s.taskProvider.tasks.push({ id: 'p-new', text: 'Synced', status: 'todo', key: 'rec-1', updatedAt: 7 });
   const drawer = tasksPage(s, { state: { tasks: { ...newTasksView(), drawer: 'rec-1' } }, now: PROV_NOW, banners: '' });
   assert.match(drawer, /<aside class="ws-task-drawer"[\s\S]*>Synced<\/textarea>/);
+});
+
+test('a Teams meeting whose transcript is saved before its calendar end is not on now: no Now row, chip or Join', () => {
+  const s = meetingsSnapshot();
+  const onNow = { start: new Date(MEET_NOW - 10 * 60_000).toISOString(), end: new Date(MEET_NOW + 20 * 60_000).toISOString() };
+  const next = s.records.find(r => r.kind === 'event' && r.id === 'ev-next');
+  next.data = { ...next.data, ...onNow };
+  assert.equal(meetingItems(s, MEET_NOW).find(m => m.id === 'ev-next').onNow, true, 'on now while upcoming');
+  // The call ended early and Connect saved its transcript.
+  s.records.push({ id: 'ev-next', kind: 'meeting', connectionId: next.connectionId, workspaceId: 'personal', source: 'graph', revision: 'r', data: { eventId: 'ev-next', title: next.data.title, ...onNow, state: 'available' } });
+  const m = meetingItems(s, MEET_NOW).find(x => x.id === 'ev-next');
+  assert.deepEqual([m.state, m.onNow], ['available', false]);
+  const html = meetings(s, meetingsCtx({ selected: 'ev-next' }));
+  assert.doesNotMatch(html.match(/<section class="ws-mtg-now-group"[^]*?<\/section>/)?.[0] || '', /data-id="ev-next"/);
+  assert.doesNotMatch(rowOf(html, 'ev-next'), /ws-mtg-now/);
+  assert.doesNotMatch(detailOf(html), /data-action="join"|ws-live-chip/);
 });
