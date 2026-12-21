@@ -69,8 +69,7 @@ export function collapseChats(messages) {
  * per Teams chat. A chat with a critical message is represented by that message, never hidden
  * behind a newer reply in the same chat.
  */
-export function attentionMessages(s) {
-  const all = visibleMessages(s);
+export function attentionMessages(s, all = visibleMessages(s)) {
   const critical = collapseChats(all.filter(m => m.data.lane === 'critical' && !m.data.acknowledgedAt)).items;
   const taken = new Set(critical.map(messageKey));
   const replies = collapseChats(all.filter(m => m.data.lane === 'reply' && !taken.has(messageKey(m)))).items;
@@ -79,10 +78,11 @@ export function attentionMessages(s) {
 
 /**
  * The Inbox "needs you" count, split by lane: the rows `attentionMessages` lists, counted as
- * critical (a conversation with an unacknowledged critical message) or needs reply.
+ * critical (a conversation with an unacknowledged critical message) or needs reply. `messages`
+ * defaults to the unfiltered visible messages; the Inbox tabs pass their filtered list.
  */
-export function attentionSplit(s) {
-  const rows = attentionMessages(s);
+export function attentionSplit(s, messages = visibleMessages(s)) {
+  const rows = attentionMessages(s, messages);
   const critical = rows.filter(m => m.data.lane === 'critical').length;
   return { critical, reply: rows.length - critical, total: rows.length };
 }

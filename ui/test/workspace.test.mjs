@@ -1213,10 +1213,41 @@ test('Mark all as done shows the tab badge count on Needs reply, Waiting, FYI an
     assert.match(html, new RegExp(`class="ws-inbox-bulk"[^]*?<strong>${n}</strong> conversations?<`), `${lane} bar count`);
     assert.match(html, /class="ws-inbox-bulk"[^]*?data-action="inbox-mark-all"[^>]*>[^]*?Mark all as done</, lane);
   }
-  // "Show archived" lists archived rows: N follows the badge there too.
+  // "Show archived" lists archived rows: N follows the rows, the counted tab reads "x of y".
   const archived = listOf(s, { lane: 'reply', showArchived: true });
-  assert.equal(badgeOf(archived, 'reply'), 1);
+  assert.match(archived, /data-lane="reply"[^>]*>Needs reply<span class="ws-count">1 of 4<\/span>/);
   assert.match(archived, /<strong>1<\/strong> conversation</);
+});
+
+/** A tab's label and count as drawn: `[class, text]`. */
+const tabOf = (html, lane) => {
+  const m = html.match(new RegExp(`<button type="button" role="tab" data-action="lane" data-lane="${lane}"[^>]*class="([^"]*)"[^>]*>[^<]*(?:<span class="ws-count">([^<]*)</span>)?</button>`));
+  return m ? [m[1], m[2] || ''] : null;
+};
+
+test('Critical and Needs reply tabs show the attention split, carry a counted mark and a legend', () => {
+  const s = markAllSnapshot();
+  const html = listOf(s, { lane: 'reply' });
+  const split = attentionSplit(s);
+  assert.deepEqual([split.critical, split.reply], [1, 4]);
+  assert.deepEqual(tabOf(html, 'critical'), ['ws-lane ws-lane-critical ws-tab-counted', '1']);
+  assert.deepEqual(tabOf(html, 'reply'), ['ws-lane ws-lane-reply ws-tab-counted', '4']);
+  for (const lane of ['waiting', 'fyi', 'low']) assert.doesNotMatch(tabOf(html, lane)[0], /ws-tab-counted/, lane);
+  assert.doesNotMatch(html, /data-lane="decisions"[^>]*ws-tab-counted/);
+  assert.match(html, /<p class="ws-lanes-legend">[^]*?Inbox badge and the menu bar[^]*?counts once, under Critical[^]*?Seen Critical items stay listed but are not counted/);
+});
+
+test('under a filter the counted tabs read "x of y", filtered of unfiltered', () => {
+  const s = markAllSnapshot();
+  const tabs = state => ['critical', 'reply'].map(lane => tabOf(listOf(s, { lane: 'fyi', ...state }), lane)[1]);
+  assert.deepEqual(tabs({ channel: 'mail' }), ['1 of 1', '3 of 4'], 'Outlook');
+  assert.deepEqual(tabs({ channel: 'chat' }), ['0 of 1', '1 of 4'], 'Teams');
+  assert.deepEqual(tabs({ search: 'budget' }), ['0 of 1', '1 of 4'], 'search');
+  assert.deepEqual(tabs({ showSnoozed: true }), ['1 of 1', '5 of 4'], 'Include snoozed');
+  assert.deepEqual(tabs({ showArchived: true }), ['0 of 1', '1 of 4'], 'Show archived');
+  assert.deepEqual(tabs({}), ['1', '4'], 'no filter: one number');
+  // The uncounted tabs keep their row counts.
+  assert.equal(tabOf(listOf(s, { lane: 'fyi', channel: 'mail' }), 'fyi')[1], '1');
 });
 
 test('The bulk bar puts primary actions on the bar and every action in its ⋯ menu, by group', () => {

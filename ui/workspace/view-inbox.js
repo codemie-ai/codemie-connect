@@ -5,7 +5,7 @@ import { normalizeDock } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import { icon, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, badge, button, emptyState, segmented, checkbox, select, textArea } from './ui.js';
-import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable } from './selectors.js';
+import { LANES, laneLabel, attentionSplit, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable } from './selectors.js';
 import { formatDateTime, relativeAge } from './format.js';
 import { listTitle } from './view-today.js';
 import { decisionCount } from './updates-model.js';
@@ -145,9 +145,10 @@ export function inboxSections(s, ctx) {
   // Updates (updates-model.js) lead Decisions; a quiet one ("updated") is shown, not counted.
   const updates = ctx.updates?.items || [];
   const rows = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length + decisionCount(updates) : collapseChats(inLane(base, key)).items.length]));
-  // The Critical badge counts only unacknowledged alerts, the same rule as the Inbox badge and the
-  // menu bar; hiding an empty tab and the bulk bar go by the rows the list holds.
-  const counts = { ...rows, critical: collapseChats(inLane(base, 'critical').filter(m => !m.data.acknowledgedAt)).items.length };
+  // Critical and Needs reply are counted: they show the attention split, the same rule as the
+  // Inbox badge and the menu bar, as "x of y" (filtered of unfiltered) under a filter. Hiding an
+  // empty tab and the bulk bar go by the rows the list holds.
+  const counts = { ...rows, ...countedBadges(s, state, base) };
   const collapsed = collapseChats(state.lane === 'decisions' ? [] : inLane(base, state.lane));
   const bulk = bulkBar(state.lane, rows[state.lane]);
   const items = collapsed.items;
@@ -179,9 +180,10 @@ export function inboxSections(s, ctx) {
         </div>
         <div class="ws-lanes-strip">
           <button type="button" class="ws-lanes-edge ws-lanes-prev" data-action="lanes-scroll" data-dir="-1" aria-label="Earlier lanes" tabindex="-1">${icon('chevron-left')}</button>
-          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${visibleLanes(state.lanePrefs, rows, state.lane).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}">${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
+          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${visibleLanes(state.lanePrefs, rows, state.lane).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}${COUNTED.includes(key) ? ' ws-tab-counted' : ''}"${COUNTED.includes(key) ? ` title="${COUNTED_TITLE}"` : ''}>${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
           <button type="button" class="ws-lanes-edge ws-lanes-next" data-action="lanes-scroll" data-dir="1" aria-label="More lanes" tabindex="-1">${icon('chevron-right')}</button>
         </div>
+        <p class="ws-lanes-legend"><span class="ws-counted-mark" aria-hidden="true"></span>${COUNTED_LEGEND}</p>
       </header>
       ${bulk}
       ${banners}
@@ -189,6 +191,21 @@ export function inboxSections(s, ctx) {
     </div>`,
     'inbox-reader': `<section class="ws-reader" aria-label="Reading pane">${selected ? reader(s, selected, zone, state) : readerEmpty(state, items.length)}</section>`,
   };
+}
+
+/** The tabs the Inbox badge and the menu bar count. */
+const COUNTED = ['critical', 'reply'];
+const COUNTED_TITLE = 'Counted in the Inbox badge and the menu bar';
+const COUNTED_LEGEND = 'Marked tabs make up the Inbox badge and the menu bar. A conversation in both counts once, under Critical. Seen Critical items stay listed but are not counted.';
+
+/** The counted tabs' badges: the attention split of the list's messages, written "x of y" (of the
+ *  unfiltered split) when a filter is on or the two differ; 0 when both are 0. */
+function countedBadges(s, state, filtered) {
+  const x = attentionSplit(s, filtered);
+  const y = attentionSplit(s);
+  const filtering = state.channel !== 'all' || !!state.search.trim() || !!state.showArchived || !!state.showSnoozed;
+  const badge = lane => (filtering || x[lane] !== y[lane]) && (x[lane] || y[lane]) ? `${x[lane]} of ${y[lane]}` : x[lane];
+  return { critical: badge('critical'), reply: badge('reply') };
 }
 
 function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
