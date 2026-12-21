@@ -48,6 +48,23 @@ pub struct ReadPost {
 }
 
 impl ReadPost {
+    /// The key the Inbox gives this post's thread, as the tracking pass keys it for a post that
+    /// never synced.
+    fn conversation_key(&self) -> String {
+        let source = inbox_source(&self.conversation);
+        let thread = self.thread.clone().unwrap_or_else(|| source.clone());
+        prompts::conversation_key(&crate::workspace::models::Record {
+            id: self.id.clone(),
+            kind: "message".into(),
+            connection_id: None,
+            workspace_id: None,
+            source,
+            revision: String::new(),
+            updated_at: 0,
+            data: serde_json::json!({"channel": "chat", "conversationId": thread}),
+        })
+    }
+
     /// What the Inbox and the coverage key a chat or channel message by.
     pub fn source_key(&self) -> String {
         coverage::chat_message_key(&self.conversation, &self.id)
@@ -75,6 +92,9 @@ pub struct Kept {
     pub reason: String,
     pub needs_answer: bool,
     pub links: Vec<KeptLink>,
+    /// The Inbox key of the post's thread (`prompts::conversation_key`); absent on old runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_key: Option<String>,
     /// The conversation's name, for the digest; not stored.
     #[serde(skip)]
     pub label: String,
@@ -248,10 +268,29 @@ pub fn validate_kept(raw: &Value, input: &[ReadPost]) -> (Vec<Kept>, bool) {
             reason: prompts::sanitize_line(entry["reason"].as_str().unwrap_or(""), REASON_CHARS),
             needs_answer: entry["needsAnswer"] == Value::Bool(true),
             links,
+            conversation_key: Some(post.conversation_key()),
             label: post.label.clone(),
         });
     }
     (kept, cut)
+}
+
+/// One kept post as a digest item: its reason, and " · needs an answer" when it does.
+pub fn kept_line(k: &Kept) -> Block {
+    let text = |t: &str| Inline {
+        text: t.to_string(),
+        bold: false,
+        italic: false,
+        href: None,
+    };
+    let mut inlines = vec![text(&k.reason)];
+    if k.needs_answer {
+        inlines.push(text(" · needs an answer"));
+    }
+    Block {
+        kind: BlockKind::Item,
+        inlines,
+    }
 }
 
 /// The digest of `kept`, rendered by Connect: the links first (title, preview, the address
@@ -311,13 +350,7 @@ pub fn render_digest(kept: &[Kept], cut: bool) -> Vec<Block> {
             l => l,
         };
         out.push(block(BlockKind::Heading, vec![text(label)]));
-        for k in posts {
-            let mut inlines = vec![text(&k.reason)];
-            if k.needs_answer {
-                inlines.push(text(" · needs an answer"));
-            }
-            out.push(block(BlockKind::Item, inlines));
-        }
+        out.extend(posts.into_iter().map(kept_line));
     }
     out
 }
@@ -863,6 +896,7 @@ mod tests {
                     title: "Bench run".into(),
                     preview: "Numbers".into(),
                 }],
+                conversation_key: None,
                 label: "LLM chat".into(),
             },
             Kept {
@@ -871,6 +905,7 @@ mod tests {
                 reason: "Asks which model to use".into(),
                 needs_answer: true,
                 links: Vec::new(),
+                conversation_key: None,
                 label: "Core · #ops".into(),
             },
             Kept {
@@ -879,6 +914,7 @@ mod tests {
                 reason: "A release date".into(),
                 needs_answer: false,
                 links: Vec::new(),
+                conversation_key: None,
                 label: "LLM chat".into(),
             },
         ];
@@ -927,6 +963,104 @@ mod tests {
     }
 
     #[test]
+    fn validate_kept_writes_thread_key() {
+        let mut posts = read_posts(&reads());
+        posts[0].conversation = "channel:team-1:chan-9".into();
+        posts[0].thread = Some("channel:team-1:chan-9:root-42".into());
+        let raw = json!({"kept": [
+            {"id": "p1", "reason": "r", "needsAnswer": true, "links": []},
+            {"id": "p2", "reason": "r", "needsAnswer": false, "links": []},
+        ]});
+        let (kept, _) = validate_kept(&raw, &posts);
+        assert_eq!(
+            kept[0].conversation_key.as_deref(),
+            Some("chat:channel:team-1:chan-9:root-42")
+        );
+        assert_eq!(
+            kept[1].conversation_key.as_deref(),
+            Some("chat:chat:19:llm@thread.v2")
+        );
+    }
+
+    #[test]
+    fn old_kept_without_key_round_trips() {
+        let old = json!({"sourceKey": "chat-message:c:m", "conversation": "c", "reason": "r",
+            "needsAnswer": false, "links": []});
+        let k: Kept = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(k.conversation_key, None);
+        assert_eq!(serde_json::to_value(&k).unwrap(), old);
+        let keyed = Kept {
+            conversation_key: Some("chat:c".into()),
+            ..k
+        };
+        assert_eq!(
+            serde_json::to_value(&keyed).unwrap()["conversationKey"],
+            "chat:c"
+        );
+    }
+
+    #[test]
+    fn kept_line_is_the_digest_item() {
+        let k = Kept {
+            reason: "Asks".into(),
+            needs_answer: true,
+            ..Kept::default()
+        };
+        let b = kept_line(&k);
+        assert_eq!(b.kind, BlockKind::Item);
+        assert_eq!(
+            b.inlines
+                .iter()
+                .map(|i| i.text.as_str())
+                .collect::<String>(),
+            "Asks · needs an answer"
+        );
+    }
+
+    /// The digest's blocks as they were before `kept_line` existed: the refactor must not move them.
+    #[test]
+    fn render_digest_output_unchanged() {
+        let kept = vec![
+            Kept {
+                source_key: "chat-message:19:llm@thread.v2:m1".into(),
+                conversation: "19:llm@thread.v2".into(),
+                reason: "A new benchmark".into(),
+                links: vec![KeptLink {
+                    url: "https://bench.example/run".into(),
+                    title: "Bench run".into(),
+                    preview: "Numbers".into(),
+                }],
+                label: "LLM chat".into(),
+                ..Kept::default()
+            },
+            Kept {
+                source_key: "chat-message:channel:team:ops:m3".into(),
+                conversation: "channel:team:ops".into(),
+                reason: "Asks which model to use".into(),
+                needs_answer: true,
+                ..Kept::default()
+            },
+        ];
+        assert_eq!(
+            serde_json::to_value(render_digest(&kept, true)).unwrap(),
+            json!([
+                {"type": "heading", "inlines": [{"text": "Links"}]},
+                {"type": "item", "inlines": [
+                    {"text": "Bench run", "bold": true, "href": "https://bench.example/run"},
+                    {"text": " — Numbers"},
+                    {"text": "\nhttps://bench.example/run"}]},
+                {"type": "paragraph", "inlines": [{"text":
+                    "Showing at most 50 posts and 30 links: the run kept more than fit."}]},
+                {"type": "heading", "inlines": [{"text": "LLM chat"}]},
+                {"type": "item", "inlines": [{"text": "A new benchmark"}]},
+                {"type": "heading", "inlines": [{"text": "Teams channel"}]},
+                {"type": "item", "inlines": [
+                    {"text": "Asks which model to use"}, {"text": " · needs an answer"}]},
+            ])
+        );
+    }
+
+    #[test]
     fn kept_serializes_in_the_spec_shape() {
         let k = Kept {
             source_key: "chat-message:c:m".into(),
@@ -938,6 +1072,7 @@ mod tests {
                 title: "t".into(),
                 preview: "p".into(),
             }],
+            conversation_key: None,
             label: "hidden".into(),
         };
         assert_eq!(

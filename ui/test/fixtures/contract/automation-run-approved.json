@@ -5,6 +5,16 @@
     "automationId": "f1",
     "automationName": "Budget requests",
     "conversationKey": "k1",
+    "kept": [
+      {
+        "conversation": "channel:t-1:c-1",
+        "conversationKey": "chat:channel:t-1:c-1:root-9",
+        "links": [],
+        "needsAnswer": true,
+        "reason": "Asks for a budget",
+        "sourceKey": "chat-message:channel:t-1:c-1:m1"
+      }
+    ],
     "outcomeId": "approve",
     "outcomeReason": "why",
     "replySentAt": 1795000490,

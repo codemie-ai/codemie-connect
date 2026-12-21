@@ -9420,9 +9420,19 @@ mod tests {
             "{chat}"
         );
 
+        // Each kept post carries its thread's Inbox key; the old-shape fixture below is the run
+        // without it (the new shape is `automation-run-approved.json`).
+        let mut stored = run.data["kept"].clone();
+        for k in stored.as_array_mut().unwrap() {
+            assert_eq!(
+                k["conversationKey"],
+                format!("chat:chat:{LLM_CHAT}").as_str()
+            );
+            k.as_object_mut().unwrap().remove("conversationKey");
+        }
         // Only the posts and links the run read are stored, once, on the run.
         assert_eq!(
-            run.data["kept"],
+            stored,
             json!([
                 {"sourceKey": format!("chat-message:{LLM_CHAT}:a2"), "conversation": LLM_CHAT,
                  "reason": "A new model release", "needsAnswer": false, "links": [
@@ -9451,6 +9461,7 @@ mod tests {
         v["revision"] = "rev-1".into();
         v["updatedAt"] = 1_795_000_500.into();
         v["data"]["durationMs"] = 900.into();
+        v["data"]["kept"] = stored;
         crate::plugins::testkit::contract_fixture("automation-run-kept.json", &v);
     }
 

@@ -398,7 +398,11 @@ mod tests {
             "run-1",
             1_795_000_480,
             json!({"approvalId": "approval-1", "replySentAt": 1_795_000_490,
-                "automationName": "Budget requests", "outcomeId": "approve"}),
+                "automationName": "Budget requests", "outcomeId": "approve",
+                "kept": [{"sourceKey": "chat-message:channel:t-1:c-1:m1",
+                    "conversation": "channel:t-1:c-1", "reason": "Asks for a budget",
+                    "needsAnswer": true, "links": [],
+                    "conversationKey": "chat:channel:t-1:c-1:root-9"}]}),
         );
         r.revision = "rev-1".into();
         r.updated_at = 1_795_000_500;
