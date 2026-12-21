@@ -525,6 +525,57 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.waitForSelector('#meeting-line-5.ws-mtg-focus');
       });
 
+      await check(`${tag}: a long transcript draws only the lines near the view`, async () => {
+        const pane = '.ws-mtg-detail[data-panel="transcript"]';
+        /** The drawn line at the top of the transcript's view, and how far below the top it is. */
+        const topLine = () => page.evaluate(p => {
+          const d = document.querySelector(p);
+          const top = d.getBoundingClientRect().top;
+          const r = [...d.querySelectorAll('.ws-mtg-chunk[data-filled] > .ws-mtg-line')].find(x => x.getBoundingClientRect().bottom > top);
+          return r ? { id: r.id, at: Math.round(r.getBoundingClientRect().top - top) } : null;
+        }, pane);
+        const drawn = () => page.locator(`${pane} .ws-mtg-line`).count();
+        await page.evaluate(() => window.__longTranscript('mtg-parnell', 3000));
+        try {
+          await select(page, 'mtg-parnell', 'all', 'transcript');
+          await page.waitForSelector(`${pane} .ws-mtg-lines-win .ws-mtg-chunk[data-filled] #meeting-line-0`);
+          assert(/3000 lines/.test(await page.locator(`${pane} .ws-mtg-tr-info`).innerText()), 'every line is counted');
+          assert(await drawn() <= 300, `lines drawn at the top: ${await drawn()}`);
+          // The middle: the line at the top of the view stays there through a page render.
+          await page.evaluate(p => { const d = document.querySelector(p); d.scrollTop = d.scrollHeight / 2; }, pane);
+          await page.waitForFunction(p => { const d = document.querySelector(p); const top = d.getBoundingClientRect().top; return [...d.querySelectorAll('.ws-mtg-chunk[data-filled] > .ws-mtg-line')].some(x => x.getBoundingClientRect().bottom > top && x.getBoundingClientRect().top < top + d.clientHeight); }, pane);
+          const before = await topLine();
+          await page.evaluate(p => {
+            document.querySelector(`${p} .ws-mtg-lines-win`).dataset.old = '1';
+            // Everyone again: a render with the same lines, clicked without scrolling to the button.
+            document.querySelector(`${p} .ws-mtg-spk[data-action="meeting-speaker-filter"][data-key=""]`).click();
+          }, pane);
+          await page.waitForFunction(p => document.querySelector(`${p} .ws-mtg-lines-win`) && !document.querySelector(`${p} .ws-mtg-lines-win[data-old]`), pane);
+          const after = await topLine();
+          assert(before && after && before.id === after.id && Math.abs(before.at - after.at) <= 1, `the top line moved: ${JSON.stringify({ before, after })}`);
+          assert(await drawn() <= 300, `lines drawn in the middle: ${await drawn()}`);
+          // A line far down that a task quotes: drawn, in view and marked.
+          await page.evaluate(() => {
+            const go = Object.assign(document.createElement('button'), { type: 'button' });
+            Object.assign(go.dataset, { action: 'meeting-goto-line', id: 'mtg-parnell', line: '2500' });
+            document.getElementById('workspace-app').append(go);
+            go.click();
+            go.remove();
+          });
+          await page.waitForSelector(`${pane} #meeting-line-2500.ws-mtg-focus`);
+          const seen = await page.evaluate(p => { const r = document.getElementById('meeting-line-2500').getBoundingClientRect(); const v = document.querySelector(p).getBoundingClientRect(); return r.top >= v.top && r.bottom <= v.bottom; }, pane);
+          assert(seen, 'the quoted line is in view');
+          // The end: the last line shows, and still only a few chunks are drawn.
+          await page.waitForFunction(p => { const d = document.querySelector(p); d.scrollTop = d.scrollHeight; return !!document.getElementById('meeting-line-2999'); }, pane, { polling: 100, timeout: 10_000 });
+          assert(await drawn() <= 300, `lines drawn at the end: ${await drawn()}`);
+          await noOverflow(page, 'long transcript');
+          await shot(page, `${tag}-meetings-long-transcript`);
+        } finally {
+          await page.evaluate(() => window.__longTranscript('mtg-parnell', 0));
+          await settled(page);
+        }
+      });
+
       await check(`${tag}: ↑/↓ move through the list`, async () => {
         await select(page, 'mtg-parnell', 'all');
         await page.focus(`${row('mtg-parnell')}`);

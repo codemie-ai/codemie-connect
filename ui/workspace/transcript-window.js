@@ -130,11 +130,14 @@ export function transcriptWindows({ margin = 1, keep = 3 } = {}) {
       const far = view.height * keep;
       const into = [];
       const out = [];
+      // A chunk holding keyboard focus or a selection stays drawn, so neither is lost.
+      const sel = getSelection();
+      const kept = [document.activeElement, ...(sel && !sel.isCollapsed ? [sel.anchorNode, sel.focusNode] : [])].filter(Boolean);
       for (const chunk of chunksOf(box)) {
         const r = chunk.getBoundingClientRect();
         if (r.bottom > view.top - near && r.top < view.bottom + near) {
           if (!filled(chunk)) into.push(chunk);
-        } else if ((r.bottom < view.top - far || r.top > view.bottom + far) && filled(chunk)) {
+        } else if ((r.bottom < view.top - far || r.top > view.bottom + far) && filled(chunk) && !kept.some(n => chunk.contains(n))) {
           out.push(chunk);
         }
       }
@@ -176,6 +179,12 @@ export function transcriptWindows({ margin = 1, keep = 3 } = {}) {
     /** Draws the chunk holding line `id` (an element id), so it can be scrolled to. */
     reveal(root, id) {
       for (const box of root.querySelectorAll(BOX)) change(box, chunksOf(box).filter(c => !filled(c) && holds(c, id)));
+    },
+    /** Takes class `cls` off line `id`, drawn or waiting in its template (a chunk drawn again
+     *  would otherwise bring it back). */
+    unmark(root, id, cls) {
+      root.querySelector(`#${CSS.escape(id)}`)?.classList.remove(cls);
+      for (const tpl of root.querySelectorAll(`${BOX} > .ws-mtg-chunk > template`)) tpl.content.querySelector(`#${CSS.escape(id)}`)?.classList.remove(cls);
     },
     /** Something scrolled (or the window resized): the transcripts in `root` follow. */
     scrolled(root) {

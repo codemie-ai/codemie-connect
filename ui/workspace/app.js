@@ -635,7 +635,7 @@ function showFocusLine() {
   clearTimeout(focusLineTimer);
   focusLineTimer = setTimeout(() => {
     if (state.meetings.focusLine === line) state.meetings.focusLine = null;
-    document.getElementById(`meeting-line-${line}`)?.classList.remove('ws-mtg-focus');
+    transcripts.unmark(root, `meeting-line-${line}`, 'ws-mtg-focus');
   }, 2600);
 }
 
