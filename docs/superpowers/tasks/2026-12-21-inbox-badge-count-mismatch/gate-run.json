@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "branch": "feat/inbox-attention-count",
+  "head": "52d195680a83dedfafb6103bdc45118654169dcd",
+  "runner": "custom",
+  "started_at": "2026-12-21T20:55:03Z",
+  "completed_at": "2026-12-21T21:00:39Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2000,
+      "command": "make fmt-check",
+      "exit_code": 0,
+      "notes": "Run with $HOME/.cargo/bin prepended to PATH; command verbatim. Covers CI step 'Check Rust formatting'."
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7000,
+      "command": "make lint",
+      "exit_code": 0,
+      "notes": "Covers CI step 'Lint Rust (clippy)'."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 82000,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "JS: 1597 tests, 1593 pass, 0 fail, 4 skipped (knowledge.css / CONNECT_ECHO_PLUGINS_DIR unset, guide Skip-if). Rust lib: 1882 passed, 11 failed, 20 ignored. 10 failures are in the caller's known origin/main set (ai::profiles 1, ai::discover 3, ai::runner 1, commands::runner 4, plugins::services::scripts 1); the 11th, updates::tests::a_panicking_round_ends_and_the_schedule_goes_on, is in the caller's load-flaky set and passed when re-run alone (1 passed). No failure outside those sets. Supplementary 'cargo test --tests --no-fail-fast' (exit 101, 53s): lib 1885 passed / 8 failed (all in known set; commands::runner capture_does_not_wait/stream_does_not_wait passed this time), main 0, bundle_resources 5 ok, codemie_plugins 1 ok, echo_plugins 16 ok 1 ignored, private_marketplace 1 ok; integration targets self-skip per guide Skip-if when CONNECT_* dirs are unset. Covers CI steps npm test and cargo test."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 150000,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Skip-if not applied: change includes UI/CSS and tray code and tests did not pass clean. Output 'Done. All assertions passed.' Covers CI stage-speech, tauri build and check-speech-bundle steps."
+    },
+    {
+      "id": "ui",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "",
+      "notes": "UI surface changed (ui/workspace/workspace.css) but no configured UI test gate in the guide (package.json test:ui points at another story's dynamic-tests); end-to-end proof belongs to feature-verification."
+    },
+    {
+      "id": "ci-secrets-detection",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml (gitleaks with .gitleaks.toml)",
+      "notes": "gitleaks not installed locally ('gitleaks not found'); install gitleaks and run 'gitleaks git --redact --config .gitleaks.toml' to check locally. Only CI settles this."
+    },
+    {
+      "id": "ci-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".\\build-installer.ps1 (job Lint & Tests (Windows))",
+      "notes": "Needs a Windows runner; not reachable from macOS. Only CI settles this."
+    },
+    {
+      "id": "ci-pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": "shared commit-lint workflow on PR title",
+      "notes": "Needs a PR title; no PR exists yet."
+    },
+    {
+      "id": "ci-codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CodeQL over GitHub Actions workflows",
+      "notes": "Runs on GitHub infrastructure; no workflow files changed in this diff."
+    }
+  ],
+  "failures": {
+    "test": "---- commands::runner::tests::capture_kills_the_process_group_at_the_limit stdout ----\n\nthread 'commands::runner::tests::capture_kills_the_process_group_at_the_limit' (26049761) panicked at src/commands/runner.rs:396:14:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\n\n---- commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last stdout ----\n\nthread 'commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last' (26050894) panicked at src/commands/runner.rs:445:9:\n[(\"CodeMie didn't answer within 1 minutes.\", \"stderr\")]\n\n---- commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe' (26049759) panicked at src/commands/runner.rs:478:9:\nwaited for the descendant\n\n---- commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe' (26050743) panicked at src/commands/runner.rs:508:9:\nwaited for the descendant\n\n---- plugins::services::scripts::tests::runtime_cli_dir_is_searched_so_newer_managed_codemie_wins stdout ----\n\nthread 'plugins::services::scripts::tests::runtime_cli_dir_is_searched_so_newer_managed_codemie_wins' (26065454) panicked at src/plugins/services/scripts.rs:1559:9:\nassertion `left == right` failed\n  left: Some(\"/opt/homebrew/bin/codemie\")\n right: Some(\"/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/T/.tmpJBJmeQ/home/Library/Application Support/CodeMie/runtime/cli/node_modules/.bin/codemie\")\n\n---- updates::tests::a_panicking_round_ends_and_the_schedule_goes_on stdout ----\n\nthread 'updates::tests::a_panicking_round_ends_and_the_schedule_goes_on' (26067259) panicked at src/updates/mod.rs:1495:18:\nthe waiter got an answer: Elapsed(())\n\n\nfailures:\n    ai::discover::tests::a_codemie_copy_without_a_readable_version_is_not_ranked\n    ai::discover::tests::a_newer_codemie_copy_wins_over_an_older_one_found_first\n    ai::discover::tests::the_first_codemie_copy_stays_unless_another_is_known_newer\n    ai::profiles::tests::detects_native_and_codemie_states_and_caches\n    ai::runner::tests::a_codemie_run_starts_the_newest_codemie_claude\n    commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::capture_kills_the_process_group_at_the_limit\n    commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last\n    plugins::services::scripts::tests::runtime_cli_dir_is_searched_so_newer_managed_codemie_wins\n    updates::tests::a_panicking_round_ends_and_the_schedule_goes_on\n\ntest result: FAILED. 1882 passed; 11 failed; 20 ignored; 0 measured; 0 filtered out; finished in 49.46s\n\nerror: test failed, to rerun pass `--lib`\nmake: *** [test-rust] Error 101\n"
+  }
+}
