@@ -390,9 +390,12 @@ pub(in crate::workspace) fn load_autopilot_settings(
 /// disabled, `off` or `digest`. A rule other than `rule`, the one the run started under, never
 /// sends on its own: it comes back as Draft. A workflow's rule is made again from its automation
 /// as it is stored now ([`crate::workspace::automations::current_workflow_rule`]), from the
-/// send mode of `workflow`'s outcome when it names one.
+/// send mode of `workflow`'s outcome when it names one. A personal rule set to Auto only drafts
+/// in a conversation a workflow of `conn` tracks (whatever its item's stage), so a tracked
+/// conversation never gets an automatic reply the workflow did not decide.
 fn current_send_rule(
     r: &Repository,
+    conn: &str,
     wid: &str,
     rule: &CommRule,
     source: &Record,
@@ -409,7 +412,16 @@ fn current_send_rule(
         return Ok(None);
     };
     let mut matched = matched.clone();
-    if matched.id != rule.id && matched.mode == ActionMode::Auto {
+    if matched.mode == ActionMode::Auto
+        && (matched.id != rule.id
+            || crate::workspace::automations::tracked_owner(
+                r,
+                conn,
+                PERSONAL,
+                &prompts::conversation_key(source),
+            )
+            .is_some())
+    {
         matched.mode = ActionMode::Draft;
     }
     Ok(Some(matched))
@@ -2884,7 +2896,7 @@ impl Core {
         // Arming and the rule may have changed while Claude ran: decide on what holds now.
         let (autopilot, rule, too_old) = {
             let r = self.repo()?;
-            let fresh_rule = current_send_rule(&r, &w.id, &rule, &source, None)?;
+            let fresh_rule = current_send_rule(&r, &c.id, &w.id, &rule, &source, None)?;
             let too_old = too_old_to_answer(&r, &w.id, &rule.id, &source, now())?;
             (load_autopilot_settings(&r, &w.id)?, fresh_rule, too_old)
         };
@@ -3229,7 +3241,8 @@ impl Core {
         let (hold_reason, send_revision): (Option<String>, u64) = {
             let r = self.repo()?;
             let autopilot = load_autopilot_settings(&r, &g.w.id)?;
-            let Some(rule) = current_send_rule(&r, &g.w.id, g.rule, g.source, g.workflow.as_ref())?
+            let Some(rule) =
+                current_send_rule(&r, &g.c.id, &g.w.id, g.rule, g.source, g.workflow.as_ref())?
             else {
                 return Ok(GateResult::of(TwinOutcome::Skipped));
             };
@@ -3724,6 +3737,7 @@ mod tests {
     use crate::ai::fake::FakeRunner;
     use crate::workspace::ai::tests::ready;
     use crate::workspace::ai_jobs::FakeGraph;
+    use crate::workspace::automations::{current_stage, Automation, StageKind, TrackedItem};
     use crate::workspace::models::{id, pin_now, Connection, Record};
     use crate::workspace::test_core_with_graph;
     use crate::workspace::twin::pack::{scaffold_standalone_pack, SkillMode, SkillSourcePref};
@@ -4232,6 +4246,378 @@ mod tests {
         let outcome = core.run_next_twin_job().await.unwrap();
         assert_eq!(core.sent_graph_posts().len(), 0);
         assert_eq!(outcome, TwinOutcome::DraftSaved);
+    }
+
+    /// A tracking workflow (`enabled` as given) with a needs-us and a done stage, stored as the
+    /// automation editor saves it.
+    fn store_tracking_flow(core: &Core, flow_id: &str, enabled: bool) -> Automation {
+        let flow: Automation = serde_json::from_value(json!({
+            "id": flow_id,
+            "name": "Budget requests",
+            "enabled": enabled,
+            "track": {"stages": [
+                {"id": "n", "label": "Needs us", "kind": "needs_us"},
+                {"id": "d", "label": "Done", "kind": "done"},
+            ]},
+        }))
+        .unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: flow_id.into(),
+                kind: "automation".into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: id(),
+                updated_at: 900,
+                data: serde_json::to_value(&flow).unwrap(),
+            })
+            .unwrap();
+        flow
+    }
+
+    /// `flow`'s tracked item for the conversation of the stored message `msg_id`, saved under
+    /// the key the sync computes from that record; the record as stored.
+    fn track_message(core: &Core, flow: &Automation, msg_id: &str, item: TrackedItem) -> Record {
+        let source = core
+            .repo()
+            .unwrap()
+            .record("message", msg_id, Some(ACCT), None)
+            .unwrap();
+        let item = TrackedItem {
+            last_source_id: msg_id.into(),
+            ..item
+        };
+        track_key(core, flow, &prompts::conversation_key(&source), item)
+    }
+
+    /// `flow`'s tracked item for the conversation `key`; the record as stored.
+    fn track_key(core: &Core, flow: &Automation, key: &str, item: TrackedItem) -> Record {
+        let mut r = core.repo().unwrap();
+        let item = TrackedItem {
+            automation_id: flow.id.clone(),
+            conversation_key: key.into(),
+            ..item
+        };
+        r.put_record(&Record {
+            id: key.into(),
+            kind: "tracked_item".into(),
+            connection_id: Some(ACCT.into()),
+            workspace_id: Some("personal".into()),
+            source: "tracked".into(),
+            revision: id(),
+            updated_at: 950,
+            data: serde_json::to_value(&item).unwrap(),
+        })
+        .unwrap();
+        r.record("tracked_item", key, Some(ACCT), Some("personal"))
+            .unwrap()
+    }
+
+    fn open_item(at: i64) -> TrackedItem {
+        TrackedItem {
+            stage_id: "n".into(),
+            stage_since: at,
+            opened_at: at,
+            last_message_at: at,
+            needs_us_since: Some(at),
+            ..TrackedItem::default()
+        }
+    }
+
+    /// The run drafted (no POST, a reply draft for the conversation) and left the tracked item
+    /// as it was: same revision, same data, so its badge, lane and chip are unchanged.
+    fn assert_drafted_and_item_untouched(core: &Core, outcome: TwinOutcome, before: &Record) {
+        assert_eq!(outcome, TwinOutcome::DraftSaved);
+        assert_eq!(core.sent_graph_posts().len(), 0, "nothing is sent");
+        let r = core.repo().unwrap();
+        let source_id = before.data["lastSourceId"].as_str().unwrap();
+        let source = r.record("message", source_id, Some(ACCT), None).unwrap();
+        let draft_id = format!("ai:{}", crate::workspace::ai_jobs::draft_key(&source));
+        assert!(r
+            .record("draft", &draft_id, Some(ACCT), Some("personal"))
+            .is_ok());
+        let after = r
+            .record("tracked_item", &before.id, Some(ACCT), Some("personal"))
+            .unwrap();
+        assert_eq!(
+            (&after.revision, after.updated_at, &after.data),
+            (&before.revision, before.updated_at, &before.data)
+        );
+    }
+
+    fn confident_mail_reply() -> Value {
+        json!({
+            "decision": "send",
+            "messages": ["Hi Dana,\n\nConfirmed: Thursday 18:00 UTC."],
+            "confidence": 0.95,
+            "playbookUsed": "formal-stakeholders",
+            "language": "en",
+            "why": "Confirmed freeze schedule.",
+            "riskFlags": [],
+            "citations": []
+        })
+    }
+
+    fn answer_mail_checks(graph: &FakeGraph, msg_id: &str) {
+        answer_mail_trigger(graph, msg_id, plain_small_group_mail());
+        graph.answer(
+            &format!("https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-{msg_id}'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft"),
+            json!({"value": []}),
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_rule_drafts_in_tracked_mail_conversation() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        seed_inbound_mail(
+            &core,
+            "mail-tr-1",
+            "Can you confirm the freeze window?",
+            1000,
+        );
+        let flow = store_tracking_flow(&core, "wf-track", true);
+        let before = track_message(&core, &flow, "mail-tr-1", open_item(1000));
+        assert_eq!(before.id, "mail:conv-mail-tr-1");
+        runner.push_json(confident_mail_reply());
+        answer_mail_checks(&graph, "mail-tr-1");
+        let outcome = core.run_next_twin_job().await.unwrap();
+        assert_drafted_and_item_untouched(&core, outcome, &before);
+    }
+
+    #[tokio::test]
+    async fn auto_rule_drafts_in_tracked_chat() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        // A synced chat message stores `conversationId` = its source, `chat:<chat id>`; the
+        // tracked key is built from that record, so it carries the prefix twice.
+        seed_inbound_dm(&core, "chat-samir", "msg-1", "чекаем пайп?", 1000);
+        let flow = store_tracking_flow(&core, "wf-track", true);
+        let before = track_message(&core, &flow, "msg-1", open_item(1000));
+        assert_eq!(before.id, "chat:chat:chat-samir");
+        runner.push_json(valid_two_line_burst_json());
+        graph.sequence_chat_checks(
+            "chat-samir",
+            vec![no_newer_messages_json(), no_newer_messages_json()],
+        );
+        let outcome = core.run_next_twin_job().await.unwrap();
+        assert_drafted_and_item_untouched(&core, outcome, &before);
+    }
+
+    #[tokio::test]
+    async fn auto_rule_drafts_in_tracked_channel_post() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        {
+            let mut r = core.repo().unwrap();
+            let chan_rule = CommRule {
+                id: "rule-chan-arch".into(),
+                enabled: true,
+                target_kind: TargetKind::Channel,
+                target_ref: "team-core:chan-arch".into(),
+                label: "Core · #Architecture".into(),
+                relevance: RelevanceMode::SmartTopic,
+                topics: vec!["gateway latency".into()],
+                playbook: "project-channels".into(),
+                mode: ActionMode::Auto,
+                settle_secs: 45,
+                delivery_shape: DeliveryShape::Single,
+                confidence_threshold: 0.85,
+            };
+            r.put_record(&Record {
+                id: chan_rule.id.clone(),
+                kind: KIND_COMM_RULE.into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: id(),
+                updated_at: 900,
+                data: chan_rule.to_value(),
+            })
+            .unwrap();
+            // The shape the channel sync stores (`graph.rs`, `channel_message_data`).
+            r.put_record(&Record {
+                id: "chan-root-1".into(),
+                kind: "message".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: "channel:team-core:chan-arch".into(),
+                revision: "rev-c1".into(),
+                updated_at: 1000,
+                data: json!({
+                    "providerId": "prov-root-1",
+                    "channel": "chat",
+                    "chatKind": "team_channel",
+                    "chatType": "channel",
+                    "teamId": "team-core",
+                    "channelId": "chan-arch",
+                    "replyToId": "prov-root-1",
+                    "conversationId": "channel:team-core:chan-arch:prov-root-1",
+                    "title": "Core · #Architecture",
+                    "from": "Jordan Lee",
+                    "fromId": "peer-jordan",
+                    "isMine": false,
+                    "mentionsMe": false,
+                    "at": 1000,
+                    "text": "Anyone know why gateway latency spiked on staging?",
+                }),
+            })
+            .unwrap();
+        }
+        core.enqueue_or_reset_settling(
+            "channel:team-core:chan-arch:prov-root-1",
+            "chan-root-1",
+            45,
+        )
+        .unwrap();
+        let flow = store_tracking_flow(&core, "wf-track", true);
+        let before = track_message(&core, &flow, "chan-root-1", open_item(1000));
+        assert_eq!(before.id, "chat:channel:team-core:chan-arch:prov-root-1");
+        runner.push_json(json!({"relevant": true, "reason": "Asks about gateway latency."}));
+        runner.push_json(json!({
+            "decision": "send",
+            "messages": ["Gateway p95 spiked during load test; rate-limit pool was resized."],
+            "confidence": 0.93,
+            "playbookUsed": "project-channels",
+            "language": "en",
+            "why": "Matched staging incident note.",
+            "riskFlags": [],
+            "citations": []
+        }));
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/teams/team-core/channels/chan-arch/messages/prov-root-1/replies?$top=5",
+            json!({"value": []}),
+        );
+        let outcome = core.run_next_twin_job().await.unwrap();
+        assert_drafted_and_item_untouched(&core, outcome, &before);
+    }
+
+    /// The conversation stays tracked when its item is done, quiet or its workflow is off: an
+    /// Auto rule still only drafts there.
+    #[tokio::test]
+    async fn auto_rule_drafts_for_done_quiet_or_switched_off_item() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let done = TrackedItem {
+            stage_id: "d".into(),
+            done_at: Some(1000),
+            needs_us_since: None,
+            ..open_item(1000)
+        };
+        // Silent for longer than a tracked item stays open (30 days): quiet.
+        let silent_since = TWIN_TEST_NOW - 30 * 86_400 - 1;
+        let quiet = TrackedItem {
+            last_message_at: silent_since,
+            ..open_item(silent_since)
+        };
+        for (case, item, enabled) in [
+            ("done", done, true),
+            ("quiet", quiet, true),
+            ("switched off", open_item(1000), false),
+        ] {
+            let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+            let msg_id = "mail-tr-2";
+            seed_inbound_mail(&core, msg_id, "Can you confirm the freeze window?", 1000);
+            let flow = store_tracking_flow(&core, "wf-track", enabled);
+            let before = track_message(&core, &flow, msg_id, item);
+            let cur = current_stage(
+                &serde_json::from_value(before.data.clone()).unwrap(),
+                Some(&flow),
+                TWIN_TEST_NOW,
+            );
+            match case {
+                "done" => assert_eq!(cur.kind, StageKind::Done, "{case}"),
+                "quiet" => assert!(cur.quiet, "{case}"),
+                _ => assert!(cur.hidden && !cur.quiet && cur.kind == StageKind::NeedsUs),
+            }
+            runner.push_json(confident_mail_reply());
+            answer_mail_checks(&graph, msg_id);
+            let outcome = core.run_next_twin_job().await.unwrap();
+            assert_drafted_and_item_untouched(&core, outcome, &before);
+        }
+    }
+
+    /// A workflow's own reply in the conversation it tracks is decided by the workflow alone:
+    /// set to send on its own, it still does, where a personal Auto rule only drafts.
+    #[test]
+    fn workflow_claim_still_wins_in_tracked_conversation() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, _runner, _graph) = test_core_with_twin_rule(ActionMode::Auto);
+        seed_inbound_mail(
+            &core,
+            "mail-tr-4",
+            "Can you confirm the freeze window?",
+            1000,
+        );
+        let mut flow = store_tracking_flow(&core, "wf-track", true);
+        flow.deliver.write_reply_mode = Some("auto_confident".into());
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: flow.id.clone(),
+                kind: "automation".into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: id(),
+                updated_at: 901,
+                data: serde_json::to_value(&flow).unwrap(),
+            })
+            .unwrap();
+        let tracked = track_message(&core, &flow, "mail-tr-4", open_item(1000));
+        let r = core.repo().unwrap();
+        let source = r.record("message", "mail-tr-4", Some(ACCT), None).unwrap();
+        let personal = load_comm_rules(&r, "personal")
+            .unwrap()
+            .into_iter()
+            .find(|ru| ru.id == "rule-mail-domain")
+            .unwrap();
+        let workflow_rule = CommRule {
+            id: "workflow:wf-track".into(),
+            target_ref: tracked.id.clone(),
+            ..personal.clone()
+        };
+        let now = current_send_rule(&r, ACCT, "personal", &workflow_rule, &source, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (now.id.as_str(), now.mode),
+            ("workflow:wf-track", ActionMode::Auto)
+        );
+        let now = current_send_rule(&r, ACCT, "personal", &personal, &source, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (now.id.as_str(), now.mode),
+            ("rule-mail-domain", ActionMode::Draft)
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_rule_sends_in_untracked_conversation() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        seed_inbound_mail(
+            &core,
+            "mail-tr-3",
+            "Can you confirm the freeze window?",
+            1000,
+        );
+        // Another conversation is tracked; this one is not.
+        let flow = store_tracking_flow(&core, "wf-track", true);
+        track_key(&core, &flow, "mail:conv-elsewhere", open_item(900));
+        runner.push_json(confident_mail_reply());
+        answer_mail_checks(&graph, "mail-tr-3");
+        let outcome = core.run_next_twin_job().await.unwrap();
+        assert_eq!(
+            outcome,
+            TwinOutcome::AutoSent {
+                sent_lines: 1,
+                halted_mid_burst: false
+            }
+        );
+        assert_eq!(core.sent_graph_posts().len(), 1);
     }
 
     #[tokio::test]

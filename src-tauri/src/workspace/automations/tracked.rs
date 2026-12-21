@@ -196,7 +196,6 @@ fn read_item(r: &Record) -> Option<TrackedItem> {
 }
 
 /// The flow that owns the conversation `key`, if any.
-#[allow(dead_code)] // no caller yet: the projection reads it
 pub fn tracked_owner(repo: &Repository, conn: &str, ws: &str, key: &str) -> Option<String> {
     let r = repo.record(KIND, key, Some(conn), Some(ws)).ok()?;
     read_item(&r).map(|i| i.automation_id)

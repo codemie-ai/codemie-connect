@@ -23,5 +23,6 @@ pub(in crate::workspace) use rules::{
 };
 pub(in crate::workspace) use run::current_workflow_rule;
 pub(in crate::workspace) use tracked::{
-    current_stage, hours_in_effect, list_tracked, tracked_deadline, StageKind, TrackedItem,
+    current_stage, hours_in_effect, list_tracked, tracked_deadline, tracked_owner, StageKind,
+    TrackedItem,
 };
