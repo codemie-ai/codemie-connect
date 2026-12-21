@@ -1,11 +1,7 @@
 {
   "changed": [
-    "m-1"
+    "m-1",
+    "m-crit"
   ],
-  "skipped": [
-    {
-      "code": "review_required",
-      "id": "m-crit"
-    }
-  ]
+  "skipped": []
 }

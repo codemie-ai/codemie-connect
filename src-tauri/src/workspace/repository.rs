@@ -1673,6 +1673,36 @@ impl Repository {
         tx.commit()?;
         Ok(())
     }
+    /// Done's write: puts `writes` and, in the same transaction, acknowledges each of
+    /// `incidents` that exists (`acknowledgedAt = at`, `acknowledgedBy = "done"`, a new revision)
+    /// and cancels the connection's queued jobs of those incidents.
+    pub fn put_records_acknowledging(
+        &mut self,
+        writes: &[Record],
+        cid: &str,
+        incidents: &[String],
+        at: i64,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for r in writes {
+            put_record(&tx, r)?;
+        }
+        for iid in incidents {
+            let found = tx.query_row("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE kind='incident' AND id=?1 AND connection_id=?2 AND workspace_id=''", params![iid, cid], record_row).optional()?;
+            if let Some(mut incident) = found {
+                incident.data["acknowledgedAt"] = at.into();
+                incident.data["acknowledgedBy"] = "done".into();
+                incident.revision = id();
+                put_record(&tx, &incident)?;
+            }
+        }
+        if !incidents.is_empty() {
+            tx.execute("UPDATE jobs SET state='cancelled',body=json_set(body,'$.state','cancelled','$.result','Acknowledged') WHERE state='queued' AND json_extract(body,'$.connectionId')=?1 AND json_extract(body,'$.payload.incidentId') IN (SELECT value FROM json_each(?2))", params![cid, encode(&incidents)?])?;
+        }
+        bump(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
     pub fn commit_incident(&mut self, incident: &Record, jobs: &[Job]) -> Result<()> {
         let tx = self.db.transaction()?;
         put_record(&tx, incident)?;

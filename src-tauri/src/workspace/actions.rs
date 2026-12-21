@@ -171,8 +171,7 @@ pub(in crate::workspace) fn mark_thread_done(
         return Ok(());
     };
     let mut done = std::collections::HashSet::new();
-    let writes =
-        super::thread_lifecycle(&items, source, c, &w, &"archived".into(), false, &mut done);
+    let writes = super::thread_lifecycle(&items, source, c, &w, &"archived".into(), &mut done);
     if !writes.is_empty() {
         r.put_records(&writes)?;
     }
