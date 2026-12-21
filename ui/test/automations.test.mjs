@@ -2149,6 +2149,23 @@ test('track_response_limit_fields_round_trip_and_stay_omitted', () => {
   assert.equal('track' in toAutomation(sched), false);
 });
 
+test('track_own_hours_switch_redraws_the_form_to_show_or_hide_the_hours', () => {
+  const hoursShown = html => html.match(/<div( hidden)?><div class="ws-field-wrap"><span class="ws-field-label">Working days/)[1] === undefined;
+  const off = automationEditor(draftFromAutomation(v2(WORKFLOWS.dm, { track: TRACK })), trackCtx());
+  const toggle = off.match(/<input\b[^>]*name="auto-track-hours-own"[^>]*>/)[0];
+  assert.match(toggle, /data-action="automation-form"/, 'turning the switch redraws the editor');
+  assert.equal(hoursShown(off), false);
+  // Switch turned on: the redraw shows the default days and times at once.
+  const on = automationEditor(editorDraft(formOf(off.replace(toggle, toggle.replace('<input', '<input checked')))), trackCtx());
+  assert.equal(hoursShown(on), true);
+  assert.deepEqual(toAutomation(editorDraft(formOf(on))).track.workingHours, { days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00' });
+  // And turned off again: the hours hide and are not saved.
+  const onToggle = on.match(/<input\b[^>]*name="auto-track-hours-own"[^>]*>/)[0];
+  const back = automationEditor(editorDraft(formOf(on.replace(onToggle, onToggle.replace(/\schecked(?=[\s>])/, '')))), trackCtx());
+  assert.equal(hoursShown(back), false);
+  assert.equal('workingHours' in toAutomation(editorDraft(formOf(back))).track, false);
+});
+
 test('track_limit_errors_name_their_field', () => {
   const draft = draftFromAutomation(v2(WORKFLOWS.dm, { track: { ...TRACK, limitMins: 5, workingHours: { days: [], start: '18:00', end: '09:00' }, mentionsAtOnce: true } }));
   const at = (field, message, d = draft) => errorTarget({ code: 'validation', field, message }, d);
