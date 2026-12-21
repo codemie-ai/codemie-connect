@@ -7,7 +7,7 @@
 //! provider id: it is never sent again. Columns, owners, notes and labels are never sent.
 use super::problems::{classify, Problem};
 use super::round::retry;
-use super::store::{self, Entry, Fields, Link, Period, Sent};
+use super::store::{self, Column, Entry, Fields, Link, Period, Sent};
 use crate::workspace::models::{self, Record, Result};
 use crate::workspace::plugin_data::PluginCaller;
 use crate::workspace::repository::Repository;
@@ -229,6 +229,37 @@ fn update_link(core: &Core, plugin: &str, record_id: &str, f: impl FnOnce(&mut L
     Ok(())
 }
 
+/// The column row that keeps a record's In progress or Waiting on its provider task `pid`
+/// once the provider's copy is shown in its place (the provider has To do only).
+fn column_of(plugin: &str, pid: &str, rec: &Record) -> Option<Record> {
+    let status = status_of(&rec.data);
+    matches!(status, "doing" | "waiting").then(|| {
+        store::column_row(&Column {
+            provider_id: pid.into(),
+            plugin: plugin.into(),
+            status: status.into(),
+        })
+    })
+}
+
+/// Links `record_id` to its new provider task `pid`, keeping the record's column with it.
+fn link_created(core: &Core, plugin: &str, record_id: &str, pid: &str) -> Pushed {
+    let mut r = core.repo().map_err(retry)?;
+    let link = store::links(&r, plugin)
+        .map_err(retry)?
+        .into_iter()
+        .find(|l| l.record_id == record_id);
+    let Some(mut link) = link else {
+        return Ok(());
+    };
+    link.provider_id = Some(pid.into());
+    let mut puts = vec![store::link_row(&link)];
+    if let Some(rec) = record(&r, record_id).map_err(retry)? {
+        puts.extend(column_of(plugin, pid, &rec));
+    }
+    r.put_bookkeeping(&puts, &[]).map_err(retry)
+}
+
 fn ask(caller: &dyn PluginCaller, plugin: &str, op: &str, args: Value) -> AskFuture {
     caller.ask_tasks(plugin, op, args, Instant::now() + DEADLINE)
 }
@@ -436,7 +467,7 @@ async fn send_create(
     let Some(pid) = pid else {
         return update_link(core, plugin, id, confirmed);
     };
-    update_link(core, plugin, id, |l| l.provider_id = Some(pid.clone()))?;
+    link_created(core, plugin, id, &pid)?;
     if !closed(&status) || !core.provider_offers("complete") {
         return Ok(());
     }
@@ -461,6 +492,54 @@ async fn send_create(
     update_link(core, plugin, id, |l| l.sent.status = status)
 }
 
+/// A change the provider took (`e`, an entry of the provider's list) for a task Connect made:
+/// written into its record too, so Connect's own list, chosen again or read by an older
+/// Connect, shows the task as the provider has it. The link's `sent` moves with it, so the
+/// change is never sent back; a removal deletes the record. A task with no link is left alone.
+pub(crate) fn mirror_pushed(core: &Core, plugin: &str, e: &Entry) {
+    // Same order as the other task writers: the meeting folders' lock, then the repository.
+    let _folders = core.meeting_lock();
+    let written = core.repo().and_then(|mut r| {
+        let link = store::links(&r, plugin)?
+            .into_iter()
+            .find(|l| l.provider_id.as_deref() == Some(e.task_id.as_str()));
+        let Some(mut link) = link else {
+            return Ok(());
+        };
+        let Some(rec) = record(&r, &link.record_id)? else {
+            return Ok(());
+        };
+        let mut change = json!({"id": rec.id});
+        match e.op.as_str() {
+            "remove" => {
+                tasks::task_delete(&mut r, PERSONAL, &rec.id)?;
+                return Ok(());
+            }
+            "complete" if closed(status_of(&rec.data)) => return Ok(()),
+            "complete" => change["status"] = "done".into(),
+            "update" => {
+                if let Some(text) = &e.fields.text {
+                    change["text"] = text.clone().into();
+                }
+                if let Some(due) = &e.fields.due {
+                    change["due"] = if due.is_empty() {
+                        Value::Null
+                    } else {
+                        due.clone().into()
+                    };
+                }
+            }
+            _ => return Ok(()),
+        }
+        let saved = tasks::task_save(&mut r, PERSONAL, &change, models::now())?;
+        link.sent = values(&saved);
+        r.put_bookkeeping(&[store::link_row(&link)], &[])
+    });
+    if written.is_err() {
+        log::warn!("tasks: a change the task provider took could not be kept on Connect's copy");
+    }
+}
+
 /// After a read: every `sent` link, or link with no provider id, whose record's key is in the
 /// provider's list is confirmed, taking the item's id when the create's answer was lost.
 pub(crate) fn confirm(core: &Core, plugin: &str) {
@@ -481,11 +560,19 @@ pub(crate) fn confirm(core: &Core, plugin: &str) {
             .filter_map(|mut l| {
                 let pid = keys.get(l.record_id.as_str())?;
                 l.state = "confirmed".into();
+                let mut rows = Vec::new();
                 if l.provider_id.is_none() {
-                    l.provider_id = Some(pid.chars().take(PROVIDER_ID_MAX).collect());
+                    let pid: String = pid.chars().take(PROVIDER_ID_MAX).collect();
+                    // The id recovered from the read: the record's column goes with it.
+                    if let Ok(Some(rec)) = record(&r, &l.record_id) {
+                        rows.extend(column_of(plugin, &pid, &rec));
+                    }
+                    l.provider_id = Some(pid);
                 }
-                Some(store::link_row(&l))
+                rows.push(store::link_row(&l));
+                Some(rows)
             })
+            .flatten()
             .collect();
         if puts.is_empty() {
             return Ok(());
@@ -847,6 +934,106 @@ mod tests {
         script.clear();
         round(&core, 60, S + 60).await;
         assert_eq!(script.ops(), ["list"]);
+    }
+
+    fn record_of(core: &Core, id: &str) -> Option<Record> {
+        super::record(&core.repo().unwrap(), id).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_change_the_provider_took_is_kept_on_connects_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        let id = add(&core, "personal", json!({"text": "Buy milk"}), S - 500);
+        let pid = format!("p-{id}");
+        let listed = json!([{"id": pid, "text": "Buy milk", "key": id}]);
+        script.answer("list", Ok(listed.clone()));
+        round(&core, 1, S).await;
+        assert_eq!(the_link(&core).state, "confirmed");
+
+        let task = |data: Value| {
+            let req = crate::workspace::ai::tests::mutation(
+                &core,
+                crate::workspace::models::Operation::ProviderTask,
+                data,
+            );
+            core.request(req)
+        };
+        task(json!({"id": pid, "text": "Buy oat milk", "due": "2027-01-05"}))
+            .await
+            .unwrap();
+        script.answer("list", Ok(listed.clone()));
+        round(&core, 60, S + 60).await;
+        let rec = record_of(&core, &id).unwrap();
+        assert_eq!(rec.data["text"], "Buy oat milk");
+        assert_eq!(rec.data["due"], "2027-01-05");
+        assert_eq!(the_link(&core).sent.text, "Buy oat milk");
+
+        task(json!({"id": pid, "status": "done"})).await.unwrap();
+        script.clear();
+        script.answer("list", Ok(listed.clone()));
+        round(&core, 120, S + 120).await;
+        assert!(script.ops().contains(&"complete".to_string()));
+        assert_eq!(record_of(&core, &id).unwrap().data["status"], "done");
+        assert_eq!(the_link(&core).sent.status, "done");
+        // Nothing is sent back for the copy's change.
+        script.clear();
+        script.answer("list", Ok(listed.clone()));
+        round(&core, 180, S + 180).await;
+        assert_eq!(script.ops(), ["list"]);
+
+        task(json!({"id": pid, "remove": true})).await.unwrap();
+        script.answer("list", Ok(json!([])));
+        round(&core, 240, S + 240).await;
+        assert!(record_of(&core, &id).is_none(), "removed in Connect: gone");
+    }
+
+    #[tokio::test]
+    async fn a_new_task_keeps_its_column_once_the_provider_shows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        let id = add(
+            &core,
+            "personal",
+            json!({"text": "Hear back", "status": "waiting", "meetingId": "m1", "quote": "I'll chase them"}),
+            S - 500,
+        );
+        let pid = format!("p-{id}");
+        // The read after the create shows it, with no column of the provider's own.
+        script.answer(
+            "list",
+            Ok(json!([{"id": pid, "text": "Hear back", "key": id}])),
+        );
+        round(&core, 1, S).await;
+        assert_eq!(script.ops(), ["create", "list"]);
+        assert_eq!(shown(&core, &id), None, "the local copy is hidden");
+        let task = shown(&core, &pid).unwrap();
+        assert_eq!(task["status"], "waiting");
+        // Where it came from stays with it: the meeting still lists it.
+        assert_eq!(task["meetingId"], "m1");
+        assert_eq!(task["quote"], "I'll chase them");
+    }
+
+    #[tokio::test]
+    async fn a_recovered_id_keeps_the_records_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        let id = add(
+            &core,
+            "personal",
+            json!({"text": "Draft plan", "status": "doing"}),
+            S - 500,
+        );
+        script.answer("create", Ok(json!({})));
+        round(&core, 1, S).await;
+        assert_eq!(the_link(&core).provider_id, None, "answered with no id");
+        script.answer(
+            "list",
+            Ok(json!([{"id": "pz", "text": "Draft plan", "key": id}])),
+        );
+        round(&core, 60, S + 60).await;
+        assert_eq!(the_link(&core).provider_id.as_deref(), Some("pz"));
+        assert_eq!(shown(&core, "pz").unwrap()["status"], "doing");
     }
 
     fn shown(core: &Core, id: &str) -> Option<Value> {

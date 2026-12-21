@@ -308,6 +308,9 @@ function listView(p) {
     : { iconName: 'tasks', title: 'No tasks yet', text: 'Add one with New task, or from any Inbox message. Tasks found in meeting notes appear here too.', actions: button('New task', { action: 'task-new', variant: 'primary', iconName: 'plus' }) })}</section>`;
 }
 
+/** Why a provider's done task can't be changed here. */
+const reopenThere = p => `Done in ${p.s.taskProvider?.name || 'your task provider'}. Reopen it there to move or edit it.`;
+
 function listRow(p, r) {
   const d = r.data;
   const id = e(r.id);
@@ -317,13 +320,16 @@ function listRow(p, r) {
   const m = p.meeting(d.meetingId);
   const due = dueInfo(d.due, p.now, p.zone);
   const statuses = COLUMNS.filter(c => c !== 'review' || status === 'review');
+  // A provider's done task is reopened in the provider, as on its card.
+  const settled = r.provider && done;
+  const lock = settled ? ` disabled title="${e(reopenThere(p))}"` : '';
   return `<div class="ws-task-row${done ? ' ws-task-row-done' : ''}${!done && due?.tone === 'overdue' ? ' ws-task-row-overdue' : ''}" role="row">
-    <span role="cell"><label class="ws-check"><input type="checkbox" data-action="task-done" data-id="${id}"${done ? ' checked' : ''} aria-label="${done ? 'Reopen' : 'Mark as done'}: ${e(d.text)}"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span></label></span>
+    <span role="cell"><label class="ws-check"><input type="checkbox" data-action="task-done" data-id="${id}"${done ? ' checked' : ''}${lock} aria-label="${settled ? 'Done' : done ? 'Reopen' : 'Mark as done'}: ${e(d.text)}"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span></label></span>
     <span role="cell" class="ws-task-row-title"><button type="button" class="ws-link-title" data-action="task-open" data-id="${id}">${e(d.text)}</button>${status === 'review' ? badge('To review', 'purple') : ''}</span>
     <span role="cell" class="ws-task-row-owner" title="${e(owner.name)}">${face(owner, 20)}<span>${e(owner.mine ? 'Me' : owner.key ? owner.name : 'Nobody')}</span></span>
     <span role="cell">${done ? `<small class="ws-muted">${due ? e(formatDate(`${d.due}T12:00:00`, undefined)) : '—'}</small>` : dueChip(due) || '<small class="ws-muted">—</small>'}</span>
     <span role="cell" class="ws-task-row-from">${m ? `<button type="button" class="ws-link" data-action="task-open-meeting" data-id="${e(m.id)}">${e(m.title)}${m.start ? ` · ${e(formatDate(m.start, p.zone))}` : ''}</button>` : `<small class="ws-muted">${origin(d)}</small>`}</span>
-    <span role="cell">${selectBox(`data-action="task-status" data-id="${id}" aria-label="Status of ${e(d.text)}"`, statuses.map(c => option(c, columnName(c, p.s.settings), c === status)).join(''))}</span>
+    <span role="cell">${selectBox(`data-action="task-status" data-id="${id}"${lock} aria-label="Status of ${e(d.text)}"`, statuses.map(c => option(c, columnName(c, p.s.settings), c === status)).join(''))}</span>
   </div>`;
 }
 
@@ -351,8 +357,11 @@ function drawer(p) {
   const m = p.meeting(d.meetingId);
   const info = dueInfo(d.due, p.now, p.zone);
   const reviewBox = review ? `<div class="ws-task-review-box">${icon('sparkles')}<div><strong>Found in the notes${low ? ' — owner unsure' : ''}</strong><p>${low ? 'The transcript doesn’t say clearly who takes this. Check the owner before you accept.' : 'Check the owner and the date, then accept it onto the board.'}</p></div><div class="ws-actions">${button('Dismiss', { action: 'task-dismiss', variant: 'ghost', size: 'sm', attrs: { 'data-id': r.id } })}${button('Accept', { action: 'task-accept', variant: 'primary', size: 'sm', iconName: 'check', attrs: { 'data-id': r.id } })}</div></div>` : '';
-  const statuses = ['todo', 'doing', 'waiting', 'done'].map(c => `<button type="button" data-action="task-move" data-id="${id}" data-col="${c}" aria-pressed="${status === c}">${e(columnName(c, p.s.settings))}</button>`).join('');
-  const picks = [...quickDates(p.now, p.zone), ...(d.due ? [['No date', '']] : [])]
+  // A provider's done task is reopened in the provider: shown as saved, nothing to change.
+  const settled = r.provider && status === 'done';
+  const lock = settled ? ' disabled' : '';
+  const statuses = ['todo', 'doing', 'waiting', 'done'].map(c => `<button type="button" data-action="task-move" data-id="${id}" data-col="${c}" aria-pressed="${status === c}"${lock}>${e(columnName(c, p.s.settings))}</button>`).join('');
+  const picks = settled ? '' : [...quickDates(p.now, p.zone), ...(d.due ? [['No date', '']] : [])]
     .map(([label, day]) => `<button type="button" class="ws-task-chip" data-action="task-due-pick" data-id="${id}" data-value="${day}">${label}</button>`).join('');
   // The transcript line, while the meeting is there to open.
   const link = m && ((d.line !== null && d.line !== undefined) || Number.isFinite(d.quoteAt))
@@ -379,7 +388,8 @@ function drawer(p) {
       ${button('', { action: 'task-close', iconName: 'close', variant: 'ghost', title: 'Close' })}
     </header>
     <div class="ws-task-drawer-body">
-      <textarea class="ws-task-drawer-title" data-change="task-title" data-id="${id}" rows="2" maxlength="2000" aria-label="Task">${e(d.text)}</textarea>
+      <textarea class="ws-task-drawer-title" data-change="task-title" data-id="${id}" rows="2" maxlength="2000" aria-label="Task"${settled ? ' readonly' : ''}>${e(d.text)}</textarea>
+      ${settled ? `<p class="ws-muted ws-hint">${e(reopenThere(p))}</p>` : ''}
       ${reviewBox}
       <div class="ws-task-fields">
         <span class="ws-task-field-label">Status</span>
@@ -387,7 +397,7 @@ function drawer(p) {
         ${r.provider ? '' : `<span class="ws-task-field-label">Owner</span>
         <span class="ws-task-owner-field">${face(owner, 24)}${selectBox(`data-action="task-owner" data-id="${id}" aria-label="Owner"`, ownerOptions(p, r))}</span>`}
         <span class="ws-task-field-label">Due</span>
-        <div class="ws-task-due-field"><input type="date" class="ws-input" data-commit="task-due" data-id="${id}" value="${e(d.due || '')}" aria-label="Due date">${dueChip(status === 'done' ? null : info)}<div class="ws-task-due-quick">${picks}</div></div>
+        <div class="ws-task-due-field"><input type="date" class="ws-input" data-commit="task-due" data-id="${id}" value="${e(d.due || '')}" aria-label="Due date"${lock}>${dueChip(status === 'done' ? null : info)}<div class="ws-task-due-quick">${picks}</div></div>
       </div>
       ${r.provider ? '' : `<label class="ws-field"><span class="ws-field-label">Notes</span><textarea class="ws-textarea" rows="3" maxlength="20000" data-change="task-notes" data-id="${id}" placeholder="Links, context, what “done” means…">${e(d.notes || '')}</textarea></label>`}
       ${source}

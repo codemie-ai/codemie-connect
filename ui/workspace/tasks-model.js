@@ -281,10 +281,11 @@ export function splitDone(records, doneDays = 14, now = Date.now()) {
   return { shown, archived };
 }
 
-/** Every task in the Archive, the latest done first. */
+/** Every task in the Archive, the latest done first. The Archive holds Connect's own tasks only:
+ *  a provider's done tasks stay the provider's (and Empty Archive never deletes them there). */
 export function archivedTasks(s, now = Date.now()) {
   const days = s.settings.meetings?.doneDays ?? 14;
-  return tasksOf(s).filter(r => isArchived(r, days, now))
+  return tasksOf(s).filter(r => !r.provider && isArchived(r, days, now))
     .sort((a, b) => doneAt(b) - doneAt(a) || String(a.id).localeCompare(String(b.id)));
 }
 

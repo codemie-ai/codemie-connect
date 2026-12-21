@@ -405,3 +405,20 @@ test('a provider task done in Todoist stays in Done: a drop or a move out of it 
   await h.ctl.onDrop('p-open', 'done', null);
   assert.deepEqual(h.calls.mutate.at(-1), ['provider_task', { id: 'p-open', status: 'done' }]);
 });
+
+test('quick add saves a task while the provider list is in use, and Empty Archive spares provider tasks', async () => {
+  const snapshot = withTasks(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), NOW);
+  const longAgo = Math.floor((NOW - 40 * 86_400_000) / 1000);
+  snapshot.taskProvider = {
+    plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, pending: 0, pendingIds: [],
+    tasks: [{ id: 'p-old', text: 'Done in Todoist', status: 'done', doneAt: longAgo, updatedAt: 1 }],
+  };
+  const { ctl, calls } = harness({ snapshot });
+  await ctl.quickAdd('waiting', { text: 'Hear back from Legal', owner: '', due: '' });
+  assert.deepEqual(calls.mutate[0], ['task_save', { text: 'Hear back from Legal', owner: null, ownerName: null, due: null, status: 'waiting' }]);
+  // The Archive is Connect's own: a provider's old done task is never offered for deletion there.
+  snapshot.records = snapshot.records.filter(r => r.kind !== 'commitment');
+  await ctl.handle('tasks-archive-empty', control());
+  assert.equal(calls.modals.length, 0);
+  assert.ok(!calls.mutate.some(([op]) => op === 'provider_task'));
+});

@@ -143,8 +143,12 @@ async fn push_entries(
         );
         let key = format!("e:{plugin}:{id}");
         match ask.await.map_err(|e| classify(&e)) {
-            // Gone too: its task stays hidden until the next good read (spec B4).
-            Ok(_) | Err(Problem::Gone) => core.provider_pushed(&entry),
+            Ok(_) => {
+                core.provider_pushed(&entry);
+                derive::mirror_pushed(core, plugin, &entry);
+            }
+            // Gone: its task stays hidden until the next good read (spec B4).
+            Err(Problem::Gone) => core.provider_pushed(&entry),
             Err(Problem::Refused(_)) => core.provider_refused(seq, &entry),
             Err(Problem::Failed) if core.provider_gave_up(seq, &key, &entry) => {}
             Err(p) => return Err(p),

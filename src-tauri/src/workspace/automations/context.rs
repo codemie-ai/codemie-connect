@@ -60,6 +60,9 @@ pub struct Run<'a> {
     /// What the automation's last run read: messages, replies owed, Twin activity and done
     /// tasks are then only what is new since.
     pub covered: Option<&'a Covered>,
+    /// The personal list as Today shows it while a task provider's list is in use
+    /// (`Core::provider_task_records`); `None` reads the workspace's own records.
+    pub tasks: Option<&'a [Record]>,
 }
 
 /// One block Claude read, and the record it stands for.
@@ -328,7 +331,7 @@ pub fn build(repo: &Repository, run: &Run, reading: &Reading) -> Result<RunInput
     if a.read.tasks_due {
         add(
             "tasksDue",
-            tasks_due(repo, run.workspace, run.me, tz, reading.now)?,
+            tasks_due(repo, run.workspace, run.tasks, run.me, tz, reading.now)?,
         );
     }
     if a.read.tasks_completed_days > 0 {
@@ -1440,6 +1443,7 @@ fn overnight_messages(
 fn tasks_due(
     repo: &Repository,
     w: &Workspace,
+    shown: Option<&[Record]>,
     me: &MeAlias,
     tz: Tz,
     now: i64,
@@ -1450,8 +1454,11 @@ fn tasks_due(
         .and_then(|dt| dt.date_naive().succ_opt())
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_default();
-    let mut due_list: Vec<(String, Record)> = repo
-        .local_records(&w.id, tasks::KIND)?
+    let list = match shown {
+        Some(shown) => shown.to_vec(),
+        None => repo.local_records(&w.id, tasks::KIND)?,
+    };
+    let mut due_list: Vec<(String, Record)> = list
         .into_iter()
         .filter(|c| tasks::is_open(&c.data))
         .filter_map(|c| {
@@ -1760,6 +1767,7 @@ mod tests {
             me: &me,
             chats: &[],
             covered: None,
+            tasks: None,
         };
         build(r, &run, &reading).unwrap()
     }
@@ -1850,6 +1858,7 @@ mod tests {
                 me: &me,
                 chats: &[],
                 covered,
+                tasks: None,
             };
             let built = build(&r, &run, &reading).unwrap();
             let ids: Vec<String> = built.sources.iter().map(|s| s.record_id.clone()).collect();
@@ -1878,6 +1887,7 @@ mod tests {
             me: &me,
             chats: &[],
             covered: Some(&covered),
+            tasks: None,
         };
         assert!(!nothing_new(&run, &next), "q-new is new");
     }

@@ -9,7 +9,7 @@
 // the click; a toast follows native's answer (a step that failed never shows a success), and a
 // refused change comes back with its error.
 import {
-  COLUMNS, DEFAULT_FILTERS, archivedTasks, columnName, dueInfo, filterTasks, meOf, meetingOf, orderBetween, peopleFor, personName, providerInUse, sortTasks, splitDone, taskOrder, taskStatus, tasksOf,
+  COLUMNS, DEFAULT_FILTERS, archivedTasks, columnName, dueInfo, filterTasks, meOf, meetingOf, orderBetween, peopleFor, personName, sortTasks, splitDone, taskOrder, taskStatus, tasksOf,
 } from './tasks-model.js';
 import { field, select, textArea, textInput } from './ui.js';
 import { formatDate } from './format.js';
@@ -65,8 +65,6 @@ export function createTasksController({
   const find = id => tasksOf(snap()).find(r => r.id === id);
   const store = { mutate, snap };
   const save = (task, change) => saveTask(store, task, change);
-  /** With the provider's list in use nothing is added to it here (new tasks come from the provider). */
-  const readOnly = id => providerInUse(snap()) && id == null;
   const me = () => meOf(snap());
   const zone = () => snap().settings.timeZone;
   const sec = () => Math.floor(now() / 1000);
@@ -254,7 +252,7 @@ export function createTasksController({
 
   /** Deletes every task in the Archive (whatever its search shows), once the person says so. */
   function emptyArchive() {
-    const list = archivedTasks(snap(), now());
+    const list = archivedTasks(snap(), now()).filter(t => !t.provider);
     if (!list.length) return null;
     const n = list.length;
     return confirmModal({
@@ -323,7 +321,7 @@ export function createTasksController({
 
   /** Quick add at the foot of a column: stays open for the next task. */
   async function quickAdd(col, { text, owner, due } = {}) {
-    if (readOnly(null)) return null;
+    // With the provider's list in use too: saved as Connect's task, then created there.
     const value = String(text ?? '').trim();
     if (!value || !COLUMNS.includes(col) || col === 'review') return null;
     const key = String(owner ?? '').trim();

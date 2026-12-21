@@ -2657,3 +2657,24 @@ test('saveTask routes provider tasks to provider_task', async () => {
   assert.equal(providerUndo(store, { id: 'p1', provider: true }, answer), null);
   assert.equal(providerUndo(store, { id: 'c1' }, answer), null);
 });
+
+test('a_done_provider_task_is_read_only_in_the_list_and_drawer_and_never_archived', () => {
+  const s = providerSnapshot();
+  const old = Math.floor(PROV_NOW / 1000) - 40 * 86_400;
+  s.taskProvider.tasks.push({ id: 'p-paid', text: 'Paid the bill', due: '2026-12-10', status: 'done', doneAt: Math.floor(PROV_NOW / 1000) - 3600, updatedAt: 6 });
+  // Done long ago: past the Done column's days, still the provider's, not Connect's Archive.
+  s.taskProvider.tasks.push({ id: 'p-old', text: 'Filed taxes', status: 'done', doneAt: old, updatedAt: 7 });
+  const list = tasksPage(s, { state: { tasks: newTasksView('list') }, now: PROV_NOW, banners: '' });
+  const row = list.slice(list.indexOf('data-id="p-paid"') - 200, list.indexOf('</div>', list.indexOf('data-action="task-status" data-id="p-paid"')));
+  assert.match(row, /data-action="task-done" data-id="p-paid" checked disabled/);
+  assert.match(row, /data-action="task-status" data-id="p-paid" disabled/);
+  assert.match(row, /Reopen it there/);
+  const view = { ...newTasksView(), drawer: 'p-paid' };
+  const drawer = tasksPage(s, { state: { tasks: view }, now: PROV_NOW, banners: '' });
+  const aside = drawer.slice(drawer.indexOf('<aside class="ws-task-drawer"'));
+  assert.match(aside, /aria-label="Task" readonly/);
+  assert.match(aside, /data-commit="task-due"[^>]*disabled/);
+  assert.doesNotMatch(aside, /data-action="task-due-pick"/);
+  assert.match(aside, /Reopen it there to move or edit it/);
+  assert.doesNotMatch(list, /Filed taxes/, 'not in the Archive Connect can empty');
+});

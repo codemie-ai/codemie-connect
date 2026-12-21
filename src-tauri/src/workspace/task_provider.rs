@@ -422,14 +422,29 @@ fn local_shown(rec: &Record, rows: &Rows, keys: &HashSet<&str>) -> bool {
     }
 }
 
-/// The shown list: the provider's tasks with the answered and queued entries laid over them
-/// and their columns applied, then the personal records the list does not carry.
+/// Where a task Connect made came from: its record keeps these, the provider has none of them.
+const ORIGIN: [&str; 9] = [
+    "meetingId",
+    "line",
+    "quote",
+    "quoteAt",
+    "speaker",
+    "source",
+    "evidence",
+    "sourceId",
+    "sourceRevision",
+];
+
+/// The shown list: the provider's tasks with the answered and queued entries laid over them,
+/// their columns applied and, for a task Connect made, where its record says it came from;
+/// then the personal records the list does not carry.
 fn compose(tasks: &[Value], answered: &[Entry], rows: &Rows) -> Vec<Value> {
     let columns: HashMap<&str, &str> = rows
         .columns
         .iter()
         .map(|c| (c.provider_id.as_str(), c.status.as_str()))
         .collect();
+    let records: HashMap<&str, &Record> = rows.records.iter().map(|r| (r.id.as_str(), r)).collect();
     let mut shown: Vec<Value> = tasks
         .iter()
         .filter_map(|t| {
@@ -442,6 +457,15 @@ fn compose(tasks: &[Value], answered: &[Entry], rows: &Rows) -> Vec<Value> {
             }
             if let Some(status) = columns.get(id).filter(|_| t["status"] != "done") {
                 t["status"] = json!(status);
+            }
+            // The meeting or message it came from stays with it (the key is the record's id).
+            if let Some(rec) = t["key"].as_str().and_then(|k| records.get(k)) {
+                for field in ORIGIN {
+                    let kept = &rec.data[field];
+                    if !kept.is_null() && t.get(field).is_none_or(Value::is_null) {
+                        t[field] = kept.clone();
+                    }
+                }
             }
             t["provider"] = json!(true);
             Some(t)
@@ -894,11 +918,61 @@ impl Core {
         })
     }
 
-    /// The provider's open tasks while chosen and read, whichever workspace is active: the
-    /// due-today reminder and the menu-bar Tasks count follow the personal list.
+    /// The provider's tasks as its last read gave them, while chosen and read: what the read's
+    /// confirmation matches keys against.
     pub(crate) fn provider_tasks_read(&self) -> Option<Vec<Value>> {
         let l = self.provider_list();
         l.read().then(|| l.tasks.clone())
+    }
+
+    /// The personal list as Today and Tasks show it while the provider's list is chosen and read
+    /// (whichever workspace is active): its tasks with the queued and answered changes laid over
+    /// them, then the personal records it does not carry. None while Connect's own records are
+    /// the list. The due-today reminder, the menu-bar Tasks count and the automations read it;
+    /// `r` is the caller's repository, taken before `ProviderList` as everywhere.
+    pub(crate) fn provider_tasks_shown(&self, r: &Repository) -> Option<Vec<Value>> {
+        let plugin = {
+            let l = self.provider_list();
+            l.plugin.clone().filter(|_| l.read())?
+        };
+        let rows = sync_rows(r, &plugin).unwrap_or_else(|_| {
+            log::warn!("tasks: the sync's queued changes could not be read");
+            Rows::default()
+        });
+        let l = self.provider_list();
+        if !l.read() {
+            return None;
+        }
+        // The provider changed meanwhile: its rows are read next time.
+        let rows = if l.plugin.as_deref() == Some(plugin.as_str()) {
+            rows
+        } else {
+            Rows::default()
+        };
+        Some(compose(&l.tasks, &l.answered, &rows))
+    }
+
+    /// [`Self::provider_tasks_shown`] as `commitment` records of the personal workspace, for
+    /// readers written against records (the automations).
+    pub(crate) fn provider_task_records(&self, r: &Repository) -> Option<Vec<Record>> {
+        let tasks = self.provider_tasks_shown(r)?;
+        Some(
+            tasks
+                .into_iter()
+                .filter_map(|t| {
+                    Some(Record {
+                        id: t["id"].as_str()?.to_string(),
+                        kind: super::tasks::KIND.into(),
+                        connection_id: None,
+                        workspace_id: Some("personal".into()),
+                        source: "local".into(),
+                        revision: String::new(),
+                        updated_at: t["updatedAt"].as_i64().unwrap_or_default(),
+                        data: t,
+                    })
+                })
+                .collect(),
+        )
     }
 
     /// The snapshot's `taskProvider`: null unless a provider is registered and `personal` is
@@ -1043,13 +1117,20 @@ pub(super) mod tests {
     /// A plugin host with one task provider (or none) whose `list` never answers by itself.
     pub(in crate::workspace) struct Fake {
         provider: Mutex<Option<String>>,
+        ops: Vec<String>,
         asks: AtomicUsize,
     }
 
     impl Fake {
+        /// A provider that offers `list` only.
         pub(in crate::workspace) fn new(provider: &str) -> Arc<Fake> {
+            Self::offering(provider, &["list"])
+        }
+
+        pub(in crate::workspace) fn offering(provider: &str, ops: &[&str]) -> Arc<Fake> {
             Arc::new(Fake {
                 provider: Mutex::new(Some(provider.into())),
+                ops: ops.iter().map(|o| o.to_string()).collect(),
                 asks: AtomicUsize::new(0),
             })
         }
@@ -1067,7 +1148,7 @@ pub(super) mod tests {
 
         fn task_provider(&self) -> Option<(String, Vec<String>)> {
             let p = self.provider.lock().unwrap().clone();
-            p.map(|p| (p, vec!["list".into()]))
+            p.map(|p| (p, self.ops.clone()))
         }
 
         fn plugin_name(&self, plugin: &str) -> Option<String> {
@@ -1094,6 +1175,7 @@ pub(super) mod tests {
         );
         let fake = Arc::new(Fake {
             provider: Mutex::new(Some("todo".into())),
+            ops: vec!["list".into()],
             asks: AtomicUsize::new(0),
         });
         core.set_plugin_caller(fake.clone());

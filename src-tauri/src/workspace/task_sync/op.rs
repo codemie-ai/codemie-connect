@@ -112,6 +112,20 @@ impl Core {
             return Err(invalid("Choose a change."));
         }
 
+        // A change the provider cannot make would show here and never reach it.
+        if let Some(op) = closing
+            .or(edit.then_some("update"))
+            .filter(|op| !self.provider_offers(op))
+        {
+            return Err(invalid(match op {
+                "complete" => {
+                    "Your task provider doesn't let Connect complete tasks. Complete it there."
+                }
+                "remove" => "Your task provider doesn't let Connect delete tasks. Delete it there.",
+                _ => "Your task provider doesn't let Connect edit tasks. Edit it there.",
+            }));
+        }
+
         let mut puts = Vec::new();
         if let Some(status) = column {
             puts.push(column_row(&Column {
@@ -181,7 +195,10 @@ mod tests {
             Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
             ready(),
         );
-        core.set_plugin_caller(Fake::new(PLUGIN));
+        core.set_plugin_caller(Fake::offering(
+            PLUGIN,
+            &["list", "create", "update", "complete", "remove"],
+        ));
         {
             let mut r = core.repo().unwrap();
             let mut s = r.settings().unwrap();
@@ -338,6 +355,42 @@ mod tests {
         assert_eq!(entries(&core).len(), 1, "only the completion is queued");
         // Removing it is still allowed.
         op(&core, json!({"id": "t0", "remove": true}))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_change_the_provider_cannot_make_is_refused_and_not_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            ready(),
+        );
+        core.set_plugin_caller(Fake::new(PLUGIN));
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.meetings.task_list = "provider".into();
+            r.settings_update(&s).unwrap();
+        }
+        read(&core, 0, T, Ok(items(2)));
+        for change in [
+            json!({"id": "t0", "status": "done"}),
+            json!({"id": "t0", "remove": true}),
+            json!({"id": "t0", "text": "edited"}),
+        ] {
+            let e = op(&core, change.clone()).await.unwrap_err();
+            assert!(
+                e.message.contains("doesn't let Connect"),
+                "{change}: {}",
+                e.message
+            );
+        }
+        assert!(entries(&core).is_empty());
+        assert!(!core.provider_task_done("t0"));
+        // A move between open columns is Connect's own and still allowed.
+        op(&core, json!({"id": "t0", "status": "doing"}))
             .await
             .unwrap();
     }

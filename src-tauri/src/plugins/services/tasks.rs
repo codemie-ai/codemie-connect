@@ -60,11 +60,12 @@ fn ops_of(given: &Value) -> Result<Vec<String>, HostError> {
 }
 
 impl Services {
-    /// The active task provider and its operations: the registered provider with the lowest id.
+    /// The active task provider and its operations: of the registered providers that can list
+    /// tasks, the one with the lowest id. One that cannot list never hides one that can.
     pub fn task_provider(&self) -> Option<(String, Vec<String>)> {
         lock(&self.tasks)
             .iter()
-            .next()
+            .find(|(_, ops)| ops.iter().any(|op| op == "list"))
             .map(|(id, ops)| (id.clone(), ops.clone()))
     }
 }
@@ -125,8 +126,20 @@ mod tests {
         env.provider("b-todo", &["tasks"]);
         env.provider("a-todo", &["tasks"]);
         provide(&env, "b-todo", json!(["list"])).unwrap();
+        provide(&env, "a-todo", json!(["list", "create"])).unwrap();
+        assert_eq!(active(&env), holds("a-todo", &["list", "create"]));
+    }
+
+    #[test]
+    fn a_provider_that_cannot_list_does_not_hide_one_that_can() {
+        let env = Env::new();
+        env.provider("a-todo", &["tasks"]);
+        env.provider("b-todo", &["tasks"]);
         provide(&env, "a-todo", json!(["create"])).unwrap();
-        assert_eq!(active(&env), holds("a-todo", &["create"]));
+        provide(&env, "b-todo", json!(["list"])).unwrap();
+        assert_eq!(active(&env), holds("b-todo", &["list"]));
+        env.services.forget("b-todo");
+        assert_eq!(active(&env), None);
     }
 
     #[test]
@@ -134,8 +147,10 @@ mod tests {
         let env = Env::new();
         env.provider("todo", &["tasks"]);
         provide(&env, "todo", json!(["list"])).unwrap();
-        provide(&env, "todo", json!(["create", "create"])).unwrap();
-        assert_eq!(active(&env), holds("todo", &["create"]));
+        provide(&env, "todo", json!(["list", "create", "create"])).unwrap();
+        assert_eq!(active(&env), holds("todo", &["list", "create"]));
+        provide(&env, "todo", json!(["create"])).unwrap();
+        assert_eq!(active(&env), None);
     }
 
     #[test]
@@ -144,9 +159,9 @@ mod tests {
         env.provider("a-todo", &["tasks"]);
         env.provider("b-todo", &["tasks"]);
         provide(&env, "a-todo", json!(["list"])).unwrap();
-        provide(&env, "b-todo", json!(["status"])).unwrap();
+        provide(&env, "b-todo", json!(["list", "status"])).unwrap();
         env.services.forget("a-todo");
-        assert_eq!(active(&env), holds("b-todo", &["status"]));
+        assert_eq!(active(&env), holds("b-todo", &["status", "list"]));
         env.services.forget("b-todo");
         assert_eq!(active(&env), None);
     }

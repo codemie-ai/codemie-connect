@@ -208,13 +208,16 @@ impl Core {
     /// chosen and read (whichever workspace is active) and the count and the Tasks source are on.
     /// Unknown otherwise.
     fn menu_bar_tasks_count(&self) -> Result<Count> {
-        let s = self.repo()?.settings()?;
+        let r = self.repo()?;
+        let s = r.settings()?;
         if !s.menu_bar.show || !s.menu_bar.is_on(TASKS) {
             return Ok(Count::Unknown);
         }
-        let Some(tasks) = self.provider_tasks_read() else {
+        // As Today shows it: a task completed or moved in Connect counts as it is now.
+        let Some(tasks) = self.provider_tasks_shown(&r) else {
             return Ok(Count::Unknown);
         };
+        drop(r);
         let zone: chrono_tz::Tz = s.time_zone.parse().unwrap_or(chrono_tz::UTC);
         let today = chrono::Utc::now()
             .with_timezone(&zone)
@@ -223,7 +226,8 @@ impl Core {
         let due = tasks
             .iter()
             .filter(|t| {
-                t["status"] != "done" && t["due"].as_str().is_some_and(|d| d <= today.as_str())
+                crate::workspace::tasks::is_open(t)
+                    && t["due"].as_str().is_some_and(|d| d <= today.as_str())
             })
             .count();
         Ok(Count::Known(due as u32))

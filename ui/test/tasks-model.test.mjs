@@ -259,3 +259,15 @@ test('tasksOf_reads_the_contract_task_provider', () => {
   assert.equal(list[0].data.meetingId, 'mt1');
   assert.equal(list[1].data.owner, 'You');
 });
+
+test('the_archive_holds_connects_own_tasks_only_never_the_providers', () => {
+  const longAgo = Math.floor((NOW - 40 * 86_400_000) / 1000);
+  const s = withProvider({
+    tasks: [
+      { id: 'p-old', text: 'Done there long ago', status: 'done', doneAt: longAgo, updatedAt: 5 },
+      { id: 'c-old', provider: false, text: 'Connect task done long ago', status: 'done', doneAt: longAgo, updatedAt: 5 },
+    ],
+  });
+  s.settings = { meetings: { doneDays: 14 } };
+  assert.deepEqual(archivedTasks(s, NOW).map(r => r.id), ['c-old']);
+});

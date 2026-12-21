@@ -666,7 +666,7 @@ pub(crate) fn due_today_reminders(core: &Core, now: i64) -> Result<()> {
         .and_then(|id| r.connection(id).ok())
         .map(|c| core.me_alias(&c, &s.meetings))
         .unwrap_or_default();
-    let bodies: Vec<Value> = match core.provider_tasks_read() {
+    let bodies: Vec<Value> = match core.provider_tasks_shown(&r) {
         Some(list) => list,
         None => {
             let mut local = r.local_records(PERSONAL, KIND)?;
@@ -1728,8 +1728,9 @@ mod tests {
         due_today_reminders(&e.core, NINE).unwrap();
         let queued = reminders(&e.core);
         assert_eq!(queued.len(), 1);
-        assert_eq!(queued[0].payload["title"], "2 tasks due today");
-        assert_eq!(queued[0].payload["body"], "Mine · No owner");
+        // As Today shows the list: the provider's tasks, then the one waiting to be created.
+        assert_eq!(queued[0].payload["title"], "3 tasks due today");
+        assert_eq!(queued[0].payload["body"], "Mine · No owner · Local");
     }
 
     #[tokio::test]

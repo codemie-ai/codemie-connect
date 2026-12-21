@@ -131,11 +131,7 @@ impl crate::workspace::plugin_data::PluginCaller for ManagerCaller {
     }
 
     fn task_provider(&self) -> Option<(String, Vec<String>)> {
-        self.0
-            .upgrade()?
-            .services
-            .task_provider()
-            .filter(|(_, ops)| ops.iter().any(|op| op == "list"))
+        self.0.upgrade()?.services.task_provider()
     }
 
     fn plugin_name(&self, plugin: &str) -> Option<String> {
