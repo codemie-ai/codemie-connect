@@ -1992,13 +1992,10 @@ impl Core {
                 // An outcome's reply goes out as the HTML its approval showed: the text sent,
                 // with the outcome's mention, under the anchor id drawn when it was prepared.
                 let body = match &surface {
-                    DispatchSurface::MailOutcome { mention, .. } => surface.post_body(
-                        &crate::workspace::automations::reply_html(
-                            line,
-                            mention.as_ref(),
-                            approval.data["anchorId"].as_str().unwrap_or_default(),
-                        ),
-                        &mail,
+                    DispatchSurface::MailOutcome { .. } => surface.post_outcome_body(
+                        line,
+                        approval.data["anchorId"].as_str().unwrap_or_default(),
+                        false,
                     ),
                     _ => surface.post_body(line, &mail),
                 };

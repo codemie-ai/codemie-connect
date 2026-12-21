@@ -6738,6 +6738,16 @@ mod tests {
         let posts = core.sent_graph_posts();
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0].url, OUTCOME_POST);
+        // The gate posts the outcome's reply HTML and the automatic-reply marks.
+        assert!(posts[0].body["comment"]
+            .as_str()
+            .unwrap()
+            .starts_with("<p>"));
+        assert_eq!(
+            posts[0].body["message"]["singleValueExtendedProperties"][0]["value"],
+            "auto-replied"
+        );
+        assert_eq!(posts[0].body["message"]["ccRecipients"], json!([]));
         assert!(twin_records(&core, KIND_TWIN_APPROVAL).is_empty());
         let activity = twin_records(&core, KIND_TWIN_ACTIVITY);
         assert_eq!(activity.len(), 1);

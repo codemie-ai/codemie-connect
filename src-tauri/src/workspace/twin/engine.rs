@@ -150,6 +150,38 @@ pub(in crate::workspace) enum DispatchSurface {
     },
 }
 
+/// A workflow outcome's reply-all POST body for already-rendered `html`.
+fn outcome_message(html: &str, recipients: &[String], auto: bool) -> Value {
+    let mut message = json!({
+        "toRecipients": recipients
+            .iter()
+            .map(|a| json!({ "emailAddress": { "address": a } }))
+            .collect::<Vec<_>>(),
+        // Explicitly empty, so Graph keeps none of the original Cc: the mail goes
+        // to exactly the approved set (requester decision; refines Behaviour 9).
+        "ccRecipients": [],
+    });
+    if auto {
+        message["singleValueExtendedProperties"] = auto_reply_marks();
+    }
+    json!({ "comment": html, "message": message })
+}
+
+/// RFC 3834 `Auto-Submitted` and Exchange `X-Auto-Response-Suppress` under MAPI
+/// `PS_INTERNET_HEADERS`, so two auto-responders cannot loop.
+fn auto_reply_marks() -> Value {
+    json!([
+        {
+            "id": "String {00020386-0000-0000-C000-000000000046} Name Auto-Submitted",
+            "value": "auto-replied"
+        },
+        {
+            "id": "String {00020386-0000-0000-C000-000000000046} Name X-Auto-Response-Suppress",
+            "value": "All"
+        }
+    ])
+}
+
 pub(in crate::workspace) enum LiveCollision {
     Clear,
     UserReplied,
@@ -1432,19 +1464,30 @@ impl DispatchSurface {
             Self::Mail { .. } => json!({ "comment": mail.compose(text).html }),
             // An outcome's reply is already the approved HTML (its mention anchor included):
             // it goes out as it is, to exactly the approved recipients.
-            Self::MailOutcome { recipients, .. } => json!({
-                "comment": text,
-                "message": {
-                    "toRecipients": recipients
-                        .iter()
-                        .map(|a| json!({ "emailAddress": { "address": a } }))
-                        .collect::<Vec<_>>(),
-                    // Explicitly empty, so Graph keeps none of the original Cc: the mail goes
-                    // to exactly the approved set (requester decision; refines Behaviour 9).
-                    "ccRecipients": [],
-                },
-            }),
+            Self::MailOutcome { recipients, .. } => outcome_message(text, recipients, false),
         }
+    }
+
+    /// The one body of a workflow outcome's reply, approved or automatic: `text` as the
+    /// outcome's mention HTML under `anchor_id`, to exactly the outcome's recipients with an
+    /// explicitly empty Cc. `auto` adds the automatic-reply marks of the Twin's own auto mail.
+    /// `Null` for any other surface.
+    pub(in crate::workspace) fn post_outcome_body(
+        &self,
+        text: &str,
+        anchor_id: &str,
+        auto: bool,
+    ) -> Value {
+        let Self::MailOutcome {
+            mention,
+            recipients,
+            ..
+        } = self
+        else {
+            return Value::Null;
+        };
+        let html = crate::workspace::automations::reply_html(text, mention.as_ref(), anchor_id);
+        outcome_message(&html, recipients, auto)
     }
 
     /// Outbound payload for an automatic reply (`gate_and_dispatch`). Marks outgoing mail as
@@ -1458,18 +1501,7 @@ impl DispatchSurface {
             }
             Self::Mail { .. } => json!({
                 "comment": mail.compose(text).html,
-                "message": {
-                    "singleValueExtendedProperties": [
-                        {
-                            "id": "String {00020386-0000-0000-C000-000000000046} Name Auto-Submitted",
-                            "value": "auto-replied"
-                        },
-                        {
-                            "id": "String {00020386-0000-0000-C000-000000000046} Name X-Auto-Response-Suppress",
-                            "value": "All"
-                        }
-                    ]
-                }
+                "message": { "singleValueExtendedProperties": auto_reply_marks() }
             }),
         }
     }
@@ -3571,7 +3603,16 @@ impl Core {
             }
 
             let op_id = deterministic_request_uuid(&g.job.id, idx);
-            let post_body = g.surface.post_auto_body(line, &mail);
+            let post_body = match g.surface {
+                DispatchSurface::MailOutcome { .. } => {
+                    let anchor = g
+                        .approval_fields
+                        .and_then(|f| f["anchorId"].as_str())
+                        .unwrap_or_default();
+                    g.surface.post_outcome_body(line, anchor, true)
+                }
+                _ => g.surface.post_auto_body(line, &mail),
+            };
             match self
                 .graph_reads
                 .post(
@@ -5363,6 +5404,79 @@ mod tests {
         assert_eq!(
             chat.post_body(text, &format),
             json!({"body": {"contentType": "text", "content": text}})
+        );
+    }
+
+    fn outcome_surface() -> DispatchSurface {
+        DispatchSurface::MailOutcome {
+            provider_id: "p-1".into(),
+            conversation_id: "c-1".into(),
+            mention: Some(Mention {
+                name: "Dana Fox".into(),
+                email: "dana@example.test".into(),
+            }),
+            recipients: vec!["ann@example.test".into(), "dana@example.test".into()],
+        }
+    }
+
+    /// An automatic outcome reply carries the same mention-anchor HTML the approved send does
+    /// (under the anchor id drawn when the reply was prepared), explicit recipients and no Cc,
+    /// and is marked automatic.
+    #[test]
+    fn auto_outcome_body_has_mention_anchor_and_auto_reply_headers() {
+        let surface = outcome_surface();
+        let text = "Hi Ann,\n\n@Dana Fox will book it.";
+        let anchor = "OWAAM0123456789ABCDEF0123456789ABCDEF";
+        let body = surface.post_outcome_body(text, anchor, true);
+        let DispatchSurface::MailOutcome { mention, .. } = &surface else {
+            unreachable!()
+        };
+        let html = crate::workspace::automations::reply_html(text, mention.as_ref(), anchor);
+        assert_eq!(body["comment"], html.as_str());
+        assert!(html.contains(&format!(r#"id="{anchor}""#)));
+        assert_eq!(
+            body["message"]["toRecipients"],
+            json!([
+                {"emailAddress": {"address": "ann@example.test"}},
+                {"emailAddress": {"address": "dana@example.test"}},
+            ])
+        );
+        assert_eq!(body["message"]["ccRecipients"], json!([]));
+        let props = body["message"]["singleValueExtendedProperties"]
+            .as_array()
+            .unwrap();
+        assert_eq!(props.len(), 2);
+        assert!(props.iter().any(|p| p["id"]
+            == "String {00020386-0000-0000-C000-000000000046} Name Auto-Submitted"
+            && p["value"] == "auto-replied"));
+        assert!(props.iter().any(|p| p["id"]
+            == "String {00020386-0000-0000-C000-000000000046} Name X-Auto-Response-Suppress"
+            && p["value"] == "All"));
+    }
+
+    /// The approved send's body is unchanged: the same HTML and recipients, no automatic marks.
+    #[test]
+    fn approved_outcome_send_uses_reply_html() {
+        let surface = outcome_surface();
+        let text = "Hi Ann,\n\n@Dana Fox will book it.";
+        let anchor = "OWAAM0123456789ABCDEF0123456789ABCDEF";
+        let body = surface.post_outcome_body(text, anchor, false);
+        let DispatchSurface::MailOutcome { mention, .. } = &surface else {
+            unreachable!()
+        };
+        let html = crate::workspace::automations::reply_html(text, mention.as_ref(), anchor);
+        assert_eq!(
+            body,
+            json!({
+                "comment": html,
+                "message": {
+                    "toRecipients": [
+                        {"emailAddress": {"address": "ann@example.test"}},
+                        {"emailAddress": {"address": "dana@example.test"}},
+                    ],
+                    "ccRecipients": [],
+                },
+            })
         );
     }
 
