@@ -177,7 +177,7 @@ impl Core {
                     .into_iter()
                     .filter(|m| record_selected(m, &w) && source_permitted(m, &c))
                     .collect();
-                let count = inbox::attention_count(&messages, now());
+                let count = inbox::attention_count(&messages, now()).total();
                 let ms = started.elapsed().as_millis();
                 let first = self
                     .menu_bar_shown

@@ -77,6 +77,16 @@ export function attentionMessages(s) {
   return [...critical, ...replies];
 }
 
+/**
+ * The Inbox "needs you" count, split by lane: the rows `attentionMessages` lists, counted as
+ * critical (a conversation with an unacknowledged critical message) or needs reply.
+ */
+export function attentionSplit(s) {
+  const rows = attentionMessages(s);
+  const critical = rows.filter(m => m.data.lane === 'critical').length;
+  return { critical, reply: rows.length - critical, total: rows.length };
+}
+
 /** A message's visible words in Inbox and Today; picture-only Teams messages (stickers, screenshots) read `[image]`. */
 export const messageText = d => String(d?.text || '').trim() || (d?.pictures?.length ? '[image]' : '');
 
