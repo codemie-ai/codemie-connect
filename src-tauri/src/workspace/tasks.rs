@@ -3,8 +3,9 @@
 //!
 //! A task is a local record of kind [`KIND`] (`commitment`, the kind older commitments and Today's
 //! card already use) in its workspace. Its body: `{text, owner, ownerName, due, done, status, notes,
-//! meetingId, line, quote, quoteAt, speaker, confidence, order, history, sourceId, sourceRevision}`
-//! plus `doneAt`, `createdAt`, `acceptedAt` (when it left To review), and while it is done `archivedAt` (archived by hand) and
+//! meetingId, line, quote, quoteAt, speaker, confidence, order, history, sourceId, sourceRevision,
+//! conversationKey, automationId}`
+//! plus `doneAt`, `createdAt`, and while it is done `archivedAt` (archived by hand) and
 //! `restoredAt` (back from the archive). Which done tasks are in the Archive is the window's rule
 //! (`tasks-model.js` `isArchived`). `owner` is the person's e-mail when known, otherwise free text
 //! (older commitments say `"You"`); `ownerName` is the name to show. `done` always equals
@@ -257,6 +258,9 @@ pub(crate) fn task_save(
         ("speaker", NAME_MAX, "Choose a speaker."),
         ("sourceId", REF_MAX, "Choose a message."),
         ("sourceRevision", REF_MAX, "Choose a message."),
+        // The conversation and workflow of a task an outcome added (`automations::run`).
+        ("conversationKey", REF_MAX, "Choose a conversation."),
+        ("automationId", REF_MAX, "Choose a workflow."),
     ] {
         if has(key) {
             body[key] = text(&data[key], key, max, message)?.map_or(Value::Null, Value::from);
@@ -909,6 +913,31 @@ mod tests {
         .unwrap();
         assert_eq!(owned.data["confidence"], "high");
         assert_eq!(owned.data["quote"], "I'll send you the names by Friday.");
+    }
+
+    #[test]
+    fn task_save_keeps_conversation_key_and_automation_id() {
+        let e = env();
+        let saved = save(
+            &e.core,
+            json!({"id": "t1", "text": "Approve: Q3 budget", "sourceId": "m1",
+                "conversationKey": "mail:conv-1", "automationId": "auto-budget"}),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(saved.data["conversationKey"], "mail:conv-1");
+        assert_eq!(saved.data["automationId"], "auto-budget");
+        let moved = save(&e.core, json!({"id": "t1", "status": "done"}), NOW + 60).unwrap();
+        assert_eq!(moved.data["conversationKey"], "mail:conv-1");
+        assert_eq!(moved.data["automationId"], "auto-budget");
+        // A task saved without them stores neither key, as before.
+        let plain = save(&e.core, json!({"id": "t2", "text": "Plain"}), NOW).unwrap();
+        assert!(
+            plain.data.get("conversationKey").is_none(),
+            "{}",
+            plain.data
+        );
+        assert!(plain.data.get("automationId").is_none(), "{}", plain.data);
     }
 
     #[test]

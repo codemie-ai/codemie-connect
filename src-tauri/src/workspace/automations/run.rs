@@ -6,7 +6,7 @@ use super::context::{self, Source};
 use super::coverage::{self, Covered};
 use super::engine::stored;
 use super::mention;
-use super::rules::{Automation, Mention};
+use super::rules::{Automation, Mention, Outcome};
 use crate::ai::command::{FolderRun, RunSpec};
 use crate::ai::profiles::AiProfile;
 use crate::ai::stream::{AiError, ErrorClass};
@@ -272,6 +272,14 @@ impl ParsedWorkflowOutput {
             Self::Report(r) => r.draft.as_deref(),
             Self::Outcome(_) => None,
         }
+    }
+    /// The outcome of `a` this run chose; `None` for no outcome or any other run.
+    fn chosen_outcome<'a>(&self, a: &'a Automation) -> Option<&'a Outcome> {
+        let Self::Outcome(o) = self else {
+            return None;
+        };
+        let id = o.decision.outcome_id.as_deref()?;
+        a.outcomes().iter().find(|c| c.id == id)
     }
     /// What a workflow with outcomes decided, for the run record; `None` for any other run.
     fn outcome_fields(&self) -> Option<Value> {
@@ -644,6 +652,64 @@ fn plan_outcome_reply(
             hold,
         }),
     })))
+}
+
+/// The task an outcome with `addTask` keeps for `source`'s conversation (spec "Tasks"), found by
+/// the task's own `conversationKey` and `automationId`, never through the tracked item (which
+/// this never writes). An open or dismissed task is left as it is and a done one goes back to To
+/// do. With none (it was deleted) a fresh one is made only while the conversation's runs of this
+/// flow list fewer than 2 `createdTaskIds`. Its text is `"<outcome name>: <subject>"`, the
+/// subject alone when the name is blank. Returns the id of a task it made. Callers hold
+/// [`Core::meeting_lock`].
+fn outcome_task(
+    r: &mut Repository,
+    a: &Automation,
+    outcome: &Outcome,
+    source: &Record,
+    now: i64,
+) -> Result<Option<String>> {
+    let key = prompts::conversation_key(source);
+    let linked = |d: &Value| {
+        d["conversationKey"].as_str() == Some(key.as_str())
+            && d["automationId"].as_str() == Some(a.id.as_str())
+    };
+    let flow = prompts::sanitize_line(&a.name, 80);
+    let found = r
+        .local_records(PERSONAL, tasks::KIND)?
+        .into_iter()
+        .filter(|t| linked(&t.data))
+        .max_by_key(|t| (t.updated_at, t.id.clone()));
+    if let Some(task) = found {
+        if tasks::status_of(&task.data) == "done" {
+            let reopen = json!({"id": task.id, "status": "todo",
+                "log": format!("Reopened by workflow \"{flow}\"")});
+            tasks::task_save(r, PERSONAL, &reopen, now)?;
+        }
+        return Ok(None);
+    }
+    let made: usize = r
+        .local_records(PERSONAL, "automation_run")?
+        .iter()
+        .filter(|run| linked(&run.data))
+        .map(|run| run.data["createdTaskIds"].as_array().map_or(0, Vec::len))
+        .sum();
+    if made >= 2 {
+        return Ok(None);
+    }
+    let name = prompts::sanitize_line(&outcome.name, 120);
+    let subject = prompts::sanitize_line(source.data["title"].as_str().unwrap_or(""), 300);
+    let text = match (name.is_empty(), subject.is_empty()) {
+        (true, _) => subject,
+        (false, true) => name,
+        (false, false) => format!("{name}: {subject}"),
+    };
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let payload = json!({"text": text, "status": "todo", "owner": "You", "sourceId": source.id,
+        "conversationKey": key, "automationId": a.id,
+        "log": format!("Created by workflow \"{flow}\"")});
+    Ok(Some(tasks::task_save(r, PERSONAL, &payload, now)?.id))
 }
 
 /// Why an automatic outcome reply must wait for the user, from what only the run saw: a check
@@ -1570,7 +1636,12 @@ impl Core {
             _ => None,
         };
 
-        let _meeting_guard = if a.deliver.create_tasks {
+        // The chosen outcome adds a task for the trigger's conversation (spec "Tasks").
+        let task_outcome = parsed_output
+            .chosen_outcome(a)
+            .filter(|o| o.add_task)
+            .zip(message);
+        let _meeting_guard = if a.deliver.create_tasks || task_outcome.is_some() {
             Some(self.meeting_lock())
         } else {
             None
@@ -1647,6 +1718,12 @@ impl Core {
                 if let Ok(saved_task) = tasks::task_save(&mut r, PERSONAL, &payload, now_commit) {
                     created_task_ids.push(saved_task.id);
                 }
+            }
+        }
+        if let (true, Some((chosen, source))) = (local, task_outcome) {
+            match outcome_task(&mut r, a, chosen, source, now_commit) {
+                Ok(made) => created_task_ids.extend(made),
+                Err(e) => log::warn!("automations: cannot keep an outcome's task: {}", e.code),
             }
         }
 
@@ -3607,6 +3684,181 @@ mod tests {
             assert!(r.records_of_kind("action").unwrap().is_empty());
         }
         assert!(jobs_of(core, "send").is_empty());
+    }
+
+    /// `budget_workflow` tracking its conversations, its "Approve" outcome adding a task, named
+    /// `name`.
+    fn task_workflow(name: &str) -> Value {
+        let mut w = budget_workflow();
+        w["outcomes"][0]["addTask"] = true.into();
+        w["outcomes"][0]["name"] = name.into();
+        w["track"] = json!({"stages": [
+            {"id": "needs", "label": "Needs you", "kind": "needs_us"},
+            {"id": "set", "label": "Set", "kind": "done"}]});
+        w
+    }
+
+    fn approve() -> std::result::Result<RunOutcome, AiError> {
+        Ok(decision(
+            json!("approve"),
+            "Under the limit.",
+            Some("Hi Ann"),
+        ))
+    }
+
+    /// A core whose Claude chooses "Approve" `n` times, with `task_workflow(name)` saved.
+    async fn task_core(dir: &std::path::Path, name: &str, n: usize) -> (Arc<Core>, Arc<FakeGraph>) {
+        let fake = Arc::new(FakeRunner::new((0..n).map(|_| approve()).collect()));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir, fake, ready(), graph.clone());
+        seed(&core);
+        save(&core, task_workflow(name)).await;
+        (core, graph)
+    }
+
+    /// Mail `id` of conversation `conv-1` arrives and the workflow runs on it.
+    async fn task_run(core: &Arc<Core>, graph: &FakeGraph, id: &str, at: i64) -> Record {
+        budget_mail(core, graph, id, at, "Can you approve a 500 budget?");
+        let jid = queue_mail_run(core, "auto-budget", id);
+        let done = run_next(core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+        run_of(core, &jid)
+    }
+
+    fn outcome_tasks(core: &Core) -> Vec<Record> {
+        core.repo()
+            .unwrap()
+            .local_records("personal", crate::workspace::tasks::KIND)
+            .unwrap()
+    }
+
+    fn set_task_status(core: &Core, id: &str, status: &str) {
+        let mut r = core.repo().unwrap();
+        crate::workspace::tasks::task_save(
+            &mut r,
+            "personal",
+            &json!({"id": id, "status": status}),
+            now(),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn add_task_outcome_creates_titled_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = task_core(dir.path(), "Approve", 1).await;
+        let run = task_run(&core, &graph, "m1", BASE).await;
+        let tasks = outcome_tasks(&core);
+        assert_eq!(tasks.len(), 1);
+        let t = &tasks[0].data;
+        assert_eq!(t["text"], "Approve: Q3 budget");
+        assert_eq!(t["status"], "todo");
+        assert_eq!(t["sourceId"], "m1");
+        let key = prompts::conversation_key(&mail("m1", BASE, "Ann Lee", "ann@example.test", ""));
+        assert_eq!(t["conversationKey"], key.as_str());
+        assert_eq!(t["automationId"], "auto-budget");
+        assert_eq!(run.data["createdTaskIds"], json!([tasks[0].id]));
+        assert!(run.data["delivered"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("tasks_created")));
+
+        // A blank outcome name leaves the subject alone.
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = task_core(dir.path(), "  ", 1).await;
+        task_run(&core, &graph, "m1", BASE).await;
+        assert_eq!(outcome_tasks(&core)[0].data["text"], "Q3 budget");
+    }
+
+    #[tokio::test]
+    async fn add_task_open_task_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = task_core(dir.path(), "Approve", 2).await;
+        task_run(&core, &graph, "m1", BASE).await;
+        let first = outcome_tasks(&core)[0].clone();
+        let run = task_run(&core, &graph, "m2", BASE + 60).await;
+        let tasks = outcome_tasks(&core);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(
+            tasks[0].revision, first.revision,
+            "the open task is left alone"
+        );
+        assert!(run.data.get("createdTaskIds").is_none());
+    }
+
+    #[tokio::test]
+    async fn add_task_reopens_done_task_to_todo() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = task_core(dir.path(), "Approve", 2).await;
+        task_run(&core, &graph, "m1", BASE).await;
+        let id = outcome_tasks(&core)[0].id.clone();
+        set_task_status(&core, &id, "done");
+        let run = task_run(&core, &graph, "m2", BASE + 60).await;
+        let tasks = outcome_tasks(&core);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].id, id);
+        assert_eq!(tasks[0].data["status"], "todo");
+        assert_eq!(tasks[0].data["done"], false);
+        assert!(
+            run.data.get("createdTaskIds").is_none(),
+            "reopened, not created"
+        );
+    }
+
+    #[tokio::test]
+    async fn add_task_leaves_dismissed_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = task_core(dir.path(), "Approve", 2).await;
+        task_run(&core, &graph, "m1", BASE).await;
+        let id = outcome_tasks(&core)[0].id.clone();
+        set_task_status(&core, &id, "dismissed");
+        task_run(&core, &graph, "m2", BASE + 60).await;
+        let tasks = outcome_tasks(&core);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].data["status"], "dismissed");
+    }
+
+    #[tokio::test]
+    async fn add_task_recreates_deleted_task_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = task_core(dir.path(), "Approve", 3).await;
+        let delete_all = |core: &Core| {
+            let mut r = core.repo().unwrap();
+            for t in r
+                .local_records("personal", crate::workspace::tasks::KIND)
+                .unwrap()
+            {
+                crate::workspace::tasks::task_delete(&mut r, "personal", &t.id).unwrap();
+            }
+        };
+        task_run(&core, &graph, "m1", BASE).await;
+        delete_all(&core);
+        let again = task_run(&core, &graph, "m2", BASE + 60).await;
+        let tasks = outcome_tasks(&core);
+        assert_eq!(tasks.len(), 1, "deleted once: made fresh");
+        assert_eq!(again.data["createdTaskIds"], json!([tasks[0].id]));
+        assert_eq!(tasks[0].data["sourceId"], "m2");
+        delete_all(&core);
+        let third = task_run(&core, &graph, "m3", BASE + 120).await;
+        assert!(outcome_tasks(&core).is_empty(), "deleted twice: none");
+        assert!(third.data.get("createdTaskIds").is_none());
+    }
+
+    #[tokio::test]
+    async fn add_task_run_never_writes_tracked_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = task_core(dir.path(), "Approve", 2).await;
+        task_run(&core, &graph, "m1", BASE).await;
+        let id = outcome_tasks(&core)[0].id.clone();
+        set_task_status(&core, &id, "done");
+        task_run(&core, &graph, "m2", BASE + 60).await;
+        assert_eq!(outcome_tasks(&core)[0].data["status"], "todo");
+        assert!(core
+            .repo()
+            .unwrap()
+            .records_of_kind("tracked_item")
+            .unwrap()
+            .is_empty());
     }
 
     fn outcome_parsed(
