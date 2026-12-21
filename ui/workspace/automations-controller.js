@@ -327,7 +327,7 @@ export function createAutomationsController({
   };
   const editorCtx = (error = null) => ({
     zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()), checks: offeredChecks, checkSets: checkSetsOf(snap()), editor: editorState,
-    flows: automationList(snap()).map(r => ({ id: r.data.id, name: r.data.name })),
+    flows: automationList(snap()).map(r => ({ id: r.data.id, name: r.data.name, enabled: r.data.enabled !== false })),
     channels: channelContext(snap(), editorChannels), knowledge: knowledgeContext(ui().pack.data),
   });
 
@@ -1114,6 +1114,12 @@ export function createAutomationsController({
     return false;
   }
 
+  /** The id of the saved flow made from template `templateId` when there is exactly one, else '' (the editor asks). */
+  const linkedFlow = templateId => {
+    const found = automationList(snap()).filter(r => r.data.templateId === templateId);
+    return found.length === 1 ? found[0].data.id : '';
+  };
+
   /** The `automation*`, `run-*` and `HUB_ACTIONS` actions. `el` is the control (its dataset, value, checked). */
   async function handle(action, el) {
     const id = el.dataset?.id;
@@ -1132,6 +1138,8 @@ export function createAutomationsController({
         const template = WORKFLOW_TEMPLATES.find(t => t.id === id) || TEMPLATES.find(t => t.id === id);
         if (!template) return undefined;
         const draft = templateDraft(template);
+        // A briefing's flow sections are linked once, here: the one saved flow of that template, else the editor asks.
+        if (Array.isArray(draft.briefing)) draft.briefing = draft.briefing.map(x => (x.source.startsWith('flow:') ? { ...x, source: `flow:${linkedFlow(x.source.slice(5))}` } : x));
         // A template's checks are a named set: made on first use, found by name after (native).
         if (template.checkSet) {
           const saved = await mutate('check_set_save', { ...template.checkSet, reuseByName: true });

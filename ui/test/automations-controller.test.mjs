@@ -258,7 +258,7 @@ test('an editor that opens on mail or Teams senders with none named puts the cur
   assert.match(calls.modals[0].body, /id="auto-senders"/);
   assert.deepEqual(focused, [{ preventScroll: true }], 'From has the cursor');
   // A Workflows template whose trigger is complete, and a new workflow: the cursor is left alone.
-  for (const id of ['daily-9am', 'sla-watchdog', 'pre-meeting-dossier']) await ctl.handle('automation-template', control({ id }));
+  for (const id of ['daily-9am', 'chats-digest', 'pre-meeting-dossier']) await ctl.handle('automation-template', control({ id }));
   await ctl.handle('automation-new', control());
   assert.equal(calls.modals.length, 5);
   assert.equal(focused.length, 1);
@@ -1399,4 +1399,28 @@ test('edit_set_shows_its_users_and_saves_the_change_under_the_same_id', async ()
   html = changed.body.innerHTML;
   assert.match(html, /name="auto-lib-0-set"[\s\S]*value="set-1"/);
   assert.doesNotMatch(html, /Save changes to the set/, 'the edit is done');
+});
+
+test('opening Morning briefing links each flow section to the one saved flow of its template', async () => {
+  const saved = (id, templateId, enabled = true) => {
+    const rec = structuredClone(snapshotOf().records.find(r => r.kind === 'automation'));
+    return { ...rec, id, data: { ...rec.data, id, templateId, enabled } };
+  };
+  const open = async records => {
+    const snapshot = snapshotOf();
+    snapshot.records.push(...records);
+    const { ctl, calls } = hubHarness({ snapshot });
+    await ctl.handle('automation-template', control({ id: 'morning-briefing' }));
+    return calls.modals[0].body;
+  };
+  const one = await open([saved('f-budget', 'budget-requests'), saved('f-client', 'client-support'), saved('f-rel', 'relevant-only')]);
+  assert.match(one, /name="auto-brief-0-source"[\s\S]*?<option value="flow:f-budget" selected/);
+  assert.match(one, /<option value="flow:f-client" selected/);
+  assert.match(one, /<option value="flow:f-rel" selected/);
+  assert.doesNotMatch(one, /value="flow:" selected/);
+  // Two of one template and none of another: the editor asks, nothing is guessed.
+  const asks = await open([saved('f-b1', 'budget-requests'), saved('f-b2', 'budget-requests')]);
+  assert.match(asks, /value="flow:" selected/);
+  assert.doesNotMatch(asks, /<option value="flow:f-b1" selected/);
+  assert.equal((asks.match(/value="flow:" selected/g) || []).length, 3, 'all three ask');
 });

@@ -7,7 +7,7 @@ import {
   automations, automationEditor, draftFromAutomation, editorDraft, toAutomation, fieldForError, runLog, outputText,
   triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK,
   AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats, CHECKS_MAX,
-  newEditorState, templateDraft, withOutcomeAdded, withSectionAdded, withSectionMoved,
+  newEditorState, templateDraft, withOutcomeAdded, withSectionAdded, withSectionMoved, runsClaude,
 } from '../workspace/view-automations.js';
 import { escapeHtml as e } from '../workspace/store.js';
 import { channelCatalog, overCapChannels, resolveChannels } from '../workspace/channel-picker.js';
@@ -93,7 +93,7 @@ test('automations_list_shows_trigger_summary_last_run_and_cost', () => {
   assert.match(none, /No workflows yet/);
   assert.doesNotMatch(none, /ws-tab-count/, 'no count without workflows or approvals');
   assert.match(none, /Start from a template/);
-  assert.equal(count(none, /data-action="automation-template"/g), 7);
+  assert.equal(count(none, /data-action="automation-template"/g), 10);
   // New workflow / report is the heading's one primary action.
   assert.equal(count(none, /data-action="automation-new"/g), 1);
   assert.match(tagWith(none, 'data-action="automation-new"'), /ws-btn-primary/);
@@ -1173,8 +1173,8 @@ test('the new rule dialog names every chat it offers, starts on none, and leaves
   assert.equal(ruleForTarget(s, 'group', 'chat:chat-jordan'), null, 'only the same kind');
 });
 
-test('Workflows: seven starter templates, the list, Read report and Inspect output', () => {
-  assert.deepEqual(WORKFLOW_TEMPLATES.map(t => t.id), ['daily-9am', 'friday-wins', 'pre-meeting-dossier', 'post-meeting-tasks', 'sla-watchdog', 'chats-digest', 'custom']);
+test('Workflows: ten starter templates, the list, Read report and Inspect output', () => {
+  assert.deepEqual(WORKFLOW_TEMPLATES.map(t => t.id), ['daily-9am', 'friday-wins', 'pre-meeting-dossier', 'post-meeting-tasks', 'chats-digest', 'budget-requests', 'client-support', 'relevant-only', 'morning-briefing', 'custom']);
   const s = twinSnapshot();
   const html = panel(s, 'workflows');
   for (const t of WORKFLOW_TEMPLATES) assert.ok(tagWith(html, `data-action="automation-template"[^>]*data-id="${t.id}"`), t.id);
@@ -1189,10 +1189,11 @@ test('Workflows: seven starter templates, the list, Read report and Inspect outp
   const digest = WORKFLOW_TEMPLATES.find(t => t.id === 'chats-digest');
   assert.throws(() => toAutomation(draftFromAutomation(digest.automation)), err => err.field === 'read' && /Choose at least one Teams chat to summarize/.test(err.message));
   for (const t of WORKFLOW_TEMPLATES) {
-    const automation = t.id === 'chats-digest' ? { ...t.automation, read: { chats: ['19:llm@thread.v2'], chatsDays: 1 } } : t.automation;
+    const picks = { 'chats-digest': { read: { chats: ['19:llm@thread.v2'], chatsDays: 1 } }, 'client-support': { trigger: { ...t.automation.trigger, channelPatterns: [{ teams: ['Acme'], match: 'ends_with', text: 'support' }] } }, 'relevant-only': { read: { channels: ['acme:general'] } }, 'morning-briefing': { briefing: { sections: (t.automation.briefing?.sections || []).map(x => (x.source.flow != null ? { ...x, source: { flow: 'flow-1' } } : x)) } } };
+    const automation = { ...t.automation, ...(picks[t.id] || {}) };
     const saved = toAutomation(draftFromAutomation(automation));
     assert.equal(saved.templateId, t.id === 'custom' ? undefined : t.id, t.id);
-    assert.ok(t.id === 'custom' || (saved.name && saved.prompt.length > 20), t.id);
+    assert.ok(t.id === 'custom' || (saved.name && (t.id === 'client-support' || saved.prompt.length > 20)), t.id);
     assert.deepEqual(toAutomation(draftFromAutomation(saved)), saved, t.id);
   }
   // The empty list points at the templates above it.
@@ -2513,4 +2514,53 @@ test('the sections editor adds, moves and removes sections, and the prompt is op
   assert.deepEqual(withSectionMoved(base, 0, -1).briefing.map(x => x.id), ['s0', 's1', 's3', 's4']);
   // A native error lands on the section's field.
   assert.equal(errorTarget({ code: 'validation', field: 'briefing.sections[1].title', message: 'x' }, base)?.field, 'auto-brief-1-title');
+});
+
+test('the four flow templates carry the spec blocks, from one JSON file', async () => {
+  const { readFileSync } = await import('node:fs');
+  const json = JSON.parse(readFileSync(new URL('../workspace/flow-templates.json', import.meta.url), 'utf8'));
+  assert.deepEqual(Object.keys(json), ['budget-requests', 'client-support', 'relevant-only', 'morning-briefing']);
+  const { default: loaded } = await import('../workspace/flow-templates.js');
+  assert.deepEqual(loaded, json, 'flow-templates.js is the JSON, regenerated');
+  const by = id => WORKFLOW_TEMPLATES.find(t => t.id === id);
+  for (const id of Object.keys(json)) {
+    const { name, iconName, description, automation } = json[id];
+    assert.deepEqual(by(id), { id, ...json[id], automation: { ...automation, templateId: id } }, id);
+    for (const o of automation.outcomes || []) assert.equal(o.sendMode, 'ask_approval', `${id} ${o.name}`);
+  }
+  const b = json['budget-requests'];
+  assert.equal(b.automation.trigger.event, 'mail_from');
+  assert.ok(b.automation.meaning.description);
+  assert.equal(b.checkSet.name, 'Budget request fields');
+  assert.ok(b.checkSet.checks.some(c => c.kind === 'pattern'));
+  assert.deepEqual(b.checkSet.checks.filter(c => c.kind === 'field').map(c => c.label), ['Amount', 'Period', 'Owner']);
+  assert.ok(b.checkSet.checks.some(c => c.kind === 'custom' && /approv/i.test(c.instruction)));
+  const [approve, details, owner] = b.automation.outcomes;
+  assert.equal(approve.approvesRequest, true);
+  assert.ok(approve.mention);
+  assert.deepEqual([approve.moveTo, details.moveTo, owner.moveTo], ['waiting-operator', 'waiting-requester', 'waiting-requester']);
+  assert.deepEqual(b.automation.track.stages.map(s => s.id), ['needs-you', 'waiting-operator', 'waiting-requester', 'set']);
+  assert.deepEqual(b.automation.track.closingPhrases, ['budget set']);
+  assert.equal(b.automation.track.critical, true);
+  const c = json['client-support'].automation;
+  assert.equal(c.trigger.event, 'channel_message');
+  assert.deepEqual(c.trigger.channelPatterns.map(p => [p.match, p.text]), [['ends_with', 'support']]);
+  assert.equal(c.track.limitMins, 240);
+  assert.deepEqual(c.track.workingHours, { days: [1, 2, 3, 4, 5], start: '09:00', end: '19:00' });
+  assert.equal(c.track.mentionsAtOnce, true);
+  assert.equal(runsClaude(draftFromAutomation(c)), false);
+  const r = json['relevant-only'].automation;
+  assert.deepEqual(r.trigger.days, [1, 2, 3, 4, 5]);
+  assert.ok(Array.isArray(r.read.channels) && r.relevance.description);
+  assert.deepEqual([r.deliver.report, r.deliver.today], [true, true]);
+  const m = json['morning-briefing'].automation;
+  assert.deepEqual([m.trigger.time, m.trigger.days, m.catchUp], ['08:00', [1, 2, 3, 4, 5], true]);
+  assert.deepEqual(m.briefing.sections.map(x => x.title), ['Critical', 'Clients', 'Needs reply', 'Tasks due', 'Relevant', 'Group chats', 'FYI']);
+  assert.deepEqual(m.briefing.sections.map(x => x.source.read || x.source.flow), ['budget-requests', 'client-support', 'needsReply', 'tasksDue', 'relevant-only', 'chats', 'fyi']);
+});
+
+test('the briefing editor marks a section whose flow is off or missing', () => {
+  const draft = { ...draftFromAutomation({ name: 'B', trigger: { kind: 'schedule', days: [1], time: '08:00' }, prompt: '', deliver: { today: true }, briefing: { sections: [{ id: 's1', title: 'Critical', source: { flow: 'f-on' } }, { id: 's2', title: 'Clients', source: { flow: 'f-off' } }, { id: 's3', title: 'Relevant', source: { flow: 'gone' } }] } }) };
+  const html = automationEditor(draft, { zone: 'UTC', ai: AI, flows: [{ id: 'f-on', name: 'Budget', enabled: true }, { id: 'f-off', name: 'Clients', enabled: false }] });
+  assert.equal((html.match(/ws-auto-flow-off/g) || []).length, 2);
 });

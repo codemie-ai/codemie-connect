@@ -7,6 +7,7 @@
 // a link gets an address only from a block's `href` and opens through native by its index;
 // `summaryMarkdown` is never parsed here (only copied).
 import { escapeHtml as e } from './store.js';
+import flowTemplates from './flow-templates.js';
 import { icon } from './icons.js';
 import { attrsOf, badge, button, card, checkbox, emptyState, field, segmented, select, spinner, textArea, textInput, toggle } from './ui.js';
 import { records } from './selectors.js';
@@ -108,6 +109,9 @@ const RECIPIENT_FILTERS = [['anywhere', 'Anywhere'], ['to', 'To'], ['to_or_cc', 
 
 // ---------------------------------------------------------------- templates
 
+/** The four flow templates (Budget requests, Client support, Relevant-only, Morning briefing), from the one JSON file. */
+const FLOW_TEMPLATES = Object.entries(flowTemplates).map(([id, t]) => ({ id, ...t, automation: { ...t.automation, templateId: id } }));
+
 /** The starter workflows (spec 5.4.3), as `automation_save` takes them. */
 export const WORKFLOW_TEMPLATES = [
   {
@@ -155,17 +159,6 @@ export const WORKFLOW_TEMPLATES = [
     },
   },
   {
-    id: 'sla-watchdog', name: 'SLA watchdog', iconName: 'alert',
-    description: 'When a critical message waits 30 minutes for your answer: a notification and a reply draft to review.',
-    automation: {
-      name: 'SLA watchdog', templateId: 'sla-watchdog', category: 'custom',
-      trigger: { kind: 'event', event: 'critical', senders: [], keywords: [], unansweredMins: 30 },
-      read: { triggerConversation: true, mailFromSenderDays: 7 },
-      prompt: 'A critical message has waited 30 minutes for my answer. Say in two sentences what it asks and why it matters. Then draft a short reply that acknowledges it and gives a next step. Leave a gap in square brackets for any fact you don’t have.',
-      deliver: { today: true, notify: true, draftReply: true }, catchUp: false,
-    },
-  },
-  {
     id: 'chats-digest', name: 'Daily chats digest', iconName: 'chat',
     description: 'Once a day: a summary of the Teams chats you choose, read in full, with decisions, questions to you and links worth opening.',
     automation: {
@@ -176,6 +169,7 @@ export const WORKFLOW_TEMPLATES = [
       deliver: { report: true, today: true }, catchUp: true,
     },
   },
+  ...FLOW_TEMPLATES,
   {
     id: 'custom', name: 'Custom workflow', iconName: 'sliders',
     description: 'A blank workflow: choose what starts it, what Claude reads and what it does with the result.',
@@ -2696,14 +2690,21 @@ function briefingSummary(sections) {
 function briefingBody(sections, flows, selfId, error) {
   const sourceOptions = current => {
     const known = flows.filter(f => f.id !== selfId);
-    const extra = current.startsWith('flow:') && !known.some(f => `flow:${f.id}` === current) ? [[current, current.slice(5)]] : [];
+    const extra = current === 'flow:' ? [[current, 'Choose a flow']] : current.startsWith('flow:') && !known.some(f => `flow:${f.id}` === current) ? [[current, current.slice(5)]] : [];
     return [...BRIEF_READS.map(([key, label]) => [`read:${key}`, label]), ...known.map(f => [`flow:${f.id}`, f.name || f.id]), ...extra];
+  };
+  // A section whose flow is gone or switched off runs as one line ("... is off"); the editor says so.
+  const offMark = x => {
+    if (!x.source.startsWith('flow:') || x.source === 'flow:') return '';
+    const flow = flows.find(f => `flow:${f.id}` === x.source);
+    return flow && flow.enabled !== false ? '' : `<span class="ws-muted ws-hint ws-auto-flow-off">${e(flow?.name || x.title.trim() || 'This flow')} is off</span>`;
   };
   return `<input type="hidden" name="auto-brief-on" value="1">
     <div class="ws-auto-stages">${sections.map((x, i) => `<div class="ws-form-row ws-auto-stage">
         <input type="hidden" name="auto-brief-${i}-id" value="${e(x.id)}">
         ${errorField('', textInput({ id: `auto-brief-${i}-title`, name: `auto-brief-${i}-title`, value: x.title, maxlength: 60, placeholder: 'Section title', autocomplete: 'off', 'aria-label': `Section ${i + 1} title`, ...invalid(`auto-brief-${i}-title`, error) }), '', `auto-brief-${i}-title`, error)}
         ${errorField('', select(sourceOptions(x.source), x.source, { id: `auto-brief-${i}-source`, name: `auto-brief-${i}-source`, 'aria-label': `Section ${i + 1} source`, ...invalid(`auto-brief-${i}-source`, error) }), '', `auto-brief-${i}-source`, error)}
+        ${offMark(x)}
         ${button('', { action: 'automation-brief-up', iconName: 'chevron-up', title: 'Move up', size: 'sm', disabled: i === 0, attrs: { 'data-index': i } })}
         ${button('', { action: 'automation-brief-down', iconName: 'chevron-down', title: 'Move down', size: 'sm', disabled: i === sections.length - 1, attrs: { 'data-index': i } })}
         ${button('', { action: 'automation-brief-remove', iconName: 'trash', title: `Remove ${x.title.trim() ? `“${x.title.trim()}”` : 'this section'}`, size: 'sm', attrs: { 'data-index': i } })}
