@@ -11,6 +11,7 @@ use crate::ai::command::{FolderRun, RunSpec};
 use crate::ai::profiles::AiProfile;
 use crate::ai::stream::{AiError, ErrorClass};
 use crate::plugins::services::claude::refuse_redirecting;
+use crate::workspace::plugin_data::CheckResultKind;
 use crate::workspace::{
     actions,
     ai::{resolve_route, wire_name},
@@ -615,6 +616,12 @@ fn plan_outcome_reply(
         source.data["conversationId"].as_str().unwrap_or(""),
         Some(source),
     );
+    let thread = thread_to(r, w, c, source)?;
+    // Only an automatic send is held by what the run saw; a Draft is held anyway.
+    let hold = match rule_mode {
+        ActionMode::Auto => outcome_hold(&o.checks, source, &thread, &recipients, mention),
+        _ => None,
+    };
     let mut output = workflow_output(a, text.to_string(), parsed);
     output.why = format!("Workflow \"{}\" chose \"{}\"", a.name, outcome.name);
     Ok(ReplyPlan::Gate(Box::new(WorkflowSend {
@@ -625,7 +632,7 @@ fn plan_outcome_reply(
             recipients,
         },
         source: source.clone(),
-        thread: thread_to(r, w, c, source)?,
+        thread,
         rule: workflow_comm_rule(a, &conv_id, rule_mode),
         conv_id,
         output,
@@ -634,9 +641,65 @@ fn plan_outcome_reply(
         workflow: Some(WorkflowGate {
             automation_id: a.id.clone(),
             outcome_id: Some(outcome.id.clone()),
-            hold: None,
+            hold,
         }),
     })))
+}
+
+/// Why an automatic outcome reply must wait for the user, from what only the run saw: a check
+/// that could not run (a reused `yes`/`no` ran; an `error` is never reused), a `Reply-To` on the
+/// trigger mail other than its sender, or a recipient that appears nowhere earlier in `thread`
+/// (the conversation up to `source`) and is not the trigger's sender or the outcome's `mention`
+/// person. Addresses are compared lower-cased. `None` when nothing holds it here; the gate's own
+/// checks still apply.
+fn outcome_hold(
+    checks: &[CheckResult],
+    source: &Record,
+    thread: &[Record],
+    recipients: &[String],
+    mention: Option<&Mention>,
+) -> Option<String> {
+    if let Some(c) = checks.iter().find(|c| c.result == CheckResultKind::Error) {
+        return Some(format!("Check \"{}\" could not run", c.label));
+    }
+    let addresses = |d: &Value, keys: &[&str]| -> Vec<String> {
+        keys.iter()
+            .filter_map(|k| d[*k].as_array())
+            .flatten()
+            .filter_map(actions::recipient_email)
+            .map(str::to_ascii_lowercase)
+            .collect()
+    };
+    let from = source.data["fromAddress"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if addresses(&source.data, &["replyTo"])
+        .iter()
+        .any(|a| *a != from)
+    {
+        return Some("Reply-To differs from the sender's address".into());
+    }
+    let mut known: HashSet<String> = thread
+        .iter()
+        .filter(|m| m.id != source.id)
+        .flat_map(|m| {
+            let mut seen = addresses(&m.data, &["to", "cc", "replyTo"]);
+            if let Some(f) = m.data["fromAddress"].as_str() {
+                seen.push(f.trim().to_ascii_lowercase());
+            }
+            seen
+        })
+        .collect();
+    known.insert(from);
+    if let Some(p) = mention {
+        known.insert(p.email.trim().to_ascii_lowercase());
+    }
+    recipients
+        .iter()
+        .find(|r| !known.contains(&r.trim().to_ascii_lowercase()))
+        .map(|r| format!("{} has not been in this conversation before", r.trim()))
 }
 
 /// Who an outcome's reply-all goes to: the trigger mail's reply-all set as sync stored it, none
@@ -7041,6 +7104,176 @@ mod tests {
             approvals[0].data["holdReason"],
             "Check \"Project exists\" could not run"
         );
+    }
+
+    // --- Run-decided holds of an automatic outcome send: checks, Reply-To, new recipients ---
+
+    /// The automatic budget workflow with these checks of plugin "projects".
+    fn auto_budget_with_checks(ids: &[&str]) -> Value {
+        let mut w = auto_budget_workflow();
+        w["checks"] = check_refs(ids);
+        w
+    }
+
+    /// Runs `workflow` for Ann's mail `m1`, its synced record changed by `edit` first.
+    async fn run_auto_outcome_mail(
+        core: &Arc<Core>,
+        graph: &FakeGraph,
+        workflow: Value,
+        edit: impl FnOnce(&mut Value),
+    ) -> String {
+        save(core, workflow).await;
+        let mut m = mail("m1", BASE, "Ann Lee", "ann@example.test", OUTCOME_TEXT);
+        edit(&mut m.data);
+        put(core, m);
+        full_text(graph, "m1", OUTCOME_TEXT);
+        let jid = queue_mail_run(core, "auto-budget", "m1");
+        let done = run_next(core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+        jid
+    }
+
+    /// One automatic reply-all to the trigger mail `id` went out, and no card.
+    fn auto_sent_to(core: &Core, id: &str) {
+        let posts = core.sent_graph_posts();
+        assert_eq!(posts.len(), 1, "one automatic send");
+        assert_eq!(
+            posts[0].url,
+            format!("https://graph.microsoft.com/v1.0/me/messages/p-{id}/replyAll")
+        );
+        assert!(twin_records(core, KIND_TWIN_APPROVAL).is_empty());
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_when_check_errored() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = auto_outcome_core(
+            dir.path(),
+            vec![
+                Ok(extracted(&[("exists", Some("EPM-1"))])),
+                Ok(approve_with(Some(0.97), &[])),
+            ],
+        )
+        .await;
+        // The plugin offers the check but has no answer for it: an error.
+        let plugin = checks_plugin(&core, &["exists"]);
+        let jid = run_auto_outcome(&core, &graph, auto_budget_with_checks(&["exists"])).await;
+        assert_eq!(check_calls(&plugin).len(), 1, "the check was asked");
+        assert_eq!(run_of(&core, &jid).data["checks"][0]["result"], "error");
+        outcome_held_with(&core, &jid, "Check \"Check exists\" could not run");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_not_held_when_check_ran_and_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = auto_outcome_core(
+            dir.path(),
+            vec![
+                Ok(extracted(&[("exists", Some("EPM-1"))])),
+                Ok(approve_with(Some(0.97), &[])),
+            ],
+        )
+        .await;
+        let plugin = checks_plugin(&core, &["exists"]);
+        plugin.answer("projects", "exists", no("no such project"));
+        let jid = run_auto_outcome(&core, &graph, auto_budget_with_checks(&["exists"])).await;
+        assert_eq!(run_of(&core, &jid).data["checks"][0]["result"], "no");
+        auto_sent_to(&core, "m1");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_reused_check_counts_as_ran() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = auto_outcome_core(
+            dir.path(),
+            vec![
+                Ok(extracted(&[("exists", Some("EPM-1"))])),
+                Ok(decision(Value::Null, "Nothing to decide yet.", None)),
+                Ok(approve_with(Some(0.97), &[])),
+            ],
+        )
+        .await;
+        let plugin = checks_plugin(&core, &["exists"]);
+        plugin.answer("projects", "exists", yes("found"));
+        // The first mail runs the check; Decide chooses no outcome, so nothing is sent.
+        run_auto_outcome(&core, &graph, auto_budget_with_checks(&["exists"])).await;
+        assert!(core.sent_graph_posts().is_empty());
+        // A later mail in the same conversation reuses the yes without asking again.
+        budget_mail(&core, &graph, "m2", BASE + 60, "Any news on the budget?");
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/me/messages/p-m2?$select=internetMessageHeaders,toRecipients,ccRecipients",
+            plain_outcome_trigger(),
+        );
+        let second = queue_mail_run(&core, "auto-budget", "m2");
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+        assert_eq!(check_calls(&plugin).len(), 1, "the yes is reused");
+        assert_eq!(run_of(&core, &second).data["checks"][0]["result"], "yes");
+        auto_sent_to(&core, "m2");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_when_reply_to_differs_from_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.97), &[]))]).await;
+        let jid = run_auto_outcome_mail(&core, &graph, auto_budget_workflow(), |d| {
+            d["replyTo"] = json!([entry("Ann Lee", "ann@elsewhere.test")]);
+        })
+        .await;
+        outcome_held_with(&core, &jid, "Reply-To differs from the sender's address");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_for_recipient_new_to_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.97), &[]))]).await;
+        let jid = run_auto_outcome_mail(&core, &graph, auto_budget_workflow(), |d| {
+            d["cc"] = json!([entry("Eve Gray", "eve@outside.test")]);
+        })
+        .await;
+        outcome_held_with(
+            &core,
+            &jid,
+            "eve@outside.test has not been in this conversation before",
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_sends_to_recipient_seen_earlier_in_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.97), &[]))]).await;
+        // Eve wrote earlier in the thread, in other casing.
+        put(
+            &core,
+            mail(
+                "m0",
+                BASE - 600,
+                "Eve Gray",
+                "Eve@Outside.test",
+                "Budget season.",
+            ),
+        );
+        run_auto_outcome_mail(&core, &graph, auto_budget_workflow(), |d| {
+            d["cc"] = json!([entry("Eve Gray", "eve@outside.test")]);
+        })
+        .await;
+        auto_sent_to(&core, "m1");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_mention_person_exempt_from_new_recipient_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.97), &[]))]).await;
+        let mut workflow = budget_workflow_mentioning("dana@example.test");
+        workflow["outcomes"][0]["sendMode"] = "auto_confident".into();
+        run_auto_outcome(&core, &graph, workflow).await;
+        auto_sent_to(&core, "m1");
+        let approvals = twin_records(&core, KIND_TWIN_APPROVAL);
+        assert!(approvals.is_empty());
     }
 
     // --- Checks (spec `2026-12-15-workflow-check-role` Design items 4-6, 8) ---
