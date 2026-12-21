@@ -1057,6 +1057,7 @@ impl Core {
                         old.enabled != a.enabled
                             || old.deliver.write_reply_mode != a.deliver.write_reply_mode
                             || old.deliver.post_target != a.deliver.post_target
+                            || outcome_sends_differ(&old.outcomes, &a.outcomes)
                     })
                 });
                 let record = automation_record(&a)?;
@@ -1291,6 +1292,19 @@ pub(in crate::workspace) fn hold_automation_sends(r: &mut Repository, id: &str) 
     Ok(true)
 }
 
+/// Whether the outcomes differ in what may send: one added or removed, or the same id with
+/// another send mode or `approvesRequest`. Labels and texts do not count.
+fn outcome_sends_differ(old: &[Outcome], new: &[Outcome]) -> bool {
+    old.len() != new.len()
+        || new.iter().any(|n| {
+            !old.iter().any(|o| {
+                o.id == n.id
+                    && o.send_mode == n.send_mode
+                    && o.approves_request == n.approves_request
+            })
+        })
+}
+
 /// Computes the Today layout with the Automation results card added, unless it is already
 /// there, the layout is full, or `a` doesn't deliver there. Returns the workspace to save, or
 /// `None` when no card should be added; it does not persist anything itself, so callers must
@@ -1511,6 +1525,62 @@ mod engine_tests {
         last = revision();
         op(Operation::AutomationDelete, json!({"id": "auto-post"})).unwrap();
         assert!(revision() > last, "deleted");
+    }
+
+    /// A workflow whose Approve outcome sends as `mode` and approves a request or not.
+    fn outcome_flow(mode: &str, approves: bool) -> Value {
+        let mut outcome = json!({"id": "approve", "name": "Approve", "when": "it is fine",
+            "replyInstruction": "Say yes.", "sendMode": mode});
+        if approves {
+            outcome["approvesRequest"] = true.into();
+        }
+        json!({"id": "auto-outcome", "name": "Outcomes", "enabled": true,
+            "trigger": {"kind": "event", "event": "mail_from", "senders": ["ann@example.test"]},
+            "read": {}, "prompt": "Decide.", "ai": {}, "deliver": {"today": true},
+            "outcomes": [outcome]})
+    }
+
+    /// Saves `data` and says whether the send revision moved.
+    fn save_bumps(core: &Core, data: Value) -> bool {
+        let revision = || {
+            load_autopilot_settings(&core.repo().unwrap(), PERSONAL)
+                .unwrap()
+                .send_revision
+        };
+        let before = revision();
+        core.automation_op(&mutation(core, Operation::AutomationSave, data))
+            .unwrap();
+        revision() > before
+    }
+
+    #[tokio::test]
+    async fn outcome_send_mode_change_bumps_send_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        save_bumps(&core, outcome_flow("auto_confident", false));
+        // A label edit leaves a send under way alone.
+        let mut renamed = outcome_flow("auto_confident", false);
+        renamed["outcomes"][0]["name"] = "Okay".into();
+        renamed["outcomes"][0]["replyInstruction"] = "Say yes warmly.".into();
+        assert!(!save_bumps(&core, renamed));
+        assert!(save_bumps(&core, outcome_flow("ask_approval", false)));
+        assert!(save_bumps(&core, outcome_flow("auto_confident", false)));
+        // An outcome added or removed changes what may send.
+        let mut two = outcome_flow("auto_confident", false);
+        let mut extra = two["outcomes"][0].clone();
+        extra["id"] = "decline".into();
+        two["outcomes"].as_array_mut().unwrap().push(extra);
+        assert!(save_bumps(&core, two));
+        assert!(save_bumps(&core, outcome_flow("auto_confident", false)));
+    }
+
+    #[tokio::test]
+    async fn outcome_approves_request_change_bumps_send_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        save_bumps(&core, outcome_flow("ask_approval", false));
+        assert!(save_bumps(&core, outcome_flow("ask_approval", true)));
+        assert!(save_bumps(&core, outcome_flow("ask_approval", false)));
     }
 
     #[tokio::test]

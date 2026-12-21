@@ -6867,6 +6867,38 @@ mod tests {
         .await;
     }
 
+    /// The user switches the outcome to Ask me after Stage 5 passed and before the send: the
+    /// send revision moved, so `check_send_revision` stops it and nothing goes out.
+    #[tokio::test]
+    async fn auto_outcome_switched_to_ask_me_after_stage5_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        let gate = graph.block(OUTCOME_CHECK);
+        let jid = queue_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        let claimed = core.repo().unwrap().claim(now()).unwrap().unwrap();
+        let running = tokio::spawn(core.clone().run_claimed_job(claimed));
+        // Stage 6's live check is the read that waits; Stage 5 has passed by then.
+        while !graph.calls().iter().any(|u| u == OUTCOME_CHECK) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        core.automation_op(&mutation(
+            &core,
+            Operation::AutomationSave,
+            budget_workflow(),
+        ))
+        .unwrap();
+        gate.add_permits(1);
+        running.await.unwrap();
+        assert!(core.sent_graph_posts().is_empty(), "nothing is sent");
+        let done = job(&core, &jid);
+        assert_eq!(done.state, "cancelled");
+        assert_eq!(
+            done.result.as_deref(),
+            Some("Autopilot or a reply rule changed while the reply was going out.")
+        );
+    }
+
     #[tokio::test]
     async fn auto_outcome_held_below_confidence_085() {
         let dir = tempfile::tempdir().unwrap();
