@@ -535,6 +535,9 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
           return r ? { id: r.id, at: Math.round(r.getBoundingClientRect().top - top) } : null;
         }, pane);
         const drawn = () => page.locator(`${pane} .ws-mtg-line`).count();
+        // The line the last check opened stays marked, and every render scrolls back to it, until
+        // its mark fades (2.6 s with no render).
+        await page.waitForFunction(() => !document.querySelector('.ws-mtg-focus'), null, { timeout: 10_000 });
         await page.evaluate(() => window.__longTranscript('mtg-parnell', 3000));
         try {
           await select(page, 'mtg-parnell', 'all', 'transcript');
@@ -570,6 +573,10 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
           assert(await drawn() <= 300, `lines drawn at the end: ${await drawn()}`);
           await noOverflow(page, 'long transcript');
           await shot(page, `${tag}-meetings-long-transcript`);
+        } catch (error) {
+          // The runner's FAIL shot comes after the short transcript is back: this one shows the long one.
+          await shot(page, `${tag}-meetings-long-transcript-failed`).catch(() => {});
+          throw error;
         } finally {
           await page.evaluate(() => window.__longTranscript('mtg-parnell', 0));
           await settled(page);
