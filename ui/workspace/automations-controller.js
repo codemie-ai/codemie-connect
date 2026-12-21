@@ -389,7 +389,15 @@ export function createAutomationsController({
       // Only the builder's subset comes from the result; the rest stays as the form has it, also
       // when `current` didn't convert and native started from a blank record.
       const { id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs, track } = current;
-      return refreshEditor(form, { ...draftFromAutomation(result.automation), id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs, track, describe: current.describe });
+      const built = draftFromAutomation(result.automation);
+      if (!result.baseTemplate) return refreshEditor(form, { ...built, id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs, track, describe: current.describe });
+      // Over a base template native laid its Track (under the form's own), and a new flow takes
+      // the template; a section still naming a template is linked as opening the template does.
+      if (Array.isArray(built.briefing)) {
+        const placeholder = x => x.source.startsWith('flow:') && WORKFLOW_TEMPLATES.some(t => t.id === x.source.slice(5));
+        built.briefing = built.briefing.map(x => (placeholder(x) ? { ...x, source: `flow:${linkedFlow(x.source.slice(5))}` } : x));
+      }
+      return refreshEditor(form, { ...built, id, enabled, profile, model, cap, templateId: templateId || built.templateId, category, catchUp, extraRefDirs, describe: current.describe });
     } catch (err) {
       if (stale()) return undefined;
       es.busy = null;

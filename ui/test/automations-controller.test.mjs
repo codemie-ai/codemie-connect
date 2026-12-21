@@ -1283,6 +1283,52 @@ test('build_keeps_the_track_and_offers_teams_people', async () => {
   assert.match(html, /name="auto-track-our"[^>]*value="[^"]*u-ann/, 'the Teams sender Build saw is offered');
 });
 
+const baseTemplateFixture = () => JSON.parse(readFileSync(new URL('./fixtures/contract/automation-describe-base-template.json', import.meta.url), 'utf8'));
+
+test('build_over_a_base_template_takes_track_and_a_new_flows_template_from_the_result', async () => {
+  const h = await openedEditor({ answers: { automation_describe: baseTemplateFixture() } });
+  const form = editorForm({ 'auto-family': 'message', 'auto-event-message': 'mail_from', 'auto-senders': '@example.test', 'auto-describe': 'Budget requests', 'auto-track-on': '1',
+    'auto-track-stage-0-id': 'a', 'auto-track-stage-0-label': 'A', 'auto-track-stage-0-kind': 'needs_us',
+    'auto-track-stage-1-id': 'b', 'auto-track-stage-1-label': 'B', 'auto-track-stage-1-kind': 'done' });
+  await h.ctl.handle('automation-build', control({}, { closest: () => form }));
+  const html = form.body.innerHTML;
+  assert.match(inputTag(html, 'auto-track-stage-1-id'), /value="waiting-operator"/, 'native laid the template’s Track under the answer');
+  assert.equal(inputTag(html, 'auto-track-stage-4-id'), '');
+  assert.match(inputTag(html, 'auto-template'), /value="budget-requests"/, 'a new flow takes the template');
+
+  // Without baseTemplate, the form's own Track stays (the restore list).
+  const plain = baseTemplateFixture();
+  delete plain.baseTemplate;
+  const h2 = await openedEditor({ answers: { automation_describe: plain } });
+  const form2 = editorForm({ 'auto-family': 'message', 'auto-event-message': 'mail_from', 'auto-senders': '@example.test', 'auto-describe': 'Budget requests', 'auto-track-on': '1',
+    'auto-track-stage-0-id': 'a', 'auto-track-stage-0-label': 'A', 'auto-track-stage-0-kind': 'needs_us',
+    'auto-track-stage-1-id': 'b', 'auto-track-stage-1-label': 'B', 'auto-track-stage-1-kind': 'done' });
+  await h2.ctl.handle('automation-build', control({}, { closest: () => form2 }));
+  assert.match(inputTag(form2.body.innerHTML, 'auto-track-stage-1-id'), /value="b"/);
+});
+
+test('build_over_morning_briefing_links_its_placeholder_flow_sections', async () => {
+  const snapshot = snapshotOf();
+  const rec = structuredClone(snapshot.records.find(r => r.kind === 'automation'));
+  snapshot.records.push({ ...rec, id: 'f-budget', data: { ...rec.data, id: 'f-budget', templateId: 'budget-requests' } });
+  const built = baseTemplateFixture();
+  built.baseTemplate = 'morning-briefing';
+  built.automation = { ...built.automation, trigger: { kind: 'schedule', days: [1], time: '08:00' }, outcomes: [], checks: [], track: undefined, templateId: 'morning-briefing',
+    read: {}, briefing: { sections: [
+      { id: 's1', title: 'Critical', source: { flow: 'budget-requests' } },
+      { id: 's2', title: 'Clients', source: { flow: 'client-support' } },
+      { id: 's3', title: 'Mine', source: { flow: 'auto-real' } },
+    ] } };
+  const h = hubHarness({ snapshot, answers: { automation_describe: built }, request: async () => listChecksFixture() });
+  await h.ctl.handle('automation-new', control());
+  const form = editorForm({ 'auto-describe': 'Morning briefing' });
+  await h.ctl.handle('automation-build', control({}, { closest: () => form }));
+  const html = form.body.innerHTML;
+  assert.match(html, /name="auto-brief-0-source"[\s\S]*?<option value="flow:f-budget" selected/, 'the one saved flow of that template');
+  assert.match(html, /name="auto-brief-1-source"[\s\S]*?<option value="flow:" selected/, 'none saved: the editor asks');
+  assert.doesNotMatch(html, /value="flow:budget-requests" selected/, 'a template id is never kept as a flow id');
+});
+
 // ---------------------------------------------------------------- saved check sets (flow-blocks-relevance task 10)
 
 const FINANCE = { name: 'Finance', checks: [{ id: 'cc', name: 'Cost center', kind: 'field', label: 'Cost center' }] };

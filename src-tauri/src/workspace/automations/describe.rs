@@ -12,12 +12,41 @@ use crate::workspace::models::*;
 use crate::workspace::{prompts, Core};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// How long a Build may take; the editor stays read-only meanwhile.
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Characters of the description Claude sees.
 const DESCRIPTION_MAX: usize = 4_000;
+
+/// The flow templates' bodies, read once from the file the editor's template list is built from
+/// (`ui/workspace/flow-templates.json`), each with its own id as `templateId`.
+fn flow_templates() -> &'static BTreeMap<String, Automation> {
+    #[derive(Deserialize)]
+    struct Template {
+        automation: Automation,
+    }
+    static TEMPLATES: OnceLock<BTreeMap<String, Automation>> = OnceLock::new();
+    TEMPLATES.get_or_init(|| {
+        let all: BTreeMap<String, Template> =
+            serde_json::from_str(include_str!("../../../../ui/workspace/flow-templates.json"))
+                .expect("flow-templates.json holds the flow templates");
+        all.into_iter()
+            .map(|(id, t)| {
+                let mut a = t.automation;
+                a.template_id = Some(id.clone());
+                (id, a)
+            })
+            .collect()
+    })
+}
+
+/// The template the builder named as `baseTemplate`, when it is one of the flow templates.
+fn base_template(id: &str) -> Option<&'static Automation> {
+    flow_templates().get(id)
+}
 
 /// One check the editor offers (its `list_checks` result).
 #[derive(Deserialize)]
@@ -65,6 +94,9 @@ struct Built {
     checks: Vec<CheckRef>,
     #[serde(default)]
     meaning: Option<Meaning>,
+    /// The flow template the answer is laid over ([`lay_over`]); never stored.
+    #[serde(default)]
+    base_template: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -172,10 +204,24 @@ impl Core {
             .ok_or_else(|| AiError::new(ErrorClass::InvalidOutput))?;
 
         let mut unresolved = ground_folders(&mut built.read, &r.knowledge_folders);
-        let mut a = lay_over(built, r.current);
+        let base_id = built
+            .base_template
+            .take()
+            .filter(|id| base_template(id).is_some());
+        let mut a = lay_over(built, r.current, base_id.as_deref().and_then(base_template));
         a.normalize();
         unresolved.extend(ground(&mut a, &people, &r.checks, &r.chats));
         unresolved.extend(ground_library(&*self.repo()?, &mut a)?);
+        // A budget request is never approved without the user: its flow keeps an outcome that
+        // approves a request, so that reply always asks (`validate`).
+        if base_id.as_deref() == Some("budget-requests")
+            && !a.outcomes.iter().any(|o| o.approves_request)
+        {
+            return Err(invalid_at(
+                "outcomes",
+                "A budget request flow needs an outcome that approves a request. Describe the approve choice again.",
+            ));
+        }
         let skip: Vec<Slot> = unresolved
             .iter()
             .filter(|u| u.index.is_some())
@@ -196,7 +242,7 @@ impl Core {
             out.message = format!("{} {}", out.message, e.message);
             WorkspaceError::from(out)
         })?;
-        Ok(json!({
+        let mut out = json!({
             "automation": a,
             "unresolved": unresolved,
             "people": people
@@ -205,17 +251,49 @@ impl Core {
                 .map(|p| json!({"name": p.name, "address": p.address}))
                 .collect::<Vec<_>>(),
             "teamsPeople": self.teams_people()?,
-        }))
+        });
+        // Named only when used: the editor then takes Track from the result.
+        if let Some(id) = base_id {
+            out["baseTemplate"] = id.into();
+        }
+        Ok(out)
     }
 }
 
 /// The builder's subset laid over `current`, or over a new draft that starts off. Profile,
 /// cost cap, reference folders, template, category, catch-up, id and on/off stay as they were.
-fn lay_over(built: Built, current: Option<Automation>) -> Automation {
+/// With a `base` template, what `current` lacks (Track, briefing, meaning, relevance, library
+/// checks, category, and a new flow's template id) comes from the template, and each built
+/// outcome takes the ticks and move of the template outcome at its position: the builder's
+/// fields win, then `current`'s, then the template's.
+fn lay_over(built: Built, current: Option<Automation>, base: Option<&Automation>) -> Automation {
     let mut a = current.unwrap_or(Automation {
         enabled: false,
         ..Default::default()
     });
+    if let Some(t) = base {
+        if a.id.is_empty() && a.template_id.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            a.template_id = t.template_id.clone();
+        }
+        if a.track.is_none() {
+            a.track = t.track.clone();
+        }
+        if a.briefing.is_none() {
+            a.briefing = t.briefing.clone();
+        }
+        if a.meaning.is_none() {
+            a.meaning = t.meaning.clone();
+        }
+        if a.relevance.is_none() {
+            a.relevance = t.relevance.clone();
+        }
+        if a.library_checks.is_empty() {
+            a.library_checks = t.library_checks.clone();
+        }
+        if a.category.is_none() {
+            a.category = t.category.clone();
+        }
+    }
     let extra_ref_dirs = std::mem::take(&mut a.read.extra_ref_dirs);
     let knowledge_folders = std::mem::take(&mut a.read.knowledge_folders);
     // The old vault read is offered to no new or rebuilt flow; a saved one stays as it was.
@@ -291,11 +369,14 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
         .map(|(i, o)| {
             let name = prompts::clean_output(&o.name);
             // The builder names no ids (a rebuilt outcome always gets a new one): the saved
-            // outcome is matched by name.
+            // outcome is matched by name, the base template's by position.
             let same = saved
                 .iter()
                 .find(|s| s.name.trim().eq_ignore_ascii_case(name.trim()));
-            let approves_request = o.approves_request || same.is_some_and(|s| s.approves_request);
+            let at = base.and_then(|t| t.outcomes.get(i));
+            let approves_request = o.approves_request
+                || same.is_some_and(|s| s.approves_request)
+                || at.is_some_and(|t| t.approves_request);
             let send_mode = same
                 .map(|s| s.send_mode.as_str())
                 .filter(|m| *m == "auto_confident" && may_send_alone && !approves_request)
@@ -314,6 +395,7 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
                 move_to: o
                     .move_to
                     .or_else(|| same.and_then(|s| s.move_to.clone()))
+                    .or_else(|| at.and_then(|t| t.move_to.clone()))
                     .filter(|id| {
                         a.track
                             .as_ref()
@@ -1322,7 +1404,25 @@ mod tests {
         let full = serde_json::to_value(&full).unwrap();
         let schema = prompts::schema(prompts::DESCRIBE_SCHEMA);
         let keys = |v: &Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
+        // The one builder-only key: it names the template Connect lays the answer over and is
+        // never stored.
+        let mut offered: Vec<String> = schema["properties"]["baseTemplate"]["enum"]
+            .as_array()
+            .expect("baseTemplate is offered")
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        offered.sort();
+        assert_eq!(
+            offered,
+            flow_templates().keys().cloned().collect::<Vec<_>>(),
+            "baseTemplate offers each flow template"
+        );
+        assert!(full.get("baseTemplate").is_none());
         for k in keys(&schema["properties"]) {
+            if k == "baseTemplate" {
+                continue;
+            }
             assert!(
                 full.get(&k).is_some(),
                 "builder property {k} is not an Automation key"
@@ -1478,7 +1578,7 @@ mod tests {
             "trigger": {"kind": "event", "event": "mail_from", "senders": ["@example.test"]},
             "read": {}, "prompt": "p",
         }));
-        let a = lay_over(b, Some(saved_with_new_keys()));
+        let a = lay_over(b, Some(saved_with_new_keys()), None);
         let Trigger::Event { patterns, .. } = &a.trigger else {
             panic!("event trigger");
         };
@@ -1496,7 +1596,7 @@ mod tests {
             "read": {}, "prompt": "p",
             "meaning": {"description": "Other", "examples": []},
         }));
-        let a = lay_over(b, Some(saved_with_new_keys()));
+        let a = lay_over(b, Some(saved_with_new_keys()), None);
         let Trigger::Event { patterns, .. } = &a.trigger else {
             panic!("event trigger");
         };
@@ -1506,7 +1606,7 @@ mod tests {
         // A trigger that cannot carry patterns or meaning drops them rather than failing.
         let b =
             built(json!({"name": "n", "trigger": {"kind": "manual"}, "read": {}, "prompt": "p"}));
-        let a = lay_over(b, Some(saved_with_new_keys()));
+        let a = lay_over(b, Some(saved_with_new_keys()), None);
         assert!(a.meaning.is_none());
     }
 
@@ -1526,12 +1626,256 @@ mod tests {
             "trigger": {"kind": "schedule", "days": [1], "time": "09:00"},
             "read": {"chats": ["c"]}, "prompt": "p",
         }));
-        let a = lay_over(b, Some(current));
+        let a = lay_over(b, Some(current), None);
         assert!(
             a.track.is_some(),
             "a scheduled flow with relevance keeps its track"
         );
         assert!(a.relevance.is_some());
+    }
+
+    fn base(id: &str) -> &'static Automation {
+        base_template(id).unwrap()
+    }
+
+    /// The builder's answer for the Budget requests template: its own names (the first one
+    /// renamed), no ticks, no moves.
+    fn budget_over_base() -> Value {
+        let mut o = budget_output();
+        o["baseTemplate"] = "budget-requests".into();
+        o["outcomes"] = json!([
+            outcome("Approve and mention the operator", Value::Null),
+            outcome("Ask for details", Value::Null),
+            outcome("Ask the owner", Value::Null),
+        ]);
+        o
+    }
+
+    /// Each template body in `flow-templates.json` loads as an `Automation` and validates like a
+    /// save once the user has made the picks the template leaves empty on purpose (the mail
+    /// senders, the team of the channel name rule, the channels to read).
+    #[test]
+    fn flow_templates_load_and_validate() {
+        for (id, a) in flow_templates() {
+            assert_eq!(a.template_id.as_deref(), Some(id.as_str()));
+            assert!(a.outcomes.iter().all(|o| o.send_mode == "ask_approval"));
+            let mut picked = a.clone();
+            if let Trigger::Event {
+                event,
+                senders,
+                channel_patterns,
+                ..
+            } = &mut picked.trigger
+            {
+                if matches!(event, EventKind::MailFrom) && senders.is_empty() {
+                    senders.push("@example.test".into());
+                }
+                for p in channel_patterns.iter_mut().filter(|p| p.teams.is_empty()) {
+                    p.teams.push("team-1".into());
+                }
+            }
+            if picked.relevance.is_some() && picked.read.channels.is_empty() {
+                picked.read.channels.push("team-1:chan-1".into());
+            }
+            validate(&picked).unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        }
+        assert_eq!(flow_templates().len(), 4);
+    }
+
+    #[test]
+    fn base_template_lays_stages_checks_sections_ticks_move_to() {
+        let b = built(budget_over_base());
+        let t = base("budget-requests");
+        let a = lay_over(b, None, Some(t));
+        assert_eq!(a.track, t.track, "the template's stages");
+        assert_eq!(a.category, t.category);
+        assert!(a.outcomes[0].approves_request, "{:?}", a.outcomes);
+        assert_eq!(a.outcomes[0].move_to.as_deref(), Some("waiting-operator"));
+        assert_eq!(a.outcomes[1].move_to.as_deref(), Some("waiting-requester"));
+        assert_eq!(a.outcomes[2].move_to.as_deref(), Some("waiting-requester"));
+        assert!(!a.outcomes[1].approves_request);
+        assert!(a.outcomes.iter().all(|o| o.send_mode == "ask_approval"));
+        assert_eq!(a.checks.len(), 1, "the builder's checks");
+        assert_eq!(a.meaning, t.meaning, "the builder wrote no meaning");
+
+        // A template's library checks are laid too, where the flow has none.
+        let mut with_checks = t.clone();
+        with_checks.library_checks = saved_with_new_keys().library_checks;
+        let a = lay_over(built(budget_over_base()), None, Some(&with_checks));
+        assert_eq!(a.library_checks, with_checks.library_checks);
+
+        // The briefing's sections, with their placeholder flow ids, on a scheduled build.
+        let t = base("morning-briefing");
+        let b = built(json!({
+            "name": "Morning briefing",
+            "trigger": {"kind": "schedule", "days": [1, 2, 3, 4, 5], "time": "08:30"},
+            "read": {}, "prompt": "Summarize the chats.",
+        }));
+        let a = lay_over(b, None, Some(t));
+        assert_eq!(a.briefing, t.briefing);
+        assert_eq!(a.template_id.as_deref(), Some("morning-briefing"));
+    }
+
+    #[test]
+    fn precedence_builder_then_current_then_template() {
+        let t = base("budget-requests");
+        let mut current = t.clone();
+        current.id = "auto-1".into();
+        current.template_id = None;
+        let mut track = t.track.clone().unwrap();
+        track.stages[1].label = "Waiting for finance".into();
+        current.track = Some(track.clone());
+        current.meaning = Some(Meaning {
+            description: "Current meaning".into(),
+            ..Default::default()
+        });
+        current.outcomes[1].move_to = Some("set".into());
+        current.outcomes[1].add_task = true;
+
+        // The builder's own fields win.
+        let mut o = budget_over_base();
+        o["name"] = "Built name".into();
+        o["meaning"] = json!({"description": "Built meaning", "examples": []});
+        o["outcomes"][2]["moveTo"] = "set".into();
+        let a = lay_over(built(o), Some(current.clone()), Some(t));
+        assert_eq!(a.name, "Built name");
+        assert_eq!(a.meaning.as_ref().unwrap().description, "Built meaning");
+        assert_eq!(a.outcomes[2].move_to.as_deref(), Some("set"));
+        // Then the flow being edited.
+        assert_eq!(a.track.as_ref(), Some(&track));
+        assert_eq!(a.id, "auto-1");
+        assert_eq!(a.template_id, None, "a saved flow keeps its own template");
+        assert_eq!(
+            a.outcomes[1].move_to.as_deref(),
+            Some("set"),
+            "the saved outcome of the same name"
+        );
+        assert!(a.outcomes[1].add_task);
+        // Then the template.
+        let a = lay_over(built(budget_over_base()), Some(current.clone()), Some(t));
+        assert_eq!(a.meaning.as_ref().unwrap().description, "Current meaning");
+        current.meaning = None;
+        current.track = None;
+        let a = lay_over(built(budget_over_base()), Some(current), Some(t));
+        assert_eq!(a.meaning, t.meaning);
+        assert_eq!(a.track, t.track);
+    }
+
+    /// The template's ticks follow the outcome's position: a builder that renames Approve keeps
+    /// "approves a request" and its move. Without a base, the saved outcome is still matched by
+    /// name, as before.
+    #[test]
+    fn ticks_carried_by_position_not_name() {
+        let t = base("budget-requests");
+        let mut opened = t.clone();
+        opened.template_id = Some("budget-requests".into());
+        let a = lay_over(built(budget_over_base()), Some(opened.clone()), Some(t));
+        assert_eq!(a.outcomes[0].name, "Approve and mention the operator");
+        assert!(a.outcomes[0].approves_request);
+        assert_eq!(a.outcomes[0].move_to.as_deref(), Some("waiting-operator"));
+        assert_eq!(
+            a.outcomes[0].id, "outcome-4",
+            "ids still go on past the saved ones"
+        );
+
+        let a = lay_over(built(budget_over_base()), Some(opened), None);
+        assert!(!a.outcomes[0].approves_request, "no base: by name only");
+        assert_eq!(a.outcomes[0].move_to, None);
+        assert_eq!(a.outcomes[1].move_to.as_deref(), Some("waiting-requester"));
+    }
+
+    #[tokio::test]
+    async fn budget_build_without_approves_request_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut output = budget_over_base();
+        output["outcomes"] = json!([]);
+        output["checks"] = json!([]);
+        fake.push_json(output);
+        let core = core_with(fake, dir.path());
+        let err = core
+            .request(describe(
+                json!({"description": "Budget requests", "checks": budget_checks(), "chats": []}),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("outcomes"), "{err:?}");
+        assert!(
+            err.message.contains("approves a request"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[tokio::test]
+    async fn new_flow_over_base_takes_template_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        fake.push_json(budget_over_base());
+        let core = core_with(fake, dir.path());
+        let out = core
+            .request(describe(json!({
+                "description": "Budget requests", "checks": budget_checks(), "chats": [],
+                "current": {"name": "", "templateId": "", "trigger": {"kind": "manual"}, "prompt": ""},
+            })))
+            .await
+            .unwrap();
+        assert_eq!(out["baseTemplate"], "budget-requests");
+        assert_eq!(out["automation"]["templateId"], "budget-requests");
+        // A saved flow keeps its own (none here).
+        let t = base("budget-requests");
+        let saved = Automation {
+            id: "auto-1".into(),
+            template_id: None,
+            ..t.clone()
+        };
+        let a = lay_over(built(budget_over_base()), Some(saved), Some(t));
+        assert_eq!(a.template_id, None);
+        // A builder without a base names no template.
+        let a = lay_over(built(budget_output()), None, None);
+        assert_eq!(a.template_id, None);
+    }
+
+    /// Track comes from the template or the flow being edited, never from what the builder
+    /// returns.
+    #[test]
+    fn builder_never_writes_track() {
+        let schema = prompts::schema(prompts::DESCRIBE_SCHEMA);
+        assert!(schema["properties"].get("track").is_none());
+        let mut o = budget_output();
+        o["track"] = json!({"stages": [
+            {"id": "mine", "label": "Mine", "kind": "needs_us"},
+            {"id": "end", "label": "End", "kind": "done"}]});
+        let a = lay_over(built(o.clone()), None, None);
+        assert_eq!(a.track, None);
+        let t = base("budget-requests");
+        let a = lay_over(built(o.clone()), None, Some(t));
+        assert_eq!(a.track, t.track);
+        let current = Automation {
+            track: Some(super::super::tracked::Track::default()),
+            ..Default::default()
+        };
+        let a = lay_over(built(o), Some(current), Some(t));
+        assert_eq!(a.track, Some(super::super::tracked::Track::default()));
+    }
+
+    /// The editor's view of a build over a base template. Regenerate with
+    /// `UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures`.
+    #[tokio::test]
+    async fn contract_fixtures_match_the_describe_over_base_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        fake.push_json(budget_over_base());
+        let core = core_with(fake, dir.path());
+        let out = core
+            .request(describe(
+                json!({"description": "Budget requests", "checks": budget_checks(), "chats": []}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(out["automation"]["outcomes"][0]["approvesRequest"], true);
+        assert_eq!(out["automation"]["track"]["critical"], true);
+        crate::plugins::testkit::contract_fixture("automation-describe-base-template.json", &out);
     }
 
     fn unresolved_fields(out: &Value) -> Vec<String> {
