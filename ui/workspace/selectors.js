@@ -84,11 +84,12 @@ export function trackedItems(s, { search = '', channel = 'all' } = {}) {
   return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** A tracked row's badge words, "Flow · Stage" (the stage's label from its flow, else its id). */
+/** A tracked row's badge words, "Flow · Stage" (the stage's label from its flow, else its id), then
+ *  "Sent automatically" when native marked the row (`trackedAutoSent`: its latest run sent the reply). */
 export function trackedBadgeText(s, d) {
   const flow = flowOf(s, d.trackedFlow);
   const stage = flow?.data.track?.stages?.find(x => x.id === d.trackedStage);
-  return `${flow?.data.name || d.trackedFlow} · ${stage?.label || d.trackedStage}`;
+  return `${flow?.data.name || d.trackedFlow} · ${stage?.label || d.trackedStage}${d.trackedAutoSent ? ' · Sent automatically' : ''}`;
 }
 
 /** Seconds of the working spans (`[[start, end], ...]`, unix seconds) inside `[from, to]`. */

@@ -21,6 +21,8 @@ pub struct InboxInputs {
     /// The connection's and workspace's tracked items by conversation key, each with the flow
     /// that owns it (`None` once the flow is gone).
     pub tracked: HashMap<String, (TrackedItem, Option<Automation>)>,
+    /// Tracked conversation keys whose flow's latest run sent an outcome's reply automatically.
+    pub auto_sent: HashSet<String>,
     /// The workspace's working hours and time zone (Settings), and the projection's clock in unix
     /// seconds: tracked deadlines are read against these.
     pub hours: WorkingHours,
@@ -62,6 +64,11 @@ pub fn load_inputs(
             })
             .collect()
     };
+    let auto_sent = if items.is_empty() {
+        HashSet::new()
+    } else {
+        auto_sent_keys(&repo.local_records(&w.id, "automation_run")?)
+    };
     let tracked = items
         .into_iter()
         .map(|i| {
@@ -75,10 +82,40 @@ pub fn load_inputs(
         incidents,
         acted,
         tracked,
+        auto_sent,
         zone: settings.time_zone.parse().unwrap_or(chrono_tz::UTC),
         hours: settings.working_hours,
         now: now(),
     })
+}
+
+/// The conversation keys whose newest `ok` run (per flow) carries an outcome and delivered its
+/// reply (`reply_sent`). Only an automatic outcome send writes that; the outcome's current
+/// send mode is not read, so a later switch to "Ask me" keeps the mark.
+fn auto_sent_keys(runs: &[Record]) -> HashSet<String> {
+    let mut latest: HashMap<(&str, &str), &Record> = HashMap::new();
+    for r in runs.iter().filter(|r| r.data["status"] == "ok") {
+        let (Some(flow), Some(key)) = (
+            r.data["automationId"].as_str(),
+            r.data["conversationKey"].as_str(),
+        ) else {
+            continue;
+        };
+        let at = |r: &Record| (r.data["startedAt"].as_i64().unwrap_or(0), r.id.clone());
+        if latest.get(&(flow, key)).is_none_or(|old| at(r) > at(old)) {
+            latest.insert((flow, key), r);
+        }
+    }
+    latest
+        .into_iter()
+        .filter(|(_, r)| {
+            r.data["outcomeId"].is_string()
+                && r.data["delivered"]
+                    .as_array()
+                    .is_some_and(|d| d.iter().any(|x| x == "reply_sent"))
+        })
+        .map(|((flow, key), _)| format!("{flow}\u{0}{key}"))
+        .collect()
 }
 
 pub fn project(
@@ -553,6 +590,12 @@ pub fn project_in_memory(
             }
             if cur.quiet {
                 r.data["trackedQuiet"] = true.into();
+            }
+            if inputs.auto_sent.contains(&format!(
+                "{}\u{0}{}",
+                item.automation_id, item.conversation_key
+            )) {
+                r.data["trackedAutoSent"] = true.into();
             }
             if let Some((start, d)) =
                 tracked_deadline(item, flow.as_ref(), &inputs.hours, inputs.zone, inputs.now)
@@ -1355,6 +1398,89 @@ mod tests {
         let mut ruled = m.clone();
         ruled.data["criticalRule"] = "manual".into();
         assert!(raises_alerts(&ruled));
+    }
+
+    fn run_record(id: &str, key: &str, started: i64, outcome: bool, delivered: Value) -> Record {
+        let mut data = json!({
+            "automationId": "flow-1", "conversationKey": key, "status": "ok",
+            "startedAt": started, "delivered": delivered,
+        });
+        if outcome {
+            data["outcomeId"] = "approve".into();
+            data["outcomeReason"] = "Under the limit.".into();
+        }
+        Record {
+            id: id.into(),
+            kind: "automation_run".into(),
+            connection_id: None,
+            workspace_id: Some("personal".into()),
+            source: "local".into(),
+            revision: "1".into(),
+            updated_at: started,
+            data,
+        }
+    }
+
+    fn auto_sent_of(runs: Vec<Record>) -> bool {
+        let mut stored = vec![
+            flow_record(true, false),
+            item_record("conn-1", "mail:conv-1", "wait", "c", json!({})),
+        ];
+        stored.extend(runs);
+        let rows = project_tracked(&stored, &[("c", "conv-1", 120, false, "Thanks")], vec![]);
+        row(&rows, "c")["trackedAutoSent"] == true
+    }
+
+    #[test]
+    fn tracked_row_marks_auto_sent_from_latest_run() {
+        assert!(auto_sent_of(vec![run_record(
+            "r1",
+            "mail:conv-1",
+            200,
+            true,
+            json!(["reply_sent"])
+        )]));
+    }
+
+    #[test]
+    fn tracked_row_not_marked_when_latest_run_held() {
+        let sent = run_record("r1", "mail:conv-1", 200, true, json!(["reply_sent"]));
+        let held = run_record("r2", "mail:conv-1", 300, true, json!(["approval_held"]));
+        assert!(!auto_sent_of(vec![sent.clone(), held]));
+        // A run with no outcome, or with a send but no outcome, never marks the row.
+        assert!(!auto_sent_of(vec![run_record(
+            "r3",
+            "mail:conv-1",
+            200,
+            false,
+            json!(["reply_sent"])
+        )]));
+        // Another conversation's run does not either.
+        assert!(!auto_sent_of(vec![run_record(
+            "r4",
+            "mail:conv-2",
+            200,
+            true,
+            json!(["reply_sent"])
+        )]));
+        assert!(!auto_sent_of(vec![]));
+    }
+
+    #[test]
+    fn tracked_row_keeps_auto_sent_after_outcome_switched_to_ask_me() {
+        let mut flow = flow_record(true, false);
+        flow.data["outcomes"] =
+            json!([{"id": "approve", "name": "Approve", "sendMode": "ask_approval"}]);
+        let rows = project_tracked(
+            &[
+                flow,
+                item_record("conn-1", "mail:conv-1", "wait", "c", json!({})),
+                run_record("r1", "mail:conv-1", 200, true, json!(["reply_sent"])),
+            ],
+            &[("c", "conv-1", 120, false, "Thanks")],
+            vec![],
+        );
+        assert_eq!(row(&rows, "c")["trackedAutoSent"], true);
     }
 
     #[test]
