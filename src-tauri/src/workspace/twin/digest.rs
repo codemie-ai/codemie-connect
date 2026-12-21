@@ -493,6 +493,19 @@ fn mark_held_activity_resolved(r: &mut Repository, wid: &str, approval_id: &str,
     }
 }
 
+/// Stamps `replySentAt` on the automation run whose `approvalId` is `approval_id`; no other
+/// field of the run changes.
+fn stamp_run_reply_sent(r: &mut Repository, wid: &str, approval_id: &str, at: i64) {
+    if let Ok(runs) = r.local_records(wid, "automation_run") {
+        for mut run in runs {
+            if run.data["approvalId"].as_str() == Some(approval_id) {
+                run.data["replySentAt"] = at.into();
+                let _ = r.put_record(&run);
+            }
+        }
+    }
+}
+
 fn find_activity_by_approval_id(
     r: &Repository,
     wid: &str,
@@ -1932,6 +1945,8 @@ impl Core {
         }
 
         let post_url = surface.post_url();
+        // Taken before the first line goes out: the stamp is when the reply was sent.
+        let dispatch_started_at = now();
         let mut sent_messages = Vec::new();
         let mail = self.mail_format(&source.data, &c.email, &[]);
         let outcome: Result<()> = async {
@@ -2062,6 +2077,7 @@ impl Core {
             {
                 let mut r = self.repo()?;
                 mark_held_activity_resolved(&mut r, &w.id, &approval_id, "approved_sent");
+                stamp_run_reply_sent(&mut r, &w.id, &approval_id, dispatch_started_at);
                 r.delete_local(KIND_TWIN_APPROVAL, &approval_id, &w.id)?;
                 let output = output_from_event(&approval, sent_messages.clone());
                 let empty_aborted: &[String] = &[];
@@ -5719,6 +5735,77 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("---\nname: Squad Chat\n"));
+    }
+
+    fn seed_approval_run(core: &Core, approval_id: &str) {
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "run-ap".into(),
+                kind: "automation_run".into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "automation".into(),
+                revision: "run-ap".into(),
+                updated_at: 1100,
+                data: json!({"automationId": "auto-peer", "status": "ok", "startedAt": 1100,
+                    "approvalId": approval_id, "outcomeId": "o1", "outcomeReason": "why",
+                    "conversationKey": "chat:chat-1"}),
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn approved_send_stamps_reply_sent_at() {
+        let (_dir, core, _runner, graph) = test_core_with_held_approval("ap1", "chat-1", 1000);
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/chats/chat-1/messages?$top=5&$orderby=createdDateTime%20desc",
+            json!({"value": []}),
+        );
+        seed_approval_run(&core, "ap1");
+        let _clock = crate::workspace::models::pin_now(5000);
+        core.request(mutation(
+            &core,
+            Operation::TwinApprovalResolve,
+            json!({"approvalId": "ap1", "action": "approve_send"}),
+        ))
+        .await
+        .unwrap();
+        settle_approval(&core, "ap1").await;
+        let run = core
+            .repo()
+            .unwrap()
+            .record("automation_run", "run-ap", None, Some("personal"))
+            .unwrap();
+        assert_eq!(run.data["replySentAt"], 5000, "{}", run.data);
+        assert_eq!(run.data["status"], "ok");
+
+        // A dispatch that ends unknown_outcome leaves the run without the field.
+        let (_dir2, core2, _r2, graph2) = test_core_with_held_approval("ap2", "chat-1", 1000);
+        graph2.answer(
+            "https://graph.microsoft.com/v1.0/chats/chat-1/messages?$top=5&$orderby=createdDateTime%20desc",
+            json!({"value": []}),
+        );
+        graph2.fail(
+            "https://graph.microsoft.com/v1.0/chats/chat-1/messages",
+            WorkspaceError::new("network", "Connection reset during POST."),
+        );
+        seed_approval_run(&core2, "ap2");
+        core2
+            .request(mutation(
+                &core2,
+                Operation::TwinApprovalResolve,
+                json!({"approvalId": "ap2", "action": "approve_send"}),
+            ))
+            .await
+            .unwrap();
+        settle_approval(&core2, "ap2").await;
+        let run = core2
+            .repo()
+            .unwrap()
+            .record("automation_run", "run-ap", None, Some("personal"))
+            .unwrap();
+        assert!(run.data.get("replySentAt").is_none(), "{}", run.data);
     }
 
     #[tokio::test]

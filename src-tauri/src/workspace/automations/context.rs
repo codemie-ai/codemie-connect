@@ -505,17 +505,8 @@ pub(super) fn earlier_outcome(
     automation_id: &str,
     conversation_key: &str,
 ) -> Option<EarlierOutcome> {
-    let run = repo
-        .local_records(PERSONAL, "automation_run")
-        .ok()?
-        .into_iter()
-        .filter(|r| {
-            r.data["automationId"].as_str() == Some(automation_id)
-                && r.data["status"] == "ok"
-                && r.data["conversationKey"].as_str() == Some(conversation_key)
-                && r.data["outcomeReason"].is_string()
-        })
-        .max_by_key(|r| (r.data["startedAt"].as_i64().unwrap_or(0), r.id.clone()))?;
+    let run = super::approval::latest_outcome_run(repo, PERSONAL, automation_id, conversation_key)
+        .ok()??;
     let id = run.data["outcomeId"].as_str().unwrap_or("none").to_string();
     let reason = run.data["outcomeReason"].as_str()?.to_string();
     let checks = run.data["checks"]
