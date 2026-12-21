@@ -826,7 +826,7 @@ pub(super) fn find_message(r: &Repository, cid: &str, msg_id: &str) -> Option<Re
         })
 }
 
-fn profile_haiku_model(profile: &AiProfile) -> Option<String> {
+pub(super) fn profile_haiku_model(profile: &AiProfile) -> Option<String> {
     profile
         .models
         .iter()
