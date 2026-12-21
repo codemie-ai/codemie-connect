@@ -2,7 +2,6 @@
 //! schedule times, event matching); `engine` holds persistence, the job queue and the
 //! operations; `context` builds what a run reads and `run` executes and delivers it.
 pub(in crate::workspace) mod approval;
-#[allow(dead_code)] // run.rs composes the briefing from plan Task 8 on
 mod briefing;
 pub(in crate::workspace) mod chats;
 mod checks;

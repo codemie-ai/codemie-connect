@@ -1,6 +1,8 @@
 //! Runs one queued automation (DESIGN 6.6 + Mature Workflows v2): reads what its Read set
 //! names (with optional read-only Knowledge vault `FolderRun`), runs Claude on the automation's
 //! route, stores structured or v1 output, and delivers through gated actions.
+use super::briefing;
+use super::chats::ConversationRead;
 use super::checks::{self, CheckResult, MailText};
 use super::context::{self, Source};
 use super::coverage::{self, Covered};
@@ -8,7 +10,7 @@ use super::engine::stored;
 use super::library;
 use super::mention;
 use super::relevance;
-use super::rules::{Automation, Mention, Outcome};
+use super::rules::{Automation, BriefRead, Mention, Outcome, SectionSource};
 use crate::ai::command::{FolderRun, RunSpec};
 use crate::ai::profiles::AiProfile;
 use crate::ai::stream::{AiError, ErrorClass};
@@ -18,7 +20,8 @@ use crate::workspace::{
     actions,
     ai::{resolve_route, wire_name},
     ai_jobs::{
-        ai_draft_record, provenance, still_readable, stored_job, DraftOf, MAIL_READ_DEADLINE,
+        ai_draft_record, provenance, still_readable, stored_job, DraftOf, StartedRun,
+        MAIL_READ_DEADLINE,
     },
     graph,
     models::*,
@@ -161,6 +164,7 @@ fn reads_microsoft(a: &Automation, trigger: &Value) -> bool {
         || !a.read.chats.is_empty()
         || !a.read.channels.is_empty()
         || a.deliver.post_target.is_some()
+        || a.briefing.is_some()
         || provider_trigger
 }
 
@@ -1199,6 +1203,17 @@ pub(crate) fn stage_vault_note_safely(
     ))
 }
 
+/// What a briefing run read before it composes: the account, the last run's coverage, the
+/// chosen chats and their quarantined input.
+struct BriefingRead<'a> {
+    w: &'a Workspace,
+    c: &'a Connection,
+    covered: Option<&'a Covered>,
+    chats: &'a [ConversationRead],
+    built: &'a context::RunInput,
+    generated_at: i64,
+}
+
 impl Core {
     /// Executes a claimed `automation_run` job. Every run that is not stopped leaves a run
     /// record: `ok` with its output and deliveries, `skipped` with the reason, or `failed`
@@ -1415,6 +1430,20 @@ impl Core {
         };
         log.sources = built.sources.iter().map(Source::to_json).collect();
         let handles = built.handles();
+        // A briefing: Connect writes its sections, Claude only the Group chats summary.
+        if let (Some(_), Some(c)) = (&a.briefing, account.as_ref()) {
+            let read = BriefingRead {
+                w: &w,
+                c,
+                covered: covered.as_ref(),
+                chats: &chats,
+                built: &built,
+                generated_at,
+            };
+            return self
+                .run_briefing(job, a, log, &read, &started, &profile, model)
+                .await;
+        }
         // What this run covers, so the next one reads only what is new.
         let coverage = (!about_source).then(|| {
             let sections: Vec<&str> = coverage::STREAM_SECTIONS
@@ -2033,6 +2062,257 @@ impl Core {
             notification.as_ref(),
             DONE,
         )?;
+        Ok(DONE.into())
+    }
+
+    /// A briefing run (spec item 4): Connect composes and renders every section, one line per
+    /// item, and never sends an item to Claude. Only a Group chats section with something to
+    /// read asks Claude, with the chosen chats' quarantined input alone and no tools. When that
+    /// call fails, the section reads "Chats summary unavailable", the run stays ok and the
+    /// chats are not covered, so the next run reads them again. Nothing to show ends as
+    /// "Nothing new". Delivery is report, Today and notify, as for any run.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_briefing(
+        &self,
+        job: &Job,
+        a: &Automation,
+        log: &mut RunLog,
+        read: &BriefingRead<'_>,
+        started: &StartedRun<'_>,
+        profile: &AiProfile,
+        model: Option<String>,
+    ) -> Result<String> {
+        let (w, c, built) = (read.w, read.c, read.built);
+        let composed = briefing::compose(
+            &*self.repo()?,
+            w,
+            c,
+            a,
+            &briefing::Window {
+                last: read.covered,
+                now: read.generated_at,
+            },
+        )?;
+        let mut duration_ms = None;
+        let summary = if composed.chats && read.chats.iter().any(|chat| !chat.lines.is_empty()) {
+            let handles = built.handles();
+            let spec = RunSpec {
+                purpose: wire_name(Purpose::Automation),
+                profile_id: profile.id.clone(),
+                model: model.clone(),
+                system: prompts::signed_system(prompts::AUTOMATION_SYSTEM, false, ""),
+                input: built.input.clone(),
+                schema: Some(prompts::schema(prompts::AUTOMATION_SCHEMA)),
+                timeout: AUTOMATION_TIMEOUT,
+                cap_usd: a.cap_usd,
+                staging_root: self.paths.ensure_staging()?,
+                folder: None,
+                images: pictures::shown_in(
+                    read.chats
+                        .iter()
+                        .flat_map(|chat| chat.pictures.clone())
+                        .collect(),
+                    &built.input,
+                ),
+            };
+            let (reported, answer) = self
+                .run_claude_reported(started, spec, profile, &log.id, |answer| {
+                    prompts::parse_automation(answer, &handles, false)
+                })
+                .await;
+            if let Some(o) = &reported {
+                log.cost_usd = o.cost_usd;
+                log.model = o.model.clone().or(model);
+                duration_ms = Some(o.duration_ms);
+            }
+            match answer {
+                Ok(out) => Some(Ok(out.summary_blocks)),
+                Err(e) if e.class == ErrorClass::Cancelled => return Err(e.into()),
+                Err(e) => {
+                    log::warn!("automations: briefing chats summary failed: {:?}", e.class);
+                    Some(Err(()))
+                }
+            }
+        } else {
+            log.profile = None;
+            log.model = None;
+            None
+        };
+        // The chats count as read unless their summary failed.
+        let chats_read = composed.chats && !matches!(summary, Some(Err(())));
+        let blocks = briefing::render(&composed, summary);
+
+        // Coverage: the stream sections the briefing read, and what it placed with when each
+        // was written (a tracked item by its last message, a kept post as of now).
+        let reads: Vec<&str> = a
+            .briefing
+            .iter()
+            .flat_map(|b| &b.sections)
+            .filter_map(|s| match s.source {
+                SectionSource::Read {
+                    read: BriefRead::NeedsReply,
+                } => Some("needsReply"),
+                SectionSource::Read {
+                    read: BriefRead::Fyi,
+                } => Some("fyi"),
+                SectionSource::Read {
+                    read: BriefRead::Chats,
+                } if chats_read => Some("chosenChats"),
+                _ => None,
+            })
+            .collect();
+        let sections: Vec<&str> = coverage::STREAM_SECTIONS
+            .iter()
+            .copied()
+            .filter(|s| reads.contains(s))
+            .collect();
+        // `given` lists the placed items section by section, in order.
+        let items = composed
+            .sections
+            .iter()
+            .flat_map(|s| s.items().iter().map(move |i| (&s.id, i)));
+        let placed = composed
+            .given
+            .iter()
+            .zip(items)
+            .map(|((given_in, id), (section, item))| {
+                debug_assert_eq!(given_in, section);
+                let at = match item {
+                    briefing::Item::Message(r) | briefing::Item::Task(r) => {
+                        r.data["at"].as_i64().unwrap_or(0)
+                    }
+                    briefing::Item::Tracked { item, .. } => item.last_message_at,
+                    briefing::Item::Kept { .. } => read.generated_at,
+                };
+                (id.clone(), at)
+            });
+        let chats: Vec<&ConversationRead> = if chats_read {
+            read.chats.iter().collect()
+        } else {
+            Vec::new()
+        };
+        let chat_lines = chats.iter().flat_map(|chat| {
+            chat.lines.iter().filter(|line| !line.context).map(|line| {
+                (
+                    coverage::chat_message_key(&chat.conversation, &line.id),
+                    line.at,
+                )
+            })
+        });
+        let chats_covered: Vec<String> = chats
+            .iter()
+            .filter(|chat| chat.error.is_none())
+            .map(|chat| chat.conversation.clone())
+            .collect();
+        let coverage = coverage::record(
+            read.covered,
+            coverage::covered_to(read.generated_at, c.last_sync, &sections),
+            &sections,
+            &chats_covered,
+            placed.chain(chat_lines),
+        );
+        if blocks.is_empty() {
+            return self.commit_nothing_new(
+                job,
+                a,
+                log,
+                &built.input,
+                Some(coverage),
+                read.generated_at,
+            );
+        }
+
+        check_run_guards(&*self.repo()?, job, w, Some(c))?;
+        let md = crate::workspace::markdown::render(&blocks);
+        let title = match prompts::sanitize_line(&a.name, 80) {
+            t if t.is_empty() => "Briefing".to_string(),
+            t => t,
+        };
+        let headings: Vec<String> = blocks
+            .iter()
+            .filter(|b| b.kind == crate::workspace::markdown::BlockKind::Heading)
+            .map(|b| b.inlines.iter().map(|i| i.text.as_str()).collect())
+            .collect();
+        let mut output = json!({
+            "title": title,
+            "summaryMarkdown": md,
+            "summaryBlocks": blocks,
+            "items": [],
+        });
+        if a.deliver.report {
+            let mut report_sections: Vec<(String, Vec<crate::workspace::markdown::Block>)> =
+                Vec::new();
+            for b in &blocks {
+                match report_sections.last_mut() {
+                    Some((_, body)) if b.kind != crate::workspace::markdown::BlockKind::Heading => {
+                        body.push(b.clone())
+                    }
+                    _ => report_sections.push((
+                        b.inlines.iter().map(|i| i.text.as_str()).collect(),
+                        Vec::new(),
+                    )),
+                }
+            }
+            output["subtitle"] = match built.input["previousRun"]["at"].as_str() {
+                Some(since) => format!("Since {since}"),
+                None => "The last 24 hours".to_string(),
+            }
+            .into();
+            output["generatedAt"] = read.generated_at.into();
+            output["kpis"] = json!([]);
+            output["sections"] = report_sections
+                .iter()
+                .map(|(heading, body)| {
+                    json!({"heading": heading,
+                        "bodyMarkdown": crate::workspace::markdown::render(body),
+                        "bodyBlocks": body})
+                })
+                .collect();
+            output["linkedEvents"] = json!([]);
+            output["suggestedTasks"] = json!([]);
+        }
+        let mut r = self.repo()?;
+        let now_commit = now();
+        let notification = if a.deliver.notify && r.settings()?.notifications {
+            Some(new_job(
+                "notification",
+                format!("automation:{}:notify:ok", log.id),
+                Some(PERSONAL.into()),
+                None,
+                now_commit,
+                r.policy(Some(PERSONAL), None)?,
+                json!({"title": a.name, "body": headings.join(", "), "automationId": a.id,
+                    "runId": log.id, "expiresAt": now_commit + NOTIFY_FOR_SECS}),
+            ))
+        } else {
+            None
+        };
+        let delivered: Vec<&str> = [
+            (a.deliver.report, "report"),
+            (a.deliver.today, "today"),
+            (notification.is_some(), "notification_queued"),
+        ]
+        .into_iter()
+        .filter_map(|(done, what)| done.then_some(what))
+        .collect();
+        let mut record = log.record(
+            "ok",
+            json!({"durationMs": duration_ms, "costUsd": log.cost_usd, "output": output,
+                "delivered": delivered}),
+        );
+        if a.deliver.report {
+            record.data["summary"] = md.clone().into();
+            record.data["text"] = md.into();
+        }
+        if let Some(cat) = &a.category {
+            record.data["category"] = cat.clone().into();
+        }
+        if let Some(tid) = &a.template_id {
+            record.data["templateId"] = tid.clone().into();
+        }
+        record.data["coverage"] = coverage;
+        let current = stored_job(&r, job)?;
+        r.commit_automation_run(&current, &record, None, notification.as_ref(), DONE)?;
         Ok(DONE.into())
     }
 
@@ -9584,5 +9864,329 @@ mod tests {
         let items =
             crate::workspace::automations::list_tracked(&core.repo().unwrap(), ACCT, "personal");
         assert!(items.is_empty(), "{items:?}");
+    }
+
+    // Task 8: a composed briefing. Connect writes every section; Claude only the Group chats.
+
+    const BRIEF_CHAT: &str = "19:llm@thread.v2";
+
+    /// A mail in its own thread.
+    fn thread_mail(id: &str, at: i64, title: &str, text: &str) -> Record {
+        let mut m = mail(id, at, "Ann Lee", "ann@example.test", text);
+        m.data["conversationId"] = format!("conv-{id}").into();
+        m.data["title"] = title.into();
+        m
+    }
+
+    fn briefing_flow(sections: Value, read: Value, prompt: &str) -> Value {
+        json!({"id": "auto-briefing", "name": "Morning briefing", "enabled": true,
+            "trigger": {"kind": "schedule", "days": [1, 2, 3, 4, 5], "time": "08:00"},
+            "read": read, "prompt": prompt, "ai": {},
+            "deliver": {"report": true, "today": true, "notify": true},
+            "briefing": {"sections": sections}})
+    }
+
+    fn with_chats(mut sections: Value) -> Value {
+        sections
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "chats", "title": "Group chats", "source": {"read": "chats"}}));
+        sections
+    }
+
+    fn item_sections() -> Value {
+        json!([
+            {"id": "crit", "title": "Critical", "source": {"flow": "f1"}},
+            {"id": "reply", "title": "Needs reply", "source": {"read": "needsReply"}},
+            {"id": "tasks", "title": "Tasks due", "source": {"read": "tasksDue"}},
+            {"id": "fyi", "title": "FYI", "source": {"read": "fyi"}}
+        ])
+    }
+
+    /// A tracking flow with one item that needs us and one set without approval, a reply owed,
+    /// a task due and an FYI mail.
+    fn briefing_items(core: &Core, at: i64) {
+        use super::super::tracked::{save_tracked, TrackedItem};
+        put(
+            core,
+            local(
+                "f1",
+                "automation",
+                json!({"name": "Budget requests", "enabled": true,
+                    "outcomes": [{"id": "o1", "name": "Approve", "when": "w",
+                        "replyInstruction": "r", "sendMode": "ask_approval",
+                        "approvesRequest": true}],
+                    "track": {"stages": [
+                        {"id": "needs", "label": "Needs you", "kind": "needs_us"},
+                        {"id": "wait", "label": "Waiting", "kind": "waiting"},
+                        {"id": "set", "label": "Set", "kind": "done"}], "limitMins": 15}}),
+            ),
+        );
+        let item = |key: &str, stage: &str, since: i64, title: &str| TrackedItem {
+            automation_id: "f1".into(),
+            conversation_key: key.into(),
+            stage_id: stage.into(),
+            stage_since: since,
+            opened_at: since,
+            last_message_at: since,
+            last_source_id: format!("src-{key}"),
+            title: title.into(),
+            channel: "mail".into(),
+            ..TrackedItem::default()
+        };
+        let mut r = core.repo().unwrap();
+        let needs = TrackedItem {
+            needs_us_since: Some(at - 60),
+            ..item("k-needs", "needs", at - 60, "Tracked budget for Atlas")
+        };
+        let flagged = TrackedItem {
+            done_at: Some(at - 3 * 86_400),
+            ..item(
+                "k-flag",
+                "set",
+                at - 3 * 86_400,
+                "Flagged budget for Borealis",
+            )
+        };
+        save_tracked(&mut r, ACCT, "personal", &needs).unwrap();
+        save_tracked(&mut r, ACCT, "personal", &flagged).unwrap();
+        r.put_record(&thread_mail(
+            "q1",
+            at - 600,
+            "Owed answer",
+            "Can you check this?",
+        ))
+        .unwrap();
+        r.put_record(&thread_mail(
+            "fyi1",
+            at - 900,
+            "Quarterly memo",
+            "FYI. Nothing asked of you.",
+        ))
+        .unwrap();
+        r.put_record(&local(
+            "t1",
+            "commitment",
+            json!({"text": "Send the roadmap", "done": false,
+                "due": prompts::local(at, chrono_tz::UTC, "%Y-%m-%d")}),
+        ))
+        .unwrap();
+    }
+
+    fn answer_brief_chat(graph: &FakeGraph, at: i64) {
+        graph.answer(
+            &chat_url(BRIEF_CHAT, &rfc_z(at - 86_400)),
+            chat_page(
+                vec![chat_msg(
+                    "1",
+                    at - 600,
+                    ("u-ann", "Ann Lee"),
+                    "<p>lunch plans on Friday</p>",
+                )],
+                None,
+            ),
+        );
+    }
+
+    fn rfc_z(t: i64) -> String {
+        chrono::DateTime::from_timestamp(t, 0)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    }
+
+    #[tokio::test]
+    async fn briefing_without_chats_makes_no_claude_call() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        briefing_items(&core, at);
+        save(&core, briefing_flow(item_sections(), json!({}), "")).await;
+        run_now(&core, "auto-briefing").await;
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+        assert!(fake.calls().is_empty(), "no Claude call");
+
+        let run = &runs(&core)[0];
+        assert_eq!(run.data["status"], "ok");
+        assert_eq!(
+            run.data["delivered"],
+            json!(["report", "today", "notification_queued"])
+        );
+        let text = run.data["text"].as_str().unwrap();
+        for line in [
+            "Critical",
+            "Tracked budget for Atlas",
+            "Flagged budget for Borealis",
+            "Needs reply",
+            "Owed answer",
+            "Tasks due",
+            "Send the roadmap",
+            "FYI",
+            "Quarterly memo",
+        ] {
+            assert!(text.contains(line), "{line} in {text}");
+        }
+        let blocks = run.data["output"]["summaryBlocks"].as_array().unwrap();
+        assert_eq!(blocks[0]["type"], "heading");
+        assert_eq!(run.data["output"]["sections"][0]["heading"], "Critical");
+        assert_eq!(jobs_of(&core, "notification").len(), 1);
+        assert!(run.data.get("profile").is_none_or(Value::is_null));
+    }
+
+    #[tokio::test]
+    async fn briefing_claude_input_only_chats_and_tool_free() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(brief_answer())]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        briefing_items(&core, at);
+        answer_brief_chat(&graph, at);
+        save(
+            &core,
+            briefing_flow(
+                with_chats(item_sections()),
+                json!({"chats": [BRIEF_CHAT]}),
+                "Summarise the group chats.",
+            ),
+        )
+        .await;
+        run_now(&core, "auto-briefing").await;
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1, "one call, for the Group chats");
+        let spec = &calls[0];
+        assert!(spec.folder.is_none(), "no tools");
+        let input = spec.input.to_string();
+        assert!(input.contains("lunch plans on Friday"), "{input}");
+        for item in [
+            "Tracked budget for Atlas",
+            "Flagged budget for Borealis",
+            "Quarterly memo",
+            "Owed answer",
+            "Send the roadmap",
+        ] {
+            assert!(!input.contains(item), "{item} in {input}");
+        }
+        let run = &runs(&core)[0];
+        let text = run.data["text"].as_str().unwrap();
+        // Connect wrote the item sections as they are; Claude's summary sits in Group chats.
+        assert!(text.contains("Tracked budget for Atlas"), "{text}");
+        assert!(text.contains("Group chats"), "{text}");
+        assert!(text.contains("Q3 budget"), "{text}");
+        assert_eq!(run.data["coverage"]["chats"], json!([BRIEF_CHAT]));
+        assert!(run.data["coverage"]["given"]
+            .as_object()
+            .unwrap()
+            .contains_key("chat-message:19:llm@thread.v2:1"));
+    }
+
+    #[tokio::test]
+    async fn chats_summary_failure_keeps_sections_and_coverage() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Err(AiError::new(ErrorClass::Failed))]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        briefing_items(&core, at);
+        answer_brief_chat(&graph, at);
+        save(
+            &core,
+            briefing_flow(
+                with_chats(item_sections()),
+                json!({"chats": [BRIEF_CHAT]}),
+                "Summarise the group chats.",
+            ),
+        )
+        .await;
+        run_now(&core, "auto-briefing").await;
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+        assert_eq!(fake.calls().len(), 1);
+
+        let run = &runs(&core)[0];
+        assert_eq!(run.data["status"], "ok");
+        let text = run.data["text"].as_str().unwrap();
+        assert!(text.contains("Chats summary unavailable"), "{text}");
+        for line in ["Tracked budget for Atlas", "Owed answer", "Quarterly memo"] {
+            assert!(text.contains(line), "{line} in {text}");
+        }
+        let coverage = &run.data["coverage"];
+        assert_eq!(coverage["chats"], json!([]), "the chats are read again");
+        let sections = coverage["sections"].as_array().unwrap();
+        assert!(!sections.contains(&json!("chosenChats")), "{sections:?}");
+        assert!(sections.contains(&json!("fyi")), "{sections:?}");
+        let given = coverage["given"].as_object().unwrap();
+        assert!(
+            given.keys().all(|k| !k.starts_with("chat-message:")),
+            "{given:?}"
+        );
+        assert!(given.contains_key("fyi1"), "{given:?}");
+    }
+
+    #[tokio::test]
+    async fn briefing_records_placed_ids_in_given() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        put(
+            &core,
+            thread_mail("q1", at - 600, "Owed answer", "Can you check this?"),
+        );
+        put(
+            &core,
+            thread_mail(
+                "fyi1",
+                at - 900,
+                "Quarterly memo",
+                "FYI. Nothing asked of you.",
+            ),
+        );
+        let sections = json!([
+            {"id": "reply", "title": "Needs reply", "source": {"read": "needsReply"}},
+            {"id": "fyi", "title": "FYI", "source": {"read": "fyi"}}
+        ]);
+        save(&core, briefing_flow(sections, json!({}), "")).await;
+        run_now(&core, "auto-briefing").await;
+        assert_eq!(run_next(&core).await.state, "succeeded");
+        let coverage = runs(&core)[0].data["coverage"].clone();
+        assert_eq!(coverage["to"], at);
+        assert_eq!(coverage["sections"], json!(["needsReply", "fyi"]));
+        assert_eq!(
+            coverage["given"],
+            json!({"q1": at - 600, "fyi1": at - 900}),
+            "the placed records, with when each was written"
+        );
+
+        // An hour later: what the first briefing placed is not new again.
+        let t2 = at + 3600;
+        let _clock2 = crate::workspace::models::pin_now(t2);
+        put(
+            &core,
+            thread_mail("fyi2", t2 - 60, "Later memo", "FYI. Nothing asked of you."),
+        );
+        run_now(&core, "auto-briefing").await;
+        assert_eq!(run_next(&core).await.state, "succeeded");
+        let mut all = runs(&core);
+        all.sort_by_key(|r| r.data["startedAt"].as_i64());
+        let text = all[1].data["text"].as_str().unwrap();
+        assert!(text.contains("Later memo"), "{text}");
+        assert!(
+            !text.contains("Quarterly memo") && !text.contains("Owed answer"),
+            "{text}"
+        );
+        assert!(fake.calls().is_empty());
     }
 }
