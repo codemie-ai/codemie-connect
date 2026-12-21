@@ -832,13 +832,15 @@ impl Core {
         // A pending entry goes with its message, its flow (deleted or switched off) and its
         // meaning version; a judged one leaves the set, released into this round or dropped.
         let mut flows: Option<Vec<Automation>> = None;
+        let mut pruned: Vec<(String, String)> = Vec::new();
         if !state.pending.is_empty() {
             let all: Vec<Automation> = load_automations(&r)?.into_iter().map(|(_, a)| a).collect();
-            state.prune_pending(&all, &current_meaning_version, &cached);
+            pruned = state.prune_pending(&all, &current_meaning_version, &cached);
             flows = Some(all);
         }
         // Mail an outcome workflow held for its meaning (claimed from the Communication Rule)
-        // and now judged not relevant.
+        // and now judged not relevant, or dropped because the workflow was switched off or
+        // changed its meaning.
         let outcome_flow = |id: &str| {
             flows
                 .iter()
@@ -858,6 +860,12 @@ impl Core {
                     })
                     .map(|p| p.source_id.clone())
             })
+            .chain(
+                pruned
+                    .iter()
+                    .filter(|(flow, _)| outcome_flow(flow))
+                    .map(|(_, source)| source.clone()),
+            )
             .collect();
         let mut released: std::collections::HashMap<String, HashSet<String>> =
             std::collections::HashMap::new();
@@ -1306,7 +1314,10 @@ impl Core {
                 let gone = r.record("automation", aid, None, Some(PERSONAL)).ok();
                 let existed = gone.is_some();
                 r.delete_local("automation", aid, PERSONAL)?;
-                if gone.is_some_and(|g| !g.data["relevance"].is_null()) {
+                if gone
+                    .as_ref()
+                    .is_some_and(|g| !g.data["relevance"].is_null())
+                {
                     super::relevance::sync_kept_marks(&mut r, aid, None)?;
                 }
                 if existed {
@@ -1330,8 +1341,39 @@ impl Core {
                 }
                 let jobs = r.jobs()?;
                 let mut state = load_state(&r, &jobs);
+                // Mail the deleted outcome workflow held from the Communication Rule goes back
+                // to it, unless another outcome workflow still holds it.
+                let held: Vec<String> = match &gone {
+                    Some(g) if g.data["outcomes"].as_array().is_some_and(|o| !o.is_empty()) => {
+                        state
+                            .pending
+                            .get(aid)
+                            .into_iter()
+                            .flatten()
+                            .map(|p| p.source_id.clone())
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                };
                 state.forget(aid);
                 save_state(&mut r, &state)?;
+                if !held.is_empty() {
+                    let outcome_flows: HashSet<String> = load_automations(&r)?
+                        .into_iter()
+                        .filter(|(_, a)| a.has_outcomes())
+                        .map(|(_, a)| a.id)
+                        .collect();
+                    let free: Vec<String> = held
+                        .into_iter()
+                        .filter(|id| {
+                            !state.pending.iter().any(|(flow, entries)| {
+                                outcome_flows.contains(flow)
+                                    && entries.iter().any(|p| &p.source_id == id)
+                            })
+                        })
+                        .collect();
+                    crate::workspace::twin::engine::offer_again(&mut r, &free)?;
+                }
                 Ok(json!({"deleted": true}))
             }
             Operation::CheckSetSave => {
@@ -3094,6 +3136,84 @@ mod engine_tests {
         core.twin_after_sync().unwrap();
         assert!(jobs_of(&core).is_empty());
         assert_eq!(twin_triggers(&core), ["b1"], "the rule handles it now");
+    }
+
+    /// Mail an outcome workflow held while it waited for its meaning goes back to the rule when
+    /// the workflow is switched off, or deleted, before the judgment.
+    #[tokio::test]
+    async fn waiting_mail_goes_back_to_the_rule_when_its_flow_is_off_or_deleted() {
+        for delete in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let core = core(dir.path());
+            seed(&core);
+            twin_mail_rule(&core);
+            save_outcome_workflow(&core).await;
+            after_sync(&core);
+            core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+            wait_for_meaning(&core, "auto-event", "b1");
+            after_sync(&core);
+            assert!(twin_triggers(&core).is_empty(), "held while it waits");
+            let (op, data) = if delete {
+                (Operation::AutomationDelete, json!({"id": "auto-event"}))
+            } else {
+                (
+                    Operation::AutomationToggle,
+                    json!({"id": "auto-event", "enabled": false}),
+                )
+            };
+            core.request(mutation(&core, op, data)).await.unwrap();
+            after_sync(&core);
+            assert_eq!(twin_triggers(&core), ["b1"], "delete {delete}");
+        }
+    }
+
+    /// A held-back mail of an outcome workflow stays held through a switch-off, as before, and is
+    /// still there when the workflow is switched back on.
+    #[tokio::test]
+    async fn a_held_back_mail_survives_a_flow_switched_off_and_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_outcome_workflow(&core).await;
+        after_sync(&core);
+        core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+        {
+            let mut r = core.repo().unwrap();
+            let jobs = r.jobs().unwrap();
+            let mut state = load_state(&r, &jobs);
+            state
+                .pending
+                .entry("auto-event".into())
+                .or_default()
+                .push(Pending {
+                    source_id: "b1".into(),
+                    reason: PendingReason::Cooldown,
+                    since: now(),
+                    version: None,
+                    conversation: "mail:c-b1".into(),
+                });
+            save_state(&mut r, &state).unwrap();
+        }
+        let toggle = |on: bool| {
+            mutation(
+                &core,
+                Operation::AutomationToggle,
+                json!({"id": "auto-event", "enabled": on}),
+            )
+        };
+        core.request(toggle(false)).await.unwrap();
+        after_sync(&core);
+        core.request(toggle(true)).await.unwrap();
+        after_sync(&core);
+        let held: Vec<String> = stored_state(&core)
+            .pending
+            .get("auto-event")
+            .into_iter()
+            .flatten()
+            .filter(|p| p.reason == PendingReason::Cooldown)
+            .map(|p| p.source_id.clone())
+            .collect();
+        assert_eq!(held, ["b1"]);
     }
 
     /// A body pattern reads the mail's own text when Connect has read it, not the preview.

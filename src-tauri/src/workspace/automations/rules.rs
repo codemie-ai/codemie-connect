@@ -2040,22 +2040,30 @@ impl State {
             })
             .collect()
     }
-    /// Drops the pending entries whose message left the cache (`cached`), whose flow is gone or
-    /// switched off, and the `Meaning` entries whose version is not the flow's current meaning
-    /// version (`version_of`).
+    /// Drops the pending entries whose flow is gone, and the `Meaning` entries whose message
+    /// left the cache (`cached`), whose flow is switched off or whose version is not the flow's
+    /// current meaning version (`version_of`). A `Cooldown` entry is kept as the old `heldBack`
+    /// was: only the retention, a delete and another account drop it. Returns `(flow, source)`
+    /// of each entry dropped.
     pub fn prune_pending(
         &mut self,
         flows: &[Automation],
         version_of: &dyn Fn(&Automation) -> Option<String>,
         cached: &HashSet<String>,
-    ) {
+    ) -> Vec<(String, String)> {
+        let mut dropped = Vec::new();
         self.retain_pending(|flow, p| {
-            let Some(a) = flows.iter().find(|a| a.id == flow && a.enabled) else {
-                return false;
+            let keep = match flows.iter().find(|a| a.id == flow) {
+                None => false,
+                Some(_) if p.reason == PendingReason::Cooldown => true,
+                Some(a) => a.enabled && cached.contains(&p.source_id) && p.version == version_of(a),
             };
-            cached.contains(&p.source_id)
-                && (p.reason != PendingReason::Meaning || p.version == version_of(a))
+            if !keep {
+                dropped.push((flow.to_string(), p.source_id.clone()));
+            }
+            keep
         });
+        dropped
     }
     /// Migrates legacy `seen_transcripts` and prunes entries older than [`TRACKING_RETENTION_SECS`].
     pub fn prune_seen_transcripts(&mut self, now: i64) {
@@ -4962,6 +4970,31 @@ mod tests {
         );
         assert_eq!(state.pending["budget"], [meaning("later", 3, None)]);
         assert!(state.waiting().contains("budget:later"));
+    }
+
+    /// A held-back (cooldown) entry is kept as the old `heldBack` was: through a flow switched
+    /// off and a message that left the cache, dropped only by the retention, delete and another
+    /// account. A dropped waiting entry is returned, so its mail can go back to the rule.
+    #[test]
+    fn held_back_entries_survive_flow_off_and_cache_and_prune_returns_what_it_drops() {
+        let mut off = outcome_workflow();
+        off.enabled = false;
+        let cooldown = Pending {
+            reason: PendingReason::Cooldown,
+            ..meaning("held", 1, None)
+        };
+        let mut state = State::default();
+        state.pending.insert(
+            "budget".into(),
+            vec![cooldown.clone(), meaning("waiting", 1, None)],
+        );
+        let dropped = state.prune_pending(&[off], &|_| None, &HashSet::new());
+        assert_eq!(state.pending["budget"], [cooldown]);
+        assert_eq!(dropped, [("budget".to_string(), "waiting".to_string())]);
+        // Deleted, it goes with its flow.
+        let dropped = state.prune_pending(&[], &|_| None, &HashSet::new());
+        assert!(state.pending.is_empty());
+        assert_eq!(dropped, [("budget".to_string(), "held".to_string())]);
     }
 
     #[test]

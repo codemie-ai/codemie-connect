@@ -542,13 +542,20 @@ static IBAN: LazyLock<Regex> = LazyLock::new(|| {
         .expect("iban pattern")
 });
 
-/// Whether the IBAN-like `found` is an IBAN, or is one without its last short group (a word
-/// of up to three letters after a complete IBAN, such as "the").
+/// Whether the IBAN-like `found`, or a shorter span of it ending at a space, is an IBAN: a
+/// word after a complete IBAN ("with", "the") is taken by the pattern as one more group.
+/// `iban_valid` refuses a span under 15 characters.
 fn has_iban(found: &str) -> bool {
-    iban_valid(found)
-        || found
-            .rsplit_once(' ')
-            .is_some_and(|(head, tail)| tail.len() < 4 && iban_valid(head))
+    let mut span = found;
+    loop {
+        if iban_valid(span) {
+            return true;
+        }
+        match span.rsplit_once(' ') {
+            Some((head, _)) => span = head,
+            None => return false,
+        }
+    }
 }
 
 fn has_pii(kind: PiiKind, text: &str) -> bool {
@@ -732,6 +739,10 @@ mod tests {
             "Please pay to DE89 3704 0044 0532 0130 00 for the transfer.",
             "IBAN: BE68 5390 0754 7034 the rest is mine",
             "DE89370400440532013000 thanks",
+            "BE68 5390 0754 7034 with thanks",
+            "BE68 5390 0754 7034 to you",
+            "BE68 5390 0754 7034 thanks a lot",
+            "BE68 5390 0754 7034 from this sent",
         ] {
             let r = run_free(&c, &mail("Hi", text));
             assert_eq!(r.result, CheckResultKind::No, "{text}: {}", r.note);
