@@ -70,16 +70,7 @@ fn track_round(
         } else {
             m.conversation.clone()
         };
-        let mut m = m.clone();
-        if m.channel == "mail" {
-            if let Some(text) = r
-                .record("message", &m.id, Some(conn), None)
-                .ok()
-                .and_then(|rec| crate::workspace::message_text::stored(r, &rec))
-            {
-                m.text = crate::workspace::message_text::for_ai(&text);
-            }
-        }
+        let m = tracked::with_stored_text(r, conn, m.clone());
         by_conversation.entry(key).or_default().push(m);
     }
     for (key, mut msgs) in by_conversation {
@@ -116,14 +107,32 @@ fn track_round(
                 let Some((m, matched)) = first else {
                     continue;
                 };
-                let Some(mut i) =
-                    tracked::open_tracked_among(r, conn, PERSONAL, &matched, &key, m.at, &m.id)?
-                else {
-                    continue;
-                };
-                i.title = m.title.clone();
-                i.channel = m.channel.clone();
-                (i, true)
+                // A judgment released the message after later ones arrived: the late open
+                // replays them, so the item opens at its current stage (and is saved).
+                if batch.is_released(&m.id) {
+                    let Some(i) = tracked::open_tracked_replaying(
+                        r,
+                        conn,
+                        PERSONAL,
+                        &matched,
+                        m,
+                        batch.me_aliases,
+                    )?
+                    else {
+                        continue;
+                    };
+                    (i, false)
+                } else {
+                    let Some(mut i) = tracked::open_tracked_among(
+                        r, conn, PERSONAL, &matched, &key, m.at, &m.id,
+                    )?
+                    else {
+                        continue;
+                    };
+                    i.title = m.title.clone();
+                    i.channel = m.channel.clone();
+                    (i, true)
+                }
             }
         };
         // A deleted owner's items go with it (`automation_op`); until then nothing moves them.
@@ -2954,6 +2963,203 @@ mod engine_tests {
             activity[0].data["why"],
             "Held back for workflow Draft replies to Ann; it starts on a later round."
         );
+    }
+
+    /// `a` matching by meaning too.
+    fn by_meaning(mut a: Value) -> Value {
+        a["meaning"] = json!({"description": "Someone asks me to approve a budget"});
+        a
+    }
+    /// Records the judge's verdict on `source` for `flow`'s current meaning version, as the
+    /// `meaning_judge` job writes it.
+    fn judge(core: &Core, flow: &str, source: &str, relevant: bool) {
+        let mut r = core.repo().unwrap();
+        let v = super::super::meaning::current_version(&stored(&r, flow).unwrap()).unwrap();
+        r.put_record_unversioned(&Record {
+            id: super::super::meaning::result_id(flow, &v, source),
+            kind: super::super::meaning::KIND.into(),
+            connection_id: Some("acct".into()),
+            workspace_id: Some("personal".into()),
+            source: "meaning".into(),
+            revision: crate::workspace::id(),
+            updated_at: now(),
+            data: super::super::meaning::result_data(relevant, "matches", now()),
+        })
+        .unwrap();
+    }
+    fn finish_runs(core: &Core) {
+        let mut r = core.repo().unwrap();
+        for mut job in r.jobs().unwrap() {
+            if job.kind == "automation_run" {
+                job.state = "succeeded".into();
+                r.save_job(&job).unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unjudged_message_opens_nothing_and_starts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let mut a = by_meaning(event_json());
+        a["track"] = track_json();
+        core.request(mutation(&core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+        for _ in 0..3 {
+            core.automations_after_sync().unwrap();
+            assert!(items(&core).is_empty(), "a waiting message opens no item");
+            assert!(jobs_of(&core).is_empty(), "a waiting message starts no run");
+            let pending = &stored_state(&core).pending["auto-event"];
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].reason, PendingReason::Meaning);
+        }
+    }
+
+    #[tokio::test]
+    async fn judged_match_runs_tracks_and_claims_next_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        twin_mail_rule(&core);
+        let mut a = by_meaning(event_json());
+        a["deliver"] = json!({"today": true});
+        a["outcomes"] = json!([{"id": "approve", "name": "Approve", "when": "a budget request",
+            "replyInstruction": "Say yes.", "sendMode": "ask_approval"}]);
+        a["track"] = track_json();
+        core.request(mutation(&core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+        after_sync(&core);
+        core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+        after_sync(&core);
+        assert!(items(&core).is_empty());
+        assert!(jobs_of(&core).is_empty());
+        judge(&core, "auto-event", "b1", true);
+        // The claim is read by the Communication Rule right after this round.
+        core.automations_after_sync().unwrap();
+        let claim = core
+            .workflow_claims
+            .lock()
+            .unwrap()
+            .get("b1")
+            .cloned()
+            .expect("the workflow claims the released mail");
+        assert_eq!((claim.0.as_str(), claim.2), ("auto-event", false));
+        core.twin_after_sync().unwrap();
+        let items = items(&core);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            (
+                items[0].conversation_key.as_str(),
+                items[0].stage_id.as_str()
+            ),
+            ("mail:c-b1", "needs")
+        );
+        let keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        assert_eq!(keys, ["automation:auto-event:event:b1"]);
+        assert!(twin_triggers(&core).is_empty(), "the rule drafts nothing");
+        assert!(stored_state(&core).pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn judged_burst_for_one_flow_respects_hourly_cap_and_cooldown() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            by_meaning(event_json()),
+        ))
+        .await
+        .unwrap();
+        core.automations_after_sync().unwrap();
+        for id in ["b1", "b2", "b3"] {
+            core.repo().unwrap().put_record(&fresh_mail(id)).unwrap();
+        }
+        core.automations_after_sync().unwrap();
+        assert!(jobs_of(&core).is_empty());
+        for id in ["b1", "b2", "b3"] {
+            judge(&core, "auto-event", id, true);
+        }
+        // The burst is released at once; one run starts and holds the other two back.
+        core.automations_after_sync().unwrap();
+        assert_eq!(jobs_of(&core).len(), 1);
+        let held: Vec<Skip> = stored_state(&core).skipped;
+        assert_eq!(held.len(), 2);
+        assert!(held
+            .iter()
+            .all(|s| s.reason == "An earlier run of this automation is still in progress."));
+        // That run done, the cooldown holds the next judged match.
+        finish_runs(&core);
+        core.repo().unwrap().put_record(&fresh_mail("b5")).unwrap();
+        core.automations_after_sync().unwrap();
+        judge(&core, "auto-event", "b5", true);
+        core.automations_after_sync().unwrap();
+        assert_eq!(jobs_of(&core).len(), 1, "the cooldown starts no run");
+        let skipped = stored_state(&core).skipped;
+        let cooled = skipped.iter().find(|s| s.source_id == "b5").unwrap();
+        assert_eq!(
+            cooled.reason,
+            "This automation already ran in the last 10 minutes."
+        );
+        // Past the cooldown, with 30 runs this hour: the hourly cap holds the next judged match.
+        {
+            let mut r = core.repo().unwrap();
+            let jobs = r.jobs().unwrap();
+            let mut state = load_state(&r, &jobs);
+            state.fired.insert("auto-event".into(), now() - 601);
+            state.runs = vec![now(); 30];
+            save_state(&mut r, &state).unwrap();
+        }
+        core.repo().unwrap().put_record(&fresh_mail("b4")).unwrap();
+        core.automations_after_sync().unwrap();
+        judge(&core, "auto-event", "b4", true);
+        core.automations_after_sync().unwrap();
+        assert_eq!(jobs_of(&core).len(), 1, "the cap starts no run");
+        let skipped = stored_state(&core).skipped;
+        let capped = skipped.iter().find(|s| s.source_id == "b4").unwrap();
+        assert_eq!(
+            capped.reason,
+            "Connect already started 30 automation runs this hour."
+        );
+    }
+
+    #[tokio::test]
+    async fn judged_open_replays_my_later_reply_and_starts_no_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let mut a = by_meaning(event_json());
+        a["track"] = track_json();
+        core.request(mutation(&core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        let ask = fresh_mail("b1");
+        let at = ask.data["at"].as_i64().unwrap();
+        core.repo().unwrap().put_record(&ask).unwrap();
+        core.automations_after_sync().unwrap();
+        // I answer while the judgment is pending.
+        let mut reply = in_conversation(mail("r1", "taylor@example.test", true), "c-b1", at + 5);
+        reply.data["text"] = "On it, will check".into();
+        core.repo().unwrap().put_record(&reply).unwrap();
+        core.automations_after_sync().unwrap();
+        assert!(items(&core).is_empty());
+        judge(&core, "auto-event", "b1", true);
+        core.automations_after_sync().unwrap();
+        let items = items(&core);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            (items[0].stage_id.as_str(), items[0].last_source_id.as_str()),
+            ("wait", "r1"),
+            "the late open replays my later reply"
+        );
+        assert!(jobs_of(&core).is_empty(), "a waiting item starts no run");
     }
 
     #[tokio::test]

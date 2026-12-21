@@ -323,6 +323,69 @@ pub fn open_tracked_among(
     Ok(None)
 }
 
+/// `m` with a mail's own text when it was read (`Core::read_tracked_mail_texts`), else as is:
+/// what the stage classifier reads.
+pub(super) fn with_stored_text(repo: &Repository, conn: &str, mut m: MessageIn) -> MessageIn {
+    if m.channel == "mail" {
+        if let Some(text) = repo
+            .record("message", &m.id, Some(conn), None)
+            .ok()
+            .and_then(|rec| crate::workspace::message_text::stored(repo, &rec))
+        {
+            m.text = crate::workspace::message_text::for_ai(&text);
+        }
+    }
+    m
+}
+
+/// A late open (spec Approach 2, "Late opens"): `open_tracked_among` for `source`'s
+/// conversation, then the conversation's cached messages newer than `source` go through
+/// `apply_messages`, under the caller's locks, so the item opens at its current stage. The
+/// owner and no-backfill rules are `open_tracked`'s. Callers hold
+/// [`Core::meeting_lock`](crate::workspace::Core), then the state lock.
+pub(super) fn open_tracked_replaying(
+    repo: &mut Repository,
+    conn: &str,
+    ws: &str,
+    flows: &[&Automation],
+    source: &MessageIn,
+    aliases: &[String],
+) -> Result<Option<TrackedItem>> {
+    let key = if source.conversation.is_empty() {
+        source.id.as_str()
+    } else {
+        source.conversation.as_str()
+    };
+    let Some(mut item) = open_tracked_among(repo, conn, ws, flows, key, source.at, &source.id)?
+    else {
+        return Ok(None);
+    };
+    item.title = source.title.clone();
+    item.channel = source.channel.clone();
+    let thread = repo
+        .record("message", &source.id, Some(conn), None)
+        .ok()
+        .and_then(|rec| rec.data["conversationId"].as_str().map(str::to_string))
+        .filter(|t| !t.is_empty());
+    let mut later: Vec<MessageIn> = match thread {
+        Some(t) => repo
+            .provider_messages_of_conversations(conn, &[t])?
+            .iter()
+            .filter(|rec| crate::workspace::prompts::conversation_key(rec) == key)
+            .map(MessageIn::from_record)
+            .filter(|m| (m.at, &m.id) > (source.at, &source.id))
+            .map(|m| with_stored_text(repo, conn, m))
+            .collect(),
+        None => Vec::new(),
+    };
+    let flow = flows.iter().copied().find(|f| f.id == item.automation_id);
+    if let Some(f) = flow {
+        apply_messages(&mut item, f, &mut later, aliases);
+    }
+    save_tracked_completing(repo, conn, ws, &item, flow)?;
+    Ok(Some(item))
+}
+
 fn kind_of(track: &Track, stage_id: &str) -> Option<StageKind> {
     track
         .stages
@@ -1659,6 +1722,65 @@ mod tests {
         .unwrap();
         assert_eq!(task_status(&r, "t1"), "done");
         assert_eq!(list_tracked(&r, "acct", "personal"), vec![before]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn cached(id: &str, conv: &str, at: i64, mine: bool, text: &str) -> Record {
+        Record {
+            id: id.into(),
+            kind: "message".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: "mail:inbox".into(),
+            revision: "v1".into(),
+            updated_at: at,
+            data: json!({"channel": "mail", "conversationId": conv, "title": "Q3 budget",
+                "from": if mine { "Me" } else { "Pat" },
+                "fromAddress": if mine { "me@y.test" } else { "pat@x.test" },
+                "to": [], "isMine": mine, "at": at, "text": text}),
+        }
+    }
+
+    #[test]
+    fn late_open_replays_newer_cached_messages_to_current_stage() {
+        let (mut r, dir) = repo();
+        for rec in [
+            cached("m0", "c1", 50, true, "earlier note"),
+            cached("m1", "c1", 100, false, "Please set the budget?"),
+            cached("m2", "c1", 200, true, "On it, will check"),
+            cached("x9", "c2", 300, false, "Other thread"),
+        ] {
+            r.put_record(&rec).unwrap();
+        }
+        let source =
+            MessageIn::from_record(&r.record("message", "m1", Some("acct"), None).unwrap());
+        let f = flow("f1", "Budget");
+        let it = open_tracked_replaying(&mut r, "acct", "personal", &[&f], &source, &[])
+            .unwrap()
+            .unwrap();
+        // My later reply moved the item on: it opens waiting, not needing us.
+        assert_eq!(
+            (
+                it.stage_id.as_str(),
+                it.last_source_id.as_str(),
+                it.last_message_at
+            ),
+            ("w", "m2", 200)
+        );
+        assert_eq!(
+            (it.opened_at, it.title.as_str(), it.channel.as_str()),
+            (100, "Q3 budget", "mail")
+        );
+        assert_eq!(it.needs_us_since, Some(100));
+        assert_eq!(list_tracked(&r, "acct", "personal"), vec![it.clone()]);
+        // Owned already: a second flow opens nothing and nothing changes.
+        let other = flow("f2", "Other");
+        assert!(
+            open_tracked_replaying(&mut r, "acct", "personal", &[&other], &source, &[])
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(list_tracked(&r, "acct", "personal"), vec![it]);
         std::fs::remove_dir_all(dir).ok();
     }
 }
