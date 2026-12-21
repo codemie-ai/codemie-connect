@@ -212,8 +212,8 @@ fn event_name(a: &Automation) -> Value {
 /// Queues one run. The execution key makes a second enqueue of the same run a no-op.
 ///
 /// An event run of a workflow with an `auto_confident` outcome is due `SETTLE_SECS` after the
-/// trigger arrived (`arrived`), so a follow-up can land first (Stage 6 then holds the send); any
-/// other run is due now. Nothing waits in the run.
+/// trigger arrived (`arrived`, [`arrived_at`]), so a follow-up can land first (Stage 6 then holds
+/// the send), and never before now; any other run is due now. Nothing waits in the run.
 fn enqueue_run(
     r: &mut Repository,
     a: &Automation,
@@ -224,7 +224,7 @@ fn enqueue_run(
     let policy = r.policy(Some(PERSONAL), None)?;
     let may_send_alone = a.outcomes.iter().any(|o| o.send_mode == "auto_confident");
     let due = match arrived {
-        Some(t) if may_send_alone => t + i64::from(SETTLE_SECS),
+        Some(t) if may_send_alone => (t + i64::from(SETTLE_SECS)).max(now()),
         _ => now(),
     };
     let job = new_job(
@@ -238,6 +238,16 @@ fn enqueue_run(
     );
     r.enqueue(&job)?;
     Ok(job.id)
+}
+
+/// When the trigger `source` arrived: its message's `at`, or `fallback` (the round's clock) when
+/// it is no message of `conn` or says no time.
+fn arrived_at(r: &Repository, conn: Option<&str>, source: &str, fallback: i64) -> i64 {
+    r.record("message", source, conn, None)
+        .ok()
+        .and_then(|m| m.data["at"].as_i64())
+        .filter(|t| *t > 0)
+        .unwrap_or(fallback)
 }
 
 /// The user's names for `mentionOrName` triggers and the Track step's `mentionsAtOnce`, as the
@@ -462,12 +472,14 @@ impl Core {
                 };
                 for (aid, source) in match_event_batch(&list, &batch, &mut state, now) {
                     if let Some(a) = list.iter().find(|a| a.id == aid) {
+                        let arrived =
+                            arrived_at(&r, account.as_ref().map(|c| c.id.as_str()), &source, now);
                         enqueue_run(
                             &mut r,
                             a,
                             state.run_key(&aid, &source),
                             json!({"kind": "event", "event": event_name(a), "sourceId": source}),
-                            Some(now),
+                            Some(arrived),
                         )?;
                     }
                 }
@@ -860,12 +872,13 @@ impl Core {
                             match_event_batch(&automations, &batch, &mut state, now())
                         {
                             if let Some(a) = automations.iter().find(|a| a.id == aid) {
+                                let arrived = arrived_at(&r, Some(&c.id), &source, now());
                                 enqueue_run(
                                     &mut r,
                                     a,
                                     state.run_key(&aid, &source),
                                     json!({"kind": "event", "event": event_name(a), "sourceId": source}),
-                                    Some(now()),
+                                    Some(arrived),
                                 )?;
                                 // Only a queued run of a workflow with outcomes takes the mail
                                 // from the Communication Rule (a held-back match never gets here).
@@ -1570,7 +1583,7 @@ mod engine_tests {
         let dir = tempfile::tempdir().unwrap();
         let core = core(dir.path());
         let a: Automation = serde_json::from_value(outcome_flow("auto_confident", false)).unwrap();
-        let arrived = ts("2026-03-24T10:00:00Z");
+        let arrived = now() - 10;
         enqueue_run(
             &mut core.repo().unwrap(),
             &a,
@@ -1614,6 +1627,69 @@ mod engine_tests {
         let jobs = jobs_of(&core);
         let due = jobs.iter().find(|j| j.key == "k3").unwrap().due_at;
         assert!(due >= before && due < before + 60);
+    }
+
+    /// The mail round queues a run of a flow that may send on its own `SETTLE_SECS` after the
+    /// trigger mail arrived (its `at`), not after the round saw it; one arrived long ago, and a
+    /// flow that only asks, is due now.
+    #[tokio::test]
+    async fn mail_round_settles_auto_outcome_runs_from_arrival() {
+        let due_of = |mode: &'static str, ago: i64| async move {
+            let dir = tempfile::tempdir().unwrap();
+            let core = core(dir.path());
+            seed(&core);
+            core.request(mutation(
+                &core,
+                Operation::AutomationSave,
+                outcome_flow(mode, false),
+            ))
+            .await
+            .unwrap();
+            core.automations_after_sync().unwrap();
+            let mut m = mail("m1", "ann@example.test", false);
+            let arrived = now() - ago;
+            m.data["at"] = arrived.into();
+            core.repo().unwrap().put_record(&m).unwrap();
+            let before = now();
+            core.automations_after_sync().unwrap();
+            let jobs = jobs_of(&core);
+            assert_eq!(jobs.len(), 1, "{mode}");
+            (jobs[0].due_at, arrived, before)
+        };
+        let (due, arrived, _) = due_of("auto_confident", 20).await;
+        assert_eq!(due, arrived + i64::from(SETTLE_SECS));
+        let (due, _, before) = due_of("auto_confident", 600).await;
+        assert!(due >= before && due < before + 5, "long arrived: due now");
+        let (due, _, before) = due_of("ask_approval", 20).await;
+        assert!(due >= before && due < before + 5, "asks: due now");
+    }
+
+    /// The schedule round's event path settles from arrival too: an unanswered wait fires long
+    /// after the mail arrived, so its automatic run is due now, not a minute after the round.
+    #[tokio::test]
+    async fn unanswered_round_settles_auto_outcome_runs_from_arrival() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let mut flow = outcome_flow("auto_confident", false);
+        flow["trigger"]["unansweredMins"] = 30.into();
+        core.request(mutation(&core, Operation::AutomationSave, flow))
+            .await
+            .unwrap();
+        let t0 = now() - 31 * 60;
+        let mut m = mail("m1", "ann@example.test", false);
+        m.data["at"] = t0.into();
+        m.updated_at = t0;
+        core.repo().unwrap().put_record(&m).unwrap();
+        let before = now();
+        core.automations_round_at(now(), t0 - 60).unwrap();
+        let jobs = jobs_of(&core);
+        assert_eq!(jobs.len(), 1);
+        assert!(
+            jobs[0].due_at >= before && jobs[0].due_at < before + 5,
+            "due now: {} vs {before}",
+            jobs[0].due_at
+        );
     }
 
     /// Saves `data` and says whether the send revision moved.

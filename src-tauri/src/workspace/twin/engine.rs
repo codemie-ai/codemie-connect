@@ -388,9 +388,10 @@ pub(in crate::workspace) fn load_autopilot_settings(
 /// or switched while the run was under way counts (the Inbox pill saves a new rule for one
 /// conversation over a fallback or domain rule). `None` when nothing matches or the match is
 /// disabled, `off` or `digest`. A rule other than `rule`, the one the run started under, never
-/// sends on its own: it comes back as Draft. A workflow's rule is made again from its automation
-/// as it is stored now ([`crate::workspace::automations::current_workflow_rule`]), from the
-/// send mode of `workflow`'s outcome when it names one. A personal rule set to Auto only drafts
+/// sends on its own: it comes back as Draft. A workflow's rule (`workflow` given) is made again
+/// from its automation as it is stored now
+/// ([`crate::workspace::automations::current_workflow_rule`]), from the send mode of
+/// `workflow`'s outcome when it names one. A personal rule set to Auto only drafts
 /// in a conversation a workflow of `conn` tracks (whatever its item's stage), so a tracked
 /// conversation never gets an automatic reply the workflow did not decide.
 fn current_send_rule(
@@ -401,8 +402,8 @@ fn current_send_rule(
     source: &Record,
     workflow: Option<&WorkflowGate>,
 ) -> Result<Option<CommRule>> {
-    if rule.id.starts_with("workflow:") {
-        let outcome_id = workflow.and_then(|wf| wf.outcome_id.as_deref());
+    if let Some(wf) = workflow {
+        let outcome_id = wf.outcome_id.as_deref();
         return crate::workspace::automations::current_workflow_rule(r, rule, source, outcome_id);
     }
     let rules = load_comm_rules(r, wid)?;
@@ -3279,7 +3280,7 @@ impl Core {
                 Some("Microsoft has not fully synced this message yet".into())
             } else if rule.id != g.rule.id {
                 Some("Your reply rules changed while this reply was being written".into())
-            } else if rule.id.starts_with("workflow:") && rule.mode != g.rule.mode {
+            } else if g.workflow.is_some() && rule.mode != g.rule.mode {
                 Some("The workflow changed while this reply was being written".into())
             } else if rule.mode != ActionMode::Auto {
                 Some("Set to ask for approval before sending".into())
@@ -4578,7 +4579,11 @@ mod tests {
             target_ref: tracked.id.clone(),
             ..personal.clone()
         };
-        let now = current_send_rule(&r, ACCT, "personal", &workflow_rule, &source, None)
+        let gate = WorkflowGate {
+            automation_id: "wf-track".into(),
+            ..WorkflowGate::default()
+        };
+        let now = current_send_rule(&r, ACCT, "personal", &workflow_rule, &source, Some(&gate))
             .unwrap()
             .unwrap();
         assert_eq!(

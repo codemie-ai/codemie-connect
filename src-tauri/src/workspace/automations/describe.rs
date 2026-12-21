@@ -217,19 +217,36 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
         .max()
         .unwrap_or(0)
         + 1;
+    // A rebuilt outcome keeps the send mode the user chose for the saved outcome of the same
+    // name, while the rebuilt flow may still send on its own (`validate`); otherwise it asks.
+    let may_send_alone = !a.read.knowledge_vault
+        && a.read.extra_ref_dirs.is_empty()
+        && a.read.channels.is_empty()
+        && !matches!(&a.trigger, Trigger::Event { channel_patterns, .. } if !channel_patterns.is_empty());
+    let saved = std::mem::take(&mut a.outcomes);
+    let tracks = a.track.is_some();
     a.outcomes = built
         .outcomes
         .into_iter()
         .enumerate()
-        .map(|(i, o)| Outcome {
-            id: format!("outcome-{}", first + i),
-            name: prompts::clean_output(&o.name),
-            when: prompts::clean_output(&o.when),
-            reply_instruction: prompts::clean_output(&o.reply_instruction),
-            send_mode: "ask_approval".into(),
-            mention: o.mention,
-            approves_request: o.approves_request,
-            add_task: o.add_task,
+        .map(|(i, o)| {
+            let name = prompts::clean_output(&o.name);
+            let kept = saved
+                .iter()
+                .find(|s| s.name.trim().eq_ignore_ascii_case(name.trim()))
+                .map(|s| s.send_mode.as_str())
+                .filter(|m| *m == "auto_confident" && may_send_alone && !o.approves_request);
+            Outcome {
+                id: format!("outcome-{}", first + i),
+                name,
+                when: prompts::clean_output(&o.when),
+                reply_instruction: prompts::clean_output(&o.reply_instruction),
+                send_mode: kept.unwrap_or("ask_approval").into(),
+                mention: o.mention,
+                approves_request: o.approves_request,
+                // A task is completed by the tracked item: no Track step, no task.
+                add_task: o.add_task && tracks,
+            }
         })
         .collect();
     a.checks = built.checks;
@@ -1323,6 +1340,100 @@ mod tests {
             .await
             .unwrap();
         assert!(out["automation"].get("track").is_none());
+    }
+
+    /// An outcome that adds a task needs the Track step, which the builder never writes: on a
+    /// draft without one the build still succeeds, with the task switch off.
+    #[tokio::test]
+    async fn describe_turns_add_task_off_without_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut output = budget_output();
+        output["outcomes"][0]["addTask"] = true.into();
+        fake.push_json(output);
+        let core = core_with(fake, dir.path());
+        let out = core
+            .request(describe(
+                json!({"description": "Budget flow", "checks": budget_checks(), "chats": []}),
+            ))
+            .await
+            .unwrap();
+        let first = &out["automation"]["outcomes"][0];
+        assert_ne!(first["addTask"], true, "{first}");
+    }
+
+    /// A rebuild keeps the send mode the user chose for an outcome of the same name, unless the
+    /// rebuilt flow can no longer send on its own (it reads channels here).
+    #[tokio::test]
+    async fn rebuild_keeps_send_mode_of_the_same_named_outcome() {
+        let current = json!({
+            "id": "auto-1", "name": "Old", "enabled": true,
+            "trigger": {"kind": "event", "event": "mail_from", "senders": ["@example.test"]},
+            "prompt": "old",
+            "outcomes": [
+                {"id": "outcome-1", "name": "approve", "when": "w", "replyInstruction": "r", "sendMode": "auto_confident"},
+            ],
+        });
+        let run = |output: Value| {
+            let current = current.clone();
+            async move {
+                let dir = tempfile::tempdir().unwrap();
+                let fake = Arc::new(FakeRunner::new(vec![]));
+                fake.push_json(output);
+                let core = core_with(fake, dir.path());
+                core.request(describe(
+                    json!({"description": "x", "checks": budget_checks(),
+                    "chats": [], "current": current}),
+                ))
+                .await
+                .unwrap()
+            }
+        };
+        let out = run(budget_output()).await;
+        let modes: Vec<&str> = out["automation"]["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["sendMode"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            modes,
+            vec!["auto_confident", "ask_approval", "ask_approval"]
+        );
+        let mut channels = budget_output();
+        channels["read"]["channels"] = json!(["team-1:chan-1"]);
+        let out = run(channels).await;
+        assert_eq!(
+            out["automation"]["outcomes"][0]["sendMode"], "ask_approval",
+            "a flow reading channels asks"
+        );
+    }
+
+    /// The editor's view of a built outcome that approves a request and adds a task (the saved
+    /// flow tracks). Regenerate with `UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures`.
+    #[tokio::test]
+    async fn contract_fixtures_match_the_describe_outcome_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut output = budget_output();
+        output["outcomes"][0]["approvesRequest"] = true.into();
+        output["outcomes"][1]["addTask"] = true.into();
+        fake.push_json(output);
+        let core = core_with(fake, dir.path());
+        let current = json!({"name": "x", "trigger": {"kind": "manual"}, "prompt": "x",
+            "track": {"stages": [
+                {"id": "needs", "label": "Needs you", "kind": "needs_us"},
+                {"id": "set", "label": "Set", "kind": "done"}]}});
+        let out = core
+            .request(describe(
+                json!({"description": "Budget flow", "checks": budget_checks(),
+                "chats": [], "current": current}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(out["automation"]["outcomes"][0]["approvesRequest"], true);
+        assert_eq!(out["automation"]["outcomes"][1]["addTask"], true);
+        crate::plugins::testkit::contract_fixture("automation-describe-outcome-actions.json", &out);
     }
 
     /// The builder asks for instructions as native validation does (`Automation::runs_claude`): a

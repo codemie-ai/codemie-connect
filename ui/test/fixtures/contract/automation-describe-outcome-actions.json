@@ -1,0 +1,118 @@
+{
+  "automation": {
+    "ai": {
+      "model": null,
+      "profile": null
+    },
+    "capUsd": null,
+    "catchUp": false,
+    "checks": [
+      {
+        "id": "exists",
+        "plugin": "projects"
+      }
+    ],
+    "deliver": {
+      "createTasks": false,
+      "draftReply": false,
+      "notify": true,
+      "report": false,
+      "stageVaultNote": false,
+      "today": true
+    },
+    "enabled": true,
+    "id": "",
+    "name": "Budget requests",
+    "outcomes": [
+      {
+        "approvesRequest": true,
+        "id": "outcome-1",
+        "mention": {
+          "email": "maria@example.test",
+          "name": "Maria"
+        },
+        "name": "Approve",
+        "replyInstruction": "Say Approve.",
+        "sendMode": "ask_approval",
+        "when": "when Approve"
+      },
+      {
+        "addTask": true,
+        "id": "outcome-2",
+        "name": "Ask for details",
+        "replyInstruction": "Say Ask for details.",
+        "sendMode": "ask_approval",
+        "when": "when Ask for details"
+      },
+      {
+        "id": "outcome-3",
+        "name": "Projects misaligned",
+        "replyInstruction": "Say Projects misaligned.",
+        "sendMode": "ask_approval",
+        "when": "when Projects misaligned"
+      }
+    ],
+    "prompt": "Decide on each budget request.",
+    "read": {
+      "calendarPrep": false,
+      "calendarToday": false,
+      "calendarWeek": false,
+      "commitmentsNotes": false,
+      "knowledgeVault": false,
+      "mailFromSenderDays": 7,
+      "needsReply": false,
+      "overnightMessages": false,
+      "tasksCompletedDays": 0,
+      "tasksDue": false,
+      "triggerConversation": true,
+      "twinActivity": false,
+      "waiting": false
+    },
+    "track": {
+      "stages": [
+        {
+          "id": "needs",
+          "kind": "needs_us",
+          "label": "Needs you"
+        },
+        {
+          "id": "set",
+          "kind": "done",
+          "label": "Set"
+        }
+      ]
+    },
+    "trigger": {
+      "event": "mail_from",
+      "keywordScope": "subject",
+      "keywords": [
+        "budget"
+      ],
+      "kind": "event",
+      "recipientFilter": "to",
+      "senders": [
+        "@example.test"
+      ]
+    }
+  },
+  "people": [
+    {
+      "address": "maria@example.test",
+      "name": "Maria Finance"
+    },
+    {
+      "address": "olga.ivanova@example.test",
+      "name": "Olga Ivanova"
+    },
+    {
+      "address": "olga.petrova@example.test",
+      "name": "Olga Petrova"
+    },
+    {
+      "address": "pavel@example.test",
+      "name": "Pavel Sidorov"
+    }
+  ],
+  "teamsPeople": [],
+  "unresolved": []
+}

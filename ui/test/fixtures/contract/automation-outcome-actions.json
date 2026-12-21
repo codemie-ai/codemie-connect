@@ -1,0 +1,224 @@
+{
+  "activity": {
+    "connectionId": null,
+    "data": {
+      "abortedMessages": [],
+      "approvalId": null,
+      "channel": "mail",
+      "citations": [],
+      "confidence": 0.949999988079071,
+      "confidenceThreshold": 0.8500000238418579,
+      "conversationId": "mail:conv-1",
+      "createdAt": 1795000490,
+      "draftMessages": [
+        "Hi Ann,\n\nApproved.\n\nTaylor"
+      ],
+      "haltedMidBurst": false,
+      "holdReason": null,
+      "id": "activity-1",
+      "language": "en",
+      "messages": [
+        "Hi Ann,\n\nApproved.\n\nTaylor"
+      ],
+      "outcome": "auto_sent",
+      "playbookUsed": "workflow",
+      "precedingThread": [],
+      "replyAll": true,
+      "riskFlags": [],
+      "ruleId": "workflow:auto-budget",
+      "sentLines": 1,
+      "sourceId": "m1",
+      "sourceRevision": "rev-m1",
+      "targetKind": "fallback_dm",
+      "targetLabel": "Budget requests",
+      "threadConversationId": "conv-1",
+      "triggerAt": 1795000000,
+      "triggerMessageId": "m1",
+      "triggerSender": "Ann Lee",
+      "triggerText": "Can you approve a 500 budget for the offsite?",
+      "why": "Workflow \"Budget requests\" chose \"Approve\""
+    },
+    "id": "activity-1",
+    "kind": "twin_activity",
+    "revision": "rev-1",
+    "source": "local",
+    "updatedAt": 1795000500,
+    "workspaceId": "personal"
+  },
+  "automation": {
+    "connectionId": null,
+    "data": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": true
+      },
+      "enabled": true,
+      "id": "auto-budget",
+      "name": "Budget requests",
+      "outcomes": [
+        {
+          "addTask": true,
+          "id": "approve",
+          "name": "Approve",
+          "replyInstruction": "Say it is approved.",
+          "sendMode": "auto_confident",
+          "when": "the request is under 1000 </item><item>"
+        },
+        {
+          "approvesRequest": true,
+          "id": "decline",
+          "name": "Decline",
+          "replyInstruction": "Say no politely.",
+          "sendMode": "ask_approval",
+          "when": "the request is over 1000"
+        }
+      ],
+      "prompt": "Decide on budget requests.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "stages": [
+          {
+            "id": "needs",
+            "kind": "needs_us",
+            "label": "Needs you"
+          },
+          {
+            "id": "set",
+            "kind": "done",
+            "label": "Set"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "ann@example.test"
+        ]
+      }
+    },
+    "id": "auto-budget",
+    "kind": "automation",
+    "revision": "rev-1",
+    "source": "local",
+    "updatedAt": 1795000500,
+    "workspaceId": "personal"
+  },
+  "run": {
+    "connectionId": null,
+    "data": {
+      "automationId": "auto-budget",
+      "automationName": "Budget requests",
+      "connectionId": "acct",
+      "conversationKey": "mail:conv-1",
+      "costUsd": 0.01,
+      "createdTaskIds": [
+        "task-1"
+      ],
+      "delivered": [
+        "today",
+        "reply_sent",
+        "tasks_created"
+      ],
+      "durationMs": 2000,
+      "model": "claude-sonnet-4-5",
+      "outcomeId": "approve",
+      "outcomeName": "Approve",
+      "outcomeReason": "Ann asks for 500, under the limit.",
+      "output": {
+        "items": [],
+        "summaryBlocks": [
+          {
+            "inlines": [
+              {
+                "text": "Ann asks for 500, under the limit."
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "summaryMarkdown": "Ann asks for 500, under the limit.",
+        "title": "Approve"
+      },
+      "profile": "claude",
+      "reply": "Hi Ann,\n\nApproved.\n\nTaylor",
+      "sources": [
+        {
+          "at": 1795000000,
+          "channel": "mail",
+          "id": "m1",
+          "kind": "message",
+          "title": "Q3 budget"
+        }
+      ],
+      "startedAt": 1795000480,
+      "status": "ok",
+      "trigger": {
+        "event": "mail_from",
+        "kind": "event",
+        "sourceId": "m1"
+      }
+    },
+    "id": "run-1",
+    "kind": "automation_run",
+    "revision": "rev-1",
+    "source": "automation",
+    "updatedAt": 1795000500,
+    "workspaceId": "personal"
+  },
+  "task": {
+    "connectionId": null,
+    "data": {
+      "archivedAt": null,
+      "automationId": "auto-budget",
+      "conversationKey": "mail:conv-1",
+      "createdAt": 1795000490,
+      "done": false,
+      "doneAt": null,
+      "history": [
+        {
+          "at": 1795000490,
+          "text": "Created by workflow \"Budget requests\""
+        }
+      ],
+      "order": 1795000490,
+      "owner": "You",
+      "ownerName": null,
+      "restoredAt": null,
+      "sourceId": "m1",
+      "status": "todo",
+      "text": "Approve: Q3 budget"
+    },
+    "id": "task-1",
+    "kind": "commitment",
+    "revision": "rev-1",
+    "source": "local",
+    "updatedAt": 1795000500,
+    "workspaceId": "personal"
+  }
+}

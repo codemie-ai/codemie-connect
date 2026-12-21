@@ -2676,6 +2676,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
 
   // Why "Send automatically" is refused for the whole flow (native's validate), '' when it is not.
   const autoBlock = !mail ? 'outcome replies are mail only.'
+    : (draft.readChannels || []).length || (draft.channelPatterns || []).length ? 'the flow involves Teams channels.'
     : draft.read?.knowledgeVault || (draft.extraRefDirs || []).some(Boolean) ? 'the flow reads your knowledge vault or extra folders.' : '';
   const outcomesBody = `<div class="ws-auto-outcomes">${outcomes.map((o, i) => outcomeCard(o, i, { editor, error, autoBlock, trackOn: !!track })).join('')}</div>
     <div class="ws-auto-outcomes-foot">

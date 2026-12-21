@@ -17,6 +17,8 @@ use std::collections::HashSet;
 /// conversation's messages and summaries again, projected. A draft or a Twin approval or
 /// activity puts a channel thread in its lane (inbox.rs `twin_sources`). A tracked item (id = its
 /// conversation key) puts its stage on the conversation's rows; one that went still names them.
+/// An `automation_run` with a `conversationKey` is read there too ("Sent automatically"), beside
+/// its own handling as a run.
 const INBOX: [&str; 8] = [
     "message",
     "decision",
@@ -100,7 +102,7 @@ fn touched(
                 };
                 convs.insert(conversation);
             }
-            "summary" | "tracked_item" => {
+            "summary" | "tracked_item" | "automation_run" => {
                 let key = if row.kind == "summary" {
                     let Some(key) = summaries
                         .iter()
@@ -110,10 +112,30 @@ fn touched(
                         continue;
                     };
                     keys.insert(key.to_string());
+                    key.to_string()
+                } else if row.kind == "automation_run" {
+                    // A run's "Sent automatically" mark is on its conversation's tracked rows.
+                    let scope = |s: &str| (!s.is_empty()).then(|| s.to_string());
+                    let Some(key) = (!row.deleted)
+                        .then(|| {
+                            repo.record(
+                                "automation_run",
+                                &row.id,
+                                scope(&row.connection_id).as_deref(),
+                                scope(&row.workspace_id).as_deref(),
+                            )
+                            .ok()
+                        })
+                        .flatten()
+                        .and_then(|r| r.data["conversationKey"].as_str().map(String::from))
+                    else {
+                        continue;
+                    };
                     key
                 } else {
-                    row.id.as_str()
+                    row.id.clone()
                 };
+                let key = key.as_str();
                 // prompts::conversation_key: "chat:<conversation>", "mail:<conversation>" or,
                 // for a mail without one, the message's id.
                 match key
@@ -254,7 +276,7 @@ impl Core {
             let inbox_rows: Vec<&ChangeRow> = record_rows
                 .iter()
                 .copied()
-                .filter(|c| INBOX.contains(&c.kind.as_str()))
+                .filter(|c| INBOX.contains(&c.kind.as_str()) || c.kind == "automation_run")
                 .collect();
             let chats_catalog = record_rows
                 .iter()
@@ -1111,6 +1133,47 @@ mod tests {
         assert_eq!(
             record(&delta, "message", "m3")["data"]["trackedStage"],
             "wait"
+        );
+        let applied = apply(&before, &delta).unwrap();
+        assert_eq!(sorted(&applied), sorted(&snapshot(&core).await));
+    }
+
+    /// "Sent automatically" comes from the conversation's runs: a run record committed after
+    /// the cursor re-projects its conversation, and nothing else.
+    #[tokio::test]
+    async fn run_record_touches_its_conversation() {
+        let (_dir, core) = core();
+        connect(&core);
+        waiting_thread(&core);
+        put(&core, mail("m5", "conv-2", 500, false, "Lunch?"));
+        put(&core, flow(true, true, "Draft."));
+        put(&core, tracked_item("mail:conv-1", "needs"));
+        let before = snapshot(&core).await;
+        put(
+            &core,
+            Record {
+                id: "run-1".into(),
+                kind: "automation_run".into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "automation".into(),
+                revision: id(),
+                updated_at: 1000,
+                data: json!({"automationId": "flow-1", "conversationKey": "mail:conv-1",
+                    "status": "ok", "startedAt": 900, "outcomeId": "approve",
+                    "delivered": ["reply_sent"]}),
+            },
+        );
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false, "{delta}");
+        assert_eq!(
+            messages(&delta),
+            ["m1", "m2", "m3"],
+            "that conversation only"
+        );
+        assert_eq!(
+            record(&delta, "message", "m3")["data"]["trackedAutoSent"],
+            true
         );
         let applied = apply(&before, &delta).unwrap();
         assert_eq!(sorted(&applied), sorted(&snapshot(&core).await));

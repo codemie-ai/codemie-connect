@@ -2240,6 +2240,24 @@ test('Send automatically disabled when tick on / channel flow / knowledgeVault /
   assert.ok(!offered(automationEditor(draftFromAutomation(withOutcome({}, WORKFLOWS.dm)), actionsCtx)), 'chat flow');
   assert.ok(!offered(automationEditor(draftFromAutomation(withOutcome({}, WORKFLOWS.mail, { read: { ...READ_OFF, knowledgeVault: true } })), actionsCtx)), 'knowledgeVault');
   assert.ok(!offered(automationEditor(draftFromAutomation(withOutcome({}, WORKFLOWS.mail, { read: { ...READ_OFF, extraRefDirs: ['/tmp/x'] } })), actionsCtx)), 'extraRefDirs');
+  assert.ok(!offered(automationEditor(draftFromAutomation(withOutcome({}, WORKFLOWS.mail, { read: { ...READ_OFF, channels: ['team-1:chan-1'], chatsDays: 1 } })), actionsCtx)), 'mail flow reading channels');
+});
+
+test('outcome actions fixture loads into the editor and saves back unchanged', () => {
+  const { automation } = contract('automation-outcome-actions');
+  const [approve, decline] = automation.data.outcomes;
+  assert.equal(approve.sendMode, 'auto_confident');
+  assert.equal(approve.addTask, true);
+  assert.equal(decline.approvesRequest, true);
+  const html = automationEditor(draftFromAutomation(automation.data), actionsCtx);
+  assert.match(sendOf(html, 0), /<option value="auto_confident" selected>/);
+  const saved = toAutomation(editorDraft(formOf(html)));
+  assert.equal(saved.outcomes[0].sendMode, 'auto_confident');
+  assert.equal(saved.outcomes[0].addTask, true);
+  assert.equal(saved.outcomes[1].approvesRequest, true);
+  const built = contract('automation-describe-outcome-actions').automation;
+  assert.equal(built.outcomes[0].approvesRequest, true);
+  assert.equal(built.outcomes[1].addTask, true);
 });
 
 test('task switch hidden without track', () => {

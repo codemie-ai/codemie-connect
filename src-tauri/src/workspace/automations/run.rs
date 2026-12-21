@@ -380,7 +380,8 @@ struct WorkflowSend {
     target: ReplyTarget,
     /// What an outcome's approval carries besides the reply ([`outcome_approval_fields`]).
     approval_fields: Option<Value>,
-    /// The outcome the reply follows and the run's own hold; `None` for a non-outcome reply.
+    /// The workflow, the outcome the reply follows (`None` for a non-outcome reply or post) and
+    /// the run's own hold. Every workflow send carries one: the gate tells a workflow by it.
     workflow: Option<WorkflowGate>,
 }
 
@@ -517,7 +518,7 @@ fn plan_reply(
                 output: workflow_output(a, text, parsed),
                 target: ReplyTarget::WorkflowPost,
                 approval_fields: None,
-                workflow: None,
+                workflow: Some(non_outcome_gate(a)),
             })));
         }
     }
@@ -544,10 +545,19 @@ fn plan_reply(
                 output: workflow_output(a, text, parsed),
                 target: ReplyTarget::WorkflowReply,
                 approval_fields: None,
-                workflow: None,
+                workflow: Some(non_outcome_gate(a)),
             })))
         }
         _ => Ok(ReplyPlan::None),
+    }
+}
+
+/// The gate context of a workflow reply or post that follows no outcome.
+fn non_outcome_gate(a: &Automation) -> WorkflowGate {
+    WorkflowGate {
+        automation_id: a.id.clone(),
+        outcome_id: None,
+        hold: None,
     }
 }
 
@@ -7323,6 +7333,103 @@ mod tests {
             &jid,
             "New messages arrived before the reply was sent",
         );
+    }
+
+    /// What the window reads for the outcome actions: a saved flow whose Approve sends on its
+    /// own and adds a task and whose Decline approves a request, the run that sent Approve, its
+    /// linked task and the Twin activity with Decide's confidence and risk flags. Random ids and
+    /// clock values are pinned. Regenerate with `UPDATE_CONTRACT_FIXTURES=1 cargo test
+    /// contract_fixtures`.
+    #[tokio::test]
+    async fn contract_fixture_matches_the_outcome_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        let mut workflow = auto_budget_workflow();
+        workflow["outcomes"][0]["addTask"] = true.into();
+        workflow["outcomes"][1]["approvesRequest"] = true.into();
+        workflow["track"] = json!({"stages": [
+            {"id": "needs", "label": "Needs you", "kind": "needs_us"},
+            {"id": "set", "label": "Set", "kind": "done"}]});
+        let jid = run_auto_outcome(&core, &graph, workflow).await;
+        auto_sent_to(&core, "m1");
+        let pin = |rec: &Record, id: &str| {
+            let mut v = serde_json::to_value(rec).unwrap();
+            v["id"] = id.into();
+            v["revision"] = "rev-1".into();
+            v["updatedAt"] = 1_795_000_500.into();
+            v
+        };
+        let saved = core
+            .repo()
+            .unwrap()
+            .record("automation", "auto-budget", None, Some("personal"))
+            .unwrap();
+        let automation = pin(&saved, "auto-budget");
+        let mut run = pin(&run_of(&core, &jid), "run-1");
+        run["data"]["startedAt"] = 1_795_000_480.into();
+        run["data"]["createdTaskIds"] = json!(["task-1"]);
+        let tasks = outcome_tasks(&core);
+        assert_eq!(tasks.len(), 1);
+        let mut task = pin(&tasks[0], "task-1");
+        for k in ["createdAt", "order"] {
+            task["data"][k] = 1_795_000_490.into();
+        }
+        task["data"]["history"][0]["at"] = 1_795_000_490.into();
+        let activity = twin_records(&core, KIND_TWIN_ACTIVITY);
+        assert_eq!(activity.len(), 1);
+        let mut activity = pin(&activity[0], "activity-1");
+        assert!(activity["data"]["confidence"].is_number(), "{activity}");
+        activity["data"]["id"] = "activity-1".into();
+        activity["data"]["createdAt"] = 1_795_000_490.into();
+        activity["data"]["sourceRevision"] = "rev-m1".into();
+        crate::plugins::testkit::contract_fixture(
+            "automation-outcome-actions.json",
+            &json!({"automation": automation, "run": run, "task": task, "activity": activity}),
+        );
+    }
+
+    /// Every workflow send carries its typed gate context, a reply or post without an outcome
+    /// too: the gate tells a workflow send by it, not by the rule id.
+    #[tokio::test]
+    async fn plan_reply_fills_the_workflow_gate_for_non_outcome_sends() {
+        use super::ReplyPlan;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = auto_outcome_core(dir.path(), Vec::new()).await;
+        budget_mail(&core, &graph, "m1", BASE, OUTCOME_TEXT);
+        let r = core.repo().unwrap();
+        let w = r.workspace("personal").unwrap();
+        let c = r.connection(ACCT).unwrap();
+        let source = r.record("message", "m1", Some(ACCT), None).unwrap();
+        let parsed = super::ParsedWorkflowOutput::Standard(
+            prompts::parse_automation(
+                &json!({"title": "Reply", "summary_markdown": "Done.", "draft": "Hi Ann"}),
+                &std::collections::HashMap::new(),
+                true,
+            )
+            .unwrap(),
+        );
+        let expected = super::WorkflowGate {
+            automation_id: "auto-reply".into(),
+            outcome_id: None,
+            hold: None,
+        };
+        for deliver in [
+            json!({"writeReplyMode": "ask_approval"}),
+            json!({"postTarget": "chat:19:team", "writeReplyMode": "ask_approval"}),
+        ] {
+            let a: crate::workspace::automations::Automation = serde_json::from_value(
+                json!({"id": "auto-reply", "name": "Replies", "enabled": true,
+                    "trigger": {"kind": "event", "event": "mail_from", "senders": ["ann@example.test"]},
+                    "read": {}, "prompt": "Reply.", "ai": {}, "deliver": deliver}),
+            )
+            .unwrap();
+            let plan = super::plan_reply(&r, &a, &w, Some(&c), Some(&source), &parsed, 0).unwrap();
+            let ReplyPlan::Gate(send) = plan else {
+                panic!("a workflow reply goes to the gate");
+            };
+            assert_eq!(send.workflow.as_ref(), Some(&expected), "{deliver}");
+        }
     }
 
     #[tokio::test]
