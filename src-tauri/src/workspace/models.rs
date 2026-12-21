@@ -134,6 +134,8 @@ pub enum Operation {
     AutomationToggle,
     /// Inbox and Today: moves a tracked item by hand (a stage of its flow, or done).
     TrackedMove,
+    /// Inbox and Today: clears a tracked item's "Set without your approval" flag (`{itemId}`).
+    TrackedFlagClear,
     AutomationRunNow,
     AutomationRuns,
     /// Read-style: "Describe the flow" builds an unsaved draft with a tool-free Claude run.

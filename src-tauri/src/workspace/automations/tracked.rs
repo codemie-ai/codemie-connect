@@ -167,6 +167,10 @@ pub struct TrackedItem {
     /// stored before the limit existed: `stage_since` stands in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needs_us_since: Option<i64>,
+    /// When the user cleared "Set without your approval" (`tracked_flag_clear`). The flag itself
+    /// is derived (`approval::unapproved`), never stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flag_cleared_at: Option<i64>,
 }
 
 const DAY: i64 = 86_400;
@@ -483,10 +487,30 @@ pub fn apply_messages(
     changed
 }
 
+/// When a done item's 7-day retention starts: `doneAt` (`stageSince` on items stored before it),
+/// or the clear of its "Set without your approval" flag when that came later.
+pub fn done_since(item: &TrackedItem) -> i64 {
+    let done = item.done_at.unwrap_or(item.stage_since);
+    item.flag_cleared_at.map_or(done, |c| c.max(done))
+}
+
 /// The one place that resolves an item's stage: the manual stage when it names a stage of the
 /// flow, else the stored one. Hidden when the flow is missing or switched off, when the item
-/// has been done for over 7 days, or (`quiet`) when it is open with no message for 30 days.
+/// has been done for over 7 days (`done_since`), or (`quiet`) when it is open with no message
+/// for 30 days. An item that holds the "Set without your approval" flag reads through
+/// [`current_stage_flagged`].
 pub fn current_stage(item: &TrackedItem, flow: Option<&Automation>, now: i64) -> Current {
+    current_stage_flagged(item, flow, now, false)
+}
+
+/// [`current_stage`] for an item whose flag is known (`approval::unapproved`): a flagged done
+/// item is not hidden for its age.
+pub fn current_stage_flagged(
+    item: &TrackedItem,
+    flow: Option<&Automation>,
+    now: i64,
+    flagged: bool,
+) -> Current {
     let track = flow.and_then(|f| f.track.as_ref());
     let pick = |id: &str| {
         track
@@ -501,7 +525,7 @@ pub fn current_stage(item: &TrackedItem, flow: Option<&Automation>, now: i64) ->
         .unwrap_or_else(|| (item.stage_id.clone(), StageKind::Done));
     let done = kind == StageKind::Done;
     let quiet = !done && now - item.last_message_at > QUIET_SECS;
-    let done_old = done && now - item.done_at.unwrap_or(item.stage_since) > DONE_KEEP_SECS;
+    let done_old = done && !flagged && now - done_since(item) > DONE_KEEP_SECS;
     let off = flow.is_none_or(|f| !f.enabled);
     Current {
         stage_id,
@@ -597,7 +621,8 @@ pub fn undo_manual_done(item: &mut TrackedItem, flow: &Automation, now: i64) -> 
 }
 
 /// After `flow` was saved with its Track block: an item whose stage (or manual stage) the flow
-/// no longer has goes back to the stage their reply leads to, rather than reading as done.
+/// no longer has goes back to the stage their reply leads to, rather than reading as done. An
+/// item whose stage the edit made a done stage gets `doneAt` (the edit's time).
 pub fn reconcile_for_flow(repo: &mut Repository, flow: &Automation, now: i64) -> Result<()> {
     let Some(track) = &flow.track else {
         return Ok(());
@@ -622,6 +647,11 @@ pub fn reconcile_for_flow(repo: &mut Repository, flow: &Automation, now: i64) ->
             .is_some_and(|id| kind_of(track, id).is_none())
         {
             item.manual_stage_id = None;
+            changed = true;
+        }
+        // A stage the edit turned into a done stage: the item is done from now.
+        if !changed && was == Some(StageKind::Done) && item.done_at.is_none() {
+            item.done_at = Some(now);
             changed = true;
         }
         if !changed {

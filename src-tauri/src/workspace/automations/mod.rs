@@ -28,7 +28,9 @@ pub(in crate::workspace) use rules::{
     Automation, CatalogChannel, ChannelSelector, Mention, Outcome,
 };
 pub(in crate::workspace) use run::current_workflow_rule;
+#[cfg(test)]
+pub(in crate::workspace) use tracked::current_stage;
 pub(in crate::workspace) use tracked::{
-    current_stage, hours_in_effect, list_tracked, tracked_deadline, tracked_owner, StageKind,
-    TrackedItem,
+    current_stage_flagged, hours_in_effect, list_tracked, tracked_deadline, tracked_owner,
+    StageKind, TrackedItem,
 };

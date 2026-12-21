@@ -1,7 +1,7 @@
 //! Approval facts: which run of a flow decided a conversation last, and when its approved
 //! reply went out. The one home the briefing, the Inbox and the context read these from.
 use super::rules::Automation;
-use super::tracked::MoveTo;
+use super::tracked::{self, MoveTo, StageKind, TrackedItem};
 use crate::workspace::models::{Record, Result};
 use crate::workspace::repository::Repository;
 use std::collections::HashMap;
@@ -139,13 +139,31 @@ impl ApprovalIndex {
     }
 
     /// The earliest approved send of an outcome that approves the request.
-    // Read by the flag in a later task of the plan.
-    #[allow(dead_code)]
     pub fn approved_request_sent_at(&self, flow: &str, key: &str) -> Option<i64> {
         self.approved_request
             .get(&(flow.to_string(), key.to_string()))
             .copied()
     }
+}
+
+/// "Set without your approval" (spec item 7), derived and never stored: `item` shows a done
+/// stage the user did not set by hand (Tracked move, Inbox Done), `flow` has an outcome that
+/// approves the request, no such outcome's reply was approved and sent (`approved_at`,
+/// [`ApprovalIndex::approved_request_sent_at`]) at or before the done, and the user has not
+/// cleared the flag since the item became done.
+pub fn unapproved(
+    item: &TrackedItem,
+    flow: &Automation,
+    approved_at: Option<i64>,
+    now: i64,
+) -> bool {
+    let cur = tracked::current_stage(item, Some(flow), now);
+    let done_at = item.done_at.unwrap_or(item.stage_since);
+    cur.kind == StageKind::Done
+        && item.manual_stage_id.as_deref() != Some(cur.stage_id.as_str())
+        && flow.outcomes().iter().any(|o| o.approves_request)
+        && !approved_at.is_some_and(|a| a <= done_at)
+        && !item.flag_cleared_at.is_some_and(|c| c >= done_at)
 }
 
 /// The newest `ok` run of `flow_id` in conversation `key` that carries an outcome reason.
@@ -272,6 +290,104 @@ mod tests {
         assert!(latest_outcome_run(&repo, "personal", "f1", "other")
             .unwrap()
             .is_none());
+    }
+
+    /// A tracking budget flow (needs, wait, set) whose Approve outcome approves the request
+    /// when `approves`.
+    fn tracked_flow(approves: bool) -> Automation {
+        let mut a = flow(approves);
+        a.enabled = true;
+        a.track = Some(
+            serde_json::from_value(json!({"stages": [
+                {"id": "needs", "label": "Needs you", "kind": "needs_us"},
+                {"id": "wait", "label": "Waiting", "kind": "waiting"},
+                {"id": "set", "label": "Set", "kind": "done"}]}))
+            .unwrap(),
+        );
+        a
+    }
+
+    fn open_item(stage: &str) -> TrackedItem {
+        TrackedItem {
+            automation_id: "f1".into(),
+            conversation_key: "k1".into(),
+            stage_id: stage.into(),
+            stage_since: 100,
+            opened_at: 50,
+            last_message_at: 100,
+            last_source_id: "m1".into(),
+            ..TrackedItem::default()
+        }
+    }
+
+    /// An item the sync moved to "set" at 100.
+    fn synced_done() -> TrackedItem {
+        TrackedItem {
+            done_at: Some(100),
+            ..open_item("set")
+        }
+    }
+
+    #[test]
+    fn own_done_never_flags() {
+        let f = tracked_flow(true);
+        // The Tracked filter's move to the done stage.
+        let mut moved = open_item("needs");
+        assert!(tracked::set_manual(&mut moved, &f, "set", 200));
+        assert!(!unapproved(&moved, &f, None, 300));
+        // Inbox Done: the flow's first done stage.
+        let mut inbox_done = open_item("wait");
+        assert!(tracked::set_manual_first(
+            &mut inbox_done,
+            &f,
+            tracked::StageKind::Done,
+            200
+        ));
+        assert!(!unapproved(&inbox_done, &f, None, 300));
+        // Even over a stored done stage the sync set.
+        let mut both = synced_done();
+        assert!(tracked::set_manual(&mut both, &f, "set", 200));
+        assert!(!unapproved(&both, &f, None, 300));
+    }
+
+    #[test]
+    fn sync_done_without_approval_flags() {
+        let f = tracked_flow(true);
+        assert!(unapproved(&synced_done(), &f, None, 300));
+        // An approval sent after the done does not count.
+        assert!(unapproved(&synced_done(), &f, Some(150), 300));
+        // Not done, no approves-request outcome, or cleared: no flag.
+        assert!(!unapproved(&open_item("wait"), &f, None, 300));
+        assert!(!unapproved(&synced_done(), &tracked_flow(false), None, 300));
+        let cleared = TrackedItem {
+            flag_cleared_at: Some(200),
+            ..synced_done()
+        };
+        assert!(!unapproved(&cleared, &f, None, 300));
+    }
+
+    #[test]
+    fn approval_before_done_does_not_flag() {
+        let f = tracked_flow(true);
+        assert!(!unapproved(&synced_done(), &f, Some(90), 300));
+        assert!(!unapproved(&synced_done(), &f, Some(100), 300));
+    }
+
+    #[test]
+    fn flow_edit_making_done_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = Repository::open(&dir.path().join("w.db")).unwrap();
+        let f = tracked_flow(true);
+        tracked::save_tracked(&mut repo, "acct", "personal", &open_item("wait")).unwrap();
+        assert!(!unapproved(&open_item("wait"), &f, None, 300));
+        // The flow is saved with "wait" turned into a done stage.
+        let mut edited = f.clone();
+        edited.track.as_mut().unwrap().stages[1].kind = tracked::StageKind::Done;
+        tracked::reconcile_for_flow(&mut repo, &edited, 400).unwrap();
+        let item = tracked::list_tracked(&repo, "acct", "personal").remove(0);
+        assert_eq!(item.done_at, Some(400), "the done starts at the edit");
+        assert!(unapproved(&item, &edited, None, 500));
+        assert!(!unapproved(&item, &edited, Some(390), 500));
     }
 
     /// The shape of an approved outcome run: regenerate with

@@ -171,22 +171,38 @@ fn tracked_skip(r: &Repository, conn: &str, now: i64) -> Result<HashSet<String>>
         .collect())
 }
 
-/// Deletes the items done for longer than [`tracked::DONE_KEEP_SECS`]; every sync round.
+/// Deletes the items done for longer than [`tracked::DONE_KEEP_SECS`] (from
+/// [`tracked::done_since`]); every sync round. An item that holds the "Set without your
+/// approval" flag stays until the user clears it.
 fn delete_old_done(r: &mut Repository, conn: &str, now: i64) -> Result<()> {
     let items = tracked::list_tracked(r, conn, PERSONAL);
     if items.is_empty() {
         return Ok(());
     }
     let flows = load_automations(r)?;
+    let mut index = None;
     for i in items {
         let flow = flows
             .iter()
             .map(|(_, a)| a)
             .find(|a| a.id == i.automation_id);
         let done = tracked::current_stage(&i, flow, now).kind == StageKind::Done;
-        if done && now - i.done_at.unwrap_or(i.stage_since) > tracked::DONE_KEEP_SECS {
-            r.delete_record("tracked_item", &i.conversation_key, conn, PERSONAL)?;
+        if !done || now - tracked::done_since(&i) <= tracked::DONE_KEEP_SECS {
+            continue;
         }
+        if let Some(f) = flow {
+            // Read once, and only when an old done item is there to check.
+            if index.is_none() {
+                index = Some(super::approval::ApprovalIndex::load(r, PERSONAL)?);
+            }
+            let approved = index
+                .as_ref()
+                .and_then(|x| x.approved_request_sent_at(&i.automation_id, &i.conversation_key));
+            if super::approval::unapproved(&i, f, approved, now) {
+                continue;
+            }
+        }
+        r.delete_record("tracked_item", &i.conversation_key, conn, PERSONAL)?;
     }
     Ok(())
 }
@@ -1205,14 +1221,15 @@ impl Core {
         Ok((!mails.is_empty()).then_some((c, mails)))
     }
 
-    /// `automation_save`, `automation_delete`, `automation_toggle` `automation_run_now` and `tracked_move`.
+    /// `automation_save`, `automation_delete`, `automation_toggle` `automation_run_now`,
+    /// `tracked_move` and `tracked_flag_clear`.
     pub(in crate::workspace) fn automation_op(&self, req: &Request) -> Result<Value> {
         // Same order as the background rounds (meeting lock for a tracked move, which may
         // complete a task, then the state lock, then the repository).
         let _folders = (req.op == Operation::TrackedMove).then(|| self.meeting_lock());
         let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // `active_workspace` reads the repository itself, so it runs before this call holds it.
-        let account = if req.op == Operation::TrackedMove {
+        let account = if matches!(req.op, Operation::TrackedMove | Operation::TrackedFlagClear) {
             self.active_workspace(req, true)?.1
         } else {
             None
@@ -1412,6 +1429,20 @@ impl Core {
                     bump_send_revision(&mut r, PERSONAL)?;
                 }
                 Ok(json!({"record": record}))
+            }
+            // Stores only `flagClearedAt`; the flag itself is derived (`approval::unapproved`).
+            // No notification.
+            Operation::TrackedFlagClear => {
+                let c = account
+                    .ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft."))?;
+                let key = required(&req.data, "itemId", 2000)?;
+                let mut item = tracked::list_tracked(&r, &c.id, PERSONAL)
+                    .into_iter()
+                    .find(|i| i.conversation_key == key)
+                    .ok_or_else(|| WorkspaceError::new("not_found", "This item is gone."))?;
+                item.flag_cleared_at = Some(now());
+                tracked::save_tracked(&mut r, &c.id, PERSONAL, &item)?;
+                Ok(json!({"cleared": true}))
             }
             Operation::AutomationRunNow => {
                 let aid = required(&req.data, "id", 200)?;
@@ -2656,6 +2687,144 @@ mod engine_tests {
             .collect();
         keys.sort();
         assert_eq!(keys, ["mail:open", "mail:recent"]);
+    }
+
+    /// `save_tracked_flow` whose Approve outcome approves the request.
+    async fn save_flag_flow(core: &Arc<Core>) {
+        let mut a = event_json();
+        a["deliver"] = json!({"today": true});
+        a["outcomes"] = json!([{"id": "approve", "name": "Approve", "when": "a budget request",
+            "replyInstruction": "Say yes.", "sendMode": "ask_approval", "approvesRequest": true}]);
+        a["track"] = track_json();
+        core.request(mutation(core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+    }
+    /// An item of `auto-event` in "set" since `done`, by the sync or (`own`) by the user.
+    fn put_done(core: &Core, key: &str, done: i64, own: bool, cleared: Option<i64>) {
+        let item = super::super::tracked::TrackedItem {
+            automation_id: "auto-event".into(),
+            conversation_key: key.into(),
+            stage_id: if own { "needs" } else { "set" }.into(),
+            stage_since: done,
+            opened_at: done - 86_400,
+            last_message_at: done,
+            last_source_id: format!("{key}-m"),
+            manual_stage_id: own.then(|| "set".into()),
+            manual_at: own.then_some(done),
+            done_at: Some(done),
+            flag_cleared_at: cleared,
+            ..Default::default()
+        };
+        let mut r = core.repo().unwrap();
+        super::super::tracked::save_tracked(&mut r, "acct", "personal", &item).unwrap();
+    }
+    fn item_keys(core: &Core) -> Vec<String> {
+        let mut keys: Vec<String> = items(core)
+            .into_iter()
+            .map(|i| i.conversation_key)
+            .collect();
+        keys.sort();
+        keys
+    }
+    async fn tracked_flag_clear(core: &Arc<Core>, data: Value) -> Result<Value> {
+        core.request(mutation(core, Operation::TrackedFlagClear, data))
+            .await
+    }
+
+    #[tokio::test]
+    async fn flagged_done_not_hidden_or_deleted_until_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_flag_flow(&core).await;
+        core.automations_after_sync().unwrap();
+        let t = now();
+        put_done(&core, "mail:flag", t - 8 * 86_400, false, None);
+        put_done(&core, "mail:own", t - 8 * 86_400, true, None);
+        core.automations_after_sync().unwrap();
+        assert_eq!(item_keys(&core), ["mail:flag"], "the flagged item stays");
+        tracked_flag_clear(&core, json!({"itemId": "mail:flag"}))
+            .await
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        assert_eq!(
+            item_keys(&core),
+            ["mail:flag"],
+            "kept 7 days from the clear"
+        );
+        put_done(
+            &core,
+            "mail:flag",
+            t - 9 * 86_400,
+            false,
+            Some(t - 6 * 86_400),
+        );
+        core.automations_after_sync().unwrap();
+        assert_eq!(item_keys(&core), ["mail:flag"]);
+        put_done(
+            &core,
+            "mail:flag",
+            t - 9 * 86_400,
+            false,
+            Some(t - 8 * 86_400),
+        );
+        core.automations_after_sync().unwrap();
+        assert!(
+            item_keys(&core).is_empty(),
+            "7 days after the clear it goes"
+        );
+    }
+
+    #[tokio::test]
+    async fn tracked_flag_clear_stale_revision_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_flag_flow(&core).await;
+        put_done(&core, "mail:c-x", now() - 60, false, None);
+        let mut req = mutation(
+            &core,
+            Operation::TrackedFlagClear,
+            json!({"itemId": "mail:c-x"}),
+        );
+        req.expected_revision = Some(req.expected_revision.unwrap() - 1);
+        let err = core.request(req).await.unwrap_err();
+        assert_eq!(err.code, "stale_view");
+        assert_eq!(items(&core)[0].flag_cleared_at, None);
+    }
+
+    #[tokio::test]
+    async fn tracked_flag_clear_writes_only_flag_cleared_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_flag_flow(&core).await;
+        put_done(&core, "mail:c-x", now() - 60, false, None);
+        let before = items(&core).remove(0);
+        let err = tracked_flag_clear(&core, json!({"itemId": "mail:gone"}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "not_found");
+        tracked_flag_clear(&core, json!({"itemId": "mail:c-x"}))
+            .await
+            .unwrap();
+        let after = items(&core).remove(0);
+        assert!(after
+            .flag_cleared_at
+            .is_some_and(|c| c >= before.done_at.unwrap()));
+        let mut rest = after.clone();
+        rest.flag_cleared_at = None;
+        assert_eq!(rest, before, "nothing but flagClearedAt changed");
+        assert!(
+            core.repo()
+                .unwrap()
+                .jobs()
+                .unwrap()
+                .iter()
+                .all(|j| j.kind != "notification"),
+            "no notification"
+        );
     }
 
     fn put_item(core: &Core, key: &str, stage: &str) {

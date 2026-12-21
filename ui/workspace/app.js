@@ -16,7 +16,7 @@ import { GRID, todayOf } from './today-grid.js';
 import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './dock-model.js';
 import { attachDock, markTabOverflow } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
-import { inbox, trackedMove, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread } from './view-inbox.js';
+import { inbox, trackedMove, trackedFlagClear, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread } from './view-inbox.js';
 import { createMessageTexts, frameHtml, textKey } from './message-text.js';
 import { fillMailFrames, refitMailFrames } from './mail-frame.js';
 import {
@@ -2579,6 +2579,10 @@ async function handle(action, el, ev) {
       el.closest('details')?.removeAttribute('open');
       await trackedMove(mutate, el.dataset);
       return toast(el.dataset.done ? 'Marked done.' : 'Moved.', 'success');
+    // The flag chip's Clear: stores only when it was cleared; no notification.
+    case 'tracked-flag-clear':
+      await trackedFlagClear(mutate, el.dataset);
+      return toast('Flag cleared.', 'success');
     case 'select-message': return selectMessage(id);
     // A row's Done: that row's thread only, without selecting, opening or acknowledging another.
     case 'message-done': return markDone({ mutate, toast }, [id]);

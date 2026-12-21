@@ -3,7 +3,7 @@ import { escapeHtml as e } from './store.js';
 import { icon, microsoftLogo, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, button, card, emptyState, badge } from './ui.js';
 import { eventsOnDay, layoutColumns, freeSlots, visibleEvents, calendarColors } from './calendar-model.js';
-import { attentionMessages, trackedFlowName, trackedDeadline, records, active, connectionState, messageTitle, messageText, decisions, draftKeyOf } from './selectors.js';
+import { attentionMessages, trackedFlowName, trackedDeadline, trackedItems, records, active, connectionState, messageTitle, messageText, decisions, draftKeyOf } from './selectors.js';
 import { claudeAvailable } from './draft-state.js';
 import { decisionCount } from './updates-model.js';
 import { dayKey, addDaysToKey, dateFromKey, formatDate, formatTime, durationLabel, countdownLabel, greeting, firstName, zonedParts, relativeAge, hourLabel } from './format.js';
@@ -471,7 +471,10 @@ function attentionCard(s, m, connected, ai, o) {
   // A hidden item's rows (its flow switched off) are ordinary replies: only its tracking is hidden.
   const tracked = msg => msg.data.trackedItemId && !msg.data.trackedHidden;
   const items = shown.filter(msg => !tracked(msg)).slice(0, Number(o.max));
-  const trackedSection = trackedTodaySection(s, shown.filter(tracked), m.zone, m.nowMs);
+  // A flagged item ("Set without your approval") is done, so not in attention: it is listed
+  // until the user clears it.
+  const flagged = trackedItems(s).flatMap(g => g.items.map(i => i.row)).filter(r => r.data.trackedFlag === 'unapproved' && o.sources.includes(r.data.channel === 'chat' ? 'chat' : 'mail'));
+  const trackedSection = trackedTodaySection(s, shown.filter(tracked), flagged, m.zone, m.nowMs);
   const canDraft = claudeAvailable(ai);
   return card({
     title: 'Needs your reply', iconName: 'reply', className: 'ws-attention',
@@ -489,19 +492,30 @@ export function deadlineChip(d, nowMs, zone) {
   return `<span class="ws-badge ws-badge-${tone} ws-deadline" title="${e(t.title)}">${e(t.label)}</span>`;
 }
 
+/** The red "Set without your approval" chip of a row native flagged (`trackedFlag`: its item
+ *  reached done with no approved and sent "approves a request" reply), else ''. */
+export function flagChip(d) {
+  if (d.trackedFlag !== 'unapproved' || !d.trackedItemId) return '';
+  return `<span class="ws-badge ws-badge-error ws-tracked-flag" title="Done without an approved reply that approves the request">${icon('alert')}Set without your approval</span>`;
+}
+
 /** The compact Tracked section: tracked items whose stage needs us, per flow, overdue ones first
- *  (then those under 30 minutes), each with its chip and opening its conversation in the Inbox.
- *  Built from the rows `attentionMessages` returns (row fields only); the flow's name is the one
- *  place it asks the flow record. The header counts the items and the overdue ones. */
-function trackedTodaySection(s, rows, zone, nowMs) {
+ *  (then those under 30 minutes), each with its chip and opening its conversation in the Inbox,
+ *  then the flagged items (`flagged`, "Set without your approval") under the same flow.
+ *  Built from the rows `attentionMessages` and `trackedItems` return (row fields only); the flow's
+ *  name is the one place it asks the flow record. The header counts the items and the overdue ones. */
+function trackedTodaySection(s, needs, flagged, zone, nowMs) {
+  const rows = [...needs, ...flagged.filter(f => !needs.some(n => n.id === f.id))];
   if (!rows.length) return '';
   const overdue = msg => !!trackedDeadline(msg.data, nowMs, zone) && nowMs / 1000 >= msg.data.trackedDueAt;
   const rank = msg => (overdue(msg) ? 0 : trackedDeadline(msg.data, nowMs, zone)?.amber ? 1 : 2);
   const sorted = rows.map((msg, i) => [rank(msg), i, msg]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
   const late = rows.filter(overdue).length;
+  const unapproved = rows.length - needs.length;
   const byFlow = new Map();
   for (const msg of sorted) byFlow.set(msg.data.trackedFlow, [...(byFlow.get(msg.data.trackedFlow) || []), msg]);
-  return `<div class="ws-today-tracked"><h3 class="ws-today-tracked-h">${icon('merge')}Tracked<span class="ws-count">${rows.length} need us${late ? ` · ${late} overdue` : ''}</span></h3>${[...byFlow].map(([flow, list]) => `<div class="ws-today-tracked-flow"><strong>${e(trackedFlowName(s, flow))}</strong><span class="ws-count">${list.length}</span></div><div class="ws-msg-list">${list.map(msg => messageRow(s, msg, zone, false, deadlineChip(msg.data, nowMs, zone))).join('')}</div>`).join('')}</div>`;
+  const counts = [needs.length ? `${needs.length} need us${late ? ` · ${late} overdue` : ''}` : '', unapproved ? `${unapproved} set without your approval` : ''].filter(Boolean).join(' · ');
+  return `<div class="ws-today-tracked"><h3 class="ws-today-tracked-h">${icon('merge')}Tracked<span class="ws-count">${counts}</span></h3>${[...byFlow].map(([flow, list]) => `<div class="ws-today-tracked-flow"><strong>${e(trackedFlowName(s, flow))}</strong><span class="ws-count">${list.length}</span></div><div class="ws-msg-list">${list.map(msg => messageRow(s, msg, zone, false, flagChip(msg.data) + deadlineChip(msg.data, nowMs, zone))).join('')}</div>`).join('')}</div>`;
 }
 
 // ---------------------------------------------------------------- Tasks

@@ -7,7 +7,7 @@ import { icon, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, badge, button, emptyState, segmented, checkbox, select, textArea } from './ui.js';
 import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable, trackedItems, trackedBadgeText, trackedStages, keptByText } from './selectors.js';
 import { formatDateTime, relativeAge } from './format.js';
-import { deadlineChip, listTitle } from './view-today.js';
+import { deadlineChip, flagChip, listTitle } from './view-today.js';
 import { decisionCount } from './updates-model.js';
 import {
   INTENTS, TONES, LENGTHS, MAX_INSTRUCTIONS, replyBox, runningLabel, provenanceLabel, draftError, draftChoices, draftGaps, claudeAvailable, providerLabel,
@@ -24,6 +24,9 @@ import { menu, dotsSummary } from './view-meeting-tabs.js';
 /** A tracked row's move (the badge menu, `data-item` with `data-stage` or `data-done`) as the
  *  `tracked_move` operation; `mutate` is the store's (operation id and snapshot revision). */
 export const trackedMove = (mutate, { item, stage, done }) => mutate('tracked_move', done ? { itemId: item, done: true } : { itemId: item, stageId: stage });
+
+/** The flag chip's Clear (`data-item`) as the `tracked_flag_clear` operation through `mutate`. */
+export const trackedFlagClear = (mutate, { item }) => mutate('tracked_flag_clear', { itemId: item });
 
 /** `Flow · Stage` badge of a tracked row, quiet when it has had no message for 30 days. */
 /** Whether a row shows its tracked badge: a hidden item shows none (its flow is off or it was done
@@ -243,6 +246,7 @@ function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
     d.hasAttachments ? `<span title="Attachment">${icon('attachment')}Attachment</span>` : '',
     d.flagged ? `<span>${icon('flag')}Flagged</span>` : '',
     trackedBadge(s, d),
+    badged(d) ? flagChip(d) : '',
     keptBadge(d),
     badged(d) ? deadlineChip(d, Date.now(), zone) : '',
   ].join('');
@@ -308,7 +312,7 @@ function reader(s, m, zone, state = {}) {
     : `<span class="ws-read-reason" title="Why it's here: ${e(why)}">${e(why)}</span>`;
   return `<article class="ws-read" data-message-id="${e(m.id)}">
     <header class="ws-read-head">
-      <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${reason}${trackedControl(s, d)}${badged(d) ? deadlineChip(d, Date.now(), zone) : ''}${archived ? badge('Done in Connect', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}${twinPill(s, m)}</div>
+      <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${reason}${trackedControl(s, d)}${trackedFlagControl(d)}${badged(d) ? deadlineChip(d, Date.now(), zone) : ''}${archived ? badge('Done in Connect', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}${twinPill(s, m)}</div>
       <h2>${e(isChat && messageTitle(m, s) === d.from ? `Chat with ${d.from}` : messageTitle(m, s))}</h2>
       <div class="ws-read-from">
         <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 32, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph" title="${isChat ? 'Teams' : 'Outlook'}">${isChat ? teamsGlyph : outlookGlyph}</span></span>
@@ -338,6 +342,12 @@ function trackedControl(s, d) {
   const stages = trackedStages(s, d);
   const items = [['#', 'Move to stage'], ...stages.map(x => [x.label, 'tracked-move', { ...item, 'data-stage': x.id, 'aria-checked': String(x.id === d.trackedStage) }]), '-', ['Mark done', 'tracked-move', { ...item, 'data-done': '1' }, 'check']];
   return menu(`tracked-${d.trackedItemId}`, `<summary class="ws-btn ws-btn-ghost ws-btn-sm ws-tracked-badge${d.trackedQuiet ? ' ws-tracked-quiet' : ''}" title="Move this tracked item">${icon('merge')}<span>${e(trackedBadgeText(s, d))}${d.trackedQuiet ? ' · quiet' : ''}</span>${icon('chevron-down')}</summary>`, items, { right: false });
+}
+
+/** The reader's "Set without your approval" chip with its Clear (`tracked_flag_clear`). */
+function trackedFlagControl(d) {
+  const chip = badged(d) ? flagChip(d) : '';
+  return chip ? `${chip}<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-action="tracked-flag-clear" data-item="${e(d.trackedItemId)}" title="Clear the flag: you have checked this item">Clear</button>` : '';
 }
 
 /** Actions the reader's row shows when it is wide enough, in this order, and folds into its •••

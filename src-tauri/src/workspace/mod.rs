@@ -2060,6 +2060,7 @@ impl Core {
             | Operation::CheckSetDelete
             | Operation::AutomationToggle
             | Operation::TrackedMove
+            | Operation::TrackedFlagClear
             | Operation::AutomationRunNow => self.automation_op(&req)?,
             Operation::MeetingCheck
             | Operation::MeetingDownload

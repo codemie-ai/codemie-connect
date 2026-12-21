@@ -1,8 +1,9 @@
 //! Deterministic Inbox projection; human decisions are separate from provider revisions.
 use super::{
     automations::{
-        current_stage, hours_in_effect, list_tracked, tracked_deadline, Automation, StageKind,
-        TrackedItem,
+        approval::{unapproved, ApprovalIndex},
+        current_stage_flagged, hours_in_effect, list_tracked, tracked_deadline, Automation,
+        StageKind, TrackedItem,
     },
     models::*,
     prompts::conversation_key,
@@ -23,6 +24,9 @@ pub struct InboxInputs {
     pub tracked: HashMap<String, (TrackedItem, Option<Automation>)>,
     /// Tracked conversation keys whose flow's latest run sent an outcome's reply automatically.
     pub auto_sent: HashSet<String>,
+    /// Tracked conversation keys whose item is "Set without your approval"
+    /// (`approval::unapproved`).
+    pub flagged: HashSet<String>,
     /// The workspace's working hours and time zone (Settings), and the projection's clock in unix
     /// seconds: tracked deadlines are read against these.
     pub hours: WorkingHours,
@@ -64,10 +68,26 @@ pub fn load_inputs(
             })
             .collect()
     };
-    let auto_sent = if items.is_empty() {
-        HashSet::new()
+    let (auto_sent, flagged) = if items.is_empty() {
+        (HashSet::new(), HashSet::new())
     } else {
-        auto_sent_keys(&repo.local_records(&w.id, "automation_run")?)
+        let runs = repo.local_records(&w.id, "automation_run")?;
+        let activities = repo.local_records(&w.id, "twin_activity")?;
+        let all: Vec<Automation> = flows.values().cloned().collect();
+        let index = ApprovalIndex::from_records(&runs, &activities, &all);
+        let at = now();
+        let flagged = items
+            .iter()
+            .filter(|i| {
+                flows.get(&i.automation_id).is_some_and(|f| {
+                    let approved =
+                        index.approved_request_sent_at(&i.automation_id, &i.conversation_key);
+                    unapproved(i, f, approved, at)
+                })
+            })
+            .map(|i| i.conversation_key.clone())
+            .collect();
+        (auto_sent_keys(&runs), flagged)
     };
     let tracked = items
         .into_iter()
@@ -83,6 +103,7 @@ pub fn load_inputs(
         acted,
         tracked,
         auto_sent,
+        flagged,
         zone: settings.time_zone.parse().unwrap_or(chrono_tz::UTC),
         hours: settings.working_hours,
         now: now(),
@@ -349,10 +370,9 @@ pub fn project_in_memory(
         .tracked
         .iter()
         .map(|(k, (item, flow))| {
-            (
-                k.as_str(),
-                (item, flow, current_stage(item, flow.as_ref(), now_ts)),
-            )
+            let flagged = inputs.flagged.contains(k);
+            let cur = current_stage_flagged(item, flow.as_ref(), now_ts, flagged);
+            (k.as_str(), (item, flow, cur, flagged))
         })
         .collect();
     for r in records.iter_mut().filter(|r| r.kind == "message") {
@@ -529,7 +549,7 @@ pub fn project_in_memory(
         // manual move. Acknowledge and snooze choose no lane. A decision saved before `laneAt`
         // was recorded counts from its last write when it holds a lane or is done.
         let item = tracked.get(conversation_key(r).as_str());
-        let stage_lane = item.and_then(|(item, flow, cur)| {
+        let stage_lane = item.and_then(|(item, flow, cur, _)| {
             if cur.hidden || r.id != item.last_source_id {
                 return None;
             }
@@ -557,7 +577,7 @@ pub fn project_in_memory(
             }
         });
         let (lane, reason) = match (stage_lane, item) {
-            (Some(stage), Some((_, flow, cur))) => {
+            (Some(stage), Some((_, flow, cur, _))) => {
                 new_response = false;
                 let flow = flow.as_ref();
                 let label = flow
@@ -581,12 +601,12 @@ pub fn project_in_memory(
         );
         r.data["incidentId"] = incident.clone().into();
         r.data["criticalRule"] = match item {
-            Some((item, _, _)) if stage_lane == Some("critical") => {
+            Some((item, _, _, _)) if stage_lane == Some("critical") => {
                 format!("tracked:{}", item.automation_id).into()
             }
             _ => rule_id.into(),
         };
-        if let Some((item, flow, cur)) = item {
+        if let Some((item, flow, cur, flagged)) = item {
             r.data["trackedItemId"] = item.conversation_key.clone().into();
             r.data["trackedFlow"] = item.automation_id.clone().into();
             r.data["trackedStage"] = cur.stage_id.clone().into();
@@ -602,6 +622,9 @@ pub fn project_in_memory(
                 item.automation_id, item.conversation_key
             )) {
                 r.data["trackedAutoSent"] = true.into();
+            }
+            if *flagged {
+                r.data["trackedFlag"] = "unapproved".into();
             }
             if let Some((start, d)) =
                 tracked_deadline(item, flow.as_ref(), &inputs.hours, inputs.zone, inputs.now)
@@ -1611,6 +1634,55 @@ mod tests {
             vec![],
         );
         assert_eq!(row(&rows, "c")["trackedAutoSent"], true);
+    }
+
+    /// A done row of the Budget flow, whose Approve outcome approves the request, with the
+    /// item's `extra` fields and the `runs` stored beside it, projected at `at`.
+    fn flag_row(extra: Value, runs: Vec<Record>, at: i64) -> Value {
+        let mut flow = flow_record(true, false);
+        flow.data["outcomes"] = json!([{"id": "approve", "name": "Approve", "when": "w",
+            "replyInstruction": "r", "sendMode": "ask_approval", "approvesRequest": true}]);
+        let mut stored = vec![
+            flow,
+            item_record("conn-1", "mail:conv-1", "set", "c", extra),
+        ];
+        stored.extend(runs);
+        let rows = project_tracked_at(&stored, &[("c", "conv-1", 120, false, "Set.")], vec![], at);
+        row(&rows, "c").clone()
+    }
+
+    #[test]
+    fn tracked_row_flag_set_without_approval() {
+        let d = flag_row(json!({"doneAt": 120}), vec![], NOW);
+        assert_eq!(d["trackedFlag"], "unapproved");
+        // The user's own Done never flags.
+        let own = flag_row(json!({"doneAt": 120, "manualStageId": "set"}), vec![], NOW);
+        assert!(own.get("trackedFlag").is_none());
+        // An approved and sent Approve reply before the done: no flag.
+        let mut approved = run_record("r1", "mail:conv-1", 100, true, json!([]));
+        approved.data["replySentAt"] = 110.into();
+        let ok = flag_row(json!({"doneAt": 120}), vec![approved], NOW);
+        assert!(ok.get("trackedFlag").is_none());
+        // Cleared: no flag.
+        let cleared = flag_row(json!({"doneAt": 120, "flagClearedAt": 500}), vec![], NOW);
+        assert!(cleared.get("trackedFlag").is_none());
+    }
+
+    #[test]
+    fn flagged_done_row_not_hidden_after_a_week() {
+        let late = 120 + 8 * 86_400;
+        let d = flag_row(json!({"doneAt": 120}), vec![], late);
+        assert_eq!(d["trackedFlag"], "unapproved");
+        assert!(d.get("trackedHidden").is_none(), "{d}");
+        // Once cleared, the week runs from the clear.
+        let cleared = flag_row(
+            json!({"doneAt": 120, "flagClearedAt": late - 86_400}),
+            vec![],
+            late,
+        );
+        assert!(cleared.get("trackedHidden").is_none());
+        let old = flag_row(json!({"doneAt": 120, "flagClearedAt": 200}), vec![], late);
+        assert_eq!(old["trackedHidden"], true);
     }
 
     #[test]

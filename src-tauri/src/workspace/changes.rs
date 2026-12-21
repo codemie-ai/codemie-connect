@@ -1787,6 +1787,77 @@ mod tests {
         );
     }
 
+    /// A done item set without an approved "approves a request" reply carries
+    /// `trackedFlag: "unapproved"`; `tracked_flag_clear` drops it.
+    #[tokio::test]
+    async fn contract_fixture_changes_tracked_flag() {
+        let (_dir, core) = core();
+        connect(&core);
+        let at = 1_795_000_000;
+        for mut rec in [
+            mail("m1", "conv-1", 100, false, "Can you set the Q3 budget?"),
+            mail("m3", "conv-1", 300, false, "Budget set."),
+        ] {
+            rec.updated_at = at;
+            put(&core, rec);
+        }
+        let mut f = flow(true, true, "Draft.");
+        f.data["outcomes"] = json!([{"id": "approve", "name": "Approve", "when": "a budget request",
+            "replyInstruction": "Say yes.", "sendMode": "ask_approval", "approvesRequest": true}]);
+        f.updated_at = at;
+        put(&core, f);
+        let mut item = tracked_item("mail:conv-1", "set");
+        item.data["doneAt"] = 300.into();
+        item.updated_at = at;
+        put(&core, item);
+        let before = snapshot(&core).await;
+        assert_eq!(
+            record(&before["snapshot"], "message", "m3")["data"]["trackedFlag"],
+            "unapproved"
+        );
+        let pinned = models::pin_now(at + 60);
+        write(
+            &core,
+            Operation::TrackedFlagClear,
+            json!({"itemId": "mail:conv-1"}),
+        )
+        .await;
+        drop(pinned);
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false, "{delta}");
+        let after = snapshot(&core).await;
+        assert_eq!(sorted(&apply(&before, &delta).unwrap()), sorted(&after));
+        assert!(record(&delta, "message", "m3")["data"]
+            .get("trackedFlag")
+            .is_none());
+        // What varies from run to run: revisions, the install's client id and the temp folder.
+        fn steady_part(s: &mut Value) {
+            if let Some(records) = s.get_mut("records").and_then(Value::as_array_mut) {
+                for r in records.iter_mut() {
+                    r["revision"] = json!(format!("rev-{}", r["id"].as_str().unwrap()));
+                }
+            }
+            if s.get("settings").is_some() {
+                s["settings"]["clientId"] = json!("client-id");
+            }
+            if s.get("meetingsRoot").is_some() {
+                s["meetingsRoot"] =
+                    json!({"path": "/Users/taylor/CodeMie Connect/Meetings", "isDefault": true});
+            }
+        }
+        let steady = |mut v: Value| {
+            if v.get("snapshot").is_some() {
+                steady_part(&mut v["snapshot"]);
+            }
+            steady_part(&mut v);
+            v
+        };
+        crate::plugins::testkit::contract_fixture(
+            "changes-tracked-flag.json",
+            &json!({"before": steady(sorted(&before)), "delta": steady(delta), "after": steady(sorted(&after))}),
+        );
+    }
+
     #[tokio::test]
     async fn contract_fixture_changes_tracked_limit() {
         let (_dir, core) = core();
