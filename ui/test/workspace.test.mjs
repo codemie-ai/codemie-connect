@@ -970,6 +970,7 @@ test('Today titles the attention card and stat "Needs you", shows the total and 
   assert.match(card, /Critical and needs reply/);
   assert.match(card, new RegExp(`data-action="route"[^>]*data-route="inbox" data-lane="critical"[^>]*>[^]*?Inbox · ${split.total}`));
   assert.match(tileOf(html, 'focus'), new RegExp(`data-route="inbox" data-lane="critical"><span class="ws-stat-icon">[^]*?<strong>${split.total}</strong><span>Needs you</span>`));
+  assert.match(tileOf(html, 'focus'), /class="ws-stat" title="Critical and needs reply" data-route="inbox"/, 'the stat says what it counts');
   // Nothing critical left: both lead to Needs reply.
   for (const r of s.records) if (r.kind === 'message' && r.data.lane === 'critical') r.data.acknowledgedAt = 1;
   const calm = today(s, ctx());
@@ -1214,9 +1215,10 @@ test('Mark all as done shows the tab badge count on Needs reply, Waiting, FYI an
     assert.match(html, new RegExp(`class="ws-inbox-bulk"[^]*?<strong>${n}</strong> conversations?<`), `${lane} bar count`);
     assert.match(html, /class="ws-inbox-bulk"[^]*?data-action="inbox-mark-all"[^>]*>[^]*?Mark all as done</, lane);
   }
-  // "Show archived" lists archived rows: N follows the rows, the counted tab reads "x of y".
+  // "Show archived" lists archived rows: N follows the rows, and the counted tab counts the same
+  // rows on both sides of "x of y".
   const archived = listOf(s, { lane: 'reply', showArchived: true });
-  assert.match(archived, /data-lane="reply"[^>]*>Needs reply<span class="ws-count">1 of 4<\/span>/);
+  assert.match(archived, /data-lane="reply"[^>]*>Needs reply<span class="ws-count">1 of 1<\/span>/);
   assert.match(archived, /<strong>1<\/strong> conversation</);
 });
 
@@ -1244,8 +1246,16 @@ test('under a filter the counted tabs read "x of y", filtered of unfiltered', ()
   assert.deepEqual(tabs({ channel: 'mail' }), ['1 of 1', '3 of 4'], 'Outlook');
   assert.deepEqual(tabs({ channel: 'chat' }), ['0 of 1', '1 of 4'], 'Teams');
   assert.deepEqual(tabs({ search: 'budget' }), ['0 of 1', '1 of 4'], 'search');
-  assert.deepEqual(tabs({ showSnoozed: true }), ['1 of 1', '5 of 4'], 'Include snoozed');
-  assert.deepEqual(tabs({ showArchived: true }), ['0 of 1', '1 of 4'], 'Show archived');
+  // Include snoozed / Show archived count on both sides (y follows the same visibility as x), so
+  // only the source filter and search narrow x: x is never above y.
+  assert.deepEqual(tabs({ showSnoozed: true }), ['1 of 1', '5 of 5'], 'Include snoozed');
+  assert.deepEqual(tabs({ showSnoozed: true, channel: 'chat' }), ['0 of 1', '1 of 5'], 'Include snoozed, Teams');
+  for (const state of [{ channel: 'mail' }, { channel: 'chat' }, { search: 'budget' }, { showSnoozed: true }, { showArchived: true }, { showSnoozed: true, channel: 'chat' }]) {
+    for (const t of tabs(state)) {
+      const [x, y] = String(t).split(' of ').map(Number);
+      assert.ok(y === undefined || Number.isNaN(y) || x <= y, `${JSON.stringify(state)}: ${t}`);
+    }
+  }
   assert.deepEqual(tabs({}), ['1', '4'], 'no filter: one number');
   // The uncounted tabs keep their row counts.
   assert.equal(tabOf(listOf(s, { lane: 'fyi', channel: 'mail' }), 'fyi')[1], '1');
@@ -1307,11 +1317,28 @@ test('every message row has a Done button beside its row, Decisions cards none',
   const s = markAllSnapshot();
   for (const [lane, id] of [['critical', 'k1'], ['reply', 'r1'], ['waiting', 'w1'], ['fyi', 'f1'], ['low', 'l1']]) {
     const html = listOf(s, { lane });
-    const row = html.match(new RegExp(`<div class="ws-inbox-row-wrap"><button type="button" role="option"[^>]*data-action="select-message" data-id="${id}">[^]*?</button><button type="button" class="ws-btn[^"]*ws-inbox-done"[^>]*data-action="message-done" data-id="${id}"`));
+    const row = html.match(new RegExp(`<div class="ws-inbox-row-wrap" role="presentation"><button type="button" role="option"[^>]*data-action="select-message" data-id="${id}">[^]*?</button><button type="button" class="ws-btn[^"]*ws-inbox-done"[^>]*data-action="message-done" data-id="${id}"`));
     assert.ok(row, `${lane}: Done is the row's sibling`);
     assert.doesNotMatch(row[0].slice(0, row[0].lastIndexOf('<button')), /message-done/, `${lane}: not inside the row`);
   }
   assert.doesNotMatch(listOf(s, { lane: 'decisions' }), /message-done/);
+  // An archived row (Show archived) keeps Restore in the reader, and has no Done of its own.
+  const archived = listOf(s, { lane: 'reply', showArchived: true });
+  assert.match(archived, /data-action="select-message" data-id="r-archived"/);
+  assert.doesNotMatch(archived, /data-action="message-done" data-id="r-archived"/);
+});
+
+test('a seen Critical row stays listed with a Seen mark and is not counted', () => {
+  const s = markAllSnapshot();
+  const k2 = s.records.find(r => r.id === 'k1');
+  s.records.push({ ...k2, id: 'k2', data: { ...k2.data, conversationId: 'conv-k2', acknowledgedAt: 1 } });
+  const html = listOf(s, { lane: 'critical' });
+  const row = id => html.match(new RegExp(`<button type="button" role="option"[^>]*data-id="${id}">[^]*?</button>`))?.[0] || '';
+  assert.match(row('k2'), /class="ws-inbox-row[^"]*ws-seen/);
+  assert.match(row('k2'), /<span class="ws-flag-seen"[^>]*>[^]*?Seen<\/span>/);
+  assert.doesNotMatch(row('k1'), /ws-seen|Seen</, 'unseen Critical has no mark');
+  assert.equal(badgeOf(html, 'critical'), 1, 'the seen one is not counted');
+  assert.doesNotMatch(listOf(s, { lane: 'reply' }), /ws-flag-seen/, 'only Critical rows are marked');
 });
 
 test('markDone: each Done has its own Undo that restores only what it changed', async () => {
@@ -1566,6 +1593,15 @@ test('a tray row opens its Inbox lane or the Tasks Due filter', () => {
   assert.equal(applyOpenTarget(state, { route: 'tasks' }), 'tasks', "the daily reminder's tasks");
   assert.equal(state.tasks.filters.due, 'any');
   assert.equal(applyOpenTarget(st(), { itemId: 'm-1' }), null);
+  // A count row opens the set it counted: no Inbox filter, no Tasks filter but Due, no Archive.
+  const filtered = () => ({ ...st(), channel: 'mail', search: 'budget', showArchived: true, showSnoozed: true, tasks: { ...newTasksView(), archive: true, filters: { who: 'others', person: 'p', meeting: 'm', due: 'week', q: 'x' } } });
+  state = filtered();
+  applyOpenTarget(state, { route: 'inbox', lane: 'critical' });
+  assert.deepEqual([state.lane, state.channel, state.search, state.showArchived, state.showSnoozed], ['critical', 'all', '', false, false]);
+  state = filtered();
+  applyOpenTarget(state, { route: 'tasks', due: 'today' });
+  assert.deepEqual(state.tasks.filters, { who: 'all', person: '', meeting: '', due: 'today', q: '' });
+  assert.equal(state.tasks.archive, false);
 });
 
 test('notifications never navigate into a hidden workspace', () => {

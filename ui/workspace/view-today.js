@@ -358,7 +358,7 @@ function glanceCard(s, m, connected, o, updates = 0) {
     left: () => stat(`${m.remaining.length}/${m.timed.length}`, 'Meetings left', 'calendar', 'route', { 'data-route': 'calendar' }),
     busy: () => stat(durationLabel(m.busyMinutes), 'In meetings', 'users'),
     free: () => stat(m.nowMin >= WORKDAY_END ? '—' : durationLabel(m.freeMinutes), m.nowMin >= WORKDAY_END ? 'Workday over' : `Until ${formatTime(endOfWorkday(m), m.zone)}`, 'coffee'),
-    reply: () => stat(String(m.split.total), 'Needs you', 'reply', 'route', { 'data-route': 'inbox', 'data-lane': attentionLane(m) }),
+    reply: () => stat(String(m.split.total), 'Needs you', 'reply', 'route', { title: 'Critical and needs reply', 'data-route': 'inbox', 'data-lane': attentionLane(m) }),
     tasks: () => stat(String(openCommitments), 'Open tasks', 'check-circle'),
   };
   const stats = connected
@@ -453,14 +453,14 @@ export function listTitle(msg, s) {
 
 function attentionCard(s, m, connected, ai, o) {
   if (!connected) {
-    return card({ title: 'Needs you', iconName: 'reply', className: 'ws-attention', body: emptyState({ iconName: 'inbox', title: 'Replies you owe, in one list', text: 'Direct questions from Outlook and Teams, with the newest first.' }) });
+    return card({ title: 'Needs you', iconName: 'reply', className: 'ws-attention', body: emptyState({ iconName: 'inbox', title: 'Critical items and replies you owe, in one list', text: 'Critical messages and direct questions from Outlook and Teams, with the newest first.' }) });
   }
   const items = m.attention.filter(msg => o.sources.includes(msg.data.channel === 'chat' ? 'chat' : 'mail')).slice(0, Number(o.max));
   const canDraft = claudeAvailable(ai);
   return card({
     title: 'Needs you', iconName: 'reply', className: 'ws-attention',
     actions: button(m.split.total ? `Inbox · ${m.split.total}` : 'Inbox', { action: 'route', variant: 'ghost', iconRight: 'arrow', attrs: { 'data-route': 'inbox', 'data-lane': attentionLane(m) } }),
-    body: '<p class="ws-description">Critical and needs reply</p>' + (items.length ? `<div class="ws-msg-list">${items.map(msg => messageRow(s, msg, m.zone, canDraft)).join('')}</div>` : emptyState({ iconName: 'check-circle', title: "You're all caught up", text: 'Nothing in Outlook or Teams is waiting for your reply.' })),
+    body: '<p class="ws-description">Critical and needs reply</p>' + (items.length ? `<div class="ws-msg-list">${items.map(msg => messageRow(s, msg, m.zone, canDraft)).join('')}</div>` : emptyState({ iconName: 'check-circle', title: "You're all caught up", text: 'Nothing in Outlook or Teams is critical or waiting for your reply.' })),
   });
 }
 

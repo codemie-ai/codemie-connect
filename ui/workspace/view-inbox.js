@@ -199,11 +199,12 @@ const COUNTED = ['critical', 'reply'];
 const COUNTED_TITLE = 'Counted in the Inbox badge and the menu bar';
 const COUNTED_LEGEND = 'Marked tabs make up the Inbox badge and the menu bar. A conversation in both counts once, under Critical. Seen Critical items stay listed but are not counted.';
 
-/** The counted tabs' badges: the attention split of the list's messages, written "x of y" (of the
- *  unfiltered split) when a filter is on or the two differ; 0 when both are 0. */
+/** The counted tabs' badges: the attention split of the list's messages, written "x of y" when a
+ *  filter is on or the two differ; 0 when both are 0. y counts under the same visibility as x
+ *  (Include snoozed and Show archived add to both), so only the source and search narrow x. */
 function countedBadges(s, state, filtered) {
   const x = attentionSplit(s, filtered);
-  const y = attentionSplit(s);
+  const y = attentionSplit(s, filteredMessages(s, { ...state, channel: 'all', search: '' }));
   const filtering = state.channel !== 'all' || !!state.search.trim() || !!state.showArchived || !!state.showSnoozed;
   const badge = lane => (filtering || x[lane] !== y[lane]) && (x[lane] || y[lane]) ? `${x[lane]} of ${y[lane]}` : x[lane];
   return { critical: badge('critical'), reply: badge('reply') };
@@ -213,13 +214,16 @@ function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
   const d = m.data;
   const unread = d.channel === 'mail' && d.isRead === false;
   const snoozed = d.snoozedUntil > Date.now() / 1000;
+  // A Critical message once opened or done: still listed, no longer counted.
+  const seen = d.lane === 'critical' && !!d.acknowledgedAt;
   const flags = [
     drafting ? `<span class="ws-flag-ai">${icon('spark')}Drafting…</span>` : '',
     snoozed ? `<span>${icon('snooze')}Snoozed</span>` : '',
+    seen ? `<span class="ws-flag-seen" title="Seen: not counted in the Inbox badge">${icon('eye')}Seen</span>` : '',
     d.hasAttachments ? `<span title="Attachment">${icon('attachment')}Attachment</span>` : '',
     d.flagged ? `<span>${icon('flag')}Flagged</span>` : '',
   ].join('');
-  return `<div class="ws-inbox-row-wrap"><button type="button" role="option" aria-selected="${isSelected}" class="ws-inbox-row${isSelected ? ' ws-selected' : ''}${unread ? ' ws-unread' : ''}" data-action="select-message" data-id="${e(m.id)}">
+  return `<div class="ws-inbox-row-wrap" role="presentation"><button type="button" role="option" aria-selected="${isSelected}" class="ws-inbox-row${isSelected ? ' ws-selected' : ''}${unread ? ' ws-unread' : ''}${seen ? ' ws-seen' : ''}" data-action="select-message" data-id="${e(m.id)}">
     <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 36, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph">${d.channel === 'chat' ? teamsGlyph : outlookGlyph}</span></span>
     <span class="ws-msg-main">
       <span class="ws-msg-top"><strong>${e(d.isMine ? 'You' : d.from || 'Unknown sender')}</strong>${count > 1 ? `<span class="ws-thread-count" title="${count} messages in this chat">${count}</span>` : ''}<time title="${e(formatDateTime(d.at, zone))}">${e(relativeAge(d.at, zone))}</time></span>
@@ -228,7 +232,7 @@ function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
       ${flags ? `<span class="ws-msg-flags">${flags}</span>` : ''}
     </span>
     ${unread ? '<span class="ws-unread-dot" aria-label="Unread"></span>' : ''}
-  </button><button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon ws-inbox-done" data-action="message-done" data-id="${e(m.id)}" title="Mark done" aria-label="Mark done">${icon('check-circle')}</button></div>`;
+  </button>${d.lifecycle === 'archived' ? '' : `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon ws-inbox-done" data-action="message-done" data-id="${e(m.id)}" title="Mark done" aria-label="Mark done">${icon('check-circle')}</button>`}</div>`;
 }
 
 function readerEmpty(state, count) {
