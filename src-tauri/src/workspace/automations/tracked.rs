@@ -4,10 +4,12 @@
 use super::rules::{invalid_at, Automation, EventKind, MessageIn, Trigger};
 use crate::workspace::models::{Record, Result};
 use crate::workspace::repository::Repository;
+use crate::workspace::tasks;
 use crate::workspace::twin::triage::is_pure_ack;
 use crate::workspace::working_hours::{self, WorkingHours};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::HashSet;
 
 pub const STAGES_MIN: usize = 2;
@@ -216,6 +218,43 @@ pub fn list_tracked(repo: &Repository, conn: &str, ws: &str) -> Vec<TrackedItem>
 /// Writes `item` (id = its conversation key), replacing the stored one.
 pub fn save_tracked(repo: &mut Repository, conn: &str, ws: &str, item: &TrackedItem) -> Result<()> {
     repo.put_record(&item_record(conn, ws, item))
+}
+
+/// `save_tracked` for every writer that moves an item (spec "Tasks", Completion): when the
+/// item's current stage enters a done stage of `flow` (the stored one was not done), the open
+/// task `flow` linked to the conversation (`tasks::linked_task`) is marked done. Leaving done
+/// never reopens a task. Callers hold [`Core::meeting_lock`](crate::workspace::Core), then the
+/// state lock, then `repo`.
+pub fn save_tracked_completing(
+    repo: &mut Repository,
+    conn: &str,
+    ws: &str,
+    item: &TrackedItem,
+    flow: Option<&Automation>,
+) -> Result<()> {
+    let now = crate::workspace::models::now();
+    let was = repo
+        .record(KIND, &item.conversation_key, Some(conn), Some(ws))
+        .ok()
+        .and_then(|r| read_item(&r))
+        .map(|old| current_stage(&old, flow, now).kind);
+    save_tracked(repo, conn, ws, item)?;
+    let entered =
+        was != Some(StageKind::Done) && current_stage(item, flow, now).kind == StageKind::Done;
+    let Some(f) = flow.filter(|_| entered) else {
+        return Ok(());
+    };
+    let Some(task) = tasks::linked_task(repo, ws, &item.conversation_key, &f.id)? else {
+        return Ok(());
+    };
+    if matches!(tasks::status_of(&task.data), "done" | "dismissed") {
+        return Ok(());
+    }
+    let name = crate::workspace::prompts::sanitize_line(&f.name, 80);
+    let done = json!({"id": task.id, "status": "done",
+        "log": format!("Done with the conversation in workflow \"{name}\"")});
+    tasks::task_save(repo, ws, &done, now)?;
+    Ok(())
 }
 
 /// Opens an item for `key` in `flow`'s first needs-us stage, unless a flow owns the
@@ -1519,6 +1558,85 @@ mod tests {
             (all[0].stage_id.as_str(), all[0].needs_us_since),
             ("n", Some(T0))
         );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    // ---- the linked task on entering done ----
+
+    fn link_task(r: &mut Repository, id: &str, key: &str, flow_id: &str, status: &str) {
+        let body = json!({"id": id, "text": "Approve: Q3 budget", "status": status,
+            "conversationKey": key, "automationId": flow_id});
+        tasks::task_save(r, "personal", &body, 100).unwrap();
+    }
+    fn task_status(r: &Repository, id: &str) -> String {
+        let t = r
+            .local_records("personal", tasks::KIND)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap();
+        tasks::status_of(&t.data).to_string()
+    }
+
+    #[test]
+    fn stage_change_out_of_done_never_reopens_task() {
+        let (mut r, dir) = repo();
+        let f = flow("f1", "Budget");
+        let mut it = open(&mut r, &f, "k1", 100);
+        link_task(&mut r, "t1", "k1", "f1", "todo");
+        link_task(&mut r, "other-flow", "k1", "f2", "todo");
+        it.stage_id = "d".into();
+        save_tracked_completing(&mut r, "acct", "personal", &it, Some(&f)).unwrap();
+        assert_eq!(task_status(&r, "t1"), "done");
+        assert_eq!(task_status(&r, "other-flow"), "todo", "another flow's task");
+        // Reopened by hand while the item stays done: saving it again in done changes nothing.
+        tasks::task_save(
+            &mut r,
+            "personal",
+            &json!({"id": "t1", "status": "todo"}),
+            200,
+        )
+        .unwrap();
+        it.last_message_at = 300;
+        save_tracked_completing(&mut r, "acct", "personal", &it, Some(&f)).unwrap();
+        assert_eq!(task_status(&r, "t1"), "todo", "not entering done");
+        // Out of done and back to waiting never reopens a done task.
+        tasks::task_save(
+            &mut r,
+            "personal",
+            &json!({"id": "t1", "status": "done"}),
+            400,
+        )
+        .unwrap();
+        it.stage_id = "n".into();
+        save_tracked_completing(&mut r, "acct", "personal", &it, Some(&f)).unwrap();
+        it.stage_id = "w".into();
+        save_tracked_completing(&mut r, "acct", "personal", &it, Some(&f)).unwrap();
+        assert_eq!(task_status(&r, "t1"), "done");
+        // A dismissed task stays dismissed when its item enters done.
+        let mut other = open(&mut r, &f, "k2", 100);
+        link_task(&mut r, "t2", "k2", "f1", "dismissed");
+        other.stage_id = "d".into();
+        save_tracked_completing(&mut r, "acct", "personal", &other, Some(&f)).unwrap();
+        assert_eq!(task_status(&r, "t2"), "dismissed");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn completing_task_by_hand_leaves_stage() {
+        let (mut r, dir) = repo();
+        let f = flow("f1", "Budget");
+        let before = open(&mut r, &f, "k1", 100);
+        link_task(&mut r, "t1", "k1", "f1", "todo");
+        tasks::task_save(
+            &mut r,
+            "personal",
+            &json!({"id": "t1", "status": "done"}),
+            200,
+        )
+        .unwrap();
+        assert_eq!(task_status(&r, "t1"), "done");
+        assert_eq!(list_tracked(&r, "acct", "personal"), vec![before]);
         std::fs::remove_dir_all(dir).ok();
     }
 }

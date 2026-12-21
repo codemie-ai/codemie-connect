@@ -93,6 +93,23 @@ pub(crate) fn is_open(body: &Value) -> bool {
     OPEN.contains(&status_of(body))
 }
 
+/// The task of `workspace_id` that the workflow `automation_id` linked to the conversation
+/// `conversation_key` (spec "Tasks"): the latest one when several are. `None` when none is.
+pub(crate) fn linked_task(
+    r: &Repository,
+    workspace_id: &str,
+    conversation_key: &str,
+    automation_id: &str,
+) -> Result<Option<Record>> {
+    Ok(r.local_records(workspace_id, KIND)?
+        .into_iter()
+        .filter(|t| {
+            t.data["conversationKey"].as_str() == Some(conversation_key)
+                && t.data["automationId"].as_str() == Some(automation_id)
+        })
+        .max_by_key(|t| (t.updated_at, t.id.clone())))
+}
+
 /// The name of a status's column: the person's own name for it, or the built-in one.
 pub(crate) fn column_name(
     status: &str,

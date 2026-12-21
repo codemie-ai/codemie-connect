@@ -126,7 +126,7 @@ fn track_round(
             continue;
         };
         if tracked::apply_messages(&mut item, flow, &mut msgs, batch.me_aliases) || opened {
-            tracked::save_tracked(r, conn, PERSONAL, &item)?;
+            tracked::save_tracked_completing(r, conn, PERSONAL, &item, Some(flow))?;
         }
     }
     Ok(acks)
@@ -720,6 +720,8 @@ impl Core {
         if !workspace_id_active(PERSONAL) {
             return Ok(());
         }
+        // A tracked item entering done completes its task (`tracked::save_tracked_completing`).
+        let _folders = self.meeting_lock();
         let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut r = self.repo()?;
         let Some(c) = r
@@ -913,6 +915,7 @@ impl Core {
         key: &str,
         kind: StageKind,
     ) -> Result<()> {
+        let _folders = self.meeting_lock();
         let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut r = self.repo()?;
         let Some(mut item) = tracked::list_tracked(&r, conn, PERSONAL)
@@ -925,7 +928,7 @@ impl Core {
             return Ok(());
         };
         if tracked::set_manual_first(&mut item, &flow, kind, now()) {
-            tracked::save_tracked(&mut r, conn, PERSONAL, &item)?;
+            tracked::save_tracked_completing(&mut r, conn, PERSONAL, &item, Some(&flow))?;
         }
         Ok(())
     }
@@ -937,6 +940,7 @@ impl Core {
         conn: &str,
         key: &str,
     ) -> Result<()> {
+        let _folders = self.meeting_lock();
         let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut r = self.repo()?;
         let Some(mut item) = tracked::list_tracked(&r, conn, PERSONAL)
@@ -949,7 +953,7 @@ impl Core {
             return Ok(());
         };
         if tracked::undo_manual_done(&mut item, &flow, now()) {
-            tracked::save_tracked(&mut r, conn, PERSONAL, &item)?;
+            tracked::save_tracked_completing(&mut r, conn, PERSONAL, &item, Some(&flow))?;
         }
         Ok(())
     }
@@ -1023,7 +1027,9 @@ impl Core {
 
     /// `automation_save`, `automation_delete`, `automation_toggle` `automation_run_now` and `tracked_move`.
     pub(in crate::workspace) fn automation_op(&self, req: &Request) -> Result<Value> {
-        // Same order as the background rounds (state lock, then the repository).
+        // Same order as the background rounds (meeting lock for a tracked move, which may
+        // complete a task, then the state lock, then the repository).
+        let _folders = (req.op == Operation::TrackedMove).then(|| self.meeting_lock());
         let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // `active_workspace` reads the repository itself, so it runs before this call holds it.
         let account = if req.op == Operation::TrackedMove {
@@ -1111,7 +1117,7 @@ impl Core {
                 if !moved {
                     return Err(invalid("Choose a stage of this flow."));
                 }
-                tracked::save_tracked(&mut r, &c.id, PERSONAL, &item)?;
+                tracked::save_tracked_completing(&mut r, &c.id, PERSONAL, &item, Some(&flow))?;
                 Ok(json!({"moved": true}))
             }
             Operation::AutomationDelete => {
@@ -2146,6 +2152,95 @@ mod engine_tests {
         assert!(done.done_at.is_some());
         assert_eq!(done.stage_id, "needs");
         assert_eq!(done.last_source_id, before.last_source_id);
+    }
+
+    /// A task the workflow linked to the conversation `key` (as an `addTask` outcome makes).
+    fn link_task(core: &Core, id: &str, key: &str) {
+        let body = json!({"id": id, "text": "Approve: Q3 budget", "status": "todo",
+            "conversationKey": key, "automationId": "auto-event"});
+        let _folders = core.meeting_lock();
+        crate::workspace::tasks::task_save(&mut core.repo().unwrap(), "personal", &body, now())
+            .unwrap();
+    }
+    fn task_status(core: &Core, id: &str) -> String {
+        let r = core.repo().unwrap();
+        let t = r
+            .local_records("personal", crate::workspace::tasks::KIND)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap();
+        crate::workspace::tasks::status_of(&t.data).to_string()
+    }
+
+    #[tokio::test]
+    async fn done_by_message_completes_linked_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_tracked_flow(&core).await;
+        core.automations_after_sync().unwrap();
+        let t = now();
+        core.repo()
+            .unwrap()
+            .put_record(&in_conversation(fresh_mail("q1"), "c-x", t - 60))
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        assert_eq!(items(&core)[0].stage_id, "needs");
+        link_task(&core, "t1", "mail:c-x");
+        link_task(&core, "t-other", "mail:c-y");
+        let mut closing = in_conversation(mail("r1", "taylor@epam.com", true), "c-x", t - 30);
+        closing.data["text"] = "Budget set for Q3.".into();
+        core.repo().unwrap().put_record(&closing).unwrap();
+        core.automations_after_sync().unwrap();
+        assert_eq!(items(&core)[0].stage_id, "set");
+        assert_eq!(task_status(&core, "t1"), "done");
+        assert_eq!(
+            task_status(&core, "t-other"),
+            "todo",
+            "another conversation's task"
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_move_to_done_completes_linked_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_tracked_flow(&core).await;
+        // Moved on the Workflows page.
+        put_item(&core, "mail:c-x", "needs");
+        link_task(&core, "t1", "mail:c-x");
+        tracked_move(&core, json!({"itemId": "mail:c-x", "stageId": "wait"}))
+            .await
+            .unwrap();
+        assert_eq!(task_status(&core, "t1"), "todo", "waiting is not done");
+        tracked_move(&core, json!({"itemId": "mail:c-x", "stageId": "set"}))
+            .await
+            .unwrap();
+        assert_eq!(task_status(&core, "t1"), "done");
+        // Done in the Inbox.
+        put_item(&core, "mail:c-y", "needs");
+        link_task(&core, "t2", "mail:c-y");
+        core.tracked_inbox_move("acct", "mail:c-y", StageKind::Done)
+            .unwrap();
+        assert_eq!(task_status(&core, "t2"), "done");
+    }
+
+    #[tokio::test]
+    async fn undo_done_does_not_reopen_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_tracked_flow(&core).await;
+        put_item(&core, "mail:c-x", "needs");
+        link_task(&core, "t1", "mail:c-x");
+        core.tracked_inbox_move("acct", "mail:c-x", StageKind::Done)
+            .unwrap();
+        assert_eq!(task_status(&core, "t1"), "done");
+        core.tracked_inbox_undo_done("acct", "mail:c-x").unwrap();
+        assert_eq!(items(&core)[0].manual_stage_id, None);
+        assert_eq!(task_status(&core, "t1"), "done");
     }
 
     #[tokio::test]

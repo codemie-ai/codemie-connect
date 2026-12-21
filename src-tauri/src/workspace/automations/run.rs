@@ -674,12 +674,7 @@ fn outcome_task(
             && d["automationId"].as_str() == Some(a.id.as_str())
     };
     let flow = prompts::sanitize_line(&a.name, 80);
-    let found = r
-        .local_records(PERSONAL, tasks::KIND)?
-        .into_iter()
-        .filter(|t| linked(&t.data))
-        .max_by_key(|t| (t.updated_at, t.id.clone()));
-    if let Some(task) = found {
+    if let Some(task) = tasks::linked_task(r, PERSONAL, &key, &a.id)? {
         if tasks::status_of(&task.data) == "done" {
             let reopen = json!({"id": task.id, "status": "todo",
                 "log": format!("Reopened by workflow \"{flow}\"")});
