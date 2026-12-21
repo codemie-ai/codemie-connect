@@ -62,7 +62,11 @@ export function createTasksController({
   focus = () => {}, setPref = () => {}, now = () => Date.now(),
 }) {
   const ui = () => state.tasks;
-  const find = id => tasksOf(snap()).find(r => r.id === id);
+  /** A task by its id; a Connect task the provider has taken over is found by its record's key. */
+  const find = id => {
+    const list = tasksOf(snap());
+    return list.find(r => r.id === id) || list.find(r => r.provider && r.data?.key === id);
+  };
   const store = { mutate, snap };
   const save = (task, change) => saveTask(store, task, change);
   const me = () => meOf(snap());
@@ -201,8 +205,9 @@ export function createTasksController({
   }
 
   async function openDrawer(id) {
-    if (!find(id)) throw missing();
-    Object.assign(ui(), { drawer: id, quickAdd: null });
+    const t = find(id);
+    if (!t) throw missing();
+    Object.assign(ui(), { drawer: t.id, quickAdd: null });
     await render();
     focus('.ws-task-drawer-title');
   }
@@ -511,6 +516,8 @@ export function attachBoardDrag(doc, ctl, { dragging = () => {}, fail = () => {}
     const col = zone.closest('.ws-task-col');
     doc.querySelectorAll('.ws-task-col.ws-drop-on').forEach(c => { if (c !== col) c.classList.remove('ws-drop-on'); });
     col?.classList.add('ws-drop-on');
+    // A provider's card changes column only: no line where it would land.
+    if (dragged?.hasAttribute?.('data-provider')) return marker?.remove();
     if (!marker) {
       marker = doc.createElement('div');
       marker.className = 'ws-task-insert';

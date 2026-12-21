@@ -989,6 +989,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_synced_task_keeps_its_owner_and_its_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        let mine = add(&core, "personal", json!({"text": "Mine"}), S - 600);
+        let theirs = add(
+            &core,
+            "personal",
+            json!({"text": "Theirs", "owner": "sam@example.test", "ownerName": "Sam Stone"}),
+            S - 500,
+        );
+        let nobody = add(
+            &core,
+            "personal",
+            json!({"text": "Nobody", "owner": null}),
+            S - 400,
+        );
+        let listed = json!([
+            {"id": format!("p-{mine}"), "text": "Mine", "key": mine},
+            {"id": format!("p-{theirs}"), "text": "Theirs", "key": theirs},
+            {"id": format!("p-{nobody}"), "text": "Nobody", "key": nobody},
+            {"id": "p-other", "text": "Other", "owner": {"name": "Ann", "address": "ann@example.test"}},
+        ]);
+        script.answer("list", Ok(listed.clone()));
+        round(&core, 1, S).await;
+        let owner = |id: &str| shown(&core, id).unwrap()["owner"].clone();
+        assert_eq!(owner(&format!("p-{theirs}")), "sam@example.test");
+        assert_eq!(
+            shown(&core, &format!("p-{theirs}")).unwrap()["ownerName"],
+            "Sam Stone"
+        );
+        assert_eq!(owner(&format!("p-{nobody}")), Value::Null);
+        assert_eq!(owner(&format!("p-{mine}")), "You");
+        assert_eq!(
+            owner("p-other"),
+            "ann@example.test",
+            "the provider's own owner stays"
+        );
+
+        // A move between open columns is kept on Connect's record and sends nothing.
+        let req = crate::workspace::ai::tests::mutation(
+            &core,
+            crate::workspace::models::Operation::ProviderTask,
+            json!({"id": format!("p-{theirs}"), "status": "waiting"}),
+        );
+        core.request(req).await.unwrap();
+        assert_eq!(record_of(&core, &theirs).unwrap().data["status"], "waiting");
+        script.clear();
+        script.answer("list", Ok(listed));
+        round(&core, 60, S + 60).await;
+        assert_eq!(script.ops(), ["list"]);
+    }
+
+    #[tokio::test]
+    async fn a_new_task_is_refused_while_the_provider_cannot_take_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, script) = setup(dir.path()).await;
+        script.offer(&["list"]);
+        // The next round's turn takes in what it offers now.
+        let _ = core.provider_round(1, S);
+        let save = |data: Value| {
+            let req = crate::workspace::ai::tests::mutation(
+                &core,
+                crate::workspace::models::Operation::TaskSave,
+                data,
+            );
+            core.request(req)
+        };
+        let e = save(json!({"text": "Nowhere to go"})).await.unwrap_err();
+        assert!(e.message.contains("Add it there"), "{}", e.message);
+        let e = save(json!({"id": "ask-1", "text": "From the Inbox"}))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("Add it there"), "{}", e.message);
+    }
+
+    #[tokio::test]
     async fn a_new_task_keeps_its_column_once_the_provider_shows_it() {
         let dir = tempfile::tempdir().unwrap();
         let (core, script) = setup(dir.path()).await;

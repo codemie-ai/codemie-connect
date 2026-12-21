@@ -2,8 +2,10 @@
 //! as entries or column rows and never sent from here.
 use super::store::{self, column_row, entry_row, Column, Entry, Fields, KIND};
 use crate::workspace::models::{id as new_id, now, required, Request, Result, WorkspaceError};
-use crate::workspace::Core;
+use crate::workspace::{tasks, Core};
 use serde_json::{json, Value};
+
+const PERSONAL: &str = "personal";
 
 /// The fields `provider_task` accepts.
 const ACCEPTED: [&str; 6] = ["id", "status", "text", "due", "remove", "withdraw"];
@@ -61,6 +63,9 @@ impl Core {
                 "This task is done in your task provider. Reopen it there to move or edit it.",
             ));
         }
+        // Same order as the other task writers: the meeting folders' lock, then the repository
+        // (a move of a task Connect made is kept on its record too).
+        let _folders = self.meeting_lock();
         let mut r = self.repo()?;
         let queued = store::entries(&r, &plugin)?;
 
@@ -165,6 +170,24 @@ impl Core {
         };
         if let Some(e) = &entry {
             puts.push(entry_row(e));
+        }
+        // A task Connect made keeps the move on its record, so Connect's own list, chosen again
+        // or read by an older Connect, shows it where it was put; its link's `sent` moves with
+        // it, so nothing is sent for it.
+        if let Some(status) = column {
+            let link = store::links(&r, &plugin)?
+                .into_iter()
+                .find(|l| l.provider_id.as_deref() == Some(id));
+            let kept = link.filter(|l| {
+                r.record(tasks::KIND, &l.record_id, None, Some(PERSONAL))
+                    .is_ok()
+            });
+            if let Some(mut link) = kept {
+                let change = json!({"id": link.record_id, "status": status});
+                let saved = tasks::task_save(&mut r, PERSONAL, &change, now())?;
+                link.sent.status = tasks::status_of(&saved.data).into();
+                puts.push(store::link_row(&link));
+            }
         }
         r.put_bookkeeping(&puts, &[])?;
         Ok(match entry {

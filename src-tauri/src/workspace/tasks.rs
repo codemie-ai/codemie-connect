@@ -743,6 +743,17 @@ impl Core {
                         fields.insert("id".into(), op.clone().into());
                     }
                 }
+                // A new task on the provider's list goes on to the provider, which must take it.
+                let new = data["id"].as_str().is_none_or(|id| {
+                    r.record(KIND, id, None, Some(&w.id))
+                        .is_err_and(|e| e.code == "not_found")
+                });
+                if new && w.id == PERSONAL && self.provider_refuses_create() {
+                    return Err(WorkspaceError::new(
+                        "validation",
+                        "Your task provider doesn't let Connect add tasks. Add it there.",
+                    ));
+                }
                 let task = task_save(&mut r, &w.id, &data, now())?;
                 Ok(json!({"id": task.id}))
             }
@@ -1625,7 +1636,8 @@ mod tests {
     /// Registers a task provider, chooses it in the settings and applies one good read of `p1`.
     fn use_provider(core: &Arc<Core>) {
         use crate::workspace::task_provider::tests::{items, read, Fake};
-        core.set_plugin_caller(Fake::new("todo"));
+        // A provider that takes new tasks: they are Connect's until it has them.
+        core.set_plugin_caller(Fake::offering("todo", &["list", "create"]));
         {
             let mut r = core.repo().unwrap();
             let mut s = r.settings().unwrap();

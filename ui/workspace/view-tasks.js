@@ -132,8 +132,14 @@ function column(p, c) {
 
 /** The foot of Done: Archive all (the cards it shows) and when the rest go on their own. */
 function doneFoot(p, items) {
-  return `${items.length ? `<button type="button" class="ws-task-col-add" data-action="task-archive-all">${icon('archive')}<span>Archive all ${items.length}</span></button>` : ''}
-    <p class="ws-task-col-hint">${icon('history')}<span>Done tasks move to the Archive after <button type="button" class="ws-link" data-action="settings-tab" data-tab="meetings-tasks">${plural(p.doneDays, 'day')}</button>.</span></p>`;
+  // The Archive is Connect's own: a provider's done tasks stay the provider's.
+  const own = items.filter(r => !r.provider).length;
+  const days = `<button type="button" class="ws-link" data-action="settings-tab" data-tab="meetings-tasks">${plural(p.doneDays, 'day')}</button>`;
+  const name = e(p.s.taskProvider?.name || 'your task provider');
+  return `${own ? `<button type="button" class="ws-task-col-add" data-action="task-archive-all">${icon('archive')}<span>Archive all ${own}</span></button>` : ''}
+    <p class="ws-task-col-hint">${icon('history')}<span>${p.provider
+    ? `Connect’s done tasks move to the Archive after ${days}. Tasks done in ${name} leave Done then and stay in ${name}.`
+    : `Done tasks move to the Archive after ${days}.`}</span></p>`;
 }
 
 const face = (owner, size) => (owner.key
@@ -182,7 +188,7 @@ function taskCard(p, r) {
     : done && r.provider ? ''
     : done ? `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon" data-action="task-archive" data-id="${e(id)}" title="Archive" aria-label="Archive “${e(d.text)}”">${icon('archive')}</button>`
       : `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon ws-task-check" data-action="task-done" data-id="${e(id)}" title="Mark as done" aria-label="Mark “${e(d.text)}” as done">${icon('check')}</button>`;
-  return `<article class="${classes}" data-task="${e(id)}" aria-label="${e(d.text)}">
+  return `<article class="${classes}" data-task="${e(id)}"${r.provider ? ' data-provider' : ''} aria-label="${e(d.text)}">
     <div class="ws-task-top">${source}<span class="ws-task-tools">${quick}${menu}</span></div>
     <button type="button" class="ws-task-title" data-action="task-open" data-id="${e(id)}">${done ? icon('check-circle', 'ws-task-done-icon') : ''}<span>${e(d.text)}</span></button>
     ${review && d.confidence === 'low' ? `<span class="ws-task-low">${icon('alert')}Check the owner</span>` : ''}
@@ -345,7 +351,8 @@ function dayLabel(value, zone, now) {
 }
 
 function drawer(p) {
-  const r = p.v.drawer && p.all.find(x => x.id === p.v.drawer);
+  // A task opened before it synced is found again by its record's key.
+  const r = p.v.drawer && (p.all.find(x => x.id === p.v.drawer) || p.all.find(x => x.provider && x.data?.key === p.v.drawer));
   if (!r) return '';
   const d = r.data;
   const id = e(r.id);

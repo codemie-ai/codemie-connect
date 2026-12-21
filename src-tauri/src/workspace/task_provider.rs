@@ -466,6 +466,13 @@ fn compose(tasks: &[Value], answered: &[Entry], rows: &Rows) -> Vec<Value> {
                         t[field] = kept.clone();
                     }
                 }
+                // So does its owner, chosen in Connect, while the provider names none (read
+                // as "You" with no name): someone else's task never turns into mine.
+                let unnamed = t["owner"] == "You" && t["ownerName"].is_null();
+                if unnamed && rec.data.get("owner").is_some() {
+                    t["owner"] = rec.data["owner"].clone();
+                    t["ownerName"] = rec.data["ownerName"].clone();
+                }
             }
             t["provider"] = json!(true);
             Some(t)
@@ -745,6 +752,13 @@ impl Core {
         let mut l = self.provider_list();
         l.refused = Some(task_text(&l.tasks, e));
         l.refused_in = seq;
+    }
+
+    /// Whether the provider's list is in use and a new task saved now would never reach it
+    /// (the provider does not offer `create`).
+    pub(in crate::workspace) fn provider_refuses_create(&self) -> bool {
+        let l = self.provider_list();
+        l.in_use() && !l.ops.iter().any(|o| o == "create")
     }
 
     /// Whether the registered provider offers `op`.

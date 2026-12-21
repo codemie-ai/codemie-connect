@@ -338,11 +338,21 @@ pub fn build(repo: &Repository, run: &Run, reading: &Reading) -> Result<RunInput
         let since = reading.now - i64::from(a.read.tasks_completed_days) * 86_400;
         add(
             "completedTasks",
-            completed_tasks(repo, run.workspace, since, tz, fresh("completedTasks"))?,
+            completed_tasks(
+                repo,
+                run.workspace,
+                since,
+                tz,
+                run.tasks,
+                fresh("completedTasks"),
+            )?,
         );
     }
     if a.read.commitments_notes {
-        add("commitments", commitments(repo, run.workspace, run.me)?);
+        add(
+            "commitments",
+            commitments(repo, run.workspace, run.tasks, run.me)?,
+        );
         add("notes", notes(repo, run.workspace)?);
     }
 
@@ -954,9 +964,13 @@ fn sender_mail(
 /// dismissed), newest first, each saying who promised it: "You promised: …" for the user's own
 /// (`"You"`, their address or name), "Sam Stone promised you: …" for someone else's (by name when
 /// known), "Nobody named: …" for one without an owner.
-fn commitments(repo: &Repository, w: &Workspace, me: &MeAlias) -> Result<(Vec<Block>, usize)> {
-    let open: Vec<Record> = repo
-        .local_records(&w.id, tasks::KIND)?
+fn commitments(
+    repo: &Repository,
+    w: &Workspace,
+    shown: Option<&[Record]>,
+    me: &MeAlias,
+) -> Result<(Vec<Block>, usize)> {
+    let open: Vec<Record> = listed_tasks(repo, w, shown)?
         .into_iter()
         .filter(|c| tasks::is_open(&c.data))
         .collect();
@@ -1439,6 +1453,15 @@ fn overnight_messages(
     Ok((blocks, messages.len()))
 }
 
+/// The task list the run reads: the shown one while a task provider's list is in use (`Run::tasks`),
+/// else the workspace's own records.
+fn listed_tasks(repo: &Repository, w: &Workspace, shown: Option<&[Record]>) -> Result<Vec<Record>> {
+    match shown {
+        Some(shown) => Ok(shown.to_vec()),
+        None => repo.local_records(&w.id, tasks::KIND),
+    }
+}
+
 /// Open commitments due up to and including tomorrow in `tz`, earliest due date first.
 fn tasks_due(
     repo: &Repository,
@@ -1454,11 +1477,7 @@ fn tasks_due(
         .and_then(|dt| dt.date_naive().succ_opt())
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_default();
-    let list = match shown {
-        Some(shown) => shown.to_vec(),
-        None => repo.local_records(&w.id, tasks::KIND)?,
-    };
-    let mut due_list: Vec<(String, Record)> = list
+    let mut due_list: Vec<(String, Record)> = listed_tasks(repo, w, shown)?
         .into_iter()
         .filter(|c| tasks::is_open(&c.data))
         .filter_map(|c| {
@@ -1485,10 +1504,10 @@ fn completed_tasks(
     w: &Workspace,
     since: i64,
     tz: Tz,
+    shown: Option<&[Record]>,
     fresh: Option<Fresh>,
 ) -> Result<(Vec<Block>, usize)> {
-    let mut done_list: Vec<(i64, Record)> = repo
-        .local_records(&w.id, tasks::KIND)?
+    let mut done_list: Vec<(i64, Record)> = listed_tasks(repo, w, shown)?
         .into_iter()
         .filter(|c| tasks::status_of(&c.data) == "done")
         .filter_map(|c| {

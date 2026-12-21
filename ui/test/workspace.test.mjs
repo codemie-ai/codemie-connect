@@ -2678,3 +2678,16 @@ test('a_done_provider_task_is_read_only_in_the_list_and_drawer_and_never_archive
   assert.match(aside, /Reopen it there to move or edit it/);
   assert.doesNotMatch(list, /Filed taxes/, 'not in the Archive Connect can empty');
 });
+
+test('done_foot_counts_connects_own_done_tasks_and_a_synced_task_opens_by_its_key', () => {
+  const s = providerSnapshot();
+  s.taskProvider.tasks.push({ id: 'p-paid', text: 'Paid the bill', status: 'done', doneAt: Math.floor(PROV_NOW / 1000) - 3600, updatedAt: 6 });
+  const html = tasksPage(s, { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
+  assert.doesNotMatch(html, /data-action="task-archive-all"/, 'only the provider’s done tasks: nothing Connect can archive');
+  assert.match(html, /stay in /);
+  assert.match(html, /data-task="p-paid" data-provider/);
+  // A drawer opened on Connect's record finds the synced row by its key.
+  s.taskProvider.tasks.push({ id: 'p-new', text: 'Synced', status: 'todo', key: 'rec-1', updatedAt: 7 });
+  const drawer = tasksPage(s, { state: { tasks: { ...newTasksView(), drawer: 'rec-1' } }, now: PROV_NOW, banners: '' });
+  assert.match(drawer, /<aside class="ws-task-drawer"[\s\S]*>Synced<\/textarea>/);
+});
