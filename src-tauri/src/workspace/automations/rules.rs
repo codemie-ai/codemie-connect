@@ -7,7 +7,7 @@ use super::tracked::{self, Track};
 use crate::workspace::models::*;
 use crate::workspace::twin::triage::{matches_name_alias, relevance_text_for_message};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub const NAME_MAX: usize = 80;
 pub const PROMPT_MAX: usize = 4000;
@@ -630,11 +630,14 @@ pub struct State {
     pub fired_source_at: BTreeMap<String, i64>,
     pub runs: Vec<i64>,
     pub skipped: Vec<Skip>,
-    /// For workflows with outcomes: new messages that matched but were held back (cooldown, a
-    /// run in progress, the hourly cap), by `(automation_id:source_id)`. Each round offers them
-    /// again until one starts or [`TRACKING_RETENTION_SECS`] passes.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub held_back: BTreeMap<String, HeldBack>,
+    /// Matched messages a flow has not started for yet, by flow id. A `Cooldown` entry is a
+    /// workflow with outcomes held back by the cooldown, a run in progress or the hourly cap:
+    /// each round offers it again. A `Meaning` entry waits for its meaning judgment, and a
+    /// release puts it back into the sync round. Both go after [`TRACKING_RETENTION_SECS`].
+    /// `Cooldown` entries are stored under the old `heldBack` key in its old shape, `Meaning`
+    /// entries under `pending` ([`pending_wire`]).
+    #[serde(flatten, with = "pending_wire")]
+    pub pending: BTreeMap<String, Vec<Pending>>,
     /// For workflows with outcomes: the last event run per `(automation_id:conversation_key)`,
     /// so the cooldown holds back only the same conversation (pruned after the cooldown).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -649,7 +652,7 @@ pub struct State {
     pub in_progress: BTreeSet<String>,
 }
 
-/// A matched message a workflow with outcomes could not start for yet.
+/// The stored shape of a `Cooldown` pending entry, under `heldBack` by `(flow_id:source_id)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeldBack {
@@ -657,6 +660,95 @@ pub struct HeldBack {
     pub at: i64,
     /// Its conversation key, for the per-conversation cooldown.
     pub conversation: String,
+}
+
+/// Why a matched message waits in [`State::pending`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PendingReason {
+    /// Held back by the cooldown, a run in progress or the hourly cap.
+    Cooldown,
+    /// Waiting for its meaning judgment.
+    Meaning,
+}
+
+/// A matched message one flow has not started for yet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pending {
+    pub source_id: String,
+    pub reason: PendingReason,
+    /// When it started waiting.
+    pub since: i64,
+    /// The flow's meaning version it waits under; another version drops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Its conversation key, for the per-conversation cooldown (empty: unknown).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub conversation: String,
+}
+
+/// [`State::pending`] on disk: `Cooldown` entries under `heldBack` exactly as before, `Meaning`
+/// entries under `pending`, each key only when it has entries. An old State saves unchanged.
+mod pending_wire {
+    use super::{HeldBack, Pending, PendingReason};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::BTreeMap;
+
+    #[derive(Default, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", default)]
+    struct Wire {
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        held_back: BTreeMap<String, HeldBack>,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        pending: BTreeMap<String, Vec<Pending>>,
+    }
+
+    pub fn serialize<S: Serializer>(
+        pending: &BTreeMap<String, Vec<Pending>>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut wire = Wire::default();
+        for (flow, entries) in pending {
+            for p in entries {
+                if p.reason == PendingReason::Cooldown {
+                    wire.held_back.insert(
+                        format!("{flow}:{}", p.source_id),
+                        HeldBack {
+                            at: p.since,
+                            conversation: p.conversation.clone(),
+                        },
+                    );
+                } else {
+                    wire.pending
+                        .entry(flow.clone())
+                        .or_default()
+                        .push(p.clone());
+                }
+            }
+        }
+        wire.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<BTreeMap<String, Vec<Pending>>, D::Error> {
+        let wire = Wire::deserialize(d)?;
+        let mut out = wire.pending;
+        for (key, h) in wire.held_back {
+            let Some((flow, source)) = key.split_once(':') else {
+                continue;
+            };
+            out.entry(flow.into()).or_default().push(Pending {
+                source_id: source.into(),
+                reason: PendingReason::Cooldown,
+                since: h.at,
+                version: None,
+                conversation: h.conversation,
+            });
+        }
+        Ok(out)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -726,6 +818,30 @@ pub struct EventBatch<'a> {
     /// Conversation keys whose tracked item does not end the round in a needs-us stage: a
     /// tracking flow drops their sources on every offer path (new, held back, unanswered).
     pub skip_conversations: Option<&'a HashSet<String>>,
+    /// `flow_id:source_id` of the messages still waiting for their meaning judgment
+    /// ([`State::waiting`]): that flow neither opens a tracked item nor runs for them.
+    pub waiting: Option<&'a HashSet<String>>,
+    /// Messages put back into this round from the pending set, each with the flows a judgment
+    /// released it for: only those flows are offered it.
+    pub released: Option<&'a HashMap<String, HashSet<String>>>,
+}
+
+impl EventBatch<'_> {
+    /// Whether flow `flow` is offered message `source` in this batch.
+    pub fn offers(&self, flow: &str, source: &str) -> bool {
+        let waiting = self
+            .waiting
+            .is_some_and(|w| w.contains(&format!("{flow}:{source}")));
+        let for_others = self
+            .released
+            .and_then(|r| r.get(source))
+            .is_some_and(|flows| !flows.contains(flow));
+        !waiting && !for_others
+    }
+    /// Whether `source` is a message put back from the pending set, not one new this round.
+    pub fn is_released(&self, source: &str) -> bool {
+        self.released.is_some_and(|r| r.contains_key(source))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1547,7 +1663,7 @@ impl State {
             self.seen_transcripts.clear();
             self.seen_transcript_at.clear();
             self.transcripts_ready_at.clear();
-            self.held_back.clear();
+            self.pending.clear();
             self.connection_id = Some(connection_id.into());
         }
     }
@@ -1590,7 +1706,7 @@ impl State {
         let prefix = format!("{id}:");
         self.fired_sources.retain(|k| !k.starts_with(&prefix));
         self.fired_source_at.retain(|k, _| !k.starts_with(&prefix));
-        self.held_back.retain(|k, _| !k.starts_with(&prefix));
+        self.pending.remove(id);
         self.fired_conversation
             .retain(|k, _| !k.starts_with(&prefix));
         self.unread_retry.retain(|k, _| !k.starts_with(&prefix));
@@ -1628,8 +1744,7 @@ impl State {
         }
         self.fired_source_at
             .retain(|_, at| now - *at <= TRACKING_RETENTION_SECS);
-        self.held_back
-            .retain(|_, h| now - h.at <= TRACKING_RETENTION_SECS);
+        self.retain_pending(|_, p| now - p.since <= TRACKING_RETENTION_SECS);
         self.fired_conversation
             .retain(|_, at| now - *at < COOLDOWN_SECS);
         self.unread_retry
@@ -1654,13 +1769,7 @@ impl State {
         self.fired_sources.retain(|k| *k != key);
         self.fired_conversation
             .remove(&format!("{id}:{conversation}"));
-        self.held_back.insert(
-            key,
-            HeldBack {
-                at: now,
-                conversation: conversation.into(),
-            },
-        );
+        self.hold(id, source, conversation, now);
         true
     }
     /// The job key of the event run of `id` for `source`. The one more run of an unreadable
@@ -1676,11 +1785,98 @@ impl State {
     /// Starts the event run of a workflow with outcomes for `source` in `conversation`: the
     /// source is run (never offered again) and the conversation cools down.
     fn started_in_conversation(&mut self, id: &str, key: String, conversation: &str, now: i64) {
-        self.held_back.remove(&key);
+        self.unhold(id, &key[id.len() + 1..]);
         self.remember_source(key, now);
         self.fired_conversation
             .insert(format!("{id}:{conversation}"), now);
         self.started(id, now);
+    }
+    /// The pending entry of flow `id` for `source`, of either reason.
+    fn pending_of(&self, id: &str, source: &str) -> Option<&Pending> {
+        self.pending.get(id)?.iter().find(|p| p.source_id == source)
+    }
+    /// Holds `source` back for flow `id` (reason `Cooldown`), replacing what it waited for.
+    fn hold(&mut self, id: &str, source: &str, conversation: &str, now: i64) {
+        self.unhold(id, source);
+        self.pending.entry(id.into()).or_default().push(Pending {
+            source_id: source.into(),
+            reason: PendingReason::Cooldown,
+            since: now,
+            version: None,
+            conversation: conversation.into(),
+        });
+    }
+    fn unhold(&mut self, id: &str, source: &str) {
+        self.retain_pending(|flow, p| !(flow == id && p.source_id == source));
+    }
+    fn retain_pending(&mut self, mut keep: impl FnMut(&str, &Pending) -> bool) {
+        for (flow, entries) in &mut self.pending {
+            entries.retain(|p| keep(flow, p));
+        }
+        self.pending.retain(|_, entries| !entries.is_empty());
+    }
+    /// Whether some entry is held back by the cooldown, so a round without new messages offers it.
+    pub fn has_held_back(&self) -> bool {
+        self.pending
+            .values()
+            .flatten()
+            .any(|p| p.reason == PendingReason::Cooldown)
+    }
+    /// The `(flow_id, source_id)` of the `Meaning` entries a judgment released as a match
+    /// (`judged(flow_id, source_id) == Some(true)`), oldest first. Changes nothing.
+    pub fn released(&self, judged: &dyn Fn(&str, &str) -> Option<bool>) -> Vec<(String, String)> {
+        let mut out: Vec<(i64, String, String)> = self
+            .pending
+            .iter()
+            .flat_map(|(flow, entries)| entries.iter().map(move |p| (flow, p)))
+            .filter(|(flow, p)| {
+                p.reason == PendingReason::Meaning && judged(flow, &p.source_id) == Some(true)
+            })
+            .map(|(flow, p)| (p.since, flow.clone(), p.source_id.clone()))
+            .collect();
+        out.sort();
+        out.into_iter().map(|(_, f, s)| (f, s)).collect()
+    }
+    /// Takes the judged `Meaning` entries out: a `Some(true)` is returned (see [`Self::released`])
+    /// for the round to offer again, a `Some(false)` is dropped, a `None` keeps waiting.
+    pub fn settle_judged(
+        &mut self,
+        judged: &dyn Fn(&str, &str) -> Option<bool>,
+    ) -> Vec<(String, String)> {
+        let out = self.released(judged);
+        self.retain_pending(|flow, p| {
+            p.reason != PendingReason::Meaning || judged(flow, &p.source_id).is_none()
+        });
+        out
+    }
+    /// `flow_id:source_id` of the `Meaning` entries still waiting ([`EventBatch::waiting`]).
+    pub fn waiting(&self) -> HashSet<String> {
+        self.pending
+            .iter()
+            .flat_map(|(flow, entries)| {
+                entries
+                    .iter()
+                    .filter(|p| p.reason == PendingReason::Meaning)
+                    .map(move |p| format!("{flow}:{}", p.source_id))
+            })
+            .collect()
+    }
+    /// Drops the pending entries whose message left the cache (`cached`), whose flow is gone or
+    /// switched off, and the `Meaning` entries whose version is not the flow's current meaning
+    /// version (`version_of`).
+    pub fn prune_pending(
+        &mut self,
+        flows: &[Automation],
+        version_of: &dyn Fn(&Automation) -> Option<String>,
+        cached: &HashSet<String>,
+    ) {
+        self.retain_pending(|flow, p| {
+            let Some(a) = flows.iter().find(|a| a.id == flow && a.enabled) else {
+                return false;
+            };
+            cached.contains(&p.source_id)
+                && (p.reason != PendingReason::Meaning || p.version == version_of(a))
+        });
     }
     /// Migrates legacy `seen_transcripts` and prunes entries older than [`TRACKING_RETENTION_SECS`].
     pub fn prune_seen_transcripts(&mut self, now: i64) {
@@ -1863,6 +2059,7 @@ fn trigger_fires(
 pub fn opens_tracked(a: &Automation, batch: &EventBatch<'_>, m: &MessageIn) -> bool {
     let empty = HashSet::new();
     a.track.is_some()
+        && batch.offers(&a.id, &m.id)
         && trigger_fires(
             a,
             &ChannelSelector::from_trigger(&a.trigger),
@@ -1927,7 +2124,9 @@ pub fn match_event_batch(
         // the others are dropped on every offer path, before any cooldown, cap or hold-back.
         let dropped = |conversation: &str| a.track.is_some() && skip.contains(conversation);
         let message_fires = |m: &MessageIn| {
-            !dropped(conversation_or_id(m)) && trigger_fires(a, &selector, batch, critical_set, m)
+            batch.offers(&a.id, &m.id)
+                && !dropped(conversation_or_id(m))
+                && trigger_fires(a, &selector, batch, critical_set, m)
         };
         // An unanswered wait has ended, and not so long ago that the message is past its look-back.
         let waited = |m: &MessageIn, mins: u16| {
@@ -2039,17 +2238,19 @@ pub fn match_event_batch(
                     .unwrap_or(source)
                     .to_string()
             };
-            let prefix = format!("{}:", a.id);
-            let mut held: Vec<(String, HeldBack)> = state
-                .held_back
-                .iter()
-                .filter(|(k, _)| k.starts_with(&prefix))
-                .map(|(k, h)| (k.clone(), h.clone()))
+            let mut held: Vec<Pending> = state
+                .pending
+                .get(&a.id)
+                .into_iter()
+                .flatten()
+                .filter(|p| p.reason == PendingReason::Cooldown)
+                .cloned()
                 .collect();
-            held.sort_by(|(ka, a), (kb, b)| (a.at, ka).cmp(&(b.at, kb)));
-            for (key, h) in held {
+            held.sort_by(|a, b| (a.since, &a.source_id).cmp(&(b.since, &b.source_id)));
+            for h in held {
+                let key = format!("{}:{}", a.id, h.source_id);
                 if state.has_fired_source(&key) || dropped(&h.conversation) {
-                    state.held_back.remove(&key);
+                    state.unhold(&a.id, &h.source_id);
                     continue;
                 }
                 if state
@@ -2058,13 +2259,12 @@ pub fn match_event_batch(
                 {
                     continue;
                 }
-                let source = key[prefix.len()..].to_string();
                 state.started_in_conversation(&a.id, key, &h.conversation, now);
-                out.push((a.id.clone(), source));
+                out.push((a.id.clone(), h.source_id));
             }
             for source in sources {
                 let key = format!("{}:{source}", a.id);
-                if state.has_fired_source(&key) || state.held_back.contains_key(&key) {
+                if state.has_fired_source(&key) || state.pending_of(&a.id, source).is_some() {
                     continue;
                 }
                 let conversation = conversation_of(source);
@@ -2078,13 +2278,7 @@ pub fn match_event_batch(
                         state.skip(&a.id, source, reason, now);
                     }
                     if !from_state {
-                        state.held_back.insert(
-                            key,
-                            HeldBack {
-                                at: now,
-                                conversation,
-                            },
-                        );
+                        state.hold(&a.id, source, &conversation, now);
                     }
                     continue;
                 }
@@ -4283,11 +4477,11 @@ mod tests {
         let now = 100_000;
         state.in_progress.insert("budget".into());
         assert!(offered(&a, &[mail_in("m-1", "mail:c1")], &mut state, now).is_empty());
-        assert!(!state.held_back.is_empty());
+        assert!(!state.pending.is_empty());
         state.in_progress.clear();
         let later = now + TRACKING_RETENTION_SECS + 1;
         assert!(offered(&a, &[], &mut state, later).is_empty());
-        assert!(state.held_back.is_empty());
+        assert!(state.pending.is_empty());
     }
 
     #[test]
@@ -4307,7 +4501,7 @@ mod tests {
         let mut state: State = serde_json::from_value(saved).unwrap();
         let later = now + 3 * COOLDOWN_SECS;
         assert!(offered(&a, &round, &mut state, later).is_empty());
-        assert!(state.held_back.is_empty());
+        assert!(state.pending.is_empty());
     }
 
     #[test]
@@ -4316,15 +4510,190 @@ mod tests {
         let mut state = State::default();
         state.in_progress.insert("budget".into());
         offered(&a, &[mail_in("m-1", "mail:c1")], &mut state, 100_000);
-        assert_eq!(state.held_back.len(), 1);
+        assert_eq!(pending_count(&state), 1);
         state.forget("budget");
-        assert!(state.held_back.is_empty());
+        assert!(state.pending.is_empty());
         state.in_progress.insert("budget".into());
         offered(&a, &[mail_in("m-2", "mail:c1")], &mut state, 100_000);
-        assert_eq!(state.held_back.len(), 1);
+        assert_eq!(pending_count(&state), 1);
         state.connection_id = Some("acct-1".into());
         state.follow_account("acct-2");
-        assert!(state.held_back.is_empty());
+        assert!(state.pending.is_empty());
+    }
+
+    fn pending_count(state: &State) -> usize {
+        state.pending.values().map(Vec::len).sum()
+    }
+    fn meaning(source: &str, since: i64, version: Option<&str>) -> Pending {
+        Pending {
+            source_id: source.into(),
+            reason: PendingReason::Meaning,
+            since,
+            version: version.map(String::from),
+            conversation: String::new(),
+        }
+    }
+
+    #[test]
+    fn old_held_back_state_loads_as_cooldown_pending() {
+        let state: State = serde_json::from_value(serde_json::json!({
+            "heldBack": {"budget:m-1": {"at": 5, "conversation": "mail:c1"}}
+        }))
+        .unwrap();
+        assert_eq!(
+            state.pending.get("budget"),
+            Some(&vec![Pending {
+                source_id: "m-1".into(),
+                reason: PendingReason::Cooldown,
+                since: 5,
+                version: None,
+                conversation: "mail:c1".into(),
+            }])
+        );
+    }
+
+    #[test]
+    fn old_held_back_state_round_trips_byte_identical() {
+        let old = r#"{"initialized":true,"connectionId":"acct","seenMessages":["m-1","m-2"],"seenFlagged":[],"transcriptsInitialized":false,"seenTranscriptAt":{},"transcriptsReadyAt":{},"lastMeetingCheck":null,"lastSlot":{},"fired":{"budget":9},"firedSourceAt":{"budget:m-0":9},"runs":[9],"skipped":[],"heldBack":{"budget:m-1":{"at":5,"conversation":"mail:c1"},"other:m-2":{"at":6,"conversation":"m-2"}},"firedConversation":{"budget:mail:c0":9},"unreadRetry":{"budget:m-0":9}}"#;
+        let state: State = serde_json::from_str(old).unwrap();
+        assert_eq!(pending_count(&state), 2);
+        assert_eq!(serde_json::to_string(&state).unwrap(), old);
+        // Without any held-back entry neither key is written.
+        let empty = serde_json::to_value(State::default()).unwrap();
+        assert!(empty.get("heldBack").is_none() && empty.get("pending").is_none());
+    }
+
+    #[test]
+    fn meaning_pending_is_written_under_pending_and_loads_back() {
+        let mut state = State::default();
+        state
+            .pending
+            .insert("budget".into(), vec![meaning("m-1", 5, Some("v1"))]);
+        let v = serde_json::to_value(&state).unwrap();
+        assert!(v.get("heldBack").is_none());
+        assert_eq!(
+            v["pending"],
+            serde_json::json!({"budget": [{"sourceId": "m-1", "reason": "meaning", "since": 5, "version": "v1"}]})
+        );
+        let back: State = serde_json::from_value(v).unwrap();
+        assert_eq!(back.pending, state.pending);
+    }
+
+    #[test]
+    fn released_lets_a_yes_through_drops_a_no_and_keeps_the_unjudged() {
+        let mut state = State::default();
+        state.pending.insert(
+            "budget".into(),
+            vec![
+                meaning("yes", 1, None),
+                meaning("no", 2, None),
+                meaning("later", 3, None),
+            ],
+        );
+        let judged = |_: &str, s: &str| match s {
+            "yes" => Some(true),
+            "no" => Some(false),
+            _ => None,
+        };
+        assert_eq!(
+            state.released(&judged),
+            [("budget".to_string(), "yes".to_string())]
+        );
+        assert_eq!(pending_count(&state), 3, "released only looks");
+        assert_eq!(
+            state.settle_judged(&judged),
+            [("budget".to_string(), "yes".to_string())]
+        );
+        assert_eq!(state.pending["budget"], [meaning("later", 3, None)]);
+        assert!(state.waiting().contains("budget:later"));
+    }
+
+    #[test]
+    fn pending_dropped_on_prune_disable_delete_version_change_account_change() {
+        let on = outcome_workflow();
+        let mut off = outcome_workflow();
+        off.id = "off".into();
+        off.enabled = false;
+        let flows = [on.clone(), off];
+        let version_of = |a: &Automation| (a.id == "budget").then(|| "v2".to_string());
+        let mut state = State::default();
+        state.pending.insert(
+            "budget".into(),
+            vec![
+                meaning("kept", 1, Some("v2")),
+                meaning("old-version", 1, Some("v1")),
+                meaning("pruned", 1, Some("v2")),
+            ],
+        );
+        state
+            .pending
+            .insert("off".into(), vec![meaning("kept", 1, None)]);
+        state
+            .pending
+            .insert("deleted".into(), vec![meaning("kept", 1, None)]);
+        let cached: HashSet<String> = ["kept".to_string(), "old-version".to_string()].into();
+        state.prune_pending(&flows, &version_of, &cached);
+        assert_eq!(
+            state.pending.keys().collect::<Vec<_>>(),
+            ["budget"],
+            "switched off and deleted flows lose theirs"
+        );
+        assert_eq!(state.pending["budget"], [meaning("kept", 1, Some("v2"))]);
+        // The retention prunes a waiting entry as it prunes a held-back one.
+        state.prune_fired_sources(&HashSet::new(), 1 + TRACKING_RETENTION_SECS + 1);
+        assert!(state.pending.is_empty());
+        // Deleting the flow and another account drop it too.
+        state
+            .pending
+            .insert("budget".into(), vec![meaning("kept", 1, None)]);
+        state.forget("budget");
+        assert!(state.pending.is_empty());
+        state
+            .pending
+            .insert("budget".into(), vec![meaning("kept", 1, None)]);
+        state.connection_id = Some("acct-1".into());
+        state.follow_account("acct-2");
+        assert!(state.pending.is_empty());
+    }
+
+    #[test]
+    fn a_waiting_message_never_starts_its_flow() {
+        let a = [outcome_workflow()];
+        let mut state = State::default();
+        state
+            .pending
+            .insert("budget".into(), vec![meaning("m-1", 100_000, None)]);
+        let waiting = state.waiting();
+        let fired = match_event_batch(
+            &a,
+            &EventBatch {
+                new_messages: &[mail_in("m-1", "mail:c1")],
+                waiting: Some(&waiting),
+                ..EventBatch::default()
+            },
+            &mut state,
+            100_000,
+        );
+        assert!(fired.is_empty());
+        assert!(state.runs.is_empty() && state.skipped.is_empty());
+        assert_eq!(state.pending["budget"], [meaning("m-1", 100_000, None)]);
+    }
+
+    /// Regenerate with `UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures`.
+    #[test]
+    fn contract_fixtures_automation_state_pending() {
+        let state: State = serde_json::from_value(serde_json::json!({
+            "initialized": true,
+            "connectionId": "acct",
+            "seenMessages": ["m-1", "m-2"],
+            "heldBack": {"budget:m-2": {"at": 1765000100, "conversation": "mail:c2"}},
+            "pending": {"budget": [{"sourceId": "m-1", "reason": "meaning", "since": 1765000000, "version": "v1"}]}
+        }))
+        .unwrap();
+        crate::plugins::testkit::contract_fixture(
+            "automation-state-pending.json",
+            &serde_json::to_value(&state).unwrap(),
+        );
     }
 
     #[test]
@@ -4938,7 +5307,7 @@ mod tests {
         let round = [mail_in("m-1", "mail:c1")];
         assert!(offered(&a, &round, &mut state, now).is_empty());
         assert!(
-            !state.held_back.is_empty(),
+            !state.pending.is_empty(),
             "held back while the run is going"
         );
         state.in_progress.clear();
@@ -4954,7 +5323,7 @@ mod tests {
             now + 30,
         );
         assert!(fired.is_empty());
-        assert!(state.held_back.is_empty());
+        assert!(state.pending.is_empty());
         assert!(state.fired_conversation.is_empty(), "no cooldown counted");
         assert!(state.runs.is_empty(), "no cap counted");
     }

@@ -1,0 +1,34 @@
+{
+  "connectionId": "acct",
+  "fired": {},
+  "firedSourceAt": {},
+  "heldBack": {
+    "budget:m-2": {
+      "at": 1765000100,
+      "conversation": "mail:c2"
+    }
+  },
+  "initialized": true,
+  "lastMeetingCheck": null,
+  "lastSlot": {},
+  "pending": {
+    "budget": [
+      {
+        "reason": "meaning",
+        "since": 1765000000,
+        "sourceId": "m-1",
+        "version": "v1"
+      }
+    ]
+  },
+  "runs": [],
+  "seenFlagged": [],
+  "seenMessages": [
+    "m-1",
+    "m-2"
+  ],
+  "seenTranscriptAt": {},
+  "skipped": [],
+  "transcriptsInitialized": false,
+  "transcriptsReadyAt": {}
+}

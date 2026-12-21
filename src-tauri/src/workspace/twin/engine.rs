@@ -2285,7 +2285,7 @@ impl Core {
                 {
                     continue;
                 }
-                if let Some((_, workflow, held_back)) = claims.get(&msg.id) {
+                if let Some((_, workflow, pending)) = claims.get(&msg.id) {
                     let thread = prompts::reply_thread(&r, &w, &c, &msg).unwrap_or_default();
                     let handled = TwinModelOutput {
                         decision: "skip".into(),
@@ -2293,7 +2293,7 @@ impl Core {
                         confidence: 1.0,
                         playbook_used: rule.playbook.clone(),
                         language: "en".into(),
-                        why: if *held_back {
+                        why: if *pending {
                             format!(
                                 "Held back for workflow {workflow}; it starts on a later round."
                             )

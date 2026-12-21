@@ -86,6 +86,11 @@ fn track_round(
         msgs.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
         let (mut item, opened) = match items.remove(&key) {
             Some(i) => {
+                // A released message already moved this item when it was new.
+                msgs.retain(|m| !batch.is_released(&m.id));
+                if msgs.is_empty() {
+                    continue;
+                }
                 let fresh: Vec<&MessageIn> = msgs
                     .iter()
                     .filter(|m| m.at >= i.last_message_at && m.id != i.last_source_id)
@@ -185,6 +190,12 @@ fn load_state(r: &Repository, jobs: &[Job]) -> State {
         .filter_map(|j| j.payload["automationId"].as_str().map(String::from))
         .collect();
     state
+}
+
+/// The flow's current meaning version, which a `Meaning` pending entry must carry; no flow has
+/// a meaning yet.
+fn current_meaning_version(_a: &Automation) -> Option<String> {
+    None
 }
 
 /// Writes the state without a revision bump: it is bookkeeping, not something a view shows.
@@ -398,7 +409,7 @@ impl Core {
                 || wants_transcript
                 || wants_overdue
                 || max_look_back.is_some()
-                || !state.held_back.is_empty()
+                || state.has_held_back()
             {
                 let since = state
                     .last_meeting_check
@@ -724,6 +735,16 @@ impl Core {
     /// After a sync round committed: the messages first seen in it (or newly flagged) may start
     /// event automations. The first round after install only records what is already there.
     pub(in crate::workspace) fn automations_after_sync(&self) -> Result<()> {
+        self.automations_after_sync_with(&|_, _| None)
+    }
+
+    /// [`Self::automations_after_sync`] with the meaning judgments: `judged(flow_id, source_id)`
+    /// releases a waiting message (`Some(true)`) into this round, drops it (`Some(false)`) or
+    /// keeps it waiting (`None`). A round with no new message runs for what was released.
+    pub(in crate::workspace) fn automations_after_sync_with(
+        &self,
+        judged: &dyn Fn(&str, &str) -> Option<bool>,
+    ) -> Result<()> {
         // The claims are this round's only: what an earlier round queued is not the rule's concern.
         self.workflow_claims
             .lock()
@@ -775,14 +796,36 @@ impl Core {
 
         let first_round = !state.initialized;
         state.initialized = true;
-        if !first_round && (!added.is_empty() || !added_flagged.is_empty()) {
-            let flows: Vec<Automation> =
-                load_automations(&r)?.into_iter().map(|(_, a)| a).collect();
+        // A pending entry goes with its message, its flow (deleted or switched off) and its
+        // meaning version; a judged one leaves the set, released into this round or dropped.
+        let mut flows: Option<Vec<Automation>> = None;
+        if !state.pending.is_empty() {
+            let all: Vec<Automation> = load_automations(&r)?.into_iter().map(|(_, a)| a).collect();
+            state.prune_pending(&all, &current_meaning_version, &cached);
+            flows = Some(all);
+        }
+        let mut released: std::collections::HashMap<String, HashSet<String>> =
+            std::collections::HashMap::new();
+        for (flow, source) in state.settle_judged(judged) {
+            released.entry(source).or_default().insert(flow);
+        }
+        let released_ids: Vec<String> = released
+            .keys()
+            .filter(|id| !added.contains(id) && !added_flagged.contains(id))
+            .cloned()
+            .collect();
+        if !first_round
+            && (!added.is_empty() || !added_flagged.is_empty() || !released_ids.is_empty())
+        {
+            let flows: Vec<Automation> = match flows {
+                Some(flows) => flows,
+                None => load_automations(&r)?.into_iter().map(|(_, a)| a).collect(),
+            };
             let automations: Vec<Automation> =
                 flows.iter().filter(|a| a.enabled).cloned().collect();
             if !automations.is_empty() {
                 let mut wanted_ids: Vec<String> = added.to_vec();
-                for fid in &added_flagged {
+                for fid in added_flagged.iter().chain(&released_ids) {
                     if !wanted_ids.contains(fid) {
                         wanted_ids.push(fid.clone());
                     }
@@ -796,7 +839,12 @@ impl Core {
                     .collect();
 
                 if !candidate_records.is_empty() {
-                    let added_set: HashSet<&str> = added.iter().map(String::as_str).collect();
+                    // A released message re-enters as new, for the flows it was released for.
+                    let added_set: HashSet<&str> = added
+                        .iter()
+                        .chain(&released_ids)
+                        .map(String::as_str)
+                        .collect();
                     let flagged_set: HashSet<&str> =
                         added_flagged.iter().map(String::as_str).collect();
 
@@ -855,12 +903,21 @@ impl Core {
                             .collect();
                         let aliases = me_aliases(&r, Some(&c), &automations)?;
                         let me_addresses = graph::my_addresses(&c);
+                        let waiting = state.waiting();
+                        let reentered: std::collections::HashMap<String, HashSet<String>> =
+                            released
+                                .iter()
+                                .filter(|(id, _)| released_ids.contains(id))
+                                .map(|(id, f)| (id.clone(), f.clone()))
+                                .collect();
                         let mut batch = EventBatch {
                             new_messages: &inputs,
                             newly_flagged: &flagged_inputs,
                             critical_ids: Some(&critical),
                             me_aliases: &aliases,
                             me_addresses: &me_addresses,
+                            waiting: Some(&waiting),
+                            released: Some(&reentered),
                             ..EventBatch::default()
                         };
                         // Items move first; then only conversations still needing us may run.
@@ -893,20 +950,18 @@ impl Core {
                                 }
                             }
                         }
-                        // A held-back match is claimed too, so the rule leaves it for the
-                        // workflow's later round (requester decision on CR-004).
+                        // A pending match (held back or waiting for its meaning) is claimed too,
+                        // so the rule leaves it for the workflow's later round (requester
+                        // decision on CR-004).
                         let mut claims = self
                             .workflow_claims
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
                         for a in automations.iter().filter(|a| a.has_outcomes()) {
-                            let prefix = format!("{}:", a.id);
-                            for key in state.held_back.keys() {
-                                if let Some(source) = key.strip_prefix(&prefix) {
-                                    claims
-                                        .entry(source.to_string())
-                                        .or_insert_with(|| (a.id.clone(), a.name.clone(), true));
-                                }
+                            for p in state.pending.get(&a.id).into_iter().flatten() {
+                                claims
+                                    .entry(p.source_id.clone())
+                                    .or_insert_with(|| (a.id.clone(), a.name.clone(), true));
                             }
                         }
                     }
@@ -2707,6 +2762,163 @@ mod engine_tests {
         assert_eq!(held_runs.len(), 1);
         assert!(twin_triggers(&core).is_empty());
         assert_eq!(twin_activity(&core).len(), 2);
+    }
+
+    /// Puts a meaning-pending entry for `flow` and `source` into the stored state.
+    fn wait_for_meaning(core: &Core, flow: &str, source: &str) {
+        let mut r = core.repo().unwrap();
+        let jobs = r.jobs().unwrap();
+        let mut state = load_state(&r, &jobs);
+        state.pending.entry(flow.into()).or_default().push(Pending {
+            source_id: source.into(),
+            reason: PendingReason::Meaning,
+            since: now(),
+            version: None,
+            conversation: String::new(),
+        });
+        save_state(&mut r, &state).unwrap();
+    }
+    fn stored_state(core: &Core) -> State {
+        let r = core.repo().unwrap();
+        let jobs = r.jobs().unwrap();
+        load_state(&r, &jobs)
+    }
+    fn yes_for(flow: &'static str, source: &'static str) -> impl Fn(&str, &str) -> Option<bool> {
+        move |f, s| (f == flow && s == source).then_some(true)
+    }
+
+    #[tokio::test]
+    async fn round_runs_with_released_pending_and_no_new_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        core.request(mutation(&core, Operation::AutomationSave, event_json()))
+            .await
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+        wait_for_meaning(&core, "auto-event", "b1");
+        // Still waiting for its judgment: the new mail starts nothing.
+        core.automations_after_sync().unwrap();
+        assert!(jobs_of(&core).is_empty());
+        // An idle round with nothing judged changes nothing.
+        core.automations_after_sync_with(&|_, _| None).unwrap();
+        assert!(jobs_of(&core).is_empty());
+        assert_eq!(stored_state(&core).pending["auto-event"].len(), 1);
+        // The judgment releases it: the round runs though nothing new arrived.
+        core.automations_after_sync_with(&yes_for("auto-event", "b1"))
+            .unwrap();
+        let keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        assert_eq!(keys, ["automation:auto-event:event:b1"]);
+        assert!(stored_state(&core).pending.is_empty());
+        // Released once: a later round does not run it again.
+        core.automations_after_sync_with(&yes_for("auto-event", "b1"))
+            .unwrap();
+        assert_eq!(jobs_of(&core).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_judged_no_drops_the_waiting_message_without_a_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        core.request(mutation(&core, Operation::AutomationSave, event_json()))
+            .await
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+        wait_for_meaning(&core, "auto-event", "b1");
+        core.automations_after_sync().unwrap();
+        core.automations_after_sync_with(&|_, _| Some(false))
+            .unwrap();
+        assert!(jobs_of(&core).is_empty());
+        assert!(stored_state(&core).pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn released_pending_feeds_track_round_and_match_event_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_tracked_flow(&core).await;
+        core.automations_after_sync().unwrap();
+        core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+        wait_for_meaning(&core, "auto-event", "b1");
+        // Waiting: no tracked item opens and no run starts.
+        core.automations_after_sync().unwrap();
+        assert!(items(&core).is_empty());
+        assert!(jobs_of(&core).is_empty());
+        // Released: the tracking pass opens the item and the run starts, in one round.
+        core.automations_after_sync_with(&yes_for("auto-event", "b1"))
+            .unwrap();
+        let items = items(&core);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].conversation_key, "mail:c-b1");
+        assert_eq!(items[0].last_source_id, "b1");
+        let keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        assert_eq!(keys, ["automation:auto-event:event:b1"]);
+    }
+
+    #[tokio::test]
+    async fn a_release_for_one_flow_is_not_offered_to_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        core.request(mutation(&core, Operation::AutomationSave, event_json()))
+            .await
+            .unwrap();
+        let mut other = event_json();
+        other["id"] = "auto-other".into();
+        other["name"] = "Other".into();
+        core.request(mutation(&core, Operation::AutomationSave, other))
+            .await
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+        wait_for_meaning(&core, "auto-event", "b1");
+        // The other flow does not wait: it runs on the new mail.
+        core.automations_after_sync().unwrap();
+        let keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        assert_eq!(keys, ["automation:auto-other:event:b1"]);
+        {
+            let mut r = core.repo().unwrap();
+            for mut job in r.jobs().unwrap() {
+                job.state = "succeeded".into();
+                r.save_job(&job).unwrap();
+            }
+        }
+        core.automations_after_sync_with(&yes_for("auto-event", "b1"))
+            .unwrap();
+        let mut keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "automation:auto-event:event:b1",
+                "automation:auto-other:event:b1"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn meaning_pending_of_outcome_flow_is_claimed() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        twin_mail_rule(&core);
+        save_outcome_workflow(&core).await;
+        after_sync(&core);
+        core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+        wait_for_meaning(&core, "auto-event", "b1");
+        after_sync(&core);
+        assert!(jobs_of(&core).is_empty(), "waiting starts no run");
+        assert!(twin_triggers(&core).is_empty(), "the rule drafts nothing");
+        let activity = twin_activity(&core);
+        assert_eq!(activity.len(), 1);
+        assert_eq!(
+            activity[0].data["why"],
+            "Held back for workflow Draft replies to Ann; it starts on a later round."
+        );
     }
 
     #[tokio::test]
