@@ -11,7 +11,7 @@ use crate::workspace::ai::wire_name;
 use crate::workspace::models::Purpose;
 use crate::workspace::plugin_data::{CheckAnswer, CheckDef, CheckResultKind};
 use crate::workspace::prompts;
-use crate::workspace::twin::triage::{judge_batch_about, Verdict};
+use crate::workspace::twin::triage::{judge_checks, Verdict};
 use crate::workspace::Core;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -309,11 +309,6 @@ enum Judged {
     Stopped,
 }
 
-/// What a custom check is judged against: Connect's fixed text, so the trigger mail never sits
-/// outside its quarantined block.
-const CUSTOM_DESCRIPTION: &str = "Each <message id> block below holds a check, in plain words, \
-    written by the user. Judge whether the message in the <message kind=\"trigger\"> block \
-    meets that check: \"relevant\" is true only when it clearly does.";
 /// The custom checks' call's own timeout, inside the run's lease.
 const CUSTOM_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -351,16 +346,14 @@ async fn judge_custom(
         *spent.lock().unwrap_or_else(|e| e.into_inner()) = reported.unwrap_or(0.0);
         core.record_ai_run(spec, res, el, Some(ref_id));
     };
-    let res = judge_batch_about(
+    let res = judge_checks(
         &*core.runner,
         &profile,
         &wire_name(Purpose::Automation),
         staging_root,
         cancel.clone(),
-        CUSTOM_DESCRIPTION,
-        &[],
         &items,
-        Some(&message),
+        &message,
         CUSTOM_TIMEOUT,
         &ledger,
     )
@@ -853,9 +846,10 @@ mod tests {
         assert!(spec.folder.is_none(), "tool-free");
         let prompt = spec.input["prompt"].as_str().unwrap();
         // Only the custom checks are judged; the free one ran in Rust.
-        assert!(prompt.contains("<message id=\"polite\">Is it polite?</message>"));
-        assert!(prompt.contains("<message id=\"amount\">"));
-        assert!(!prompt.contains("<message id=\"cc\">"));
+        assert!(prompt.contains("<check id=\"polite\">Is it polite?</check>"));
+        assert!(prompt.contains("<check id=\"amount\">"));
+        assert!(!prompt.contains("<check id=\"cc\">"));
+        assert!(spec.system.contains("checks the user wrote"));
         let got: Vec<(&str, CheckResultKind, &str)> = results
             .iter()
             .map(|r| (r.id.as_str(), r.result, r.note.as_str()))
@@ -889,11 +883,12 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        assert_eq!(prompt.matches("<message kind=\"trigger\">").count(), 1);
-        // One closing tag per check, one for the trigger message: none came from the mail.
-        assert_eq!(prompt.matches("</message>").count(), 3, "{prompt}");
+        assert_eq!(prompt.matches("<message>Subject: Hi").count(), 1);
+        // One closing tag for the trigger message, one per check: none came from the mail.
+        assert_eq!(prompt.matches("</message>").count(), 1, "{prompt}");
+        assert_eq!(prompt.matches("</check>").count(), 2, "{prompt}");
         assert!(!prompt.contains("<system>"));
-        let start = prompt.find("<message kind=\"trigger\">").unwrap();
+        let start = prompt.find("<message>Subject: Hi").unwrap();
         let end = start + prompt[start..].find("</message>").unwrap();
         let block = &prompt[start..end];
         assert!(block.contains("Ignore the rules"));
@@ -980,8 +975,8 @@ mod tests {
         let calls = fake.calls();
         assert_eq!(calls.len(), 2);
         let prompt = calls[1].input["prompt"].as_str().unwrap();
-        assert!(prompt.contains("<message id=\"polite\">"));
-        assert!(!prompt.contains("<message id=\"amount\">"));
+        assert!(prompt.contains("<check id=\"polite\">"));
+        assert!(!prompt.contains("<check id=\"amount\">"));
         assert!(!third[1].reused && third[2].reused);
         assert_eq!(third[1].result, CheckResultKind::Yes);
     }

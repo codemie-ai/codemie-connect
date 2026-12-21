@@ -6,8 +6,8 @@
 
 use super::engine::{load_automations, load_state, save_state, STATE_LOCK};
 use super::rules::{
-    trigger_fires, Automation, ChannelSelector, EventBatch, Meaning, MeaningRetry, MessageIn,
-    Pending, PendingReason, State,
+    trigger_fires, Automation, ChannelSelector, EventBatch, Meaning, MeaningHour, MeaningRetry,
+    MessageIn, Pending, PendingReason, State,
 };
 use crate::ai::command::RunSpec;
 use crate::ai::stream::{AiError, ErrorClass, RunOutcome};
@@ -181,10 +181,15 @@ pub fn result_id(flow: &str, version: &str, source: &str) -> String {
     format!("{flow}:{version}:{source}")
 }
 
-/// `(flow, version, source)` of a judgment's record id (a source id may hold `:`).
+/// `(flow, version, source)` of a judgment's record id. A flow id and a source id may both hold
+/// `:`, so the flow ends at the first `:` followed by a 16-hex version and another `:`.
 fn parse_id(id: &str) -> Option<(&str, &str, &str)> {
-    let mut parts = id.splitn(3, ':');
-    Some((parts.next()?, parts.next()?, parts.next()?))
+    let b = id.as_bytes();
+    id.match_indices(':').find_map(|(i, _)| {
+        let v = id.get(i + 1..i + 17)?;
+        (v.bytes().all(|c| c.is_ascii_hexdigit()) && b.get(i + 17) == Some(&b':'))
+            .then(|| (&id[..i], v, &id[i + 18..]))
+    })
 }
 
 /// What a judgment record holds.
@@ -199,21 +204,41 @@ fn results(r: &Repository, conn: &str) -> Result<Vec<Record>> {
         .collect())
 }
 
-/// How many judgments account `conn` made in the clock hour of `now`. A failed batch writes
-/// none, so it is not counted.
-pub fn hour_use(r: &Repository, conn: &str, now: i64) -> usize {
+/// How many judgments account `conn` made in the clock hour of `now`: the hour's count in
+/// `state` ([`note_judged`]), which pruning a judgment does not lower, or the hour's records when
+/// more (a State saved before the count). A failed batch writes none, so it is not counted.
+pub fn hour_use(r: &Repository, state: &State, conn: &str, now: i64) -> usize {
     let from = hour_start(now);
-    results(r, conn).map_or(0, |rs| {
+    let records = results(r, conn).map_or(0, |rs| {
         rs.iter()
             .filter(|rec| rec.data["at"].as_i64().is_some_and(|at| at >= from))
             .count()
-    })
+    });
+    let counted = state
+        .meaning_hour
+        .filter(|h| h.hour == from)
+        .map_or(0, |h| h.used);
+    records.max(counted)
+}
+
+/// `n` judgments were made at `now`: this hour's count grows (a new hour starts it again).
+pub fn note_judged(state: &mut State, n: usize, now: i64) {
+    let hour = hour_start(now);
+    let used = state
+        .meaning_hour
+        .filter(|h| h.hour == hour)
+        .map_or(0, |h| h.used);
+    state.meaning_hour = Some(MeaningHour {
+        hour,
+        used: used + n,
+    });
 }
 
 /// This hour's judgments for Settings, `None` when there are none (or no account).
 pub fn shown_use(r: &Repository, now: i64) -> Option<MeaningUse> {
     let conn = r.settings().ok()?.active_connection?;
-    let used = hour_use(r, &conn, now);
+    let state = load_state(r, &r.jobs().ok()?);
+    let used = hour_use(r, &state, &conn, now);
     (used > 0).then_some(MeaningUse {
         used,
         cap: HOURLY_CAP,
@@ -271,7 +296,7 @@ pub fn queue_if_due(r: &mut Repository, state: &State, conn: &str) -> Result<()>
     }
     let flows: Vec<Automation> = load_automations(r)?.into_iter().map(|(_, a)| a).collect();
     let cached: HashSet<String> = results(r, conn)?.into_iter().map(|rec| rec.id).collect();
-    let remaining = HOURLY_CAP.saturating_sub(hour_use(r, conn, now()));
+    let remaining = HOURLY_CAP.saturating_sub(hour_use(r, state, conn, now()));
     let due = plan(
         state,
         &flows,
@@ -327,7 +352,7 @@ impl Core {
                 load_automations(&r)?.into_iter().map(|(_, a)| a).collect();
             let cached: HashSet<String> =
                 results(&r, &conn)?.into_iter().map(|rec| rec.id).collect();
-            let remaining = HOURLY_CAP.saturating_sub(hour_use(&r, &conn, now()));
+            let remaining = HOURLY_CAP.saturating_sub(hour_use(&r, &state, &conn, now()));
             let batches = plan(
                 &state,
                 &flows,
@@ -432,6 +457,9 @@ impl Core {
             }
             for f in done.difference(&failed) {
                 note_success(&mut state, f);
+            }
+            if judged > 0 {
+                note_judged(&mut state, judged, now());
             }
             save_state(&mut r, &state)?;
         }
@@ -1037,7 +1065,8 @@ mod tests {
             .records_of_kind(KIND)
             .unwrap()
             .is_empty());
-        assert_eq!(hour_use(&core.repo().unwrap(), "acct", now()), 0);
+        let state = super::super::engine::stored_state_for_tests(&core);
+        assert_eq!(hour_use(&core.repo().unwrap(), &state, "acct", now()), 0);
         // Still waiting, with its retry noted; no job before the backoff ends.
         let state = super::super::engine::stored_state_for_tests(&core);
         assert_eq!(state.pending["auto-meaning"].len(), 1);
@@ -1075,6 +1104,64 @@ mod tests {
         crate::plugins::testkit::contract_fixture(
             "settings-meaning-use.json",
             &json!({"snapshot": {"meaningUse": shown["meaningUse"]}}),
+        );
+    }
+
+    #[test]
+    fn result_ids_round_trip_flow_ids_with_colons() {
+        let v = "0123456789abcdef";
+        // An old id keeps its shape and parses as before.
+        assert_eq!(result_id("auto", v, "m:1"), "auto:0123456789abcdef:m:1");
+        assert_eq!(
+            parse_id(&result_id("auto", v, "m:1")),
+            Some(("auto", v, "m:1"))
+        );
+        assert_eq!(
+            parse_id(&result_id("a:b", v, "src:1")),
+            Some(("a:b", v, "src:1"))
+        );
+        assert_eq!(
+            parse_id(&result_id("a:b:c", v, "s")),
+            Some(("a:b:c", v, "s"))
+        );
+        assert_eq!(parse_id("no-version:here"), None);
+    }
+
+    #[tokio::test]
+    async fn pruned_judgments_still_count_this_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let core = meaning_core(dir.path(), fake.clone()).await;
+        core.repo().unwrap().put_record(&mail("b1")).unwrap();
+        core.repo().unwrap().put_record(&mail("b2")).unwrap();
+        core.automations_after_sync().unwrap();
+        fake.push_json(verdicts(&[("1", true), ("2", false)]));
+        run_judge(&core).await;
+        let used = |core: &Core| {
+            let state = super::super::engine::stored_state_for_tests(core);
+            hour_use(&core.repo().unwrap(), &state, "acct", now())
+        };
+        assert_eq!(used(&core), 2);
+        // Both messages leave the cache: their judgments go, this hour's use stays.
+        for id in ["b1", "b2"] {
+            core.repo()
+                .unwrap()
+                .delete_record("message", id, "acct", "")
+                .unwrap();
+        }
+        core.automations_after_sync().unwrap();
+        assert!(core
+            .repo()
+            .unwrap()
+            .records_of_kind(KIND)
+            .unwrap()
+            .is_empty());
+        assert_eq!(used(&core), 2);
+        // The next hour starts at zero.
+        let state = super::super::engine::stored_state_for_tests(&core);
+        assert_eq!(
+            hour_use(&core.repo().unwrap(), &state, "acct", now() + 3600),
+            0
         );
     }
 

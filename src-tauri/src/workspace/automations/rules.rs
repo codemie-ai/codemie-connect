@@ -696,6 +696,9 @@ pub struct State {
     /// and from the second failure on it is half the size (`meaning::plan`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub meaning_retry: BTreeMap<String, MeaningRetry>,
+    /// This hour's meaning judgments, for the hourly cap; pruning a judgment leaves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meaning_hour: Option<MeaningHour>,
     /// Automations with a queued or running run; filled from the job queue, never stored.
     #[serde(skip)]
     pub in_progress: BTreeSet<String>,
@@ -709,6 +712,10 @@ pub struct HeldBack {
     pub at: i64,
     /// Its conversation key, for the per-conversation cooldown.
     pub conversation: String,
+    /// The flow id, written only when it holds a `:`: the key then cannot be split at its first
+    /// `:`. An entry of a flow id without one keeps the old shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
 }
 
 /// A flow's failed meaning batches in a row and when the last one failed.
@@ -717,6 +724,14 @@ pub struct HeldBack {
 pub struct MeaningRetry {
     pub failures: u32,
     pub at: i64,
+}
+
+/// How many meaning judgments were made in the clock hour starting at `hour`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeaningHour {
+    pub hour: i64,
+    pub used: usize,
 }
 
 /// Why a matched message waits in [`State::pending`].
@@ -774,6 +789,7 @@ mod pending_wire {
                         HeldBack {
                             at: p.since,
                             conversation: p.conversation.clone(),
+                            flow: flow.contains(':').then(|| flow.clone()),
                         },
                     );
                 } else {
@@ -793,7 +809,14 @@ mod pending_wire {
         let wire = Wire::deserialize(d)?;
         let mut out = wire.pending;
         for (key, h) in wire.held_back {
-            let Some((flow, source)) = key.split_once(':') else {
+            let split = match &h.flow {
+                Some(f) => key
+                    .strip_prefix(f.as_str())
+                    .and_then(|rest| rest.strip_prefix(':'))
+                    .map(|source| (f.as_str(), source)),
+                None => key.split_once(':'),
+            };
+            let Some((flow, source)) = split else {
                 continue;
             };
             out.entry(flow.into()).or_default().push(Pending {
@@ -4925,6 +4948,28 @@ mod tests {
         // Without any held-back entry neither key is written.
         let empty = serde_json::to_value(State::default()).unwrap();
         assert!(empty.get("heldBack").is_none() && empty.get("pending").is_none());
+    }
+
+    #[test]
+    fn held_back_flow_id_with_colon_loads_under_its_flow() {
+        let mut state = State::default();
+        let held = |source: &str| Pending {
+            source_id: source.into(),
+            reason: PendingReason::Cooldown,
+            since: 5,
+            version: None,
+            conversation: "mail:c1".into(),
+        };
+        state.pending.insert("a:b".into(), vec![held("s:1")]);
+        state.pending.insert("plain".into(), vec![held("m:2")]);
+        let v = serde_json::to_value(&state).unwrap();
+        // A flow id without a colon keeps the old shape exactly.
+        assert_eq!(
+            v["heldBack"]["plain:m:2"],
+            serde_json::json!({"at": 5, "conversation": "mail:c1"})
+        );
+        let back: State = serde_json::from_value(v).unwrap();
+        assert_eq!(back.pending, state.pending);
     }
 
     #[test]
