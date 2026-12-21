@@ -1,5 +1,6 @@
 //! Engine glue: persistence, the job queue and the operations. The decisions are in `rules`.
 use super::rules::*;
+use super::run::SETTLE_SECS;
 use super::tracked::{self, hours_in_effect, tracked_deadline, StageKind, TrackedItem};
 use crate::workspace::models::*;
 use crate::workspace::{
@@ -209,14 +210,29 @@ fn event_name(a: &Automation) -> Value {
 }
 
 /// Queues one run. The execution key makes a second enqueue of the same run a no-op.
-fn enqueue_run(r: &mut Repository, a: &Automation, key: String, trigger: Value) -> Result<String> {
+///
+/// An event run of a workflow with an `auto_confident` outcome is due `SETTLE_SECS` after the
+/// trigger arrived (`arrived`), so a follow-up can land first (Stage 6 then holds the send); any
+/// other run is due now. Nothing waits in the run.
+fn enqueue_run(
+    r: &mut Repository,
+    a: &Automation,
+    key: String,
+    trigger: Value,
+    arrived: Option<i64>,
+) -> Result<String> {
     let policy = r.policy(Some(PERSONAL), None)?;
+    let may_send_alone = a.outcomes.iter().any(|o| o.send_mode == "auto_confident");
+    let due = match arrived {
+        Some(t) if may_send_alone => t + i64::from(SETTLE_SECS),
+        _ => now(),
+    };
     let job = new_job(
         "automation_run",
         key,
         Some(PERSONAL.into()),
         None,
-        now(),
+        due,
         policy,
         json!({"automationId": a.id, "title": a.name, "trigger": trigger}),
     );
@@ -313,6 +329,7 @@ impl Core {
                     a,
                     format!("automation:{}:{slot}", a.id),
                     json!({"kind": kind, "scheduledAt": slot}),
+                    None,
                 )?;
                 state.started(&a.id, now);
             }
@@ -450,6 +467,7 @@ impl Core {
                             a,
                             state.run_key(&aid, &source),
                             json!({"kind": "event", "event": event_name(a), "sourceId": source}),
+                            Some(now),
                         )?;
                     }
                 }
@@ -845,6 +863,7 @@ impl Core {
                                     a,
                                     state.run_key(&aid, &source),
                                     json!({"kind": "event", "event": event_name(a), "sourceId": source}),
+                                    Some(now()),
                                 )?;
                                 // Only a queued run of a workflow with outcomes takes the mail
                                 // from the Communication Rule (a held-back match never gets here).
@@ -1173,7 +1192,7 @@ impl Core {
                     "automation:{aid}:manual:{}",
                     req.operation_id.as_deref().unwrap_or("")
                 );
-                let job = enqueue_run(&mut r, &a, key, json!({"kind": "manual"}))?;
+                let job = enqueue_run(&mut r, &a, key, json!({"kind": "manual"}), None)?;
                 Ok(json!({"queued": true, "jobId": job}))
             }
             _ => Err(WorkspaceError::new("validation", "Unsupported operation.")),
@@ -1540,6 +1559,57 @@ mod engine_tests {
             "outcomes": [outcome]})
     }
 
+    #[tokio::test]
+    async fn auto_outcome_run_due_at_trigger_plus_settle_secs() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        let a: Automation = serde_json::from_value(outcome_flow("auto_confident", false)).unwrap();
+        let arrived = ts("2026-03-24T10:00:00Z");
+        enqueue_run(
+            &mut core.repo().unwrap(),
+            &a,
+            "k1".into(),
+            json!({"kind": "event"}),
+            Some(arrived),
+        )
+        .unwrap();
+        assert_eq!(jobs_of(&core)[0].due_at, arrived + i64::from(SETTLE_SECS));
+        assert_eq!(SETTLE_SECS, 60);
+    }
+
+    #[tokio::test]
+    async fn ask_only_outcome_run_due_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        let a: Automation = serde_json::from_value(outcome_flow("ask_approval", false)).unwrap();
+        let arrived = now() + 3_600;
+        let before = now();
+        enqueue_run(
+            &mut core.repo().unwrap(),
+            &a,
+            "k2".into(),
+            json!({"kind": "event"}),
+            Some(arrived),
+        )
+        .unwrap();
+        let due = jobs_of(&core)[0].due_at;
+        assert!(due >= before && due < before + 60, "due now, not settled");
+        // A schedule or manual run of an auto workflow has no trigger to settle after.
+        let auto: Automation =
+            serde_json::from_value(outcome_flow("auto_confident", false)).unwrap();
+        enqueue_run(
+            &mut core.repo().unwrap(),
+            &auto,
+            "k3".into(),
+            json!({}),
+            None,
+        )
+        .unwrap();
+        let jobs = jobs_of(&core);
+        let due = jobs.iter().find(|j| j.key == "k3").unwrap().due_at;
+        assert!(due >= before && due < before + 60);
+    }
+
     /// Saves `data` and says whether the send revision moved.
     fn save_bumps(core: &Core, data: Value) -> bool {
         let revision = || {
@@ -1691,7 +1761,7 @@ mod engine_tests {
         // The same key can never be queued twice, even if the state were lost.
         let a = stored(&core.repo().unwrap(), "auto-schedule").unwrap();
         let key = jobs[0].key.clone();
-        enqueue_run(&mut core.repo().unwrap(), &a, key, json!({})).unwrap();
+        enqueue_run(&mut core.repo().unwrap(), &a, key, json!({}), None).unwrap();
         assert_eq!(jobs_of(&core).len(), 1);
     }
 

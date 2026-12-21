@@ -882,6 +882,9 @@ pub(in crate::workspace) fn current_workflow_rule(
     Ok(Some(workflow_comm_rule(&a, &rule.target_ref, mode)))
 }
 
+/// Seconds a run that may send on its own waits for the conversation to settle.
+pub(super) const SETTLE_SECS: u16 = 60;
+
 fn workflow_comm_rule(a: &Automation, conv_id: &str, mode: ActionMode) -> CommRule {
     CommRule {
         id: format!("workflow:{}", a.id),
@@ -893,7 +896,7 @@ fn workflow_comm_rule(a: &Automation, conv_id: &str, mode: ActionMode) -> CommRu
         topics: Vec::new(),
         playbook: "workflow".into(),
         mode,
-        settle_secs: 60,
+        settle_secs: SETTLE_SECS,
         delivery_shape: DeliveryShape::Single,
         confidence_threshold: 0.85,
     }
