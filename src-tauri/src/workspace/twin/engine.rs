@@ -393,7 +393,8 @@ pub(in crate::workspace) fn load_autopilot_settings(
 /// ([`crate::workspace::automations::current_workflow_rule`]), from the send mode of
 /// `workflow`'s outcome when it names one. A personal rule set to Auto only drafts
 /// in a conversation a workflow of `conn` tracks (whatever its item's stage), so a tracked
-/// conversation never gets an automatic reply the workflow did not decide.
+/// conversation never gets an automatic reply the workflow did not decide; when the tracked
+/// item cannot be read it drafts too.
 fn current_send_rule(
     r: &Repository,
     conn: &str,
@@ -421,7 +422,7 @@ fn current_send_rule(
                 PERSONAL,
                 &prompts::conversation_key(source),
             )
-            .is_some())
+            .map_or(true, |owner| owner.is_some()))
     {
         matched.mode = ActionMode::Draft;
     }
@@ -4597,6 +4598,33 @@ mod tests {
             (now.id.as_str(), now.mode),
             ("rule-mail-domain", ActionMode::Draft)
         );
+    }
+
+    #[tokio::test]
+    async fn auto_rule_drafts_when_tracked_lookup_fails() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        seed_inbound_mail(
+            &core,
+            "mail-tr-4",
+            "Can you confirm the freeze window?",
+            1000,
+        );
+        // The tracked item cannot be read: the lookup fails closed, so the rule drafts.
+        let deep = format!("{}{}", "[".repeat(160), "]".repeat(160));
+        core.repo()
+            .unwrap()
+            .db_for_tests()
+            .execute(
+                "INSERT INTO records(id,kind,connection_id,workspace_id,source,revision,updated_at,body) VALUES('mail:conv-mail-tr-4','tracked_item',?1,'personal','tracked','v1',950,?2)",
+                rusqlite::params![ACCT, deep],
+            )
+            .unwrap();
+        runner.push_json(confident_mail_reply());
+        answer_mail_checks(&graph, "mail-tr-4");
+        let outcome = core.run_next_twin_job().await.unwrap();
+        assert_eq!(outcome, TwinOutcome::DraftSaved);
+        assert_eq!(core.sent_graph_posts().len(), 0, "nothing is sent");
     }
 
     #[tokio::test]

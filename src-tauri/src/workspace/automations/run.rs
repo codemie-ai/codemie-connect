@@ -231,6 +231,9 @@ struct OutcomeRun {
     summary: crate::workspace::markdown::Normalised,
     /// The check results Decide was given, which a held approval carries too.
     checks: Vec<CheckResult>,
+    /// The run was not an event run (Run now, a schedule): it skipped the settle window, so an
+    /// automatic send holds for approval.
+    started_by_hand: bool,
 }
 
 impl OutcomeRun {
@@ -246,6 +249,7 @@ impl OutcomeRun {
             name,
             decision,
             checks: Vec::new(),
+            started_by_hand: false,
         }
     }
 }
@@ -637,7 +641,10 @@ fn plan_outcome_reply(
     let thread = thread_to(r, w, c, source)?;
     // Only an automatic send is held by what the run saw; a Draft is held anyway.
     let hold = match rule_mode {
-        ActionMode::Auto => outcome_hold(&o.checks, source, &thread, &recipients, mention),
+        ActionMode::Auto if o.started_by_hand => Some(STARTED_BY_HAND.to_string()),
+        ActionMode::Auto => {
+            outcome_hold(&a.checks, &o.checks, source, &thread, &recipients, mention)
+        }
         _ => None,
     };
     let mut output = workflow_output(a, text.to_string(), parsed);
@@ -718,12 +725,14 @@ fn outcome_task(
 }
 
 /// Why an automatic outcome reply must wait for the user, from what only the run saw: a check
-/// that could not run (a reused `yes`/`no` ran; an `error` is never reused), a `Reply-To` on the
+/// that could not run (a reused `yes`/`no` ran; an `error` is never reused) or one of the flow's
+/// `configured` checks with no result at all, a `Reply-To` on the
 /// trigger mail other than its sender, or a recipient that appears nowhere earlier in `thread`
 /// (the conversation up to `source`) and is not the trigger's sender or the outcome's `mention`
 /// person. Addresses are compared lower-cased. `None` when nothing holds it here; the gate's own
 /// checks still apply.
 fn outcome_hold(
+    configured: &[super::rules::CheckRef],
     checks: &[CheckResult],
     source: &Record,
     thread: &[Record],
@@ -732,6 +741,12 @@ fn outcome_hold(
 ) -> Option<String> {
     if let Some(c) = checks.iter().find(|c| c.result == CheckResultKind::Error) {
         return Some(format!("Check \"{}\" could not run", c.label));
+    }
+    if let Some(c) = configured
+        .iter()
+        .find(|c| !checks.iter().any(|r| r.plugin == c.plugin && r.id == c.id))
+    {
+        return Some(format!("Check \"{}\" could not run", c.id));
     }
     let addresses = |d: &Value, keys: &[&str]| -> Vec<String> {
         keys.iter()
@@ -952,6 +967,11 @@ pub(in crate::workspace) fn current_workflow_rule(
     };
     Ok(Some(workflow_comm_rule(&a, &rule.target_ref, mode)))
 }
+
+/// Why an automatic outcome reply of a run no trigger mail started (Run now, a schedule) waits:
+/// only an event run is due after the settle window (`engine::enqueue_run`).
+pub(super) const STARTED_BY_HAND: &str =
+    "Not started by the trigger mail, so it waits for your approval";
 
 /// Seconds a run that may send on its own waits for the conversation to settle.
 pub(super) const SETTLE_SECS: u16 = 60;
@@ -1555,6 +1575,7 @@ impl Core {
         let mut parsed_output = answer?;
         if let ParsedWorkflowOutput::Outcome(o) = &mut parsed_output {
             o.checks = log.checks.clone();
+            o.started_by_hand = log.trigger["kind"] != "event";
         }
         let outcome = reported.ok_or_else(|| AiError::new(ErrorClass::Failed))?;
         log.model = log.model.take().or_else(|| profile.default_model.clone());
@@ -7430,6 +7451,54 @@ mod tests {
             };
             assert_eq!(send.workflow.as_ref(), Some(&expected), "{deliver}");
         }
+    }
+
+    #[test]
+    fn auto_outcome_held_when_configured_check_has_no_result() {
+        let source = mail("m1", BASE, "Ann Lee", "ann@example.test", OUTCOME_TEXT);
+        let configured = vec![crate::workspace::automations::rules::CheckRef {
+            plugin: "projects".into(),
+            id: "exists".into(),
+        }];
+        let recipients = vec!["ann@example.test".to_string()];
+        assert_eq!(
+            super::outcome_hold(&configured, &[], &source, &[], &recipients, None).as_deref(),
+            Some("Check \"exists\" could not run")
+        );
+        assert_eq!(
+            super::outcome_hold(&[], &[], &source, &[], &recipients, None),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_started_by_hand_holds_for_approval() {
+        use super::ReplyPlan;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = auto_outcome_core(dir.path(), Vec::new()).await;
+        save(&core, auto_budget_workflow()).await;
+        budget_mail(&core, &graph, "m1", BASE, OUTCOME_TEXT);
+        let r = core.repo().unwrap();
+        let a = super::stored(&r, "auto-budget").unwrap();
+        let w = r.workspace("personal").unwrap();
+        let c = r.connection(ACCT).unwrap();
+        let source = r.record("message", "m1", Some(ACCT), None).unwrap();
+        let mut parsed = outcome_parsed(
+            &a,
+            json!({"outcomeId": "approve", "reason": "Under the limit.",
+                "reply": "Hi Ann, approved.", "confidence": 0.97, "riskFlags": []}),
+        );
+        if let super::ParsedWorkflowOutput::Outcome(o) = &mut parsed {
+            o.started_by_hand = true;
+        }
+        let plan = super::plan_reply(&r, &a, &w, Some(&c), Some(&source), &parsed, 0).unwrap();
+        let ReplyPlan::Gate(send) = plan else {
+            panic!("an outcome reply goes to the gate");
+        };
+        assert_eq!(
+            send.workflow.and_then(|g| g.hold).as_deref(),
+            Some(super::STARTED_BY_HAND)
+        );
     }
 
     #[tokio::test]

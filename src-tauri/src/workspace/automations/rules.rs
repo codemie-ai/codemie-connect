@@ -1229,7 +1229,18 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
                 ));
             }
             if o.send_mode == "auto_confident" {
-                let why = if o.approves_request {
+                let mail = matches!(
+                    &a.trigger,
+                    Trigger::Event {
+                        event: EventKind::MailFrom,
+                        ..
+                    }
+                );
+                let why = if !mail {
+                    Some(
+                        "Outcome replies are mail only: only an email trigger can send on its own.",
+                    )
+                } else if o.approves_request {
                     Some("An outcome that approves a request cannot send on its own.")
                 } else if a.read.knowledge_vault || !a.read.extra_ref_dirs.is_empty() {
                     Some("A flow that reads the knowledge vault or reference folders cannot send on its own.")
@@ -2624,6 +2635,18 @@ mod tests {
         assert_eq!(flag_field(&a).as_deref(), Some("outcomes[1].sendMode"));
         a.outcomes[1].send_mode = "ask_approval".into();
         assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn outcome_auto_refused_on_non_mail_trigger() {
+        let mut a = event("e", EventKind::ChatFrom, &["Ann Lee"], &[]);
+        a.outcomes = vec![outcome("o1", "auto_confident", None)];
+        assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].sendMode"));
+        a.outcomes[0].send_mode = "ask_approval".into();
+        assert!(validate(&a).is_ok());
+        a.trigger = Trigger::Manual;
+        a.outcomes[0].send_mode = "auto_confident".into();
+        assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].sendMode"));
     }
 
     #[test]

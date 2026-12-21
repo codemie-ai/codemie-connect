@@ -197,10 +197,14 @@ fn read_item(r: &Record) -> Option<TrackedItem> {
     serde_json::from_value(r.data.clone()).ok()
 }
 
-/// The flow that owns the conversation `key`, if any.
-pub fn tracked_owner(repo: &Repository, conn: &str, ws: &str, key: &str) -> Option<String> {
-    let r = repo.record(KIND, key, Some(conn), Some(ws)).ok()?;
-    read_item(&r).map(|i| i.automation_id)
+/// The flow that owns the conversation `key`, if any. A read error is an error, not "not
+/// tracked", so a caller deciding whether a rule may send can fail closed.
+pub fn tracked_owner(repo: &Repository, conn: &str, ws: &str, key: &str) -> Result<Option<String>> {
+    match repo.record(KIND, key, Some(conn), Some(ws)) {
+        Ok(r) => Ok(read_item(&r).map(|i| i.automation_id)),
+        Err(e) if e.code == "not_found" => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// The current connection's and workspace's items.
@@ -1043,11 +1047,29 @@ mod tests {
                 .is_none()
         );
         assert_eq!(
-            tracked_owner(&r, "acct", "personal", "k1").as_deref(),
+            tracked_owner(&r, "acct", "personal", "k1")
+                .unwrap()
+                .as_deref(),
             Some("f1")
         );
-        assert_eq!(tracked_owner(&r, "acct", "personal", "zz"), None);
-        assert_eq!(tracked_owner(&r, "acct", "elsewhere", "k1"), None);
+        assert_eq!(tracked_owner(&r, "acct", "personal", "zz").unwrap(), None);
+        assert_eq!(tracked_owner(&r, "acct", "elsewhere", "k1").unwrap(), None);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn tracked_owner_read_error_is_an_error_not_untracked() {
+        let (r, dir) = repo();
+        // Deeply nested JSON passes SQLite's check but fails to decode: a read error.
+        let deep = format!("{}{}", "[".repeat(160), "]".repeat(160));
+        r.db_for_tests()
+            .execute(
+                "INSERT INTO records(id,kind,connection_id,workspace_id,source,revision,updated_at,body) VALUES('k1',?1,'acct','personal','tracked','v1',1,?2)",
+                rusqlite::params![KIND, deep],
+            )
+            .unwrap();
+        assert!(tracked_owner(&r, "acct", "personal", "k1").is_err());
+        assert_eq!(tracked_owner(&r, "acct", "personal", "zz").unwrap(), None);
         std::fs::remove_dir_all(dir).ok();
     }
 

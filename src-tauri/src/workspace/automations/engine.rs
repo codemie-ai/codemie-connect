@@ -1331,7 +1331,14 @@ pub(in crate::workspace) fn hold_automation_sends(r: &mut Repository, id: &str) 
 }
 
 /// Whether the outcomes differ in what may send: one added or removed, or the same id with
-/// another send mode or `approvesRequest`. Labels and texts do not count.
+/// another send mode, `approvesRequest` or mention address (lower-cased). Labels and texts do
+/// not count.
+fn mention_address(o: &Outcome) -> Option<String> {
+    o.mention
+        .as_ref()
+        .map(|m| m.email.trim().to_ascii_lowercase())
+}
+
 fn outcome_sends_differ(old: &[Outcome], new: &[Outcome]) -> bool {
     old.len() != new.len()
         || new.iter().any(|n| {
@@ -1339,6 +1346,7 @@ fn outcome_sends_differ(old: &[Outcome], new: &[Outcome]) -> bool {
                 o.id == n.id
                     && o.send_mode == n.send_mode
                     && o.approves_request == n.approves_request
+                    && mention_address(o) == mention_address(n)
             })
         })
 }
@@ -1724,6 +1732,28 @@ mod engine_tests {
         two["outcomes"].as_array_mut().unwrap().push(extra);
         assert!(save_bumps(&core, two));
         assert!(save_bumps(&core, outcome_flow("auto_confident", false)));
+    }
+
+    #[tokio::test]
+    async fn outcome_mention_change_bumps_send_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        let with = |email: &str| {
+            let mut f = outcome_flow("auto_confident", false);
+            f["outcomes"][0]["mention"] = json!({"name": "Ann Lee", "email": email});
+            f
+        };
+        save_bumps(&core, outcome_flow("auto_confident", false));
+        assert!(save_bumps(&core, with("ann@example.test")), "mention added");
+        assert!(!save_bumps(&core, with("Ann@Example.test")), "same address");
+        assert!(
+            save_bumps(&core, with("bob@example.test")),
+            "mention changed"
+        );
+        assert!(
+            save_bumps(&core, outcome_flow("auto_confident", false)),
+            "removed"
+        );
     }
 
     #[tokio::test]
