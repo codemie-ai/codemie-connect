@@ -1,10 +1,10 @@
 //! The tray (menu bar) while meeting recording is on (spec §10): a status line, Record this call /
-//! Stop recording (with no Teams call on, Record now and Record next Teams call), the next Teams
-//! meetings with Join & record, Open and Quit (which saves a recording). The icon gets a red dot
-//! while recording and a green one while armed. With the
-//! feature off the menu is Connect's usual two items and the icon plain, except while a part
-//! still records: its status, Stop and the red dot stay until it closes. Pure: `workspace`'s
-//! `setup_tray` draws what these return.
+//! Stop recording (with no Teams call on, Record now and Record next Teams call) and the next
+//! Teams meetings with Join & record. The workspace puts these rows between its counts and Open /
+//! Quit (`workspace::menu_bar::tray_menu`). The icon gets a red dot while recording and a green
+//! one while armed. With the feature off there are no recorder rows and the icon is plain, except
+//! while a part still records: its status, Stop and the red dot stay until it closes. Pure:
+//! `workspace`'s `setup_tray` draws what these return.
 use super::RecorderState;
 
 /// The tray icon's state.
@@ -38,7 +38,7 @@ pub struct TrayState {
 /// A menu row: `(id, label, enabled)`; `-` is a separator. Status lines and headings are disabled.
 pub type Item = (String, String, bool);
 
-fn item(id: &str, label: &str, enabled: bool) -> Item {
+pub(crate) fn item(id: &str, label: &str, enabled: bool) -> Item {
     (id.into(), label.into(), enabled)
 }
 
@@ -53,16 +53,13 @@ fn record_items(items: &mut Vec<Item>) {
     items.push(item("rec:record", "Record next Teams call", true));
 }
 
-/// The menu for `state`.
-pub fn tray_menu(state: &TrayState) -> Vec<Item> {
+/// The recorder's rows of the menu for `state`, none when they don't show. The workspace puts
+/// them between its count rows and Open / Quit (`workspace::menu_bar::tray_menu`).
+pub fn recorder_rows(state: &TrayState) -> Vec<Item> {
     if !shown(state) {
-        return vec![
-            item("show", "Open CodeMie Connect", true),
-            item("quit", "Quit CodeMie Connect", true),
-        ];
+        return Vec::new();
     }
     let mut items = Vec::new();
-    let recording = matches!(state.recorder, RecorderState::Recording { .. });
     match &state.recorder {
         RecorderState::Recording { .. } => {
             items.push(item(
@@ -119,17 +116,6 @@ pub fn tray_menu(state: &TrayState) -> Vec<Item> {
             ));
         }
     }
-    items.push(item("-", "", false));
-    items.push(item("show", "Open CodeMie Connect", true));
-    items.push(item(
-        "quit",
-        if recording {
-            "Quit (saves the recording)"
-        } else {
-            "Quit CodeMie Connect"
-        },
-        true,
-    ));
     items
 }
 
@@ -223,34 +209,25 @@ mod tests {
     #[test]
     fn recording_menu_has_status_stop_and_quit_saves() {
         let s = state(true, recording());
-        let menu = tray_menu(&s);
+        let menu = recorder_rows(&s);
         assert_eq!(
             menu[0],
             item("status", "● Recording · Weekly sync · since 10:02", false)
         );
         assert_eq!(menu[1], item("rec:stop", "Stop recording", true));
-        assert!(menu.contains(&item(
-            "rec:join:ev-1",
-            "11:00 Design review — Join & record",
-            true
-        )));
-        assert!(menu.contains(&item("show", "Open CodeMie Connect", true)));
         assert_eq!(
             menu.last().unwrap(),
-            &item("quit", "Quit (saves the recording)", true)
+            &item("rec:join:ev-1", "11:00 Design review — Join & record", true),
+            "the rows end with the recorder's own; Open and Quit are the workspace's"
         );
+        assert!(!menu.iter().any(|i| i.0 == "show" || i.0 == "quit"));
         assert_eq!(tray_icon(&s), TrayIcon::Recording);
         assert_eq!(
             tray_tooltip(&s).as_deref(),
             Some("CodeMie Connect: ● Recording · Weekly sync · since 10:02")
         );
-        // Not recording: Quit says so plainly.
-        let idle = tray_menu(&state(true, RecorderState::default()));
+        let idle = recorder_rows(&state(true, RecorderState::default()));
         assert_eq!(idle[0], item("rec:record_any", "Record now", true));
-        assert_eq!(
-            idle.last().unwrap(),
-            &item("quit", "Quit CodeMie Connect", true)
-        );
     }
 
     /// Spec addendum (2026-12-13): with no Teams call on, Record now sits above Record next Teams
@@ -261,10 +238,10 @@ mod tests {
             item("rec:record_any", "Record now", true),
             item("rec:record", "Record next Teams call", true),
         ];
-        let idle = tray_menu(&state(true, RecorderState::default()));
+        let idle = recorder_rows(&state(true, RecorderState::default()));
         assert_eq!(idle[..2], both);
         // While an earlier part transcribes, after its status line.
-        let transcribing = tray_menu(&state(
+        let transcribing = recorder_rows(&state(
             true,
             RecorderState::Transcribing {
                 stamp: "2026-12-11_100200".into(),
@@ -281,7 +258,7 @@ mod tests {
             people: Vec::new(),
             meeting_id: Some("ev-0".into()),
         };
-        let in_call = tray_menu(&state(true, RecorderState::Idle { call: Some(call) }));
+        let in_call = recorder_rows(&state(true, RecorderState::Idle { call: Some(call) }));
         assert_eq!(in_call[1], item("rec:record", "Record this call", true));
         assert!(!in_call.iter().any(|i| i.0 == "rec:record_any"));
     }
@@ -302,7 +279,7 @@ mod tests {
                 },
             )
         };
-        let menu = tray_menu(&s);
+        let menu = recorder_rows(&s);
         assert_eq!(
             menu[..2],
             [
@@ -325,7 +302,7 @@ mod tests {
         });
         let s = state(true, armed.clone());
         assert_eq!(tray_icon(&s), TrayIcon::Armed);
-        let menu = tray_menu(&s);
+        let menu = recorder_rows(&s);
         assert_eq!(
             menu[0],
             item("status", "● Armed — records when the call starts", false)
@@ -355,13 +332,7 @@ mod tests {
                 upcoming: Vec::new(),
                 ..state(false, recorder)
             };
-            assert_eq!(
-                tray_menu(&s),
-                vec![
-                    item("show", "Open CodeMie Connect", true),
-                    item("quit", "Quit CodeMie Connect", true),
-                ]
-            );
+            assert_eq!(recorder_rows(&s), Vec::<Item>::new());
             assert_eq!(tray_icon(&s), TrayIcon::Plain);
             assert_eq!(tray_tooltip(&s), None);
         }
@@ -375,13 +346,10 @@ mod tests {
             ..state(false, recording())
         };
         assert_eq!(
-            tray_menu(&s),
+            recorder_rows(&s),
             vec![
                 item("status", "● Recording · Weekly sync · since 10:02", false),
                 item("rec:stop", "Stop recording", true),
-                item("-", "", false),
-                item("show", "Open CodeMie Connect", true),
-                item("quit", "Quit (saves the recording)", true),
             ]
         );
         assert_eq!(tray_icon(&s), TrayIcon::Recording);

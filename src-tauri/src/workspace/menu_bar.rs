@@ -5,6 +5,8 @@
 use super::models::{now, Record, Result, WorkspaceError};
 use super::repository::{record_selected, source_permitted, CHAT_LANES};
 use super::{inbox, poisoned, Core};
+use crate::recording::tray::{item, recorder_rows, Item, TrayState};
+use crate::recording::RecorderState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -109,17 +111,6 @@ impl Sources {
             .find(|(i, ..)| i == id)
             .map_or(Count::Unknown, |(.., count)| *count)
     }
-    /// The sum of the known counts of the sources that are on.
-    pub fn total(&self, s: &MenuBarSettings) -> u32 {
-        self.0
-            .iter()
-            .filter(|(id, ..)| s.is_on(id))
-            .map(|(.., count)| match count {
-                Count::Known(n) => *n,
-                Count::Unknown => 0,
-            })
-            .sum()
-    }
 }
 
 /// What the tray shows: the text beside the icon (none hides it) and the tooltip.
@@ -187,7 +178,75 @@ pub fn display(sources: &Sources, s: &MenuBarSettings) -> Display {
     }
 }
 
+/// What the tray menu's count rows are drawn from: the menu bar settings, the Inbox split
+/// (`None` while Unknown) and the tasks count.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CountRows {
+    pub settings: MenuBarSettings,
+    pub split: Option<inbox::Attention>,
+    pub tasks: Count,
+}
+
+/// The whole tray menu: the count rows (Inbox with Critical and Needs reply under it, then tasks),
+/// a separator, the recorder's rows, a separator, then Open and Quit. Rows follow `show` and the
+/// per-source off list; a known count shows its number, zero included, an Unknown one none.
+pub fn tray_menu(rows: &CountRows, rec: &TrayState) -> Vec<Item> {
+    let row = |id: &str, label: &str, n: Option<u32>| -> Item {
+        let label = match n {
+            Some(n) => format!("{label}  {n}"),
+            None => label.to_string(),
+        };
+        item(id, &label, true)
+    };
+    let s = &rows.settings;
+    let mut counts = Vec::new();
+    if s.show && s.is_on(INBOX) {
+        let a = rows.split;
+        counts.push(row("inbox:open", "Inbox: needs you", a.map(|a| a.total())));
+        counts.push(row("inbox:critical", "    Critical", a.map(|a| a.critical)));
+        counts.push(row("inbox:reply", "    Needs reply", a.map(|a| a.reply)));
+    }
+    if s.show && s.is_on(TASKS) {
+        let n = match rows.tasks {
+            Count::Known(n) => Some(n),
+            Count::Unknown => None,
+        };
+        counts.push(row("tasks:due", "Tasks due today or overdue", n));
+    }
+    let mut items = Vec::new();
+    for group in [counts, recorder_rows(rec)] {
+        if !group.is_empty() {
+            items.extend(group);
+            items.push(item("-", "", false));
+        }
+    }
+    let recording = matches!(rec.recorder, RecorderState::Recording { .. });
+    items.push(item("show", "Open CodeMie Connect", true));
+    items.push(item(
+        "quit",
+        if recording {
+            "Quit (saves the recording)"
+        } else {
+            "Quit CodeMie Connect"
+        },
+        true,
+    ));
+    items
+}
+
 impl Core {
+    /// What the tray menu's count rows show now. Settings are read first and the repository
+    /// released; the counts come from the `menu_bar` mutex alone.
+    pub(super) fn count_rows(&self) -> Result<CountRows> {
+        let settings = self.repo()?.settings()?.menu_bar;
+        let sources = self.menu_bar.lock().map_err(|_| poisoned())?;
+        Ok(CountRows {
+            settings,
+            split: sources.split(),
+            tasks: sources.count(TASKS),
+        })
+    }
+
     /// Counts the active workspace's Inbox "needs you" messages from the stored records (not
     /// the snapshot) and updates the tray. Unknown while no account is shown, and while the count
     /// or its Inbox source is off: then no mail is read (turning it on emits a change, which
@@ -412,13 +471,6 @@ mod tests {
         s
     }
 
-    #[test]
-    fn the_total_sums_the_sources_that_are_on() {
-        let s = sources(Count::Known(3), Count::Known(2));
-        assert_eq!(s.total(&settings(true, &[])), 5);
-        assert_eq!(s.total(&settings(true, &["test"])), 3);
-    }
-
     fn split(critical: u32, reply: u32) -> inbox::Attention {
         inbox::Attention { critical, reply }
     }
@@ -438,7 +490,6 @@ mod tests {
     fn an_unknown_inbox_adds_nothing_and_shows_no_title() {
         let mut s = Sources::default();
         s.register(INBOX, "Inbox: needs you");
-        assert_eq!(s.total(&settings(true, &[])), 0);
         assert_eq!(s.split(), None);
         assert_eq!(s.count(INBOX), Count::Unknown);
         assert_eq!(display(&s, &settings(true, &[])).title, None);
@@ -599,8 +650,11 @@ mod tests {
 
     #[test]
     fn an_unregistered_id_left_out_changes_nothing() {
-        let s = sources(Count::Known(3), Count::Known(2));
-        assert_eq!(s.total(&settings(true, &["ghost"])), 5);
+        let s = both(Some(split(3, 0)), Count::Known(2));
+        assert_eq!(
+            display(&s, &settings(true, &["ghost"])),
+            display(&s, &settings(true, &[]))
+        );
     }
 
     #[test]
@@ -608,7 +662,8 @@ mod tests {
         let mut s = sources(Count::Known(3), Count::Unknown);
         s.register(INBOX, "Inbox: needs you");
         s.report("ghost", Count::Known(9));
-        assert_eq!(s.total(&settings(true, &[])), 3);
+        assert_eq!(s.count(INBOX), Count::Known(3));
+        assert_eq!(s.count("ghost"), Count::Unknown);
     }
 
     #[test]
@@ -620,6 +675,170 @@ mod tests {
             display(&a, &on),
             display(&both(Some(split(3, 5)), Count::Unknown), &on)
         );
+    }
+
+    mod tray_rows {
+        use super::*;
+        use crate::recording::tray::{Item, TrayState};
+        use crate::recording::{ArmBy, LiveState, RecorderState};
+
+        fn it(id: &str, label: &str) -> Item {
+            (id.into(), label.into(), true)
+        }
+        fn sep() -> Item {
+            ("-".into(), String::new(), false)
+        }
+        fn rec(on: bool, recorder: RecorderState) -> TrayState {
+            TrayState {
+                on,
+                recorder,
+                in_call: false,
+                title: "Weekly sync".into(),
+                since: "10:02".into(),
+                upcoming: Vec::new(),
+            }
+        }
+        fn off() -> TrayState {
+            rec(false, RecorderState::default())
+        }
+        fn rows(
+            settings: MenuBarSettings,
+            split: Option<inbox::Attention>,
+            tasks: Count,
+        ) -> CountRows {
+            CountRows {
+                settings,
+                split,
+                tasks,
+            }
+        }
+        fn open_quit() -> [Item; 2] {
+            [
+                it("show", "Open CodeMie Connect"),
+                it("quit", "Quit CodeMie Connect"),
+            ]
+        }
+
+        #[test]
+        fn both_sources_on_list_the_inbox_split_then_tasks() {
+            let menu = tray_menu(
+                &rows(settings(true, &[]), Some(split(93, 1)), Count::Known(3)),
+                &off(),
+            );
+            let mut want = vec![
+                it("inbox:open", "Inbox: needs you  94"),
+                it("inbox:critical", "    Critical  93"),
+                it("inbox:reply", "    Needs reply  1"),
+                it("tasks:due", "Tasks due today or overdue  3"),
+                sep(),
+            ];
+            want.extend(open_quit());
+            assert_eq!(menu, want);
+        }
+
+        #[test]
+        fn rows_follow_show_and_the_per_source_off_list() {
+            let tasks_off = tray_menu(
+                &rows(settings(true, &[TASKS]), Some(split(1, 2)), Count::Known(3)),
+                &off(),
+            );
+            assert!(!tasks_off.iter().any(|i| i.0 == "tasks:due"));
+            assert_eq!(tasks_off[0], it("inbox:open", "Inbox: needs you  3"));
+            let inbox_off = tray_menu(
+                &rows(settings(true, &[INBOX]), Some(split(1, 2)), Count::Known(3)),
+                &off(),
+            );
+            assert!(!inbox_off.iter().any(|i| i.0.starts_with("inbox:")));
+            assert_eq!(
+                inbox_off[0],
+                it("tasks:due", "Tasks due today or overdue  3")
+            );
+            let hidden = tray_menu(
+                &rows(settings(false, &[]), Some(split(1, 2)), Count::Known(3)),
+                &off(),
+            );
+            assert_eq!(
+                hidden,
+                open_quit().to_vec(),
+                "the count off: Open and Quit alone"
+            );
+        }
+
+        #[test]
+        fn a_known_zero_shows_0_and_an_unknown_source_shows_no_number() {
+            let zero = tray_menu(
+                &rows(settings(true, &[]), Some(split(0, 0)), Count::Known(0)),
+                &off(),
+            );
+            assert_eq!(zero[0], it("inbox:open", "Inbox: needs you  0"));
+            assert_eq!(zero[1], it("inbox:critical", "    Critical  0"));
+            assert_eq!(zero[2], it("inbox:reply", "    Needs reply  0"));
+            assert_eq!(zero[3], it("tasks:due", "Tasks due today or overdue  0"));
+            let unknown = tray_menu(&rows(settings(true, &[]), None, Count::Unknown), &off());
+            assert_eq!(
+                unknown[..4],
+                [
+                    it("inbox:open", "Inbox: needs you"),
+                    it("inbox:critical", "    Critical"),
+                    it("inbox:reply", "    Needs reply"),
+                    it("tasks:due", "Tasks due today or overdue"),
+                ]
+            );
+            assert!(!unknown.iter().any(|i| i.1.ends_with(" 0")), "never 0");
+        }
+
+        #[test]
+        fn recorder_rows_sit_between_the_counts_and_open_quit() {
+            let recording = RecorderState::Recording {
+                stamp: "2026-12-11_100200".into(),
+                meeting_id: "ev-0".into(),
+                since: 1_765_447_320,
+                live: LiveState::Live,
+                by: ArmBy::Record,
+            };
+            let menu = tray_menu(
+                &rows(settings(true, &[INBOX]), None, Count::Known(2)),
+                &rec(true, recording),
+            );
+            assert_eq!(
+                menu,
+                vec![
+                    it("tasks:due", "Tasks due today or overdue  2"),
+                    sep(),
+                    (
+                        "status".into(),
+                        "● Recording · Weekly sync · since 10:02".into(),
+                        false
+                    ),
+                    it("rec:stop", "Stop recording"),
+                    sep(),
+                    it("show", "Open CodeMie Connect"),
+                    it("quit", "Quit (saves the recording)"),
+                ]
+            );
+            // No count rows: the recorder's rows lead, with one separator before Open.
+            let idle = tray_menu(
+                &rows(settings(false, &[]), None, Count::Unknown),
+                &rec(true, RecorderState::default()),
+            );
+            assert_eq!(idle[0].0, "rec:record_any");
+            assert_eq!(idle.iter().filter(|i| i.0 == "-").count(), 1);
+        }
+
+        #[test]
+        fn count_rows_with_only_different_counts_compare_unequal() {
+            let a = rows(settings(true, &[]), Some(split(1, 2)), Count::Known(3));
+            assert_eq!(a, a.clone());
+            assert_ne!(
+                a,
+                rows(settings(true, &[]), Some(split(1, 3)), Count::Known(3))
+            );
+            assert_ne!(
+                a,
+                rows(settings(true, &[]), Some(split(1, 2)), Count::Known(4))
+            );
+            assert_ne!(a, rows(settings(true, &[]), None, Count::Known(3)));
+        }
     }
 
     const ACCT: &str = "acct-menu-bar";
@@ -881,8 +1100,8 @@ mod tests {
         core.recount_menu_bar().unwrap();
         assert_eq!(tasks_count(&core), Count::Unknown);
         assert_eq!(inbox_count(&core), Count::Known(1));
-        let total = core.menu_bar.lock().unwrap().total(&settings(true, &[]));
-        assert_eq!(total, 1, "the total is the Inbox's alone");
+        let title = core.menu_bar_display().unwrap().title;
+        assert_eq!(title.as_deref(), Some("1"), "the Inbox's alone");
     }
 
     #[test]

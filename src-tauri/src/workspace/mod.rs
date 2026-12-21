@@ -588,7 +588,7 @@ impl Core {
             menu_bar: Mutex::new({
                 let mut sources = menu_bar::Sources::default();
                 sources.register(menu_bar::INBOX, "Inbox: needs you");
-                sources.register(menu_bar::TASKS, "Tasks due or overdue");
+                sources.register(menu_bar::TASKS, "Tasks due today or overdue");
                 sources
             }),
             menu_bar_dirty: AtomicBool::new(true),
@@ -3342,9 +3342,10 @@ fn hh_mm(at: i64) -> String {
 }
 
 pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use crate::recording::tray::{tray_menu, TrayState};
+    use crate::recording::tray::TrayState;
     use tauri::tray::TrayIconBuilder;
-    // Connect's usual two items until meeting recording turns on (`recording::tray`).
+    // No counts yet and no recorder rows until meeting recording turns on (`recording::tray`);
+    // `follow_recording_in_tray` redraws it within a second.
     let off = TrayState {
         on: false,
         recorder: Default::default(),
@@ -3353,7 +3354,12 @@ pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::erro
         since: String::new(),
         upcoming: Vec::new(),
     };
-    let menu = tray_menu_of(app.handle(), &tray_menu(&off))?;
+    let counts = menu_bar::CountRows {
+        settings: Default::default(),
+        split: None,
+        tasks: menu_bar::Count::Unknown,
+    };
+    let menu = tray_menu_of(app.handle(), &menu_bar::tray_menu(&counts, &off))?;
     let tray = TrayIconBuilder::with_id(menu_bar::TRAY_ID)
         .tooltip("CodeMie Connect")
         .menu(&menu)
@@ -3374,7 +3380,7 @@ pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::erro
     Ok(())
 }
 
-/// The tray's menu from `recording::tray`'s rows (`-` a separator).
+/// The tray's menu from `menu_bar::tray_menu`'s rows (`-` a separator).
 fn tray_menu_of(
     app: &tauri::AppHandle,
     items: &[crate::recording::tray::Item],
@@ -3488,10 +3494,10 @@ fn tray_refuses(action: &Value, recovery_done: bool) -> bool {
         )
 }
 
-/// Keeps the tray's menu, icon and tooltip in step with the recorder, once a second, changing
-/// them only when what they show changes.
+/// Keeps the tray's menu, icon and tooltip in step with the recorder and the counts, once a
+/// second, changing them only when what they show changes. The one writer of the tray menu.
 fn follow_recording_in_tray(app: tauri::AppHandle) {
-    use crate::recording::tray::{tray_icon, tray_menu, tray_tooltip};
+    use crate::recording::tray::{tray_icon, tray_tooltip};
     let spawned = std::thread::Builder::new()
         .name("tray-recording".into())
         .spawn(move || {
@@ -3514,12 +3520,25 @@ fn follow_recording_in_tray(app: tauri::AppHandle) {
                     upcoming = (at, core.teams_coming_up(at, 2));
                 }
                 let state = core.tray_state(upcoming.1.clone());
-                if shown.as_ref() == Some(&state) {
+                // Read with the repository released, then the `menu_bar` mutex alone.
+                let counts = match core.count_rows() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        log::warn!("tray: the counts weren't read: {}", e.message);
+                        continue;
+                    }
+                };
+                let next = (state, counts);
+                if shown.as_ref() == Some(&next) {
                     continue;
                 }
-                let (items, icon, tip) =
-                    (tray_menu(&state), tray_icon(&state), tray_tooltip(&state));
-                shown = Some(state);
+                let (state, counts) = &next;
+                let (items, icon, tip) = (
+                    menu_bar::tray_menu(counts, state),
+                    tray_icon(state),
+                    tray_tooltip(state),
+                );
+                shown = Some(next);
                 // The tooltip is the menu bar's: the recorder's state, then its count.
                 if let Ok(mut t) = core.recorder.tray_tip.lock() {
                     *t = tip;
