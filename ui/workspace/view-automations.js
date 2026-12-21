@@ -1486,7 +1486,7 @@ export function draftFromAutomation(a = {}) {
     // Saved with a reply draft as well as a post: it opens as the post, and the editor says so.
     both: !!postTarget && message && (!!d.draftReply || mode === 'draft_only'),
     category: a.category || '', templateId: a.templateId || '',
-    // Each `{id, name, when, replyInstruction, sendMode, approvesRequest?, addTask?, mention?}`, edited on the Outcomes step's cards.
+    // Each `{id, name, when, replyInstruction, sendMode, approvesRequest?, addTask?, mention?, moveTo?}`, edited on the Outcomes step's cards.
     outcomes: Array.isArray(a.outcomes) ? a.outcomes : [],
     // Each {plugin, id}; the Check step toggles these on a workflow with outcomes (DESIGN item 9).
     checks: Array.isArray(a.checks) ? a.checks : [],
@@ -1671,7 +1671,7 @@ function outcomesFromForm(form) {
     outcomes.push({
       id: str('id'), name: str('name'), when: str('when'), replyInstruction: str('reply'), sendMode,
       ...(approves ? { approvesRequest: true } : {}), ...(form.has(`auto-outcome-${i}-task`) ? { addTask: true } : {}),
-      ...(mention ? { mention } : {}),
+      ...(mention ? { mention } : {}), ...(str('move') ? { moveTo: str('move') } : {}),
     });
   }
   return outcomes;
@@ -2771,7 +2771,7 @@ function helpBlock(kind, outcomeId, editor) {
 }
 
 /** One outcome's card: name, "When it applies", reply instruction and the person it @mentions. */
-function outcomeCard(o, i, { editor, error, autoBlock = '', trackOn = false }) {
+function outcomeCard(o, i, { editor, error, autoBlock = '', trackOn = false, stages = [] }) {
   const id = `auto-outcome-${i}`;
   const part = p => `${id}-${p}`;
   const flagged = unresolvedAt(editor, id).length > 0;
@@ -2786,7 +2786,7 @@ function outcomeCard(o, i, { editor, error, autoBlock = '', trackOn = false }) {
     ${outcomeField('Reply instruction', textArea(o?.replyInstruction || '', { id: part('reply'), name: part('reply'), rows: 2, placeholder: 'What the reply says', ...unresolvedAttrs(editor, part('reply')) }), part('reply'), editor)}
     ${helpBlock('replyInstruction', o?.id || '', editor)}
     ${outcomeField('Mention (optional)', select(mentionOptions(o?.mention, editor?.people), encodeMention(o?.mention), { id: part('mention'), name: part('mention'), ...unresolvedAttrs(editor, part('mention')) }), part('mention'), editor, 'The person the reply @mentions.')}
-    ${outcomeActions(o, part, { autoBlock, trackOn })}
+    ${outcomeActions(o, part, { autoBlock, trackOn, stages })}
     ${errorText(id, error)}
   </article>`;
 }
@@ -2794,9 +2794,10 @@ function outcomeCard(o, i, { editor, error, autoBlock = '', trackOn = false }) {
 /**
  * An outcome's send mode, approval tick and task switch. "Send automatically" is offered unless the
  * tick is on or `autoBlock` (the flow's reason, '' when none) rules it out; the one already chosen
- * stays selectable so a refused save can say why. The task switch shows only on a flow that tracks.
+ * stays selectable so a refused save can say why. The task switch and "After this reply, move to"
+ * (a stage of the Track step, `moveTo`) show only on a flow that tracks.
  */
-function outcomeActions(o, part, { autoBlock, trackOn }) {
+function outcomeActions(o, part, { autoBlock, trackOn, stages = [] }) {
   const auto = o?.sendMode === 'auto_confident';
   const why = o?.approvesRequest ? 'It is ticked “approves a request”, which always waits for you.' : autoBlock;
   const refused = !!why;
@@ -2805,7 +2806,8 @@ function outcomeActions(o, part, { autoBlock, trackOn }) {
   return `${field('Sending', control, refused ? `Send automatically is off here: ${why}` : 'Ask me holds the reply for your approval.')}
     ${auto ? '<p class="ws-field-hint ws-auto-warning" role="note">This reply goes out without asking you, once the usual send checks pass.</p>' : ''}
     ${switchRow({ name: part('approves'), id: part('approves'), checked: !!o?.approvesRequest, action: 'automation-form', label: 'Approves a request', hint: 'The reply approves what was asked, so it always waits for you.' })}
-    ${trackOn ? switchRow({ name: part('task'), id: part('task'), checked: !!o?.addTask, label: 'Add a task', hint: 'One task follows the conversation until it is done.' }) : ''}`;
+    ${trackOn ? switchRow({ name: part('task'), id: part('task'), checked: !!o?.addTask, label: 'Add a task', hint: 'One task follows the conversation until it is done.' }) : ''}
+    ${trackOn ? field('After this reply, move to', select([['', 'Use the Track step’s rule'], ...stages.map(s => [s.id, s.label || s.id])], o?.moveTo || '', { id: part('move'), name: part('move') }), 'Once you approve and send this reply, the tracked item moves to this stage.') : ''}`;
 }
 
 /**
@@ -2969,7 +2971,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
   const autoBlock = !mail ? 'outcome replies are mail only.'
     : (draft.readChannels || []).length || (draft.channelPatterns || []).length ? 'the flow involves Teams channels.'
     : draft.read?.knowledgeVault || (draft.extraRefDirs || []).some(Boolean) || (draft.knowledgeFolders || []).some(Boolean) ? 'the flow reads your knowledge vault, Knowledge folders or extra folders.' : '';
-  const outcomesBody = `<div class="ws-auto-outcomes">${outcomes.map((o, i) => outcomeCard(o, i, { editor, error, autoBlock, trackOn: !!track })).join('')}</div>
+  const outcomesBody = `<div class="ws-auto-outcomes">${outcomes.map((o, i) => outcomeCard(o, i, { editor, error, autoBlock, trackOn: !!track, stages: track?.stages || [] })).join('')}</div>
     <div class="ws-auto-outcomes-foot">
       ${button('Add outcome', { action: 'automation-add-outcome', iconName: 'plus', size: 'sm' })}
     </div>`;

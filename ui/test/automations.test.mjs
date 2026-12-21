@@ -2350,6 +2350,24 @@ test('outcome actions fixture loads into the editor and saves back unchanged', (
   assert.equal(built.outcomes[1].addTask, true);
 });
 
+test('outcome move-to round-trips moveTo, and an empty choice drops it', () => {
+  const { automation } = contract('automation-outcome-move');
+  assert.equal(automation.data.outcomes[0].moveTo, 'waiting-operator');
+  const html = automationEditor(draftFromAutomation(automation.data), actionsCtx);
+  const move = outcomeCard(html, 0).match(/<select[^>]*auto-outcome-0-move[^]*?<\/select>/)?.[0] || '';
+  assert.match(move, /<option value="waiting-operator" selected>Waiting for the operator<\/option>/);
+  assert.match(move, /<option value="" >Use the Track step’s rule<\/option>/);
+  const saved = toAutomation(editorDraft(formOf(html)));
+  assert.equal(saved.outcomes[0].moveTo, 'waiting-operator');
+  const f = formOf(html);
+  f.set('auto-outcome-0-move', '');
+  assert.equal('moveTo' in toAutomation(editorDraft(f)).outcomes[0], false);
+  // No Track step, no choice: the field is not offered and not written.
+  const none = outcomeCard(automationEditor(draftFromAutomation(withOutcome()), actionsCtx), 0);
+  assert.doesNotMatch(none, /auto-outcome-0-move/);
+  assert.equal('moveTo' in toAutomation(editorDraft(formOf(automationEditor(draftFromAutomation(withOutcome()), actionsCtx)))).outcomes[0], false);
+});
+
 test('task switch hidden without track', () => {
   const none = outcomeCard(automationEditor(draftFromAutomation(withOutcome()), actionsCtx), 0);
   assert.doesNotMatch(none, /auto-outcome-0-task/);

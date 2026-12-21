@@ -1,6 +1,7 @@
 //! Approval facts: which run of a flow decided a conversation last, and when its approved
 //! reply went out. The one home the briefing, the Inbox and the context read these from.
 use super::rules::Automation;
+use super::tracked::MoveTo;
 use crate::workspace::models::{Record, Result};
 use crate::workspace::repository::Repository;
 use std::collections::HashMap;
@@ -42,8 +43,6 @@ fn newer(a: &Record, b: &Record) -> bool {
     at(a) > at(b)
 }
 
-// Read by the briefing, relevance and the Inbox in the later tasks of the plan.
-#[allow(dead_code)]
 impl ApprovalIndex {
     pub fn from_records(runs: &[Record], activities: &[Record], flows: &[Automation]) -> Self {
         let sent_at: HashMap<&str, i64> = activities
@@ -111,11 +110,37 @@ impl ApprovalIndex {
         Ok(Self::from_records(&runs, &activities, &flows))
     }
 
+    // Read by the briefing and the Inbox in later tasks of the plan.
+    #[allow(dead_code)]
     pub fn latest(&self, flow: &str, key: &str) -> Option<&RunFacts> {
         self.latest.get(&(flow.to_string(), key.to_string()))
     }
 
+    /// The `moveTo` map of a round (`tracked::apply_messages`): every conversation whose
+    /// latest outcome run chose an outcome of its flow with `moveTo` set and had its reply
+    /// approved and sent, to that stage and the send time.
+    pub fn move_to(&self, flows: &[Automation]) -> MoveTo {
+        self.latest
+            .iter()
+            .filter_map(|((flow, key), f)| {
+                let at = f.reply_sent_at?;
+                let outcome = f.outcome_id.as_deref()?;
+                let stage = flows
+                    .iter()
+                    .find(|a| &a.id == flow)?
+                    .outcomes()
+                    .iter()
+                    .find(|o| o.id == outcome)?
+                    .move_to
+                    .clone()?;
+                Some((key.clone(), (stage, at)))
+            })
+            .collect()
+    }
+
     /// The earliest approved send of an outcome that approves the request.
+    // Read by the flag in a later task of the plan.
+    #[allow(dead_code)]
     pub fn approved_request_sent_at(&self, flow: &str, key: &str) -> Option<i64> {
         self.approved_request
             .get(&(flow.to_string(), key.to_string()))

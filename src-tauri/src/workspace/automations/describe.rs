@@ -82,6 +82,8 @@ struct BuiltOutcome {
     approves_request: bool,
     #[serde(default)]
     add_task: bool,
+    #[serde(default)]
+    move_to: Option<String>,
 }
 
 /// A slot the builder could not fill from the known lists: shown empty and highlighted in the
@@ -304,6 +306,15 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
                 approves_request,
                 // A task is completed by the tracked item: no Track step, no task.
                 add_task: (o.add_task || same.is_some_and(|s| s.add_task)) && tracks,
+                // Only a stage of the flow's Track step: no Track step, no move.
+                move_to: o
+                    .move_to
+                    .or_else(|| same.and_then(|s| s.move_to.clone()))
+                    .filter(|id| {
+                        a.track
+                            .as_ref()
+                            .is_some_and(|t| t.stages.iter().any(|s| &s.id == id))
+                    }),
             }
         })
         .collect();
@@ -1286,6 +1297,7 @@ mod tests {
                 mention: Some(Mention::default()),
                 approves_request: true,
                 add_task: true,
+                move_to: Some("s".into()),
                 ..Default::default()
             }],
             checks: vec![CheckRef {

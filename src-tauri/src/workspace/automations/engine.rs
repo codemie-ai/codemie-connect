@@ -53,6 +53,8 @@ fn track_round(
     batch: &EventBatch<'_>,
 ) -> Result<HashSet<String>> {
     let mut acks = HashSet::new();
+    // One read of the runs per round: no conversation loads its own (spec, AR-1).
+    let move_to = super::approval::ApprovalIndex::load(r, PERSONAL)?.move_to(flows);
     let mut items: std::collections::HashMap<String, TrackedItem> =
         tracked::list_tracked(r, conn, PERSONAL)
             .into_iter()
@@ -117,6 +119,7 @@ fn track_round(
                         &matched,
                         m,
                         batch.me_aliases,
+                        &move_to,
                     )?
                     else {
                         continue;
@@ -139,7 +142,8 @@ fn track_round(
         let Some(flow) = flows.iter().find(|f| f.id == item.automation_id) else {
             continue;
         };
-        if tracked::apply_messages(&mut item, flow, &mut msgs, batch.me_aliases) || opened {
+        if tracked::apply_messages(&mut item, flow, &mut msgs, batch.me_aliases, &move_to) || opened
+        {
             tracked::save_tracked_completing(r, conn, PERSONAL, &item, Some(flow))?;
         }
     }
@@ -2341,6 +2345,260 @@ mod engine_tests {
         assert_eq!(items(&core)[0].stage_id, "needs");
         let keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
         assert_eq!(keys, ["automation:auto-event:event:q2"]);
+    }
+
+    /// A budget flow whose Approve outcome approves the request and, once its reply is sent,
+    /// moves the item to "waiting-operator"; the operator's "budget set" closes it.
+    fn move_flow_json() -> Value {
+        let mut a = event_json();
+        a["deliver"] = json!({"today": true});
+        a["outcomes"] = json!([{"id": "approve", "name": "Approve", "when": "a budget request",
+            "replyInstruction": "Say yes.", "sendMode": "ask_approval",
+            "approvesRequest": true, "moveTo": "waiting-operator"}]);
+        a["track"] = json!({"stages": [
+            {"id": "needs", "label": "Needs you", "kind": "needs_us"},
+            {"id": "wait", "label": "Waiting", "kind": "waiting"},
+            {"id": "waiting-operator", "label": "Waiting for the operator", "kind": "waiting"},
+            {"id": "set", "label": "Set", "kind": "done"}],
+            "ourSide": [{"name": "Olga Operator", "address": "olga@epam.com"}],
+            "closingPhrases": ["budget set"]});
+        a
+    }
+    /// The approved Approve run of conversation `mail:<conv>`, stamped `replySentAt`.
+    fn put_approved_run(core: &Core, conv: &str, reply_sent_at: i64) {
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: format!("run-{conv}"),
+                kind: "automation_run".into(),
+                connection_id: None,
+                workspace_id: Some(PERSONAL.into()),
+                source: "automation".into(),
+                revision: "r1".into(),
+                updated_at: reply_sent_at,
+                data: json!({"automationId": "auto-event", "status": "ok",
+                    "startedAt": reply_sent_at - 60, "conversationKey": format!("mail:{conv}"),
+                    "outcomeId": "approve", "outcomeReason": "A budget request.",
+                    "approvalId": "ap-1", "replySentAt": reply_sent_at}),
+            })
+            .unwrap();
+    }
+    /// Saves the move flow and opens its item on a request in `conv` at `at`.
+    async fn opened_move_item(core: &Arc<Core>, conv: &str, at: i64) {
+        seed(core);
+        core.request(mutation(core, Operation::AutomationSave, move_flow_json()))
+            .await
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&in_conversation(fresh_mail("q1"), conv, at))
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        assert_eq!(items(core)[0].stage_id, "needs");
+    }
+
+    #[tokio::test]
+    async fn sync_round_move_to_after_approved_send() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        let t = now();
+        opened_move_item(&core, "c-x", t - 300).await;
+        put_approved_run(&core, "c-x", t - 100);
+        {
+            let mut r = core.repo().unwrap();
+            // Sent before the stamp: not the approved reply, so `onMyReply`.
+            r.put_record(&in_conversation(
+                mail("r0", "taylor@epam.com", true),
+                "c-x",
+                t - 150,
+            ))
+            .unwrap();
+        }
+        core.automations_after_sync().unwrap();
+        assert_eq!(items(&core)[0].stage_id, "wait");
+        core.repo()
+            .unwrap()
+            .put_record(&in_conversation(
+                mail("r1", "taylor@epam.com", true),
+                "c-x",
+                t - 90,
+            ))
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        assert_eq!(items(&core)[0].stage_id, "waiting-operator");
+        // Only the first own message at or after the stamp moves there.
+        core.repo()
+            .unwrap()
+            .put_record(&in_conversation(
+                mail("r2", "taylor@epam.com", true),
+                "c-x",
+                t - 60,
+            ))
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        assert_eq!(items(&core)[0].stage_id, "wait");
+    }
+
+    #[tokio::test]
+    async fn approved_reply_sent_just_before_stamp_write_still_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        let t = now();
+        opened_move_item(&core, "c-x", t - 300).await;
+        // `replySentAt` is taken before the dispatch; the stamp lands a few seconds after Graph
+        // gave the reply its sent time (t - 97), which is still at or after `replySentAt`.
+        put_approved_run(&core, "c-x", t - 100);
+        core.repo()
+            .unwrap()
+            .put_record(&in_conversation(
+                mail("r1", "taylor@epam.com", true),
+                "c-x",
+                t - 97,
+            ))
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        assert_eq!(items(&core)[0].stage_id, "waiting-operator");
+    }
+
+    #[tokio::test]
+    async fn sync_round_approved_and_closing_in_one_batch_both_orders() {
+        for closing_first in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let core = core(dir.path());
+            let t = now();
+            opened_move_item(&core, "c-x", t - 300).await;
+            put_approved_run(&core, "c-x", t - 100);
+            let reply = in_conversation(mail("r1", "taylor@epam.com", true), "c-x", t - 90);
+            let mut closing = in_conversation(mail("o1", "olga@epam.com", false), "c-x", t - 30);
+            closing.data["text"] = "Budget set, thanks".into();
+            let batch = if closing_first {
+                [closing, reply]
+            } else {
+                [reply, closing]
+            };
+            {
+                let mut r = core.repo().unwrap();
+                for m in &batch {
+                    r.put_record(m).unwrap();
+                }
+            }
+            core.automations_after_sync().unwrap();
+            let item = items(&core).remove(0);
+            assert_eq!(item.stage_id, "set", "closing first: {closing_first}");
+            // The flag's predicate: an approved send of an "approves a request" outcome
+            // went out before the item was done.
+            let index =
+                super::super::approval::ApprovalIndex::load(&core.repo().unwrap(), PERSONAL)
+                    .unwrap();
+            let sent = index.approved_request_sent_at("auto-event", "mail:c-x");
+            assert!(
+                sent.is_some_and(|s| item.done_at.is_some_and(|d| s <= d)),
+                "closing first: {closing_first}: {sent:?} {:?}",
+                item.done_at
+            );
+        }
+    }
+
+    /// What the window reads for an outcome with "after this reply, move to": the saved
+    /// budget flow. Regenerate with `UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixture`.
+    #[tokio::test]
+    async fn contract_fixture_matches_an_outcome_with_move_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        core.request(mutation(&core, Operation::AutomationSave, move_flow_json()))
+            .await
+            .unwrap();
+        let saved = core
+            .repo()
+            .unwrap()
+            .record("automation", "auto-event", None, Some(PERSONAL))
+            .unwrap();
+        assert_eq!(saved.data["outcomes"][0]["moveTo"], "waiting-operator");
+        let mut v = serde_json::to_value(&saved).unwrap();
+        v["revision"] = "rev-1".into();
+        v["updatedAt"] = 1_795_000_500.into();
+        crate::plugins::testkit::contract_fixture(
+            "automation-outcome-move.json",
+            &json!({"automation": v}),
+        );
+    }
+
+    /// Run by hand: `cargo test measure_tracking_pass_2000_runs -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn measure_tracking_pass_2000_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Repository::open(&dir.path().join("w.db")).unwrap();
+        let t = now();
+        let mut flows = Vec::new();
+        for f in 0..50 {
+            let mut a: Automation = serde_json::from_value(move_flow_json()).unwrap();
+            a.id = format!("flow-{f}");
+            r.put_record(&Record {
+                id: a.id.clone(),
+                kind: "automation".into(),
+                connection_id: None,
+                workspace_id: Some(PERSONAL.into()),
+                source: "local".into(),
+                revision: "r".into(),
+                updated_at: t,
+                data: serde_json::to_value(&a).unwrap(),
+            })
+            .unwrap();
+            let item = TrackedItem {
+                automation_id: a.id.clone(),
+                conversation_key: format!("mail:c-{f}"),
+                stage_id: "needs".into(),
+                last_message_at: t - 500,
+                last_source_id: format!("q-{f}"),
+                ..Default::default()
+            };
+            tracked::save_tracked(&mut r, "acct", PERSONAL, &item).unwrap();
+            flows.push(a);
+        }
+        for i in 0..2000 {
+            let f = i % 50;
+            r.put_record(&Record {
+                id: format!("run-{i}"),
+                kind: "automation_run".into(),
+                connection_id: None,
+                workspace_id: Some(PERSONAL.into()),
+                source: "automation".into(),
+                revision: "r".into(),
+                updated_at: t,
+                data: json!({"automationId": format!("flow-{f}"), "status": "ok",
+                    "startedAt": t - 400 + (i as i64 / 50), "conversationKey": format!("mail:c-{f}"),
+                    "outcomeId": "approve", "outcomeReason": "why", "approvalId": format!("ap-{i}"),
+                    "replySentAt": t - 300 + (i as i64 / 50)}),
+            })
+            .unwrap();
+        }
+        let msgs: Vec<MessageIn> = (0..50)
+            .map(|f| MessageIn {
+                id: format!("m-{f}"),
+                channel: "mail".into(),
+                is_mine: true,
+                at: t - 100,
+                conversation: format!("mail:c-{f}"),
+                text: "Approved.".into(),
+                ..MessageIn::default()
+            })
+            .collect();
+        let batch = EventBatch {
+            new_messages: &msgs,
+            ..EventBatch::default()
+        };
+        let started = std::time::Instant::now();
+        track_round(&mut r, "acct", &flows, &batch).unwrap();
+        let took = started.elapsed();
+        println!("tracking pass, 50 flows, 2000 runs: {took:?}");
+        let moved = tracked::list_tracked(&r, "acct", PERSONAL)
+            .into_iter()
+            .filter(|i| i.stage_id == "waiting-operator")
+            .count();
+        assert_eq!(moved, 50);
     }
 
     #[tokio::test]

@@ -595,6 +595,10 @@ pub struct Outcome {
     /// Choosing the outcome adds a task that follows the tracked conversation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub add_task: bool,
+    /// The Track stage the user's first own message at or after the approved reply's
+    /// `replySentAt` moves the item to, in place of `onMyReply` (`tracked::apply_messages`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_to: Option<String>,
 }
 
 impl Default for Trigger {
@@ -1572,6 +1576,18 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
                 };
                 if let Some(why) = why {
                     return Err(invalid_at(&format!("outcomes[{i}].sendMode"), why));
+                }
+            }
+            if let Some(stage) = &o.move_to {
+                let why = match &a.track {
+                    None => Some("Moving the item needs the Track step.".to_string()),
+                    Some(t) if !t.stages.iter().any(|s| &s.id == stage) => Some(format!(
+                        "\"{stage}\" is not a stage of this flow's Track step."
+                    )),
+                    Some(_) => None,
+                };
+                if let Some(why) = why {
+                    return Err(invalid_at(&format!("outcomes[{i}].moveTo"), why));
                 }
             }
             if o.add_task && a.track.is_none() {
@@ -3552,6 +3568,29 @@ mod tests {
         assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].addTask"));
         a.track = Some(track());
         assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn move_to_unknown_stage_names_field() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.track = Some(track());
+        a.outcomes = vec![Outcome {
+            move_to: Some("gone".into()),
+            ..outcome("o1", "ask_approval", None)
+        }];
+        assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].moveTo"));
+        a.outcomes[0].move_to = Some("waiting".into());
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn move_to_without_track_names_field() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![Outcome {
+            move_to: Some("waiting".into()),
+            ..outcome("o1", "ask_approval", None)
+        }];
+        assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].moveTo"));
     }
 
     #[test]
@@ -5706,22 +5745,22 @@ mod tests {
         let mut t = track();
         t.stages.insert(1, stage("also-needs", StageKind::NeedsUs));
         t.stages.push(stage("waiting-2", StageKind::Waiting));
-        assert_eq!(t.target(TrackEvent::Theirs).id, "needs");
-        assert_eq!(t.target(TrackEvent::Mine).id, "waiting");
-        assert_eq!(t.target(TrackEvent::OurSide).id, "set");
-        assert_eq!(t.target(TrackEvent::Closing).id, "set");
+        assert_eq!(t.target(TrackEvent::Theirs, None).id, "needs");
+        assert_eq!(t.target(TrackEvent::Mine, None).id, "waiting");
+        assert_eq!(t.target(TrackEvent::OurSide, None).id, "set");
+        assert_eq!(t.target(TrackEvent::Closing, None).id, "set");
         t.on_their_reply = Some("also-needs".into());
         t.on_my_reply = Some("waiting-2".into());
         t.on_our_side_reply = Some("set".into());
         t.on_closing_phrase = Some("waiting".into());
-        assert_eq!(t.target(TrackEvent::Theirs).id, "also-needs");
-        assert_eq!(t.target(TrackEvent::Mine).id, "waiting-2");
-        assert_eq!(t.target(TrackEvent::OurSide).id, "set");
-        assert_eq!(t.target(TrackEvent::Closing).id, "waiting");
+        assert_eq!(t.target(TrackEvent::Theirs, None).id, "also-needs");
+        assert_eq!(t.target(TrackEvent::Mine, None).id, "waiting-2");
+        assert_eq!(t.target(TrackEvent::OurSide, None).id, "set");
+        assert_eq!(t.target(TrackEvent::Closing, None).id, "waiting");
         // No waiting stage: my reply settles on the first done stage.
         let mut no_wait = track();
         no_wait.stages.retain(|s| s.kind != StageKind::Waiting);
-        assert_eq!(no_wait.target(TrackEvent::Mine).id, "set");
+        assert_eq!(no_wait.target(TrackEvent::Mine, None).id, "set");
     }
 
     /// `tracked_mail` with a prompt and outcomes, matching mail from example.test.

@@ -105,9 +105,15 @@ impl Track {
     /// always has a needs-us and a done stage. Unset: their reply and an acknowledgement go to
     /// the first needs-us stage, my reply to the first waiting stage (the first done stage when
     /// there is none), an our-side reply and a closing phrase to the first done stage. A mention
-    /// always goes to the first needs-us stage, whatever `onTheirReply` names.
-    pub fn target(&self, event: Event) -> &Stage {
+    /// always goes to the first needs-us stage, whatever `onTheirReply` names. `over` (an
+    /// outcome's `moveTo`) replaces `onMyReply` for my reply only, when it names a stage.
+    pub fn target(&self, event: Event, over: Option<&str>) -> &Stage {
         use StageKind::*;
+        if event == Event::Mine {
+            if let Some(s) = over.and_then(|id| self.stages.iter().find(|s| s.id == id)) {
+                return s;
+            }
+        }
         let (set, prefer): (&Option<String>, &[StageKind]) = match event {
             Event::Theirs | Event::Ack => (&self.on_their_reply, &[NeedsUs]),
             Event::Mention => (&None, &[NeedsUs]),
@@ -350,6 +356,7 @@ pub(super) fn open_tracked_replaying(
     flows: &[&Automation],
     source: &MessageIn,
     aliases: &[String],
+    move_to: &MoveTo,
 ) -> Result<Option<TrackedItem>> {
     let key = if source.conversation.is_empty() {
         source.id.as_str()
@@ -380,7 +387,7 @@ pub(super) fn open_tracked_replaying(
     };
     let flow = flows.iter().copied().find(|f| f.id == item.automation_id);
     if let Some(f) = flow {
-        apply_messages(&mut item, f, &mut later, aliases);
+        apply_messages(&mut item, f, &mut later, aliases, move_to);
     }
     save_tracked_completing(repo, conn, ws, &item, flow)?;
     Ok(Some(item))
@@ -409,19 +416,31 @@ fn note_needs_us(item: &mut TrackedItem, track: &Track, was: Option<StageKind>, 
     }
 }
 
+/// Conversation key to (`moveTo` stage, `replySentAt`), built once per round from the
+/// [`ApprovalIndex`](super::approval::ApprovalIndex) (`ApprovalIndex::move_to`).
+pub type MoveTo = std::collections::HashMap<String, (String, i64)>;
+
 /// Applies a round's messages of one conversation to its item, in `(at, id)` order. A message
 /// older than the item's latest, or the one it already holds, moves nothing. An
 /// acknowledgement only advances the latest message. Returns whether the item changed.
+///
+/// `move_to` maps a conversation key to an outcome's `moveTo` stage and the approved reply's
+/// `replySentAt` (`MoveTo`): the user's first own message at or after that time takes the stage
+/// in place of `onMyReply`; an item whose latest message is already that late has had it.
 pub fn apply_messages(
     item: &mut TrackedItem,
     flow: &Automation,
     msgs: &mut [MessageIn],
     aliases: &[String],
+    move_to: &MoveTo,
 ) -> bool {
     let Some(track) = &flow.track else {
         return false;
     };
     msgs.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
+    let mut pending_move = move_to
+        .get(&item.conversation_key)
+        .filter(|(_, at)| item.last_message_at < *at);
     let mut changed = false;
     for m in msgs.iter() {
         if m.at < item.last_message_at || m.id == item.last_source_id {
@@ -438,7 +457,14 @@ pub fn apply_messages(
         if event != Event::Ack {
             let was = shown_kind(item, track);
             let was_done = was == Some(StageKind::Done);
-            let target = track.target(event);
+            let over = match pending_move {
+                Some((stage, at)) if event == Event::Mine && m.at >= *at => {
+                    pending_move = None;
+                    Some(stage.as_str())
+                }
+                _ => None,
+            };
+            let target = track.target(event, over);
             if kind_of(track, &item.stage_id) != Some(target.kind) {
                 item.stage_since = m.at;
             }
@@ -586,7 +612,7 @@ pub fn reconcile_for_flow(repo: &mut Repository, flow: &Automation, now: i64) ->
         let was = shown_kind(&item, track);
         let mut changed = false;
         if kind_of(track, &item.stage_id).is_none() {
-            item.stage_id = track.target(Event::Theirs).id.clone();
+            item.stage_id = track.target(Event::Theirs, None).id.clone();
             item.stage_since = now;
             changed = true;
         }
@@ -1113,7 +1139,7 @@ mod tests {
                 .is_none()
         );
         let mut ms = vec![msg("m2", "me@y.test", "on it", 200, true)];
-        assert!(apply_messages(&mut it, &f, &mut ms, &[]));
+        assert!(apply_messages(&mut it, &f, &mut ms, &[], &MoveTo::new()));
         save_tracked(&mut r, "acct", "personal", &it).unwrap();
         let all = list_tracked(&r, "acct", "personal");
         assert_eq!(all.len(), 1);
@@ -1194,7 +1220,7 @@ mod tests {
             msg("old", "me@y.test", "earlier", 50, true),
             msg("m1", "me@y.test", "same id", 100, true),
         ];
-        assert!(!apply_messages(&mut it, &f, &mut ms, &[]));
+        assert!(!apply_messages(&mut it, &f, &mut ms, &[], &MoveTo::new()));
         assert_eq!(it, before);
     }
 
@@ -1213,13 +1239,25 @@ mod tests {
                 msg("m2", "me@y.test", "reply", 200, true),
             ]
         };
-        assert!(apply_messages(&mut it, &f, &mut round(), &[]));
+        assert!(apply_messages(
+            &mut it,
+            &f,
+            &mut round(),
+            &[],
+            &MoveTo::new()
+        ));
         let after = it.clone();
         assert_eq!(
             (after.stage_id.as_str(), after.last_source_id.as_str()),
             ("n", "m3")
         );
-        assert!(!apply_messages(&mut it, &f, &mut round(), &[]));
+        assert!(!apply_messages(
+            &mut it,
+            &f,
+            &mut round(),
+            &[],
+            &MoveTo::new()
+        ));
         assert_eq!(it, after);
     }
 
@@ -1235,7 +1273,7 @@ mod tests {
             ..TrackedItem::default()
         };
         let mut ms = vec![msg("m2", "x@y.test", "thanks!", 200, false)];
-        apply_messages(&mut it, &f, &mut ms, &[]);
+        apply_messages(&mut it, &f, &mut ms, &[], &MoveTo::new());
         assert_eq!(it.manual_stage_id.as_deref(), Some("d"));
         assert_eq!(it.last_message_at, 200);
         let mut ms = vec![msg(
@@ -1245,7 +1283,7 @@ mod tests {
             300,
             false,
         )];
-        apply_messages(&mut it, &f, &mut ms, &[]);
+        apply_messages(&mut it, &f, &mut ms, &[], &MoveTo::new());
         assert_eq!(it.manual_stage_id, None);
         assert_eq!(it.stage_id, "n");
     }
@@ -1265,6 +1303,7 @@ mod tests {
             &f,
             &mut [msg("m2", "me@y.test", "reply", 200, true)],
             &[],
+            &MoveTo::new(),
         );
         assert_eq!((it.stage_id.as_str(), it.stage_since), ("w", 200));
         // a second waiting stage target is the same kind: since stays
@@ -1275,6 +1314,7 @@ mod tests {
             &f2,
             &mut [msg("m3", "me@y.test", "again", 300, true)],
             &[],
+            &MoveTo::new(),
         );
         assert_eq!((it.stage_id.as_str(), it.stage_since), ("w2", 200));
         // an acknowledgement leaves stage and since alone
@@ -1283,6 +1323,7 @@ mod tests {
             &f,
             &mut [msg("m4", "x@y.test", "ok", 400, false)],
             &[],
+            &MoveTo::new(),
         );
         assert_eq!((it.stage_id.as_str(), it.stage_since), ("w2", 200));
         apply_messages(
@@ -1290,6 +1331,7 @@ mod tests {
             &f,
             &mut [msg("m5", "x@y.test", "but what about this", 500, false)],
             &[],
+            &MoveTo::new(),
         );
         assert_eq!((it.stage_id.as_str(), it.stage_since), ("n", 500));
     }
@@ -1308,6 +1350,7 @@ mod tests {
             &f,
             &mut [msg("m2", "me@y.test", "budget set, all good", 200, true)],
             &[],
+            &MoveTo::new(),
         );
         assert_eq!((it.stage_id.as_str(), it.done_at), ("d", Some(200)));
         apply_messages(
@@ -1315,6 +1358,7 @@ mod tests {
             &f,
             &mut [msg("m3", "me@y.test", "budget set indeed", 250, true)],
             &[],
+            &MoveTo::new(),
         );
         assert_eq!(it.done_at, Some(200));
         apply_messages(
@@ -1322,6 +1366,7 @@ mod tests {
             &f,
             &mut [msg("m4", "x@y.test", "wait, a new request", 300, false)],
             &[],
+            &MoveTo::new(),
         );
         assert_eq!((it.stage_id.as_str(), it.done_at), ("n", None));
     }
@@ -1397,6 +1442,7 @@ mod tests {
             &f,
             &mut [msg("m2", "x@y.test", "any news on this?", T0 + 600, false)],
             &[],
+            &MoveTo::new(),
         );
         assert_eq!(it.needs_us_since, Some(T0));
         assert_eq!(clock_start(&it, Some(&f), T0 + 700), Some(T0));
@@ -1439,6 +1485,7 @@ mod tests {
                 false,
             )],
             &[],
+            &MoveTo::new(),
         );
         assert_eq!(it.needs_us_since, Some(T0 + 300));
         let ws = WorkingHours::default();
@@ -1536,7 +1583,7 @@ mod tests {
             Event::Mention
         );
         // The stage it lands in is the first needs-us stage.
-        assert_eq!(mention_track().target(Event::Mention).id, "n");
+        assert_eq!(mention_track().target(Event::Mention, None).id, "n");
     }
 
     #[test]
@@ -1588,7 +1635,8 @@ mod tests {
                 T0 + 100,
                 false
             ))],
-            &[]
+            &[],
+            &MoveTo::new()
         ));
         assert_eq!(it.stage_id, "n");
         assert_eq!(it.needs_us_since, Some(T0));
@@ -1609,6 +1657,7 @@ mod tests {
                 false,
             ))],
             &[],
+            &MoveTo::new(),
         );
         assert_eq!(
             (done.stage_id.as_str(), done.needs_us_since),
@@ -1633,6 +1682,7 @@ mod tests {
                 false,
             ))],
             &[],
+            &MoveTo::new(),
         );
         assert_eq!(
             it.stage_id, "d",
@@ -1643,13 +1693,47 @@ mod tests {
     }
 
     #[test]
+    fn target_uses_override_only_for_my_reply() {
+        let f = flow("f1", "Budget");
+        let t = f.track.as_ref().unwrap();
+        assert_eq!(t.target(Event::Mine, None).id, "w");
+        assert_eq!(t.target(Event::Mine, Some("w2")).id, "w2");
+        // Every other event keeps its own rule; an unknown stage falls back to the rule.
+        assert_eq!(t.target(Event::Theirs, Some("w2")).id, "n");
+        assert_eq!(t.target(Event::Closing, Some("w2")).id, "d");
+        assert_eq!(t.target(Event::OurSide, Some("w2")).id, "d");
+        assert_eq!(t.target(Event::Mine, Some("gone")).id, "w");
+    }
+
+    #[test]
+    fn move_to_applies_to_first_own_message_at_or_after_stamp() {
+        let f = flow("f1", "Budget");
+        let mut it = TrackedItem {
+            conversation_key: "k1".into(),
+            ..item()
+        };
+        let move_to: std::collections::HashMap<String, (String, i64)> =
+            [("k1".to_string(), ("w2".to_string(), 300))].into();
+        let mut ms = vec![
+            msg("m-before", "me@y.test", "on it", 250, true),
+            msg("m-reply", "me@y.test", "approved", 300, true),
+        ];
+        apply_messages(&mut it, &f, &mut ms, &[], &move_to);
+        assert_eq!(it.stage_id, "w2");
+        // Only the first: a later own message follows `onMyReply` again.
+        let mut later = vec![msg("m-later", "me@y.test", "one more thing", 400, true)];
+        apply_messages(&mut it, &f, &mut later, &[], &move_to);
+        assert_eq!(it.stage_id, "w");
+    }
+
+    #[test]
     fn mention_needs_us_whatever_on_their_reply() {
         let t = Track {
             on_their_reply: Some("d".into()),
             ..mention_track()
         };
-        assert_eq!(t.target(Event::Theirs).id, "d");
-        assert_eq!(t.target(Event::Mention).id, "n");
+        assert_eq!(t.target(Event::Theirs, None).id, "d");
+        assert_eq!(t.target(Event::Mention, None).id, "n");
     }
 
     #[test]
@@ -1781,9 +1865,17 @@ mod tests {
         let source =
             MessageIn::from_record(&r.record("message", "m1", Some("acct"), None).unwrap());
         let f = flow("f1", "Budget");
-        let it = open_tracked_replaying(&mut r, "acct", "personal", &[&f], &source, &[])
-            .unwrap()
-            .unwrap();
+        let it = open_tracked_replaying(
+            &mut r,
+            "acct",
+            "personal",
+            &[&f],
+            &source,
+            &[],
+            &MoveTo::new(),
+        )
+        .unwrap()
+        .unwrap();
         // My later reply moved the item on: it opens waiting, not needing us.
         assert_eq!(
             (
@@ -1801,11 +1893,17 @@ mod tests {
         assert_eq!(list_tracked(&r, "acct", "personal"), vec![it.clone()]);
         // Owned already: a second flow opens nothing and nothing changes.
         let other = flow("f2", "Other");
-        assert!(
-            open_tracked_replaying(&mut r, "acct", "personal", &[&other], &source, &[])
-                .unwrap()
-                .is_none()
-        );
+        assert!(open_tracked_replaying(
+            &mut r,
+            "acct",
+            "personal",
+            &[&other],
+            &source,
+            &[],
+            &MoveTo::new()
+        )
+        .unwrap()
+        .is_none());
         assert_eq!(list_tracked(&r, "acct", "personal"), vec![it]);
         std::fs::remove_dir_all(dir).ok();
     }

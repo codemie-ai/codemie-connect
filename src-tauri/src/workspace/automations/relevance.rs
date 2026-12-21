@@ -338,12 +338,15 @@ pub(super) fn track_needs_answer(
         return Ok(0);
     }
     let mut opened = 0;
+    let move_to = super::approval::ApprovalIndex::load(repo, ws)?.move_to(std::slice::from_ref(a));
     for k in kept.iter().filter(|k| k.needs_answer) {
         let Some(post) = posts.iter().find(|p| p.source_key() == k.source_key) else {
             continue;
         };
         let source = tracked_source(repo, conn, post);
-        if tracked::open_tracked_replaying(repo, conn, ws, &[a], &source, aliases)?.is_some() {
+        if tracked::open_tracked_replaying(repo, conn, ws, &[a], &source, aliases, &move_to)?
+            .is_some()
+        {
             opened += 1;
         }
     }
