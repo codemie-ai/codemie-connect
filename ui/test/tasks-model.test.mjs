@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  taskStatus, isMine, meOf, filterTasks, sortTasks, orderBetween, dueInfo, splitDone, COLUMNS, columnName, laneCounts, quoteTime, quickDates, DEFAULT_FILTERS, previewTaskSave, previewTaskDelete,
+  taskStatus, isMine, meOf, filterTasks, isDueTodayOrOverdue, sortTasks, orderBetween, dueInfo, splitDone, COLUMNS, columnName, laneCounts, quoteTime, quickDates, DEFAULT_FILTERS, previewTaskSave, previewTaskDelete,
   isArchived, archivedTasks, archiveGroups, newTasksView, tasksOf, providerInUse,
 } from '../workspace/tasks-model.js';
 import { formatDate, dateFromKey } from '../workspace/format.js';
@@ -270,4 +270,12 @@ test('the_archive_holds_connects_own_tasks_only_never_the_providers', () => {
   });
   s.settings = { meetings: { doneDays: 14 } };
   assert.deepEqual(archivedTasks(s, NOW).map(r => r.id), ['c-old']);
+});
+
+test('Due "today" keeps open tasks due today or overdue, as the menu bar counts them', () => {
+  const fixture = JSON.parse(readFileSync(new URL('./fixtures/tasks-due-today.json', import.meta.url)));
+  const records = fixture.tasks.map(data => ({ id: data.id, kind: 'task', data }));
+  assert.deepEqual(records.filter(r => isDueTodayOrOverdue(r, fixture.today)).map(r => r.id), fixture.expectedIds);
+  const now = Date.parse(`${fixture.today}T12:00:00Z`);
+  assert.deepEqual(filterTasks(records, { ...DEFAULT_FILTERS, due: 'today' }, {}, now, { zone: 'UTC' }).map(r => r.id), fixture.expectedIds);
 });

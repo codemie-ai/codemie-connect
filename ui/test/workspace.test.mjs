@@ -19,7 +19,7 @@ import { normalizeDock, resizePair, swapPanes } from '../workspace/dock-model.js
 import { attachDock } from '../workspace/dock-controller.js';
 import { settings, jobLabel } from '../workspace/view-settings.js';
 import { renderShell, NAV } from '../workspace/shell.js';
-import { bootWorkspace, notificationWorkspaceToSelect } from '../workspace/boot.js';
+import { applyOpenTarget, bootWorkspace, notificationWorkspaceToSelect } from '../workspace/boot.js';
 import { controlSelector, soleMatch } from '../workspace/ui.js';
 import { tasksPage } from '../workspace/view-tasks.js';
 import { saveTask, providerUndo } from '../workspace/tasks-controller.js';
@@ -1493,6 +1493,29 @@ test('boot_does_nothing_when_personal_is_active', async () => {
   assert.deepEqual(calls, []);
 });
 
+test('a tray row opens its Inbox lane or the Tasks Due filter', () => {
+  const st = () => ({ lane: 'fyi', selectedMessage: 'm-1', tasks: newTasksView() });
+  let state = st();
+  assert.equal(applyOpenTarget(state, { route: 'inbox', lane: 'reply' }), 'inbox');
+  assert.equal(state.lane, 'reply');
+  state = st();
+  assert.equal(applyOpenTarget(state, { route: 'inbox', lane: 'critical' }), 'inbox');
+  assert.equal(state.lane, 'critical');
+  // Without a lane (the count is Unknown) or with one it doesn't know: the Inbox as it was.
+  for (const payload of [{ route: 'inbox' }, { route: 'inbox', lane: 'fyi' }]) {
+    state = st();
+    assert.equal(applyOpenTarget(state, payload), 'inbox');
+    assert.equal(state.lane, 'fyi', JSON.stringify(payload));
+  }
+  state = st();
+  assert.equal(applyOpenTarget(state, { route: 'tasks', due: 'today' }), 'tasks');
+  assert.equal(state.tasks.filters.due, 'today');
+  state = st();
+  assert.equal(applyOpenTarget(state, { route: 'tasks' }), 'tasks', "the daily reminder's tasks");
+  assert.equal(state.tasks.filters.due, 'any');
+  assert.equal(applyOpenTarget(st(), { itemId: 'm-1' }), null);
+});
+
 test('notifications never navigate into a hidden workspace', () => {
   assert.equal(notificationWorkspaceToSelect({ workspaceId: 'atlas' }, 'personal'), null);
   assert.equal(notificationWorkspaceToSelect({ workspaceId: 'atlas' }, 'atlas'), null);
@@ -1542,6 +1565,13 @@ const tasksSnapshot = () => withTasks(buildSnapshot(TASKS_NOW, { photo: false, z
 const tasksCtx = (view = {}) => ({ state: { tasks: { ...newTasksView(), ...view } }, now: TASKS_NOW, banners: '' });
 /** The markup of one card, from its article to the next one. */
 const cardOf = (html, id) => html.match(new RegExp(`<article[^>]*data-task="${id}"[^]*?</article>`))?.[0] || '';
+
+test('the Tasks Due filter offers "Due today or overdue"', () => {
+  const s = withTasks(buildSnapshot(Date.now(), { photo: false }));
+  const html = tasksPage(s, tasksCtx());
+  assert.match(html, /data-filter="due"[^]*?<option value="today"[^>]*>Due today or overdue<\/option>/);
+  assert.match(tasksPage(s, tasksCtx({ filters: { who: 'all', person: '', meeting: '', due: 'today', q: '' } })), /<option value="today" selected>Due today or overdue<\/option>/);
+});
 
 test('tasks board renders five columns, review cards with Accept/Dismiss, overdue in red', () => {
   const s = tasksSnapshot();

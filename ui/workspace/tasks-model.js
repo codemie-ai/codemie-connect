@@ -301,13 +301,22 @@ export function archiveGroups(records, zone) {
   return [...groups.values()].sort((a, b) => b.key.localeCompare(a.key));
 }
 
+/** Whether a task is open (To do, In progress, Waiting) and due on or before `today` (a day key),
+ *  as the menu bar's "Tasks due today or overdue" counts it (`menu_bar::due_today_or_overdue`,
+ *  kept equal by ui/test/fixtures/tasks-due-today.json). */
+export function isDueTodayOrOverdue(task, today) {
+  const due = String(bodyOf(task).due || '');
+  return ['todo', 'doing', 'waiting'].includes(taskStatus(task)) && DATE.test(due) && due <= today;
+}
+
 /** The end of this week (Sunday) as a day key. */
 const weekEnd = today => addDaysToKey(today, (7 - dateFromKey(today).getDay()) % 7);
 
 /**
  * The tasks on the board (dismissed ones never are) that match the filters: `who` (`all`, `me`,
  * `others`, `nobody`), `person` (an owner key), `meeting` (a meeting id), `due` (`any`,
- * `overdue`, `week` (until Sunday, overdue included), `none`) and `q` (the task, its notes and
+ * `overdue`, `today` (open and due today or overdue), `week` (until Sunday, overdue included),
+ * `none`) and `q` (the task, its notes and
  * quote, its owner's name and its meeting's title via `meetingTitle(id)`).
  */
 export function filterTasks(records, filters = DEFAULT_FILTERS, me, now = Date.now(), { zone, meetingTitle = () => '' } = {}) {
@@ -328,6 +337,7 @@ export function filterTasks(records, filters = DEFAULT_FILTERS, me, now = Date.n
     if (f.meeting && d.meetingId !== f.meeting) return false;
     const due = DATE.test(String(d.due || '')) ? d.due : null;
     if (f.due === 'overdue' && !overdue(r, now, zone)) return false;
+    if (f.due === 'today' && !isDueTodayOrOverdue(r, today)) return false;
     if (f.due === 'week' && (!due || due > end)) return false;
     if (f.due === 'none' && due) return false;
     if (q) {

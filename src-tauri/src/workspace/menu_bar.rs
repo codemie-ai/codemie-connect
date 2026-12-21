@@ -8,7 +8,7 @@ use super::{inbox, poisoned, Core};
 use crate::recording::tray::{item, recorder_rows, Item, TrayState};
 use crate::recording::RecorderState;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// The id the tray icon is built with (`setup_tray`), so the recount can find it.
 pub const TRAY_ID: &str = "main";
@@ -234,6 +234,36 @@ pub fn tray_menu(rows: &CountRows, rec: &TrayState) -> Vec<Item> {
     items
 }
 
+/// The window's open target for the tray row `id` (`workspace:notification-open`): Inbox on
+/// Critical or Needs reply, the header row on Critical while it has unseen items (no lane while
+/// the count is Unknown), or Tasks with the Due filter "today". `None` for any other id.
+pub fn tray_open_payload(id: &str, split: Option<inbox::Attention>) -> Option<Value> {
+    let inbox = |lane: &str| json!({"route": "inbox", "lane": lane});
+    Some(match id {
+        "inbox:critical" => inbox("critical"),
+        "inbox:reply" => inbox("reply"),
+        "inbox:open" => match split {
+            Some(a) if a.critical > 0 => inbox("critical"),
+            Some(_) => inbox("reply"),
+            None => json!({"route": "inbox"}),
+        },
+        "tasks:due" => json!({"route": "tasks", "due": "today"}),
+        _ => return None,
+    })
+}
+
+/// Open tasks due on or before `today` ("YYYY-MM-DD"), as the Tasks Due filter "today"
+/// (`isDueTodayOrOverdue`, ui/workspace/tasks-model.js) keeps them; kept equal by
+/// `ui/test/fixtures/tasks-due-today.json`.
+pub fn due_today_or_overdue(tasks: &[Value], today: &str) -> u32 {
+    tasks
+        .iter()
+        .filter(|t| {
+            crate::workspace::tasks::is_open(t) && t["due"].as_str().is_some_and(|d| d <= today)
+        })
+        .count() as u32
+}
+
 impl Core {
     /// What the tray menu's count rows show now. Settings are read first and the repository
     /// released; the counts come from the `menu_bar` mutex alone.
@@ -336,14 +366,7 @@ impl Core {
             .with_timezone(&zone)
             .format("%Y-%m-%d")
             .to_string();
-        let due = tasks
-            .iter()
-            .filter(|t| {
-                crate::workspace::tasks::is_open(t)
-                    && t["due"].as_str().is_some_and(|d| d <= today.as_str())
-            })
-            .count();
-        Ok(Count::Known(due as u32))
+        Ok(Count::Known(due_today_or_overdue(&tasks, &today)))
     }
 
     /// The tray text for the current counts and the menu bar settings.
@@ -839,6 +862,67 @@ mod tests {
             );
             assert_ne!(a, rows(settings(true, &[]), None, Count::Known(3)));
         }
+    }
+
+    #[test]
+    fn tray_open_payload_names_the_lane_or_the_due_filter() {
+        let a = Some(split(2, 3));
+        assert_eq!(
+            tray_open_payload("inbox:critical", a),
+            Some(json!({"route": "inbox", "lane": "critical"}))
+        );
+        assert_eq!(
+            tray_open_payload("inbox:reply", a),
+            Some(json!({"route": "inbox", "lane": "reply"}))
+        );
+        assert_eq!(
+            tray_open_payload("inbox:open", a),
+            Some(json!({"route": "inbox", "lane": "critical"})),
+            "Critical while it has unseen items"
+        );
+        assert_eq!(
+            tray_open_payload("inbox:open", Some(split(0, 3))),
+            Some(json!({"route": "inbox", "lane": "reply"}))
+        );
+        assert_eq!(
+            tray_open_payload("inbox:open", None),
+            Some(json!({"route": "inbox"})),
+            "Unknown: the Inbox, no lane"
+        );
+        assert_eq!(
+            tray_open_payload("tasks:due", None),
+            Some(json!({"route": "tasks", "due": "today"}))
+        );
+        for other in ["show", "quit", "rec:stop", "inbox:", "tasks:other"] {
+            assert_eq!(tray_open_payload(other, a), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn due_today_or_overdue_matches_the_shared_fixture() {
+        let doc: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ui/test/fixtures/tasks-due-today.json"
+        )))
+        .unwrap();
+        let tasks = doc["tasks"].as_array().unwrap();
+        let today = doc["today"].as_str().unwrap();
+        assert_eq!(
+            due_today_or_overdue(tasks, today),
+            doc["expectedIds"].as_array().unwrap().len() as u32
+        );
+        let each: Vec<&str> = tasks
+            .iter()
+            .filter(|t| due_today_or_overdue(std::slice::from_ref(*t), today) == 1)
+            .map(|t| t["id"].as_str().unwrap())
+            .collect();
+        let want: Vec<&str> = doc["expectedIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(each, want);
     }
 
     const ACCT: &str = "acct-menu-bar";

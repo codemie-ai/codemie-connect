@@ -48,7 +48,7 @@ import { Terminal } from '../vendor/xterm.mjs';
 import { FitAddon } from '../vendor/addon-fit.mjs';
 import { nextAiSettings, withCodemieSignIn, LOGIN_STEPS } from './settings-ai.js';
 import { chooserBody, CHOOSER_TITLE } from './ai-chooser.js';
-import { bootWorkspace, notificationWorkspaceToSelect } from './boot.js';
+import { applyOpenTarget, bootWorkspace, notificationWorkspaceToSelect } from './boot.js';
 import { recoveryPage, firstReport, USE_DEFAULT_WARNING } from './recovery.js';
 import { formatBytes, removeOldBody, useDefaultBody } from './settings-storage.js';
 import { createVoiceController, newVoiceState, voiceBanner } from './settings-voice.js';
@@ -3359,8 +3359,9 @@ async function openNotification(payload) {
   }
   // Notes made by themselves (and anything else about a meeting): the meeting.
   if (payload.meetingId) return meetingsUi.open(payload.meetingId, 'notes');
-  // Tasks due today.
-  if (payload.route === 'tasks') return route('tasks');
+  // Tasks due today, and the menu bar's count rows: an Inbox lane or the Tasks Due filter.
+  const target = applyOpenTarget(state, payload);
+  if (target) return route(target);
   // A new version of Connect or the CLI: Inbox → Decisions.
   if (payload.route === 'decisions') {
     Object.assign(state, { lane: 'decisions', selectedMessage: null });

@@ -3413,6 +3413,19 @@ fn tray_menu_event(app: &tauri::AppHandle, id: &str) {
         show_main(app);
         return;
     }
+    // A count row: the window opens its Inbox lane or Tasks filter. The split comes from the
+    // `menu_bar` mutex alone.
+    if id.starts_with("inbox:") || id.starts_with("tasks:") {
+        let split = app
+            .try_state::<WorkspaceState>()
+            .and_then(|s| s.core.clone())
+            .and_then(|core| core.menu_bar.lock().ok().and_then(|s| s.split()));
+        if let Some(payload) = menu_bar::tray_open_payload(id, split) {
+            show_main(app);
+            let _ = app.emit("workspace:notification-open", payload);
+        }
+        return;
+    }
     let (app, item) = (app.clone(), id.to_string());
     let spawned = std::thread::Builder::new()
         .name("tray-action".into())
