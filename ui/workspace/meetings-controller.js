@@ -12,7 +12,7 @@ import { DEFAULT_FILTERS } from './tasks-model.js';
 import { quoted, saveTask } from './tasks-controller.js';
 import { formatDate, formatTime } from './format.js';
 import {
-  TABS, callOfMeeting, catchUpLine, failedNotesJob, isHidden, laneFor, pickerGroups, lineAt, listModel, listOrder, meetingItems, meetingTasks, parseGlossary, quoteLine, readHidden, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf, viewLines,
+  TABS, callOfMeeting, catchUpLine, failedNotesJob, isHidden, laneFor, pickerGroups, lineAt, listModel, listOrder, firstPick, meetingItems, meetingTasks, parseGlossary, quoteLine, readHidden, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf, viewLines,
 } from './meetings-model.js';
 import { paneOf } from './dock-model.js';
 import { importBody, makeNotesBody } from './view-meetings.js';
@@ -271,7 +271,7 @@ export function createMeetingsController({
     const s = snap();
     const all = meetingItems(s, now());
     if (v().selected && all.some(m => m.id === v().selected)) return v().selected;
-    v().selected = order()[0] || null;
+    v().selected = firstPick(model(), v());
     return v().selected;
   }
 
@@ -1213,6 +1213,10 @@ export function createMeetingsController({
         const shown = el.dataset.name || (/^@\d+$/.test(voice) ? `Speaker ${voice.slice(1)}` : voice);
         return toast(`${shown} is ${name}`, 'success');
       }
+      case 'meeting-transcript-whole':
+        // A long transcript drawn whole, or again as the person scrolls.
+        view.trWhole = view.trWhole === id ? '' : id;
+        return render();
       case 'meeting-speaker-filter':
         // A speaker picked from the "+N" list closes the list as they join the row.
         el.closest?.('details.ws-menu')?.removeAttribute('open');

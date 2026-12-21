@@ -60,7 +60,9 @@ import { createPluginsController } from './settings-plugins.js';
 import { createRecordingController } from './recording-settings-controller.js';
 import { clockOf, recorderView } from './recorder-model.js';
 import { popLines, chooseBody, CHOOSE_TITLE } from './view-recorder.js';
-import { liveScroll } from './live-scroll.js';
+import { holdAt, liveScroll } from './live-scroll.js';
+import { transcriptWindows } from './transcript-window.js';
+import { morphChildren } from './morph.js';
 import { liveRows } from './view-meeting-sources.js';
 import { modelProgress, progressText, setupSheet } from './view-recording-setup.js';
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
@@ -339,11 +341,6 @@ const updatesNow = () => updateItems(state.updates, codemieService.state, Date.n
 // The update items the last render drew (`updatesSignature`); null before the first.
 let drawnUpdates = null;
 
-function shell() {
-  root.dataset.route = state.route;
-  root.innerHTML = shellMarkup();
-}
-
 function banners(s) {
   const out = [];
   const conn = connectionState(s, auth());
@@ -364,10 +361,12 @@ function banners(s) {
 
 // The live lines of a recording meeting stay at their newest line unless the person scrolled up.
 const liveBoxes = liveScroll();
+const transcripts = transcriptWindows();
 
 function captureScroll() {
   const q = sel => root.querySelector(sel);
   liveBoxes.capture(root);
+  transcripts.capture(root);
   return {
     main: q('.ws-main')?.scrollTop || 0,
     grid: q('.ws-tg-scroll')?.scrollTop,
@@ -408,12 +407,13 @@ function restoreScroll(saved) {
   if (q('.ws-main-nav')) q('.ws-main-nav').scrollTop = saved.menu;
   if (q('.ws-task-board')) q('.ws-task-board').scrollLeft = saved.board;
   if (q('.ws-inbox-head .ws-lanes')) q('.ws-inbox-head .ws-lanes').scrollLeft = saved.lanes || 0;
-  if (q('.ws-task-drawer-body') && saved.drawerId === state.tasks.drawer) q('.ws-task-drawer-body').scrollTop = saved.drawer;
+  // These boxes stay on the page when another task, session, message or tab opens in them (render
+  // keeps what didn't change): the same one keeps its place, another one starts at the top.
+  if (q('.ws-task-drawer-body')) q('.ws-task-drawer-body').scrollTop = saved.drawerId === state.tasks.drawer ? saved.drawer : 0;
   if (saved.inspectorId && q('.ws-drawer[data-event]')?.dataset.event === saved.inspectorId) q('.ws-drawer-body').scrollTop = saved.inspector;
-  if (saved.anSession && saved.anSession === analyticsUi?.data.session?.id) {
-    if (q('.ws-an-db')) q('.ws-an-db').scrollTop = saved.anDrawer;
-    if (q('.ws-an-side')) q('.ws-an-side').scrollTop = saved.anSide;
-  }
+  const sameSession = !!saved.anSession && saved.anSession === analyticsUi?.data.session?.id;
+  if (q('.ws-an-db')) q('.ws-an-db').scrollTop = sameSession ? saved.anDrawer : 0;
+  if (q('.ws-an-side')) q('.ws-an-side').scrollTop = sameSession ? saved.anSide : 0;
   const grid = q('.ws-tg-scroll');
   if (grid) {
     const key = `${state.calendarMode}|${dayKey(state.calendarDate, undefined)}`;
@@ -432,7 +432,7 @@ function restoreScroll(saved) {
   }
   if (q('.ws-inbox-items')) q('.ws-inbox-items').scrollTop = saved.list;
   const reader = q('.ws-reader');
-  if (reader && saved.readerId && q('.ws-read')?.dataset.messageId === saved.readerId) reader.scrollTop = saved.reader;
+  if (reader) reader.scrollTop = saved.readerId && q('.ws-read')?.dataset.messageId === saved.readerId ? saved.reader : 0;
   if (q('.ws-settings-sidebar')) q('.ws-settings-sidebar').scrollTop = saved.nav;
   // Meetings: the list keeps its place; a meeting tab keeps its place unless another meeting opened.
   if (q('.ws-mtg-list-body')) q('.ws-mtg-list-body').scrollTop = saved.meetingList;
@@ -449,7 +449,9 @@ function restoreScroll(saved) {
     const top = saved.sections[body.getAttribute('aria-labelledby')];
     if (top) body.scrollTop = top;
   }
-  if (q('.ws-settings-panels') && saved.tab === state.settingsTab) q('.ws-settings-panels').scrollTop = saved.panels;
+  if (q('.ws-settings-panels')) q('.ws-settings-panels').scrollTop = saved.tab === state.settingsTab ? saved.panels : 0;
+  // A long transcript: its chunks near the view drawn, the line that was at the top back there.
+  transcripts.settle(root);
 }
 
 // Layout preferences of this Mac: locked layouts hide the grips and handles; the handles show on
@@ -549,23 +551,18 @@ async function render() {
         : state.route === 'automations' ? automations(s, ctx)
           : state.route === 'analytics' ? analyticsView(state.analytics, { ...analyticsUi.viewData(), banners: ctx.banners, profileNames: state.ai.profiles })
           : state.route === 'tasks' ? tasksPage(s, ctx)
-          : state.route === 'meetings' ? meetings(s, { ...ctx, reads: meetingsUi.data, glossary: meetingsUi.glossary(), knowledge: meetingsUi.knowledge(), callSlots: pluginHost?.callSlots() || [] })
+          : state.route === 'meetings' ? meetings(s, { ...ctx, reads: meetingsUi.data, glossary: meetingsUi.glossary(), knowledge: meetingsUi.knowledge(), callSlots: pluginHost?.callSlots() || [], liveFrom: id => liveBoxes.fromOf(id) })
           : state.route === 'plugin' ? pluginPageHtml()
             : state.route === 'boards' ? pluginBoardHtml(s)
               : settings(s, ctx);
-  const next = keepReply && state.route === 'inbox' ? document.createElement('div') : null;
-  if (next) {
-    next.innerHTML = shellMarkup();
-    Object.assign(next.querySelector('#workspace-page'), { className: pageClass, innerHTML: html });
-  }
-  if (next && renderAround(root, next, keepReply)) {
-    root.dataset.route = state.route;
-  } else {
-    shell();
-    const page = document.getElementById('workspace-page');
-    page.className = pageClass;
-    page.innerHTML = html;
-  }
+  // The new shell and page are parsed off the page, then drawn over it: a reply box the person is
+  // in is kept with everything else around it drawn anew; otherwise only what changed is replaced,
+  // so a background redraw doesn't make the menu or the page blink under the pointer.
+  const next = document.createElement('div');
+  next.innerHTML = shellMarkup();
+  Object.assign(next.querySelector('#workspace-page'), { className: pageClass, innerHTML: html });
+  root.dataset.route = state.route;
+  if (!(keepReply && state.route === 'inbox' && renderAround(root, next, keepReply))) morphChildren(root, next);
   if (unsavedNote?.workspaceId === current().id) {
     const fresh = document.getElementById('today-note');
     if (fresh) fresh.value = unsavedNote.text;
@@ -614,7 +611,8 @@ async function render() {
   if (state.route === 'inbox' && store) messageTexts.want(filteredMessages(s, state).filter(m => m.data.lane === state.lane).slice(0, READ_AHEAD));
   lastDraftSignature = draftSignature(s);
   renderSheet();
-  hideTip();
+  // A rail tooltip stays while the icon it names is still on the page.
+  if (!tipFor?.isConnected) hideTip();
 }
 
 /** A transcript line a task quote or a note's time opened: scrolled to and highlighted a moment. */
@@ -622,13 +620,15 @@ let focusLineTimer = null;
 function showFocusLine() {
   const line = state.meetings.focusLine;
   if (line === null || line === undefined || state.meetings.tab !== 'transcript') return;
+  // In a long transcript the line may wait in a chunk not drawn yet.
+  transcripts.reveal(root, `meeting-line-${line}`);
   const el = document.getElementById(`meeting-line-${line}`);
   if (!el) return;
   el.scrollIntoView({ block: 'center' });
   clearTimeout(focusLineTimer);
   focusLineTimer = setTimeout(() => {
     if (state.meetings.focusLine === line) state.meetings.focusLine = null;
-    document.getElementById(`meeting-line-${line}`)?.classList.remove('ws-mtg-focus');
+    transcripts.unmark(root, `meeting-line-${line}`, 'ws-mtg-focus');
   }, 2600);
 }
 
@@ -1899,9 +1899,12 @@ document.addEventListener('keydown', ev => {
 
 // A rail has no labels: a tooltip names the icon under the pointer (or the one focused by key).
 let tipEl = null;
+// The control the tooltip names.
+let tipFor = null;
 function hideTip() {
   tipEl?.remove();
   tipEl = null;
+  tipFor = null;
 }
 function showTip(target) {
   const inRail = target.closest('.ws-sidebar-rail, .ws-settings-rail') || (target.closest('.ws-sidebar') && matchMedia('(max-width:1050px)').matches);
@@ -1914,6 +1917,7 @@ function showTip(target) {
   tipEl.textContent = target.dataset.tip;
   tipEl.style.left = `${Math.round(box.right + 8)}px`;
   tipEl.style.top = `${Math.round(box.top + box.height / 2)}px`;
+  tipFor = target;
   document.body.append(tipEl);
 }
 document.addEventListener('pointerover', ev => {
@@ -2003,8 +2007,12 @@ function liveHeard(payload) {
   }
   const rec = snap()?.recorder;
   if (lines && rec?.state === 'recording' && rec.meetingId === payload.meetingId) {
-    const html = liveRows(lines, rec.since, snap().settings?.timeZone);
-    for (const el of document.querySelectorAll(`[data-live-lines="${CSS.escape(payload.meetingId)}"]`)) set(el, html);
+    // At the newest line it follows them; read up, the person's line stays where it is.
+    for (const el of document.querySelectorAll(`[data-live-lines="${CSS.escape(payload.meetingId)}"]`)) {
+      const at = liveBoxes.note(el);
+      el.innerHTML = liveRows(lines, rec.since, snap().settings?.timeZone, at === 'end' ? null : at.from);
+      holdAt(el, at);
+    }
   }
 }
 // Back in the window (after allowing a permission in System Settings, say): read the status again.
@@ -3132,6 +3140,19 @@ window.addEventListener('resize', placeDraftPopover);
 window.addEventListener('resize', measureToday);
 window.addEventListener('resize', () => refitMailFrames(root));
 document.addEventListener('scroll', placeDraftPopover, true);
+// A long transcript draws the chunks the person scrolls to, once a frame.
+let transcriptFrame = 0;
+const followTranscripts = () => {
+  if (transcriptFrame || !root.querySelector('.ws-mtg-lines-win')) return;
+  transcriptFrame = requestAnimationFrame(() => {
+    transcriptFrame = 0;
+    transcripts.scrolled(root);
+  });
+};
+document.addEventListener('scroll', followTranscripts, true);
+window.addEventListener('resize', followTranscripts);
+// Tab into a long transcript's last drawn button: the next chunk is drawn, so Tab goes on there.
+document.addEventListener('focusin', ev => transcripts.focused(ev.target));
 // Enter in "What should change?" revises the draft, as its Revise button does.
 document.addEventListener('keydown', ev => {
   if (ev.key !== 'Enter' || ev.isComposing || ev.target?.id !== 'draft-revise') return;

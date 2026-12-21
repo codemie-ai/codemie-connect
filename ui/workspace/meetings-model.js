@@ -109,6 +109,8 @@ export const newMeetingsView = ({ hidden = null, gapSeen = 0, batchVault = '', r
   editing: null, docView: {}, compareWith: {}, version: {}, tq: '', speaker: '', peopleAll: null,
   // A recorded meeting's transcript source: 'best' (Best of both), 'teams' or 'recording'.
   trSource: '',
+  // The meeting whose long transcript is drawn whole ("Show every line"), else ''.
+  trWhole: '',
   // The Notes tab's Make notes form by meeting id ({templateId, wishes, findTasks, remember}, each
   // only once changed), so a background render shows what was chosen and typed.
   makeForm: {},
@@ -374,10 +376,16 @@ export function meetingItems(s, now = Date.now()) {
     // An in-person meeting recorded in the room too (`offline`: no Teams transcript to wait for).
     const state = recorded && ['pending', 'none', 'offline'].includes(stored) && !(Array.isArray(r.docs) && r.docs.length) ? 'downloaded' : stored;
     const run = runs.get(id) || null;
+    const recording = recOn && s.recorder?.state === 'recording' && s.recorder.meetingId === id;
     return {
       id, ev, rec, title: d.title || r.title || 'Untitled meeting', start, end, ended: Number.isFinite(end) && end <= now,
       // A Teams meeting on now by its calendar times: Check now may find it ended early.
       live: start <= now && !(end <= now) && hasLink(d),
+      // On now: by its calendar times while it is still upcoming (not once its transcript is found,
+      // a call that ended early; an all-day, cancelled or declined one isn't), or being recorded
+      // on this computer, a call past its end included. The list shows these first.
+      onNow: recording || (state === 'upcoming' && start <= now && now < end && d.allDay !== true && d.cancelled !== true && lower(d.response) !== 'declined'),
+      ...(recording ? { recording: true } : {}),
       online: ev ? isOnline(d) : r.state !== 'offline', state, run,
       // Found or waiting for Teams, but nothing can get it now: why (`signin` while Microsoft
       // needs the person to sign in again, `off` while reading transcripts is off), else null.
@@ -458,7 +466,8 @@ export function meetingCounts(s, now = Date.now(), items = meetingItems(s, now),
 }
 
 /**
- * The list as it shows: in All, the Needs you card (hidden meetings left out, newest first),
+ * The list as it shows: in All, the meetings on now (`now`: by the calendar or being recorded,
+ * soonest first; not those in the card), the Needs you card (hidden meetings left out, newest first),
  * then today's meetings still to come in their own group (key `coming`), soonest first, then the
  * rest of the lane by day (`dayKey` in `zone`), newest first; Coming up runs soonest first. Hidden meetings show only
  * when `v.showHidden`, a search or the selection asks for them. `hiddenCount` counts the hidden
@@ -475,10 +484,13 @@ export function listModel(s, v, { now = Date.now(), zone = s.settings?.timeZone 
   const needs = lane === 'all' ? items.filter(m => IN_LANE.needs(m) && !isHidden(m, hidden) && matches(m, q)).sort(newest) : [];
   const inCard = new Set(needs.map(m => m.id));
   const today = dayKey(now, zone);
-  // In this lane: its meetings, and in All today's meetings still to come.
+  // In this lane: its meetings, and in All the meetings on now and today's still to come.
+  const onNow = m => lane === 'all' && m.onNow;
   const coming = m => lane === 'all' && m.state === 'upcoming' && dayKey(m.start, zone) === today;
-  const inView = m => inLane(m, lane, v.showNone) || coming(m);
-  const shown = items.filter(m => !inCard.has(m.id) && visible(m) && inView(m));
+  const inView = m => inLane(m, lane, v.showNone) || onNow(m) || coming(m);
+  const live = items.filter(m => !inCard.has(m.id) && visible(m) && onNow(m)).sort(soonest);
+  const inNow = new Set(live.map(m => m.id));
+  const shown = items.filter(m => !inCard.has(m.id) && !inNow.has(m.id) && visible(m) && inView(m));
   const next = shown.filter(coming).sort(soonest);
   const rest = shown.filter(m => !coming(m)).sort(lane === 'upcoming' ? soonest : newest);
   const days = next.length ? [{ key: 'coming', label: 'Coming up', start: next[0].start, items: next }] : [];
@@ -489,15 +501,24 @@ export function listModel(s, v, { now = Date.now(), zone = s.settings?.timeZone 
     d.items.push(m);
   }
   // Hidden meetings this lane (and the search) would show: what "Show" brings back.
-  return { needs, days, hiddenCount: items.filter(m => isHidden(m, hidden) && matches(m, q) && inView(m)).length };
+  return { now: live, needs, days, hiddenCount: items.filter(m => isHidden(m, hidden) && matches(m, q) && inView(m)).length };
 }
 
-/** The meetings' ids in the order the list shows them: the card unless folded, then each day
- *  that isn't folded. ↑/↓, the first selection and hiding the open meeting go by it. */
+/** The meetings' ids in the order the list shows them: those on now, the card unless folded, then
+ *  each day that isn't folded. ↑/↓ and hiding the open meeting go by it. */
 export const listOrder = (model, v) => [
+  ...(model.now || []),
   ...(v.needsFolded ? [] : model.needs),
   ...model.days.filter(d => !v.folded?.[d.key]).flatMap(d => d.items),
 ].map(m => m.id);
+
+/** The meeting shown when none is picked, as before the Now group: the card's first, then the
+ *  meeting on now, then the days' first; null when the list is empty. */
+export const firstPick = (model, v) => [
+  ...(v.needsFolded ? [] : model.needs),
+  ...(model.now || []),
+  ...model.days.filter(d => !v.folded?.[d.key]).flatMap(d => d.items),
+][0]?.id ?? null;
 
 /** The lane that shows a meeting, keeping `current` when it already does. */
 export function laneFor(m, current = 'all', showNone = false) {

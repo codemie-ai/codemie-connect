@@ -361,11 +361,12 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.click(`${make} label.ws-tpl-option:has(input[value="short-summary"])`);
         await page.fill(`${make} textarea[name="wishes"]`, 'Only the decisions, please');
         await page.click(`${make} label.ws-check:has(input[name="findTasks"])`);
-        // Focus leaves the fields, then the store refreshes and the page renders again.
+        // Focus leaves the fields, then the store refreshes and the page renders again. The page is
+        // drawn in place, so the form stays; its fields are drawn anew each render.
         await page.click(`${make} .ws-card-title`);
-        const before = await page.$(make);
+        const before = await page.$(`${make} textarea[name="wishes"]`);
         await page.evaluate(() => window.__refresh());
-        await page.waitForFunction(old => { const now = document.querySelector('form[data-form="meeting-notes"][data-id="mtg-vendor"]'); return now && now !== old; }, before);
+        await page.waitForFunction(old => { const now = document.querySelector('form[data-form="meeting-notes"][data-id="mtg-vendor"] textarea[name="wishes"]'); return now && now !== old; }, before);
         assert(await page.isChecked(`${make} input[value="short-summary"]`), 'the template is kept');
         assert(await page.inputValue(`${make} textarea[name="wishes"]`) === 'Only the decisions, please', 'the wishes are kept');
         assert(!await page.isChecked(`${make} input[name="findTasks"]`), 'Find tasks is kept');
@@ -523,6 +524,94 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.waitForSelector('.ws-md [data-action="meeting-goto-line"][data-t="00:02"]');
         await page.click('.ws-md [data-action="meeting-goto-line"][data-t="00:02"]');
         await page.waitForSelector('#meeting-line-5.ws-mtg-focus');
+      });
+
+      await check(`${tag}: a long transcript draws only the lines near the view`, async () => {
+        const pane = '.ws-mtg-detail[data-panel="transcript"]';
+        /** The drawn line at the top of the transcript's view, and how far below the top it is. */
+        const topLine = () => page.evaluate(p => {
+          const d = document.querySelector(p);
+          const top = d.getBoundingClientRect().top;
+          const r = [...d.querySelectorAll('.ws-mtg-chunk[data-filled] > .ws-mtg-line')].find(x => x.getBoundingClientRect().bottom > top);
+          return r ? { id: r.id, at: Math.round(r.getBoundingClientRect().top - top) } : null;
+        }, pane);
+        const drawn = () => page.locator(`${pane} .ws-mtg-line`).count();
+        // The line the last check opened stays marked, and every render scrolls back to it, until
+        // its mark fades (2.6 s with no render).
+        await page.waitForFunction(() => !document.querySelector('.ws-mtg-focus'), null, { timeout: 10_000 });
+        await page.evaluate(() => window.__longTranscript('mtg-parnell', 3000));
+        try {
+          await select(page, 'mtg-parnell', 'all', 'transcript');
+          await page.waitForSelector(`${pane} .ws-mtg-lines-win .ws-mtg-chunk[data-filled] #meeting-line-0`);
+          assert(/3000 lines/.test(await page.locator(`${pane} .ws-mtg-tr-info`).innerText()), 'every line is counted');
+          assert(await drawn() <= 300, `lines drawn at the top: ${await drawn()}`);
+          // The middle: the line at the top of the view stays there through a page render.
+          await page.evaluate(p => { const d = document.querySelector(p); d.scrollTop = d.scrollHeight / 2; }, pane);
+          await page.waitForFunction(p => { const d = document.querySelector(p); const top = d.getBoundingClientRect().top; return [...d.querySelectorAll('.ws-mtg-chunk[data-filled] > .ws-mtg-line')].some(x => x.getBoundingClientRect().bottom > top && x.getBoundingClientRect().top < top + d.clientHeight); }, pane);
+          const before = await topLine();
+          await page.evaluate(p => {
+            document.querySelector(`${p} .ws-mtg-lines-win`).dataset.old = '1';
+            // Everyone again: a render with the same lines, clicked without scrolling to the button.
+            document.querySelector(`${p} .ws-mtg-spk[data-action="meeting-speaker-filter"][data-key=""]`).click();
+          }, pane);
+          await page.waitForFunction(p => document.querySelector(`${p} .ws-mtg-lines-win`) && !document.querySelector(`${p} .ws-mtg-lines-win[data-old]`), pane);
+          const after = await topLine();
+          assert(before && after && before.id === after.id && Math.abs(before.at - after.at) <= 1, `the top line moved: ${JSON.stringify({ before, after })}`);
+          assert(await drawn() <= 300, `lines drawn in the middle: ${await drawn()}`);
+          // The keyboard: focus on the last button of the last drawn chunk draws the next chunk,
+          // so Tab goes on into it instead of past the transcript.
+          const edge = await page.evaluate(p => {
+            const box = document.querySelector(`${p} .ws-mtg-lines-win`);
+            const last = [...box.querySelectorAll('.ws-mtg-chunk[data-filled]')].at(-1);
+            const next = last?.nextElementSibling;
+            const buttons = last ? [...last.querySelectorAll('button')] : [];
+            if (!next || !buttons.length) return null;
+            next.dataset.next = '1';
+            buttons.at(-1).focus({ preventScroll: true });
+            return { filled: next.dataset.filled === '1', buttons: !!next.querySelector('button') };
+          }, pane);
+          assert(edge, 'a drawn chunk with buttons and one after it');
+          assert(edge.filled, 'the next chunk is drawn once focus reaches the last drawn one');
+          if (edge.buttons) {
+            await page.keyboard.press('Tab');
+            assert(await page.evaluate(() => !!document.activeElement?.closest('.ws-mtg-chunk[data-next]')), 'Tab goes on into the next chunk');
+          }
+          // "Show every line", pressed from the keyboard: every line drawn, focus kept on it; again: back to a window.
+          const whole = `${pane} [data-action="meeting-transcript-whole"]`;
+          assert(await page.evaluate(p => { const b = document.querySelector(`${p} [data-action="meeting-transcript-whole"]`); const box = document.querySelector(`${p} .ws-mtg-lines-win`); return !!(b && box && (b.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING)); }, pane), '"Show every line" comes before the lines');
+          await page.focus(whole);
+          await page.keyboard.press('Enter');
+          await page.waitForSelector(`${whole}[aria-pressed="true"]`);
+          await page.waitForFunction(p => !document.querySelector(`${p} .ws-mtg-lines-win`) && document.querySelectorAll(`${p} .ws-mtg-line`).length >= 3000, pane);
+          assert(await page.evaluate(() => document.activeElement?.dataset.action === 'meeting-transcript-whole'), 'focus stays on "Show every line"');
+          await page.keyboard.press('Enter');
+          await page.waitForSelector(`${pane} .ws-mtg-lines-win .ws-mtg-chunk[data-filled]`);
+          assert(await page.getAttribute(whole, 'aria-pressed') === 'false', 'drawn as you scroll again');
+          assert(await drawn() <= 300, `lines drawn after Show every line is off: ${await drawn()}`);
+          // A line far down that a task quotes: drawn, in view and marked.
+          await page.evaluate(() => {
+            const go = Object.assign(document.createElement('button'), { type: 'button' });
+            Object.assign(go.dataset, { action: 'meeting-goto-line', id: 'mtg-parnell', line: '2500' });
+            document.getElementById('workspace-app').append(go);
+            go.click();
+            go.remove();
+          });
+          await page.waitForSelector(`${pane} #meeting-line-2500.ws-mtg-focus`);
+          const seen = await page.evaluate(p => { const r = document.getElementById('meeting-line-2500').getBoundingClientRect(); const v = document.querySelector(p).getBoundingClientRect(); return r.top >= v.top && r.bottom <= v.bottom; }, pane);
+          assert(seen, 'the quoted line is in view');
+          // The end: the last line shows, and still only a few chunks are drawn.
+          await page.waitForFunction(p => { const d = document.querySelector(p); d.scrollTop = d.scrollHeight; return !!document.getElementById('meeting-line-2999'); }, pane, { polling: 100, timeout: 10_000 });
+          assert(await drawn() <= 300, `lines drawn at the end: ${await drawn()}`);
+          await noOverflow(page, 'long transcript');
+          await shot(page, `${tag}-meetings-long-transcript`);
+        } catch (error) {
+          // The runner's FAIL shot comes after the short transcript is back: this one shows the long one.
+          await shot(page, `${tag}-meetings-long-transcript-failed`).catch(() => {});
+          throw error;
+        } finally {
+          await page.evaluate(() => window.__longTranscript('mtg-parnell', 0));
+          await settled(page);
+        }
       });
 
       await check(`${tag}: ↑/↓ move through the list`, async () => {
@@ -914,6 +1003,26 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       await say(21);
       b = await box();
       assert(Math.abs(b.top - 60) < 4, 'scrolled up stays where it was ' + JSON.stringify(b));
+      // Past the newest 200 lines: read up, the person's line stays put as new ones come (lines
+      // no longer leave the top under them), through a render too.
+      await page.evaluate(() => { const b = document.querySelector('[data-live-lines]'); b.scrollTop = b.scrollHeight; });
+      const many = Array.from({ length: 210 }, (_, i) => ({ n: 22 + i, who: i % 2 ? 'You' : 'Hannah Lee', text: `Long call line ${i}.`, at: 300 + i }));
+      await page.evaluate(([stamp, many]) => window.__emitNative('recording:live', { meetingId: 'mtg-parnell', stamp, lines: many }), [stamp, many]);
+      await page.waitForFunction(() => !!document.querySelector('[data-live-lines] .rec-live-earlier'));
+      const topRow = () => page.evaluate(() => {
+        const b = document.querySelector('[data-live-lines]');
+        const t = b.getBoundingClientRect().top;
+        const r = [...b.querySelectorAll('[data-live-n]')].find(x => x.getBoundingClientRect().bottom > t);
+        return r ? { n: r.dataset.liveN, at: Math.round(r.getBoundingClientRect().top - t), first: b.querySelector('[data-live-n]').dataset.liveN } : null;
+      });
+      await page.evaluate(() => { const b = document.querySelector('[data-live-lines]'); b.scrollTop = Math.round(b.scrollHeight / 3); });
+      const reading = await topRow();
+      for (const n of [232, 233, 234]) await say(n);
+      let still = await topRow();
+      assert(reading && still && reading.n === still.n && Math.abs(reading.at - still.at) <= 1 && reading.first === still.first, `the line read moved as new ones came: ${JSON.stringify({ reading, still })}`);
+      await render();
+      still = await topRow();
+      assert(still && reading.n === still.n && Math.abs(reading.at - still.at) <= 1, `the line read moved in a render: ${JSON.stringify({ reading, still })}`);
       await page.evaluate(() => { const b = document.querySelector('[data-live-lines]'); b.scrollTop = b.scrollHeight; });
       // The clock in the header ticks with the top bar's.
       const clocks = () => page.evaluate(() => [...document.querySelectorAll('[data-rec-clock]')].map(e => e.textContent));

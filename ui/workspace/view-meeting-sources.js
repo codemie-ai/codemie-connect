@@ -12,6 +12,7 @@ import { formatTime } from './format.js';
 import { peopleOf } from './meetings-model.js';
 import { clockOf, liveMode } from './recorder-model.js';
 import { THIS_COMPUTER } from './platform.js';
+import { linesBox, rowEstimate } from './transcript-window.js';
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const SOURCES = { teams: 'Teams transcript', recording: 'Your recording', combined: 'Best of both' };
@@ -155,25 +156,29 @@ export function recTranscript(p, mc, rec, view) {
     : recLines.map(x => ({ ...x, from: 'recording' }))).map((l, i) => ({ ...l, i }));
   const keyOf = l => (l.voice == null ? `me:${l.name}` : `${l.stamp}:${l.voice}`);
   const shown = lines.filter(l => (!p.v.speaker || keyOf(l) === p.v.speaker || (view === 'best' && l.name === p.v.speaker)) && (!q || String(l.text || '').toLowerCase().includes(q)));
-  let rows = '';
+  const firstTeams = rec.combined?.find(x => x.from === 'teams')?.at ?? Infinity;
+  const rows = [];
   let inRec = false;
   let prev = null;
   for (const l of shown) {
     if (view === 'best' && l.from === 'recording' && !inRec) {
-      const why = rec.combined && l.start < (rec.combined.find(x => x.from === 'teams')?.at ?? Infinity) ? 'before Teams transcription started' : 'where Teams has nothing';
-      rows += `<div class="rec-divider" role="separator">${icon('mic')}<span>From your recording · ${why}</span></div>`;
+      const why = rec.combined && l.start < firstTeams ? 'before Teams transcription started' : 'where Teams has nothing';
+      rows.push({ html: `<div class="rec-divider" role="separator">${icon('mic')}<span>From your recording · ${why}</span></div>`, est: 30 });
       inRec = true; prev = null;
     } else if (view === 'best' && l.from === 'teams' && inRec) {
-      rows += `<div class="rec-divider rec-divider-teams" role="separator">${teamsGlyph}<span>Teams transcript</span></div>`;
+      rows.push({ html: `<div class="rec-divider rec-divider-teams" role="separator">${teamsGlyph}<span>Teams transcript</span></div>`, est: 30 });
       inRec = false; prev = null;
     }
     const same = prev && prev.name === l.name;
     prev = l;
-    rows += `<div class="ws-mtg-line${same ? ' ws-mtg-cont' : ''}${view === 'best' && l.from === 'recording' ? ' rec-line-rec' : ''}${p.v.focusLine === l.i ? ' ws-mtg-focus' : ''}" id="meeting-line-${l.i}" data-line="${l.i}">
+    rows.push({
+      html: `<div class="ws-mtg-line${same ? ' ws-mtg-cont' : ''}${view === 'best' && l.from === 'recording' ? ' rec-line-rec' : ''}${p.v.focusLine === l.i ? ' ws-mtg-focus' : ''}" id="meeting-line-${l.i}" data-line="${l.i}">
       <span class="ws-mtg-line-time">${e(formatTime(Number(l.start) || 0, p.zone))}</span>
       <span class="ws-mtg-line-face">${same ? '' : avatar({ name: l.name, size: 28 })}</span>
       <div class="ws-mtg-line-body">${same ? '' : `<strong>${e(l.name)}</strong>`}<p>${e(l.text)}</p></div>
-    </div>`;
+    </div>`,
+      est: rowEstimate(l.text, same),
+    });
   }
   const fromRec = lines.filter(l => l.from === 'recording').length;
   const info = `${plural(lines.length, 'line')}${view === 'best' ? ` · ${plural(fromRec, 'line')} from your recording` : ''}${q ? ` · ${plural(shown.length, 'match', 'matches')}` : ''}`;
@@ -182,7 +187,7 @@ export function recTranscript(p, mc, rec, view) {
       ${speakersBar(p, mc, rec, recLines)}
     </div>
     <p class="ws-mtg-tr-info ws-muted">${info}</p>
-    <div class="ws-card ws-mtg-lines">${rows || emptyState({ iconName: 'search', title: 'No lines match', text: 'Try another word or speaker.' })}</div>`;
+    ${linesBox(rows, `${mc.m.id}|${view}|${p.v.speaker || ''}|${q}`, emptyState({ iconName: 'search', title: 'No lines match', text: 'Try another word or speaker.' }), { id: mc.m.id, whole: p.v.trWhole === mc.m.id })}`;
 }
 
 // ---------------------------------------------------------------- live, while recording
@@ -198,12 +203,24 @@ function liveStatus(p, rec) {
   return `<div class="rec-live-status rec-live-on"><span class="rec-dot rec-dot-green" aria-hidden="true"></span><span><strong>Live</strong> · on ${e(THIS_COMPUTER)}</span></div>`;
 }
 
-/** The live lines as rows of the transcript, oldest first, or "Listening…" before the first;
- *  `since` is the part's start (Unix s). */
-export function liveRows(lines, since, zone) {
+/** Live lines shown while recording: the newest ones. Each new line redraws the box, and a call of
+ *  a few hours has thousands. */
+export const LIVE_SHOWN = 200;
+/** At most this many while the person reads up the box: their lines stay until they are this far back. */
+export const LIVE_KEEP = 600;
+
+/** The live lines as rows of the transcript, oldest first (the newest `LIVE_SHOWN`, under how many
+ *  earlier ones there are), or "Listening…" before the first; `since` is the part's start (Unix s).
+ *  `from`: while the person reads up the box, the line `n` it goes on drawing from, so lines
+ *  don't leave the top under them (the newest `LIVE_KEEP` at most). */
+export function liveRows(lines, since, zone, from = null) {
   if (!lines.length) return '<p class="ws-muted ws-hint rec-pad">Listening…</p>';
+  let earlier = Math.max(0, lines.length - LIVE_SHOWN);
+  const pinned = Number.isFinite(from) ? lines.findIndex(l => l.n >= from) : -1;
+  if (pinned >= 0) earlier = Math.min(earlier, Math.max(pinned, lines.length - LIVE_KEEP));
+  const note = earlier ? `<p class="ws-muted ws-hint rec-pad rec-live-earlier">${plural(earlier, 'earlier line')} · all of them are in the transcript made when the call ends</p>` : '';
   let prev = null;
-  return lines.map(l => {
+  return note + lines.slice(earlier).map(l => {
     const same = prev && prev.who === l.who;
     prev = l;
     return `<div class="ws-mtg-line rec-live-line${same ? ' ws-mtg-cont' : ''}" data-live-n="${e(l.n)}">
@@ -219,7 +236,7 @@ export function liveRows(lines, since, zone) {
 export function livePanel(p, mc, rec) {
   if (!recordingNow(rec)) return '';
   const mode = liveMode(rec.recorder, p.s.settings?.meetings?.recording);
-  const lines = mode === 'after' ? '' : `<div class="ws-card ws-mtg-lines rec-live-lines" data-live-lines="${e(mc.m.id)}" aria-live="polite">${liveRows(rec.liveLines, rec.recorder.since, p.zone)}</div>`;
+  const lines = mode === 'after' ? '' : `<div class="ws-card ws-mtg-lines rec-live-lines" data-live-lines="${e(mc.m.id)}" aria-live="polite">${liveRows(rec.liveLines, rec.recorder.since, p.zone, p.liveFrom?.(mc.m.id) ?? null)}</div>`;
   return `<div class="rec-live">${liveStatus(p, rec)}${lines}</div>`;
 }
 

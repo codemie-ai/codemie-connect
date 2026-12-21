@@ -892,6 +892,20 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     return j;
   }
   window.__folderMissing = id => { if (folders[id]) folders[id].missing = true; };
+  // A call of a few hours: `n` lines in the meeting's transcript, its own lines over and over;
+  // 0 puts its own lines back.
+  window.__longTranscript = (id, n) => {
+    const f = folders[id];
+    if (n) {
+      f.short ||= f.segments;
+      f.segments = Array.from({ length: n }, (_, i) => ({ ...f.short[i % f.short.length], start: i * 4, end: i * 4 + 3, text: `${f.short[i % f.short.length].text} (line ${i})` }));
+    } else if (f.short) {
+      f.segments = f.short;
+      delete f.short;
+    }
+    touch(meetingRec(id));
+    update();
+  };
   // Another window (or a run) changes a document while the person edits it.
   window.__docChanged = (id, docId) => {
     const m = meetingRec(id);
