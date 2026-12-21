@@ -1474,7 +1474,7 @@ export function draftFromAutomation(a = {}) {
     // Saved with a reply draft as well as a post: it opens as the post, and the editor says so.
     both: !!postTarget && message && (!!d.draftReply || mode === 'draft_only'),
     category: a.category || '', templateId: a.templateId || '',
-    // Each `{id, name, when, replyInstruction, sendMode, mention?}`, edited on the Outcomes step's cards.
+    // Each `{id, name, when, replyInstruction, sendMode, approvesRequest?, addTask?, mention?}`, edited on the Outcomes step's cards.
     outcomes: Array.isArray(a.outcomes) ? a.outcomes : [],
     // Each {plugin, id}; the Check step toggles these on a workflow with outcomes (DESIGN item 9).
     checks: Array.isArray(a.checks) ? a.checks : [],
@@ -1647,7 +1647,14 @@ function outcomesFromForm(form) {
   for (let i = 0; form.has(`auto-outcome-${i}-id`); i++) {
     const str = part => String(form.get(`auto-outcome-${i}-${part}`) ?? '');
     const mention = decodeMention(str('mention'));
-    outcomes.push({ id: str('id'), name: str('name'), when: str('when'), replyInstruction: str('reply'), sendMode: 'ask_approval', ...(mention ? { mention } : {}) });
+    const approves = form.has(`auto-outcome-${i}-approves`);
+    // "Send automatically" never goes with the tick (native refuses the pair); the new fields are written only when on.
+    const sendMode = str('send') === 'auto_confident' && !approves ? 'auto_confident' : 'ask_approval';
+    outcomes.push({
+      id: str('id'), name: str('name'), when: str('when'), replyInstruction: str('reply'), sendMode,
+      ...(approves ? { approvesRequest: true } : {}), ...(form.has(`auto-outcome-${i}-task`) ? { addTask: true } : {}),
+      ...(mention ? { mention } : {}),
+    });
   }
   return outcomes;
 }
@@ -2477,7 +2484,7 @@ function helpBlock(kind, outcomeId, editor) {
 }
 
 /** One outcome's card: name, "When it applies", reply instruction and the person it @mentions. */
-function outcomeCard(o, i, { editor, error }) {
+function outcomeCard(o, i, { editor, error, autoBlock = '', trackOn = false }) {
   const id = `auto-outcome-${i}`;
   const part = p => `${id}-${p}`;
   const flagged = unresolvedAt(editor, id).length > 0;
@@ -2492,12 +2499,27 @@ function outcomeCard(o, i, { editor, error }) {
     ${outcomeField('Reply instruction', textArea(o?.replyInstruction || '', { id: part('reply'), name: part('reply'), rows: 2, placeholder: 'What the reply says', ...unresolvedAttrs(editor, part('reply')) }), part('reply'), editor)}
     ${helpBlock('replyInstruction', o?.id || '', editor)}
     ${outcomeField('Mention (optional)', select(mentionOptions(o?.mention, editor?.people), encodeMention(o?.mention), { id: part('mention'), name: part('mention'), ...unresolvedAttrs(editor, part('mention')) }), part('mention'), editor, 'The person the reply @mentions.')}
+    ${outcomeActions(o, part, { autoBlock, trackOn })}
     ${errorText(id, error)}
   </article>`;
 }
 
-/** "Ask me" is the only send setting for outcomes; "Send automatically" is shown, not offered. Never sent. */
-const outcomeSendMode = () => field('Sending', `<span class="ws-select-wrap"><select class="ws-select" id="auto-outcomes-send"><option value="ask_approval" selected>Ask me</option><option value="auto_confident" disabled>Send automatically</option></select>${icon('chevron-down', 'ws-select-caret')}</span>`, 'Every outcome’s reply waits for your approval.');
+/**
+ * An outcome's send mode, approval tick and task switch. "Send automatically" is offered unless the
+ * tick is on or `autoBlock` (the flow's reason, '' when none) rules it out; the one already chosen
+ * stays selectable so a refused save can say why. The task switch shows only on a flow that tracks.
+ */
+function outcomeActions(o, part, { autoBlock, trackOn }) {
+  const auto = o?.sendMode === 'auto_confident';
+  const why = o?.approvesRequest ? 'It is ticked “approves a request”, which always waits for you.' : autoBlock;
+  const refused = !!why;
+  const sendId = part('send');
+  const control = `<span class="ws-select-wrap"><select class="ws-select" id="${sendId}" name="${sendId}" data-action="automation-form"><option value="ask_approval"${auto ? '' : ' selected'}>Ask me</option><option value="auto_confident"${auto ? ' selected' : ''}${refused && !auto ? ' disabled' : ''}>Send automatically</option></select>${icon('chevron-down', 'ws-select-caret')}</span>`;
+  return `${field('Sending', control, refused ? `Send automatically is off here: ${why}` : 'Ask me holds the reply for your approval.')}
+    ${auto ? '<p class="ws-field-hint ws-auto-warning" role="note">This reply goes out without asking you, once the usual send checks pass.</p>' : ''}
+    ${switchRow({ name: part('approves'), id: part('approves'), checked: !!o?.approvesRequest, action: 'automation-form', label: 'Approves a request', hint: 'The reply approves what was asked, so it always waits for you.' })}
+    ${trackOn ? switchRow({ name: part('task'), id: part('task'), checked: !!o?.addTask, label: 'Add a task', hint: 'One task follows the conversation until it is done.' }) : ''}`;
+}
 
 /**
  * "Describe the flow" with "✦ Build steps" (`automation-build`). While a run is in flight
@@ -2652,10 +2674,12 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
     </div>
     ${aiSection(draft, ai, error)}`;
 
-  const outcomesBody = `<div class="ws-auto-outcomes">${outcomes.map((o, i) => outcomeCard(o, i, { editor, error })).join('')}</div>
+  // Why "Send automatically" is refused for the whole flow (native's validate), '' when it is not.
+  const autoBlock = !mail ? 'outcome replies are mail only.'
+    : draft.read?.knowledgeVault || (draft.extraRefDirs || []).some(Boolean) ? 'the flow reads your knowledge vault or extra folders.' : '';
+  const outcomesBody = `<div class="ws-auto-outcomes">${outcomes.map((o, i) => outcomeCard(o, i, { editor, error, autoBlock, trackOn: !!track })).join('')}</div>
     <div class="ws-auto-outcomes-foot">
       ${button('Add outcome', { action: 'automation-add-outcome', iconName: 'plus', size: 'sm' })}
-      ${outcomeSendMode()}
     </div>`;
 
   const deliverSwitch = (key, label, hint, extra = {}) => switchRow({ name: 'auto-deliver', value: key, data: ['data-deliver', key], checked: !!draft.deliver[key], label, hint, ...extra });
@@ -2707,7 +2731,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
         ${step('read', { summary: readSummary(draft, event), body: readBody, shown: readInUse })}
         ${checkInUse ? step('check', { summary: checkSummary, body: checksBody(draft.checks, checks) }) : ''}
         ${outcomesMode ? step('decide', { summary: `Claude picks one of ${plural(outcomes.length, 'outcome')}`, body: instructions }) : ''}
-        ${outcomesShown ? step('outcomes', { summary: outcomesMode ? `${outcomes.map(o => o?.name || 'New outcome').join(' · ')} · Ask me` : 'No outcome yet', body: outcomesBody }) : ''}
+        ${outcomesShown ? step('outcomes', { summary: outcomesMode ? `${outcomes.map(o => o?.name || 'New outcome').join(' · ')} · ${outcomes.some(o => o?.sendMode === 'auto_confident') ? 'Some send automatically' : 'Ask me'}` : 'No outcome yet', body: outcomesBody }) : ''}
         ${track ? step('track', { summary: trackSummary(track), body: trackBody, shown: trackable }) : ''}
         ${addStep}
         ${step('do', { summary: doSummary(draft, action, outcomesMode), body: doBody })}

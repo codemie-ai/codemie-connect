@@ -1309,9 +1309,9 @@ test('the editor shows a workflow’s outcomes as editable cards, with “Ask me
   assert.match(tagWith(html, 'id="auto-outcome-0-name"'), /value="Approve"/);
   assert.match(html, /id="auto-outcome-1-when"[^>]*>Ann asks for more than 500\.<\/textarea>/);
   assert.match(html, /<option value="[^"]*" selected>Dana Fox \(dana@example\.test\)<\/option>/);
-  // The send setting: "Ask me" is chosen; "Send automatically" is shown, disabled.
-  assert.match(html, /<option value="ask_approval" selected>Ask me<\/option>/);
-  assert.match(html, /<option value="auto_confident" disabled>Send automatically<\/option>/);
+  // The send setting is per card: "Ask me" is chosen, "Send automatically" is offered.
+  assert.match(outcomeCard(html, 0), /<option value="ask_approval" selected>Ask me<\/option>/);
+  assert.match(outcomeCard(html, 0), /<option value="auto_confident">Send automatically<\/option>/);
   // Saving (an unrelated field, through this same form) keeps the outcomes and never writes the
   // old reply fields alongside them (the backend rejects both together).
   const saved = toAutomation(editorDraft(formOf(html)));
@@ -1325,7 +1325,7 @@ test('the editor shows a workflow’s outcomes as editable cards, with “Ask me
   // An old workflow, with no outcomes, behaves exactly as before (AC10): no Outcomes step,
   // and the normal reply controls are there.
   const old = automationEditor(draftFromAutomation(v2(WORKFLOWS.mail)), ctx);
-  assert.doesNotMatch(old, /id="auto-outcomes-send"/);
+  assert.doesNotMatch(old, /auto-outcome-0-send/);
   assert.match(old, /name="auto-reply"/);
 });
 
@@ -1542,14 +1542,10 @@ test('do_step_with_outcomes_shows_only_today_notify_vault', () => {
   assert.match(plain, /name="auto-reply"/);
 });
 
-test('send_mode_offers_only_ask_me', () => {
+test('send_mode_is_per_outcome_and_defaults_to_ask_me', () => {
   const html = automationEditor(draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes: OUTCOMES }), { zone: 'UTC', ai: AI, editor: newEditorState() });
-  const sendSelect = html.match(/<select[^>]*id="auto-outcomes-send"[^>]*>([^]*?)<\/select>/);
-  assert.ok(sendSelect, 'a send setting');
-  assert.deepEqual([...sendSelect[1].matchAll(/<option value="([^"]*)"( selected| disabled)?>([^<]*)</g)].map(m => [m[1], (m[2] || '').trim(), m[3]]), [
-    ['ask_approval', 'selected', 'Ask me'], ['auto_confident', 'disabled', 'Send automatically'],
-  ]);
-  assert.doesNotMatch(sendSelect[0], /\sname=/, 'never sent: every outcome asks');
+  assert.doesNotMatch(html, /id="auto-outcomes-send"/, 'no single flow-wide setting');
+  for (const i of [0, 1]) assert.match(outcomeCard(html, i), /<select[^>]*name="auto-outcome-\d-send"[^>]*>\s*<option value="ask_approval" selected>Ask me/);
   assert.ok(toAutomation(editorDraft(formOf(html))).outcomes.every(o => o.sendMode === 'ask_approval'));
 });
 
@@ -2204,4 +2200,57 @@ test('our_side_picker_offers_mail_and_teams_people', () => {
     'auto-track-our': [JSON.stringify(teamsPeople[1]), JSON.stringify(people[0])], 'auto-track-our-extra': 'Dana@Example.test, nope',
   }));
   assert.deepEqual(picked.track.ourSide, [teamsPeople[1], people[0], { name: 'dana@example.test', address: 'dana@example.test' }]);
+});
+
+// ---- outcome actions: send mode, the approval tick and the task switch
+const sendOf = (html, i) => outcomeCard(html, i).match(/<select[^>]*auto-outcome-\d+-send[^]*?<\/select>/)?.[0] || '';
+const actionsCtx = { zone: 'UTC', ai: AI };
+const withOutcome = (extra = {}, trigger = WORKFLOWS.mail, more = {}) =>
+  v2(trigger, { outcomes: [{ ...OUTCOMES[0], ...extra }], ...more });
+
+test('new outcome defaults to Ask me', () => {
+  const added = withOutcomeAdded(draftFromAutomation(v2(WORKFLOWS.mail)));
+  assert.equal(added.outcomes[0].sendMode, 'ask_approval');
+  const html = automationEditor(added, actionsCtx);
+  assert.match(sendOf(html, 0), /<option value="ask_approval" selected>Ask me<\/option>/);
+  const saved = toAutomation(editorDraft(formOf(html)));
+  assert.equal(saved.outcomes[0].sendMode, 'ask_approval');
+  assert.equal('approvesRequest' in saved.outcomes[0], false);
+  assert.equal('addTask' in saved.outcomes[0], false);
+});
+
+test('outcomesFromForm keeps auto_confident, approvesRequest, addTask', () => {
+  const a = withOutcome({ sendMode: 'auto_confident', addTask: true }, WORKFLOWS.mail, { track: TRACK });
+  const saved = toAutomation(editorDraft(formOf(automationEditor(draftFromAutomation(a), actionsCtx))));
+  assert.equal(saved.outcomes[0].sendMode, 'auto_confident');
+  assert.equal(saved.outcomes[0].addTask, true);
+  assert.equal('approvesRequest' in saved.outcomes[0], false);
+  const b = withOutcome({ approvesRequest: true });
+  const savedB = toAutomation(editorDraft(formOf(automationEditor(draftFromAutomation(b), actionsCtx))));
+  assert.equal(savedB.outcomes[0].approvesRequest, true);
+  assert.equal(savedB.outcomes[0].sendMode, 'ask_approval');
+  assert.deepEqual(savedB, b);
+});
+
+test('Send automatically disabled when tick on / channel flow / knowledgeVault / extraRefDirs', () => {
+  const offered = html => !/<option value="auto_confident"[^>]*disabled/.test(sendOf(html, 0));
+  assert.ok(offered(automationEditor(draftFromAutomation(withOutcome()), actionsCtx)), 'offered on a plain mail flow');
+  assert.ok(!offered(automationEditor(draftFromAutomation(withOutcome({ approvesRequest: true })), actionsCtx)), 'tick on');
+  assert.ok(!offered(automationEditor(draftFromAutomation(withOutcome({}, WORKFLOWS.channel)), actionsCtx)), 'channel flow');
+  assert.ok(!offered(automationEditor(draftFromAutomation(withOutcome({}, WORKFLOWS.dm)), actionsCtx)), 'chat flow');
+  assert.ok(!offered(automationEditor(draftFromAutomation(withOutcome({}, WORKFLOWS.mail, { read: { ...READ_OFF, knowledgeVault: true } })), actionsCtx)), 'knowledgeVault');
+  assert.ok(!offered(automationEditor(draftFromAutomation(withOutcome({}, WORKFLOWS.mail, { read: { ...READ_OFF, extraRefDirs: ['/tmp/x'] } })), actionsCtx)), 'extraRefDirs');
+});
+
+test('task switch hidden without track', () => {
+  const none = outcomeCard(automationEditor(draftFromAutomation(withOutcome()), actionsCtx), 0);
+  assert.doesNotMatch(none, /auto-outcome-0-task/);
+  const tracked = outcomeCard(automationEditor(draftFromAutomation(withOutcome({}, WORKFLOWS.mail, { track: TRACK })), actionsCtx), 0);
+  assert.match(tracked, /name="auto-outcome-0-task"/);
+});
+
+test('warning shown when Send automatically chosen', () => {
+  const warn = /goes out without asking/;
+  assert.doesNotMatch(outcomeCard(automationEditor(draftFromAutomation(withOutcome()), actionsCtx), 0), warn);
+  assert.match(outcomeCard(automationEditor(draftFromAutomation(withOutcome({ sendMode: 'auto_confident' })), actionsCtx), 0), warn);
 });
