@@ -1,5 +1,6 @@
-//! The count beside the menu bar icon: `Settings.menuBar` switches, the counter sources summed
-//! into one total, and the display rules for the tray title and tooltip.
+//! The count beside the menu bar icon: `Settings.menuBar` switches, the counter sources (the
+//! Inbox split into critical and needs reply, and tasks due), and the display rules for the tray
+//! title and tooltip.
 
 use super::models::{now, Record, Result, WorkspaceError};
 use super::repository::{record_selected, source_permitted, CHAT_LANES};
@@ -72,9 +73,10 @@ pub enum Count {
     Known(u32),
 }
 
-/// The counter sources behind the menu bar total, in registration order.
+/// The counter sources behind the menu bar total, in registration order, and the Inbox count
+/// split into critical and needs reply.
 #[derive(Debug, Default)]
-pub struct Sources(Vec<(String, String, Count)>);
+pub struct Sources(Vec<(String, String, Count)>, Option<inbox::Attention>);
 impl Sources {
     /// Adds a source that starts `Unknown`; registering an id again changes nothing.
     pub fn register(&mut self, id: &str, label: &str) {
@@ -87,6 +89,25 @@ impl Sources {
         if let Some(source) = self.0.iter_mut().find(|(i, ..)| i == id) {
             source.2 = count;
         }
+    }
+    /// Records the Inbox split; the Inbox source reports its total.
+    pub fn report_split(&mut self, a: inbox::Attention) {
+        self.1 = Some(a);
+        self.report(INBOX, Count::Known(a.total()));
+    }
+    /// The Inbox split, `None` while the Inbox count is Unknown.
+    pub fn split(&self) -> Option<inbox::Attention> {
+        match self.count(INBOX) {
+            Count::Known(_) => self.1,
+            Count::Unknown => None,
+        }
+    }
+    /// A source's count; `Unknown` for an id never registered.
+    pub fn count(&self, id: &str) -> Count {
+        self.0
+            .iter()
+            .find(|(i, ..)| i == id)
+            .map_or(Count::Unknown, |(.., count)| *count)
     }
     /// The sum of the known counts of the sources that are on.
     pub fn total(&self, s: &MenuBarSettings) -> u32 {
@@ -118,21 +139,51 @@ pub fn tooltip_with(d: &Display, recording: Option<&str>) -> String {
     }
 }
 
-/// The tray text for `total`: nothing at zero or with the count switched off, "99+" above 99.
-pub fn display(total: u32, s: &MenuBarSettings) -> Display {
-    if !s.show || total == 0 {
-        return Display {
-            title: None,
-            tooltip: "CodeMie Connect".into(),
-        };
+/// "1 task" or "N tasks".
+fn tasks_word(n: u32) -> String {
+    format!("{n} task{}", if n == 1 { "" } else { "s" })
+}
+
+/// The tray text: the Inbox and the tasks apart ("94 · 3 tasks", "99+" above 99) and the
+/// tooltip with the Inbox split. A part that is zero (in the title), switched off or Unknown is
+/// left out; nothing left, or the count switched off, shows no title.
+pub fn display(sources: &Sources, s: &MenuBarSettings) -> Display {
+    let none = Display {
+        title: None,
+        tooltip: "CodeMie Connect".into(),
+    };
+    if !s.show {
+        return none;
+    }
+    let split = sources.split().filter(|_| s.is_on(INBOX));
+    let tasks = match sources.count(TASKS) {
+        Count::Known(n) if s.is_on(TASKS) && n > 0 => Some(n),
+        _ => None,
+    };
+    let mut title = Vec::new();
+    let mut tip = Vec::new();
+    if let Some(a) = split {
+        let n = a.total();
+        if n > 0 {
+            title.push(if n > 99 { "99+".into() } else { n.to_string() });
+            tip.push(format!(
+                "{n} in Inbox need you ({} critical + {} needs reply)",
+                a.critical, a.reply
+            ));
+        } else {
+            tip.push("Inbox: nothing needs you".into());
+        }
+    }
+    if let Some(n) = tasks {
+        title.push(tasks_word(n));
+        tip.push(format!("{} due today or overdue", tasks_word(n)));
+    }
+    if tip.is_empty() {
+        return none;
     }
     Display {
-        title: Some(if total > 99 {
-            "99+".into()
-        } else {
-            total.to_string()
-        }),
-        tooltip: format!("{total} need you"),
+        title: (!title.is_empty()).then(|| title.join(" · ")),
+        tooltip: tip.join(" · "),
     }
 }
 
@@ -170,14 +221,14 @@ impl Core {
         };
         let tasks = self.menu_bar_tasks_count()?;
         let count = match work {
-            None => Count::Unknown,
+            None => None,
             Some((w, c, mut records, inputs)) => {
                 inbox::project_in_memory(&w, &c, &mut records, None, &inputs);
                 let messages: Vec<Record> = records
                     .into_iter()
                     .filter(|m| record_selected(m, &w) && source_permitted(m, &c))
                     .collect();
-                let count = inbox::attention_count(&messages, now()).total();
+                let count = inbox::attention_count(&messages, now());
                 let ms = started.elapsed().as_millis();
                 let first = self
                     .menu_bar_shown
@@ -190,13 +241,16 @@ impl Core {
                         messages.len()
                     );
                 }
-                Count::Known(count)
+                Some(count)
             }
         };
-        self.menu_bar
-            .lock()
-            .map_err(|_| poisoned())?
-            .report(INBOX, count);
+        {
+            let mut sources = self.menu_bar.lock().map_err(|_| poisoned())?;
+            match count {
+                Some(a) => sources.report_split(a),
+                None => sources.report(INBOX, Count::Unknown),
+            }
+        }
         self.menu_bar
             .lock()
             .map_err(|_| poisoned())?
@@ -233,15 +287,11 @@ impl Core {
         Ok(Count::Known(due as u32))
     }
 
-    /// The tray text for the current total and the menu bar settings.
+    /// The tray text for the current counts and the menu bar settings.
     pub(crate) fn menu_bar_display(&self) -> Result<Display> {
         let settings = self.repo()?.settings()?.menu_bar;
-        let total = self
-            .menu_bar
-            .lock()
-            .map_err(|_| poisoned())?
-            .total(&settings);
-        Ok(display(total, &settings))
+        let sources = self.menu_bar.lock().map_err(|_| poisoned())?;
+        Ok(display(&sources, &settings))
     }
 
     /// Puts the total on the tray, only when the text changed since the tray last took it. Text
@@ -369,40 +419,154 @@ mod tests {
         assert_eq!(s.total(&settings(true, &["test"])), 3);
     }
 
+    fn split(critical: u32, reply: u32) -> inbox::Attention {
+        inbox::Attention { critical, reply }
+    }
+    /// Inbox and Tasks registered as `mod.rs` does, Inbox with `split`, Tasks with `tasks`.
+    fn both(inbox: Option<inbox::Attention>, tasks: Count) -> Sources {
+        let mut s = Sources::default();
+        s.register(INBOX, "Inbox: needs you");
+        s.register(TASKS, "Tasks due today or overdue");
+        if let Some(a) = inbox {
+            s.report_split(a);
+        }
+        s.report(TASKS, tasks);
+        s
+    }
+
     #[test]
     fn an_unknown_inbox_adds_nothing_and_shows_no_title() {
         let mut s = Sources::default();
         s.register(INBOX, "Inbox: needs you");
         assert_eq!(s.total(&settings(true, &[])), 0);
-        assert_eq!(display(0, &settings(true, &[])).title, None);
+        assert_eq!(s.split(), None);
+        assert_eq!(s.count(INBOX), Count::Unknown);
+        assert_eq!(display(&s, &settings(true, &[])).title, None);
     }
 
     #[test]
-    fn zero_shows_no_title_and_the_default_tooltip() {
+    fn report_split_reports_the_inbox_total() {
+        let s = both(Some(split(93, 1)), Count::Unknown);
+        assert_eq!(s.count(INBOX), Count::Known(94));
+        assert_eq!(s.split(), Some(split(93, 1)));
+        assert_eq!(s.count("ghost"), Count::Unknown);
+        let mut gone = s;
+        gone.report(INBOX, Count::Unknown);
+        assert_eq!(gone.split(), None, "no split while the Inbox is Unknown");
+    }
+
+    #[test]
+    fn both_sources_on_show_inbox_and_tasks_apart() {
+        let d = display(
+            &both(Some(split(93, 1)), Count::Known(3)),
+            &settings(true, &[]),
+        );
+        assert_eq!(d.title.as_deref(), Some("94 · 3 tasks"));
         assert_eq!(
-            display(0, &settings(true, &[])),
+            d.tooltip,
+            "94 in Inbox need you (93 critical + 1 needs reply) · 3 tasks due today or overdue"
+        );
+    }
+
+    #[test]
+    fn tasks_off_shows_the_inbox_alone() {
+        let d = display(
+            &both(Some(split(93, 1)), Count::Known(3)),
+            &settings(true, &[TASKS]),
+        );
+        assert_eq!(d.title.as_deref(), Some("94"));
+        assert_eq!(
+            d.tooltip,
+            "94 in Inbox need you (93 critical + 1 needs reply)"
+        );
+    }
+
+    #[test]
+    fn above_99_reads_99_plus_and_the_tooltip_keeps_the_exact_split() {
+        let d = display(
+            &both(Some(split(100, 20)), Count::Known(1)),
+            &settings(true, &[]),
+        );
+        assert_eq!(d.title.as_deref(), Some("99+ · 1 task"));
+        assert_eq!(
+            d.tooltip,
+            "120 in Inbox need you (100 critical + 20 needs reply) · 1 task due today or overdue"
+        );
+        let at_99 = display(
+            &both(Some(split(0, 99)), Count::Unknown),
+            &settings(true, &[]),
+        );
+        assert_eq!(at_99.title.as_deref(), Some("99"));
+    }
+
+    #[test]
+    fn an_empty_inbox_with_tasks_due_shows_the_tasks() {
+        let d = display(
+            &both(Some(split(0, 0)), Count::Known(3)),
+            &settings(true, &[]),
+        );
+        assert_eq!(d.title.as_deref(), Some("3 tasks"));
+        assert_eq!(
+            d.tooltip,
+            "Inbox: nothing needs you · 3 tasks due today or overdue"
+        );
+    }
+
+    #[test]
+    fn the_inbox_source_off_never_says_need_you() {
+        let mut s = both(None, Count::Known(3));
+        s.report(INBOX, Count::Unknown);
+        let d = display(&s, &settings(true, &[INBOX]));
+        assert_eq!(d.title.as_deref(), Some("3 tasks"));
+        assert_eq!(d.tooltip, "3 tasks due today or overdue");
+        assert!(!d.tooltip.contains("need you"));
+        // Even with a count left from before it was turned off.
+        let stale = display(
+            &both(Some(split(2, 2)), Count::Known(3)),
+            &settings(true, &[INBOX]),
+        );
+        assert!(!stale.tooltip.contains("need you"), "{}", stale.tooltip);
+        assert_eq!(stale.title.as_deref(), Some("3 tasks"));
+    }
+
+    #[test]
+    fn unknown_tasks_leave_no_tasks_part() {
+        let d = display(
+            &both(Some(split(1, 2)), Count::Unknown),
+            &settings(true, &[]),
+        );
+        assert_eq!(d.title.as_deref(), Some("3"));
+        assert_eq!(
+            d.tooltip,
+            "3 in Inbox need you (1 critical + 2 needs reply)"
+        );
+        assert!(!d.tooltip.contains("task"));
+    }
+
+    #[test]
+    fn nothing_known_shows_no_title_and_the_default_tooltip() {
+        assert_eq!(
+            display(&both(None, Count::Unknown), &settings(true, &[])),
             Display {
                 title: None,
                 tooltip: "CodeMie Connect".into()
             }
         );
-    }
-
-    #[test]
-    fn above_99_reads_99_plus_and_the_tooltip_keeps_the_exact_count() {
-        let d = display(142, &settings(true, &[]));
-        assert_eq!(d.title.as_deref(), Some("99+"));
-        assert_eq!(d.tooltip, "142 need you");
-        assert_eq!(
-            display(99, &settings(true, &[])).title.as_deref(),
-            Some("99")
+        let zero = display(
+            &both(Some(split(0, 0)), Count::Known(0)),
+            &settings(true, &[]),
         );
+        assert_eq!(zero.title, None);
+        assert_eq!(zero.tooltip, "Inbox: nothing needs you");
     }
 
     #[test]
     fn show_off_hides_the_count() {
         assert_eq!(
-            display(5, &settings(false, &[])),
+            display(
+                &both(Some(split(2, 3)), Count::Known(1)),
+                &settings(false, &[])
+            ),
             Display {
                 title: None,
                 tooltip: "CodeMie Connect".into()
@@ -413,22 +577,24 @@ mod tests {
     #[test]
     fn the_tooltip_says_what_the_recorder_does_before_the_count() {
         let rec = "CodeMie Connect: ● Recording · Weekly sync · since 10:02";
-        let count = display(3, &settings(true, &[]));
-        let none = display(0, &settings(true, &[]));
-        assert_eq!(tooltip_with(&count, None), "3 need you");
+        let count = display(
+            &both(Some(split(1, 2)), Count::Unknown),
+            &settings(true, &[]),
+        );
+        let none = display(&both(None, Count::Unknown), &settings(true, &[]));
+        let need = "3 in Inbox need you (1 critical + 2 needs reply)";
+        assert_eq!(tooltip_with(&count, None), need);
         assert_eq!(tooltip_with(&none, None), "CodeMie Connect");
         assert_eq!(tooltip_with(&none, Some(rec)), rec);
-        assert_eq!(
-            tooltip_with(&count, Some(rec)),
-            format!("{rec} · 3 need you")
-        );
+        assert_eq!(tooltip_with(&count, Some(rec)), format!("{rec} · {need}"));
     }
 
     #[test]
     fn every_source_off_shows_no_title() {
-        let off = settings(true, &[INBOX, "test"]);
-        let s = sources(Count::Known(3), Count::Known(2));
-        assert_eq!(display(s.total(&off), &off).title, None);
+        let off = settings(true, &[INBOX, TASKS]);
+        let d = display(&both(Some(split(3, 0)), Count::Known(2)), &off);
+        assert_eq!(d.title, None);
+        assert_eq!(d.tooltip, "CodeMie Connect");
     }
 
     #[test]
@@ -448,8 +614,12 @@ mod tests {
     #[test]
     fn equal_inputs_give_an_equal_display() {
         let on = settings(true, &[]);
-        assert_eq!(display(7, &on), display(7, &on));
-        assert_ne!(display(7, &on), display(8, &on));
+        let a = both(Some(split(3, 4)), Count::Unknown);
+        assert_eq!(display(&a, &on), display(&a, &on));
+        assert_ne!(
+            display(&a, &on),
+            display(&both(Some(split(3, 5)), Count::Unknown), &on)
+        );
     }
 
     const ACCT: &str = "acct-menu-bar";
@@ -550,10 +720,17 @@ mod tests {
         core.recount_menu_bar().unwrap();
         assert_eq!(inbox_count(&core), Count::Known(3));
         assert_eq!(
+            core.menu_bar.lock().unwrap().split(),
+            Some(inbox::Attention {
+                critical: 1,
+                reply: 2
+            })
+        );
+        assert_eq!(
             core.menu_bar_display().unwrap(),
             Display {
                 title: Some("3".into()),
-                tooltip: "3 need you".into()
+                tooltip: "3 in Inbox need you (1 critical + 2 needs reply)".into()
             }
         );
     }
