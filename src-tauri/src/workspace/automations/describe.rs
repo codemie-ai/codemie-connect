@@ -1206,6 +1206,7 @@ mod tests {
             mention_or_name: true,
             recipient_filter: RecipientFilter::To,
             keyword_scope: KeywordScope::Subject,
+            patterns: Vec::new(),
         })
         .unwrap();
         let trigger_props = &schema["properties"]["trigger"]["properties"];

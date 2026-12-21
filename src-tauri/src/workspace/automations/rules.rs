@@ -1,5 +1,8 @@
 //! Automations (DESIGN 6.6): the model, its validation, when a run is due and which new
 //! messages or ended meetings start one. A due run is queued as an `automation_run` job.
+#[cfg(test)]
+use super::patterns::PatternField;
+use super::patterns::{all_hold, Matcher, PatternFilter, MAX_PATTERNS, MAX_PATTERN_CHARS};
 use super::tracked::{self, Track};
 use crate::workspace::models::*;
 use crate::workspace::twin::triage::{matches_name_alias, relevance_text_for_message};
@@ -115,6 +118,10 @@ pub enum Trigger {
         /// `mail_from`.
         #[serde(default, skip_serializing_if = "KeywordScope::is_default")]
         keyword_scope: KeywordScope,
+        /// Regex filters on subject, body or sender, all of which must hold with the keywords
+        /// (`trigger.patterns`); valid only on a mail, chat or channel trigger.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        patterns: Vec<PatternFilter>,
     },
     Manual,
 }
@@ -396,6 +403,8 @@ enum RawTrigger {
         recipient_filter: RecipientFilter,
         #[serde(default, alias = "keyword_scope")]
         keyword_scope: KeywordScope,
+        #[serde(default)]
+        patterns: Vec<PatternFilter>,
     },
     Manual,
 }
@@ -430,6 +439,7 @@ impl<'de> Deserialize<'de> for Trigger {
                 mention_or_name,
                 recipient_filter,
                 keyword_scope,
+                patterns,
             } => Ok(Trigger::Event {
                 event,
                 senders,
@@ -442,6 +452,7 @@ impl<'de> Deserialize<'de> for Trigger {
                 mention_or_name,
                 recipient_filter,
                 keyword_scope,
+                patterns,
             }),
             RawTrigger::Manual => Ok(Trigger::Manual),
         }
@@ -801,8 +812,12 @@ impl Automation {
                 channel_patterns,
                 keywords,
                 scope,
+                patterns,
                 ..
             } => {
+                for f in patterns.iter_mut() {
+                    f.pattern = f.pattern.trim().to_string();
+                }
                 for p in channel_patterns.iter_mut() {
                     p.text = p.text.trim().to_string();
                     p.teams = p
@@ -1057,6 +1072,7 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
             mention_or_name,
             recipient_filter,
             keyword_scope,
+            patterns,
         } => {
             let from_people = matches!(event, EventKind::MailFrom | EventKind::ChatFrom);
             // An empty list is waved through when its first slot is known to be unresolved.
@@ -1165,6 +1181,36 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
                             format!("Choose the trigger's scope: {}.", allowed.join(", "))
                         },
                     ));
+                }
+            }
+            if !patterns.is_empty() {
+                if !matches!(
+                    event,
+                    EventKind::MailFrom | EventKind::ChatFrom | EventKind::ChannelMessage
+                ) {
+                    return Err(invalid_at(
+                        "trigger.patterns",
+                        "Pattern filters are only available on an email, chat or channel trigger.",
+                    ));
+                }
+                if patterns.len() > MAX_PATTERNS {
+                    return Err(invalid_at(
+                        "trigger.patterns",
+                        format!("Use up to {MAX_PATTERNS} pattern filters."),
+                    ));
+                }
+                for (i, f) in patterns.iter().enumerate() {
+                    let field = format!("trigger.patterns[{i}].pattern");
+                    let len = f.pattern.trim().chars().count();
+                    if !(1..=MAX_PATTERN_CHARS).contains(&len) {
+                        return Err(invalid_at(
+                            &field,
+                            format!("Enter the pattern, 1 to {MAX_PATTERN_CHARS} characters."),
+                        ));
+                    }
+                    if let Err(e) = Matcher::compile(&f.pattern) {
+                        return Err(invalid_at(&field, e.message));
+                    }
                 }
             }
             if *mention_or_name && !is_message_event(*event) {
@@ -1722,6 +1768,7 @@ fn message_matches(
     keywords: &[String],
     recipient_filter: RecipientFilter,
     keyword_scope: KeywordScope,
+    patterns: &[PatternFilter],
     me: &[String],
     m: &MessageIn,
     critical: &HashSet<String>,
@@ -1763,7 +1810,10 @@ fn message_matches(
         KeywordScope::Subject => m.title.clone(),
         KeywordScope::SubjectAndBody => format!("{} {}", m.title, m.text),
     };
-    kind_ok && recipient_matches(recipient_filter, m, me) && keywords_match(keywords, &haystack)
+    kind_ok
+        && recipient_matches(recipient_filter, m, me)
+        && keywords_match(keywords, &haystack)
+        && all_hold(patterns, m)
 }
 
 /// Whether `a`'s message trigger takes `m`: its event, senders and keywords, where the message
@@ -1783,6 +1833,7 @@ fn trigger_fires(
         mention_or_name,
         recipient_filter,
         keyword_scope,
+        patterns,
         ..
     } = &a.trigger
     else {
@@ -1800,6 +1851,7 @@ fn trigger_fires(
         if at_once { &[] } else { keywords },
         *recipient_filter,
         *keyword_scope,
+        patterns,
         batch.me_addresses,
         m,
         critical,
@@ -2260,6 +2312,7 @@ mod tests {
                 mention_or_name: false,
                 recipient_filter: RecipientFilter::default(),
                 keyword_scope: KeywordScope::default(),
+                patterns: Vec::new(),
             },
             ..Automation::default()
         }
@@ -2462,6 +2515,240 @@ mod tests {
         *recipient_filter = RecipientFilter::ToOrCc;
         *keyword_scope = KeywordScope::Subject;
         assert!(validate(&mail_trigger).is_ok());
+    }
+
+    fn with_patterns(mut a: Automation, list: Vec<PatternFilter>) -> Automation {
+        let Trigger::Event { patterns, .. } = &mut a.trigger else {
+            panic!("expected event trigger");
+        };
+        *patterns = list;
+        a
+    }
+    fn filter(field: PatternField, pattern: &str, negate: bool) -> PatternFilter {
+        PatternFilter {
+            field,
+            pattern: pattern.into(),
+            negate,
+        }
+    }
+    fn fires_for(a: &Automation, m: &MessageIn) -> bool {
+        !match_event_batch(
+            std::slice::from_ref(a),
+            &EventBatch {
+                new_messages: std::slice::from_ref(m),
+                ..EventBatch::default()
+            },
+            &mut State::default(),
+            100,
+        )
+        .is_empty()
+    }
+
+    #[test]
+    fn pattern_filters_all_must_hold_with_keywords() {
+        let m = mail("m1", "ann@example.test", "Invoice 42 overdue", "pay now");
+        let a = |list| {
+            with_patterns(
+                event(
+                    "e",
+                    EventKind::MailFrom,
+                    &["ann@example.test"],
+                    &["invoice"],
+                ),
+                list,
+            )
+        };
+        assert!(fires_for(&a(vec![]), &m));
+        assert!(fires_for(
+            &a(vec![
+                filter(PatternField::Subject, r"invoice \d+", false),
+                filter(PatternField::Body, "pay", false),
+                filter(PatternField::Sender, "^ann@", false),
+            ]),
+            &m
+        ));
+        // One failing filter rejects, as does a keyword miss with every filter holding.
+        assert!(!fires_for(
+            &a(vec![
+                filter(PatternField::Subject, r"invoice \d+", false),
+                filter(PatternField::Body, "refund", false),
+            ]),
+            &m
+        ));
+        let no_keyword = with_patterns(
+            event("e", EventKind::MailFrom, &["ann@example.test"], &["budget"]),
+            vec![filter(PatternField::Subject, "invoice", false)],
+        );
+        assert!(!fires_for(&no_keyword, &m));
+    }
+
+    #[test]
+    fn negated_filter_rejects_match() {
+        let m = mail("m1", "ann@example.test", "Newsletter: weekly", "hi");
+        let a = with_patterns(
+            event("e", EventKind::MailFrom, &["ann@example.test"], &[]),
+            vec![filter(PatternField::Subject, "newsletter", true)],
+        );
+        assert!(!fires_for(&a, &m));
+        let other = mail("m2", "ann@example.test", "Budget", "hi");
+        assert!(fires_for(&a, &other));
+    }
+
+    #[test]
+    fn filters_ignore_case() {
+        let m = mail("m1", "Ann@Example.test", "URGENT: Deploy", "Body TEXT");
+        let a = with_patterns(
+            event("e", EventKind::MailFrom, &["ann@example.test"], &[]),
+            vec![
+                filter(PatternField::Subject, "urgent", false),
+                filter(PatternField::Body, "body text", false),
+                filter(PatternField::Sender, "ann@EXAMPLE", false),
+            ],
+        );
+        assert!(fires_for(&a, &m));
+    }
+
+    #[test]
+    fn invalid_pattern_refused_naming_trigger_patterns() {
+        let a = with_patterns(
+            event("e", EventKind::MailFrom, &["@example.org"], &[]),
+            vec![
+                filter(PatternField::Subject, "ok", false),
+                filter(PatternField::Body, "(unclosed", false),
+            ],
+        );
+        assert_eq!(
+            validate(&a).unwrap_err().field.as_deref(),
+            Some("trigger.patterns[1].pattern")
+        );
+        let blank = with_patterns(
+            event("e", EventKind::MailFrom, &["@example.org"], &[]),
+            vec![filter(PatternField::Body, "", false)],
+        );
+        assert_eq!(
+            validate(&blank).unwrap_err().field.as_deref(),
+            Some("trigger.patterns[0].pattern")
+        );
+    }
+
+    #[test]
+    fn patterns_on_non_message_trigger_refused() {
+        for kind in [
+            EventKind::MeetingSoon,
+            EventKind::MeetingEnded,
+            EventKind::MeetingTranscriptReady,
+            EventKind::TaskOverdue,
+            EventKind::Critical,
+            EventKind::MessageFlagged,
+        ] {
+            let a = with_patterns(
+                event("e", kind, &[], &[]),
+                vec![filter(PatternField::Subject, "x", false)],
+            );
+            assert_eq!(
+                validate(&a).unwrap_err().field.as_deref(),
+                Some("trigger.patterns"),
+                "{kind:?}"
+            );
+        }
+        for kind in [
+            EventKind::MailFrom,
+            EventKind::ChatFrom,
+            EventKind::ChannelMessage,
+        ] {
+            let mut a = with_patterns(
+                event("e", kind, &["@example.org"], &[]),
+                vec![filter(PatternField::Subject, "x", false)],
+            );
+            if kind == EventKind::ChatFrom {
+                a = with_patterns(
+                    event("e", kind, &["Ann Lee"], &[]),
+                    vec![filter(PatternField::Subject, "x", false)],
+                );
+            }
+            if kind == EventKind::ChannelMessage {
+                a = with_patterns(
+                    event("e", kind, &[], &[]),
+                    vec![filter(PatternField::Subject, "x", false)],
+                );
+            }
+            assert!(
+                validate(&a).is_ok()
+                    || validate(&a).unwrap_err().field.as_deref() != Some("trigger.patterns"),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn more_than_10_patterns_refused() {
+        let many = |n: usize| {
+            with_patterns(
+                event("e", EventKind::MailFrom, &["@example.org"], &[]),
+                (0..n)
+                    .map(|i| filter(PatternField::Subject, &format!("p{i}"), false))
+                    .collect(),
+            )
+        };
+        assert!(validate(&many(10)).is_ok());
+        assert_eq!(
+            validate(&many(11)).unwrap_err().field.as_deref(),
+            Some("trigger.patterns")
+        );
+    }
+
+    #[test]
+    fn compiled_size_limit_refused() {
+        let a = with_patterns(
+            event("e", EventKind::MailFrom, &["@example.org"], &[]),
+            vec![filter(PatternField::Body, "(a{100}){100}{100}", false)],
+        );
+        assert_eq!(
+            validate(&a).unwrap_err().field.as_deref(),
+            Some("trigger.patterns[0].pattern")
+        );
+    }
+
+    /// Regenerate with `UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures`.
+    #[test]
+    fn contract_fixtures_match_the_pattern_filters_shape() {
+        let mut a = with_patterns(
+            event("auto-patterns", EventKind::MailFrom, &["@example.org"], &[]),
+            vec![
+                filter(PatternField::Subject, r"invoice \d+", false),
+                filter(PatternField::Sender, "no-?reply", true),
+            ],
+        );
+        a.name = "Invoices".into();
+        validate(&a).unwrap();
+        crate::plugins::testkit::contract_fixture(
+            "automation-patterns.json",
+            &serde_json::json!({"automation": {"data": serde_json::to_value(&a).unwrap()}}),
+        );
+    }
+
+    #[test]
+    fn patterns_serialize_only_when_set_and_negate_only_when_true() {
+        let plain = serde_json::to_value(event("e", EventKind::MailFrom, &["@x.org"], &[]).trigger)
+            .unwrap();
+        assert!(plain.get("patterns").is_none());
+        let t = with_patterns(
+            event("e", EventKind::MailFrom, &["@x.org"], &[]),
+            vec![
+                filter(PatternField::Subject, "a", false),
+                filter(PatternField::Sender, "b", true),
+            ],
+        )
+        .trigger;
+        let v = serde_json::to_value(&t).unwrap();
+        assert_eq!(
+            v["patterns"],
+            serde_json::json!([
+                {"field": "subject", "pattern": "a"},
+                {"field": "sender", "pattern": "b", "negate": true}
+            ])
+        );
+        assert_eq!(serde_json::from_value::<Trigger>(v).unwrap(), t);
     }
 
     #[test]
@@ -3402,6 +3689,7 @@ mod tests {
                     mention_or_name: false,
                     recipient_filter: RecipientFilter::default(),
                     keyword_scope: KeywordScope::default(),
+                    patterns: Vec::new(),
                 },
                 ..Automation::default()
             },
@@ -3421,6 +3709,7 @@ mod tests {
                     mention_or_name: false,
                     recipient_filter: RecipientFilter::default(),
                     keyword_scope: KeywordScope::default(),
+                    patterns: Vec::new(),
                 },
                 ..Automation::default()
             },
@@ -3440,6 +3729,7 @@ mod tests {
                     mention_or_name: false,
                     recipient_filter: RecipientFilter::default(),
                     keyword_scope: KeywordScope::default(),
+                    patterns: Vec::new(),
                 },
                 ..Automation::default()
             },
@@ -3459,6 +3749,7 @@ mod tests {
                     mention_or_name: false,
                     recipient_filter: RecipientFilter::default(),
                     keyword_scope: KeywordScope::default(),
+                    patterns: Vec::new(),
                 },
                 ..Automation::default()
             },
@@ -3478,6 +3769,7 @@ mod tests {
                     mention_or_name: false,
                     recipient_filter: RecipientFilter::default(),
                     keyword_scope: KeywordScope::default(),
+                    patterns: Vec::new(),
                 },
                 ..Automation::default()
             },
@@ -3830,6 +4122,7 @@ mod tests {
                 mention_or_name: false,
                 recipient_filter: RecipientFilter::default(),
                 keyword_scope: KeywordScope::default(),
+                patterns: Vec::new(),
             },
             prompt: "Check".into(),
             ..Automation::default()
@@ -4084,6 +4377,7 @@ mod tests {
             mention_or_name: false,
             recipient_filter: RecipientFilter::default(),
             keyword_scope: KeywordScope::default(),
+            patterns: Vec::new(),
         }
     }
     fn pattern(teams: &[&str], kind: PatternMatch, text: &str) -> ChannelPattern {
@@ -4243,6 +4537,7 @@ mod tests {
             mention_or_name: false,
             recipient_filter: RecipientFilter::default(),
             keyword_scope: KeywordScope::default(),
+            patterns: Vec::new(),
         };
         a.track = Some(Track {
             mentions_at_once: true,
@@ -4337,6 +4632,7 @@ mod tests {
             RecipientFilter::default(),
             KeywordScope::default(),
             &[],
+            &[],
             &hit,
             &HashSet::new(),
         ));
@@ -4348,6 +4644,7 @@ mod tests {
             &[],
             RecipientFilter::default(),
             KeywordScope::default(),
+            &[],
             &[],
             &miss,
             &HashSet::new(),

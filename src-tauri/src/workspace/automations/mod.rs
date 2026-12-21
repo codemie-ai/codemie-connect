@@ -10,6 +10,7 @@ mod engine;
 mod help_write;
 mod known;
 mod mention;
+mod patterns;
 mod rules;
 mod run;
 mod tracked;

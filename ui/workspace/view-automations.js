@@ -98,6 +98,10 @@ const SEND_MODES = [['ask_approval', 'Hold for my approval'], ['auto_confident',
 const CATEGORIES = [['', 'Not set'], ['daily', 'Daily plan'], ['weekly', 'Weekly wins'], ['meeting', 'Meeting'], ['custom', 'Custom']];
 // A mail trigger's recipient filter and keyword scope (spec "Record shape", "Behaviour 1–2");
 // valid only on `mail_from`, and omitted from the saved trigger at their defaults.
+/** Triggers that take pattern filters, and the parts of a message a filter reads. */
+const PATTERN_EVENTS = new Set(['mail_from', 'chat_from', 'channel_message']);
+const PATTERN_FIELDS = [['subject', 'Subject'], ['body', 'Body'], ['sender', 'Sender']];
+const MAX_PATTERNS = 10;
 const RECIPIENT_FILTERS = [['anywhere', 'Anywhere'], ['to', 'To'], ['to_or_cc', 'To or Cc']];
 
 // ---------------------------------------------------------------- templates
@@ -1459,6 +1463,7 @@ export function draftFromAutomation(a = {}) {
     beforeMins: t.beforeMins != null ? String(t.beforeMins) : '15',
     recipientFilter: t.recipientFilter === 'to' || t.recipientFilter === 'to_or_cc' ? t.recipientFilter : 'anywhere',
     keywordScope: t.keywordScope === 'subject' ? 'subject' : 'subject_and_body',
+    patterns: (t.patterns || []).map(p => ({ field: String(p.field), pattern: String(p.pattern || ''), negate: !!p.negate })),
     read: {
       calendarToday: !!r.calendarToday, calendarWeek: !!r.calendarWeek, calendarPrep: !!r.calendarPrep,
       needsReply: !!r.needsReply, waiting: !!r.waiting, overnightMessages: !!r.overnightMessages,
@@ -1690,6 +1695,7 @@ export function editorDraft(form) {
     mentionOrName: form.has('auto-mention'), unanswered: form.has('auto-unanswered-on'), unansweredMins: str('auto-unanswered'), beforeMins: str('auto-before'),
     recipientFilter: RECIPIENT_FILTERS.some(([v]) => v === str('auto-recipient-filter')) ? str('auto-recipient-filter') : 'anywhere',
     keywordScope: form.has('auto-keyword-scope') ? 'subject' : 'subject_and_body',
+    patterns: patternsFromForm(form),
     read: Object.fromEntries(READ_KEYS.map(key => [key, read.has(key)])),
     senderDays: positive(str('auto-sender-days')) || 7, completedDays: positive(str('auto-completed-days')) || 7,
     extraRefDirs: form.getAll('auto-ref-dir').map(String).filter(Boolean),
@@ -1711,6 +1717,19 @@ export function editorDraft(form) {
 const splitList = text => String(text || '').split(/[,;\n]+/).map(x => x.trim()).filter(Boolean);
 /** A list field that is an array in a draft, or (from older callers) text separated by commas. */
 const listOfDraft = value => (Array.isArray(value) ? value.map(x => String(x).trim()).filter(Boolean) : splitList(value));
+
+/** The editor's pattern filters (`auto-pattern-<i>-*`); a row with no pattern text is blank. */
+function patternsFromForm(form) {
+  const out = [];
+  for (let i = 0; form.has(`auto-pattern-${i}-field`); i++) {
+    const field = String(form.get(`auto-pattern-${i}-field`));
+    out.push({
+      field: PATTERN_FIELDS.some(([v]) => v === field) ? field : 'subject',
+      pattern: String(form.get(`auto-pattern-${i}-text`) ?? ''), negate: form.has(`auto-pattern-${i}-negate`),
+    });
+  }
+  return out;
+}
 
 /** The editor's name rules (`auto-rule-<i>-*`), each `{teams, match, text}` and, for a saved plain
  *  name shown as a rule, `legacy` (that name). */
@@ -1769,6 +1788,8 @@ function eventTrigger(d, event) {
     if (patterns.length) t.channelPatterns = patterns;
   }
   t.keywords = splitList(d.keywords);
+  const patterns = PATTERN_EVENTS.has(event) ? (d.patterns || []).filter(p => String(p.pattern || '').trim()) : [];
+  if (patterns.length) t.patterns = patterns.map(p => ({ field: p.field, pattern: String(p.pattern).trim(), ...(p.negate ? { negate: true } : {}) }));
   if (people && d.unanswered) t.unansweredMins = whole(d.unansweredMins, 'unansweredMins', 'Choose an unanswered wait time between 5 and 720 minutes (12 hours).');
   if (event === 'meeting_soon') t.beforeMins = whole(d.beforeMins, 'beforeMins', 'Choose a meeting lead time between 1 and 240 minutes.');
   if ((SCOPES[event] || []).some(([v]) => v && v === d.scope)) t.scope = d.scope;
@@ -1893,6 +1914,9 @@ function fieldId(name) {
   // `trigger.channelPatterns[i].teams|text` is that name rule's card; `read.channels[i]` the Read item.
   const rule = /^trigger\.channelPatterns\[(\d+)\]/.exec(text);
   if (rule) return `auto-channel-rule-${rule[1]}`;
+  const filter = /^trigger\.patterns\[(\d+)\]/.exec(text);
+  if (filter) return `auto-pattern-${filter[1]}-text`;
+  if (text === 'trigger.patterns') return 'auto-pattern-0-text';
   if (/^read\.channels/.test(text)) return 'auto-read';
   if (/^track(\.|$)/.test(text)) return TRACK_FIELD_IDS[text] || 'auto-step-track';
   return FIELD_IDS[name] || null;
@@ -1922,6 +1946,7 @@ export function fieldShown(draft, id, ai = {}) {
     default: {
       const outcome = /^auto-outcome-(\d+)$/.exec(id);
       if (/^auto-channel-rule-\d+$/.test(id)) return event === 'channel_message';
+      if (/^auto-pattern-\d+-text$/.test(id)) return PATTERN_EVENTS.has(event);
       return outcome ? Number(outcome[1]) < (draft.outcomes || []).length : true;
     }
   }
@@ -2130,6 +2155,20 @@ export function channelRulePreviewAt(draft, index, channels) {
 }
 
 /** One name rule's card: the teams to look in, how the name matches, its text and what it matches now. */
+/** Pattern filter rows: each saved filter, then one blank row for the next (up to the cap). */
+function patternRows(draft, error) {
+  const rows = [...(draft.patterns || [])];
+  if (rows.length < MAX_PATTERNS) rows.push({ field: 'subject', pattern: '', negate: false });
+  const row = (p, i) => `<div class="ws-form-row ws-auto-pattern">
+      ${select(PATTERN_FIELDS, p.field, { id: `auto-pattern-${i}-field`, name: `auto-pattern-${i}-field`, 'aria-label': 'Filter part' })}
+      ${errorField('Pattern (regular expression)', textInput({ id: `auto-pattern-${i}-text`, name: `auto-pattern-${i}-text`, value: p.pattern, placeholder: 'invoice \\d+', autocomplete: 'off', ...invalid(`auto-pattern-${i}-text`, error) }), '', `auto-pattern-${i}-text`, error)}
+      ${switchRow({ name: `auto-pattern-${i}-negate`, id: `auto-pattern-${i}-negate`, checked: !!p.negate, label: 'Does not match', hint: 'Passes only when the pattern is absent.' })}
+    </div>`;
+  return `<div class="ws-field-wrap"><span class="ws-field-label">Pattern filters (optional)</span>
+    <p class="ws-muted ws-hint">Every filter and the words above must hold. Case is ignored; no AI cost.</p>
+    ${rows.map(row).join('')}</div>`;
+}
+
 function channelRuleCard(rule, i, ctx, overCap, error) {
   const part = name => `auto-rule-${i}-${name}`;
   const known = channelTeams(ctx.catalog);
@@ -2630,6 +2669,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
         ${shownIf(message, `${errorField(senderHint[0], textInput({ id: 'auto-senders', name: 'auto-senders', value: draft.senders, placeholder: senderHint[2], autocomplete: 'off', ...unresolvedAttrs(editor, 'auto-senders'), ...invalid('auto-senders', error) }), senderHint[1], 'auto-senders', error)}${senderNames(draft, editor)}${unresolvedText(editor, 'auto-senders')}`)}
         ${shownIf(event === 'channel_message', triggerChannels(draft, channelCtx, { editor, error }))}
         ${errorField(FAMILY_OF[event] === 'meeting' ? 'Only meetings whose title mentions (optional)' : event === 'task_overdue' ? 'Only tasks that mention (optional)' : 'Only when it mentions (optional)', textInput({ id: 'auto-keywords', name: 'auto-keywords', value: draft.keywords, placeholder: 'budget, Q3', autocomplete: 'off', ...invalid('auto-keywords', error) }), 'Words or phrases, separated by commas. Leave it empty to match everything.', 'auto-keywords', error)}
+        ${shownIf(PATTERN_EVENTS.has(event), patternRows(draft, error))}
         ${shownIf(mail, `<div class="ws-form-row">
             ${field('Only when I’m in', select(RECIPIENT_FILTERS, draft.recipientFilter || 'anywhere', { id: 'auto-recipient-filter', name: 'auto-recipient-filter' }), 'Group or distribution-list membership doesn’t count.')}
           </div>

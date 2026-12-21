@@ -1,0 +1,58 @@
+{
+  "automation": {
+    "data": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "auto-patterns",
+      "name": "Invoices",
+      "prompt": "Prepare a reply.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "patterns": [
+          {
+            "field": "subject",
+            "pattern": "invoice \\d+"
+          },
+          {
+            "field": "sender",
+            "negate": true,
+            "pattern": "no-?reply"
+          }
+        ],
+        "senders": [
+          "@example.org"
+        ]
+      }
+    }
+  }
+}

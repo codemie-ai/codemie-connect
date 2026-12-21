@@ -2658,6 +2658,7 @@ mod tests {
             mention_or_name: false,
             recipient_filter: Default::default(),
             keyword_scope: Default::default(),
+            patterns: Vec::new(),
         };
         let trigger =
             json!({"kind": "event", "event": "meeting_transcript_ready", "sourceId": "ev-1"});

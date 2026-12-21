@@ -1288,6 +1288,34 @@ test('a mail trigger’s recipient filter and keyword scope: defaults omitted, c
   assert.equal(chatSaved.trigger.keywordScope, undefined);
 });
 
+test('a message trigger’s pattern filters round-trip through the draft, the editor form and the saved record', () => {
+  const ctx = { zone: 'UTC', ai: AI };
+  const { automation } = contract('automation-patterns');
+  assert.deepEqual(automation.data.trigger.patterns, [
+    { field: 'subject', pattern: 'invoice \\d+' },
+    { field: 'sender', pattern: 'no-?reply', negate: true },
+  ]);
+  const draft = draftFromAutomation(automation.data);
+  assert.deepEqual(draft.patterns, [
+    { field: 'subject', pattern: 'invoice \\d+', negate: false },
+    { field: 'sender', pattern: 'no-?reply', negate: true },
+  ]);
+  assert.deepEqual(toAutomation(draft).trigger.patterns, automation.data.trigger.patterns);
+  const html = automationEditor(draft, ctx);
+  assert.match(tagWith(html, 'name="auto-pattern-0-text"'), /value="invoice \\d\+"/);
+  assert.match(tagWith(html, 'name="auto-pattern-1-negate"'), /\bchecked\b/);
+  assert.deepEqual(toAutomation(editorDraft(formOf(html))).trigger.patterns, automation.data.trigger.patterns, 'round-trips through the rendered form');
+  // A blank row is offered for the next filter and saves nothing.
+  assert.match(html, /name="auto-pattern-2-text"/);
+  // No filters: nothing added to the saved trigger.
+  const plain = v2(WORKFLOWS.mail);
+  assert.equal(toAutomation(draftFromAutomation(plain)).trigger.patterns, undefined);
+  assert.deepEqual(toAutomation(draftFromAutomation(plain)), plain);
+  // Valid only on a message trigger: a meeting trigger never writes them.
+  const meeting = { ...draftFromAutomation(v2(WORKFLOWS.meetingSoon)), patterns: draft.patterns };
+  assert.equal(toAutomation(meeting).trigger.patterns, undefined);
+});
+
 test('the editor shows a workflow’s outcomes as editable cards, with “Ask me” the only send setting (AC8)', () => {
   const ctx = { zone: 'UTC', ai: AI };
   const outcomes = [
