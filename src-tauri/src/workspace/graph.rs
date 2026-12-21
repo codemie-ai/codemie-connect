@@ -2366,7 +2366,8 @@ pub fn parse_channel_ref(value: &str) -> Option<(String, String)> {
     }
     Some((team_id.to_string(), channel_id.to_string()))
 }
-/// Channels added by name rules, plain names and team-only entries, at most, per account.
+/// Channels added by name rules, plain names, team-only entries and Inbox FYI reads, at most,
+/// per account.
 pub const MAX_RULE_CHANNELS: usize = 20;
 
 /// The Teams channels a connection's sync watches.
@@ -2408,7 +2409,8 @@ fn catalog_channels(
 }
 
 /// Exact picks of every enabled Communication Rule and automation first, then the channels
-/// their name rules, plain names and team-only entries add, in record and catalog order, until
+/// their name rules, plain names and team-only entries add, in record and catalog order, then
+/// the read channels of relevance flows with "Also show in the Inbox" on, until
 /// [`MAX_RULE_CHANNELS`] additions.
 pub fn watched_channels_for_connection(
     repo: &super::repository::Repository,
@@ -2472,8 +2474,18 @@ pub fn watched_channels_for_connection(
     } else {
         Vec::new()
     };
+    // A relevance flow that shows its kept posts in the Inbox watches the channels it reads, so
+    // their newest posts sync; they count toward the cap with the rules' additions.
+    let fyi_reads = automations
+        .iter()
+        .filter(|a| a.relevance.as_ref().is_some_and(|r| r.inbox_fyi))
+        .flat_map(|a| a.read.channels.iter().filter_map(|r| parse_channel_ref(r)));
     let mut added = 0;
-    for pair in selectors.iter().flat_map(|s| s.resolve(&catalog)) {
+    for pair in selectors
+        .iter()
+        .flat_map(|s| s.resolve(&catalog))
+        .chain(fyi_reads)
+    {
         if w.pairs.contains(&pair) || w.over_cap.contains(&pair) {
             continue;
         }
@@ -4652,6 +4664,113 @@ mod tests {
         );
         assert!(w.needs_catalog);
         assert_eq!(MAX_RULE_CHANNELS, 20);
+    }
+
+    #[test]
+    fn inbox_fyi_channels_count_toward_20_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = watched_repo(dir.path());
+        let values: Vec<Value> = (1..=15)
+            .map(|i| {
+                json!({"teamId": "T", "channelId": format!("c{i}"),
+                       "channelName": format!("ch{i:02}-support")})
+            })
+            .collect();
+        let mut r = core.repo().unwrap();
+        r.put_record(&Record {
+            id: "channels".into(),
+            kind: "catalog".into(),
+            connection_id: Some("conn-1".into()),
+            workspace_id: None,
+            source: "catalog".into(),
+            revision: "1".into(),
+            updated_at: 1,
+            data: json!({ "values": values, "teams": [] }),
+        })
+        .unwrap();
+        // A name rule adds 15 channels.
+        r.put_record(&local(
+            "auto-rule",
+            "automation",
+            json!({"enabled": true, "trigger": {"kind": "event", "event": "channel_message",
+                "channelPatterns": [{"teams": ["T"], "match": "ends_with", "text": "support"}]}}),
+        ))
+        .unwrap();
+        let schedule = json!({"kind": "schedule", "days": [1], "time": "08:00"});
+        let fyi_reads: Vec<String> = (1..=8).map(|i| format!("F:f{i}")).collect();
+        // The relevance flow shows its kept posts in the Inbox: its 8 channels join, one of them
+        // already added by the rule.
+        let mut reads = fyi_reads.clone();
+        reads.push("T:c3".into());
+        r.put_record(&local(
+            "auto-fyi",
+            "automation",
+            json!({"enabled": true, "trigger": schedule, "read": {"channels": reads},
+                "relevance": {"description": "Releases", "inboxFyi": true}}),
+        ))
+        .unwrap();
+        // Without "Also show in the Inbox" a flow's read channels are not watched.
+        r.put_record(&local(
+            "auto-plain",
+            "automation",
+            json!({"enabled": true, "trigger": schedule, "read": {"channels": ["P:p1"]},
+                "relevance": {"description": "Releases"}}),
+        ))
+        .unwrap();
+        drop(r);
+
+        let w = watched_channels_for_connection(&core.repo().unwrap(), "conn-1").unwrap();
+        let pair = |t: &str, c: String| (t.to_string(), c);
+        let mut expected: Vec<_> = (1..=15).map(|i| pair("T", format!("c{i}"))).collect();
+        expected.extend((1..=5).map(|i| pair("F", format!("f{i}"))));
+        assert_eq!(w.pairs, expected);
+        assert_eq!(
+            w.over_cap,
+            (6..=8)
+                .map(|i| pair("F", format!("f{i}")))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn kept_by_survives_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = watched_repo(dir.path());
+        let c = core.repo().unwrap().connection("conn-1").unwrap();
+        let source = "channel:T:C";
+        let item = |text: &str, modified: &str| json!({"id": "reply-1", "lastModifiedDateTime": modified, "text": text});
+        let synced = |text: &str, modified: &str| {
+            base_record(
+                &c.id,
+                source,
+                "message",
+                &item(text, modified),
+                json!({"channel": "chat", "text": text}),
+            )
+        };
+        let mut first = synced("Out now", "2026-12-03T10:00:00Z");
+        core.repo()
+            .unwrap()
+            .commit_sync(&c, source, std::slice::from_ref(&first), &[], None, false)
+            .unwrap();
+        first.data["keptBy"] = json!([{"flowId": "auto-llm", "name": "LLM digest"}]);
+        core.repo().unwrap().put_record(&first).unwrap();
+        // Edited in Teams: the edit is stored and the mark stays.
+        let edited = synced("Out now, notes attached", "2026-12-03T10:05:00Z");
+        core.repo()
+            .unwrap()
+            .commit_sync(&c, source, &[edited], &[], None, false)
+            .unwrap();
+        let got = core
+            .repo()
+            .unwrap()
+            .record("message", &first.id, Some(&c.id), None)
+            .unwrap();
+        assert_eq!(got.data["text"], "Out now, notes attached");
+        assert_eq!(
+            got.data["keptBy"],
+            json!([{"flowId": "auto-llm", "name": "LLM digest"}])
+        );
     }
 
     #[test]

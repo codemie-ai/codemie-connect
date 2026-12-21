@@ -92,6 +92,13 @@ export function trackedBadgeText(s, d) {
   return `${flow?.data.name || d.trackedFlow} · ${stage?.label || d.trackedStage}${d.trackedAutoSent ? ' · Sent automatically' : ''}`;
 }
 
+/** "Kept by <flow>, <flow>": the relevance flows that kept a row's post (`keptBy`, native
+ *  `inbox::kept_by_reason` words it the same), or '' when none did. */
+export function keptByText(d) {
+  const names = (Array.isArray(d?.keptBy) ? d.keptBy : []).map(k => k?.name || k?.flowId).filter(Boolean);
+  return names.length ? `Kept by ${names.join(', ')}` : '';
+}
+
 /** Seconds of the working spans (`[[start, end], ...]`, unix seconds) inside `[from, to]`. */
 const workingSecs = (spans, from, to) => spans.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, to) - Math.max(a, from)), 0);
 

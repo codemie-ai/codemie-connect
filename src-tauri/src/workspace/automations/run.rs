@@ -1857,6 +1857,15 @@ impl Core {
             }
         }
 
+        // "Also show in the Inbox": each kept post that synced names the flow in `keptBy`.
+        if let (true, Some(c), ParsedWorkflowOutput::Relevance(d)) =
+            (local, &account, &parsed_output)
+        {
+            if let Err(e) = relevance::mark_kept(&mut r, &c.id, a, &d.kept) {
+                log::warn!("automations: cannot mark a kept post: {}", e.code);
+            }
+        }
+
         // Each kept post that needs an answer opens a tracked item, at its current stage.
         if let (true, true, Some(c), ParsedWorkflowOutput::Relevance(d)) =
             (local, tracks_kept, &account, &parsed_output)
@@ -9229,6 +9238,42 @@ mod tests {
         assert_eq!(items[0].automation_id, "auto-llm");
         assert_eq!(items[0].stage_id, "w");
         assert_eq!(items[0].title, "LLM chat");
+    }
+
+    #[tokio::test]
+    async fn inbox_fyi_run_marks_kept_posts_that_synced() {
+        let source = format!("chat:{LLM_CHAT}");
+        let synced = crate::workspace::graph::canonical_id(&source, "message", "a1");
+        let (_dir, core, _fake, _graph, _run) = relevance_run(
+            json!({"description": "New model releases", "inboxFyi": true}),
+            None,
+            |core, at| {
+                put(
+                    core,
+                    Record {
+                        id: synced.clone(),
+                        kind: "message".into(),
+                        connection_id: Some(ACCT.into()),
+                        workspace_id: None,
+                        source: source.clone(),
+                        revision: "v1".into(),
+                        updated_at: at,
+                        data: json!({"channel": "chat", "conversationId": source, "at": at - 3600,
+                            "text": "Which model should we use?"}),
+                    },
+                );
+            },
+        )
+        .await;
+        let r = core.repo().unwrap();
+        let got = r.record("message", &synced, Some(ACCT), None).unwrap();
+        assert_eq!(
+            got.data["keptBy"],
+            json!([{"flowId": "auto-llm", "name": "LLM digest"}])
+        );
+        // a2 was kept but never synced: the Inbox does not get it.
+        let unsynced = crate::workspace::graph::canonical_id(&source, "message", "a2");
+        assert!(r.record("message", &unsynced, Some(ACCT), None).is_err());
     }
 
     #[tokio::test]

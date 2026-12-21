@@ -5,7 +5,7 @@ import { normalizeDock } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import { icon, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, badge, button, emptyState, segmented, checkbox, select, textArea } from './ui.js';
-import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable, trackedItems, trackedBadgeText, trackedStages } from './selectors.js';
+import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable, trackedItems, trackedBadgeText, trackedStages, keptByText } from './selectors.js';
 import { formatDateTime, relativeAge } from './format.js';
 import { deadlineChip, listTitle } from './view-today.js';
 import { decisionCount } from './updates-model.js';
@@ -30,6 +30,9 @@ export const trackedMove = (mutate, { item, stage, done }) => mutate('tracked_mo
  *  over a week ago), except a quiet one, which the Tracked filter still lists, marked. */
 const badged = d => !!d.trackedItemId && (!d.trackedHidden || !!d.trackedQuiet);
 const trackedBadge = (s, d) => badged(d) ?`<span class="ws-tracked-badge${d.trackedQuiet ? ' ws-tracked-quiet' : ''}" title="${e(d.trackedQuiet ? 'Quiet: no message for 30 days' : 'Tracked by a flow')}">${icon('merge')}${e(trackedBadgeText(s, d))}${d.trackedQuiet ? ' · quiet' : ''}</span>` : '';
+
+/** The flows that kept a row's post; a tracked row shows only its stage badge. */
+export const keptBadge = d => (!badged(d) && keptByText(d) ? `<span class="ws-kept-badge" title="Kept by a flow">${icon('spark')}${e(keptByText(d))}</span>` : '');
 
 const LANE_TONE = { critical: 'error', reply: 'info', waiting: 'warning', fyi: 'neutral', low: 'neutral', decisions: 'purple' };
 
@@ -240,6 +243,7 @@ function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
     d.hasAttachments ? `<span title="Attachment">${icon('attachment')}Attachment</span>` : '',
     d.flagged ? `<span>${icon('flag')}Flagged</span>` : '',
     trackedBadge(s, d),
+    keptBadge(d),
     badged(d) ? deadlineChip(d, Date.now(), zone) : '',
   ].join('');
   return `<div class="ws-inbox-row-wrap" role="presentation"><button type="button" role="option" aria-selected="${isSelected}" class="ws-inbox-row${isSelected ? ' ws-selected' : ''}${unread ? ' ws-unread' : ''}${seen ? ' ws-seen' : ''}" data-action="select-message" data-id="${e(m.id)}">

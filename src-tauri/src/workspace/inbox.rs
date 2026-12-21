@@ -415,6 +415,8 @@ pub fn project_in_memory(
             .iter()
             .any(|phrase| combined.contains(phrase));
         let twin_relevant = r.data["twinRelevant"] == true;
+        // The relevance flows that kept the post, with "Also show in the Inbox" on.
+        let kept_reason = kept_by_reason(&r.data["keptBy"]);
         let participated = r.data["participatedInThread"] == true
             || (!conv_id.is_empty() && latest_mine.contains_key(&thread));
         let twin_acted = r.data["twinHandled"] == true
@@ -499,6 +501,8 @@ pub fn project_in_memory(
                     }
                     .into(),
                 )
+            } else if let Some(reason) = &kept_reason {
+                ("fyi", reason.clone())
             } else {
                 ("low", "Channel talk that doesn't involve you".into())
             }
@@ -507,6 +511,8 @@ pub fn project_in_memory(
                 "reply",
                 "Sent to you with a question or request; you haven't replied".into(),
             )
+        } else if let (false, Some(reason)) = (replied, &kept_reason) {
+            ("fyi", reason.clone())
         } else {
             (
                 "fyi",
@@ -625,7 +631,7 @@ pub fn project_in_memory(
         };
         r.data["lifecycle"] = if let Some(d) = decision {
             d["lifecycle"].clone()
-        } else if is_channel && !channel_relevant {
+        } else if is_channel && !channel_relevant && kept_reason.is_none() {
             "filtered".into()
         } else {
             "open".into()
@@ -734,6 +740,18 @@ pub fn attention_count(messages: &[Record], now: i64) -> u32 {
         }
     }
     (critical.len() + reply.difference(&critical).count() + tracked.len()) as u32
+}
+
+/// "Kept by <flow>, <flow>": the Inbox reason of a post relevance flows kept (`keptBy`), in the
+/// order they kept it; `None` when none did.
+fn kept_by_reason(kept_by: &Value) -> Option<String> {
+    let names: Vec<&str> = kept_by
+        .as_array()?
+        .iter()
+        .filter_map(|k| k["name"].as_str().or(k["flowId"].as_str()))
+        .filter(|n| !n.is_empty())
+        .collect();
+    (!names.is_empty()).then(|| format!("Kept by {}", names.join(", ")))
 }
 
 #[cfg(test)]
@@ -1109,6 +1127,118 @@ mod tests {
     // Tracked items (spec 2026-12-17-flow-blocks-tracked-state, Approach 4-5).
 
     const NOW: i64 = 1_000;
+
+    /// `records` projected for an account that reads channels and chats (all sources).
+    fn project_channel(mut records: Vec<Record>) -> Vec<Record> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = Repository::open(&dir.path().join("db")).unwrap();
+        let c = Connection {
+            id: "conn-1".into(),
+            email: "alex@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec!["ChannelMessage.Read.All".into()],
+            enabled: vec!["channels".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        repo.save_connection(&c).unwrap();
+        let mut s = repo.settings().unwrap();
+        s.active_connection = Some(c.id.clone());
+        repo.settings_update(&s).unwrap();
+        repo.auto_bind(&c.id).unwrap();
+        let w = repo.workspace("personal").unwrap();
+        for r in &records {
+            repo.put_record(r).unwrap();
+        }
+        project(&repo, &w, Some(&c), &mut records).unwrap();
+        records
+    }
+
+    fn kept_by(names: &[(&str, &str)]) -> Value {
+        names
+            .iter()
+            .map(|(id, name)| json!({"flowId": id, "name": name}))
+            .collect()
+    }
+
+    #[test]
+    fn kept_post_lane_fyi_reason_names_every_flow() {
+        let mut chat = channel_msg(
+            "m-chat",
+            "chat:19:llm@thread.v2",
+            130,
+            json!({"chatKind": "group", "keptBy": kept_by(&[("f1", "LLM digest")])}),
+        );
+        chat.source = "chat:19:llm@thread.v2".into();
+        let rows = project_channel(vec![
+            channel_msg(
+                "m-kept",
+                "channel:team-1:chan-1:r1",
+                120,
+                json!({"text": "GPT-9 is out", "keptBy": kept_by(&[("f1", "LLM digest"), ("f2", "Releases")])}),
+            ),
+            chat,
+        ]);
+        let d = &rows.iter().find(|r| r.id == "m-kept").unwrap().data;
+        assert_eq!(d["lane"], "fyi");
+        assert_eq!(d["reason"], "Kept by LLM digest, Releases");
+        assert_eq!(d["lifecycle"], "open");
+        let d = &rows.iter().find(|r| r.id == "m-chat").unwrap().data;
+        assert_eq!(d["lane"], "fyi");
+        assert_eq!(d["reason"], "Kept by LLM digest");
+    }
+
+    #[test]
+    fn kept_by_after_channel_rules_before_channel_talk() {
+        let kept = kept_by(&[("f1", "LLM digest")]);
+        let rows = project_channel(vec![
+            channel_msg(
+                "m-mention",
+                "channel:team-1:chan-1:r1",
+                100,
+                json!({"mentionsMe": true, "keptBy": kept}),
+            ),
+            channel_msg(
+                "m-twin",
+                "channel:team-1:chan-1:r2",
+                110,
+                json!({"twinRelevant": true, "keptBy": kept}),
+            ),
+            channel_msg(
+                "m-talk",
+                "channel:team-1:chan-1:r3",
+                120,
+                json!({"keptBy": kept}),
+            ),
+        ]);
+        let d = |id: &str| rows.iter().find(|r| r.id == id).unwrap().data.clone();
+        assert_eq!(d("m-mention")["lane"], "reply");
+        assert_eq!(d("m-mention")["reason"], "Mentions you in a channel thread");
+        assert_eq!(d("m-twin")["lane"], "reply");
+        assert_eq!(d("m-talk")["lane"], "fyi");
+        assert_eq!(d("m-talk")["reason"], "Kept by LLM digest");
+        assert_eq!(d("m-talk")["lifecycle"], "open");
+    }
+
+    #[test]
+    fn unkept_chatter_keeps_today_lane() {
+        let rows = project_channel(vec![
+            channel_msg("m-noise", "channel:team-1:chan-1:r5", 150, json!({})),
+            channel_msg(
+                "m-empty",
+                "channel:team-1:chan-1:r6",
+                160,
+                json!({"keptBy": []}),
+            ),
+        ]);
+        for r in &rows {
+            assert_eq!(r.data["lane"], "low");
+            assert_eq!(r.data["reason"], "Channel talk that doesn't involve you");
+            assert_eq!(r.data["lifecycle"], "filtered");
+        }
+    }
 
     fn flow_record(enabled: bool, critical: bool) -> Record {
         Record {
@@ -1502,6 +1632,34 @@ mod tests {
             1,
             "a switched-off flow hides only its tracking: the reply counts as untracked"
         );
+    }
+
+    #[test]
+    fn tracked_row_shows_stage_badge_only() {
+        let kept = Record {
+            id: "c".into(),
+            kind: "message".into(),
+            connection_id: Some("conn-1".into()),
+            workspace_id: None,
+            source: "mail:inbox".into(),
+            revision: "1".into(),
+            updated_at: 120,
+            data: json!({"channel": "mail", "title": "Q3 budget", "text": "Thanks",
+                "from": "Sam Park", "isMine": false, "mentionsMe": true, "at": 120,
+                "conversationId": "conv-1", "keptBy": [{"flowId": "f9", "name": "LLM digest"}]}),
+        };
+        let rows = project_tracked(
+            &[
+                flow_record(true, false),
+                item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+            ],
+            &[("a", "conv-1", 100, false, "Can you set the budget?")],
+            vec![kept],
+        );
+        let d = row(&rows, "c");
+        assert_eq!(d["lane"], "reply");
+        assert_eq!(d["reason"], "Tracked by Budget: Needs you");
+        assert_eq!(d["trackedStage"], "needs");
     }
 
     #[test]

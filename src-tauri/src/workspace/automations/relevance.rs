@@ -350,14 +350,68 @@ pub(super) fn track_needs_answer(
     Ok(opened)
 }
 
+/// The sync source a read's conversation is stored under: `chat:<id>`, or the channel's
+/// `channel:<team>:<channel>` as is.
+fn inbox_source(conversation: &str) -> String {
+    if conversation.starts_with("channel:") {
+        conversation.to_string()
+    } else {
+        format!("chat:{conversation}")
+    }
+}
+
+/// The id of the Inbox message record sync writes for `kept`'s post: sync ids a chat or channel
+/// message by its sync source and Microsoft's id (graph.rs `base_record`), the same pair the
+/// read carries. `None` when the key does not name a message of the post's conversation.
+pub fn inbox_message_id(kept: &Kept) -> Option<String> {
+    let prefix = coverage::chat_message_key(&kept.conversation, "");
+    let graph_id = kept
+        .source_key
+        .strip_prefix(&prefix)
+        .filter(|id| !id.is_empty())?;
+    Some(crate::workspace::graph::canonical_id(
+        &inbox_source(&kept.conversation),
+        "message",
+        graph_id,
+    ))
+}
+
+/// With "Also show in the Inbox" on, names the flow in `keptBy` of each kept post that synced;
+/// a post the Inbox does not hold is left out, never stored. Returns how many rows changed.
+pub(super) fn mark_kept(
+    repo: &mut Repository,
+    conn: &str,
+    a: &Automation,
+    kept: &[Kept],
+) -> Result<usize> {
+    if !a.relevance.as_ref().is_some_and(|r| r.inbox_fyi) {
+        return Ok(0);
+    }
+    let mut changed = Vec::new();
+    for id in kept.iter().filter_map(inbox_message_id) {
+        let Ok(mut rec) = repo.record("message", &id, Some(conn), None) else {
+            continue;
+        };
+        let mut by: Vec<Value> = rec.data["keptBy"].as_array().cloned().unwrap_or_default();
+        let entry = serde_json::json!({"flowId": a.id, "name": a.name});
+        match by.iter_mut().find(|v| v["flowId"] == a.id.as_str()) {
+            Some(v) if *v == entry => continue,
+            Some(v) => *v = entry,
+            None => by.push(entry),
+        }
+        rec.data["keptBy"] = by.into();
+        changed.push(rec);
+    }
+    if !changed.is_empty() {
+        repo.put_records(&changed)?;
+    }
+    Ok(changed.len())
+}
+
 /// The kept post as the tracking pass sees it: the Inbox's cached message when it synced,
 /// else the post as read, keyed as the Inbox keys that conversation.
 fn tracked_source(repo: &Repository, conn: &str, post: &ReadPost) -> MessageIn {
-    let source = if post.is_channel() {
-        post.conversation.clone()
-    } else {
-        format!("chat:{}", post.conversation)
-    };
+    let source = inbox_source(&post.conversation);
     let id = crate::workspace::graph::canonical_id(&source, "message", &post.id);
     if let Ok(rec) = repo.record("message", &id, Some(conn), None) {
         return MessageIn::from_record(&rec);
@@ -446,6 +500,7 @@ mod tests {
     use super::super::chats::ChatLine;
     use super::super::rules::{validate, ReadSet, Relevance};
     use super::*;
+    use crate::workspace::models::Record;
     use serde_json::json;
 
     fn schedule_flow() -> Automation {
@@ -801,5 +856,96 @@ mod tests {
             json!({"sourceKey": "chat-message:c:m", "conversation": "c", "reason": "r",
                 "needsAnswer": true, "links": [{"url": "https://a.example", "title": "t", "preview": "p"}]})
         );
+    }
+
+    // ---- the Inbox mark (Task 8) ----
+
+    fn kept_post(conversation: &str, graph_id: &str) -> Kept {
+        Kept {
+            source_key: coverage::chat_message_key(conversation, graph_id),
+            conversation: conversation.into(),
+            reason: "r".into(),
+            ..Kept::default()
+        }
+    }
+
+    /// The id sync gives the Teams message `graph_id` of `source` (graph.rs `base_record`, which
+    /// the chat and channel mappers both use).
+    fn synced_id(source: &str, graph_id: &str) -> String {
+        crate::workspace::graph::base_record(
+            "conn-1",
+            source,
+            "message",
+            &json!({"id": graph_id}),
+            json!({}),
+        )
+        .id
+    }
+
+    #[test]
+    fn kept_source_key_resolves_channel_reply_to_inbox_id() {
+        let conv = "channel:team-1:19:ops@thread.tacv2";
+        assert_eq!(
+            inbox_message_id(&kept_post(conv, "reply-2")),
+            Some(synced_id("channel:team-1:19:ops@thread.tacv2", "reply-2"))
+        );
+    }
+
+    #[test]
+    fn kept_source_key_resolves_chat_post_to_inbox_id() {
+        let conv = "19:llm@thread.v2";
+        assert_eq!(
+            inbox_message_id(&kept_post(conv, "1733220000000")),
+            Some(synced_id("chat:19:llm@thread.v2", "1733220000000"))
+        );
+        // A key that is not this conversation's names nothing.
+        let mut odd = kept_post(conv, "m1");
+        odd.source_key = "chat-message:other:m1".into();
+        assert_eq!(inbox_message_id(&odd), None);
+    }
+
+    #[test]
+    fn kept_by_set_from_kept_on_synced_posts_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = Repository::open(&dir.path().join("db")).unwrap();
+        let chat = "19:llm@thread.v2";
+        let synced = Record {
+            id: synced_id(&format!("chat:{chat}"), "m1"),
+            kind: "message".into(),
+            connection_id: Some("conn-1".into()),
+            workspace_id: None,
+            source: format!("chat:{chat}"),
+            revision: "1".into(),
+            updated_at: 1,
+            data: json!({"channel": "chat", "text": "GPT-9 is out", "keptBy": [
+                {"flowId": "other", "name": "Other flow"}]}),
+        };
+        repo.put_record(&synced).unwrap();
+        let kept = [kept_post(chat, "m1"), kept_post(chat, "never-synced")];
+        let mut a = schedule_flow();
+        a.relevance = Some(Relevance {
+            description: "Model releases".into(),
+            inbox_fyi: false,
+            track_needs_answer: false,
+        });
+        // "Also show in the Inbox" off: nothing is marked.
+        assert_eq!(mark_kept(&mut repo, "conn-1", &a, &kept).unwrap(), 0);
+        a.relevance.as_mut().unwrap().inbox_fyi = true;
+        assert_eq!(mark_kept(&mut repo, "conn-1", &a, &kept).unwrap(), 1);
+        // Again: the flow is named once.
+        assert_eq!(mark_kept(&mut repo, "conn-1", &a, &kept).unwrap(), 0);
+        let got = repo
+            .record("message", &synced.id, Some("conn-1"), None)
+            .unwrap();
+        assert_eq!(
+            got.data["keptBy"],
+            json!([{"flowId": "other", "name": "Other flow"},
+                {"flowId": "f", "name": "LLM digest"}])
+        );
+        // The post that never synced is not stored in the Inbox.
+        let never = synced_id(&format!("chat:{chat}"), "never-synced");
+        assert!(repo
+            .record("message", &never, Some("conn-1"), None)
+            .is_err());
     }
 }

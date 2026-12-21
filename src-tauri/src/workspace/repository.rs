@@ -2112,8 +2112,9 @@ fn same_body(tx: &Transaction<'_>, r: &Record) -> Result<bool> {
     }))
 }
 /// What Connect itself writes into a stored provider message, which a sync round keeps: the
-/// Twin marks a channel thread it found relevant (`twin/engine.rs`), and the Inbox lane follows.
-const LOCAL_MESSAGE_FIELDS: &[&str] = &["twinRelevant"];
+/// Twin marks a channel thread it found relevant (`twin/engine.rs`), and a relevance flow names
+/// itself on a post it kept (`automations/relevance.rs` `mark_kept`); the Inbox lane follows.
+const LOCAL_MESSAGE_FIELDS: &[&str] = &["twinRelevant", "keptBy"];
 /// `r` as stored now: its revision and body.
 fn stored_body(tx: &Transaction<'_>, r: &Record) -> Result<Option<(String, Value)>> {
     let stored: Option<(String, String)> = tx
