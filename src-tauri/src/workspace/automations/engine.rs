@@ -224,8 +224,9 @@ fn enqueue_run(r: &mut Repository, a: &Automation, key: String, trigger: Value) 
     Ok(job.id)
 }
 
-/// The user's names for `mentionOrName` triggers, as the Twin matches them: Autopilot's name
-/// aliases with the account's first and display name. Empty when no automation asks for them.
+/// The user's names for `mentionOrName` triggers and the Track step's `mentionsAtOnce`, as the
+/// Twin matches them: Autopilot's name aliases with the account's first and display name. Empty
+/// when no automation asks for them.
 fn me_aliases(
     r: &Repository,
     account: Option<&Connection>,
@@ -238,7 +239,7 @@ fn me_aliases(
                 mention_or_name: true,
                 ..
             }
-        )
+        ) || a.track.as_ref().is_some_and(|t| t.mentions_at_once)
     });
     match account {
         Some(c) if wanted => Ok(build_me_aliases(c, &load_autopilot_settings(r, PERSONAL)?)),
@@ -3577,6 +3578,103 @@ mod engine_tests {
             vec!["automation:auto-mention:event:named".to_string()]
         );
     }
+
+    #[tokio::test]
+    async fn mentions_at_once_matches_name_aliases_without_a_mention_or_name_flow() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        core.request(mutation(
+            &core,
+            Operation::AutopilotSet,
+            json!({"nameAliases": ["Tay"]}),
+        ))
+        .await
+        .unwrap();
+        let mut track = track_json();
+        track["mentionsAtOnce"] = true.into();
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            json!({"id": "auto-event", "name": "Sam's asks", "enabled": true,
+                "trigger": {"kind": "event", "event": "chat_from", "senders": ["Sam Okafor"],
+                    "scope": "group"},
+                "prompt": "", "deliver": {}, "track": track}),
+        ))
+        .await
+        .unwrap();
+        core.automations_after_sync().unwrap();
+        let at = now();
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "named".into(),
+                kind: "message".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: None,
+                source: "chat:19:crew".into(),
+                revision: "v1".into(),
+                updated_at: at,
+                data: json!({"channel": "chat", "chatType": "group", "chatId": "19:crew",
+                    "conversationId": "chat:19:crew", "title": "Launch crew", "from": "Lee Park",
+                    "isMine": false, "at": at, "text": "Tay, can you check the rollout?"}),
+            })
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        let got = items(&core);
+        assert_eq!(got.len(), 1, "the alias counts as a mention");
+        assert_eq!(
+            (got[0].stage_id.as_str(), got[0].needs_us_since),
+            ("needs", Some(at))
+        );
+    }
+
+    #[tokio::test]
+    async fn tracked_deadlines_round_enqueues_over_with_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let mut a = event_json();
+        a["track"] = track_json();
+        a["track"]["limitMins"] = 60.into();
+        core.request(mutation(&core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+        // Monday 2026-12-21 10:00 UTC, the default hours: due at 11:00.
+        let since = ts("2026-12-21T10:00:00Z");
+        let item = super::super::tracked::TrackedItem {
+            automation_id: "auto-event".into(),
+            conversation_key: "mail:c-x".into(),
+            stage_id: "needs".into(),
+            stage_since: since,
+            needs_us_since: Some(since),
+            opened_at: since,
+            last_message_at: since,
+            last_source_id: "m-1".into(),
+            title: "Q3 budget".into(),
+            channel: "mail".into(),
+            ..Default::default()
+        };
+        super::super::tracked::save_tracked(&mut core.repo().unwrap(), "acct", "personal", &item)
+            .unwrap();
+        core.tracked_deadlines_round(since + 3_660).unwrap();
+        let r = core.repo().unwrap();
+        let key = format!("tracked:acct:mail:c-x:{}:over", since + 3_600);
+        let jobs: Vec<Job> = r
+            .jobs()
+            .unwrap()
+            .into_iter()
+            .filter(|j| j.key.starts_with("tracked:"))
+            .collect();
+        assert_eq!(
+            jobs.len(),
+            1,
+            "{:?}",
+            jobs.iter().map(|j| &j.key).collect::<Vec<_>>()
+        );
+        assert_eq!(jobs[0].key, key);
+        assert_eq!(jobs[0].policy, r.policy(Some(PERSONAL), None).unwrap());
+    }
 }
 
 #[cfg(test)]
@@ -3585,7 +3683,7 @@ mod deadline_tests {
     use crate::ai::fake::FakeRunner;
     use crate::workspace::ai::tests::ready;
     use crate::workspace::test_core;
-    use crate::workspace::working_hours;
+    use crate::workspace::working_hours::{self, WorkingHours};
     use chrono::TimeZone;
     use std::sync::Arc;
 
@@ -3783,6 +3881,33 @@ mod deadline_tests {
         assert_eq!(
             run(&i, &f, &s, at(0, 17, 30)),
             [format!("tracked:acct:mail:conv-1:{due}:near")]
+        );
+    }
+
+    #[test]
+    fn flow_override_hours_set_the_due_moment() {
+        let mut f = flow(60);
+        f.track.as_mut().unwrap().working_hours = Some(WorkingHours {
+            days: (1..=5).collect(),
+            start: "13:00".into(),
+            end: "18:00".into(),
+        });
+        let i = item(at(0, 10, 0));
+        assert_eq!(
+            run(&i, &f, &settings(), at(0, 14, 1)),
+            [format!("tracked:acct:mail:conv-1:{}:over", at(0, 14, 0))]
+        );
+    }
+
+    #[test]
+    fn settings_hours_set_the_due_moment() {
+        let mut s = settings();
+        s.working_hours.start = "12:00".into();
+        let i = item(at(0, 10, 0));
+        assert!(run(&i, &flow(60), &s, at(0, 11, 1)).is_empty());
+        assert_eq!(
+            run(&i, &flow(60), &s, at(0, 13, 1)),
+            [format!("tracked:acct:mail:conv-1:{}:over", at(0, 13, 0))]
         );
     }
 }

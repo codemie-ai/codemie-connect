@@ -102,11 +102,13 @@ impl Track {
     /// The stage `event` moves an item to. Callers hold a validated track (`validate`), which
     /// always has a needs-us and a done stage. Unset: their reply and an acknowledgement go to
     /// the first needs-us stage, my reply to the first waiting stage (the first done stage when
-    /// there is none), an our-side reply and a closing phrase to the first done stage.
+    /// there is none), an our-side reply and a closing phrase to the first done stage. A mention
+    /// always goes to the first needs-us stage, whatever `onTheirReply` names.
     pub fn target(&self, event: Event) -> &Stage {
         use StageKind::*;
         let (set, prefer): (&Option<String>, &[StageKind]) = match event {
-            Event::Theirs | Event::Ack | Event::Mention => (&self.on_their_reply, &[NeedsUs]),
+            Event::Theirs | Event::Ack => (&self.on_their_reply, &[NeedsUs]),
+            Event::Mention => (&None, &[NeedsUs]),
             Event::Mine => (&self.on_my_reply, &[Waiting, Done]),
             Event::OurSide => (&self.on_our_side_reply, &[Done]),
             Event::Closing => (&self.on_closing_phrase, &[Done]),
@@ -1489,5 +1491,35 @@ mod tests {
         );
         let v = serde_json::to_value(&f.track).unwrap();
         assert!(v.get("mentionsAtOnce").is_none());
+    }
+
+    #[test]
+    fn mention_needs_us_whatever_on_their_reply() {
+        let t = Track {
+            on_their_reply: Some("d".into()),
+            ..mention_track()
+        };
+        assert_eq!(t.target(Event::Theirs).id, "d");
+        assert_eq!(t.target(Event::Mention).id, "n");
+    }
+
+    #[test]
+    fn reconcile_onto_needs_us_restarts_clock() {
+        let (mut r, dir) = repo();
+        let f = flow("f1", "Budget");
+        let it = TrackedItem {
+            automation_id: "f1".into(),
+            conversation_key: "k1".into(),
+            stage_id: "gone".into(),
+            ..needs_us_item(T0 - 5000)
+        };
+        save_tracked(&mut r, "acct", "personal", &it).unwrap();
+        reconcile_for_flow(&mut r, &f, T0).unwrap();
+        let all = list_tracked(&r, "acct", "personal");
+        assert_eq!(
+            (all[0].stage_id.as_str(), all[0].needs_us_since),
+            ("n", Some(T0))
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 }

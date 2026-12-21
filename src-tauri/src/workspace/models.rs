@@ -303,8 +303,10 @@ pub struct Settings {
     /// Settings › Microsoft 365 › Outlook signature: sanitized HTML added to replies sent from
     /// Connect (`mail_html`), as Graph adds none; empty adds nothing.
     pub mail_signature: String,
-    /// Settings › General › Working hours: when response limits count. Always sent, the window
-    /// reads it.
+    /// Settings › General › Working hours: when response limits count. Left out while it is the
+    /// default (Mon–Fri 09:00–18:00), so older settings serialize as before; the window falls
+    /// back to the default when it is missing.
+    #[serde(skip_serializing_if = "super::working_hours::WorkingHours::is_default")]
     pub working_hours: super::working_hours::WorkingHours,
 }
 impl Default for Settings {

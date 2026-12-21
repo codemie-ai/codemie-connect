@@ -1141,6 +1141,17 @@ mod tests {
         extra: Vec<Record>,
         at: i64,
     ) -> Vec<Record> {
+        project_tracked_hours(stored, rows, extra, at, None)
+    }
+
+    /// [`project_tracked_at`] with Settings › Working hours set to `hours` when given.
+    fn project_tracked_hours(
+        stored: &[Record],
+        rows: &[(&str, &str, i64, bool, &str)],
+        extra: Vec<Record>,
+        at: i64,
+        hours: Option<WorkingHours>,
+    ) -> Vec<Record> {
         let _clock = crate::workspace::models::pin_now(NOW);
         let dir = tempfile::tempdir().unwrap();
         let mut repo = Repository::open(&dir.path().join("db")).unwrap();
@@ -1158,6 +1169,9 @@ mod tests {
         repo.save_connection(&c).unwrap();
         let mut s = repo.settings().unwrap();
         s.active_connection = Some(c.id.clone());
+        if let Some(h) = hours {
+            s.working_hours = h;
+        }
         repo.settings_update(&s).unwrap();
         repo.auto_bind(&c.id).unwrap();
         for r in stored {
@@ -1462,5 +1476,49 @@ mod tests {
             attention_count(&late, NOW),
             "overdue does not change the count"
         );
+    }
+
+    /// Thursday-only hours from `start` to `end` (1970-01-01 is a Thursday).
+    fn thursday(start: &str, end: &str) -> WorkingHours {
+        WorkingHours {
+            days: vec![4],
+            start: start.into(),
+            end: end.into(),
+        }
+    }
+
+    #[test]
+    fn limited_row_follows_flow_override_hours() {
+        let mut f = limited_flow(60);
+        f.data["track"]["workingHours"] = serde_json::to_value(thursday("12:00", "14:00")).unwrap();
+        let rows = project_tracked_at(
+            &[
+                f,
+                item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+            ],
+            &[("c", "conv-1", 120, false, "Thanks")],
+            vec![],
+            40_000,
+        );
+        let d = row(&rows, "c");
+        assert_eq!(d["trackedDueAt"], 43_200 + 3_600);
+        assert_eq!(d["trackedSpans"][0], json!([43_200, 50_400]));
+    }
+
+    #[test]
+    fn limited_row_follows_settings_hours() {
+        let rows = project_tracked_hours(
+            &[
+                limited_flow(60),
+                item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+            ],
+            &[("c", "conv-1", 120, false, "Thanks")],
+            vec![],
+            40_000,
+            Some(thursday("10:00", "12:00")),
+        );
+        let d = row(&rows, "c");
+        assert_eq!(d["trackedDueAt"], 36_000 + 3_600);
+        assert_eq!(d["trackedSpans"][0], json!([36_000, 43_200]));
     }
 }

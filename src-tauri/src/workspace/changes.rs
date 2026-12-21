@@ -1728,6 +1728,14 @@ mod tests {
     async fn contract_fixture_changes_tracked_limit() {
         let (_dir, core) = core();
         connect(&core);
+        // Non-default workspace hours: the snapshot's settings carry `workingHours`.
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.working_hours.start = "10:00".into();
+            s.working_hours.end = "17:00".into();
+            r.settings_update(&s).unwrap();
+        }
         let at = 1_795_000_000;
         let _pinned = models::pin_now(at + 60);
         for mut rec in [

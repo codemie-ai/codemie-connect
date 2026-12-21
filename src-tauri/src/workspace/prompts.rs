@@ -1853,6 +1853,39 @@ mod tests {
     }
 
     #[test]
+    fn draft_context_free_slots_follow_settings_working_hours() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, w, c) = repo(dir.path());
+        let mut s = r.settings().unwrap();
+        s.working_hours = crate::workspace::working_hours::WorkingHours {
+            days: vec![1, 2, 4, 5],
+            start: "10:00".into(),
+            end: "17:00".into(),
+        };
+        r.settings_update(&s).unwrap();
+        r.put_record(&chat("m1", "19:team", BASE, "When can we meet?"))
+            .unwrap();
+        let source = r.record("message", "m1", Some("acct"), None).unwrap();
+        // Wednesday 18 Nov 2026 10:07 in Kyiv: no hours on Wednesdays.
+        let none = FullTexts::new();
+        let at = Reading {
+            now: 1_794_989_220,
+            zone: "Europe/Kyiv",
+            texts: &none,
+        };
+        let opts = DraftOptions {
+            include_free_times: true,
+            ..DraftOptions::default()
+        };
+        let ctx = draft_context(&r, &w, &source, &c, &opts, &at).unwrap();
+        let slots = ctx.input["freeSlots"].as_array().unwrap();
+        assert_eq!(slots[0], "Thu 19 Nov, 10:00–17:00");
+        assert!(slots
+            .iter()
+            .all(|s| !s.as_str().unwrap().starts_with("Wed")));
+    }
+
+    #[test]
     fn draft_context_puts_a_revised_draft_in_its_own_block() {
         let dir = tempfile::tempdir().unwrap();
         let (mut r, w, c) = repo(dir.path());

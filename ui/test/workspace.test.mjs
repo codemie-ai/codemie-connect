@@ -2996,3 +2996,10 @@ test('settings_working_hours_form_posts_workingHours', () => {
   const app = readFileSync(new URL('../workspace/app.js', import.meta.url), 'utf8');
   assert.ok(/case 'working-hours': await mutate\('settings_update', \{ workingHours: workingHoursFromForm\(f\) \}\)/.test(app), 'submitForm saves it through mutate');
 });
+
+test('inbox_deadline_chip_refreshes_each_minute', () => {
+  const app = readFileSync(new URL('../workspace/app.js', import.meta.url), 'utf8');
+  const tick = app.match(/function scheduleMinuteRender\(\) \{[^]*?\n\}/)?.[0] || '';
+  const routes = tick.match(/\[([^\]]*)\]\.includes\(state\.route\)/)?.[1] || '';
+  assert.match(routes, /'inbox'/, 'the minute tick redraws the Inbox, so its deadline chips stay current');
+});

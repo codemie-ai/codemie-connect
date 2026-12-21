@@ -33,6 +33,13 @@ impl Default for WorkingHours {
     }
 }
 
+impl WorkingHours {
+    /// Whether these are the default hours (Settings leaves them out when they are).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Deadline {
     pub due_at: i64,
@@ -241,7 +248,7 @@ mod tests {
         let s: super::super::models::Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(s.working_hours, WorkingHours::default());
         let v = serde_json::to_value(&s).unwrap();
-        assert_eq!(v["workingHours"]["start"], "09:00");
+        assert!(v.get("workingHours").is_none(), "the default is left out");
     }
 
     #[test]
@@ -295,5 +302,17 @@ mod tests {
             field(bad(vec![1], "09:00", "x")).as_deref(),
             Some("workingHours.end")
         );
+    }
+
+    #[test]
+    fn default_hours_not_serialized_in_settings() {
+        let plain = serde_json::to_value(super::super::models::Settings::default()).unwrap();
+        assert!(plain.get("workingHours").is_none(), "{plain}");
+        let back: super::super::models::Settings = serde_json::from_value(plain).unwrap();
+        assert_eq!(back.working_hours, WorkingHours::default());
+        let mut s = super::super::models::Settings::default();
+        s.working_hours.start = "10:00".into();
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["workingHours"]["start"], "10:00");
     }
 }
