@@ -147,9 +147,11 @@ export function inboxSections(s, ctx) {
   const updates = ctx.updates?.items || [];
   const rows = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length + decisionCount(updates) : collapseChats(inLane(base, key)).items.length]));
   // Critical and Needs reply are counted: they show the attention split, the same rule as the
-  // Inbox badge and the menu bar, as "x of y" (filtered of unfiltered) under a filter. Hiding an
-  // empty tab and the bulk bar go by the rows the list holds.
-  const counts = { ...rows, ...countedBadges(s, state, base) };
+  // Inbox badge and the menu bar, as "x of y" (filtered of unfiltered) under a filter. Show
+  // archived is the archive view: nothing in it is counted, so every tab shows its plain rows.
+  // Hiding an empty tab and the bulk bar go by the rows the list holds.
+  const counted = state.showArchived ? [] : COUNTED;
+  const counts = { ...rows, ...(state.showArchived ? {} : countedBadges(s, state, base)) };
   const collapsed = collapseChats(state.lane === 'decisions' ? [] : inLane(base, state.lane));
   const bulk = bulkBar(state.lane, rows[state.lane]);
   const items = collapsed.items;
@@ -181,10 +183,10 @@ export function inboxSections(s, ctx) {
         </div>
         <div class="ws-lanes-strip">
           <button type="button" class="ws-lanes-edge ws-lanes-prev" data-action="lanes-scroll" data-dir="-1" aria-label="Earlier lanes" tabindex="-1">${icon('chevron-left')}</button>
-          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${visibleLanes(state.lanePrefs, rows, state.lane).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}${COUNTED.includes(key) ? ' ws-tab-counted' : ''}"${COUNTED.includes(key) ? ` title="${COUNTED_TITLE}"` : ''}>${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
+          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${visibleLanes(state.lanePrefs, rows, state.lane).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}${counted.includes(key) ? ' ws-tab-counted' : ''}"${counted.includes(key) ? ` title="${COUNTED_TITLE}"` : ''}>${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
           <button type="button" class="ws-lanes-edge ws-lanes-next" data-action="lanes-scroll" data-dir="1" aria-label="More lanes" tabindex="-1">${icon('chevron-right')}</button>
         </div>
-        <p class="ws-lanes-legend"><span class="ws-counted-mark" aria-hidden="true"></span>${COUNTED_LEGEND}</p>
+        <p class="ws-lanes-legend">${state.showArchived ? ARCHIVED_LEGEND : `<span class="ws-counted-mark" aria-hidden="true"></span>${COUNTED_LEGEND}`}</p>
       </header>
       ${bulk}
       ${banners}
@@ -198,14 +200,16 @@ export function inboxSections(s, ctx) {
 const COUNTED = ['critical', 'reply'];
 const COUNTED_TITLE = 'Counted in the Inbox badge and the menu bar';
 const COUNTED_LEGEND = 'Marked tabs make up the Inbox badge and the menu bar. A conversation in both counts once, under Critical. Seen Critical items stay listed but are not counted.';
+const ARCHIVED_LEGEND = 'Archived — not counted';
 
 /** The counted tabs' badges: the attention split of the list's messages, written "x of y" when a
  *  filter is on or the two differ; 0 when both are 0. y counts under the same visibility as x
- *  (Include snoozed and Show archived add to both), so only the source and search narrow x. */
+ *  (Include snoozed adds to both), so only the source and search narrow x. Not used under Show
+ *  archived, which counts nothing. */
 function countedBadges(s, state, filtered) {
   const x = attentionSplit(s, filtered);
   const y = attentionSplit(s, filteredMessages(s, { ...state, channel: 'all', search: '' }));
-  const filtering = state.channel !== 'all' || !!state.search.trim() || !!state.showArchived || !!state.showSnoozed;
+  const filtering = state.channel !== 'all' || !!state.search.trim() || !!state.showSnoozed;
   const badge = lane => (filtering || x[lane] !== y[lane]) && (x[lane] || y[lane]) ? `${x[lane]} of ${y[lane]}` : x[lane];
   return { critical: badge('critical'), reply: badge('reply') };
 }

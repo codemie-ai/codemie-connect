@@ -1215,10 +1215,10 @@ test('Mark all as done shows the tab badge count on Needs reply, Waiting, FYI an
     assert.match(html, new RegExp(`class="ws-inbox-bulk"[^]*?<strong>${n}</strong> conversations?<`), `${lane} bar count`);
     assert.match(html, /class="ws-inbox-bulk"[^]*?data-action="inbox-mark-all"[^>]*>[^]*?Mark all as done</, lane);
   }
-  // "Show archived" lists archived rows: N follows the rows, and the counted tab counts the same
-  // rows on both sides of "x of y".
+  // "Show archived" is the archive view: N follows the archived rows, and the tab shows their
+  // plain count.
   const archived = listOf(s, { lane: 'reply', showArchived: true });
-  assert.match(archived, /data-lane="reply"[^>]*>Needs reply<span class="ws-count">1 of 1<\/span>/);
+  assert.match(archived, /data-lane="reply"[^>]*>Needs reply<span class="ws-count">1<\/span>/);
   assert.match(archived, /<strong>1<\/strong> conversation</);
 });
 
@@ -1240,13 +1240,29 @@ test('Critical and Needs reply tabs show the attention split, carry a counted ma
   assert.match(html, /<p class="ws-lanes-legend">[^]*?Inbox badge and the menu bar[^]*?counts once, under Critical[^]*?Seen Critical items stay listed but are not counted/);
 });
 
+test('Show archived is the archive view: plain archived counts, no counted marks, an "not counted" legend', () => {
+  const s = markAllSnapshot();
+  for (const extra of [{}, { channel: 'mail' }, { showSnoozed: true }]) {
+    const html = listOf(s, { lane: 'fyi', showArchived: true, ...extra });
+    const label = JSON.stringify(extra);
+    assert.deepEqual(tabOf(html, 'reply'), ['ws-lane ws-lane-reply', '1'], label);
+    assert.deepEqual(tabOf(html, 'critical'), ['ws-lane ws-lane-critical', ''], label);
+    assert.doesNotMatch(html, /ws-tab-counted|ws-counted-mark| of \d/, label);
+    assert.match(html, /<p class="ws-lanes-legend">Archived — not counted<\/p>/, label);
+  }
+  // Off again: the counted tabs, their marks and the counted legend come back.
+  const live = listOf(s, { lane: 'fyi', channel: 'mail' });
+  assert.deepEqual(tabOf(live, 'reply'), ['ws-lane ws-lane-reply ws-tab-counted', '3 of 4']);
+  assert.match(live, /<p class="ws-lanes-legend"><span class="ws-counted-mark"/);
+});
+
 test('under a filter the counted tabs read "x of y", filtered of unfiltered', () => {
   const s = markAllSnapshot();
   const tabs = state => ['critical', 'reply'].map(lane => tabOf(listOf(s, { lane: 'fyi', ...state }), lane)[1]);
   assert.deepEqual(tabs({ channel: 'mail' }), ['1 of 1', '3 of 4'], 'Outlook');
   assert.deepEqual(tabs({ channel: 'chat' }), ['0 of 1', '1 of 4'], 'Teams');
   assert.deepEqual(tabs({ search: 'budget' }), ['0 of 1', '1 of 4'], 'search');
-  // Include snoozed / Show archived count on both sides (y follows the same visibility as x), so
+  // Include snoozed counts on both sides (y follows the same visibility as x), so
   // only the source filter and search narrow x: x is never above y.
   assert.deepEqual(tabs({ showSnoozed: true }), ['1 of 1', '5 of 5'], 'Include snoozed');
   assert.deepEqual(tabs({ showSnoozed: true, channel: 'chat' }), ['0 of 1', '1 of 5'], 'Include snoozed, Teams');
