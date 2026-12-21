@@ -26,7 +26,7 @@
   const ProxyType = Proxy
   const TypeErrorProto = TypeError.prototype
   const { apply, get: reflectGet } = Reflect
-  const { defineProperty, getPrototypeOf } = Object
+  const { defineProperty, getPrototypeOf, keys } = Object
   const hasOwn = (o, key) => apply(Object.prototype.hasOwnProperty, o, [key])
   const { parse, stringify } = JSON
   const unbind = (f) => (self, ...args) => apply(f, self, args)
@@ -312,6 +312,23 @@
       },
       ready: direct('deliver.ready'),
       status: direct('deliver.status'),
+    },
+
+    // `ctx.tasks.provide({list, create, ...})`: the host checks the operation names and answers
+    // the ones it keeps; the functions stay here, under `tasks:<op>`. A call the host refuses
+    // throws before any of them changes; an accepted one replaces them all.
+    tasks: {
+      provide: (ops) => {
+        const names = keys(ops || {})
+        for (const name of names) fn('ctx.tasks.provide', ops[name])
+        const kept = direct('tasks.provide')(names)
+        for (const key of providers.keys()) {
+          if (slice(key, 0, 6) === 'tasks:') providers.delete(key)
+        }
+        for (const op of kept) {
+          providers.set(`tasks:${op}`, (...a) => apply(ops[op], ops, a))
+        }
+      },
     },
 
     // `ctx.replyContext.provide({sources, contribute, playbooks})`. The host keeps only the

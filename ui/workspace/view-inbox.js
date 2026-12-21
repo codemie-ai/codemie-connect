@@ -360,6 +360,7 @@ function summarySection(s, m, zone, state) {
   }
   const d = summary.data;
   const open = !state.summaryUi?.[key]?.collapsed;
+  // Connect's own records, as the click's guard checks: a synced ask stays Added.
   const added = addedAsks(key, d.asks, records(s, 'commitment'));
   const asks = (d.asks || []).map((ask, i) => {
     const due = askDue(ask.due, zone);

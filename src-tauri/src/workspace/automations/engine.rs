@@ -437,7 +437,12 @@ impl Core {
             .and_then(|id| r.connection(id).ok())
             .map(|c| self.me_alias(&c, &settings.meetings))
             .unwrap_or_default();
-        Ok(r.local_records(PERSONAL, crate::workspace::tasks::KIND)?
+        // The list as Today shows it: the provider's while its list is in use.
+        let list = match self.provider_task_records(r) {
+            Some(shown) => shown,
+            None => r.local_records(PERSONAL, crate::workspace::tasks::KIND)?,
+        };
+        Ok(list
             .into_iter()
             .filter(|t| crate::workspace::tasks::is_open(&t.data))
             .filter_map(|t| {

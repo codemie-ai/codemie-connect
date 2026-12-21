@@ -21,7 +21,17 @@ const DAY_MS = 86_400_000;
 const bodyOf = task => task?.data ?? task ?? {};
 const lower = v => String(v ?? '').trim().toLowerCase();
 
-export const tasksOf = s => s.records.filter(r => r.kind === 'commitment');
+/** Whether the task provider's list is the one in use (read, and chosen over the native tasks). */
+export const providerInUse = s => !!s?.taskProvider?.inUse;
+
+/** The task list every reader uses: the provider's open tasks while in use (read-only, never in
+ *  `records`), else the `commitment` records. */
+export const tasksOf = s => (providerInUse(s)
+  ? (s.taskProvider.tasks || []).map(t => (t.provider === false
+    // A Connect task (a review suggestion, a local record): its data plus its record id.
+    ? { id: t.id, kind: 'commitment', source: 'connect', updatedAt: t.updatedAt, data: t }
+    : { id: t.id, kind: 'commitment', source: `plugin:${s.taskProvider.plugin}`, provider: true, updatedAt: t.updatedAt, data: t }))
+  : s.records.filter(r => r.kind === 'commitment'));
 
 /** A column's name: the one set in Settings › Meetings › Tasks, or the built-in one. */
 export function columnName(status, settings) {
@@ -271,10 +281,11 @@ export function splitDone(records, doneDays = 14, now = Date.now()) {
   return { shown, archived };
 }
 
-/** Every task in the Archive, the latest done first. */
+/** Every task in the Archive, the latest done first. The Archive holds Connect's own tasks only:
+ *  a provider's done tasks stay the provider's (and Empty Archive never deletes them there). */
 export function archivedTasks(s, now = Date.now()) {
   const days = s.settings.meetings?.doneDays ?? 14;
-  return tasksOf(s).filter(r => isArchived(r, days, now))
+  return tasksOf(s).filter(r => !r.provider && isArchived(r, days, now))
     .sort((a, b) => doneAt(b) - doneAt(a) || String(a.id).localeCompare(String(b.id)));
 }
 

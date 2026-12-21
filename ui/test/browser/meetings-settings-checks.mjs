@@ -348,6 +348,24 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
     }
   }
 
+  // Settings › Tasks with a task provider: each Task list radio saves meetings.taskList through
+  // the page's own click and change routing.
+  {
+    const taskProvider = { plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, tasks: [] };
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/settings/meetings-tasks', meetings: true, taskProvider });
+    await check('settings tasks: the Task list radios save taskList', async () => {
+      await page.waitForSelector('input[name="taskList"][value="provider"]:checked');
+      await page.click('label.ws-radio:has(input[name="taskList"][value="connect"])');
+      await waitCall(page, 'settings_update', 'd => d.meetings?.taskList === "connect"');
+      await page.waitForSelector('input[name="taskList"][value="connect"]:checked');
+      await page.click('label.ws-radio:has(input[name="taskList"][value="provider"])');
+      await waitCall(page, 'settings_update', 'd => d.meetings?.taskList === "provider"');
+      await page.waitForSelector('input[name="taskList"][value="provider"]:checked');
+      assert(errors.length === 0, errors.join('\n'));
+    });
+    await context.close().catch(() => {});
+  }
+
   // Knowledge (`obsidian` 1.3.0) in Settings › Meetings: default vault on Transcripts and per-rule Knowledge vault.
   {
     const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/settings/meetings-transcripts', meetings: true, tasks: true });

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 23,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 37,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches multiple subsystems: a new in-memory ProviderList abstraction in the workspace core (task_provider.rs), the plugin manager's provider ask path, the tasks reader, changes feed, menu bar, meetings model and repository, plus the UI tasks model/controller and the Today, Tasks, Inbox, meeting tabs and Settings views." },
+    { "dimension": "technical_risk", "reason": "Reads untrusted plugin answers (tasks:list) with shape validation, size caps, rate-limit backoff, deadlines and sequence-gated async answer application; the existing widget/work-row provider ask pattern covers the transport but not this validation and staleness handling, and the many enumerated failure cases (oversize, rate limited, wrong shape, timeout) are new defensive paths." },
+    { "dimension": "file_change_estimate", "reason": "37 files changed (1788 insertions) across src-tauri/src/workspace, src-tauri/src/plugins, ui/workspace and ui/test including a new contract fixture; well beyond the 16+ XXL threshold." },
+    { "dimension": "affected_layers", "reason": "UI views, the Tauri workspace request/snapshot contract (regenerated contract fixtures), the core service layer, the menu bar, and the external plugin integration layer, with counts and reminders cross-cutting several of them. No persistence change: the list is kept in memory only." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

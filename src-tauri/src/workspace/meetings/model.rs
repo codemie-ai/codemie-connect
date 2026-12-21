@@ -379,6 +379,8 @@ pub struct MeetingSettings {
     pub done_days: i64,
     pub remind: bool,
     pub due_only_said: bool,
+    /// `provider` (a registered task provider's open tasks, when there is one) or `connect`.
+    pub task_list: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_knowledge_vault: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -411,6 +413,7 @@ impl Default for MeetingSettings {
             done_days: 14,
             remind: true,
             due_only_said: true,
+            task_list: "provider".into(),
             default_knowledge_vault: None,
             knowledge_transcript_mode: None,
             knowledge_compile_topics: None,
@@ -618,6 +621,14 @@ impl MeetingSettings {
                     next.done_days =
                         number(v, key, 1..=365, "Archive done tasks after 1 to 365 days.")?
                 }
+                "taskList" => {
+                    next.task_list = one_of(
+                        v,
+                        key,
+                        &["provider", "connect"],
+                        "Choose the provider or Connect's own list.",
+                    )?
+                }
                 "defaultKnowledgeVault" => {
                     next.default_knowledge_vault =
                         valid_knowledge_vault(v, key, "Choose a Knowledge vault.")?
@@ -659,7 +670,7 @@ mod tests {
                 "waitMin": 15, "skipShort": true, "keepVtt": true, "keepVersions": true, "review": true,
                 "onlyAttendees": true, "weMe": true, "askSpeakers": true, "glossarySource": "connect",
                 "glossaryFile": null, "tagsFile": null, "defaultTemplate": "meeting-notes", "columns": {},
-                "doneDays": 14, "remind": true, "dueOnlySaid": true,
+                "doneDays": 14, "remind": true, "dueOnlySaid": true, "taskList": "provider",
                 "recording": crate::recording::RecordingSettings::default()})
         );
         // Older settings without the group, or with only part of it, read as the defaults.
@@ -670,6 +681,17 @@ mod tests {
         assert_eq!(partial.check_every_min, 30);
         assert_eq!(partial.wait_min, 15);
         assert!(serde_json::to_value(Settings::default()).unwrap()["meetings"].is_object());
+    }
+
+    #[test]
+    fn task_list_defaults_to_provider_and_accepts_connect() {
+        let mut s = MeetingSettings::default();
+        assert_eq!(s.task_list, "provider");
+        s.apply(&json!({"taskList": "connect"})).unwrap();
+        assert_eq!(s.task_list, "connect");
+        let err = s.apply(&json!({"taskList": "other"})).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("taskList"));
+        assert_eq!(s.task_list, "connect");
     }
 
     #[test]

@@ -1,0 +1,49 @@
+{
+  "inUse": true,
+  "name": "Todo",
+  "pending": 0,
+  "pendingIds": [],
+  "plugin": "todo",
+  "readAt": 1800000000,
+  "state": "read",
+  "tasks": [
+    {
+      "doneAt": null,
+      "due": "2027-01-15",
+      "id": "p1",
+      "key": null,
+      "labels": [
+        "work"
+      ],
+      "meetingId": "mt1",
+      "notes": "By card",
+      "owner": "ann@x.com",
+      "ownerName": "Ann Lee",
+      "provider": true,
+      "providerKind": "task",
+      "providerSource": "todoist",
+      "status": "todo",
+      "text": "Pay the invoice",
+      "updatedAt": "2027-01-15T07:00:00Z",
+      "url": "https://todoist.test/p1"
+    },
+    {
+      "doneAt": null,
+      "due": null,
+      "id": "p2",
+      "key": null,
+      "labels": [],
+      "meetingId": null,
+      "notes": null,
+      "owner": "You",
+      "ownerName": null,
+      "provider": true,
+      "providerKind": null,
+      "providerSource": null,
+      "status": "todo",
+      "text": "Someday idea",
+      "updatedAt": null,
+      "url": null
+    }
+  ]
+}

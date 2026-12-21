@@ -89,7 +89,7 @@ pub fn check(m: &Manifest, connect_version: &str) -> Result<(), String> {
 }
 
 /// The features on now: those of plugins installed, turned on and agreed to (the feature's sheet
-/// line among the agreed keys) whose package this Connect still accepts.
+/// line among the agreed keys) whose package this Connect still admits (`install::admission`).
 pub fn active(paths: &PluginPaths, connect_version: &str) -> BTreeSet<String> {
     let Ok(reg) = Registry::load(paths) else {
         return BTreeSet::new();
@@ -103,7 +103,7 @@ pub fn active(paths: &PluginPaths, connect_version: &str) -> BTreeSet<String> {
         let Some(m) = installed_manifest(paths, id, p).filter(|m| &m.id == id) else {
             continue;
         };
-        if check(&m, connect_version).is_err() {
+        if super::install::admission(&m, connect_version).is_err() {
             continue;
         }
         on.extend(
@@ -434,6 +434,20 @@ mod tests {
         assert_eq!(ids, ["style"]);
         // It turns no Connect feature on.
         assert!(c.manager.features().is_empty());
+    }
+
+    /// A plugin whose package this Connect no longer admits turns nothing on, though it is
+    /// turned on and its "Turns on" line agreed to.
+    #[tokio::test]
+    async fn a_plugin_refused_by_admission_counts_no_features() {
+        let c = Chain::new(MEETING_RECORDER);
+        c.install("meeting-recorder");
+        assert!(c.core.feature_active("recording"));
+        let mut needy: Value = serde_json::from_str(MEETING_RECORDER).unwrap();
+        needy["requires"] = json!(["sessions"]);
+        let dir = c.paths.installed().join("meeting-recorder").join("1.0.0");
+        std::fs::write(dir.join(MANIFEST_FILE), needy.to_string()).unwrap();
+        assert!(!c.manager.features().contains("recording"));
     }
 
     #[test]

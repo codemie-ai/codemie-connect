@@ -30,12 +30,19 @@ pub const ENGINE: &str = "1.0";
 /// as needing a newer Connect instead of installing and failing.
 pub const ECHO_COMPAT: &str = "0.10.7";
 /// The optional features (`requires`, PLUGIN-ENGINE.md §6) Connect has.
-const FEATURES: [&str; 5] = [
+const FEATURES: [&str; 6] = [
     "work",
     "deliver",
     "deliver_provider",
     "echo",
     "reply_context",
+    "tasks_provider",
+];
+/// The roles a plugin can fill for Connect (`provides`): each needs its feature in `requires`
+/// and, when it has one, its key in `uses`.
+const ROLES: [(&str, &str, Option<&str>); 2] = [
+    ("reply-context", "reply_context", Some("replyContext")),
+    ("tasks", "tasks_provider", None),
 ];
 const SETTING_KINDS: [&str; 4] = ["string", "bool", "folder", "secret"];
 /// The kinds of widget Echo draws (and Connect's Today draws) for a plugin.
@@ -170,7 +177,8 @@ pub struct Manifest {
     pub echo: Option<VersionReq>,
     /// The optional features it can't work without.
     pub requires: Vec<String>,
-    /// The roles it fills for Connect (`reply-context`); validated, never a gate.
+    /// The roles it fills for Connect (`reply-context`, `tasks`): each is checked against `ROLES`
+    /// by `check_compat`, and `tasks` gates `tasks.provide`.
     pub provides: Vec<String>,
     pub summary: String,
     pub uses: Map<String, Value>,
@@ -687,12 +695,20 @@ pub fn check_compat(m: &Manifest) -> Result<(), ManifestError> {
     if !missing.is_empty() {
         return Err(ManifestError::Lacking(missing));
     }
-    if m.provides.iter().any(|r| r == "reply-context")
-        && !(m.requires.iter().any(|f| f == "reply_context") && m.uses.contains_key("replyContext"))
-    {
-        return Err(ManifestError::Invalid(
-            "providing \"reply-context\" needs requires \"reply_context\" and uses \"replyContext\"".into(),
-        ));
+    for (role, feature, key) in ROLES {
+        if !m.provides.iter().any(|r| r == role) {
+            continue;
+        }
+        let has_feature = m.requires.iter().any(|f| f == feature);
+        if has_feature && key.is_none_or(|k| m.uses.contains_key(k)) {
+            continue;
+        }
+        let uses = key
+            .map(|k| format!(" and uses \"{k}\""))
+            .unwrap_or_default();
+        return Err(ManifestError::Invalid(format!(
+            "providing \"{role}\" needs requires \"{feature}\"{uses}"
+        )));
     }
     Ok(())
 }
@@ -986,10 +1002,13 @@ mod tests {
         let req = json!(["reply_context"]);
         let uses = json!({"replyContext": true});
         assert!(with(rc.clone(), req.clone(), uses.clone()).is_ok());
-        assert!(matches!(
-            with(rc.clone(), json!([]), uses.clone()),
-            Err(ManifestError::Invalid(_))
-        ));
+        assert_eq!(
+            with(rc.clone(), json!([]), uses.clone()).unwrap_err(),
+            ManifestError::Invalid(
+                "providing \"reply-context\" needs requires \"reply_context\" and uses \"replyContext\""
+                    .into()
+            )
+        );
         assert!(matches!(
             with(rc.clone(), req.clone(), json!({})),
             Err(ManifestError::Invalid(_))
@@ -1012,6 +1031,27 @@ mod tests {
         );
         // Another role needs nothing.
         assert!(with(json!(["other"]), json!([]), json!({})).is_ok());
+    }
+
+    fn provides_tasks(requires: Value) -> Result<(), ManifestError> {
+        let mut j = base();
+        j["provides"] = json!(["tasks"]);
+        j["requires"] = requires;
+        let d = package(j);
+        parse_manifest(d.path()).and_then(|m| check_compat(&m))
+    }
+
+    #[test]
+    fn provides_tasks_needs_requires_tasks_provider() {
+        assert_eq!(
+            provides_tasks(json!([])).unwrap_err(),
+            ManifestError::Invalid("providing \"tasks\" needs requires \"tasks_provider\"".into())
+        );
+    }
+
+    #[test]
+    fn requires_tasks_provider_is_a_feature_connect_has() {
+        assert_eq!(provides_tasks(json!(["tasks_provider"])), Ok(()));
     }
 
     #[test]

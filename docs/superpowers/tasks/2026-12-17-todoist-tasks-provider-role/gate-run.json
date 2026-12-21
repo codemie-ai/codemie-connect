@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "branch": "worktree-todoist-provider-role",
+  "head": "507dc3135e51b782b067027bcf7f09fb06566213",
+  "runner": "custom",
+  "started_at": "2026-12-17T16:27:48Z",
+  "completed_at": "2026-12-17T16:34:54Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2000,
+      "command": "make fmt-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 34000,
+      "command": "make lint",
+      "exit_code": 0,
+      "notes": "also covers CI step 'Lint Rust (clippy)'"
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 100000,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "JS half passed (1547 tests, 0 fail, 4 skipped). Rust --lib: 1776 passed, 6 failed (commands::runner x4, commands::pathman::resolve_shell_path_captures_real_login_shell_path, updates::a_panicking_round_ends_and_the_schedule_goes_on); none of these files are in the diff. Rerun of the 6 alone: the 4 commands::runner tests failed again, the other 2 passed. Likely sandbox-related (real /bin/zsh -lc process groups, pid files), not confirmed. Integration tests under src-tauri/tests/ did not run because --lib failed first. Rerun outside the agent sandbox to confirm."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 242000,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Skip if condition did not hold (test gate failed), so it ran. 'Done. All assertions passed.'; build-installer.sh also runs scripts/check-speech-bundle.sh, covering that CI step. Log: gate-build.local.log"
+    },
+    {
+      "id": "ci-secrets-detection",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml",
+      "notes": "gitleaks and trufflehog not installed locally ('gitleaks not found'); install gitleaks and run 'gitleaks detect --redact' to check locally. Only CI can settle this for now."
+    },
+    {
+      "id": "ci-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".\\build-installer.ps1 (job test-windows)",
+      "notes": "needs a Windows runner; macOS host"
+    },
+    {
+      "id": "ci-pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": "shared commit-lint workflow",
+      "notes": "needs an open PR title; no PR exists"
+    },
+    {
+      "id": "ci-codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CodeQL",
+      "notes": "GitHub-hosted analysis of workflow files; no workflow files in diff"
+    }
+  ],
+  "failures": {
+    "test": "test updates::tests::new_versions_are_told_once_and_only_when_someone_was_told ... ok\ntest updates::tests::quiet_hours_and_focus_hold_the_notice_until_they_end ... ok\ntest updates::tests::notifies_once_per_version ... ok\n\nfailures:\n\n---- commands::runner::tests::capture_kills_the_process_group_at_the_limit stdout ----\n\nthread 'commands::runner::tests::capture_kills_the_process_group_at_the_limit' (99428459) panicked at src/commands/runner.rs:396:14:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last stdout ----\n\nthread 'commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last' (99428867) panicked at src/commands/runner.rs:445:9:\n[(\"CodeMie didn't answer within 1 minutes.\", \"stderr\")]\n\n---- commands::pathman::tests::resolve_shell_path_captures_real_login_shell_path stdout ----\n\nthread 'commands::pathman::tests::resolve_shell_path_captures_real_login_shell_path' (99428402) panicked at src/commands/pathman.rs:934:38:\nresolved shell PATH on a macOS box\n\n---- commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe' (99428831) panicked at src/commands/runner.rs:508:9:\nwaited for the descendant\n\n---- commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe' (99428455) panicked at src/commands/runner.rs:478:9:\nwaited for the descendant\n\n---- updates::tests::a_panicking_round_ends_and_the_schedule_goes_on stdout ----\n\nthread 'updates::tests::a_panicking_round_ends_and_the_schedule_goes_on' (99444437) panicked at src/updates/mod.rs:1495:18:\nthe waiter got an answer: Elapsed(())\n\n\nfailures:\n    commands::pathman::tests::resolve_shell_path_captures_real_login_shell_path\n    commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::capture_kills_the_process_group_at_the_limit\n    commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last\n    updates::tests::a_panicking_round_ends_and_the_schedule_goes_on\n\ntest result: FAILED. 1776 passed; 6 failed; 20 ignored; 0 measured; 0 filtered out; finished in 65.12s\n\nerror: test failed, to rerun pass `--lib`\nmake: *** [test-rust] Error 101"
+  }
+}

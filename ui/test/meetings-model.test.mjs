@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import {
   meetingState, meetingRows, meetingCounts, parseHash, meetingHash, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, quoteLine, viewLines, FILTERS,
   readHidden, isHidden, seriesOf, listModel, listOrder, newMeetingsView, meetingItems, tabsOf, TABS, previewMeetingSet, previewMeetingDoc, previewRun, previewJobCancel,
-  catchUpLine, pickerGroups, inLane,
+  catchUpLine, pickerGroups, inLane, meetingTasks, tasksByMeeting,
 } from '../workspace/meetings-model.js';
 import { dayKey } from '../workspace/format.js';
 import { buildSnapshot, withMeetings, meetingContract } from './fixtures/workspace-fixture.mjs';
@@ -587,4 +587,13 @@ test('an in-person meeting recorded in the room shows while it is on and waits f
   assert.ok(inLane(over, 'needs'));
   // Over and never recorded: not a Teams meeting, as before.
   assert.equal(meetingItems(withRoom(NOW - 60_000, []), NOW).find(m => m.id === 'room').state, 'offline');
+});
+
+test('meetingTasks_uses_provider_meetingId', () => {
+  const s = {
+    records: [{ id: 'c1', kind: 'commitment', data: { text: 'Local', status: 'todo', meetingId: 'mt1' } }],
+    taskProvider: { plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, tasks: [{ id: 'p1', text: 'P', status: 'todo', meetingId: 'mt1' }, { id: 'p2', text: 'Q', status: 'todo', meetingId: null }] },
+  };
+  assert.deepEqual(meetingTasks(s, 'mt1').map(r => r.id), ['p1']);
+  assert.deepEqual([...tasksByMeeting(s)].map(([k, v]) => [k, v.map(r => r.id)]), [['mt1', ['p1']]]);
 });

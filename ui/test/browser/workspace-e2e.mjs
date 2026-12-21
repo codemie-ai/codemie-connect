@@ -279,6 +279,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
           else one(k, v, ['raw_link', 'inline', 'none'], 'Choose how transcripts are saved to Knowledge.');
           break;
         case 'glossarySource': one(k, v, ['connect', 'file'], 'Choose where the glossary and tags live.'); break;
+        case 'taskList': one(k, v, ['provider', 'connect'], 'Choose the provider or Connect’s own list.'); break;
         case 'glossaryFile': next[k] = path(k, v, 'Choose the glossary file by its full path.'); break;
         case 'tagsFile': next[k] = path(k, v, 'Choose the tags file by its full path.'); break;
         case 'defaultTemplate': if (typeof v !== 'string' || !v.trim() || v.length > 100) refuse(k, 'Choose a default template.'); next[k] = v.trim(); break;
@@ -1860,7 +1861,7 @@ const quiet = (page, limit = 2000) => page.evaluate(limit => new Promise(resolve
   timer = setTimeout(done, 150);
 }), limit).catch(() => {});
 
-async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, twin = false, updates = null } = {}) {
+async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, twin = false, updates = null, taskProvider = null } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
@@ -1893,6 +1894,8 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
     connected.connection.scopes = connected.connection.scopes.filter(x => !/^OnlineMeeting/.test(x));
   }
   if (pluginRecords) connected.records.push(...pluginRecords(now));
+  // A task provider plugin's list (task_provider.rs), for Settings › Tasks' Task list choice.
+  if (taskProvider) connected.taskProvider = taskProvider;
   if (workspace) Object.assign(connected.workspaces.find(w => w.id === connected.settings.activeWorkspace), workspace);
   const snapshot = start === 'connected' ? connected : buildSnapshot(now, { connected: false, theme, zone: 'Europe/Kyiv' });
   const { testOk, testFail, draft, draftChat, jobFailed, summary, updatesStatus, voiceLayers } = contractFixtures();
