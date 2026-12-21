@@ -314,9 +314,15 @@ export function createAutomationsController({
   let editorState = newEditorState();
   // The editor's channel list refresh: on its way (`loading`) and a failed one's sentence (`error`).
   let editorChannels = { loading: false, error: null };
+  // The Read step's Knowledge folders: what enabled Knowledge plugins grant, and the Twin's vault
+  // (both canonical from native), so a saved vault read shows as its pick. Unread, it is null.
+  const knowledgeContext = pack => (pack ? {
+    folders: Array.isArray(pack.discoveredVaults) ? pack.discoveredVaults.map(String) : [],
+    vault: pack.mode === 'knowledge_vault' && pack.primaryAvailable ? String(pack.root || '') : '',
+  } : null);
   const editorCtx = (error = null) => ({
     zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()), checks: offeredChecks, editor: editorState,
-    channels: channelContext(snap(), editorChannels),
+    channels: channelContext(snap(), editorChannels), knowledge: knowledgeContext(ui().pack.data),
   });
 
   /** Renders the editor again from its own form (a family, event, profile, report or reply change, or an error). */
@@ -456,6 +462,8 @@ export function createAutomationsController({
     }
     // The Checks section's toggles; a failure (the plugin manager isn't ready) leaves none to offer.
     offeredChecks = await request('list_checks').then(result => (Array.isArray(result?.checks) ? result.checks : [])).catch(() => []);
+    // The Knowledge folders the plugins grant now; a failure leaves the saved picks alone to show.
+    await loadPack().catch(() => {});
     editorState = newEditorState();
     editorChannels = { loading: false, error: null };
     const creating = !draft.id;

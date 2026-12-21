@@ -507,6 +507,10 @@ pub struct ReadSet {
     pub knowledge_vault: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_ref_dirs: Vec<String>,
+    /// Folders enabled Knowledge plugins grant, picked by the user, as canonical paths: the first
+    /// is the run's folder, the rest its extra folders, all read-only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub knowledge_folders: Vec<String>,
     /// Teams chats (chat ids) read in full for the period, from Microsoft as the run starts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chats: Vec<String>,
@@ -944,6 +948,14 @@ impl Automation {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        let mut seen_folders = HashSet::new();
+        self.read.knowledge_folders = std::mem::take(&mut self.read.knowledge_folders)
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(|s| crate::workspace::twin::pack::canonical_folder(&s))
+            .filter(|s| seen_folders.insert(s.clone()))
+            .collect();
         let mut seen = HashSet::new();
         self.read.chats = std::mem::take(&mut self.read.chats)
             .into_iter()
@@ -1171,6 +1183,14 @@ fn validate_meaning(a: &Automation) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Whether the flow reads private folders (the old vault, reference folders or Knowledge folder
+/// picks): such a flow never sends on its own. `validate` and the Describe rebuild both ask this.
+pub fn reads_private_folders(a: &Automation) -> bool {
+    a.read.knowledge_vault
+        || !a.read.extra_ref_dirs.is_empty()
+        || !a.read.knowledge_folders.is_empty()
 }
 
 pub fn validate(a: &Automation) -> Result<()> {
@@ -1497,8 +1517,8 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
                     )
                 } else if o.approves_request {
                     Some("An outcome that approves a request cannot send on its own.")
-                } else if a.read.knowledge_vault || !a.read.extra_ref_dirs.is_empty() {
-                    Some("A flow that reads the knowledge vault or reference folders cannot send on its own.")
+                } else if reads_private_folders(a) {
+                    Some("A flow that reads the knowledge vault, Knowledge folders or reference folders cannot send on its own.")
                 } else {
                     None
                 };
@@ -1614,8 +1634,16 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
             "Read completed tasks from the last 1 to 90 days.",
         ));
     }
-    if a.read.extra_ref_dirs.len() > 20 {
-        return Err(invalid_at("read", "Attach at most 20 reference folders."));
+    if a.read.extra_ref_dirs.len() + a.read.knowledge_folders.len() > 20 {
+        let field = if a.read.knowledge_folders.is_empty() {
+            "read"
+        } else {
+            "read.knowledgeFolders"
+        };
+        return Err(invalid_at(
+            field,
+            "Attach at most 20 Knowledge and reference folders.",
+        ));
     }
     if a.read.chats.len() + a.read.channels.len() > MAX_CHATS {
         let field = if a.read.channels.is_empty() {
@@ -3247,6 +3275,89 @@ mod tests {
         a.outcomes = vec![outcome("o1", "auto_confident", None)];
         a.read.extra_ref_dirs = vec!["/tmp/refs".into()];
         assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].sendMode"));
+    }
+
+    #[test]
+    fn picks_block_send_automatically() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome("o1", "auto_confident", None)];
+        assert!(validate(&a).is_ok());
+        a.read.knowledge_folders = vec!["/vaults/notes".into()];
+        assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].sendMode"));
+        assert!(validate(&a)
+            .unwrap_err()
+            .message
+            .contains("Knowledge folders"));
+    }
+
+    /// One predicate says whether a flow reads private folders: the old vault, reference folders
+    /// or Knowledge folder picks. `validate` refuses "Send automatically" exactly when it holds.
+    #[test]
+    fn reads_private_folders_shared_by_validate_and_lay_over() {
+        let mut base = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        base.outcomes = vec![outcome("o1", "auto_confident", None)];
+        assert!(!reads_private_folders(&base));
+        assert!(validate(&base).is_ok());
+        let mut vault = base.clone();
+        vault.read.knowledge_vault = true;
+        let mut extra = base.clone();
+        extra.read.extra_ref_dirs = vec!["/tmp/refs".into()];
+        let mut picks = base.clone();
+        picks.read.knowledge_folders = vec!["/vaults/notes".into()];
+        for a in [vault, extra, picks] {
+            assert!(reads_private_folders(&a));
+            assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].sendMode"));
+        }
+    }
+
+    /// Regenerate with `UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures`.
+    #[test]
+    fn contract_fixtures_match_the_knowledge_folders_shape() {
+        let mut a = schedule(&[1, 2, 3, 4, 5], "09:00");
+        a.id = "auto-knowledge".into();
+        a.name = "Notes digest".into();
+        a.read.calendar_today = true;
+        a.read.knowledge_folders = vec!["/vaults/notes".into(), "/vaults/team".into()];
+        validate(&a).unwrap();
+        crate::plugins::testkit::contract_fixture(
+            "automation-knowledge-folders.json",
+            &serde_json::json!({"automation": {"data": serde_json::to_value(&a).unwrap()}}),
+        );
+    }
+
+    #[test]
+    fn picks_plus_extra_ref_dirs_limit_20() {
+        let mut a = schedule(&[1], "09:00");
+        a.read.extra_ref_dirs = (0..15).map(|i| format!("/refs/{i}")).collect();
+        a.read.knowledge_folders = (0..5).map(|i| format!("/vaults/{i}")).collect();
+        assert!(validate(&a).is_ok());
+        a.read.knowledge_folders.push("/vaults/5".into());
+        assert_eq!(flag_field(&a).as_deref(), Some("read.knowledgeFolders"));
+    }
+
+    #[test]
+    fn picks_stored_canonical() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("vault")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("other")).unwrap();
+        let canon = dunce::canonicalize(tmp.path().join("vault"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let mut a = schedule(&[1], "09:00");
+        a.read.knowledge_folders = vec![
+            format!("  {}  ", tmp.path().join("other/../vault").display()),
+            canon.clone(),
+            " ".into(),
+        ];
+        a.normalize();
+        assert_eq!(a.read.knowledge_folders, vec![canon]);
+        // Empty, the key is left out, so an old record saves byte-identical.
+        let mut old = schedule(&[1], "09:00");
+        old.normalize();
+        assert!(serde_json::to_value(&old).unwrap()["read"]
+            .get("knowledgeFolders")
+            .is_none());
     }
 
     #[test]

@@ -267,8 +267,16 @@ fn require_valid_slug(slug: &str) -> Result<()> {
     }
 }
 
+/// A folder path as one canonical string (its real path, or the real path of its nearest existing
+/// ancestor joined with the rest), so Knowledge folder picks and the Twin's vault compare equal.
+pub fn canonical_folder(raw: &str) -> String {
+    canonicalize_with_existing_ancestor(Path::new(raw))
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// Discovers granted vault folders from enabled Knowledge plugins (`id` is `"knowledge"` or
-/// `"obsidian"`, or manifest `uses.knowledge` is declared).
+/// `"obsidian"`, or manifest `uses.knowledge` is declared), each as its canonical path.
 pub fn discover_knowledge_vaults(data_root: &Path, private_root: &Path) -> Vec<PathBuf> {
     let paths = PluginPaths::new(data_root, private_root);
     let Ok(reg) = Registry::load(&paths) else {
@@ -287,7 +295,7 @@ pub fn discover_knowledge_vaults(data_root: &Path, private_root: &Path) -> Vec<P
             if root_str.is_empty() {
                 continue;
             }
-            let pb = PathBuf::from(root_str);
+            let pb = canonicalize_with_existing_ancestor(Path::new(&root_str));
             if !vaults.contains(&pb) {
                 vaults.push(pb);
             }
@@ -451,6 +459,27 @@ pub fn resolve_pack(
     preferred: Option<&SkillSourcePref>,
 ) -> Result<SkillPackStatus> {
     resolve_pack_with_home(data_root, private_root, None, preferred)
+}
+
+/// The reference folders a run may mount beside its Knowledge folder picks: absolute, present,
+/// canonical, away from private or credential storage and free of redirecting Claude settings,
+/// the same filter the Twin's pack applies to its extra folders.
+pub fn usable_extra_dirs(
+    dirs: &[String],
+    private_root: &Path,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let canon_private = (!private_root.as_os_str().is_empty())
+        .then(|| canonicalize_with_existing_ancestor(private_root));
+    let canon_home = home
+        .filter(|h| !h.as_os_str().is_empty())
+        .map(canonicalize_with_existing_ancestor);
+    let dirs: Vec<PathBuf> = dirs
+        .iter()
+        .map(|d| PathBuf::from(d.trim()))
+        .filter(|d| !d.as_os_str().is_empty())
+        .collect();
+    filter_extra_dirs(&dirs, canon_private.as_deref(), canon_home.as_deref()).0
 }
 
 pub fn resolve_pack_with_home(
@@ -1905,6 +1934,45 @@ mod tests {
         assert_eq!(status.mode, SkillMode::KnowledgeVault);
         assert_eq!(status.root, dunce::canonicalize(&vault).unwrap());
         assert!(status.has_kb_script);
+    }
+
+    /// The Twin's saved `vaultRoot`, written another way than the grant, resolves to the same
+    /// canonical path `discover_knowledge_vaults` lists, so the editor shows a saved vault read as
+    /// that Knowledge folder pick.
+    #[test]
+    fn saved_vault_shown_as_matching_canonical_pick() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let priv_root = tmp.path().join("priv");
+        let vault = tmp.path().join("vault");
+        std::fs::create_dir_all(vault.join("knowledge")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("other")).unwrap();
+        let p_data = data.join("plugins/data/obsidian");
+        std::fs::create_dir_all(&p_data).unwrap();
+        // The grant is stored through `other/..`: the list gives it canonical.
+        std::fs::write(
+            p_data.join("folders.json"),
+            serde_json::to_string(&vec![tmp.path().join("other/../vault")]).unwrap(),
+        )
+        .unwrap();
+        write_enabled_knowledge_registry(&data, "obsidian");
+        let canon = dunce::canonicalize(&vault).unwrap();
+        assert_eq!(
+            discover_knowledge_vaults(&data, &priv_root),
+            vec![canon.clone()]
+        );
+        let pref = SkillSourcePref {
+            mode: Some(SkillMode::KnowledgeVault),
+            vault_root: Some(tmp.path().join("./vault")),
+            extra_dirs: vec![],
+            sync_claude_home: false,
+        };
+        let status = resolve_pack(&data, &priv_root, Some(&pref)).unwrap();
+        assert_eq!(status.root, canon);
+        assert_eq!(
+            canonical_folder(&tmp.path().join("other/../vault").to_string_lossy()),
+            canon.to_string_lossy()
+        );
     }
 
     #[test]

@@ -1062,6 +1062,32 @@ fn ensure_safe_vault_subdir(canon_vault: &Path, rel_parts: &[&str]) -> Result<Pa
     Ok(cur)
 }
 
+/// The Knowledge folder picks a run may read: each one still granted by an enabled Knowledge
+/// plugin (`granted` is `discover_knowledge_vaults`, canonical), present and free of redirecting
+/// Claude settings. A pick that is not is skipped, and `warnings` says so for the run log.
+fn granted_picks(
+    picks: &[String],
+    granted: &[PathBuf],
+    warnings: &mut Vec<String>,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for raw in picks {
+        let pb = PathBuf::from(pack::canonical_folder(raw));
+        if !granted.contains(&pb) {
+            warnings.push(format!(
+                "The Knowledge folder {raw} is no longer granted and was skipped."
+            ));
+        } else if !pb.is_dir() || refuse_redirecting(&pb).is_err() {
+            warnings.push(format!(
+                "The Knowledge folder {raw} could not be read and was skipped."
+            ));
+        } else if !out.contains(&pb) {
+            out.push(pb);
+        }
+    }
+    out
+}
+
 /// Stages a workflow note into `<vault>/raw_inbox/connect/<timestamp>-<slug>.md` using
 /// `create_new(true)`, refusing symlinks along every segment and never touching `knowledge/`.
 pub(crate) fn stage_vault_note_safely(
@@ -1460,53 +1486,94 @@ impl Core {
             }
         }
 
-        let resolved_pack: Option<SkillPackStatus> =
-            if a.read.knowledge_vault || a.deliver.stage_vault_note {
-                let mut pref = autopilot.skill_pref.clone().unwrap_or_default();
-                let extra_dirs = if voice_run {
-                    &[][..]
-                } else {
-                    &a.read.extra_ref_dirs[..]
-                };
-                for raw_dir in extra_dirs {
-                    let pb = PathBuf::from(raw_dir.trim());
-                    if !pb.as_os_str().is_empty() && !pref.extra_dirs.contains(&pb) {
-                        pref.extra_dirs.push(pb);
-                    }
-                }
-                Some(pack::resolve_pack_with_home(
-                    &self.paths.data,
-                    &self.paths.private,
-                    self.home.as_deref(),
-                    Some(&pref),
-                )?)
+        // Once a post went out, a later local step that fails no longer loses the run: it is
+        // still stored `ok` with its coverage, so the next run does not post the same again,
+        // and its `warning` says what was not done.
+        let mut warnings: Vec<String> = Vec::new();
+        // Knowledge folder picks still granted, in order; the rest are skipped and logged.
+        // With picks, the mount and the staged note come from them alone, whatever the old vault
+        // read says.
+        let uses_picks = !a.read.knowledge_folders.is_empty();
+        let picks = if uses_picks {
+            granted_picks(
+                &a.read.knowledge_folders,
+                &pack::discover_knowledge_vaults(&self.paths.data, &self.paths.private),
+                &mut warnings,
+            )
+        } else {
+            Vec::new()
+        };
+        let resolved_pack: Option<SkillPackStatus> = if uses_picks {
+            None
+        } else if a.read.knowledge_vault || a.deliver.stage_vault_note {
+            let mut pref = autopilot.skill_pref.clone().unwrap_or_default();
+            let extra_dirs = if voice_run {
+                &[][..]
             } else {
-                None
+                &a.read.extra_ref_dirs[..]
             };
+            for raw_dir in extra_dirs {
+                let pb = PathBuf::from(raw_dir.trim());
+                if !pb.as_os_str().is_empty() && !pref.extra_dirs.contains(&pb) {
+                    pref.extra_dirs.push(pb);
+                }
+            }
+            Some(pack::resolve_pack_with_home(
+                &self.paths.data,
+                &self.paths.private,
+                self.home.as_deref(),
+                Some(&pref),
+            )?)
+        } else {
+            None
+        };
 
-        let folder = resolved_pack.as_ref().and_then(|p| {
-            if !a.read.knowledge_vault || voice_run {
-                return None;
-            }
-            let usable = matches!(
-                pack::readiness(p),
-                pack::PackReadiness::Ready | pack::PackReadiness::Empty
-            );
-            if !usable {
-                return None;
-            }
-            let safe_extra: Vec<PathBuf> = p
-                .active_extra_dirs
-                .iter()
-                .filter(|d| d.is_dir() && refuse_redirecting(d).is_ok())
-                .cloned()
-                .collect();
-            Some(FolderRun {
-                dir: p.root.clone(),
-                edit: false,
-                extra_dirs: safe_extra,
+        let folder = if uses_picks {
+            (!voice_run)
+                .then(|| picks.split_first())
+                .flatten()
+                .map(|(first, rest)| {
+                    let mut extra_dirs = rest.to_vec();
+                    for d in pack::usable_extra_dirs(
+                        &a.read.extra_ref_dirs,
+                        &self.paths.private,
+                        self.home.as_deref(),
+                    ) {
+                        if !extra_dirs.contains(&d) && d != *first {
+                            extra_dirs.push(d);
+                        }
+                    }
+                    FolderRun {
+                        dir: first.clone(),
+                        edit: false,
+                        extra_dirs,
+                    }
+                })
+        } else {
+            resolved_pack.as_ref().and_then(|p| {
+                if !a.read.knowledge_vault || voice_run {
+                    return None;
+                }
+                let usable = matches!(
+                    pack::readiness(p),
+                    pack::PackReadiness::Ready | pack::PackReadiness::Empty
+                );
+                if !usable {
+                    return None;
+                }
+                let safe_extra: Vec<PathBuf> = p
+                    .active_extra_dirs
+                    .iter()
+                    .filter(|d| d.is_dir() && refuse_redirecting(d).is_ok())
+                    .cloned()
+                    .collect();
+                Some(FolderRun {
+                    dir: p.root.clone(),
+                    edit: false,
+                    extra_dirs: safe_extra,
+                })
             })
-        });
+        };
 
         let (system_prompt, schema_str) = if a.has_outcomes() {
             (prompts::OUTCOME_SYSTEM, prompts::OUTCOME_SCHEMA)
@@ -1631,17 +1698,18 @@ impl Core {
             |g| matches!(g.outcome, TwinOutcome::AutoSent { sent_lines, .. } if sent_lines > 0),
         );
 
-        // Once a post went out, a later local step that fails no longer loses the run: it is
-        // still stored `ok` with its coverage, so the next run does not post the same again,
-        // and its `warning` says what was not done.
-        let mut warnings: Vec<String> = Vec::new();
-        let staged_vault_note = match resolved_pack
-            .as_ref()
-            .filter(|p| p.mode == SkillMode::KnowledgeVault && p.primary_available)
-        {
-            Some(pack_status) if a.deliver.stage_vault_note => {
+        let stage_root = if uses_picks {
+            picks.first().cloned()
+        } else {
+            resolved_pack
+                .as_ref()
+                .filter(|p| p.mode == SkillMode::KnowledgeVault && p.primary_available)
+                .map(|p| p.root.clone())
+        };
+        let staged_vault_note = match stage_root {
+            Some(root) if a.deliver.stage_vault_note => {
                 match stage_vault_note_safely(
-                    &pack_status.root,
+                    &root,
                     &a.name,
                     &log.id,
                     parsed_output.title(),
@@ -8660,6 +8728,186 @@ mod tests {
         );
         assert_eq!(spec.system, prompts::REPORT_WORKFLOW_SYSTEM);
         assert!(spec.input.get("voice").is_none(), "{}", spec.input);
+    }
+
+    // --- Knowledge folders as a workflow read (flow-blocks-relevance, Task 6) ---
+
+    /// An enabled Knowledge plugin that grants `dirs`, as `discover_knowledge_vaults` reads it.
+    fn grant_knowledge(core: &Core, dirs: &[&std::path::Path]) {
+        use crate::plugins::registry::{Installed, PluginPaths, Registry, Source, BUILT_IN_NAME};
+        let paths = PluginPaths::new(&core.paths.data, &core.paths.private);
+        Registry::update(&paths, |reg| {
+            reg.installed.insert(
+                "knowledge".into(),
+                Installed {
+                    version: "1.0.0".into(),
+                    market: BUILT_IN_NAME.into(),
+                    source: Source::built_in().text(),
+                    commit: None,
+                    hash: "test-hash".into(),
+                    enabled: true,
+                    agreed: vec!["folders".into(), "knowledge".into()],
+                    agreed_text: Default::default(),
+                    withdrawn: Vec::new(),
+                    namespace: None,
+                    installed_at: "2026-01-01T00:00:00Z".into(),
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+        let roots: Vec<String> = dirs
+            .iter()
+            .map(|d| dunce::canonicalize(d).unwrap().display().to_string())
+            .collect();
+        let data = paths.data_of("knowledge");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("folders.json"), json!(roots).to_string()).unwrap();
+    }
+
+    fn canon(p: &std::path::Path) -> std::path::PathBuf {
+        dunce::canonicalize(p).unwrap()
+    }
+
+    fn report_answer() -> RunOutcome {
+        answer(
+            json!({"title": "Daily plan", "subtitle": "Today", "kpis": [],
+                "sections": [{"heading": "Today", "bodyMarkdown": "A quiet day."}],
+                "linkedEvents": [], "suggestedTasks": []}),
+            "claude-sonnet-4-5",
+            900,
+            0.003,
+        )
+    }
+
+    async fn run_report(core: &Arc<Core>, read: Value, deliver: Value) -> Value {
+        save(
+            core,
+            json!({"id": "auto-report", "name": "Daily plan", "enabled": true, "category": "daily",
+                "trigger": {"kind": "manual"}, "read": read,
+                "prompt": "Plan my day.", "ai": {}, "deliver": deliver}),
+        )
+        .await;
+        let jid = run_now(core, "auto-report").await;
+        let done = run_next(core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+        core.repo()
+            .unwrap()
+            .record("automation_run", &jid, None, Some("personal"))
+            .unwrap()
+            .data
+    }
+
+    #[tokio::test]
+    async fn picks_mount_first_as_dir_rest_as_extras_without_knowledge_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(report_answer())]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        let (a, b, refs) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        grant_knowledge(&core, &[a.path(), b.path()]);
+        run_report(
+            &core,
+            json!({"calendarToday": true,
+                "knowledgeFolders": [canon(a.path()), canon(b.path())],
+                "extraRefDirs": [refs.path()]}),
+            json!({"report": true, "today": true}),
+        )
+        .await;
+        let folder = fake.calls()[0]
+            .folder
+            .clone()
+            .expect("the picks are mounted");
+        assert_eq!(folder.dir, canon(a.path()));
+        assert!(!folder.edit);
+        assert_eq!(folder.extra_dirs, vec![canon(b.path()), canon(refs.path())]);
+    }
+
+    #[tokio::test]
+    async fn revoked_pick_skipped_and_logged() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(report_answer())]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        let (gone, kept) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        grant_knowledge(&core, &[kept.path()]);
+        let run = run_report(
+            &core,
+            json!({"calendarToday": true,
+                "knowledgeFolders": [canon(gone.path()), canon(kept.path())]}),
+            json!({"report": true, "today": true}),
+        )
+        .await;
+        let folder = fake.calls()[0]
+            .folder
+            .clone()
+            .expect("the granted pick is mounted");
+        assert_eq!(folder.dir, canon(kept.path()));
+        assert!(folder.extra_dirs.is_empty());
+        let warning = run["warning"].as_str().expect("the run log says so");
+        assert!(
+            warning.contains(&canon(gone.path()).display().to_string()),
+            "{warning}"
+        );
+        assert!(warning.contains("no longer granted"), "{warning}");
+    }
+
+    #[tokio::test]
+    async fn stage_vault_note_writes_first_pick() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(report_answer())]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        strict_pack(&core);
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        grant_knowledge(&core, &[a.path(), b.path()]);
+        let run = run_report(
+            &core,
+            json!({"calendarToday": true,
+                "knowledgeFolders": [canon(a.path()), canon(b.path())]}),
+            json!({"report": true, "today": true, "stageVaultNote": true}),
+        )
+        .await;
+        let rel = run["stagedVaultNote"].as_str().expect("staged");
+        assert!(rel.starts_with("raw_inbox/connect/"), "{rel}");
+        assert!(a.path().join(rel).is_file());
+        assert!(!b.path().join("raw_inbox").exists());
+    }
+
+    #[tokio::test]
+    async fn unmatched_saved_vault_keeps_reading_old_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(report_answer())]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        strict_pack(&core);
+        let other = tempfile::tempdir().unwrap();
+        grant_knowledge(&core, &[other.path()]);
+        // The Twin reads its own reply skill: no Knowledge folder matches that vault.
+        core.request(mutation(
+            &core,
+            Operation::AutopilotSet,
+            json!({"skillPref": {"mode": "standalone"}}),
+        ))
+        .await
+        .unwrap();
+        let pack = scaffold_standalone_pack(&core.paths.data, None, false).unwrap();
+        run_report(
+            &core,
+            json!({"calendarToday": true, "knowledgeVault": true}),
+            json!({"report": true, "today": true}),
+        )
+        .await;
+        let folder = fake.calls()[0]
+            .folder
+            .clone()
+            .expect("the old vault is read");
+        assert_eq!(canon(&folder.dir), canon(&pack.root));
+        assert_ne!(canon(&folder.dir), canon(other.path()));
     }
 
     #[tokio::test]

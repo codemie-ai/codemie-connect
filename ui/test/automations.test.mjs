@@ -2328,3 +2328,65 @@ test('warning shown when Send automatically chosen', () => {
   assert.doesNotMatch(outcomeCard(automationEditor(draftFromAutomation(withOutcome()), actionsCtx), 0), warn);
   assert.match(outcomeCard(automationEditor(draftFromAutomation(withOutcome({ sendMode: 'auto_confident' })), actionsCtx), 0), warn);
 });
+
+// --- Knowledge folders as a workflow read (flow-blocks-relevance, Task 6) ---
+
+const KNOWLEDGE = { folders: ['/vaults/notes', '/vaults/team', '/vaults/other'], vault: '' };
+const folderBox = (html, path) => tagWith(html, `name="auto-knowledge-folder" value="${path}"`);
+
+test('Knowledge lists the granted folders, and the picks round-trip through the editor form', () => {
+  const ctx = { zone: 'UTC', ai: AI, knowledge: KNOWLEDGE };
+  const { automation } = contract('automation-knowledge-folders');
+  assert.deepEqual(automation.data.read.knowledgeFolders, ['/vaults/notes', '/vaults/team']);
+  const draft = draftFromAutomation(automation.data);
+  assert.deepEqual(draft.knowledgeFolders, ['/vaults/notes', '/vaults/team']);
+  const html = automationEditor(draft, ctx);
+  assert.match(folderBox(html, '/vaults/notes'), /\bchecked\b/);
+  assert.match(folderBox(html, '/vaults/team'), /\bchecked\b/);
+  assert.ok(folderBox(html, '/vaults/other'), 'every granted folder is offered');
+  assert.doesNotMatch(folderBox(html, '/vaults/other'), /\bchecked\b/);
+  assert.doesNotMatch(html, /data-read="knowledgeVault"/, 'the old vault is not offered');
+  const saved = toAutomation(editorDraft(formOf(html)));
+  assert.deepEqual(saved.read.knowledgeFolders, ['/vaults/notes', '/vaults/team']);
+  assert.equal(saved.read.knowledgeVault, false);
+  // No picks: the key is left out of the saved record.
+  assert.equal('knowledgeFolders' in toAutomation(draftFromAutomation(TEMPLATES[0].automation)).read, false);
+  // A pick whose grant is gone stays chosen and says so.
+  const lost = automationEditor(draft, { ...ctx, knowledge: { folders: ['/vaults/notes'], vault: '' } });
+  assert.match(folderBox(lost, '/vaults/team'), /\bchecked\b/);
+  assert.match(lost, /no longer granted/);
+});
+
+test('a saved vault read shows as the matching Knowledge folder pick', () => {
+  const ctx = { zone: 'UTC', ai: AI, knowledge: { ...KNOWLEDGE, vault: '/vaults/team' } };
+  const draft = draftFromAutomation({ ...TEMPLATES[0].automation, read: { ...TEMPLATES[0].automation.read, knowledgeVault: true } });
+  const html = automationEditor(draft, ctx);
+  assert.match(folderBox(html, '/vaults/team'), /\bchecked\b/);
+  assert.doesNotMatch(html, /data-read="knowledgeVault"/);
+  const saved = toAutomation(editorDraft(formOf(html)));
+  assert.deepEqual(saved.read.knowledgeFolders, ['/vaults/team']);
+  assert.equal(saved.read.knowledgeVault, false);
+});
+
+test('an unmatched saved vault keeps reading, is reported as still in use and is not offered as a new pick', () => {
+  const ctx = { zone: 'UTC', ai: AI, knowledge: { ...KNOWLEDGE, vault: '/elsewhere/vault' } };
+  const old = draftFromAutomation({ ...TEMPLATES[0].automation, read: { ...TEMPLATES[0].automation.read, knowledgeVault: true } });
+  const html = unescape(automationEditor(old, ctx));
+  assert.match(html, /still in use/i);
+  assert.match(tagWith(html, 'data-read="knowledgeVault"'), /\bchecked\b/);
+  assert.equal(folderBox(html, '/elsewhere/vault'), '', 'the old vault is no Knowledge folder pick');
+  const saved = toAutomation(editorDraft(formOf(html)));
+  assert.equal(saved.read.knowledgeVault, true);
+  assert.equal('knowledgeFolders' in saved.read, false);
+  // A flow that does not read it is never offered the old vault.
+  const fresh = automationEditor(draftFromAutomation(TEMPLATES[0].automation), ctx);
+  assert.doesNotMatch(fresh, /data-read="knowledgeVault"/);
+  assert.doesNotMatch(fresh, /still in use/i);
+});
+
+test('Send automatically disabled when the flow reads Knowledge folders', () => {
+  const offered = html => !/<option value="auto_confident"[^>]*disabled/.test(sendOf(html, 0));
+  const picked = draftFromAutomation(withOutcome({}, WORKFLOWS.mail, { read: { ...READ_OFF, knowledgeFolders: ['/vaults/notes'] } }));
+  assert.ok(!offered(automationEditor(picked, { ...actionsCtx, knowledge: KNOWLEDGE })), 'knowledgeFolders');
+  assert.equal(fieldForError('Attach at most 20 Knowledge and reference folders.'), 'auto-read');
+});

@@ -1476,6 +1476,7 @@ export function draftFromAutomation(a = {}) {
     },
     senderDays: positive(r.mailFromSenderDays) || 7, completedDays: positive(r.tasksCompletedDays) || 7,
     extraRefDirs: (r.extraRefDirs || []).map(String),
+    knowledgeFolders: (r.knowledgeFolders || []).map(String),
     chats: (r.chats || []).map(String), readChannels: (r.channels || []).map(String), chatsDays: String(positive(r.chatsDays) || 1),
     prompt: a.prompt || '', profile: a.ai?.profile || '', model: a.ai?.model || '', cap: a.capUsd != null ? String(a.capUsd) : '',
     deliver: { report: !!d.report, today: !!d.today, notify: !!d.notify, createTasks: !!d.createTasks, stageVaultNote: !!d.stageVaultNote },
@@ -1705,6 +1706,7 @@ export function editorDraft(form) {
     read: Object.fromEntries(READ_KEYS.map(key => [key, read.has(key)])),
     senderDays: positive(str('auto-sender-days')) || 7, completedDays: positive(str('auto-completed-days')) || 7,
     extraRefDirs: form.getAll('auto-ref-dir').map(String).filter(Boolean),
+    knowledgeFolders: form.getAll('auto-knowledge-folder').map(String).filter(Boolean),
     chats: form.getAll('auto-chat').map(String).filter(Boolean), readChannels: form.getAll('auto-read-channel').map(String).filter(Boolean),
     chatsDays: str('auto-chats-days') || '1',
     prompt: str('auto-prompt'), profile: str('auto-profile'), model: str('auto-model'), cap: str('auto-cap').trim(),
@@ -1834,6 +1836,7 @@ export function toAutomation(d) {
   const trigger = family === 'manual' ? { kind: 'manual' } : family === 'schedule' ? scheduleTrigger(d) : eventTrigger(d, event);
   const r = d.read || {};
   const extraRefDirs = (d.extraRefDirs || []).filter(Boolean);
+  const knowledgeFolders = [...new Set((d.knowledgeFolders || []).map(String).filter(Boolean))];
   const chats = [...new Set((d.chats || []).map(String).filter(Boolean))];
   const readChannels = [...new Set((d.readChannels || []).map(String).filter(Boolean))];
   // The chats digest has nothing to summarize without a chat.
@@ -1848,6 +1851,7 @@ export function toAutomation(d) {
     tasksCompletedDays: r.tasksCompleted ? positive(d.completedDays) || 7 : 0,
     twinActivity: !!r.twinActivity, knowledgeVault: !!r.knowledgeVault,
     ...(extraRefDirs.length ? { extraRefDirs } : {}),
+    ...(knowledgeFolders.length ? { knowledgeFolders } : {}),
     ...(chats.length ? { chats } : {}), ...(readChannels.length ? { channels: readChannels } : {}),
     ...(chats.length || readChannels.length ? { chatsDays: Math.min(7, positive(d.chatsDays) || 1) } : {}),
   };
@@ -1897,7 +1901,7 @@ const ERROR_FIELDS = [
   [/^Only a message trigger can wait/, 'auto-mention'],
   [/^Choose daily, weekly, meeting, or custom/, 'auto-category'],
   [/^Reply drafts are only available|^Reply actions are only available|^Choose auto_confident|^Tasks are made from a report|^Choose a valid chat or channel target/, 'auto-deliver'],
-  [/^Read the sender|^Read completed tasks|^Attach at most 20 reference folders|^Choose at most 20 Teams chats|^Choose the Teams chats|^Read the chosen chats|^Choose at least one Teams chat|^Choose the Teams channels from the list/, 'auto-read'],
+  [/^Read the sender|^Read completed tasks|^Attach at most 20 (?:Knowledge and )?reference folders|^Choose at most 20 Teams chats|^Choose the Teams chats|^Read the chosen chats|^Choose at least one Teams chat|^Choose the Teams channels from the list/, 'auto-read'],
   [/^The cost cap|^Enter the cost cap/, 'auto-cap'],
 ];
 /** The editor field a validation sentence is about, or null for the form as a whole. */
@@ -2070,6 +2074,42 @@ const CHAT_DAYS = [['1', 'Last 24 hours'], ['2', 'Last 2 days'], ['3', 'Last 3 d
  * in) it says how to get one.
  */
 const chatPickerShown = (draft, chats) => (Array.isArray(chats) && chats.length > 0) || (draft.chats || []).length > 0;
+// ---------------------------------------------------------------- Knowledge folders
+
+/**
+ * The Knowledge folder picks (`read.knowledgeFolders`) from the folders enabled Knowledge plugins
+ * grant (`knowledge.folders`, canonical, from `skill_pack_status.discoveredVaults`). A saved vault
+ * read (`knowledgeVault`) whose Twin vault (`knowledge.vault`, canonical) is one of them shows as
+ * that pick; otherwise it is the old vault, still read, and never offered again.
+ */
+function knowledgePicks(draft, knowledge) {
+  const picks = [...new Set((draft.knowledgeFolders || []).map(String).filter(Boolean))];
+  const folders = (knowledge?.folders || []).map(String).filter(Boolean);
+  const vault = String(knowledge?.vault || '');
+  const matched = !!draft.read?.knowledgeVault && !!vault && folders.includes(vault);
+  if (matched && !picks.includes(vault)) picks.push(vault);
+  return { picks, folders, oldVault: !!draft.read?.knowledgeVault && !matched };
+}
+
+function knowledgeRead(draft, knowledge, shown) {
+  const { picks, folders, oldVault } = knowledgePicks(draft, knowledge);
+  const rows = [...folders, ...picks.filter(p => !folders.includes(p))];
+  const box = p => checkbox({ name: 'auto-knowledge-folder', value: p, label: p, checked: picks.includes(p),
+    hint: folders.includes(p) || !knowledge ? '' : 'This folder is no longer granted: runs skip it.', attrs: { 'data-knowledge-folder': p } });
+  const vaultBox = oldVault ? checkbox({ name: 'auto-read', value: 'knowledgeVault', label: 'Old Knowledge vault or reply skill (still in use)', checked: true,
+    hint: 'This flow still reads the vault it was saved with, which no Knowledge folder matches. Untick it to stop; it can’t be chosen again.', attrs: { 'data-read': 'knowledgeVault' } }) : '';
+  // Hidden, the boxes stay in the form, so switching back keeps what was saved.
+  if (!shown) return [...rows.filter(p => picks.includes(p)).map(box), vaultBox].filter(Boolean).map(b => `<div hidden>${b}</div>`).join('');
+  const none = knowledge && !rows.length ? `<p class="ws-muted ws-hint">${icon('info')}<span>No Knowledge plugin grants a folder yet.</span></p>` : '';
+  if (!rows.length && !vaultBox && !none) return '';
+  return `<div class="ws-auto-knowledge" id="auto-knowledge">
+      <span class="ws-field-label" id="auto-knowledge-label">Knowledge</span>
+      <p class="ws-muted ws-hint">Folders your Knowledge plugins grant, read only. The first one you pick is the run’s folder.</p>
+      <div class="ws-auto-reads" role="group" aria-labelledby="auto-knowledge-label">${rows.map(box).join('')}${vaultBox}</div>
+      ${none}
+    </div>`;
+}
+
 function chatPicker(draft, chats) {
   const chosen = draft.chats || [];
   const known = Array.isArray(chats) ? chats : [];
@@ -2486,6 +2526,8 @@ function readSummary(draft, event) {
   const chats = (draft.chats || []).length;
   const channels = (draft.readChannels || []).length;
   const folders = (draft.extraRefDirs || []).length;
+  const picks = (draft.knowledgeFolders || []).length;
+  if (picks) parts.push(plural(picks, 'Knowledge folder'));
   if (chats) parts.push(plural(chats, 'Teams chat'));
   if (channels) parts.push(plural(channels, 'Teams channel'));
   if (folders) parts.push(plural(folders, 'reference folder'));
@@ -2617,7 +2659,7 @@ function describeBox(draft, editor) {
  * Every record field keeps its `auto-*` input, so `editorDraft` reads the same FormData; a family
  * or step not shown stays in the form, hidden, so switching back keeps what was typed.
  */
-export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, chats = null, checks = null, editor = null, channels = null } = {}) {
+export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, chats = null, checks = null, editor = null, channels = null, knowledge = null } = {}) {
   const channelCtx = { catalog: [], automations: [], pinned: [], ...(channels || {}) };
   const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
   const event = eventOf({ ...draft, family });
@@ -2632,7 +2674,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
   const added = editor?.added instanceof Set ? editor.added : new Set();
   const flagged = id => unresolvedAt(editor, id).length > 0;
   const readInUse = READ_KEYS.some(key => draft.read?.[key]) || (draft.chats || []).length > 0 || (draft.readChannels || []).length > 0 || (draft.extraRefDirs || []).length > 0
-    || replying || draft.templateId === 'chats-digest' || added.has('read') || error?.field === 'auto-read' || flagged('auto-step-read');
+    || (draft.knowledgeFolders || []).length > 0 || replying || draft.templateId === 'chats-digest' || added.has('read') || error?.field === 'auto-read' || flagged('auto-step-read');
   const checkInUse = (draft.checks || []).length > 0 || added.has('check') || error?.field === 'auto-step-check' || flagged('auto-step-check');
   const outcomesShown = outcomesMode || added.has('outcomes') || flagged('auto-step-outcomes');
   const trackable = TRACK_EVENTS.has(event);
@@ -2723,8 +2765,8 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
         ${readBox('tasksDue')}
         ${readBox('tasksCompleted', true, readLabel(draft, 'tasksCompleted'))}
         ${readBox('twinActivity')}
-        ${readBox('knowledgeVault', readsFolders)}
       </div>
+      ${knowledgeRead(draft, knowledge, readsFolders)}
       ${readsFolders && (draft.extraRefDirs || []).length ? `<p class="ws-muted ws-hint">${icon('folder')}<span>Also reads ${draft.extraRefDirs.length} reference folder${draft.extraRefDirs.length === 1 ? '' : 's'}.</span></p>` : ''}
       ${chatPicker(draft, chats)}
       ${readChannelPicker(draft, channelCtx, !chatPickerShown(draft, chats))}
@@ -2747,7 +2789,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
   // Why "Send automatically" is refused for the whole flow (native's validate), '' when it is not.
   const autoBlock = !mail ? 'outcome replies are mail only.'
     : (draft.readChannels || []).length || (draft.channelPatterns || []).length ? 'the flow involves Teams channels.'
-    : draft.read?.knowledgeVault || (draft.extraRefDirs || []).some(Boolean) ? 'the flow reads your knowledge vault or extra folders.' : '';
+    : draft.read?.knowledgeVault || (draft.extraRefDirs || []).some(Boolean) || (draft.knowledgeFolders || []).some(Boolean) ? 'the flow reads your knowledge vault, Knowledge folders or extra folders.' : '';
   const outcomesBody = `<div class="ws-auto-outcomes">${outcomes.map((o, i) => outcomeCard(o, i, { editor, error, autoBlock, trackOn: !!track })).join('')}</div>
     <div class="ws-auto-outcomes-foot">
       ${button('Add outcome', { action: 'automation-add-outcome', iconName: 'plus', size: 'sm' })}

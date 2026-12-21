@@ -220,8 +220,7 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
     // A rebuilt outcome keeps the send mode and the two ticks the user chose for the saved
     // outcome of the same name; "Send automatically" only while the rebuilt flow may still send
     // on its own (`validate`), otherwise it asks.
-    let may_send_alone = !a.read.knowledge_vault
-        && a.read.extra_ref_dirs.is_empty()
+    let may_send_alone = !super::rules::reads_private_folders(&a)
         && a.read.channels.is_empty()
         && !matches!(&a.trigger, Trigger::Event { channel_patterns, .. } if !channel_patterns.is_empty());
     let saved = std::mem::take(&mut a.outcomes);
@@ -1413,6 +1412,13 @@ mod tests {
         assert_eq!(
             out["automation"]["outcomes"][0]["sendMode"], "ask_approval",
             "a flow reading channels asks"
+        );
+        let mut picks = budget_output();
+        picks["read"]["knowledgeFolders"] = json!(["/vaults/notes"]);
+        let out = run(picks).await;
+        assert_eq!(
+            out["automation"]["outcomes"][0]["sendMode"], "ask_approval",
+            "a flow reading Knowledge folders asks"
         );
     }
 
