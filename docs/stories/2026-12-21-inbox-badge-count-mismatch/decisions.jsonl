@@ -1,0 +1,4 @@
+{"ts":"2026-12-21T17:20:37Z","gate_id":"story.approved","mode":"hitl","verdict":{"decision":"approve","rationale":"User approved story and M estimate","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-12-21T17:32:32Z","gate_id":"story.approved","mode":"hitl","verdict":{"decision":"request-changes","rationale":"mockup: Critical tab shows one number (unseen), no 'x new of y'","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-12-21T17:33:08Z","gate_id":"story.approved","mode":"hitl","verdict":{"decision":"request-changes","rationale":"mockup: menu bar rows open their target tab","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-12-21T17:40:36Z","gate_id":"story.approved","mode":"hitl","verdict":{"decision":"approve","rationale":"mockup: differences approved","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
