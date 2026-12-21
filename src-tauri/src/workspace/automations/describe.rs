@@ -73,6 +73,10 @@ struct BuiltOutcome {
     reply_instruction: String,
     #[serde(default)]
     mention: Option<Mention>,
+    #[serde(default)]
+    approves_request: bool,
+    #[serde(default)]
+    add_task: bool,
 }
 
 /// A slot the builder could not fill from the known lists: shown empty and highlighted in the
@@ -224,6 +228,8 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
             reply_instruction: prompts::clean_output(&o.reply_instruction),
             send_mode: "ask_approval".into(),
             mention: o.mention,
+            approves_request: o.approves_request,
+            add_task: o.add_task,
         })
         .collect();
     a.checks = built.checks;
@@ -1128,6 +1134,8 @@ mod tests {
         let mut full = Automation {
             outcomes: vec![Outcome {
                 mention: Some(Mention::default()),
+                approves_request: true,
+                add_task: true,
                 ..Default::default()
             }],
             checks: vec![CheckRef {

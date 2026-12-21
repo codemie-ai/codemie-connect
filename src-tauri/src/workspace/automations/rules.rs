@@ -532,10 +532,16 @@ pub struct Outcome {
     /// What Decide matches this outcome against.
     pub when: String,
     pub reply_instruction: String,
-    /// Only `ask_approval` is accepted for now (`validate`).
+    /// `ask_approval` or `auto_confident` (`validate`).
     pub send_mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mention: Option<Mention>,
+    /// The outcome approves a request: it cannot send on its own (`validate`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approves_request: bool,
+    /// Choosing the outcome adds a task that follows the tracked conversation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub add_task: bool,
 }
 
 impl Default for Trigger {
@@ -1216,10 +1222,28 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
                     format!("Outcome id \"{}\" is used more than once.", o.id),
                 ));
             }
-            if o.send_mode != "ask_approval" {
+            if !matches!(o.send_mode.as_str(), "ask_approval" | "auto_confident") {
                 return Err(invalid_at(
-                    &format!("outcomes.{i}"),
-                    "Choose ask_approval for the outcome's send mode.",
+                    &format!("outcomes[{i}].sendMode"),
+                    "Choose ask_approval or auto_confident for the outcome's send mode.",
+                ));
+            }
+            if o.send_mode == "auto_confident" {
+                let why = if o.approves_request {
+                    Some("An outcome that approves a request cannot send on its own.")
+                } else if a.read.knowledge_vault || !a.read.extra_ref_dirs.is_empty() {
+                    Some("A flow that reads the knowledge vault or reference folders cannot send on its own.")
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    return Err(invalid_at(&format!("outcomes[{i}].sendMode"), why));
+                }
+            }
+            if o.add_task && a.track.is_none() {
+                return Err(invalid_at(
+                    &format!("outcomes[{i}].addTask"),
+                    "Adding a task needs the Track step, because the tracked item completes it.",
                 ));
             }
             if !slot_skipped(skip, "outcomes", i, Some("mention")) {
@@ -2387,6 +2411,7 @@ mod tests {
             reply_instruction: "Say we will look into it.".into(),
             send_mode: send_mode.into(),
             mention,
+            ..Outcome::default()
         }
     }
 
@@ -2429,11 +2454,11 @@ mod tests {
     }
 
     #[test]
-    fn validate_rejects_a_send_mode_other_than_ask_approval() {
+    fn validate_rejects_a_send_mode_other_than_ask_approval_or_auto_confident() {
         let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
-        a.outcomes = vec![outcome("o1", "auto_confident", None)];
+        a.outcomes = vec![outcome("o1", "draft_only", None)];
         let err = validate(&a).unwrap_err();
-        assert_eq!(err.field.as_deref(), Some("outcomes.0"));
+        assert_eq!(err.field.as_deref(), Some("outcomes[0].sendMode"));
 
         a.outcomes = vec![outcome("o1", "ask_approval", None)];
         assert!(validate(&a).is_ok());
@@ -2580,6 +2605,85 @@ mod tests {
         ];
         let err = validate(&a).unwrap_err();
         assert_eq!(err.field.as_deref(), Some("outcomes.1"));
+    }
+
+    fn flag_field(a: &Automation) -> Option<String> {
+        validate(a).unwrap_err().field
+    }
+
+    #[test]
+    fn outcome_auto_refused_when_approves_request() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![
+            outcome("o1", "ask_approval", None),
+            Outcome {
+                approves_request: true,
+                ..outcome("o2", "auto_confident", None)
+            },
+        ];
+        assert_eq!(flag_field(&a).as_deref(), Some("outcomes[1].sendMode"));
+        a.outcomes[1].send_mode = "ask_approval".into();
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn outcome_auto_refused_on_channel_flow() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome("o1", "auto_confident", None)];
+        a.read.channels = vec!["team:chan".into()];
+        assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].sendMode"));
+    }
+
+    #[test]
+    fn outcome_auto_refused_with_knowledge_vault() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome("o1", "auto_confident", None)];
+        assert!(validate(&a).is_ok());
+        a.read.knowledge_vault = true;
+        assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].sendMode"));
+    }
+
+    #[test]
+    fn outcome_auto_refused_with_extra_ref_dirs() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome("o1", "auto_confident", None)];
+        a.read.extra_ref_dirs = vec!["/tmp/refs".into()];
+        assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].sendMode"));
+    }
+
+    #[test]
+    fn add_task_refused_without_track() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![Outcome {
+            add_task: true,
+            ..outcome("o1", "ask_approval", None)
+        }];
+        assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].addTask"));
+        a.track = Some(track());
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn outcome_unknown_send_mode_refused() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome("o1", "send_now", None)];
+        assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].sendMode"));
+    }
+
+    #[test]
+    fn outcome_without_new_fields_round_trips_byte_identical() {
+        let old = r#"{"id":"o1","name":"Approve","when":"w","replyInstruction":"r","sendMode":"ask_approval"}"#;
+        let o: Outcome = serde_json::from_str(old).unwrap();
+        assert!(!o.approves_request && !o.add_task);
+        assert_eq!(serde_json::to_string(&o).unwrap(), old);
+        let new = Outcome {
+            approves_request: true,
+            add_task: true,
+            ..o
+        };
+        let json = serde_json::to_value(&new).unwrap();
+        assert_eq!(json["approvesRequest"], true);
+        assert_eq!(json["addTask"], true);
     }
 
     #[test]
