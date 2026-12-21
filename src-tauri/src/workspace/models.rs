@@ -128,6 +128,9 @@ pub enum Operation {
     AiSummarize,
     AutomationSave,
     AutomationDelete,
+    /// Saves a check set of the library (`{id?, name, checks, reuseByName?}`).
+    CheckSetSave,
+    CheckSetDelete,
     AutomationToggle,
     /// Inbox and Today: moves a tracked item by hand (a stage of its flow, or done).
     TrackedMove,

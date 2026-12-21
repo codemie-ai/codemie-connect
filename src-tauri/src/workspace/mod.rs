@@ -2056,6 +2056,8 @@ impl Core {
             Operation::AiSummarize => self.queue_ai_summary(&req)?,
             Operation::AutomationSave
             | Operation::AutomationDelete
+            | Operation::CheckSetSave
+            | Operation::CheckSetDelete
             | Operation::AutomationToggle
             | Operation::TrackedMove
             | Operation::AutomationRunNow => self.automation_op(&req)?,

@@ -8,7 +8,7 @@
 import {
   automationEditor, draftFromAutomation, editorDraft, toAutomation, errorTarget, outputText, newAutomationDraft, duplicateDraft, needsSenders,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
-  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, withOutcomeAdded, withStageAdded, triggerContext, PROMPT_MAX, channelRulePreviewAt,
+  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, withOutcomeAdded, withStageAdded, triggerContext, PROMPT_MAX, channelRulePreviewAt,
 } from './view-automations.js';
 import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
 import { records } from './selectors.js';
@@ -322,7 +322,7 @@ export function createAutomationsController({
   } : null);
   // The saved check sets the snapshot holds, for the library's set picker (typed by id when none).
   const checkSetsOf = s => {
-    const sets = (s.records || []).filter(r => r.kind === 'check_set').map(r => ({ id: r.id, name: r.data?.name || r.id }));
+    const sets = (s.records || []).filter(r => r.kind === 'check_set').map(r => ({ id: r.id, name: r.data?.name || r.id, checks: r.data?.checks || [], users: setUsers(s.records, r.id) }));
     return sets.length ? sets : null;
   };
   const editorCtx = (error = null) => ({
@@ -1129,7 +1129,28 @@ export function createAutomationsController({
       case 'automation-template': {
         const template = WORKFLOW_TEMPLATES.find(t => t.id === id) || TEMPLATES.find(t => t.id === id);
         if (!template) return undefined;
-        return openEditor(templateDraft(template), { title: template.id === 'custom' ? 'New workflow / report' : `New workflow: ${template.name}` });
+        const draft = templateDraft(template);
+        // A template's checks are a named set: made on first use, found by name after (native).
+        if (template.checkSet) {
+          const saved = await mutate('check_set_save', { ...template.checkSet, reuseByName: true });
+          draft.libraryChecks = [...draft.libraryChecks, { set: saved.record.id }];
+        }
+        return openEditor(draft, { title: template.id === 'custom' ? 'New workflow / report' : `New workflow: ${template.name}` });
+      }
+      case 'automation-copy-set': {
+        const form = el.closest('form');
+        if (!form) return undefined;
+        const current = editorDraft(formDataOf(form));
+        return refreshEditor(form, { libraryChecks: detachSet(current.libraryChecks, Number(el.dataset.index), checkSetsOf(snap())) });
+      }
+      case 'automation-delete-set': {
+        const saved = checkSetsOf(snap())?.find(x => x.id === id);
+        return confirmModal({
+          title: `Delete the set “${saved?.name || id}”?`,
+          text: 'Workflows that use it must drop it first; native refuses while any does.',
+          confirm: 'Delete set', variant: 'danger', initialFocus: 'cancel',
+          onConfirm: async () => { await mutate('check_set_delete', { id }); toast('Check set deleted.', 'success'); },
+        });
       }
       case 'automation-edit': {
         const rec = automation(id);

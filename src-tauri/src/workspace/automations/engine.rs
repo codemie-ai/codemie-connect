@@ -1262,6 +1262,19 @@ impl Core {
                 save_state(&mut r, &state)?;
                 Ok(json!({"deleted": true}))
             }
+            Operation::CheckSetSave => {
+                let set_id = req.data["id"].as_str().filter(|s| !s.is_empty());
+                let reuse = req.data["reuseByName"].as_bool() == Some(true);
+                let new_id = req.operation_id.clone().unwrap_or_else(id);
+                let (record, created) =
+                    super::library::save_set(&mut r, set_id, &req.data, reuse, &new_id)?;
+                Ok(json!({"record": record, "created": created}))
+            }
+            Operation::CheckSetDelete => {
+                let sid = required(&req.data, "id", 200)?;
+                super::library::delete_set(&mut r, sid)?;
+                Ok(json!({"deleted": true}))
+            }
             Operation::AutomationToggle => {
                 let aid = required(&req.data, "id", 200)?;
                 let Some(enabled) = req.data["enabled"].as_bool() else {

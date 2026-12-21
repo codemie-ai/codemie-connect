@@ -6,7 +6,7 @@
 use super::checks::{CheckResult, MailText};
 use super::patterns::Matcher;
 use super::rules::{invalid_at, Automation, CheckRef};
-use crate::workspace::models::Result;
+use crate::workspace::models::{Record, Result};
 use crate::workspace::plugin_data::CheckResultKind;
 use crate::workspace::repository::Repository;
 use crate::workspace::Core;
@@ -162,6 +162,124 @@ pub fn validate_saved(r: &Repository, a: &Automation) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The most checks one saved set holds.
+const SET_CHECKS_MAX: usize = 20;
+/// The most saved sets a workspace keeps.
+const SETS_MAX: usize = 50;
+
+/// The workflows (id, name) whose `libraryChecks` reference the saved set `set_id`.
+pub fn set_users(r: &Repository, set_id: &str) -> Result<Vec<(String, String)>> {
+    let mut users = Vec::new();
+    for rec in r.local_records(PERSONAL, "automation")? {
+        let Ok(a) = serde_json::from_value::<Automation>(rec.data.clone()) else {
+            continue;
+        };
+        if a.library_checks
+            .iter()
+            .any(|e| matches!(e, LibraryEntry::Set { set } if set == set_id))
+        {
+            users.push((rec.id, a.name));
+        }
+    }
+    Ok(users)
+}
+
+/// Saves a set (`data` is `{name, checks}`). With `id`, updates that set (it must exist); without,
+/// creates one under `new_id`, or, with `reuse_by_name` (a template's first or later use), finds
+/// the set of the same name and leaves it as it is. Returns the record and whether it was created.
+pub fn save_set(
+    r: &mut Repository,
+    id: Option<&str>,
+    data: &serde_json::Value,
+    reuse_by_name: bool,
+    new_id: &str,
+) -> Result<(Record, bool)> {
+    let mut set: CheckSet = serde_json::from_value(data.clone())
+        .map_err(|_| invalid_at("checks", "Enter a name and the checks of this set."))?;
+    set.name = set.name.trim().to_string();
+    if set.name.is_empty() || set.name.chars().count() > NAME_MAX || set.name.contains('\0') {
+        return Err(invalid_at(
+            "name",
+            format!("Give the set a name (up to {NAME_MAX} characters)."),
+        ));
+    }
+    if set.checks.len() > SET_CHECKS_MAX {
+        return Err(invalid_at(
+            "checks",
+            format!("A set holds up to {SET_CHECKS_MAX} checks."),
+        ));
+    }
+    let mut seen = HashSet::new();
+    for (i, c) in set.checks.iter().enumerate() {
+        validate_check(i, c).map_err(|mut e| {
+            e.field = e.field.map(|f| f.replacen("libraryChecks", "checks", 1));
+            e
+        })?;
+        if !seen.insert(c.id.as_str()) {
+            return Err(invalid_at(
+                &format!("checks[{i}].id"),
+                format!("Two checks are called \"{}\": give each its own id.", c.id),
+            ));
+        }
+    }
+    let existing = r.local_records(PERSONAL, KIND_CHECK_SET)?;
+    if id.is_none() && reuse_by_name {
+        let found = existing.iter().find(|rec| {
+            rec.data["name"]
+                .as_str()
+                .is_some_and(|n| n.trim() == set.name)
+        });
+        if let Some(rec) = found {
+            return Ok((rec.clone(), false));
+        }
+    }
+    let (record_id, created) = match id {
+        Some(id) => {
+            if !existing.iter().any(|rec| rec.id == id) {
+                return Err(invalid_at("id", "This check set no longer exists."));
+            }
+            (id.to_string(), false)
+        }
+        None => {
+            if existing.len() >= SETS_MAX {
+                return Err(invalid_at(
+                    "name",
+                    format!("You can keep up to {SETS_MAX} check sets. Delete one first."),
+                ));
+            }
+            (new_id.to_string(), true)
+        }
+    };
+    let record = Record {
+        id: record_id,
+        kind: KIND_CHECK_SET.into(),
+        connection_id: None,
+        workspace_id: Some(PERSONAL.into()),
+        source: "local".into(),
+        revision: crate::workspace::models::id(),
+        updated_at: crate::workspace::models::now(),
+        data: serde_json::to_value(&set).map_err(|_| invalid_at("checks", "Invalid set."))?,
+    };
+    r.put_record(&record)?;
+    Ok((record, created))
+}
+
+/// Deletes a set no workflow uses; one in use is refused, naming the workflows.
+pub fn delete_set(r: &mut Repository, id: &str) -> Result<()> {
+    let users = set_users(r, id)?;
+    if !users.is_empty() {
+        let names: Vec<String> = users.into_iter().map(|(_, n)| format!("\"{n}\"")).collect();
+        return Err(invalid_at(
+            "id",
+            format!(
+                "This set is used by {}. Remove it there first.",
+                names.join(", ")
+            ),
+        ));
+    }
+    r.delete_local(KIND_CHECK_SET, id, PERSONAL)
 }
 
 /// The pure rules of one inline check at `libraryChecks[i]` (`rules::validate`).
@@ -621,6 +739,111 @@ mod tests {
             validate_saved(&r, &twice).unwrap_err().field.as_deref(),
             Some("libraryChecks")
         );
+    }
+
+    fn automation_record(id: &str, name: &str, entries: Value) -> Record {
+        Record {
+            id: id.into(),
+            kind: "automation".into(),
+            connection_id: None,
+            workspace_id: Some(PERSONAL.into()),
+            source: "local".into(),
+            revision: "v1".into(),
+            updated_at: 1,
+            data: json!({"id": id, "name": name, "libraryChecks": entries}),
+        }
+    }
+
+    fn finance_set() -> Value {
+        json!({"name": "Finance", "checks": [
+            {"id": "cc", "name": "Cost center", "kind": "field", "label": "Cost center"}]})
+    }
+
+    #[test]
+    fn save_set_refuses_unknown_set_id_and_bad_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Repository::open(&dir.path().join("w.db")).unwrap();
+        // Updating a set id that does not exist is refused, naming the field.
+        let err = save_set(&mut r, Some("gone"), &finance_set(), false, "op-1").unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("id"));
+        // A set needs a name and valid checks.
+        let nameless = json!({"name": " ", "checks": []});
+        let err = save_set(&mut r, None, &nameless, false, "op-1").unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("name"));
+        let bad = json!({"name": "Bad", "checks": [{"id": "x", "name": "X", "kind": "custom"}]});
+        let err = save_set(&mut r, None, &bad, false, "op-1").unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("checks[0].instruction"));
+        // A new set is stored and reads back; an update keeps the id.
+        let (rec, created) = save_set(&mut r, None, &finance_set(), false, "op-1").unwrap();
+        assert!(created);
+        assert_eq!(rec.id, "op-1");
+        let mut renamed = finance_set();
+        renamed["name"] = json!("Finance 2");
+        let (rec, created) = save_set(&mut r, Some("op-1"), &renamed, false, "op-2").unwrap();
+        assert!(!created);
+        assert_eq!(
+            read_check_set(&r, &rec.id).unwrap().unwrap().name,
+            "Finance 2"
+        );
+    }
+
+    #[test]
+    fn set_users_lists_referencing_workflows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Repository::open(&dir.path().join("w.db")).unwrap();
+        r.put_record(&set_record("set-1", finance_set())).unwrap();
+        r.put_record(&automation_record(
+            "a1",
+            "Invoices",
+            json!([{"set": "set-1"}]),
+        ))
+        .unwrap();
+        r.put_record(&automation_record("a2", "Other", json!([{"set": "set-2"}])))
+            .unwrap();
+        r.put_record(&automation_record("a3", "Plain", json!([])))
+            .unwrap();
+        let users = set_users(&r, "set-1").unwrap();
+        assert_eq!(users, vec![("a1".to_string(), "Invoices".to_string())]);
+        assert!(set_users(&r, "set-9").unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_set_in_use_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Repository::open(&dir.path().join("w.db")).unwrap();
+        r.put_record(&set_record("set-1", finance_set())).unwrap();
+        r.put_record(&automation_record(
+            "a1",
+            "Invoices",
+            json!([{"set": "set-1"}]),
+        ))
+        .unwrap();
+        let err = delete_set(&mut r, "set-1").unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("id"));
+        assert!(err.message.contains("Invoices"), "{}", err.message);
+        assert!(read_check_set(&r, "set-1").unwrap().is_some());
+        // Unused, it goes.
+        r.put_record(&automation_record("a1", "Invoices", json!([])))
+            .unwrap();
+        delete_set(&mut r, "set-1").unwrap();
+        assert!(read_check_set(&r, "set-1").unwrap().is_none());
+    }
+
+    #[test]
+    fn template_creates_named_set_on_first_use_or_reuses_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Repository::open(&dir.path().join("w.db")).unwrap();
+        let (first, created) = save_set(&mut r, None, &finance_set(), true, "op-1").unwrap();
+        assert!(created);
+        // A second use of the template finds the set by its name, without a second record.
+        let (again, created) = save_set(&mut r, None, &finance_set(), true, "op-2").unwrap();
+        assert!(!created);
+        assert_eq!(again.id, first.id);
+        assert_eq!(r.local_records(PERSONAL, KIND_CHECK_SET).unwrap().len(), 1);
+        // Without reuse, the same name is a second set.
+        let (other, created) = save_set(&mut r, None, &finance_set(), false, "op-3").unwrap();
+        assert!(created);
+        assert_ne!(other.id, first.id);
     }
 
     /// Regenerate with `UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures`.

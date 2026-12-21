@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createAutomationsController, notificationTarget, runSignature, RUNS_PAGE, HUB_ACTIONS, newAutomationsState } from '../workspace/automations-controller.js';
-import { newAutomationDraft, draftFromAutomation, namedChats } from '../workspace/view-automations.js';
+import { newAutomationDraft, draftFromAutomation, namedChats, WORKFLOW_TEMPLATES } from '../workspace/view-automations.js';
 import { buildSnapshot, aiStatus, withAutomations, automationContract, withTwin, twinContract } from './fixtures/workspace-fixture.mjs';
 import { REBASE_SAFE } from '../workspace/store.js';
 
@@ -1281,4 +1281,54 @@ test('build_keeps_the_track_and_offers_teams_people', async () => {
   const html = form.body.innerHTML;
   assert.match(inputTag(html, 'auto-track-stage-1-id'), /value="b"/, 'Build never touches the track');
   assert.match(html, /name="auto-track-our"[^>]*value="[^"]*u-ann/, 'the Teams sender Build saw is offered');
+});
+
+// ---------------------------------------------------------------- saved check sets (flow-blocks-relevance task 10)
+
+const FINANCE = { name: 'Finance', checks: [{ id: 'cc', name: 'Cost center', kind: 'field', label: 'Cost center' }] };
+const setRecord = (id, data) => ({ id, kind: 'check_set', connectionId: null, workspaceId: 'personal', source: 'local', revision: 'v1', updatedAt: 1, data });
+
+test('copy_and_change_detaches_inline', async () => {
+  const snapshot = snapshotOf();
+  snapshot.records.push(setRecord('set-1', FINANCE));
+  const rec = snapshot.records.find(r => r.kind === 'automation' && r.id === 'auto-brief');
+  rec.data.libraryChecks = [{ set: 'set-1' }];
+  const { ctl, calls } = hubHarness({ snapshot });
+  await ctl.handle('automation-edit', control({ id: 'auto-brief' }));
+  assert.match(calls.modals[0].body, /name="auto-lib-0-set"/, 'the workflow references the set');
+  assert.match(calls.modals[0].body, /Used by[^<]*Morning brief/i, 'the set lists the workflows that use it');
+  const form = editorForm({ 'auto-name': 'Morning brief', 'auto-lib-0-kind': 'set', 'auto-lib-0-set': 'set-1' });
+  await ctl.handle('automation-copy-set', control({ index: '0' }, { closest: () => form }));
+  const html = form.body.innerHTML;
+  assert.doesNotMatch(html, /name="auto-lib-0-set"/, 'no longer a reference');
+  assert.match(html, /name="auto-lib-0-kind"[^>]*>[\s\S]*value="field" selected/, 'now an inline required-field check');
+  assert.match(html, /name="auto-lib-0-label"[^>]*value="Cost center"/, 'with the set\'s settings');
+  assert.deepEqual(calls.mutate, [], 'the set itself is untouched');
+});
+
+test('template_creates_named_set_on_first_use_or_reuses_existing', async () => {
+  const template = { id: 'invoice-check', name: 'Invoice check', description: 'x', iconName: 'sliders', checkSet: FINANCE, automation: { name: 'Invoice check', trigger: { kind: 'schedule', days: [1], time: '09:00' }, prompt: '', deliver: { today: true } } };
+  WORKFLOW_TEMPLATES.push(template);
+  try {
+    const { ctl, calls } = hubHarness({ onMutate: () => ({ record: { id: 'set-new' }, created: true }) });
+    await ctl.handle('automation-template', control({ id: 'invoice-check' }));
+    assert.deepEqual(calls.mutate, [['check_set_save', { ...FINANCE, reuseByName: true }]], 'the named set is asked for by name; native reuses one that exists');
+    assert.match(calls.modals[0].body, /name="auto-lib-0-set"[\s\S]*value="set-new"/, 'the new workflow references the set');
+    // A failed save opens no editor.
+    const failing = hubHarness({ onMutate: () => { throw failure('validation', 'No.', 'name'); } });
+    await assert.rejects(failing.ctl.handle('automation-template', control({ id: 'invoice-check' })));
+    assert.equal(failing.calls.modals.length, 0);
+  } finally {
+    WORKFLOW_TEMPLATES.pop();
+  }
+});
+
+test('deleting a set goes through check_set_delete, and an in-use refusal reaches the user', async () => {
+  const snapshot = snapshotOf();
+  snapshot.records.push(setRecord('set-1', FINANCE));
+  const { ctl, calls } = hubHarness({ snapshot, onMutate: () => { throw failure('validation', 'This set is used by "Morning brief". Remove it there first.', 'id'); } });
+  await ctl.handle('automation-delete-set', control({ id: 'set-1' }));
+  await assert.rejects(calls.confirms[0].onConfirm(), /used by/);
+  assert.deepEqual(calls.mutate, [['check_set_delete', { id: 'set-1' }]]);
+  assert.ok(REBASE_SAFE.has('check_set_save') && REBASE_SAFE.has('check_set_delete'));
 });

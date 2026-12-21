@@ -2455,6 +2455,28 @@ const LIBRARY_KINDS = [['', 'Add a check…'], ['pattern', 'Pattern present or a
 const PII_KINDS = [['email', 'Email address'], ['phone', 'Phone number'], ['card', 'Card number'], ['iban', 'IBAN']];
 const LIBRARY_FIELDS = [['subject', 'Subject'], ['body', 'Body']];
 
+/** The workflows (`{id, name}`) whose library checks reference the saved set `setId`. */
+export function setUsers(records, setId) {
+  return (records || [])
+    .filter(r => r.kind === 'automation' && (r.data?.libraryChecks || []).some(c => c && c.set === setId))
+    .map(r => ({ id: r.id, name: r.data?.name || r.id }));
+}
+
+/** "Copy and change": the set at `index` of `list` replaced by its checks, inline and detached
+ *  from the set. A check whose id another entry already uses gets a new one. */
+export function detachSet(list, index, sets) {
+  const entry = list[index];
+  const saved = entry && 'set' in entry ? (sets || []).find(x => x.id === entry.set) : null;
+  if (!saved) return list;
+  const taken = new Set(list.filter((_, i) => i !== index).map(c => c?.id).filter(Boolean));
+  const inline = (saved.checks || []).map(c => {
+    const id = libraryId(c.id, taken);
+    taken.add(id);
+    return { ...c, id };
+  });
+  return [...list.slice(0, index), ...inline, ...list.slice(index + 1)];
+}
+
 /** One library row: its kind, then that kind's fields. A set is picked from `sets` when the list
  *  is known, else typed by id. */
 function libraryRow(c, i, sets, error) {
@@ -2471,7 +2493,12 @@ function libraryRow(c, i, sets, error) {
     const picker = options
       ? errorField('Check set', select(options, id, { id: p('set'), name: p('set'), ...invalid(p('set'), error) }), '', p('set'), error)
       : input('set', 'Check set id', id, { placeholder: 'set id' });
-    return `<div class="ws-form-row ws-auto-library-row">${head}${picker}</div>`;
+    const saved = known?.find(x => x.id === id);
+    const users = saved?.users?.length ? `<p class="ws-muted ws-hint">Used by ${saved.users.map(u => e(u.name)).join(', ')}.</p>` : '';
+    const actions = saved
+      ? `<div class="ws-auto-library-actions">${button('Copy and change', { action: 'automation-copy-set', size: 'sm', attrs: { 'data-index': i, type: 'button' } })}${button('Delete set', { action: 'automation-delete-set', iconName: 'trash', size: 'sm', attrs: { 'data-id': id, type: 'button' } })}</div>`
+      : '';
+    return `<div class="ws-form-row ws-auto-library-row">${head}${picker}${users}${actions}</div>`;
   }
   const rows = [`<input type="hidden" name="${p('id')}" value="${e(c.id || '')}">`, input('name', 'Name', c.name, { maxlength: 80 })];
   if (kind === 'pattern') {
