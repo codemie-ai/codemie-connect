@@ -336,7 +336,7 @@ impl ParsedWorkflowOutput {
         match self {
             Self::Standard(o) => o.confidence,
             Self::Report(r) => r.confidence,
-            Self::Outcome(_) => None,
+            Self::Outcome(o) => o.decision.confidence,
         }
     }
     /// The risks Claude tagged the draft or posted summary with.
@@ -344,7 +344,7 @@ impl ParsedWorkflowOutput {
         match self {
             Self::Standard(o) => &o.risk_flags,
             Self::Report(r) => &r.risk_flags,
-            Self::Outcome(_) => &[],
+            Self::Outcome(o) => &o.decision.risk_flags,
         }
     }
 }
@@ -3524,6 +3524,45 @@ mod tests {
             assert!(r.records_of_kind("action").unwrap().is_empty());
         }
         assert!(jobs_of(core, "send").is_empty());
+    }
+
+    fn outcome_parsed(
+        a: &crate::workspace::automations::Automation,
+        reply: Value,
+    ) -> super::ParsedWorkflowOutput {
+        let d = prompts::parse_decision(&reply, a.outcomes()).unwrap();
+        super::ParsedWorkflowOutput::Outcome(Box::new(super::OutcomeRun::new(a, d)))
+    }
+
+    #[test]
+    fn outcome_confidence_and_flags_reach_workflow_output() {
+        let a: crate::workspace::automations::Automation =
+            serde_json::from_value(budget_workflow()).unwrap();
+        let parsed = outcome_parsed(
+            &a,
+            json!({"outcomeId": "approve", "reason": "Ok.", "reply": "Hi",
+                "confidence": 0.9, "riskFlags": ["budget_or_spend"]}),
+        );
+        assert_eq!(parsed.confidence(), Some(0.9));
+        assert_eq!(parsed.risk_flags(), ["budget_or_spend"]);
+        let out = super::workflow_output(&a, "Hi".into(), &parsed);
+        assert_eq!(out.confidence, 0.9);
+        assert_eq!(out.risk_flags, vec!["budget_or_spend"]);
+    }
+
+    #[test]
+    fn outcome_missing_confidence_is_none_and_counts_as_zero() {
+        let a: crate::workspace::automations::Automation =
+            serde_json::from_value(budget_workflow()).unwrap();
+        let parsed = outcome_parsed(
+            &a,
+            json!({"outcomeId": "approve", "reason": "Ok.", "reply": "Hi"}),
+        );
+        assert_eq!(parsed.confidence(), None);
+        assert!(parsed.risk_flags().is_empty());
+        let out = super::workflow_output(&a, "Hi".into(), &parsed);
+        assert_eq!(out.confidence, 0.0);
+        assert!(out.why.contains("reported no confidence"));
     }
 
     #[tokio::test]

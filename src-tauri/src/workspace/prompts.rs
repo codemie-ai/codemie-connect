@@ -312,10 +312,12 @@ pub const OUTCOME_SYSTEM: &str = concat!(
     "- \"outcomeId\": the \"Id\" of the chosen outcome exactly as given, or null when none applies. Never make up an id.\n",
     "- \"reason\": one or two short sentences saying why, in the language of the instructions.\n",
     "- \"reply\": only with an outcome: the reply to the message marked reply-to=\"true\" as the chosen outcome's \"Reply instruction\" asks, written as the user in the first person and in the language of that message, plain text, with a greeting and a short sign-off with \"me.givenName\". Where it needs a fact you were not given, put the gap in square brackets, such as \"[date]\". Leave it out when no outcome applies.\n",
+    "- \"confidence\" (optional): how sure you are, from 0.0 to 1.0, that \"reply\" can go out exactly as written without the user reading it first. Give 0.5 or less when it has a gap in square brackets, a guess, or anything the user should check. Leave it out when you cannot judge; the user then reviews it first.\n",
+    risk_flags_rule!(),
 );
 
-/// `{outcomeId: string|null, reason, reply?}` for [`OUTCOME_SYSTEM`].
-pub const OUTCOME_SCHEMA: &str = r#"{"type":"object","properties":{"outcomeId":{"type":["string","null"],"description":"The id of the chosen outcome, or null when none applies."},"reason":{"type":"string","description":"Why this outcome, or why none."},"reply":{"type":"string","description":"Only with an outcome: the reply its reply instruction asks for."}},"required":["outcomeId","reason"],"additionalProperties":false}"#;
+/// `{outcomeId: string|null, reason, reply?, confidence?, riskFlags?}` for [`OUTCOME_SYSTEM`].
+pub const OUTCOME_SCHEMA: &str = r#"{"type":"object","properties":{"outcomeId":{"type":["string","null"],"description":"The id of the chosen outcome, or null when none applies."},"reason":{"type":"string","description":"Why this outcome, or why none."},"reply":{"type":"string","description":"Only with an outcome: the reply its reply instruction asks for."},"confidence":{"type":"number","description":"How sure you are, from 0.0 to 1.0, that the reply can go out exactly as written."},"riskFlags":{"type":"array","items":{"type":"string"},"description":"Applicable risk tokens for the reply; empty when none apply."}},"required":["outcomeId","reason"],"additionalProperties":false}"#;
 
 /// System prompt for the Extract step of a workflow with checks: a tool-free run that finds the
 /// value each plugin's check needs in the trigger mail alone, never the rest of its thread
@@ -1416,16 +1418,21 @@ pub fn parse_automation(
 }
 
 /// What the Decide step of a workflow with outcomes chose for one mail.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Decision {
     /// An outcome of the record; `None` when Claude chose none or named one the record lacks.
     pub outcome_id: Option<String>,
     pub reason: String,
     /// The reply the chosen outcome asks for; never present without an outcome.
     pub reply: Option<String>,
+    /// How sure Claude said it is that the reply can go out as written; `None` when it said
+    /// nothing (counts as 0 at the gate).
+    pub confidence: Option<f32>,
+    /// The risks Claude tagged the reply with; empty when none.
+    pub risk_flags: Vec<String>,
 }
 
-/// `{outcomeId, reason, reply?}` ([`OUTCOME_SCHEMA`]). An id that is not one of `outcomes`
+/// `{outcomeId, reason, reply?, confidence?, riskFlags?}` ([`OUTCOME_SCHEMA`]). An id that is not one of `outcomes`
 /// counts as none, and a reply without an outcome is dropped; the reason is always kept. An
 /// answer without a reason is not usable.
 pub(in crate::workspace) fn parse_decision(
@@ -1456,6 +1463,8 @@ pub(in crate::workspace) fn parse_decision(
         outcome_id,
         reason,
         reply,
+        confidence: reported_confidence(structured),
+        risk_flags: reported_risk_flags(structured),
     })
 }
 
@@ -2852,6 +2861,31 @@ mod tests {
     }
 
     #[test]
+    fn outcome_decide_schema_requires_confidence_and_risk_flags() {
+        let s = schema(OUTCOME_SCHEMA);
+        assert_eq!(s["properties"]["confidence"]["type"], json!("number"));
+        assert_eq!(s["properties"]["riskFlags"]["type"], json!("array"));
+        assert!(OUTCOME_SYSTEM.contains("\"confidence\""));
+        assert!(OUTCOME_SYSTEM.contains("\"riskFlags\""));
+        assert!(OUTCOME_SYSTEM.contains("budget_or_spend"));
+    }
+
+    #[test]
+    fn a_decision_reads_confidence_and_risk_flags_and_absent_keys_are_none_and_empty() {
+        let o = outcomes();
+        let d = parse_decision(
+            &json!({"outcomeId": "approve", "reason": "Ok.", "confidence": 1.4,
+                "riskFlags": ["missing_fact", " missing_fact ", 3]}),
+            &o,
+        )
+        .unwrap();
+        assert_eq!(d.confidence, Some(1.0));
+        assert_eq!(d.risk_flags, vec!["missing_fact"]);
+        let d = parse_decision(&json!({"outcomeId": "approve", "reason": "Ok."}), &o).unwrap();
+        assert_eq!((d.confidence, d.risk_flags), (None, vec![]));
+    }
+
+    #[test]
     fn a_decision_keeps_only_an_outcome_of_the_record() {
         let o = outcomes();
         let d = parse_decision(
@@ -2865,6 +2899,8 @@ mod tests {
                 outcome_id: Some("approve".into()),
                 reason: "Under the limit.".into(),
                 reply: Some("Hi Ann,\nApproved.".into()),
+                confidence: None,
+                risk_flags: Vec::new(),
             }
         );
         // An id that is not in the record counts as none: no reply, the reason stays.
