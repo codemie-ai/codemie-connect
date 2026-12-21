@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-12-21T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 22,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 23,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New working_hours module (working-time arithmetic) consumed by the automations engine, rules and tracked items, inbox, slots, prompts, workspace models/repository/changes, plus Settings, Automations, Inbox and Today views; base L across 3 layers with a new abstraction, bumped for touching several workflows." },
+    { "dimension": "technical_risk", "reason": "No exact precedent for counting response limits in working time: per-day local windows across timezone and clock changes, near/due moments, window-end grace and a once-a-minute notification pass. The existing slots::local helper covers only part of it; Rust unit tests and contract fixtures cover the edge cases, so not raised above L." },
+    { "dimension": "file_change_estimate", "reason": "Diffstat reports 23 files changed (about 3155 insertions) across src-tauri/src/workspace, src-tauri/src/ai, src-tauri/src/commands and ui/workspace plus ui/test; 16+ files maps to XXL." },
+    { "dimension": "affected_layers", "reason": "UI views, the workspace request API (new tracked-limit contract fixture), the service layer (automations engine and slots) and persisted workspace settings and record shapes (models/repository) — 4 layers including persistence, with no schema migration." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: affects multiple workflows (automations tracking, inbox, Today and free slots)"
+  ],
+  "split_recommendation": null
+}
