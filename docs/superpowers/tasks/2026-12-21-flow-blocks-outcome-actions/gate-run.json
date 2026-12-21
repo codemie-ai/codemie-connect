@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "branch": "feat/flow-blocks",
+  "head": "305b5c935123fcdd12855818bd2a8c9bc2f7e947",
+  "runner": "custom",
+  "started_at": "2026-12-21T12:28:19Z",
+  "completed_at": "2026-12-21T12:30:12Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "format", "source": "guide", "status": "PASS", "duration_ms": 1919, "command": "make fmt-check", "exit_code": 0, "notes": "covers CI step cargo fmt --check"},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 597, "command": "make lint", "exit_code": 0, "notes": "covers CI step cargo clippy -D warnings"},
+    {"id": "test", "source": "guide", "status": "PASS", "duration_ms": 75734, "command": "make test", "exit_code": 0, "notes": "node:test 1646 tests, 0 fail, 4 skipped (one subtest: 'skipped: knowledge.css not found (set CONNECT_ECHO_PLUGINS_DIR)'); cargo test all targets ok (lib 2100 passed, 23 ignored); covers CI npm test and cargo test"},
+    {"id": "build", "source": "guide", "status": "SKIPPED", "command": "make build", "notes": "Skip if: logic-only change already verified by tests (diff is Rust workspace logic, ui/workspace JS, tests and contract fixtures; test gate passed). CI still runs tauri build + scripts/check-speech-bundle.sh; run make build locally to settle it"},
+    {"id": "ci-secrets-detection", "source": "ci", "status": "SKIPPED", "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml@main", "notes": "remote reusable workflow; gitleaks/trufflehog not installed locally. Install gitleaks and run 'gitleaks git --redact' to check locally; only CI settles it"},
+    {"id": "ci-windows", "source": "ci", "status": "N/A", "command": "windows-latest: cargo clippy, npm test, cargo test, .\\build-installer.ps1", "notes": "needs a Windows runner; macOS clippy/test results above are the local proxy"},
+    {"id": "ci-pr-title-lint", "source": "ci", "status": "N/A", "command": ".github/workflows/pr-title-lint.yml::pr-title", "notes": "needs an open PR title"},
+    {"id": "ci-codeql", "source": "ci", "status": "N/A", "command": ".github/workflows/codeql.yml::jobs.codeql", "notes": "scans GitHub Actions workflows only; no workflow files in diff; needs GitHub CodeQL infrastructure"}
+  ],
+  "failures": {}
+}

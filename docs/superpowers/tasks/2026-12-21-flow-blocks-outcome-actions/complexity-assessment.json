@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Outcome actions for Connect workflows: outcomes that create a conversation-linked Connect task and complete it when the tracked item is done, Communication Rules on Auto limited to drafting in tracked conversations, and an outcome send mode 'Send automatically' routed through the existing Autopilot checks and caps.",
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 21,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the outcome model and validation (automations rules), run delivery (run), Tasks (create, dedup per conversation, close on tracked done), the Twin/Communication Rules send gate (twin engine), the Autopilot checks and caps reused from a workflow path, the tracked-state record from the sibling child, and the step editor plus builder schema. Base L (4 components across 3 layers), bumped because it spans two automation systems (workflows and Communication Rules)." },
+    { "dimension": "technical_risk", "reason": "Closest pattern: Communication Rules ActionMode::Auto and writeReplyMode auto_confident already send through the Autopilot gates (settle time, hourly cap, collision check), so auto-send is not novel. However, outcomes are currently validated as ask_approval only, task creation is coupled to report (forbidden on outcomes), and nothing closes a task. Sending without approval is a security-sensitive path, and the parent's 'no auto-approval' stance has to be reconciled. Base M, bumped to L for the security red flag." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 9-12 files: automations rules, run, describe, tasks, twin engine (comm-rule gate), view-automations and automations-controller in the UI, plus regenerated contract fixtures (automation*.json, automation-describe.json, automation-run-*.json) and Rust/JS tests across 3+ directories." },
+    { "dimension": "affected_layers", "reason": "UI (editor send mode, task action), Service (run delivery, comm-rule gating, task lifecycle), Persistence (outcome and automation_run record shape with fixture regeneration, task sourceId linking) and External (Graph send on auto). Four layers including persistence. No migration, since new fields use serde defaults." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: affects multiple workflows/agents (Workflows outcomes and Communication Rules autopilot both change behaviour)",
+    "Technical Risk bumped from M to L: security-sensitive auto-send without approval, through existing Autopilot gates"
+  ],
+  "split_recommendation": null
+}
