@@ -11,6 +11,7 @@ import { renderMarkdown } from './markdown.js';
 import { columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, quickDates, taskStatus } from './tasks-model.js';
 import { meetingErrors, meetingTasks, peopleOf, resolveKnowledgeTarget, resolveTemplate, ruleText, tabsOf, templatesOf } from './meetings-model.js';
 import { THIS_COMPUTER } from './platform.js';
+import { linesBox, rowEstimate } from './transcript-window.js';
 import { madeFrom, matchedLine, partNotes, recFiles, livePanel, recOf, recordingNow, recTranscript, recWaiting, sourceSwitch, taskEvidence, taskSourceChip, teamsBanner, trView } from './view-meeting-sources.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -430,27 +431,30 @@ export function folderFix(mc) {
 
 const reEsc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** A line's text, escaped, with glossary spellings underlined and search hits marked (one pass,
- *  so a mark is never put inside another). */
-function highlight(text, pairs, q) {
-  const raw = String(text ?? '');
+/** Marks a line's text, escaped, with glossary spellings underlined and search hits marked (one
+ *  pass, so a mark is never put inside another). Made once a render, used for every line. */
+function highlighter(pairs, q) {
   const terms = new Map();
   for (const [heard, written] of pairs) if (heard && heard.trim()) terms.set(heard.toLowerCase(), written);
   const needle = String(q || '').trim().toLowerCase();
   const alts = [...new Set([...terms.keys(), ...(needle ? [needle] : [])])].sort((a, b) => b.length - a.length).map(reEsc);
-  if (!alts.length) return e(raw);
-  // Matched on the text itself, escaped piece by piece: a search for "amp" never splits "&amp;".
-  let out = '';
-  let at = 0;
-  for (const m of raw.matchAll(new RegExp(alts.join('|'), 'gi'))) {
-    const hit = m[0];
-    const written = terms.get(hit.toLowerCase());
-    out += e(raw.slice(at, m.index));
-    out += needle && hit.toLowerCase() === needle ? `<mark class="ws-mtg-hit">${e(hit)}</mark>`
-      : written ? `<mark class="ws-mtg-fix" title="${e(`Written as “${written}” in notes (your glossary)`)}">${e(hit)}</mark>` : e(hit);
-    at = m.index + hit.length;
-  }
-  return out + e(raw.slice(at));
+  const re = alts.length ? new RegExp(alts.join('|'), 'gi') : null;
+  return text => {
+    const raw = String(text ?? '');
+    if (!re) return e(raw);
+    // Matched on the text itself, escaped piece by piece: a search for "amp" never splits "&amp;".
+    let out = '';
+    let at = 0;
+    for (const m of raw.matchAll(re)) {
+      const hit = m[0];
+      const written = terms.get(hit.toLowerCase());
+      out += e(raw.slice(at, m.index));
+      out += needle && hit.toLowerCase() === needle ? `<mark class="ws-mtg-hit">${e(hit)}</mark>`
+        : written ? `<mark class="ws-mtg-fix" title="${e(`Written as “${written}” in notes (your glossary)`)}">${e(hit)}</mark>` : e(hit);
+      at = m.index + hit.length;
+    }
+    return out + e(raw.slice(at));
+  };
 }
 
 const voiceKey = seg => (seg.address ? `a:${String(seg.address).toLowerCase()}` : `v:${seg.voice}`);
@@ -546,7 +550,11 @@ export function transcriptTab(p, mc) {
   for (const t of mc.tasks) if (Number.isInteger(t.data.line) && (t.data.source || 'teams') === 'teams') tasksAt.set(t.data.line, [...(tasksAt.get(t.data.line) || []), t]);
   const me = meOf(p.s);
   const base = transcriptBase(mc);
-  const shown = lines.map((seg, i) => ({ seg, i })).filter(({ seg }) => (!p.v.speaker || voiceKey(seg) === p.v.speaker) && (!q || String(seg.text || '').toLowerCase().includes(q.toLowerCase())));
+  // Each line's text in lower case once: the search and the glossary count read it.
+  const lower = lines.map(seg => String(seg.text || '').toLowerCase());
+  const needle = q.toLowerCase();
+  const shown = lines.map((seg, i) => ({ seg, i })).filter(({ seg, i }) => (!p.v.speaker || voiceKey(seg) === p.v.speaker) && (!q || lower[i].includes(needle)));
+  const mark = highlighter(pairs, q);
   let prev = null;
   const rows = shown.map(({ seg, i }) => {
     const same = prev && voiceKey(prev.seg) === voiceKey(seg) && prev.i === i - 1;
@@ -554,14 +562,15 @@ export function transcriptTab(p, mc) {
     const named = !!seg.address;
     const tasks = tasksAt.get(i) || [];
     const at = base + Number(seg.start || 0) * 1000;
-    return `<div class="ws-mtg-line${same ? ' ws-mtg-cont' : ''}${p.v.focusLine === i ? ' ws-mtg-focus' : ''}${tasks.length ? ' ws-mtg-has-task' : ''}" id="meeting-line-${i}" data-line="${i}">
+    const html = `<div class="ws-mtg-line${same ? ' ws-mtg-cont' : ''}${p.v.focusLine === i ? ' ws-mtg-focus' : ''}${tasks.length ? ' ws-mtg-has-task' : ''}" id="meeting-line-${i}" data-line="${i}">
       <span class="ws-mtg-line-time" title="${e(`${durationLabel(Math.floor(Number(seg.start || 0) / 60))} into the meeting`)}">${e(formatTime(at, p.zone))}</span>
       <span class="ws-mtg-line-face">${same ? '' : named ? avatar({ name: seg.name, size: 28, seed: String(seg.address).toLowerCase() }) : `<span class="ws-mtg-unknown" aria-hidden="true">${icon('user')}</span>`}</span>
-      <div class="ws-mtg-line-body">${same ? '' : `<strong>${e(seg.name)}${!named ? ` <button type="button" class="ws-mtg-name-it" data-action="meeting-name-speaker" data-voice="${e(seg.voice)}">Who is this?</button>` : ''}</strong>`}<p>${highlight(seg.text, pairs, q)}</p>
+      <div class="ws-mtg-line-body">${same ? '' : `<strong>${e(seg.name)}${!named ? ` <button type="button" class="ws-mtg-name-it" data-action="meeting-name-speaker" data-voice="${e(seg.voice)}">Who is this?</button>` : ''}</strong>`}<p>${mark(seg.text)}</p>
         ${tasks.map(t => `<button type="button" class="ws-mtg-line-task" data-action="task-open-today" data-id="${e(t.id)}">${icon('tasks')}<span>Task for ${e(ownerOf(t, me).first)}: ${e(t.data.text)}</span></button>`).join('')}
       </div>
     </div>`;
-  }).join('');
+    return { html, est: rowEstimate(seg.text, same, tasks.length) };
+  });
   const share = v => Math.round((v.chars / total) * 100);
   const chip = v => {
     const name = String(v.seg.name || v.seg.voice || '');
@@ -577,7 +586,7 @@ export function transcriptTab(p, mc) {
   const face = (v, size) => avatar({ name: v.seg.name, size, seed: String(v.seg.address).toLowerCase() });
   const faces = rest.filter(v => v.seg.address).slice(0, 3).map(v => face(v, 16)).join('');
   const more = rest.length ? `<details class="ws-menu ws-mtg-spk-more" data-menu="speakers-${e(m.id)}"><summary class="ws-mtg-spk" aria-label="${rest.length} more speakers" title="${rest.length} more speakers">${faces ? `<span class="ws-mtg-faces">${faces}</span>` : ''}<span>+${rest.length}</span></summary><div class="ws-menu-panel ws-mtg-spk-pop">${rest.map(v => `<button type="button" class="ws-menu-item ws-mtg-spk-item" data-action="meeting-speaker-filter" data-key="${e(v.key)}" title="${e(`${v.seg.name} · ${share(v)}% of the talking`)}">${v.seg.address ? face(v, 20) : `<span class="ws-mtg-unknown" aria-hidden="true">${icon('user')}</span>`}<span>${e(v.seg.name)}</span><i style="--w:${share(v)}%"></i><small>${share(v)}%</small></button>`).join('')}</div></details>` : '';
-  const fixes = pairs.filter(([h]) => h && lines.some(seg => String(seg.text || '').toLowerCase().includes(h.toLowerCase()))).length;
+  const fixes = pairs.filter(([h]) => h && lower.some(text => text.includes(h.toLowerCase()))).length;
   const minutes = Math.round((Number(lines.at(-1)?.end || 0)) / 60);
   return `<div class="ws-mtg-transcript">${recTop}
     ${unnamed.length ? speakerMap(p, mc, unnamed, [`${plural(unnamed.length, 'speaker')} without a name`, 'Teams couldn’t name them. Match them to the people invited so tasks get the right owner.']) : ''}
@@ -586,7 +595,7 @@ export function transcriptTab(p, mc) {
       <div class="ws-mtg-speakers" role="group" aria-label="Filter by speaker"><button type="button" class="ws-mtg-spk${!p.v.speaker ? ' ws-mtg-on' : ''}" data-action="meeting-speaker-filter" data-key="" aria-pressed="${!p.v.speaker}">Everyone</button>${inRow.map(chip).join('')}${more}</div>
     </div>
     <p class="ws-mtg-tr-info ws-muted">${plural(lines.length, 'line')}${minutes ? ` · ${e(durationLabel(minutes))}` : ''} · started ${e(formatTime(base, p.zone))}${mc.imported ? ` · imported from ${e(mc.r.imported)}` : ''}${fixes ? ` · <mark class="ws-mtg-fix">${plural(fixes, 'term')}</mark> spelled by your glossary` : ''}${q ? ` · ${plural(shown.length, 'match', 'matches')}` : ''}</p>
-    <div class="ws-card ws-mtg-lines">${rows || emptyState({ iconName: 'search', title: 'No lines match', text: 'Try another word or speaker.' })}</div>
+    ${linesBox(rows, `${m.id}|teams|${p.v.speaker || ''}|${q}`, emptyState({ iconName: 'search', title: 'No lines match', text: 'Try another word or speaker.' }))}
   </div>`;
 }
 
@@ -738,8 +747,14 @@ export function filesTab(p, mc) {
  *  company), how much they talked (dimmed when they didn't), and their tasks; "+n more" past 12. */
 export function peopleList(p, mc) {
   const segs = mc.segments || [];
-  const total = segs.reduce((n, x) => n + String(x.text || '').length, 0) || 1;
-  const spoke = address => segs.filter(x => String(x.address || '').toLowerCase() === address).reduce((n, x) => n + String(x.text || '').length, 0);
+  // How much each address said, in one pass over the lines (a long call has thousands).
+  const said = new Map();
+  for (const x of segs) {
+    const address = String(x.address || '').toLowerCase();
+    said.set(address, (said.get(address) || 0) + String(x.text || '').length);
+  }
+  const total = [...said.values()].reduce((n, c) => n + c, 0) || 1;
+  const spoke = address => said.get(address) || 0;
   const me = meOf(p.s);
   const all = p.v.peopleAll === mc.m.id;
   const shown = all ? mc.people : mc.people.slice(0, 12);

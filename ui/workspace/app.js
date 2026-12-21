@@ -61,6 +61,7 @@ import { createRecordingController } from './recording-settings-controller.js';
 import { clockOf, recorderView } from './recorder-model.js';
 import { popLines, chooseBody, CHOOSE_TITLE } from './view-recorder.js';
 import { liveScroll } from './live-scroll.js';
+import { transcriptWindows } from './transcript-window.js';
 import { liveRows } from './view-meeting-sources.js';
 import { modelProgress, progressText, setupSheet } from './view-recording-setup.js';
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
@@ -364,10 +365,12 @@ function banners(s) {
 
 // The live lines of a recording meeting stay at their newest line unless the person scrolled up.
 const liveBoxes = liveScroll();
+const transcripts = transcriptWindows();
 
 function captureScroll() {
   const q = sel => root.querySelector(sel);
   liveBoxes.capture(root);
+  transcripts.capture(root);
   return {
     main: q('.ws-main')?.scrollTop || 0,
     grid: q('.ws-tg-scroll')?.scrollTop,
@@ -450,6 +453,8 @@ function restoreScroll(saved) {
     if (top) body.scrollTop = top;
   }
   if (q('.ws-settings-panels') && saved.tab === state.settingsTab) q('.ws-settings-panels').scrollTop = saved.panels;
+  // A long transcript: its chunks near the view drawn, the line that was at the top back there.
+  transcripts.settle(root);
 }
 
 // Layout preferences of this Mac: locked layouts hide the grips and handles; the handles show on
@@ -622,6 +627,8 @@ let focusLineTimer = null;
 function showFocusLine() {
   const line = state.meetings.focusLine;
   if (line === null || line === undefined || state.meetings.tab !== 'transcript') return;
+  // In a long transcript the line may wait in a chunk not drawn yet.
+  transcripts.reveal(root, `meeting-line-${line}`);
   const el = document.getElementById(`meeting-line-${line}`);
   if (!el) return;
   el.scrollIntoView({ block: 'center' });
@@ -3132,6 +3139,17 @@ window.addEventListener('resize', placeDraftPopover);
 window.addEventListener('resize', measureToday);
 window.addEventListener('resize', () => refitMailFrames(root));
 document.addEventListener('scroll', placeDraftPopover, true);
+// A long transcript draws the chunks the person scrolls to, once a frame.
+let transcriptFrame = 0;
+const followTranscripts = () => {
+  if (transcriptFrame || !root.querySelector('.ws-mtg-lines-win')) return;
+  transcriptFrame = requestAnimationFrame(() => {
+    transcriptFrame = 0;
+    transcripts.scrolled(root);
+  });
+};
+document.addEventListener('scroll', followTranscripts, true);
+window.addEventListener('resize', followTranscripts);
 // Enter in "What should change?" revises the draft, as its Revise button does.
 document.addEventListener('keydown', ev => {
   if (ev.key !== 'Enter' || ev.isComposing || ev.target?.id !== 'draft-revise') return;
