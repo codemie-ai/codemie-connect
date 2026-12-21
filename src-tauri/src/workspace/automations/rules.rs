@@ -61,7 +61,23 @@ pub struct Automation {
     /// stages. Allowed on mail, chat and channel message triggers only (`validate`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<Track>,
+    /// Match by meaning: a message that passed the trigger's filters waits until the meaning
+    /// judge has judged it against this. Mail, chat and channel triggers only (`validate`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meaning: Option<Meaning>,
 }
+
+/// `automation.meaning`: what a matching message is about, with up to
+/// [`MEANING_EXAMPLES_MAX`] examples. Its version ([`super::meaning::version`]) is these two.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Meaning {
+    pub description: String,
+    pub examples: Vec<String>,
+}
+pub const MEANING_DESCRIPTION_MAX: usize = 500;
+pub const MEANING_EXAMPLES_MAX: usize = 5;
+pub const MEANING_EXAMPLE_MAX: usize = 500;
 
 /// One plugin check the Decide step may consult for an outcome workflow.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -583,6 +599,7 @@ impl Default for Automation {
             outcomes: Vec::new(),
             checks: Vec::new(),
             track: None,
+            meaning: None,
         }
     }
 }
@@ -647,6 +664,10 @@ pub struct State {
     /// gives up (pruned after [`TRACKING_RETENTION_SECS`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unread_retry: BTreeMap<String, i64>,
+    /// Meaning batches that failed, by flow id: the next batch waits 1, 5, then 15 minutes,
+    /// and from the second failure on it is half the size (`meaning::plan`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub meaning_retry: BTreeMap<String, MeaningRetry>,
     /// Automations with a queued or running run; filled from the job queue, never stored.
     #[serde(skip)]
     pub in_progress: BTreeSet<String>,
@@ -660,6 +681,14 @@ pub struct HeldBack {
     pub at: i64,
     /// Its conversation key, for the per-conversation cooldown.
     pub conversation: String,
+}
+
+/// A flow's failed meaning batches in a row and when the last one failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeaningRetry {
+    pub failures: u32,
+    pub at: i64,
 }
 
 /// Why a matched message waits in [`State::pending`].
@@ -838,6 +867,17 @@ impl EventBatch<'_> {
             .is_some_and(|flows| !flows.contains(flow));
         !waiting && !for_others
     }
+    /// Whether flow `a` may take `source` in this batch: it is offered ([`Self::offers`]), and a
+    /// flow that matches by meaning takes only a message a judgment released for it.
+    pub fn admits(&self, a: &Automation, source: &str) -> bool {
+        self.offers(&a.id, source) && (a.meaning.is_none() || self.released_for(&a.id, source))
+    }
+    /// Whether a judgment put `source` back into this batch for flow `flow`.
+    pub fn released_for(&self, flow: &str, source: &str) -> bool {
+        self.released
+            .and_then(|r| r.get(source))
+            .is_some_and(|flows| flows.contains(flow))
+    }
     /// Whether `source` is a message put back from the pending set, not one new this round.
     pub fn is_released(&self, source: &str) -> bool {
         self.released.is_some_and(|r| r.contains_key(source))
@@ -865,6 +905,12 @@ impl Automation {
     /// Trims and de-duplicates what the editor sends so matching and validation see clean values.
     pub fn normalize(&mut self) {
         self.name = self.name.trim().to_string();
+        if let Some(m) = &mut self.meaning {
+            m.description = m.description.trim().to_string();
+            for e in &mut m.examples {
+                *e = e.trim().to_string();
+            }
+        }
         self.prompt = self.prompt.trim().to_string();
         if let Some(t) = &mut self.track {
             t.normalize();
@@ -1079,6 +1125,52 @@ pub struct Slot {
 fn slot_skipped(skip: &[Slot], field: &str, index: usize, part: Option<&str>) -> bool {
     skip.iter()
         .any(|s| s.field == field && s.index == Some(index) && s.part.as_deref() == part)
+}
+
+/// `automation.meaning`: a new mail, chat or channel message trigger only, a description of 1 to
+/// 500 characters and at most 5 non-empty examples.
+fn validate_meaning(a: &Automation) -> Result<()> {
+    let Some(m) = &a.meaning else {
+        return Ok(());
+    };
+    let on_message = matches!(
+        &a.trigger,
+        Trigger::Event {
+            event: EventKind::MailFrom | EventKind::ChatFrom | EventKind::ChannelMessage,
+            unanswered_mins: None,
+            ..
+        }
+    );
+    if !on_message {
+        return Err(invalid_at(
+            "meaning",
+            "Match by meaning works on a new mail, chat or channel message trigger only.",
+        ));
+    }
+    let description = m.description.trim();
+    if description.is_empty()
+        || description.chars().count() > MEANING_DESCRIPTION_MAX
+        || description.contains('\0')
+    {
+        return Err(invalid_at(
+            "meaning.description",
+            format!("Describe the meaning to match (up to {MEANING_DESCRIPTION_MAX} characters)."),
+        ));
+    }
+    if m.examples.len() > MEANING_EXAMPLES_MAX
+        || m.examples.iter().any(|e| {
+            let e = e.trim();
+            e.is_empty() || e.chars().count() > MEANING_EXAMPLE_MAX || e.contains('\0')
+        })
+    {
+        return Err(invalid_at(
+            "meaning.examples",
+            format!(
+                "Give up to {MEANING_EXAMPLES_MAX} examples, each up to {MEANING_EXAMPLE_MAX} characters."
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub fn validate(a: &Automation) -> Result<()> {
@@ -1347,6 +1439,7 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
         Trigger::Manual => {}
     }
     tracked::validate(a)?;
+    validate_meaning(a)?;
     let channel_flow = !a.read.channels.is_empty()
         || matches!(&a.trigger, Trigger::Event { channel_patterns, .. } if !channel_patterns.is_empty());
     if channel_flow {
@@ -1707,6 +1800,7 @@ impl State {
         self.fired_sources.retain(|k| !k.starts_with(&prefix));
         self.fired_source_at.retain(|k, _| !k.starts_with(&prefix));
         self.pending.remove(id);
+        self.meaning_retry.remove(id);
         self.fired_conversation
             .retain(|k, _| !k.starts_with(&prefix));
         self.unread_retry.retain(|k, _| !k.starts_with(&prefix));
@@ -1792,7 +1886,7 @@ impl State {
         self.started(id, now);
     }
     /// The pending entry of flow `id` for `source`, of either reason.
-    fn pending_of(&self, id: &str, source: &str) -> Option<&Pending> {
+    pub(super) fn pending_of(&self, id: &str, source: &str) -> Option<&Pending> {
         self.pending.get(id)?.iter().find(|p| p.source_id == source)
     }
     /// Holds `source` back for flow `id` (reason `Cooldown`), replacing what it waited for.
@@ -2014,7 +2108,7 @@ fn message_matches(
 
 /// Whether `a`'s message trigger takes `m`: its event, senders and keywords, where the message
 /// arrived, and (when asked) an @mention or the user's name. Not the unanswered wait.
-fn trigger_fires(
+pub(super) fn trigger_fires(
     a: &Automation,
     selector: &ChannelSelector,
     batch: &EventBatch<'_>,
@@ -2059,7 +2153,7 @@ fn trigger_fires(
 pub fn opens_tracked(a: &Automation, batch: &EventBatch<'_>, m: &MessageIn) -> bool {
     let empty = HashSet::new();
     a.track.is_some()
-        && batch.offers(&a.id, &m.id)
+        && batch.admits(a, &m.id)
         && trigger_fires(
             a,
             &ChannelSelector::from_trigger(&a.trigger),
@@ -2124,7 +2218,7 @@ pub fn match_event_batch(
         // the others are dropped on every offer path, before any cooldown, cap or hold-back.
         let dropped = |conversation: &str| a.track.is_some() && skip.contains(conversation);
         let message_fires = |m: &MessageIn| {
-            batch.offers(&a.id, &m.id)
+            batch.admits(a, &m.id)
                 && !dropped(conversation_or_id(m))
                 && trigger_fires(a, &selector, batch, critical_set, m)
         };

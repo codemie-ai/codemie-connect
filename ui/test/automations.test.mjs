@@ -1316,6 +1316,34 @@ test('a message trigger’s pattern filters round-trip through the draft, the ed
   assert.equal(toAutomation(meeting).trigger.patterns, undefined);
 });
 
+test('match by meaning is off by default and round-trips through the draft, the editor form and the saved record', () => {
+  const ctx = { zone: 'UTC', ai: AI };
+  const { automation } = contract('automation-meaning');
+  assert.deepEqual(automation.data.meaning, { description: 'Someone asks me to approve a budget', examples: ['Please approve the Q3 budget'] });
+  const draft = draftFromAutomation(automation.data);
+  assert.equal(draft.meaningOn, true);
+  assert.deepEqual(toAutomation(draft).meaning, automation.data.meaning);
+  const html = automationEditor(draft, ctx);
+  assert.match(tagWith(html, 'name="auto-meaning-on"'), /\bchecked\b/);
+  assert.match(html, /Match by meaning/);
+  assert.deepEqual(toAutomation(editorDraft(formOf(html))).meaning, automation.data.meaning, 'round-trips through the rendered form');
+  // Up to five example rows; blank ones save nothing.
+  assert.match(html, /name="auto-meaning-example-4"/);
+  assert.doesNotMatch(html, /name="auto-meaning-example-5"/);
+  // Off by default: a flow without it saves no `meaning`, and the switch is off.
+  const plain = v2(WORKFLOWS.mail);
+  const off = draftFromAutomation(plain);
+  assert.equal(off.meaningOn, false);
+  assert.equal(toAutomation(off).meaning, undefined);
+  assert.deepEqual(toAutomation(off), plain);
+  assert.doesNotMatch(tagWith(automationEditor(off, ctx), 'name="auto-meaning-on"'), /\bchecked\b/);
+  // Switched off, the description is kept in the draft but not saved.
+  assert.equal(toAutomation({ ...draft, meaningOn: false }).meaning, undefined);
+  // Mail, chat and channel triggers only: a meeting trigger never writes it.
+  const meeting = { ...draftFromAutomation(v2(WORKFLOWS.meetingSoon)), meaningOn: true, meaningDescription: 'x', meaningExamples: [] };
+  assert.equal(toAutomation(meeting).meaning, undefined);
+});
+
 test('the editor shows a workflow’s outcomes as editable cards, with “Ask me” the only send setting (AC8)', () => {
   const ctx = { zone: 'UTC', ai: AI };
   const outcomes = [

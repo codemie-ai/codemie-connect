@@ -1099,13 +1099,10 @@ pub fn parse_topic_check_str(raw: &str) -> Option<TopicCheckOutput> {
 }
 
 /// Most items one meaning-judge call may carry; callers bound their batches to it.
-#[allow(dead_code)] // first caller: the background job (Task 4)
 pub const MEANING_BATCH_MAX_ITEMS: usize = 20;
 /// Characters of one item's text the judge sees.
-#[allow(dead_code)] // first caller: the background job (Task 4)
 const MEANING_ITEM_CHARS: usize = 2_000;
 
-#[allow(dead_code)] // first caller: the background job (Task 4)
 const MEANING_BATCH_SYSTEM: &str = concat!(
     "You judge whether workplace messages match a described meaning for CodeMie Connect. ",
     "Judge each message on its own, independently of the others. ",
@@ -1114,7 +1111,6 @@ const MEANING_BATCH_SYSTEM: &str = concat!(
 );
 
 /// One message's answer from [`judge_batch`]; `id` is the id Rust assigned to the item.
-#[allow(dead_code)] // first caller: the background job (Task 4)
 #[derive(Debug, Clone, PartialEq)]
 pub struct Verdict {
     pub id: String,
@@ -1122,7 +1118,6 @@ pub struct Verdict {
     pub reason: String,
 }
 
-#[allow(dead_code)] // first caller: the background job (Task 4)
 pub fn meaning_batch_schema() -> Value {
     json!({
         "type": "object",
@@ -1148,7 +1143,6 @@ pub fn meaning_batch_schema() -> Value {
 
 /// A quarantined, tool-free prompt: each `(id, text)` item sits in its own `<message id>` block
 /// and is judged on its own against the description and examples.
-#[allow(dead_code)] // first caller: the background job (Task 4)
 pub fn build_meaning_batch_prompt(
     description: &str,
     examples: &[String],
@@ -1185,7 +1179,6 @@ pub fn build_meaning_batch_prompt(
     )
 }
 
-#[allow(dead_code)] // first caller: the background job (Task 4)
 fn parse_meaning_batch(outcome: &crate::ai::stream::RunOutcome) -> Option<Vec<Verdict>> {
     let value = outcome.structured.clone().or_else(|| {
         let t = outcome.text.trim();
@@ -1206,10 +1199,18 @@ fn parse_meaning_batch(outcome: &crate::ai::stream::RunOutcome) -> Option<Vec<Ve
         .collect()
 }
 
+/// Told about one Claude call (spec, result, time taken), for the AI-run ledger.
+pub type RunLedger<'a> = dyn Fn(
+        &crate::ai::command::RunSpec,
+        &Result<crate::ai::stream::RunOutcome, crate::ai::stream::AiError>,
+        std::time::Duration,
+    ) + Sync
+    + 'a;
+
 /// Judges up to 20 messages in one tool-free Haiku call. The answer must hold exactly the ids of
 /// `items` (a missing, extra or repeated id fails the whole batch), so nothing is guessed.
+/// `ledger` is told about the Claude call (spec, result, time taken) for the AI-run ledger.
 #[allow(clippy::too_many_arguments)]
-#[allow(dead_code)] // first caller: the background job (Task 4)
 pub async fn judge_batch(
     runner: &dyn crate::ai::runner::ClaudeRunner,
     profile: &crate::ai::profiles::AiProfile,
@@ -1220,6 +1221,7 @@ pub async fn judge_batch(
     examples: &[String],
     items: &[(String, String)],
     timeout: std::time::Duration,
+    ledger: &RunLedger<'_>,
 ) -> Result<Vec<Verdict>, crate::ai::stream::AiError> {
     use crate::ai::stream::{AiError, ErrorClass};
     let want: HashSet<&str> = items.iter().map(|(id, _)| id.as_str()).collect();
@@ -1239,7 +1241,11 @@ pub async fn judge_batch(
         folder: None,
         images: Vec::new(),
     };
-    let outcome = runner.run(spec, profile, cancel, Box::new(|_| {})).await?;
+    let ledger_spec = spec.clone();
+    let started = std::time::Instant::now();
+    let res = runner.run(spec, profile, cancel, Box::new(|_| {})).await;
+    ledger(&ledger_spec, &res, started.elapsed());
+    let outcome = res?;
     let verdicts =
         parse_meaning_batch(&outcome).ok_or_else(|| AiError::new(ErrorClass::InvalidOutput))?;
     let got: HashSet<&str> = verdicts.iter().map(|v| v.id.as_str()).collect();
@@ -1896,6 +1902,7 @@ mod tests {
             &[],
             &batch_items(ids),
             Duration::from_secs(30),
+            &|_, _, _| {},
         )
         .await;
         (res, runner)

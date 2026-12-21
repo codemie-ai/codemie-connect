@@ -26,9 +26,9 @@ pub const ROUND_TICKS: u64 = 15;
 /// When this launch of Connect began; schedule times before it were missed while it was closed.
 static STARTED_AT: OnceLock<i64> = OnceLock::new();
 /// One writer of the `automation_state` record at a time (the loop and the sync job).
-static STATE_LOCK: Mutex<()> = Mutex::new(());
+pub(super) static STATE_LOCK: Mutex<()> = Mutex::new(());
 
-fn load_automations(r: &Repository) -> Result<Vec<(Record, Automation)>> {
+pub(super) fn load_automations(r: &Repository) -> Result<Vec<(Record, Automation)>> {
     Ok(r.local_records(PERSONAL, "automation")?
         .into_iter()
         .filter_map(|rec| {
@@ -178,7 +178,7 @@ fn delete_old_done(r: &mut Repository, conn: &str, now: i64) -> Result<()> {
     Ok(())
 }
 
-fn load_state(r: &Repository, jobs: &[Job]) -> State {
+pub(super) fn load_state(r: &Repository, jobs: &[Job]) -> State {
     let mut state = r
         .record("automation_state", STATE_ID, None, Some(PERSONAL))
         .ok()
@@ -192,14 +192,21 @@ fn load_state(r: &Repository, jobs: &[Job]) -> State {
     state
 }
 
-/// The flow's current meaning version, which a `Meaning` pending entry must carry; no flow has
-/// a meaning yet.
-fn current_meaning_version(_a: &Automation) -> Option<String> {
-    None
+/// The flow's current meaning version, which a `Meaning` pending entry must carry.
+fn current_meaning_version(a: &Automation) -> Option<String> {
+    super::meaning::current_version(a)
+}
+
+/// The stored automation state, for tests outside this module.
+#[cfg(test)]
+pub(super) fn stored_state_for_tests(core: &Core) -> State {
+    let r = core.repo().unwrap();
+    let jobs = r.jobs().unwrap();
+    load_state(&r, &jobs)
 }
 
 /// Writes the state without a revision bump: it is bookkeeping, not something a view shows.
-fn save_state(r: &mut Repository, state: &State) -> Result<()> {
+pub(super) fn save_state(r: &mut Repository, state: &State) -> Result<()> {
     r.put_record_unversioned(&Record {
         id: STATE_ID.into(),
         kind: "automation_state".into(),
@@ -734,8 +741,18 @@ impl Core {
 
     /// After a sync round committed: the messages first seen in it (or newly flagged) may start
     /// event automations. The first round after install only records what is already there.
+    /// The meaning matches judged so far (`meaning_result`) release or drop what waits.
     pub(in crate::workspace) fn automations_after_sync(&self) -> Result<()> {
-        self.automations_after_sync_with(&|_, _| None)
+        let judged = {
+            let r = self.repo()?;
+            match r.settings()?.active_connection {
+                Some(conn) => super::meaning::judgments(&r, &conn)?,
+                None => Default::default(),
+            }
+        };
+        self.automations_after_sync_with(&|flow, source| {
+            judged.get(&(flow.to_string(), source.to_string())).copied()
+        })
     }
 
     /// [`Self::automations_after_sync`] with the meaning judgments: `judged(flow_id, source_id)`
@@ -796,6 +813,8 @@ impl Core {
 
         let first_round = !state.initialized;
         state.initialized = true;
+        // A meaning judgment goes with its message.
+        super::meaning::prune_results(&mut r, &c.id, &cached)?;
         // A pending entry goes with its message, its flow (deleted or switched off) and its
         // meaning version; a judged one leaves the set, released into this round or dropped.
         let mut flows: Option<Vec<Automation>> = None;
@@ -903,6 +922,21 @@ impl Core {
                             .collect();
                         let aliases = me_aliases(&r, Some(&c), &automations)?;
                         let me_addresses = graph::my_addresses(&c);
+                        // A message that passes a meaning flow's other filters waits for its
+                        // judgment instead of running.
+                        super::meaning::enter_waiting(
+                            &automations,
+                            &EventBatch {
+                                new_messages: &inputs,
+                                critical_ids: Some(&critical),
+                                me_aliases: &aliases,
+                                me_addresses: &me_addresses,
+                                released: Some(&released),
+                                ..EventBatch::default()
+                            },
+                            &mut state,
+                            now(),
+                        );
                         let waiting = state.waiting();
                         let reentered: std::collections::HashMap<String, HashSet<String>> =
                             released
@@ -972,6 +1006,7 @@ impl Core {
         if serde_json::to_value(&state).unwrap_or(Value::Null) != before {
             save_state(&mut r, &state)?;
         }
+        super::meaning::queue_if_due(&mut r, &state, &c.id)?;
         Ok(())
     }
 

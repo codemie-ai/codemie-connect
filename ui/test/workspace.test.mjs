@@ -1529,6 +1529,18 @@ test('background syncs stay quiet; a sync you start shows; the interval is a set
   assert.match(microsoft(), /<option value="15" selected>Every 15 minutes<\/option>/);
 });
 
+test('Settings shows this hour’s meaning judgments, read-only, from the snapshot', () => {
+  const { snapshot } = JSON.parse(readFileSync(new URL('./fixtures/contract/settings-meaning-use.json', import.meta.url), 'utf8'));
+  const s = { ...buildSnapshot(Date.now()), meaningUse: snapshot.meaningUse };
+  const html = settings(s, ctx({ settingsTab: 'queues' }));
+  assert.match(html, /Match by meaning/);
+  assert.match(html, /2 of 100 meaning checks used this hour/);
+  assert.doesNotMatch(html, /name="[^"]*meaning[^"]*"/, 'the cap is not editable');
+  // None this hour: the snapshot leaves the key out.
+  assert.match(settings(buildSnapshot(Date.now()), ctx({ settingsTab: 'queues' })), /0 of 100 meaning checks used this hour/);
+  assert.equal(jobLabel({ kind: 'meaning_judge' }), 'Meaning check');
+});
+
 test('Settings shows the account profile and automatic sources, no source picker', () => {
   const s = buildSnapshot(Date.now());
   const html = settings(s, ctx({ settingsTab: 'microsoft' }));

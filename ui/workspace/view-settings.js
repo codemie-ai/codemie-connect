@@ -379,6 +379,18 @@ function queuesPanel(s) {
     actions: button('Add schedule', { action: 'schedule-new', iconName: 'plus' }),
     body: schedules.length ? `<div class="ws-rows">${schedules.map(r => `<div class="ws-row"><span class="ws-row-icon">${icon('bell')}</span><div class="ws-row-main"><strong>${e(r.data.label || r.data.kind)}</strong><span>${e(r.data.time)} · ${r.data.weekdays ? 'Weekdays' : 'Every day'} · next ${e(formatDateTime(r.data.nextAt, zone))}</span></div>${button('', { action: 'schedule-delete', iconName: 'trash', variant: 'ghost', title: 'Remove schedule', attrs: { 'data-id': r.id } })}</div>`).join('')}</div>`
       : emptyState({ iconName: 'clock', title: 'No schedules', text: 'Schedule a daily reminder, for example to plan your day at 09:00.' }),
+  }) + meaningUseCard(s);
+}
+
+/** Workflows' "Match by meaning": this hour's checks of the fixed cap, read-only (native leaves
+ *  `meaningUse` out when none were made this hour). */
+function meaningUseCard(s) {
+  const used = Number(s.meaningUse?.used) || 0;
+  const cap = Number(s.meaningUse?.cap) || 100;
+  return card({
+    title: 'Match by meaning', iconName: 'spark',
+    body: `<p class="ws-muted ws-hint">Workflows that match by meaning check each message once with the cheapest Claude model. When the hour’s checks run out, the rest wait for the next hour.</p>
+      ${settingRow({ title: `${used} of ${cap} meaning checks used this hour`, text: 'The hourly limit is fixed.', control: '' })}`,
   });
 }
 
@@ -398,6 +410,7 @@ function privacyPanel(s) {
 const JOB_LABEL = {
   sync: 'Microsoft sync', reminder: 'Reminder', notification: 'Critical alert', ai_draft: 'AI reply draft', calendar_window: 'Calendar period', automation_run: 'Automation run',
   transcript_check: 'Transcript check', transcript_download: 'Transcript save', meeting_notes: 'Meeting notes',
+  meaning_judge: 'Meaning check',
 };
 /** What a job is called in Activity. */
 export const jobLabel = job => (tasksDueJob(job) ? 'Tasks due today' : JOB_LABEL[job.kind] || job.kind);

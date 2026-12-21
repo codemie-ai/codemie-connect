@@ -9,6 +9,7 @@ mod describe;
 mod engine;
 mod help_write;
 mod known;
+mod meaning;
 mod mention;
 mod patterns;
 mod rules;
@@ -18,6 +19,7 @@ mod tracked;
 pub(in crate::workspace) use engine::hold_automation_sends;
 pub use engine::ROUND_TICKS;
 pub(in crate::workspace) use known::KnownPerson;
+pub(in crate::workspace) use meaning::{shown_use as meaning_use, JOB_MEANING_JUDGE};
 pub(in crate::workspace) use mention::reply_html;
 pub(in crate::workspace) use rules::{
     Automation, CatalogChannel, ChannelSelector, Mention, Outcome,

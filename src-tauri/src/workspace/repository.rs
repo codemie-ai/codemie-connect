@@ -869,7 +869,7 @@ impl Repository {
                 meetings_watch: super::meetings::watch::shown(self, scope.visible.as_ref()),
                 features: Vec::new(),
                 recorder: Default::default(),
-                task_provider: Value::Null,
+                meaning_use: None,
             },
             hash,
         ))
@@ -940,6 +940,20 @@ impl Repository {
         Ok(())
     }
     /// Writes bookkeeping a view never shows (automation state) without a revision bump.
+    /// Deletes one record without a revision bump: bookkeeping no view shows.
+    pub fn delete_record_unversioned(
+        &mut self,
+        kind: &str,
+        id: &str,
+        connection_id: &str,
+        workspace_id: &str,
+    ) -> Result<bool> {
+        let n = self.db.execute(
+            "DELETE FROM records WHERE id=?1 AND kind=?2 AND connection_id=?3 AND workspace_id=?4",
+            params![id, kind, connection_id, workspace_id],
+        )?;
+        Ok(n > 0)
+    }
     pub fn put_record_unversioned(&mut self, record: &Record) -> Result<()> {
         let tx = self.db.transaction()?;
         put_record(&tx, record)?;
@@ -1904,12 +1918,12 @@ impl Repository {
         tx.execute("UPDATE jobs SET state='failed',body=json_set(body,'$.state','failed','$.result','Interrupted after dispatch; check Activity before retrying') WHERE state='running' AND lease_until<?1 AND json_extract(body,'$.kind') IN ('send','notification','reminder','twin_reply')",[at])?;
         tx.execute("UPDATE jobs SET state='failed',body=json_set(body,'$.state','failed','$.result','Interrupted while posting; the post may already be out. Check the conversation before running it again.') WHERE state='running' AND lease_until<?1 AND json_extract(body,'$.kind')='automation_run' AND json_extract(body,'$.payload.dispatchStartedAt') IS NOT NULL",[at])?;
         tx.execute("UPDATE jobs SET state='queued',body=json_set(body,'$.state','queued','$.leaseUntil',NULL) WHERE state='running' AND lease_until<?1",[at])?;
-        // Background work goes last: automation runs, Reply Twin and automatic notes one at a
-        // time, and the checks of a catch-up (`transcript_check:missed:`) two at a time, so a
+        // Background work goes last: automation runs, Reply Twin, meaning batches and automatic
+        // notes one at a time, and the checks of a catch-up (`transcript_check:missed:`) two at a time, so a
         // backlog after a long break never fills the pool or holds up what the person asked for.
         let raw: Option<String> = tx
             .query_row(
-                "SELECT body FROM jobs WHERE state='queued' AND due_at<=?1 AND (?2 OR json_extract(body,'$.kind')!='sync') AND (json_extract(body,'$.kind')!='calendar_window' OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind')='calendar_window')) AND (json_extract(body,'$.kind') NOT IN ('ai_draft','ai_summarize','automation_run','meeting_notes','twin_reply') OR (SELECT count(*) FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind') IN ('ai_draft','ai_summarize','automation_run','meeting_notes','twin_reply'))<2) AND (NOT (json_extract(body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%') OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND (json_extract(busy.body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(busy.body,'$.key') LIKE 'meeting_notes:auto:%'))) AND (json_extract(body,'$.key') NOT LIKE 'transcript_check:missed:%' OR (SELECT count(*) FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.key') LIKE 'transcript_check:missed:%')<2) ORDER BY CASE WHEN json_extract(body,'$.kind') IN ('notification','reminder') THEN 0 WHEN json_extract(body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%' OR json_extract(body,'$.key') LIKE 'transcript_check:missed:%' THEN 3 WHEN json_extract(body,'$.kind')='meeting_notes' AND json_extract(body,'$.payload.batch')=1 THEN 2 ELSE 1 END,due_at LIMIT 1",
+                "SELECT body FROM jobs WHERE state='queued' AND due_at<=?1 AND (?2 OR json_extract(body,'$.kind')!='sync') AND (json_extract(body,'$.kind')!='calendar_window' OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind')='calendar_window')) AND (json_extract(body,'$.kind') NOT IN ('ai_draft','ai_summarize','automation_run','meeting_notes','twin_reply','meaning_judge') OR (SELECT count(*) FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind') IN ('ai_draft','ai_summarize','automation_run','meeting_notes','twin_reply','meaning_judge'))<2) AND (NOT (json_extract(body,'$.kind') IN ('automation_run','twin_reply','meaning_judge') OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%') OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND (json_extract(busy.body,'$.kind') IN ('automation_run','twin_reply','meaning_judge') OR json_extract(busy.body,'$.key') LIKE 'meeting_notes:auto:%'))) AND (json_extract(body,'$.key') NOT LIKE 'transcript_check:missed:%' OR (SELECT count(*) FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.key') LIKE 'transcript_check:missed:%')<2) ORDER BY CASE WHEN json_extract(body,'$.kind') IN ('notification','reminder') THEN 0 WHEN json_extract(body,'$.kind') IN ('automation_run','twin_reply','meaning_judge') OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%' OR json_extract(body,'$.key') LIKE 'transcript_check:missed:%' THEN 3 WHEN json_extract(body,'$.kind')='meeting_notes' AND json_extract(body,'$.payload.batch')=1 THEN 2 ELSE 1 END,due_at LIMIT 1",
                 params![at,allow_sync],
                 |r| r.get(0),
             )
@@ -3989,6 +4003,40 @@ mod tests {
         assert!(
             r.claim(at).unwrap().is_none(),
             "one automation run at a time"
+        );
+        r.enqueue(&queued("ai_summarize", "summary-0", at)).unwrap();
+        assert_eq!(r.claim(at).unwrap().unwrap().key, "summary-0");
+    }
+    #[test]
+    fn meaning_judge_claimed_below_interactive_and_one_background() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Repository::open(&dir.path().join("db")).unwrap();
+        let at = now();
+        let queued = |kind: &str, key: &str, due: i64| {
+            let mut j = job_of(kind, key, "queued", json!({}));
+            j.due_at = due;
+            j
+        };
+        // A meaning batch queued first, then a "Draft with AI" asked for later.
+        r.enqueue(&queued("meaning_judge", "meaning-0", at - 60))
+            .unwrap();
+        r.enqueue(&queued("meaning_judge", "meaning-1", at - 59))
+            .unwrap();
+        r.enqueue(&queued("ai_draft", "draft-0", at)).unwrap();
+        assert_eq!(r.claim(at).unwrap().unwrap().key, "draft-0");
+        assert_eq!(r.claim(at).unwrap().unwrap().key, "meaning-0");
+        assert!(r.claim(at).unwrap().is_none(), "both AI slots are busy");
+        // One background Claude job at a time: a meaning batch and an automation run share it.
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Repository::open(&dir.path().join("db")).unwrap();
+        r.enqueue(&queued("meaning_judge", "meaning-0", at - 60))
+            .unwrap();
+        r.enqueue(&queued("automation_run", "auto-0", at - 59))
+            .unwrap();
+        assert_eq!(r.claim(at).unwrap().unwrap().key, "meaning-0");
+        assert!(
+            r.claim(at).unwrap().is_none(),
+            "one background job at a time"
         );
         r.enqueue(&queued("ai_summarize", "summary-0", at)).unwrap();
         assert_eq!(r.claim(at).unwrap().unwrap().key, "summary-0");

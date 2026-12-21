@@ -1379,6 +1379,7 @@ impl Core {
             "meeting_notes" => self.run_meeting_notes(job).await,
             twin::JOB_TWIN_REPLY => self.run_twin_reply_job(job).await,
             twin::JOB_TWIN_REDRAFT => self.run_twin_redraft_job(job).await,
+            automations::JOB_MEANING_JUDGE => self.run_meaning_judge(job).await,
             _ => Err(WorkspaceError::new("validation", "Unsupported job type.")),
         }
     }
@@ -1434,7 +1435,7 @@ impl Core {
             snapshot.note_templates = meetings::templates::all(&snapshot.records);
             snapshot.features = self.features().into_iter().collect();
             snapshot.recorder = self.recorder_state();
-            snapshot.task_provider = self.provider_view();
+            snapshot.meaning_use = automations::meaning_use(&*self.repo()?, now());
             return Ok(
                 json!({"snapshot":snapshot,"scope":scope,"authPending":self.auth_attempt.lock().await.is_some(),"authError":self.auth_error.lock().await.clone()}),
             );

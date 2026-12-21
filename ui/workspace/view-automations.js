@@ -100,6 +100,8 @@ const CATEGORIES = [['', 'Not set'], ['daily', 'Daily plan'], ['weekly', 'Weekly
 // valid only on `mail_from`, and omitted from the saved trigger at their defaults.
 /** Triggers that take pattern filters, and the parts of a message a filter reads. */
 const PATTERN_EVENTS = new Set(['mail_from', 'chat_from', 'channel_message']);
+/** Example rows of the "Match by meaning" switch (native keeps at most 5). */
+const MEANING_EXAMPLES = 5;
 const PATTERN_FIELDS = [['subject', 'Subject'], ['body', 'Body'], ['sender', 'Sender']];
 const MAX_PATTERNS = 10;
 const RECIPIENT_FILTERS = [['anywhere', 'Anywhere'], ['to', 'To'], ['to_or_cc', 'To or Cc']];
@@ -1464,6 +1466,8 @@ export function draftFromAutomation(a = {}) {
     recipientFilter: t.recipientFilter === 'to' || t.recipientFilter === 'to_or_cc' ? t.recipientFilter : 'anywhere',
     keywordScope: t.keywordScope === 'subject' ? 'subject' : 'subject_and_body',
     patterns: (t.patterns || []).map(p => ({ field: String(p.field), pattern: String(p.pattern || ''), negate: !!p.negate })),
+    meaningOn: !!a.meaning, meaningDescription: String(a.meaning?.description || ''),
+    meaningExamples: (a.meaning?.examples || []).map(String),
     read: {
       calendarToday: !!r.calendarToday, calendarWeek: !!r.calendarWeek, calendarPrep: !!r.calendarPrep,
       needsReply: !!r.needsReply, waiting: !!r.waiting, overnightMessages: !!r.overnightMessages,
@@ -1696,6 +1700,8 @@ export function editorDraft(form) {
     recipientFilter: RECIPIENT_FILTERS.some(([v]) => v === str('auto-recipient-filter')) ? str('auto-recipient-filter') : 'anywhere',
     keywordScope: form.has('auto-keyword-scope') ? 'subject' : 'subject_and_body',
     patterns: patternsFromForm(form),
+    meaningOn: form.has('auto-meaning-on'), meaningDescription: str('auto-meaning-description'),
+    meaningExamples: Array.from({ length: MEANING_EXAMPLES }, (_, i) => str(`auto-meaning-example-${i}`)),
     read: Object.fromEntries(READ_KEYS.map(key => [key, read.has(key)])),
     senderDays: positive(str('auto-sender-days')) || 7, completedDays: positive(str('auto-completed-days')) || 7,
     extraRefDirs: form.getAll('auto-ref-dir').map(String).filter(Boolean),
@@ -1852,6 +1858,10 @@ export function toAutomation(d) {
     createTasks: !!dv.report && !!dv.createTasks, stageVaultNote: !!dv.stageVaultNote,
   };
   const track = TRACK_EVENTS.has(event) && d.track ? trackOut(d.track) : null;
+  // Match by meaning, on a mail, chat or channel trigger only; native checks the lengths.
+  const meaning = PATTERN_EVENTS.has(event) && d.meaningOn
+    ? { description: String(d.meaningDescription || '').trim(), examples: (d.meaningExamples || []).map(x => String(x).trim()).filter(Boolean) }
+    : null;
   // Native refuses the mention switch on a mail trigger.
   if (track && event === 'mail_from') delete track.mentionsAtOnce;
   return {
@@ -1865,6 +1875,7 @@ export function toAutomation(d) {
     ...(Array.isArray(d.checks) && d.checks.length ? { checks: d.checks.map(c => ({ plugin: c.plugin, id: c.id })) } : {}),
     // The Track step, on a mail, chat or channel trigger only.
     ...(track ? { track } : {}),
+    ...(meaning ? { meaning } : {}),
   };
 }
 
@@ -1917,6 +1928,9 @@ function fieldId(name) {
   const filter = /^trigger\.patterns\[(\d+)\]/.exec(text);
   if (filter) return `auto-pattern-${filter[1]}-text`;
   if (text === 'trigger.patterns') return 'auto-pattern-0-text';
+  if (text === 'meaning') return 'auto-meaning-on';
+  if (text === 'meaning.description') return 'auto-meaning-description';
+  if (text === 'meaning.examples') return 'auto-meaning-example-0';
   if (/^read\.channels/.test(text)) return 'auto-read';
   if (/^track(\.|$)/.test(text)) return TRACK_FIELD_IDS[text] || 'auto-step-track';
   return FIELD_IDS[name] || null;
@@ -1947,6 +1961,8 @@ export function fieldShown(draft, id, ai = {}) {
       const outcome = /^auto-outcome-(\d+)$/.exec(id);
       if (/^auto-channel-rule-\d+$/.test(id)) return event === 'channel_message';
       if (/^auto-pattern-\d+-text$/.test(id)) return PATTERN_EVENTS.has(event);
+      if (id === 'auto-meaning-on') return PATTERN_EVENTS.has(event);
+      if (id === 'auto-meaning-description' || /^auto-meaning-example-\d+$/.test(id)) return PATTERN_EVENTS.has(event) && !!draft.meaningOn;
       return outcome ? Number(outcome[1]) < (draft.outcomes || []).length : true;
     }
   }
@@ -2167,6 +2183,19 @@ function patternRows(draft, error) {
   return `<div class="ws-field-wrap"><span class="ws-field-label">Pattern filters (optional)</span>
     <p class="ws-muted ws-hint">Every filter and the words above must hold. Case is ignored; no AI cost.</p>
     ${rows.map(row).join('')}</div>`;
+}
+
+/** The "Match by meaning" switch (off by default) with its description and up to 5 examples. */
+function meaningRows(draft, error) {
+  const examples = Array.from({ length: MEANING_EXAMPLES }, (_, i) => draft.meaningExamples?.[i] || '');
+  return `<div class="ws-field-wrap ws-auto-meaning">
+    ${switchRow({ name: 'auto-meaning-on', id: 'auto-meaning-on', checked: !!draft.meaningOn, action: 'automation-form', label: 'Match by meaning', hint: 'After the filters above, the cheapest Claude model checks each message against what you describe. Up to 100 checks an hour.' })}${errorText('auto-meaning-on', error)}
+    ${shownIf(!!draft.meaningOn, `${errorField('What the message is about', textInput({ id: 'auto-meaning-description', name: 'auto-meaning-description', value: draft.meaningDescription || '', placeholder: 'Someone asks me to approve a budget', maxlength: 500, autocomplete: 'off', ...invalid('auto-meaning-description', error) }), 'Up to 500 characters.', 'auto-meaning-description', error)}
+      <span class="ws-field-label">Examples (optional, up to ${MEANING_EXAMPLES})</span>
+      ${examples.map((x, i) => (i === 0
+        ? errorField('', textInput({ id: `auto-meaning-example-${i}`, name: `auto-meaning-example-${i}`, value: x, placeholder: 'Please approve the Q3 budget', maxlength: 500, autocomplete: 'off', 'aria-label': `Example ${i + 1}`, ...invalid(`auto-meaning-example-${i}`, error) }), '', `auto-meaning-example-${i}`, error)
+        : textInput({ id: `auto-meaning-example-${i}`, name: `auto-meaning-example-${i}`, value: x, maxlength: 500, autocomplete: 'off', 'aria-label': `Example ${i + 1}` }))).join('')}`)}
+  </div>`;
 }
 
 function channelRuleCard(rule, i, ctx, overCap, error) {
@@ -2670,6 +2699,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
         ${shownIf(event === 'channel_message', triggerChannels(draft, channelCtx, { editor, error }))}
         ${errorField(FAMILY_OF[event] === 'meeting' ? 'Only meetings whose title mentions (optional)' : event === 'task_overdue' ? 'Only tasks that mention (optional)' : 'Only when it mentions (optional)', textInput({ id: 'auto-keywords', name: 'auto-keywords', value: draft.keywords, placeholder: 'budget, Q3', autocomplete: 'off', ...invalid('auto-keywords', error) }), 'Words or phrases, separated by commas. Leave it empty to match everything.', 'auto-keywords', error)}
         ${shownIf(PATTERN_EVENTS.has(event), patternRows(draft, error))}
+        ${shownIf(PATTERN_EVENTS.has(event), meaningRows(draft, error))}
         ${shownIf(mail, `<div class="ws-form-row">
             ${field('Only when I’m in', select(RECIPIENT_FILTERS, draft.recipientFilter || 'anywhere', { id: 'auto-recipient-filter', name: 'auto-recipient-filter' }), 'Group or distribution-list membership doesn’t count.')}
           </div>

@@ -430,9 +430,18 @@ pub struct Snapshot {
     /// What the meeting recorder does (`crate::recording`); `{"state": "idle"}` while recording is
     /// off. Filled by `Core` for the window's snapshot.
     pub recorder: crate::recording::RecorderState,
-    /// The task provider's open tasks (`Core::provider_view`), or null. Filled by `Core` for the
-    /// window's snapshot; never part of `records`.
-    pub task_provider: Value,
+    /// This hour's meaning judgments (Settings › Automations), left out when there are none.
+    /// Filled by `Core` for the window's snapshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meaning_use: Option<MeaningUse>,
+}
+
+/// How many (flow, message) meaning judgments this clock hour made, of the fixed cap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeaningUse {
+    pub used: usize,
+    pub cap: usize,
 }
 
 pub fn required<'a>(data: &'a Value, key: &str, max: usize) -> Result<&'a str> {
