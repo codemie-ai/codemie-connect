@@ -24,6 +24,8 @@ use std::collections::{HashMap, HashSet};
 const PERSONAL: &str = "personal";
 const MAX_EVENTS: usize = 30;
 const MAX_NEEDS_REPLY: usize = 20;
+#[allow(dead_code)]
+const MAX_FYI: usize = 25;
 const MAX_SENDER_MAIL: usize = 20;
 const MAX_COMMITMENTS: usize = 30;
 const MAX_NOTES: usize = 10;
@@ -1094,6 +1096,29 @@ fn needs_reply(
     now: i64,
     fresh: Option<Fresh>,
 ) -> Result<(Vec<Block>, usize, usize)> {
+    let (messages, before) = lane_messages(repo, w, c, "reply", now, fresh)?;
+    let blocks = messages
+        .iter()
+        .take(MAX_NEEDS_REPLY)
+        .enumerate()
+        .map(|(i, m)| {
+            let extra = format!(" waiting=\"{}\"", waited(now, at(m)));
+            message_block("needsReply", i, m, &extra, PREVIEW_CHARS, tz)
+        })
+        .collect();
+    Ok((blocks, messages.len(), before - messages.len()))
+}
+
+/// Open, unsnoozed Inbox messages of `lane`, newest first, one per chat, with how many there
+/// were before `fresh` dropped what an earlier run covered.
+fn lane_messages(
+    repo: &Repository,
+    w: &Workspace,
+    c: &Connection,
+    lane: &str,
+    now: i64,
+    fresh: Option<Fresh>,
+) -> Result<(Vec<Record>, usize)> {
     let mut records = repo.account_workspace_records(&c.id, &w.id)?;
     inbox::project_all(repo, w, Some(c), &mut records)?;
     let mut messages: Vec<Record> = records
@@ -1103,7 +1128,7 @@ fn needs_reply(
                 && record_selected(m, w)
                 && source_permitted(m, c)
                 && source_available(m)
-                && m.data["lane"] == "reply"
+                && m.data["lane"] == lane
                 && m.data["lifecycle"] != "archived"
                 && m.data["snoozedUntil"].as_i64().is_none_or(|t| t <= now)
         })
@@ -1115,16 +1140,41 @@ fn needs_reply(
     if let Some(fresh) = fresh {
         messages.retain(|m| fresh.keeps(&m.id, at(m)));
     }
-    let blocks = messages
-        .iter()
-        .take(MAX_NEEDS_REPLY)
-        .enumerate()
-        .map(|(i, m)| {
-            let extra = format!(" waiting=\"{}\"", waited(now, at(m)));
-            message_block("needsReply", i, m, &extra, PREVIEW_CHARS, tz)
-        })
-        .collect();
-    Ok((blocks, messages.len(), before - messages.len()))
+    Ok((messages, before))
+}
+
+/// The rows of the Needs-your-reply list the prompt shows (newest first, at most
+/// `MAX_NEEDS_REPLY`) and whether the cap dropped any.
+#[allow(dead_code)] // read by the briefing composer
+pub(super) fn select_needs_reply(
+    repo: &Repository,
+    w: &Workspace,
+    c: &Connection,
+    now: i64,
+    fresh: Option<Fresh>,
+) -> Result<(Vec<Record>, bool)> {
+    let (messages, _) = lane_messages(repo, w, c, "reply", now, fresh)?;
+    Ok(capped(messages, MAX_NEEDS_REPLY))
+}
+
+/// The newest `MAX_FYI` Inbox rows in the `fyi` lane and whether the cap dropped any.
+#[allow(dead_code)] // read by the briefing composer
+pub(super) fn select_fyi(
+    repo: &Repository,
+    w: &Workspace,
+    c: &Connection,
+    now: i64,
+    fresh: Option<Fresh>,
+) -> Result<(Vec<Record>, bool)> {
+    let (messages, _) = lane_messages(repo, w, c, "fyi", now, fresh)?;
+    Ok(capped(messages, MAX_FYI))
+}
+
+#[allow(dead_code)] // read by the briefing composer
+fn capped(mut rows: Vec<Record>, max: usize) -> (Vec<Record>, bool) {
+    let cut = rows.len() > max;
+    rows.truncate(max);
+    (rows, cut)
 }
 
 /// Email from the address of the message that started the run, since `since`, newest first;
@@ -1679,6 +1729,18 @@ fn tasks_due(
     tz: Tz,
     now: i64,
 ) -> Result<(Vec<Block>, usize)> {
+    let due_list = due_tasks(repo, w, tz, now)?;
+    let blocks = due_list
+        .iter()
+        .take(MAX_COMMITMENTS)
+        .enumerate()
+        .map(|(i, c)| commitment_block("tasksDue", i, c, me))
+        .collect();
+    Ok((blocks, due_list.len()))
+}
+
+/// Open tasks due up to and including tomorrow in `tz`, earliest due date first.
+fn due_tasks(repo: &Repository, w: &Workspace, tz: Tz, now: i64) -> Result<Vec<Record>> {
     let tomorrow = tz
         .timestamp_opt(now, 0)
         .earliest()
@@ -1697,13 +1759,19 @@ fn tasks_due(
         })
         .collect();
     due_list.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
-    let blocks = due_list
-        .iter()
-        .take(MAX_COMMITMENTS)
-        .enumerate()
-        .map(|(i, (_, c))| commitment_block("tasksDue", i, c, me))
-        .collect();
-    Ok((blocks, due_list.len()))
+    Ok(due_list.into_iter().map(|(_, c)| c).collect())
+}
+
+/// The tasks the prompt's due list shows (at most `MAX_COMMITMENTS`) and whether the cap dropped
+/// any.
+#[allow(dead_code)] // read by the briefing composer
+pub(super) fn select_tasks_due(
+    repo: &Repository,
+    w: &Workspace,
+    tz: Tz,
+    now: i64,
+) -> Result<(Vec<Record>, bool)> {
+    Ok(capped(due_tasks(repo, w, tz, now)?, MAX_COMMITMENTS))
 }
 
 /// Completed tasks (`status == "done"`) finished at or after `since`, newest completion first.
@@ -2285,6 +2353,51 @@ mod tests {
             "a timed-out read is not nothing new"
         );
         assert!(!quiet(Some("cap")), "a capped read is not nothing new");
+    }
+
+    #[test]
+    fn select_fyi_newest_25_and_cut_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, w, c) = repo(dir.path());
+        for i in 0..26 {
+            r.put_record(&mail(
+                &format!("f{i:02}"),
+                BASE - 3600 * (26 - i),
+                "ann@example.test",
+                "FYI. Nothing asked of you.",
+            ))
+            .unwrap();
+        }
+        let (rows, cut) = select_fyi(&r, &w, &c, BASE, None).unwrap();
+        assert_eq!(rows.len(), 25);
+        assert!(cut, "the 26th is dropped by the cap");
+        assert_eq!(rows[0].id, "f25", "newest first");
+        assert_eq!(rows[24].id, "f01");
+        let (few, cut) = select_fyi(&r, &w, &c, BASE, Some(Covered::of(&json!({
+            "startedAt": 0,
+            "coverage": super::super::coverage::record(None, BASE, &["fyi"], &[], [("f25".to_string(), BASE - 3600)]),
+        })).fresh("fyi").unwrap())).unwrap();
+        assert!(!cut);
+        assert!(few.iter().all(|m| m.id != "f25"), "given before");
+    }
+
+    #[test]
+    fn fyi_row_stored_late_within_sync_lag_is_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, w, c) = repo(dir.path());
+        let lag = super::super::coverage::SYNC_LAG_SECS;
+        r.put_record(&mail("late", BASE - lag + 60, "ann@example.test", "FYI."))
+            .unwrap();
+        r.put_record(&mail("old", BASE - lag - 60, "ann@example.test", "FYI."))
+            .unwrap();
+        let covered = Covered::of(&json!({
+            "startedAt": 0,
+            "coverage": super::super::coverage::record(None, BASE, &["fyi"], &[], []),
+        }));
+        let (rows, cut) = select_fyi(&r, &w, &c, BASE, covered.fresh("fyi")).unwrap();
+        assert!(!cut);
+        let ids: Vec<&str> = rows.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["late"]);
     }
 
     #[test]

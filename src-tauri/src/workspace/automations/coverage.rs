@@ -10,16 +10,17 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The sections that hold things that happen (as opposed to state, such as the calendar).
-pub const STREAM_SECTIONS: [&str; 5] = [
+pub const STREAM_SECTIONS: [&str; 6] = [
     "chosenChats",
     "needsReply",
+    "fyi",
     "overnightMessages",
     "twinActivity",
     "completedTasks",
 ];
 
 /// The sections read from the Inbox cache, which holds what the account's syncs stored.
-const CACHE_SECTIONS: [&str; 2] = ["needsReply", "overnightMessages"];
+const CACHE_SECTIONS: [&str; 3] = ["needsReply", "fyi", "overnightMessages"];
 
 /// The Inbox stores a message some minutes after it was written: a message written this long
 /// before the last run's `to` and not given to it is still new.
@@ -244,6 +245,12 @@ mod tests {
         assert_eq!(legacy.chat_since("19:a"), Some(900 - CHAT_OVERLAP_SECS));
         assert!(legacy.fresh("twinActivity").is_some());
         assert!(legacy.gave("m1"));
+    }
+
+    #[test]
+    fn fyi_is_a_cached_stream_section() {
+        assert!(STREAM_SECTIONS.contains(&"fyi"));
+        assert_eq!(covered_to(1_000, Some(400), &["fyi"]), 400);
     }
 
     #[test]
