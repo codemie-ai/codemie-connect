@@ -801,6 +801,18 @@ fn load_sync_state(r: &Repository) -> TwinSyncState {
         .unwrap_or_default()
 }
 
+/// Lets the next Communication Rule round see `ids` as new: an outcome workflow held them while
+/// it waited for their meaning (`workflow_claims`), then judged them not relevant.
+pub(in crate::workspace) fn offer_again(r: &mut Repository, ids: &[String]) -> Result<()> {
+    let mut state = load_sync_state(r);
+    let before = state.seen_messages.len();
+    state.seen_messages.retain(|m| !ids.contains(m));
+    if state.seen_messages.len() != before {
+        save_sync_state(r, &state)?;
+    }
+    Ok(())
+}
+
 fn save_sync_state(r: &mut Repository, state: &TwinSyncState) -> Result<()> {
     r.put_record_unversioned(&Record {
         id: STATE_ID.into(),

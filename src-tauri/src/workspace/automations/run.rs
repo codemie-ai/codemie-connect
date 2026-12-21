@@ -1576,6 +1576,31 @@ impl Core {
             None
         };
 
+        // A pick that is the Twin's vault (what an old vault read converts to) mounts the Twin's
+        // extra reference folders too, as the vault read did.
+        let twin_extras: Vec<PathBuf> = match autopilot.skill_pref.as_ref() {
+            Some(pref) if uses_picks && pref.mode == Some(SkillMode::KnowledgeVault) => pref
+                .vault_root
+                .as_ref()
+                .filter(|root| {
+                    picks.contains(&PathBuf::from(pack::canonical_folder(
+                        &root.to_string_lossy(),
+                    )))
+                })
+                .map(|_| {
+                    let dirs: Vec<String> = pref
+                        .extra_dirs
+                        .iter()
+                        .map(|d| d.to_string_lossy().into_owned())
+                        .collect();
+                    pack::usable_extra_dirs(&dirs, &self.paths.private, self.home.as_deref())
+                        .into_iter()
+                        .filter(|d| d.is_dir() && refuse_redirecting(d).is_ok())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
         let folder = if uses_picks {
             (!voice_run)
                 .then(|| picks.split_first())
@@ -1586,7 +1611,10 @@ impl Core {
                         &a.read.extra_ref_dirs,
                         &self.paths.private,
                         self.home.as_deref(),
-                    ) {
+                    )
+                    .into_iter()
+                    .chain(twin_extras.iter().cloned())
+                    {
                         if !extra_dirs.contains(&d) && d != *first {
                             extra_dirs.push(d);
                         }
@@ -9069,6 +9097,43 @@ mod tests {
         assert_eq!(folder.dir, canon(a.path()));
         assert!(!folder.edit);
         assert_eq!(folder.extra_dirs, vec![canon(b.path()), canon(refs.path())]);
+    }
+
+    /// A pick that is the Twin's vault (what opening an old vault-reading flow converts to)
+    /// still mounts the Twin's extra reference folders, as the vault read did.
+    #[tokio::test]
+    async fn the_twin_vault_pick_keeps_the_twins_extra_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(report_answer())]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        let (vault_tmp, refs, other) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let vault = vault_tmp.path().join("vault");
+        std::fs::create_dir_all(vault.join("knowledge")).unwrap();
+        std::fs::create_dir_all(vault.join("skills/twin-communicator")).unwrap();
+        core.request(mutation(
+            &core,
+            Operation::AutopilotSet,
+            json!({"skillPref": {"mode": "knowledge_vault",
+                "vaultRoot": vault.to_string_lossy(),
+                "extraDirs": [refs.path().to_string_lossy()]}}),
+        ))
+        .await
+        .unwrap();
+        grant_knowledge(&core, &[vault.as_path(), other.path()]);
+        run_report(
+            &core,
+            json!({"calendarToday": true, "knowledgeFolders": [canon(&vault)]}),
+            json!({"report": true, "today": true}),
+        )
+        .await;
+        let folder = fake.calls()[0].folder.clone().expect("the pick is mounted");
+        assert_eq!(folder.dir, canon(&vault));
+        assert_eq!(folder.extra_dirs, vec![canon(refs.path())]);
     }
 
     #[tokio::test]

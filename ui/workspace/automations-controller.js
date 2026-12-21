@@ -8,7 +8,7 @@
 import {
   automationEditor, draftFromAutomation, editorDraft, toAutomation, errorTarget, outputText, newAutomationDraft, duplicateDraft, needsSenders,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
-  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, withOutcomeAdded, withStageAdded, triggerContext, PROMPT_MAX, channelRulePreviewAt,
+  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, triggerContext, PROMPT_MAX, channelRulePreviewAt,
 } from './view-automations.js';
 import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
 import { records } from './selectors.js';
@@ -375,6 +375,7 @@ export function createAutomationsController({
         description: current.describe,
         checks: offeredChecks.map(c => ({ plugin: c.plugin, id: c.id, label: c.label })),
         chats: namedChats(snap()).map(c => c.id),
+        knowledgeFolders: knowledgeContext(ui().pack.data)?.folders || [],
         ...(currentAutomation ? { current: currentAutomation } : {}),
       });
       if (stale()) return undefined;
@@ -1142,6 +1143,31 @@ export function createAutomationsController({
         if (!form) return undefined;
         const current = editorDraft(formDataOf(form));
         return refreshEditor(form, { libraryChecks: detachSet(current.libraryChecks, Number(el.dataset.index), checkSetsOf(snap())) });
+      }
+      case 'automation-edit-set': {
+        // The set's checks open inline; "Save changes to the set" writes them back under its id.
+        const form = el.closest('form');
+        if (!form) return undefined;
+        const current = editorDraft(formDataOf(form));
+        const entry = current.libraryChecks[Number(el.dataset.index)];
+        const saved = checkSetsOf(snap())?.find(x => x.id === entry?.set);
+        if (!saved) return undefined;
+        editorState.editingSet = { id: saved.id, name: saved.name };
+        return refreshEditor(form, { libraryChecks: detachSet(current.libraryChecks, Number(el.dataset.index), checkSetsOf(snap())) });
+      }
+      case 'automation-save-set': {
+        // The inline checks become a named set (or, while one is edited, that set again), and
+        // the workflow references it in their place.
+        const form = el.closest('form');
+        if (!form) return undefined;
+        const current = editorDraft(formDataOf(form));
+        const editing = editorState.editingSet;
+        const name = String(formDataOf(form).get('auto-lib-set-name') ?? '').trim();
+        const saved = await mutate('check_set_save', { ...(editing ? { id: editing.id } : {}), name, checks: librarySetChecks(current.libraryChecks) });
+        editorState.editingSet = null;
+        toast(editing ? 'Check set changed.' : 'Check set saved.', 'success');
+        const sets = current.libraryChecks.filter(c => c && 'set' in c && c.set !== saved.record.id);
+        return refreshEditor(form, { libraryChecks: [...sets, { set: saved.record.id }] });
       }
       case 'automation-delete-set': {
         const saved = checkSetsOf(snap())?.find(x => x.id === id);

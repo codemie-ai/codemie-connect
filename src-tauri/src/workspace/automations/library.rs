@@ -115,8 +115,18 @@ pub fn read_check_set(r: &Repository, id: &str) -> Result<Option<CheckSet>> {
     }
 }
 
-/// The one resolver: `outcome_hold`, `run_checks` and the save all read the flow's checks here.
+/// The one resolver: `outcome_hold`, `run_checks`, the save and Describe all read the flow's
+/// checks here.
 pub fn resolve(r: &Repository, a: &Automation) -> Result<Resolved> {
+    resolve_with(r, a, None)
+}
+
+/// [`resolve`], reading the set `changed.0` as `changed.1` (a set update not yet stored).
+fn resolve_with(
+    r: &Repository,
+    a: &Automation,
+    changed: Option<(&str, &CheckSet)>,
+) -> Result<Resolved> {
     let mut out = Resolved {
         plugin: a.checks.clone(),
         ..Resolved::default()
@@ -124,13 +134,26 @@ pub fn resolve(r: &Repository, a: &Automation) -> Result<Resolved> {
     for entry in &a.library_checks {
         match entry {
             LibraryEntry::Check(c) => out.library.push(c.clone()),
-            LibraryEntry::Set { set } => match read_check_set(r, set)? {
-                Some(s) => out.library.extend(s.checks),
-                None => out.unresolved_sets.push(set.clone()),
+            LibraryEntry::Set { set } => match changed {
+                Some((id, s)) if id == set => out.library.extend(s.checks.iter().cloned()),
+                _ => match read_check_set(r, set)? {
+                    Some(s) => out.library.extend(s.checks),
+                    None => out.unresolved_sets.push(set.clone()),
+                },
             },
         }
     }
     Ok(out)
+}
+
+/// The first check id `resolved` holds twice, across the plugin and the library checks.
+fn repeated_id(resolved: &Resolved) -> Option<&str> {
+    let mut seen: HashSet<&str> = resolved.plugin.iter().map(|c| c.id.as_str()).collect();
+    resolved
+        .library
+        .iter()
+        .map(|c| c.id.as_str())
+        .find(|id| !seen.insert(id))
 }
 
 pub fn resolve_checks(core: &Core, a: &Automation) -> Result<Resolved> {
@@ -152,14 +175,11 @@ pub fn validate_saved(r: &Repository, a: &Automation) -> Result<()> {
             format!("The check set \"{set}\" no longer exists."),
         ));
     }
-    let mut seen: HashSet<&str> = resolved.plugin.iter().map(|c| c.id.as_str()).collect();
-    for c in &resolved.library {
-        if !seen.insert(c.id.as_str()) {
-            return Err(invalid_at(
-                "libraryChecks",
-                format!("Two checks are called \"{}\": give each its own id.", c.id),
-            ));
-        }
+    if let Some(id) = repeated_id(&resolved) {
+        return Err(invalid_at(
+            "libraryChecks",
+            format!("Two checks are called \"{id}\": give each its own id."),
+        ));
     }
     Ok(())
 }
@@ -171,16 +191,25 @@ const SETS_MAX: usize = 50;
 
 /// The workflows (id, name) whose `libraryChecks` reference the saved set `set_id`.
 pub fn set_users(r: &Repository, set_id: &str) -> Result<Vec<(String, String)>> {
+    Ok(users_of(r, set_id)?
+        .into_iter()
+        .map(|a| (a.id, a.name))
+        .collect())
+}
+
+/// The workflows whose `libraryChecks` reference the saved set `set_id`.
+fn users_of(r: &Repository, set_id: &str) -> Result<Vec<Automation>> {
     let mut users = Vec::new();
     for rec in r.local_records(PERSONAL, "automation")? {
-        let Ok(a) = serde_json::from_value::<Automation>(rec.data.clone()) else {
+        let Ok(mut a) = serde_json::from_value::<Automation>(rec.data.clone()) else {
             continue;
         };
         if a.library_checks
             .iter()
             .any(|e| matches!(e, LibraryEntry::Set { set } if set == set_id))
         {
-            users.push((rec.id, a.name));
+            a.id = rec.id;
+            users.push(a);
         }
     }
     Ok(users)
@@ -239,6 +268,18 @@ pub fn save_set(
         Some(id) => {
             if !existing.iter().any(|rec| rec.id == id) {
                 return Err(invalid_at("id", "This check set no longer exists."));
+            }
+            // The changed set must still fit every workflow that uses it.
+            for a in users_of(r, id)? {
+                if let Some(dup) = repeated_id(&resolve_with(r, &a, Some((id, &set)))?) {
+                    return Err(invalid_at(
+                        "checks",
+                        format!(
+                            "\"{}\" already has a check called \"{dup}\": give this one its own id.",
+                            a.name
+                        ),
+                    ));
+                }
             }
             (id.to_string(), false)
         }
@@ -400,7 +441,7 @@ pub fn run_free(c: &LibraryCheck, mail: &MailText) -> CheckResult {
                 Some("subject") => &mail.subject,
                 _ => &mail.body,
             };
-            let Ok(m) = Matcher::compile(c.pattern.as_deref().unwrap_or("")) else {
+            let Some(m) = Matcher::cached(c.pattern.as_deref().unwrap_or("")) else {
                 return result(
                     c,
                     CheckResultKind::Error,
@@ -495,16 +536,27 @@ static PHONE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\+?\(?\d[\d ()./-]{6,20}\d").expect("phone pattern"));
 static CARD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b\d(?:[ -]?\d){12,18}\b").expect("card pattern"));
+/// ASCII only, spaces only between groups of four, so a following word is never part of it.
 static IBAN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b[a-z]{2}\d{2}(?: ?[a-z0-9]){11,30}\b").expect("iban pattern")
+    Regex::new(r"(?i-u)\b[a-z]{2}[0-9]{2}(?: ?[a-z0-9]{4}){2,7}(?: ?[a-z0-9]{1,3})?\b")
+        .expect("iban pattern")
 });
+
+/// Whether the IBAN-like `found` is an IBAN, or is one without its last short group (a word
+/// of up to three letters after a complete IBAN, such as "the").
+fn has_iban(found: &str) -> bool {
+    iban_valid(found)
+        || found
+            .rsplit_once(' ')
+            .is_some_and(|(head, tail)| tail.len() < 4 && iban_valid(head))
+}
 
 fn has_pii(kind: PiiKind, text: &str) -> bool {
     match kind {
         PiiKind::Email => EMAIL.is_match(text),
         PiiKind::Phone => PHONE.find_iter(text).any(|m| is_phone(m.as_str())),
         PiiKind::Card => CARD.find_iter(text).any(|m| luhn(&digits(m.as_str()))),
-        PiiKind::Iban => IBAN.find_iter(text).any(|m| iban_valid(m.as_str())),
+        PiiKind::Iban => IBAN.find_iter(text).any(|m| has_iban(m.as_str())),
     }
 }
 
@@ -548,6 +600,9 @@ fn luhn(d: &[u32]) -> bool {
 
 /// An IBAN's ISO 13616 check: 15 to 34 characters whose mod-97 value is 1.
 fn iban_valid(s: &str) -> bool {
+    if !s.is_ascii() {
+        return false;
+    }
     let s: String = s
         .chars()
         .filter(|c| !c.is_whitespace())
@@ -667,6 +722,64 @@ mod tests {
             &mail("Hi", "On 2026-12-21 we spend 1,500.00."),
         );
         assert_eq!(r.result, CheckResultKind::Yes, "{}", r.note);
+    }
+
+    #[test]
+    fn iban_followed_by_words_is_found() {
+        let c =
+            check(json!({"id": "pii", "name": "No personal data", "kind": "pii", "pii": ["iban"]}));
+        for text in [
+            "Please pay to DE89 3704 0044 0532 0130 00 for the transfer.",
+            "IBAN: BE68 5390 0754 7034 the rest is mine",
+            "DE89370400440532013000 thanks",
+        ] {
+            let r = run_free(&c, &mail("Hi", text));
+            assert_eq!(r.result, CheckResultKind::No, "{text}: {}", r.note);
+        }
+    }
+
+    #[test]
+    fn non_ascii_iban_like_text_does_not_panic() {
+        let c =
+            check(json!({"id": "pii", "name": "No personal data", "kind": "pii", "pii": ["iban"]}));
+        // An Arabic-Indic digit inside the first four characters, and the Kelvin sign.
+        for text in [
+            "DE1\u{0663}4567890123456789",
+            "\u{212A}E89 3704 0044 0532 0130 00",
+        ] {
+            let r = run_free(&c, &mail("Hi", text));
+            assert_eq!(r.result, CheckResultKind::Yes, "{text}");
+        }
+        assert!(!iban_valid("DE1\u{0663}4567890123456789"));
+    }
+
+    #[test]
+    fn updating_a_set_refuses_an_id_a_user_already_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Repository::open(&dir.path().join("w.db")).unwrap();
+        r.put_record(&set_record("set-1", finance_set())).unwrap();
+        r.put_record(&automation_record(
+            "a1",
+            "Invoices",
+            json!([{"id": "polite", "name": "Polite", "kind": "custom", "instruction": "x"},
+                {"set": "set-1"}]),
+        ))
+        .unwrap();
+        let mut clash = finance_set();
+        clash["checks"].as_array_mut().unwrap().push(
+            json!({"id": "polite", "name": "Polite too", "kind": "custom", "instruction": "y"}),
+        );
+        let err = save_set(&mut r, Some("set-1"), &clash, false, "op-1").unwrap_err();
+        assert!(err.message.contains("Invoices"), "{}", err.message);
+        assert!(err.message.contains("polite"), "{}", err.message);
+        assert_eq!(
+            read_check_set(&r, "set-1").unwrap().unwrap().checks.len(),
+            1
+        );
+        // A change that clashes with no user goes through.
+        let mut fine = finance_set();
+        fine["name"] = json!("Finance 2");
+        save_set(&mut r, Some("set-1"), &fine, false, "op-2").unwrap();
     }
 
     fn set_record(id: &str, data: Value) -> Record {

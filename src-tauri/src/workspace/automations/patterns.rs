@@ -4,6 +4,8 @@ use super::rules::MessageIn;
 use crate::workspace::models::*;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// The most filters one trigger may hold.
 pub const MAX_PATTERNS: usize = 10;
@@ -12,9 +14,14 @@ pub const MAX_PATTERN_CHARS: usize = 200;
 /// Compiled-program size cap handed to the regex engine, in bytes.
 const SIZE_LIMIT: usize = 100_000;
 
+/// Patterns kept compiled, so a filter or a pattern check compiles its pattern once.
+const CACHE_MAX: usize = 1_000;
+static COMPILED: LazyLock<Mutex<HashMap<String, Option<Matcher>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 /// A case-insensitive regular expression compiled under a size limit.
 #[derive(Debug, Clone)]
-pub struct Matcher(Regex);
+pub struct Matcher(Arc<Regex>);
 
 impl Matcher {
     /// Compiles `pattern`; a bad pattern, or one over the size limit, is a validation error.
@@ -23,7 +30,7 @@ impl Matcher {
             .case_insensitive(true)
             .size_limit(SIZE_LIMIT)
             .build()
-            .map(Matcher)
+            .map(|re| Matcher(Arc::new(re)))
             .map_err(|e| {
                 WorkspaceError::new(
                     "validation",
@@ -35,6 +42,21 @@ impl Matcher {
                     },
                 )
             })
+    }
+
+    /// The one compiled matcher of `pattern` (spec Approach 1): compiled on first use and kept;
+    /// `None` when it does not compile.
+    pub fn cached(pattern: &str) -> Option<Matcher> {
+        let mut compiled = COMPILED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = compiled.get(pattern) {
+            return m.clone();
+        }
+        if compiled.len() >= CACHE_MAX {
+            compiled.clear();
+        }
+        let m = Matcher::compile(pattern).ok();
+        compiled.insert(pattern.to_string(), m.clone());
+        m
     }
 
     pub fn is_match(&self, text: &str) -> bool {
@@ -64,7 +86,7 @@ pub struct PatternFilter {
 impl PatternFilter {
     /// Whether `m` holds this filter. A pattern that no longer compiles holds nothing.
     pub fn holds(&self, m: &MessageIn) -> bool {
-        let Ok(matcher) = Matcher::compile(&self.pattern) else {
+        let Some(matcher) = Matcher::cached(&self.pattern) else {
             return false;
         };
         let hit = match self.field {
@@ -76,6 +98,11 @@ impl PatternFilter {
         };
         hit != self.negate
     }
+}
+
+/// Whether a filter reads the message body.
+pub fn reads_body(filters: &[PatternFilter]) -> bool {
+    filters.iter().any(|f| f.field == PatternField::Body)
 }
 
 /// Whether every filter holds for `m`; no filters hold for everything.
@@ -92,6 +119,14 @@ mod tests {
         assert!(Matcher::compile("^re: invoice")
             .unwrap()
             .is_match("RE: Invoice 7"));
+    }
+
+    #[test]
+    fn a_pattern_is_compiled_once_and_reused() {
+        let first = Matcher::cached("^compiled once \\d+$").expect("compiles");
+        let again = Matcher::cached("^compiled once \\d+$").expect("compiles");
+        assert!(Arc::ptr_eq(&first.0, &again.0), "the same compiled matcher");
+        assert!(Matcher::cached("(").is_none());
     }
 
     #[test]

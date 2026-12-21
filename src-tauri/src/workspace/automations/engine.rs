@@ -306,6 +306,11 @@ fn invalid_form() -> WorkspaceError {
     )
 }
 
+/// Whether `a` has a pattern filter on the message body.
+fn reads_body(a: &Automation) -> bool {
+    matches!(&a.trigger, Trigger::Event { patterns, .. } if super::patterns::reads_body(patterns))
+}
+
 impl Core {
     /// The background loop's look at schedules and ended meetings.
     pub(in crate::workspace) fn automations_round(&self) -> Result<()> {
@@ -832,14 +837,53 @@ impl Core {
             state.prune_pending(&all, &current_meaning_version, &cached);
             flows = Some(all);
         }
+        // Mail an outcome workflow held for its meaning (claimed from the Communication Rule)
+        // and now judged not relevant.
+        let outcome_flow = |id: &str| {
+            flows
+                .iter()
+                .flatten()
+                .any(|a| a.id == id && a.has_outcomes())
+        };
+        let judged_no: Vec<String> = state
+            .pending
+            .iter()
+            .filter(|(flow, _)| outcome_flow(flow))
+            .flat_map(|(flow, entries)| {
+                entries
+                    .iter()
+                    .filter(|p| {
+                        p.reason == PendingReason::Meaning
+                            && judged(flow, &p.source_id) == Some(false)
+                    })
+                    .map(|p| p.source_id.clone())
+            })
+            .collect();
         let mut released: std::collections::HashMap<String, HashSet<String>> =
             std::collections::HashMap::new();
         for (flow, source) in state.settle_judged(judged) {
             released.entry(source).or_default().insert(flow);
         }
+        // Unless another outcome workflow still holds it or runs it, the rule may handle it now.
+        let mut rule_again: Vec<String> = judged_no
+            .into_iter()
+            .filter(|id| {
+                !released.contains_key(id)
+                    && !state.pending.iter().any(|(flow, entries)| {
+                        outcome_flow(flow) && entries.iter().any(|p| &p.source_id == id)
+                    })
+            })
+            .collect();
+        rule_again.sort();
+        rule_again.dedup();
+        if !rule_again.is_empty() {
+            crate::workspace::twin::engine::offer_again(&mut r, &rule_again)?;
+        }
+        // A message flagged in this round re-enters too: `added_flagged` runs flagged-mail flows
+        // only, never the flow the judgment released it for.
         let released_ids: Vec<String> = released
             .keys()
-            .filter(|id| !added.contains(id) && !added_flagged.contains(id))
+            .filter(|id| !added.contains(id))
             .cloned()
             .collect();
         if !first_round
@@ -918,12 +962,20 @@ impl Core {
                         .filter(|m| flagged_set.contains(m.id.as_str()))
                         .collect();
                     if !new.is_empty() || !newly_flagged.is_empty() {
-                        let inputs: Vec<MessageIn> =
-                            new.iter().map(|m| MessageIn::from_record(m)).collect();
-                        let flagged_inputs: Vec<MessageIn> = newly_flagged
-                            .iter()
-                            .map(|m| MessageIn::from_record(m))
-                            .collect();
+                        // A body pattern reads the mail's own text when it was read
+                        // (`read_tracked_mail_texts`), not the preview.
+                        let full_text = automations.iter().any(reads_body);
+                        let input = |m: &&Record| {
+                            let m = MessageIn::from_record(m);
+                            if full_text {
+                                tracked::with_stored_text(&r, &c.id, m)
+                            } else {
+                                m
+                            }
+                        };
+                        let inputs: Vec<MessageIn> = new.iter().map(input).collect();
+                        let flagged_inputs: Vec<MessageIn> =
+                            newly_flagged.iter().map(input).collect();
                         let critical: HashSet<String> = new
                             .iter()
                             .filter(|m| m.data["lane"] == "critical")
@@ -1109,7 +1161,11 @@ impl Core {
             .into_iter()
             .map(|i| i.conversation_key)
             .collect();
-        if keys.is_empty() {
+        // A flow with a body pattern matches every new mail on its own text.
+        let body = load_automations(&r)?
+            .iter()
+            .any(|(_, a)| a.enabled && reads_body(a));
+        if keys.is_empty() && !body {
             return Ok(None);
         }
         let state = load_state(&r, &r.jobs()?);
@@ -1131,7 +1187,7 @@ impl Core {
             .into_iter()
             .filter(|m| {
                 m.data["channel"] == "mail"
-                    && keys.contains(&crate::workspace::prompts::conversation_key(m))
+                    && (body || keys.contains(&crate::workspace::prompts::conversation_key(m)))
             })
             .collect();
         Ok((!mails.is_empty()).then_some((c, mails)))
@@ -1198,8 +1254,20 @@ impl Core {
                             || outcome_sends_differ(&old.outcomes, &a.outcomes)
                     })
                 });
+                // "Kept by" marks follow a relevance flow's name and its Inbox switch.
+                let marks_change = previous
+                    .as_ref()
+                    .and_then(|p| serde_json::from_value::<Automation>(p.data.clone()).ok())
+                    .is_some_and(|old| {
+                        old.relevance.as_ref().is_some_and(|r| r.inbox_fyi)
+                            && (old.name != a.name
+                                || !a.relevance.as_ref().is_some_and(|r| r.inbox_fyi))
+                    });
                 let record = automation_record(&a)?;
                 r.save_automation(&record, card.as_ref())?;
+                if marks_change {
+                    super::relevance::sync_kept_marks(&mut r, &a.id, Some(&a))?;
+                }
                 if previous.is_some() {
                     if a.track.is_none() {
                         tracked::delete_for_flow(&mut r, &a.id)?;
@@ -1235,8 +1303,12 @@ impl Core {
             }
             Operation::AutomationDelete => {
                 let aid = required(&req.data, "id", 200)?;
-                let existed = r.record("automation", aid, None, Some(PERSONAL)).is_ok();
+                let gone = r.record("automation", aid, None, Some(PERSONAL)).ok();
+                let existed = gone.is_some();
                 r.delete_local("automation", aid, PERSONAL)?;
+                if gone.is_some_and(|g| !g.data["relevance"].is_null()) {
+                    super::relevance::sync_kept_marks(&mut r, aid, None)?;
+                }
                 if existed {
                     bump_send_revision(&mut r, PERSONAL)?;
                 }
@@ -2977,6 +3049,164 @@ mod engine_tests {
             activity[0].data["why"],
             "Held back for workflow Draft replies to Ann; it starts on a later round."
         );
+    }
+
+    /// A message a judgment releases runs for its flow even when the user flagged it in the
+    /// same round.
+    #[tokio::test]
+    async fn a_released_message_flagged_the_same_round_still_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        core.request(mutation(&core, Operation::AutomationSave, event_json()))
+            .await
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+        wait_for_meaning(&core, "auto-event", "b1");
+        core.automations_after_sync().unwrap();
+        assert!(jobs_of(&core).is_empty());
+        let mut flagged = fresh_mail("b1");
+        flagged.data["flagged"] = true.into();
+        core.repo().unwrap().put_record(&flagged).unwrap();
+        core.automations_after_sync_with(&yes_for("auto-event", "b1"))
+            .unwrap();
+        let keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        assert_eq!(keys, ["automation:auto-event:event:b1"]);
+    }
+
+    /// A mail an outcome workflow held for its meaning and then judged not relevant goes back
+    /// to the Communication Rule, which skipped it while it waited.
+    #[tokio::test]
+    async fn a_judged_no_hands_the_mail_back_to_the_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        twin_mail_rule(&core);
+        save_outcome_workflow(&core).await;
+        after_sync(&core);
+        core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+        wait_for_meaning(&core, "auto-event", "b1");
+        after_sync(&core);
+        assert!(twin_triggers(&core).is_empty(), "held while it waits");
+        core.automations_after_sync_with(&|_, _| Some(false))
+            .unwrap();
+        core.twin_after_sync().unwrap();
+        assert!(jobs_of(&core).is_empty());
+        assert_eq!(twin_triggers(&core), ["b1"], "the rule handles it now");
+    }
+
+    /// A body pattern reads the mail's own text when Connect has read it, not the preview.
+    #[tokio::test]
+    async fn a_body_pattern_reads_the_full_mail_text() {
+        for negate in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let core = core(dir.path());
+            seed(&core);
+            let mut a = event_json();
+            a["trigger"]["patterns"] =
+                json!([{"field": "body", "pattern": "invoice 42", "negate": negate}]);
+            core.request(mutation(&core, Operation::AutomationSave, a))
+                .await
+                .unwrap();
+            core.automations_after_sync().unwrap();
+            let m = fresh_mail("b1");
+            {
+                let mut r = core.repo().unwrap();
+                r.put_record(&m).unwrap();
+                crate::workspace::message_text::store(
+                    &mut r,
+                    &m,
+                    "Budget numbers attached.\n\nFar below the preview: invoice 42 is due.",
+                )
+                .unwrap();
+            }
+            core.automations_after_sync().unwrap();
+            assert_eq!(
+                jobs_of(&core).len(),
+                usize::from(!negate),
+                "negate {negate}"
+            );
+        }
+    }
+
+    /// The "Kept by" marks follow the flow: renamed with it, gone when it is deleted or its
+    /// "Also show in the Inbox" is switched off.
+    #[tokio::test]
+    async fn kept_by_marks_follow_rename_fyi_off_and_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let flow = |name: &str, fyi: bool| {
+            json!({"id": "auto-rel", "name": name, "enabled": true,
+                "trigger": {"kind": "schedule", "days": [1], "time": "08:00"},
+                "read": {"chats": ["19:llm@thread.v2"], "chatsDays": 1},
+                "prompt": "Keep what matters.", "ai": {}, "deliver": {"today": true},
+                "relevance": {"description": "LLM news", "inboxFyi": fyi}})
+        };
+        let kept = |id: &str| Record {
+            id: id.into(),
+            kind: "message".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: "chat:19:llm@thread.v2".into(),
+            revision: "v1".into(),
+            updated_at: 1,
+            data: json!({"channel": "chat", "text": "GPT-9", "at": 1,
+                "keptBy": [{"flowId": "auto-rel", "name": "LLM digest"},
+                    {"flowId": "other", "name": "Other"}]}),
+        };
+        let marks = |id: &str| {
+            core.repo()
+                .unwrap()
+                .record("message", id, Some("acct"), None)
+                .unwrap()
+                .data["keptBy"]
+                .clone()
+        };
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            flow("LLM digest", true),
+        ))
+        .await
+        .unwrap();
+        core.repo().unwrap().put_record(&kept("k1")).unwrap();
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            flow("AI news", true),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            marks("k1"),
+            json!([{"flowId": "auto-rel", "name": "AI news"}, {"flowId": "other", "name": "Other"}])
+        );
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            flow("AI news", false),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(marks("k1"), json!([{"flowId": "other", "name": "Other"}]));
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            flow("AI news", true),
+        ))
+        .await
+        .unwrap();
+        core.repo().unwrap().put_record(&kept("k2")).unwrap();
+        core.request(mutation(
+            &core,
+            Operation::AutomationDelete,
+            json!({"id": "auto-rel"}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(marks("k2"), json!([{"flowId": "other", "name": "Other"}]));
     }
 
     /// `a` matching by meaning too.

@@ -1332,3 +1332,71 @@ test('deleting a set goes through check_set_delete, and an in-use refusal reache
   assert.deepEqual(calls.mutate, [['check_set_delete', { id: 'set-1' }]]);
   assert.ok(REBASE_SAFE.has('check_set_save') && REBASE_SAFE.has('check_set_delete'));
 });
+
+// ---------------------------------------------------------------- review fixes (flow-blocks-relevance)
+
+const PACK = { discoveredVaults: ['/vaults/notes', '/vaults/team'], mode: 'knowledge_vault', primaryAvailable: true, root: '/vaults/team' };
+const folderTag = (html, path) => (html.match(new RegExp(`<input[^>]*name="auto-knowledge-folder"[^>]*value="${path}"[^>]*>`)) || [])[0];
+
+test('the editor reads the Knowledge folders from skill_pack_status, and a saved vault read shows as its pick', async () => {
+  const snapshot = snapshotOf();
+  const rec = snapshot.records.find(r => r.kind === 'automation' && r.id === 'auto-brief');
+  rec.data.read = { ...rec.data.read, knowledgeVault: true };
+  const { ctl, calls } = hubHarness({ snapshot, answers: { skill_pack_status: PACK } });
+  await ctl.handle('automation-edit', control({ id: 'auto-brief' }));
+  assert.ok(calls.query.some(([op]) => op === 'skill_pack_status'), 'the pack is read before the editor opens');
+  const html = calls.modals[0].body;
+  for (const path of PACK.discoveredVaults) assert.ok(folderTag(html, path), `${path} is offered`);
+  assert.match(folderTag(html, '/vaults/team'), /\bchecked\b/, 'the Twin vault is the checked pick');
+  assert.doesNotMatch(folderTag(html, '/vaults/notes'), /\bchecked\b/);
+  assert.doesNotMatch(html, /still in use/, "the vault read is shown as its pick, not as the old read");
+});
+
+test('Build offers the granted Knowledge folders to automation_describe', async () => {
+  const h = await openedEditor({ answers: { automation_describe: describeFixture(), skill_pack_status: PACK } });
+  const form = editorForm({ 'auto-describe': 'Read my notes and plan the day.' });
+  await h.ctl.handle('automation-build', control({}, { closest: () => form }));
+  const [, payload] = h.calls.query.find(([op]) => op === 'automation_describe');
+  assert.deepEqual(payload.knowledgeFolders, PACK.discoveredVaults);
+});
+
+test('save_set_from_the_editor_names_the_inline_checks_and_references_the_set', async () => {
+  const { ctl, calls } = hubHarness({ onMutate: () => ({ record: { id: 'set-new' }, created: true }) });
+  await ctl.handle('automation-new', control());
+  const form = editorForm({
+    'auto-name': 'Invoices', 'auto-lib-0-kind': 'field', 'auto-lib-0-id': 'cc', 'auto-lib-0-name': 'Cost center', 'auto-lib-0-label': 'Cost center',
+    'auto-lib-set-name': 'Finance',
+  });
+  await ctl.handle('automation-save-set', control({}, { closest: () => form }));
+  assert.deepEqual(calls.mutate, [['check_set_save', FINANCE]]);
+  const html = form.body.innerHTML;
+  assert.match(html, /name="auto-lib-0-set"[\s\S]*value="set-new"/, 'the workflow now references the set');
+  assert.doesNotMatch(html, /name="auto-lib-0-label"/, 'the inline check moved into the set');
+  assert.ok(calls.toasts.some(([, tone]) => tone === 'success'));
+});
+
+test('edit_set_shows_its_users_and_saves_the_change_under_the_same_id', async () => {
+  const snapshot = snapshotOf();
+  snapshot.records.push(setRecord('set-1', FINANCE));
+  const rec = snapshot.records.find(r => r.kind === 'automation' && r.id === 'auto-brief');
+  rec.data.libraryChecks = [{ set: 'set-1' }];
+  const { ctl, calls } = hubHarness({ snapshot, onMutate: () => ({ record: { id: 'set-1' }, created: false }) });
+  await ctl.handle('automation-edit', control({ id: 'auto-brief' }));
+  assert.match(calls.modals[0].body, /data-action="automation-edit-set"/, 'a saved set can be edited');
+  const form = editorForm({ 'auto-name': 'Morning brief', 'auto-lib-0-kind': 'set', 'auto-lib-0-set': 'set-1' });
+  await ctl.handle('automation-edit-set', control({ index: '0' }, { closest: () => form }));
+  let html = form.body.innerHTML;
+  assert.match(html, /name="auto-lib-0-label"[^>]*value="Cost center"/, 'its checks are open to change');
+  assert.match(html, /Save changes to the set/);
+  assert.match(html, /Used by[^<]*Morning brief/i, 'changing the set shows who uses it');
+  assert.match(html, /name="auto-lib-set-name"[^>]*value="Finance"/);
+  const changed = editorForm({
+    'auto-name': 'Morning brief', 'auto-lib-0-kind': 'field', 'auto-lib-0-id': 'cc', 'auto-lib-0-name': 'Cost centre', 'auto-lib-0-label': 'Cost center',
+    'auto-lib-set-name': 'Finance',
+  });
+  await ctl.handle('automation-save-set', control({}, { closest: () => changed }));
+  assert.deepEqual(calls.mutate, [['check_set_save', { id: 'set-1', name: 'Finance', checks: [{ ...FINANCE.checks[0], name: 'Cost centre' }] }]]);
+  html = changed.body.innerHTML;
+  assert.match(html, /name="auto-lib-0-set"[\s\S]*value="set-1"/);
+  assert.doesNotMatch(html, /Save changes to the set/, 'the edit is done');
+});

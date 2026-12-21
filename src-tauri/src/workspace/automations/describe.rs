@@ -37,6 +37,9 @@ struct DescribeRequest {
     checks: Vec<CheckOffer>,
     #[serde(default)]
     chats: Vec<String>,
+    /// The Knowledge folders the plugins grant, as the editor offers them.
+    #[serde(default)]
+    knowledge_folders: Vec<String>,
     #[serde(default)]
     current: Option<Automation>,
 }
@@ -123,6 +126,11 @@ impl Core {
             .iter()
             .map(|c| prompts::sanitize_line(c, 300))
             .collect();
+        let folders: Vec<String> = r
+            .knowledge_folders
+            .iter()
+            .map(|f| prompts::sanitize_line(f, 1_000))
+            .collect();
         let spec = RunSpec {
             purpose: wire_name(Purpose::Automation),
             profile_id: profile.id.clone(),
@@ -135,6 +143,7 @@ impl Core {
                 ),
                 "checks": checks,
                 "chats": chats,
+                "knowledgeFolders": folders,
             }),
             schema: Some(prompts::schema(prompts::DESCRIBE_SCHEMA)),
             timeout: DESCRIBE_TIMEOUT,
@@ -155,14 +164,16 @@ impl Core {
             )
             .await;
         self.record_ai_run(&ledger_spec, &result, started.elapsed(), None);
-        let built: Built = result?
+        let mut built: Built = result?
             .structured
             .and_then(|v| serde_json::from_value(v).ok())
             .ok_or_else(|| AiError::new(ErrorClass::InvalidOutput))?;
 
+        let mut unresolved = ground_folders(&mut built.read, &r.knowledge_folders);
         let mut a = lay_over(built, r.current);
         a.normalize();
-        let unresolved = ground(&mut a, &people, &r.checks, &r.chats);
+        unresolved.extend(ground(&mut a, &people, &r.checks, &r.chats));
+        unresolved.extend(ground_library(&*self.repo()?, &mut a)?);
         let skip: Vec<Slot> = unresolved
             .iter()
             .filter(|u| u.index.is_some())
@@ -173,6 +184,12 @@ impl Core {
             })
             .collect();
         validate_tolerating(&a, &skip).map_err(|e| {
+            let mut out = AiError::new(ErrorClass::InvalidOutput);
+            out.message = format!("{} {}", out.message, e.message);
+            WorkspaceError::from(out)
+        })?;
+        // The one check resolver, as the save reads it (spec Approach 6).
+        super::library::validate_saved(&*self.repo()?, &a).map_err(|e| {
             let mut out = AiError::new(ErrorClass::InvalidOutput);
             out.message = format!("{} {}", out.message, e.message);
             WorkspaceError::from(out)
@@ -199,6 +216,8 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
     });
     let extra_ref_dirs = std::mem::take(&mut a.read.extra_ref_dirs);
     let knowledge_folders = std::mem::take(&mut a.read.knowledge_folders);
+    // The old vault read is offered to no new or rebuilt flow; a saved one stays as it was.
+    let knowledge_vault = a.read.knowledge_vault;
     let saved_patterns = match &mut a.trigger {
         Trigger::Event { patterns, .. } => std::mem::take(patterns),
         _ => Vec::new(),
@@ -234,6 +253,7 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
     }
     a.read = ReadSet {
         extra_ref_dirs,
+        knowledge_vault,
         ..built.read
     };
     if a.read.knowledge_folders.is_empty() {
@@ -289,6 +309,59 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
         .collect();
     a.checks = built.checks;
     a
+}
+
+/// Keeps only the builder's Knowledge folders the editor offered (`offered`, granted by a
+/// plugin); the others are dropped and named.
+fn ground_folders(read: &mut ReadSet, offered: &[String]) -> Vec<Unresolved> {
+    let offered: Vec<String> = offered
+        .iter()
+        .map(|f| crate::workspace::twin::pack::canonical_folder(f))
+        .collect();
+    let mut unknown = Vec::new();
+    read.knowledge_folders.retain(|f| {
+        let known = offered.contains(&crate::workspace::twin::pack::canonical_folder(f));
+        if !known {
+            unknown.push(f.clone());
+        }
+        known
+    });
+    if unknown.is_empty() {
+        return Vec::new();
+    }
+    vec![Unresolved {
+        field: "read",
+        index: None,
+        part: None,
+        hint: format!(
+            "Description named a Knowledge folder no plugin grants: {}",
+            unknown.join(", ")
+        ),
+    }]
+}
+
+/// The library checks through the one resolver (`library::resolve`): a set that no longer
+/// exists is dropped and named.
+fn ground_library(
+    r: &crate::workspace::repository::Repository,
+    a: &mut Automation,
+) -> Result<Vec<Unresolved>> {
+    let missing = super::library::resolve(r, a)?.unresolved_sets;
+    if missing.is_empty() {
+        return Ok(Vec::new());
+    }
+    a.library_checks.retain(
+        |e| !matches!(e, super::library::LibraryEntry::Set { set } if missing.contains(set)),
+    );
+    Ok(vec![Unresolved {
+        field: "libraryChecks",
+        index: None,
+        part: None,
+        hint: format!(
+            "These check sets no longer exist and were left out: {}",
+            missing.join(", ")
+        ),
+    }])
 }
 
 /// Fits the draft to what the editor knows: people by address (by name only when exactly one
@@ -372,6 +445,28 @@ fn ground(
     });
     if a.read.chats.is_empty() {
         a.read.chats_days = 0;
+    }
+    // Blocks the rebuilt flow can no longer carry are dropped, as meaning is (`lay_over`).
+    if a.relevance.is_some()
+        && (!matches!(a.trigger, Trigger::Schedule { .. })
+            || (a.read.chats.is_empty() && a.read.channels.is_empty()))
+    {
+        a.relevance = None;
+        out.push(unlisted(
+            "relevance",
+            "Keeping only what matters needs a schedule that reads chats or channels, so it was left out.".into(),
+        ));
+    }
+    let tracks = a.track.is_some();
+    if let Some(r) = a.relevance.as_mut().filter(|_| !tracks) {
+        r.track_needs_answer = false;
+    }
+    if !a.library_checks.is_empty() && !a.has_outcomes() {
+        a.library_checks.clear();
+        out.push(unlisted(
+            "libraryChecks",
+            "Library checks need outcomes, so they were left out.".into(),
+        ));
     }
     if let Trigger::Event {
         event,
@@ -1204,6 +1299,7 @@ mod tests {
         full.read.channels = vec!["t:c".into()];
         full.read.chats_days = 1;
         full.read.extra_ref_dirs = vec!["d".into()];
+        full.read.knowledge_folders = vec!["k".into()];
         full.meaning = Some(Meaning::default());
         full.deliver.write_reply_mode = Some("ask_approval".into());
         full.deliver.post_target = Some("t".into());
@@ -1220,6 +1316,9 @@ mod tests {
             assert!(full["read"].get(&k).is_some(), "read.{k}");
         }
         assert!(schema["properties"]["read"]["properties"]["extraRefDirs"].is_null());
+        // The old vault read is offered to no new or rebuilt flow; Knowledge folders are.
+        assert!(schema["properties"]["read"]["properties"]["knowledgeVault"].is_null());
+        assert!(schema["properties"]["read"]["properties"]["knowledgeFolders"].is_object());
         for k in keys(&schema["properties"]["deliver"]["properties"]) {
             assert!(full["deliver"].get(&k).is_some(), "deliver.{k}");
         }
@@ -1418,6 +1517,139 @@ mod tests {
         assert!(a.relevance.is_some());
     }
 
+    fn unresolved_fields(out: &Value) -> Vec<String> {
+        out["unresolved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["field"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// A rebuild to a trigger or outcomes the saved relevance step and library checks no longer
+    /// fit drops them, and says so, instead of failing the build.
+    #[tokio::test]
+    async fn rebuild_drops_relevance_and_library_checks_that_no_longer_fit() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut output = budget_output();
+        output["outcomes"] = json!([]);
+        output["checks"] = json!([]);
+        fake.push_json(output);
+        let core = core_with(fake, dir.path());
+        let out = core
+            .request(describe(json!({
+                "description": "x", "checks": budget_checks(), "chats": [],
+                "current": saved_with_new_keys(),
+            })))
+            .await
+            .unwrap();
+        let a = &out["automation"];
+        assert!(a.get("relevance").is_none(), "{a}");
+        assert!(a.get("libraryChecks").is_none(), "{a}");
+        let fields = unresolved_fields(&out);
+        assert!(fields.contains(&"relevance".to_string()), "{fields:?}");
+        assert!(fields.contains(&"libraryChecks".to_string()), "{fields:?}");
+    }
+
+    fn put_set(core: &Core, id: &str, checks: Value) {
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: id.into(),
+                kind: super::super::library::KIND_CHECK_SET.into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: "v1".into(),
+                updated_at: 1,
+                data: json!({"name": id, "checks": checks}),
+            })
+            .unwrap();
+    }
+
+    /// Describe reads the one check resolver: a set that no longer exists is dropped and named,
+    /// and a set whose check reuses a check id fails the build as the save would.
+    #[tokio::test]
+    async fn describe_resolves_library_sets_like_the_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        fake.push_json(budget_output());
+        fake.push_json(budget_output());
+        let core = core_with(fake, dir.path());
+        let mut current = saved_with_new_keys();
+        current.relevance = None;
+        current.library_checks = serde_json::from_value(json!([{"set": "gone"}])).unwrap();
+        let out = core
+            .request(describe(json!({
+                "description": "x", "checks": budget_checks(), "chats": [], "current": current,
+            })))
+            .await
+            .unwrap();
+        assert!(
+            out["automation"].get("libraryChecks").is_none(),
+            "{}",
+            out["automation"]
+        );
+        assert!(unresolved_fields(&out).contains(&"libraryChecks".to_string()));
+
+        put_set(
+            &core,
+            "set-x",
+            json!([{"id": "exists", "name": "Exists", "kind": "field", "label": "Project"}]),
+        );
+        let mut clash = saved_with_new_keys();
+        clash.relevance = None;
+        clash.library_checks = serde_json::from_value(json!([{"set": "set-x"}])).unwrap();
+        let err = core
+            .request(describe(json!({
+                "description": "x", "checks": budget_checks(), "chats": [], "current": clash,
+            })))
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("exists"), "{}", err.message);
+    }
+
+    /// The builder picks Knowledge folders only from those the editor offers, and never turns
+    /// the old vault read on; a saved vault read stays as it was.
+    #[tokio::test]
+    async fn builder_picks_offered_knowledge_folders_never_the_old_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut output = budget_output();
+        output["read"] = json!({"triggerConversation": true, "knowledgeVault": true,
+            "knowledgeFolders": ["/k/two", "/k/zzz"]});
+        fake.push_json(output.clone());
+        let core = core_with(fake.clone(), dir.path());
+        let out = core
+            .request(describe(json!({
+                "description": "x", "checks": budget_checks(), "chats": [],
+                "knowledgeFolders": ["/k/one", "/k/two"],
+            })))
+            .await
+            .unwrap();
+        let read = &out["automation"]["read"];
+        assert_eq!(read["knowledgeFolders"], json!(["/k/two"]), "{read}");
+        assert_ne!(read["knowledgeVault"], true, "{read}");
+        assert!(unresolved_fields(&out).contains(&"read".to_string()));
+        let input = &fake.calls()[0].input;
+        assert_eq!(input["knowledgeFolders"], json!(["/k/one", "/k/two"]));
+
+        // A saved flow that reads the old vault keeps reading it through a rebuild.
+        fake.push_json(budget_output());
+        let mut current = saved_with_new_keys();
+        current.relevance = None;
+        current.read.knowledge_folders.clear();
+        current.read.knowledge_vault = true;
+        let out = core
+            .request(describe(json!({
+                "description": "x", "checks": budget_checks(), "chats": [], "current": current,
+            })))
+            .await
+            .unwrap();
+        assert_eq!(out["automation"]["read"]["knowledgeVault"], true);
+    }
+
     /// Teams senders come from cached chat and channel messages only, deduped by sender id
     /// (the first non-empty name wins), mine and unpermitted ones left out; the answer carries
     /// them as `teamsPeople` beside the mail `people`.
@@ -1569,7 +1801,7 @@ mod tests {
                 let core = core_with(fake, dir.path());
                 core.request(describe(
                     json!({"description": "x", "checks": budget_checks(),
-                    "chats": [], "current": current}),
+                    "chats": [], "knowledgeFolders": ["/vaults/notes"], "current": current}),
                 ))
                 .await
                 .unwrap()

@@ -1901,6 +1901,71 @@ mod tests {
         }
     }
 
+    /// The `[pN]` handles the relevance run's prompt shows are the handles `read_posts` resolves
+    /// kept ids against: a thread's earlier post shown as context and an errored conversation
+    /// carry none.
+    #[test]
+    fn prompt_handles_are_the_read_posts_handles() {
+        let line = |id: &str, thread: Option<&str>, context: bool| super::super::chats::ChatLine {
+            id: id.into(),
+            at: BASE,
+            from: "Ann Lee".into(),
+            mine: false,
+            text: format!("text of {id}"),
+            pictures: Vec::new(),
+            thread: thread.map(String::from),
+            context,
+            cards: Vec::new(),
+        };
+        let chat = ConversationRead {
+            conversation: "19:a@thread.v2".into(),
+            label: "A".into(),
+            lines: vec![line("a1", None, false), line("a2", None, false)],
+            ..Default::default()
+        };
+        let errored = ConversationRead {
+            conversation: "19:b@thread.v2".into(),
+            label: "B".into(),
+            lines: vec![line("b1", None, false)],
+            error: Some("Microsoft refused".into()),
+            ..Default::default()
+        };
+        let root = Some("channel:t:c:r");
+        let channel = ConversationRead {
+            conversation: "channel:t:c".into(),
+            label: "T · #c".into(),
+            lines: vec![
+                line("c0", root, true),
+                line("c1", root, false),
+                line("c2", None, false),
+            ],
+            ..Default::default()
+        };
+        let reads = vec![chat, errored, channel];
+        let shown: Vec<(String, String)> = chosen_chats(&reads, Tz::UTC, BASE + 60, true)
+            .iter()
+            .flat_map(|b| b.template.lines().map(String::from).collect::<Vec<_>>())
+            .filter_map(|l| {
+                let rest = l.strip_prefix('[')?;
+                let (handle, rest) = rest.split_once("] ")?;
+                if !handle.starts_with('p') {
+                    return None;
+                }
+                let id = rest.rsplit("text of ").next()?.to_string();
+                Some((handle.to_string(), id))
+            })
+            .collect();
+        let posts: Vec<(String, String)> = super::super::relevance::read_posts(&reads)
+            .into_iter()
+            .map(|p| (p.handle, p.id))
+            .collect();
+        assert_eq!(shown, posts);
+        assert_eq!(
+            posts.iter().map(|(_, id)| id.as_str()).collect::<Vec<_>>(),
+            ["a1", "a2", "c1", "c2"]
+        );
+    }
+
     #[test]
     fn the_chats_budget_is_shared_and_a_cut_read_that_loses_lines_is_cut_by_the_budget() {
         // A short chat is shown in full and leaves the rest of the budget to the long one.

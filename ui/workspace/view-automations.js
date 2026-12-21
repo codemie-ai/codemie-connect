@@ -1511,7 +1511,7 @@ export const templateDraft = template => ({ ...draftFromAutomation(template.auto
  * the run in flight (`busy`, non-null while one runs), the Build `generation` and a failed
  * Build's reason (`buildError`).
  */
-export const newEditorState = () => ({ added: new Set(), unresolved: [], suggestion: null, busy: null, generation: 0, people: [], teamsPeople: [], buildError: '' });
+export const newEditorState = () => ({ added: new Set(), unresolved: [], suggestion: null, busy: null, generation: 0, people: [], teamsPeople: [], buildError: '', editingSet: null });
 
 /** An outcome id the workflow doesn't use yet, as native mints them (`outcome-1..n`). */
 function mintOutcomeId(outcomes) {
@@ -2462,6 +2462,11 @@ export function setUsers(records, setId) {
     .map(r => ({ id: r.id, name: r.data?.name || r.id }));
 }
 
+/** The inline checks of `list` (no set references) as a saved set holds them. */
+export function librarySetChecks(list) {
+  return libraryOut((list || []).filter(c => c && !('set' in c)));
+}
+
 /** "Copy and change": the set at `index` of `list` replaced by its checks, inline and detached
  *  from the set. A check whose id another entry already uses gets a new one. */
 export function detachSet(list, index, sets) {
@@ -2496,7 +2501,7 @@ function libraryRow(c, i, sets, error) {
     const saved = known?.find(x => x.id === id);
     const users = saved?.users?.length ? `<p class="ws-muted ws-hint">Used by ${saved.users.map(u => e(u.name)).join(', ')}.</p>` : '';
     const actions = saved
-      ? `<div class="ws-auto-library-actions">${button('Copy and change', { action: 'automation-copy-set', size: 'sm', attrs: { 'data-index': i, type: 'button' } })}${button('Delete set', { action: 'automation-delete-set', iconName: 'trash', size: 'sm', attrs: { 'data-id': id, type: 'button' } })}</div>`
+      ? `<div class="ws-auto-library-actions">${button('Edit set', { action: 'automation-edit-set', size: 'sm', attrs: { 'data-index': i, type: 'button' } })}${button('Copy and change', { action: 'automation-copy-set', size: 'sm', attrs: { 'data-index': i, type: 'button' } })}${button('Delete set', { action: 'automation-delete-set', iconName: 'trash', size: 'sm', attrs: { 'data-id': id, type: 'button' } })}</div>`
       : '';
     return `<div class="ws-form-row ws-auto-library-row">${head}${picker}${users}${actions}</div>`;
   }
@@ -2515,13 +2520,29 @@ function libraryRow(c, i, sets, error) {
   return `<div class="ws-form-row ws-auto-library-row">${head}${rows.join('')}</div>`;
 }
 
+/** Saves the inline checks as a named set, or, while a saved set is being changed (`editing`),
+ *  as that set again, naming the workflows that use it. */
+function librarySetSave(list, sets, editing) {
+  if (!editing && !list.some(c => c && !('set' in c))) return '';
+  const users = editing ? ((sets || []).find(x => x.id === editing.id)?.users || []) : [];
+  const hint = editing
+    ? `<p class="ws-muted ws-hint">${users.length ? `Used by ${users.map(u => e(u.name)).join(', ')}. ` : ''}Saving changes the set for every workflow that uses it.</p>`
+    : '<p class="ws-muted ws-hint">Saves the checks above that are not in a set, so other workflows can pick them.</p>';
+  return `<div class="ws-form-row ws-auto-library-set-save">
+    ${field(editing ? 'Set name' : 'Save these checks as a set', textInput({ id: 'auto-lib-set-name', name: 'auto-lib-set-name', value: editing?.name || '', maxlength: 80, autocomplete: 'off', placeholder: 'Finance basics' }))}
+    ${hint}
+    ${button(editing ? 'Save changes to the set' : 'Save as a set', { action: 'automation-save-set', size: 'sm', attrs: { type: 'button' } })}
+  </div>`;
+}
+
 /** The Check step's library: each configured check or set, then one blank row for the next. */
-function libraryBody(draft, sets, error) {
+function libraryBody(draft, sets, error, editor) {
   const list = Array.isArray(draft.libraryChecks) ? draft.libraryChecks : [];
   return `<div class="ws-auto-checks" id="auto-library-section">
     <span class="ws-field-label">Library checks</span>
     <p class="ws-muted ws-hint">${icon('info')}<span>Patterns, required fields and personal data are checked by Connect at no AI cost; custom checks are judged together by the cheapest Claude model. A failed check holds an automatic send.</span></p>
     ${[...list.map((c, i) => libraryRow(c, i, sets, error)), libraryRow(null, list.length, sets, error)].join('')}
+    ${librarySetSave(list, sets, editor?.editingSet)}
   </div>`;
 }
 
@@ -3000,7 +3021,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
         ${step('when', { summary: whenSummary(draft, family, event), body: whenBody })}
         ${step('match', { summary: matchSummary(draft, event), body: matchBody, shown: !!event })}
         ${step('read', { summary: readSummary(draft, event), body: readBody, shown: readInUse })}
-        ${checkInUse ? step('check', { summary: checkSummary, body: checksBody(draft.checks, checks) + libraryBody(draft, checkSets, error) }) : ''}
+        ${checkInUse ? step('check', { summary: checkSummary, body: checksBody(draft.checks, checks) + libraryBody(draft, checkSets, error, editor) }) : ''}
         ${outcomesMode ? step('decide', { summary: `Claude picks one of ${plural(outcomes.length, 'outcome')}`, body: instructions }) : ''}
         ${outcomesShown ? step('outcomes', { summary: outcomesMode ? `${outcomes.map(o => o?.name || 'New outcome').join(' · ')} · ${outcomes.some(o => o?.sendMode === 'auto_confident') ? 'Some send automatically' : 'Ask me'}` : 'No outcome yet', body: outcomesBody }) : ''}
         ${track ? step('track', { summary: trackSummary(track), body: trackBody, shown: trackable }) : ''}

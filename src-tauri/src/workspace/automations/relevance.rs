@@ -408,6 +408,50 @@ pub(super) fn mark_kept(
     Ok(changed.len())
 }
 
+/// Keeps the "Kept by" marks of flow `flow_id` in step with it: named as `now` is named, and
+/// removed when the flow is gone (`None`) or no longer shows kept posts in the Inbox. Returns how
+/// many rows changed.
+pub(super) fn sync_kept_marks(
+    repo: &mut Repository,
+    flow_id: &str,
+    now: Option<&Automation>,
+) -> Result<usize> {
+    let Some(conn) = repo.settings()?.active_connection else {
+        return Ok(0);
+    };
+    let name = now
+        .filter(|a| a.relevance.as_ref().is_some_and(|r| r.inbox_fyi))
+        .map(|a| a.name.clone());
+    let mut changed = Vec::new();
+    for mut rec in repo.provider_records(&conn, "message")? {
+        let Some(by) = rec.data["keptBy"].as_array() else {
+            continue;
+        };
+        if !by.iter().any(|v| v["flowId"] == flow_id) {
+            continue;
+        }
+        let next: Vec<Value> = by
+            .iter()
+            .filter_map(|v| {
+                if v["flowId"] != flow_id {
+                    return Some(v.clone());
+                }
+                name.as_ref()
+                    .map(|n| serde_json::json!({"flowId": flow_id, "name": n}))
+            })
+            .collect();
+        if next == *by {
+            continue;
+        }
+        rec.data["keptBy"] = next.into();
+        changed.push(rec);
+    }
+    if !changed.is_empty() {
+        repo.put_records(&changed)?;
+    }
+    Ok(changed.len())
+}
+
 /// The kept post as the tracking pass sees it: the Inbox's cached message when it synced,
 /// else the post as read, keyed as the Inbox keys that conversation.
 fn tracked_source(repo: &Repository, conn: &str, post: &ReadPost) -> MessageIn {
@@ -574,6 +618,48 @@ mod tests {
                 ..ConversationRead::default()
             },
         ]
+    }
+
+    /// A kept post that never synced is tracked under the key the Inbox gives that conversation
+    /// once it does sync (`prompts::conversation_key`), so later replies move the same item.
+    #[test]
+    fn unsynced_kept_post_is_keyed_as_the_inbox_keys_its_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::open(&dir.path().join("w.db")).unwrap();
+        let post = |conversation: &str, thread: Option<&str>| ReadPost {
+            handle: "p1".into(),
+            id: "g-1".into(),
+            conversation: conversation.into(),
+            label: "LLM".into(),
+            from: "Ann Lee".into(),
+            at: 100,
+            text: "Who reviews this?".into(),
+            thread: thread.map(String::from),
+            cards: Vec::new(),
+        };
+        for (p, conversation_id) in [
+            (post("19:llm@thread.v2", None), "chat:19:llm@thread.v2"),
+            (
+                post("channel:t-1:c-1", Some("channel:t-1:c-1:root-9")),
+                "channel:t-1:c-1:root-9",
+            ),
+        ] {
+            let synced = Record {
+                id: "x".into(),
+                kind: "message".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: None,
+                source: inbox_source(&p.conversation),
+                revision: "v1".into(),
+                updated_at: 1,
+                data: json!({"channel": "chat", "conversationId": conversation_id}),
+            };
+            let m = tracked_source(&repo, "acct", &p);
+            assert_eq!(
+                m.conversation,
+                crate::workspace::prompts::conversation_key(&synced)
+            );
+        }
     }
 
     #[test]
