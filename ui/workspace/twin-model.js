@@ -3,6 +3,7 @@
 // Thread Inspector's view of a `twin_event_inspect` answer. Pure: a snapshot or a native answer in,
 // values out, so node:test can import it.
 import { records } from './selectors.js';
+import { tasksOf } from './tasks-model.js';
 import { dayKey, formatDateTime, formatTime, isValidDate } from './format.js';
 
 const str = value => (typeof value === 'string' ? value : '');
@@ -391,7 +392,7 @@ const words = text => str(text).trim().replace(/\s+/g, ' ').toLowerCase();
  * `pending` counts the others; `created` when the run made them itself (`deliver.createTasks`).
  */
 export function reportTasks(s, run) {
-  const known = new Set(records(s, 'commitment').map(t => words(t.data?.text)).filter(Boolean));
+  const known = new Set(tasksOf(s).map(t => words(t.data?.text)).filter(Boolean));
   const tasks = (run?.data?.output?.suggestedTasks || [])
     .filter(t => str(t?.title).trim())
     .map(t => ({ title: t.title, due: str(t.due) || null, inTasks: known.has(words(t.title)) }));

@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "branch": "worktree-todoist-marketplace-migration",
+  "head": "1a5fef9f31ef54549d604a43c5ce58e19dea6d72",
+  "runner": "custom",
+  "started_at": "2026-12-18T00:21:36Z",
+  "completed_at": "2026-12-18T00:26:23Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2000,
+      "command": "make fmt-check",
+      "exit_code": 0,
+      "notes": "First attempt exited 2 with 'cargo: command not found' (cargo not on the subagent shell PATH); re-run verbatim with ~/.cargo/bin prepended to PATH."
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "make lint",
+      "exit_code": 0,
+      "notes": "Run with ~/.cargo/bin on PATH; clippy -D warnings clean (incremental cache)."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 66000,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "JS: 1574 tests, 0 fail, 4 skipped (knowledge.css skipped: CONNECT_ECHO_PLUGINS_DIR unset). Rust lib: 1874 passed, 4 failed (commands::runner x3, updates::tests::a_panicking_round_ends_and_the_schedule_goes_on) - none in files this branch changes (src-tauri/src/plugins/*); runner tests spawn /bin/zsh process groups and may be environment/sandbox-sensitive. cargo stopped after the lib target, so src-tauri/tests/* integration targets did not run."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 179000,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Skip-if (logic-only change already verified by tests) did not hold because the test gate failed, so build ran. 'Done. All assertions passed.' DMG at src-tauri/target/release/bundle/dmg. Covers the CI macOS build, stage-speech and bundle-check steps."
+    },
+    {
+      "id": "ci-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CI job test-windows",
+      "notes": "Needs a Windows runner (build-installer.ps1, NSIS); only CI can settle it."
+    },
+    {
+      "id": "ci-secrets",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml@main",
+      "notes": "Remote reusable workflow; no gitleaks/trufflehog installed locally. Install gitleaks and run 'gitleaks git --redact' to check locally; still owed to CI."
+    },
+    {
+      "id": "ci-pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "command": "pr-title-lint.yml",
+      "notes": "Checks the PR title; no PR exists yet."
+    },
+    {
+      "id": "ci-codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codeql.yml",
+      "notes": "CodeQL over .github/workflows only; diff touches no workflow files and CodeQL runs only in GitHub."
+    }
+  ],
+  "failures": {
+    "test": "test workspace::voice::render::tests::answer_text_cannot_close_voice_or_facts ... ok\ntest workspace::voice::layers::tests::unreadable_list_reads_as_defaults_and_logs ... ok\ntest workspace::twin::pack::tests::write_ledger_records_connect_files_spots_external_edits_and_protects_claude_home_sync ... ok\ntest workspace::voice::layers::tests::updated_plugin_entry_stays_on ... ok\ntest workspace::voice::playbooks::tests::playbooks_filters_off_and_private_layers_and_caps_50 ... ok\ntest workspace::voice::playbooks::tests::contract_fixtures_match_the_real_playbooks ... ok\ntest workspace::voice::playbooks::tests::playbooks_serves_fresh_cache_without_plugin_call ... ok\ntest workspace::voice::playbooks::tests::playbooks_open_refreshes_stale_cache_and_reload_forgets ... ok\ntest workspace::twin::engine::tests::mail_to_a_list_or_more_than_eight_people_is_held_and_a_small_group_sends ... ok\ntest workspace::voice::layers::tests::voice_layer_ops_do_not_block_the_runtime ... ok\ntest workspace::voice::playbooks::tests::playbooks_listing_deadline_does_not_delay_gather ... ok\ntest updates::tests::offline_check_backs_off_and_says_when ... ok\ntest updates::tests::new_versions_are_told_once_and_only_when_someone_was_told ... ok\ntest updates::tests::quiet_hours_and_focus_hold_the_notice_until_they_end ... ok\ntest updates::tests::notifies_once_per_version ... ok\n\nfailures:\n\n---- commands::runner::tests::capture_kills_the_process_group_at_the_limit stdout ----\n\nthread 'commands::runner::tests::capture_kills_the_process_group_at_the_limit' (104093482) panicked at src/commands/runner.rs:396:14:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last stdout ----\n\nthread 'commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last' (104094652) panicked at src/commands/runner.rs:445:9:\n[(\"CodeMie didn't answer within 1 minutes.\", \"stderr\")]\n\n---- commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe' (104094640) panicked at src/commands/runner.rs:508:9:\nwaited for the descendant\n\n---- updates::tests::a_panicking_round_ends_and_the_schedule_goes_on stdout ----\n\nthread 'updates::tests::a_panicking_round_ends_and_the_schedule_goes_on' (104108983) panicked at src/updates/mod.rs:1495:18:\nthe waiter got an answer: Elapsed(())\n\n\nfailures:\n    commands::runner::tests::capture_kills_the_process_group_at_the_limit\n    commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last\n    updates::tests::a_panicking_round_ends_and_the_schedule_goes_on\n\ntest result: FAILED. 1874 passed; 4 failed; 20 ignored; 0 measured; 0 filtered out; finished in 49.67s\n\nerror: test failed, to rerun pass `--lib`\nmake: *** [test-rust] Error 101\n"
+  }
+}

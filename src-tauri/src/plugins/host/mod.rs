@@ -728,6 +728,17 @@ pub(in crate::plugins) mod tests {
                     .cloned()
                     .unwrap_or(Value::Null)),
                 "log" | "widgets.provide" | "deliver.provide" => Ok(Value::Null),
+                // Answers the operations it was given, as the real one does for known ones;
+                // refuses a call that names `reject`, as the real one refuses an unknown one.
+                "tasks.provide" => {
+                    if args[0]
+                        .as_array()
+                        .is_some_and(|l| l.contains(&json!("reject")))
+                    {
+                        return Err(HostError::new(ErrorCode::PluginError, "refused"));
+                    }
+                    Ok(args[0].clone())
+                }
                 // Accepts a call unless its first source is `reject`; answers the source ids, as the real one.
                 "replyContext.provide" => {
                     if args[0]["sources"][0]["id"] == "reject" {
@@ -1357,6 +1368,90 @@ pub(in crate::plugins) mod tests {
             s.host.revive_due();
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// A task provider registers again when its worker starts again, and its operations answer.
+    #[tokio::test]
+    async fn a_task_provider_answers_and_is_still_registered_after_a_restart() {
+        let s = Setup::new(Limits {
+            restart: Duration::from_millis(300),
+            restart_max: Duration::from_secs(5),
+            ..quick()
+        });
+        s.load(
+            "todo",
+            r#"
+            export function apply(ctx) {
+              ctx.tasks.provide({ list() { return [1] } })
+              ctx.command('spin', () => { for (;;) {} })
+            }
+            "#,
+        )
+        .await;
+        assert_eq!(s.services.heard("tasks.provide").len(), 1);
+        assert_eq!(
+            s.host.ask("todo", "tasks:list", json!({})).await,
+            Ok(json!([1]))
+        );
+        let e = bounded(s.call("todo", "spin", Value::Null))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Timeout, "{e}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while s.services.heard("tasks.provide").len() < 2 {
+            assert!(Instant::now() < deadline, "it didn't start again");
+            s.host.revive_due();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(s.services.heard("tasks.provide").len(), 2);
+        assert_eq!(
+            s.host.ask("todo", "tasks:list", json!({})).await,
+            Ok(json!([1]))
+        );
+    }
+
+    #[tokio::test]
+    async fn task_functions_are_replaced_only_after_the_host_accepts() {
+        let s = Setup::new(quick());
+        s.load(
+            "todo",
+            r#"
+            export function apply(ctx) {
+              ctx.command('first', () => ctx.tasks.provide({ list: () => [1] }))
+              ctx.command('refused', () =>
+                ctx.tasks.provide({ reject: () => 'r', list: () => ['new'] }))
+              ctx.command('nofn', () => ctx.tasks.provide({ list: 1 }))
+              ctx.command('second', () => ctx.tasks.provide({ create: () => 'made' }))
+            }
+            "#,
+        )
+        .await;
+        s.call("todo", "first", Value::Null).await.unwrap();
+        assert_eq!(
+            s.host.ask("todo", "tasks:list", json!({})).await,
+            Ok(json!([1]))
+        );
+        // A refused call, or one without a function, changes nothing.
+        assert!(s.call("todo", "refused", Value::Null).await.is_err());
+        assert!(s.call("todo", "nofn", Value::Null).await.is_err());
+        assert_eq!(
+            s.host.ask("todo", "tasks:list", json!({})).await,
+            Ok(json!([1]))
+        );
+        // An accepted call replaces them all: the operation it no longer lists is gone.
+        s.call("todo", "second", Value::Null).await.unwrap();
+        assert_eq!(
+            s.host
+                .ask("todo", "tasks:list", json!({}))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            s.host.ask("todo", "tasks:create", json!({})).await,
+            Ok(json!("made"))
+        );
     }
 
     #[test]

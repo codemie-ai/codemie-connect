@@ -60,6 +60,9 @@ pub struct Run<'a> {
     /// What the automation's last run read: messages, replies owed, Twin activity and done
     /// tasks are then only what is new since.
     pub covered: Option<&'a Covered>,
+    /// The personal list as Today shows it while a task provider's list is in use
+    /// (`Core::provider_task_records`); `None` reads the workspace's own records.
+    pub tasks: Option<&'a [Record]>,
 }
 
 /// One block Claude read, and the record it stands for.
@@ -328,18 +331,28 @@ pub fn build(repo: &Repository, run: &Run, reading: &Reading) -> Result<RunInput
     if a.read.tasks_due {
         add(
             "tasksDue",
-            tasks_due(repo, run.workspace, run.me, tz, reading.now)?,
+            tasks_due(repo, run.workspace, run.tasks, run.me, tz, reading.now)?,
         );
     }
     if a.read.tasks_completed_days > 0 {
         let since = reading.now - i64::from(a.read.tasks_completed_days) * 86_400;
         add(
             "completedTasks",
-            completed_tasks(repo, run.workspace, since, tz, fresh("completedTasks"))?,
+            completed_tasks(
+                repo,
+                run.workspace,
+                since,
+                tz,
+                run.tasks,
+                fresh("completedTasks"),
+            )?,
         );
     }
     if a.read.commitments_notes {
-        add("commitments", commitments(repo, run.workspace, run.me)?);
+        add(
+            "commitments",
+            commitments(repo, run.workspace, run.tasks, run.me)?,
+        );
         add("notes", notes(repo, run.workspace)?);
     }
 
@@ -951,9 +964,13 @@ fn sender_mail(
 /// dismissed), newest first, each saying who promised it: "You promised: …" for the user's own
 /// (`"You"`, their address or name), "Sam Stone promised you: …" for someone else's (by name when
 /// known), "Nobody named: …" for one without an owner.
-fn commitments(repo: &Repository, w: &Workspace, me: &MeAlias) -> Result<(Vec<Block>, usize)> {
-    let open: Vec<Record> = repo
-        .local_records(&w.id, tasks::KIND)?
+fn commitments(
+    repo: &Repository,
+    w: &Workspace,
+    shown: Option<&[Record]>,
+    me: &MeAlias,
+) -> Result<(Vec<Block>, usize)> {
+    let open: Vec<Record> = listed_tasks(repo, w, shown)?
         .into_iter()
         .filter(|c| tasks::is_open(&c.data))
         .collect();
@@ -1436,10 +1453,20 @@ fn overnight_messages(
     Ok((blocks, messages.len()))
 }
 
+/// The task list the run reads: the shown one while a task provider's list is in use (`Run::tasks`),
+/// else the workspace's own records.
+fn listed_tasks(repo: &Repository, w: &Workspace, shown: Option<&[Record]>) -> Result<Vec<Record>> {
+    match shown {
+        Some(shown) => Ok(shown.to_vec()),
+        None => repo.local_records(&w.id, tasks::KIND),
+    }
+}
+
 /// Open commitments due up to and including tomorrow in `tz`, earliest due date first.
 fn tasks_due(
     repo: &Repository,
     w: &Workspace,
+    shown: Option<&[Record]>,
     me: &MeAlias,
     tz: Tz,
     now: i64,
@@ -1450,8 +1477,7 @@ fn tasks_due(
         .and_then(|dt| dt.date_naive().succ_opt())
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_default();
-    let mut due_list: Vec<(String, Record)> = repo
-        .local_records(&w.id, tasks::KIND)?
+    let mut due_list: Vec<(String, Record)> = listed_tasks(repo, w, shown)?
         .into_iter()
         .filter(|c| tasks::is_open(&c.data))
         .filter_map(|c| {
@@ -1478,10 +1504,10 @@ fn completed_tasks(
     w: &Workspace,
     since: i64,
     tz: Tz,
+    shown: Option<&[Record]>,
     fresh: Option<Fresh>,
 ) -> Result<(Vec<Block>, usize)> {
-    let mut done_list: Vec<(i64, Record)> = repo
-        .local_records(&w.id, tasks::KIND)?
+    let mut done_list: Vec<(i64, Record)> = listed_tasks(repo, w, shown)?
         .into_iter()
         .filter(|c| tasks::status_of(&c.data) == "done")
         .filter_map(|c| {
@@ -1760,6 +1786,7 @@ mod tests {
             me: &me,
             chats: &[],
             covered: None,
+            tasks: None,
         };
         build(r, &run, &reading).unwrap()
     }
@@ -1850,6 +1877,7 @@ mod tests {
                 me: &me,
                 chats: &[],
                 covered,
+                tasks: None,
             };
             let built = build(&r, &run, &reading).unwrap();
             let ids: Vec<String> = built.sources.iter().map(|s| s.record_id.clone()).collect();
@@ -1878,6 +1906,7 @@ mod tests {
             me: &me,
             chats: &[],
             covered: Some(&covered),
+            tasks: None,
         };
         assert!(!nothing_new(&run, &next), "q-new is new");
     }

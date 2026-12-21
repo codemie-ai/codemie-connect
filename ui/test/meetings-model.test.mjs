@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import {
   meetingState, meetingRows, meetingCounts, parseHash, meetingHash, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, quoteLine, viewLines, FILTERS,
   readHidden, isHidden, seriesOf, listModel, listOrder, firstPick, newMeetingsView, meetingItems, tabsOf, TABS, previewMeetingSet, previewMeetingDoc, previewRun, previewJobCancel,
-  catchUpLine, pickerGroups, inLane,
+  catchUpLine, pickerGroups, inLane, meetingTasks, tasksByMeeting,
 } from '../workspace/meetings-model.js';
 import { dayKey } from '../workspace/format.js';
 import { buildSnapshot, withMeetings, meetingContract } from './fixtures/workspace-fixture.mjs';
@@ -620,4 +620,13 @@ test('on now: by the calendar times, not all-day, cancelled or declined; or bein
   assert.ok(modelOf(s, { hidden: { ids: ['on'], series: [] }, showHidden: true }).now.some(m => m.id === 'on'));
   // Without the recording feature the recorder names nothing.
   assert.equal(meetingItems({ ...s, features: [] }, NOW).find(m => m.id === 'recorded').onNow, false);
+});
+
+test('meetingTasks_uses_provider_meetingId', () => {
+  const s = {
+    records: [{ id: 'c1', kind: 'commitment', data: { text: 'Local', status: 'todo', meetingId: 'mt1' } }],
+    taskProvider: { plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, tasks: [{ id: 'p1', text: 'P', status: 'todo', meetingId: 'mt1' }, { id: 'p2', text: 'Q', status: 'todo', meetingId: null }] },
+  };
+  assert.deepEqual(meetingTasks(s, 'mt1').map(r => r.id), ['p1']);
+  assert.deepEqual([...tasksByMeeting(s)].map(([k, v]) => [k, v.map(r => r.id)]), [['mt1', ['p1']]]);
 });

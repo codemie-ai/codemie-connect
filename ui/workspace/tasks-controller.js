@@ -2,7 +2,7 @@
 // done), the drawer's fields, quick add, the New task dialog, delete and Dismiss with Undo, the
 // Archive (archive, Archive all, restore, delete everything) and Escape. app.js routes the
 // `task-*` and `tasks-*` actions here, the drawer's fields on `change`, quick add on submit and
-// the board's drag events. Everything it touches is injected, so node:test drives it without a
+// the board's pointer drags. Everything it touches is injected, so node:test drives it without a
 // browser; only `attachBoardDrag` and the dialog's form are DOM.
 // Every change is a `task_save` / `task_delete`. The store shows it at once (tasks-model.js
 // `previewTaskSave`, `previewTaskDelete`) and the snapshot after it confirms it, so focus follows
@@ -13,9 +13,36 @@ import {
 } from './tasks-model.js';
 import { field, select, textArea, textInput } from './ui.js';
 import { formatDate } from './format.js';
+import { trackPress } from './press.js';
 
 const plural = (n, one) => `${n} ${n === 1 ? one : `${one}s`}`;
 const short = text => (String(text).length > 40 ? `${String(text).slice(0, 40)}…` : String(text));
+
+/**
+ * Saves a change to a task through the one door that knows where it lives. A provider task goes to
+ * `provider_task` (`remove` for a delete, `withdraw` for an Undo); any other task to `task_save`,
+ * or `task_delete` for `remove`. `store` is `{ mutate }`; `task` may be null for a new task.
+ */
+export function saveTask(store, task, change = {}) {
+  const id = task?.id ?? change.id;
+  if (task?.provider) return store.mutate('provider_task', { id, ...change });
+  if (change.remove) return store.mutate('task_delete', { id });
+  return store.mutate('task_save', task?.id && change.id === undefined ? { id, ...change } : change);
+}
+
+/** The toast action that takes a provider change back, only while its queued entry is still
+ *  waiting to be sent (`taskProvider.pendingIds`), checked again when it is clicked: a change
+ *  sent meanwhile is left alone. `store` is `{ mutate, snap }`. */
+export function providerUndo(store, task, answer) {
+  const entryId = answer?.entryId;
+  const waiting = () => (store.snap()?.taskProvider?.pendingIds || []).includes(entryId);
+  if (!task?.provider || !entryId || !waiting()) return null;
+  return { label: 'Undo', run: () => (waiting() ? saveTask(store, task, { withdraw: entryId }) : null) };
+}
+
+/** Actions a provider task doesn't have: its owner, notes and the Archive stay with Connect's own tasks. */
+const PROVIDER_FREE = new Set(['task-owner', 'task-notes', 'task-archive', 'task-unarchive']);
+
 /** A value inside a CSS attribute selector's quotes. */
 export const quoted = value => String(value).replace(/["\\]/g, '\\$&');
 /** Below this gap between two neighbours a dropped card gets no order of its own (orders near
@@ -35,7 +62,13 @@ export function createTasksController({
   focus = () => {}, setPref = () => {}, now = () => Date.now(),
 }) {
   const ui = () => state.tasks;
-  const find = id => tasksOf(snap()).find(r => r.id === id);
+  /** A task by its id; a Connect task the provider has taken over is found by its record's key. */
+  const find = id => {
+    const list = tasksOf(snap());
+    return list.find(r => r.id === id) || list.find(r => r.provider && r.data?.key === id);
+  };
+  const store = { mutate, snap };
+  const save = (task, change) => saveTask(store, task, change);
   const me = () => meOf(snap());
   const zone = () => snap().settings.timeZone;
   const sec = () => Math.floor(now() / 1000);
@@ -92,15 +125,32 @@ export function createTasksController({
   const acceptance = (from, to) => (from === 'review' && to !== 'review' ? 'Accepted from review' : null);
 
   /** Moves a task to the end of `status` (the Move to menu, Accept, the drawer, the list). */
+  /** A provider's done task is reopened in the provider, never moved out of Done here. */
+  function doneInProvider(t, to) {
+    if (!t.provider || taskStatus(t) !== 'done' || to === 'done') return false;
+    toast(`“${short(t.data.text)}” is done in ${snap()?.taskProvider?.name || 'your task provider'}. Reopen it there to move it.`, 'info');
+    return true;
+  }
+
   async function move(id, status, { log } = {}) {
     const t = find(id);
     if (!t) throw missing();
     const from = taskStatus(t);
     if (from === status || !COLUMNS.includes(status)) return null;
+    if (doneInProvider(t, status)) return null;
+    if (t.provider) return providerSave(t, { status }, from);
     const data = { id, status, order: endOf(status, id) };
     const why = log || acceptance(from, status);
     if (why) data.log = why;
-    return mutate('task_save', data);
+    return save(t, data);
+  }
+
+  /** A provider task's change; a column move or a completion can be taken back while it waits. */
+  async function providerSave(t, change, from) {
+    const answer = await save(t, change);
+    const undo = from !== undefined && !change.remove ? providerUndo(store, t, answer) : null;
+    if (undo) toast(`${change.status === 'done' ? 'Done' : 'Moved'}: “${short(t.data.text)}”`, 'info', undo);
+    return answer;
   }
 
   /**
@@ -115,6 +165,8 @@ export function createTasksController({
     const t = find(taskId);
     if (!t || !COLUMNS.includes(column) || column === 'review') return null;
     const from = taskStatus(t);
+    if (doneInProvider(t, column)) return null;
+    if (t.provider) return from === column ? null : providerSave(t, { status: column }, from);
     const overdue = late(t, column);
     const cards = shown(column);
     const rest = cards.filter(r => r.id !== taskId);
@@ -138,7 +190,7 @@ export function createTasksController({
       const log = acceptance(from, column);
       if (log) data.log = log;
     }
-    return mutate('task_save', data);
+    return save(t, data);
   }
 
   /** Gives `group` (one column's cards of one kind, as shown) orders one apart, leaving room at
@@ -147,14 +199,15 @@ export function createTasksController({
     const base = Math.floor(taskOrder(group[0]));
     const place = k => base + (k < index ? k : k + 1);
     for (const [k, r] of group.entries()) {
-      if (taskOrder(r) !== place(k)) await mutate('task_save', { id: r.id, order: place(k) });
+      if (!r.provider && taskOrder(r) !== place(k)) await save(r, { id: r.id, order: place(k) });
     }
     return base + index;
   }
 
   async function openDrawer(id) {
-    if (!find(id)) throw missing();
-    Object.assign(ui(), { drawer: id, quickAdd: null });
+    const t = find(id);
+    if (!t) throw missing();
+    Object.assign(ui(), { drawer: t.id, quickAdd: null });
     await render();
     focus('.ws-task-drawer-title');
   }
@@ -172,22 +225,22 @@ export function createTasksController({
     if (!t) throw missing();
     const was = archiveTimes(t);
     const landing = landingAfter(id);
-    const saving = mutate('task_save', { id, archivedAt: sec(), log: 'Archived' });
+    const saving = save(t, { id, archivedAt: sec(), log: 'Archived' });
     focus(landing);
     await saving;
-    toast(`Archived “${short(t.data.text)}”`, 'info', { label: 'Undo', run: () => mutate('task_save', { id, ...was, log: 'Back from the archive' }) });
+    toast(`Archived “${short(t.data.text)}”`, 'info', { label: 'Undo', run: () => save(t, { id, ...was, log: 'Back from the archive' }) });
   }
 
   /** Every card the Done column shows (its filters apply) into the Archive, queued together. */
   async function archiveAll() {
-    const list = shown('done');
+    const list = shown('done').filter(t => !t.provider);
     if (!list.length) return;
     const was = list.map(t => ({ id: t.id, ...archiveTimes(t) }));
     const at = sec();
-    const saving = Promise.all(list.map(t => mutate('task_save', { id: t.id, archivedAt: at, log: 'Archived' })));
+    const saving = Promise.all(list.map(t => save(t, { id: t.id, archivedAt: at, log: 'Archived' })));
     focus('[data-action="tasks-archive"]');
     await saving;
-    toast(`Archived ${plural(list.length, 'done task')}`, 'info', { label: 'Undo', run: () => Promise.all(was.map(w => mutate('task_save', { ...w, log: 'Back from the archive' }))) });
+    toast(`Archived ${plural(list.length, 'done task')}`, 'info', { label: 'Undo', run: () => Promise.all(was.map(w => save(null, { ...w, log: 'Back from the archive' }))) });
   }
 
   /** Back from the Archive to Done; its days towards the Archive start again. */
@@ -196,15 +249,15 @@ export function createTasksController({
     if (!t) throw missing();
     const was = archiveTimes(t);
     const landing = landingAfter(id);
-    const saving = mutate('task_save', { id, archivedAt: null, restoredAt: sec(), log: 'Back from the archive' });
+    const saving = save(t, { id, archivedAt: null, restoredAt: sec(), log: 'Back from the archive' });
     focus(landing);
     await saving;
-    toast(`Back in Done: “${short(t.data.text)}”`, 'success', { label: 'Undo', run: () => mutate('task_save', { id, ...was, log: 'Archived' }) });
+    toast(`Back in Done: “${short(t.data.text)}”`, 'success', { label: 'Undo', run: () => save(t, { id, ...was, log: 'Archived' }) });
   }
 
   /** Deletes every task in the Archive (whatever its search shows), once the person says so. */
   function emptyArchive() {
-    const list = archivedTasks(snap(), now());
+    const list = archivedTasks(snap(), now()).filter(t => !t.provider);
     if (!list.length) return null;
     const n = list.length;
     return confirmModal({
@@ -213,7 +266,7 @@ export function createTasksController({
       confirm: `Delete ${plural(n, 'task')}`,
       variant: 'danger',
       onConfirm: async () => {
-        await Promise.all(list.map(t => mutate('task_delete', { id: t.id })));
+        await Promise.all(list.map(t => save(t, { remove: true })));
         toast(`Deleted ${plural(n, 'archived task')}.`, 'info');
         focus('#tasks-archive-search');
       },
@@ -233,23 +286,25 @@ export function createTasksController({
     if (!t) throw missing();
     const from = taskStatus(t);
     if (el.type === 'checkbox') return move(id, el.checked ? 'done' : from === 'done' ? 'todo' : from);
+    if (t.provider) return providerSave(t, { status: 'done' }, from);
     await move(id, 'done');
     toast(`Done: “${short(t.data.text)}”`, 'success', { label: 'Undo', run: () => move(id, from) });
     return undefined;
   }
 
   /** Delete, and Dismiss of a suggestion (a deleted meeting task's line is remembered natively, so
-   *  notes made again don't suggest it again). */
-  async function remove(id, done = 'Deleted') {
+   *  notes made again don't suggest it again) or of a provider task (`change`: completed there). */
+  async function remove(id, done = 'Deleted', change = { remove: true }) {
     const t = find(id);
     if (!t) throw missing();
     const landing = landingAfter(id);
     if (ui().drawer === id) ui().drawer = null;
-    const deleting = mutate('task_delete', { id });
+    const deleting = save(t, change);
     focus(landing);
     // Undo needs the body native kept, so this toast waits for its answer.
     const result = await deleting;
-    toast(`${done} “${short(t.data.text)}”`, 'info', result?.body ? { label: 'Undo', run: () => mutate('task_save', { ...result.body, id }) } : null);
+    const undo = t.provider ? providerUndo(store, t, result) : result?.body ? { label: 'Undo', run: () => save(null, { ...result.body, id }) } : null;
+    toast(`${done} “${short(t.data.text)}”`, 'info', undo);
   }
 
   async function rename(id, value) {
@@ -259,22 +314,23 @@ export function createTasksController({
     // A blank title is not saved: the next render shows the old one again.
     if (!text) return render();
     if (text === t.data.text) return null;
-    return mutate('task_save', { id, text });
+    return save(t, { id, text });
   }
 
   async function notes(id, value) {
     const t = find(id);
     if (!t) throw missing();
     if (String(value ?? '') === String(t.data.notes ?? '')) return null;
-    return mutate('task_save', { id, notes: value });
+    return save(t, { id, notes: value });
   }
 
   /** Quick add at the foot of a column: stays open for the next task. */
   async function quickAdd(col, { text, owner, due } = {}) {
+    // With the provider's list in use too: saved as Connect's task, then created there.
     const value = String(text ?? '').trim();
     if (!value || !COLUMNS.includes(col) || col === 'review') return null;
     const key = String(owner ?? '').trim();
-    const result = await mutate('task_save', { text: value, owner: key || null, ownerName: nameOf(key), due: due || null, status: col });
+    const result = await save(null, { text: value, owner: key || null, ownerName: nameOf(key), due: due || null, status: col });
     focus('[data-form="task-quick"] textarea');
     return result;
   }
@@ -302,7 +358,7 @@ export function createTasksController({
         const text = String(f.get('text') || '').trim();
         if (!text) throw new Error('Write what needs doing.');
         const owner = String(f.get('owner') || '').trim();
-        const result = await mutate('task_save', {
+        const result = await save(null, {
           text, owner: owner || null, ownerName: nameOf(owner), due: f.get('due') || null, status: f.get('status') || 'todo', meetingId: f.get('meetingId') || null,
         });
         toast('Task added.', 'success', result?.id ? { label: 'Open', run: () => openDrawer(result.id) } : null);
@@ -315,6 +371,8 @@ export function createTasksController({
     const id = el.dataset?.id;
     el.closest?.('details')?.removeAttribute('open');
     const v = ui();
+    // A provider task has no owner, notes or archive here.
+    if (PROVIDER_FREE.has(action) && find(id)?.provider) return undefined;
     switch (action) {
       case 'tasks-view':
         v.view = el.dataset.view === 'list' ? 'list' : 'board';
@@ -350,7 +408,8 @@ export function createTasksController({
         return undefined;
       }
       case 'task-accept-all': return acceptAll();
-      case 'task-dismiss': return remove(id, 'Dismissed');
+      // A provider task's Dismiss completes it at the provider (spec B10), never removes it.
+      case 'task-dismiss': return remove(id, 'Dismissed', find(id)?.provider ? { status: 'dismissed' } : { remove: true });
       case 'task-move': {
         const saving = move(id, el.dataset.col);
         // From a card's menu, focus follows the card to its new column (the drawer keeps its own).
@@ -360,8 +419,8 @@ export function createTasksController({
       }
       case 'task-status': return move(id, el.value);
       case 'task-done': return done(id, el);
-      case 'task-owner': return mutate('task_save', { id, owner: el.value || null, ownerName: nameOf(el.value) });
-      case 'task-due-pick': return mutate('task_save', { id, due: el.dataset.value || null });
+      case 'task-owner': return save(find(id), { id, owner: el.value || null, ownerName: nameOf(el.value) });
+      case 'task-due-pick': return save(find(id), { id, due: el.dataset.value || null });
       case 'task-due': {
         // A typed date is saved when it is left (blur or Enter), once, and only when it changed.
         const t = find(id);
@@ -369,7 +428,7 @@ export function createTasksController({
         // A date typed only in part reads "" (`validity.badInput`): the due date stays.
         if (el.validity?.badInput) return null;
         if ((el.value || null) === (t.data.due || null)) return null;
-        return mutate('task_save', { id, due: el.value || null });
+        return save(t, { id, due: el.value || null });
       }
       case 'task-title': return rename(id, el.value);
       case 'task-notes': return notes(id, el.value);
@@ -424,14 +483,18 @@ export function createTasksController({
 }
 
 /**
- * Drag and drop on the board, over HTML5 drag events on `doc`: the column a card is over lights
- * up and a line shows where it would land; a drop saves through `ctl.onDrop`. `dragging(on)` says
- * when a drag starts and ends (app.js holds re-renders meanwhile); `fail` shows a failed save.
+ * Drag and drop on the board, over pointer events on `doc` (`trackPress`): the column a card is
+ * over lights up and a line shows where it would land; a release saves through `ctl.onDrop`.
+ * Not HTML5 drag events: on macOS the window's file-drop handler takes every drag before the
+ * page sees it, so a dragged card never got its drop. `dragging(on)` says when a drag starts and
+ * ends (app.js holds re-renders meanwhile); `fail` shows a failed save.
  */
 export function attachBoardDrag(doc, ctl, { dragging = () => {}, fail = () => {} } = {}) {
   let dragId = null;
+  let dragged = null;
   let marker = null;
   const zoneOf = target => target?.closest?.('.ws-task-board [data-drop]') || null;
+  const zoneAt = (x, y) => zoneOf(doc.elementFromPoint?.(x, y));
   const before = (zone, y) => [...zone.querySelectorAll('[data-task]:not(.ws-dragging)')]
     .find(card => { const r = card.getBoundingClientRect(); return y < r.top + r.height / 2; }) || null;
   const clear = () => {
@@ -439,50 +502,53 @@ export function attachBoardDrag(doc, ctl, { dragging = () => {}, fail = () => {}
     marker?.remove();
   };
   const end = () => {
-    doc.querySelectorAll('.ws-task.ws-dragging').forEach(card => card.classList.remove('ws-dragging'));
+    dragged?.classList.remove('ws-dragging');
+    dragged = null;
     clear();
     if (dragId) {
       dragId = null;
       dragging(false);
     }
   };
-  doc.addEventListener('dragstart', ev => {
-    const card = ev.target.closest?.('.ws-task-board [data-task]');
-    if (!card) return;
-    dragId = card.dataset.task;
-    dragging(true);
-    ev.dataTransfer.effectAllowed = 'move';
-    ev.dataTransfer.setData('text/plain', dragId);
-    requestAnimationFrame(() => card.classList.add('ws-dragging'));
-  });
-  doc.addEventListener('dragover', ev => {
-    if (!dragId) return;
-    const zone = zoneOf(ev.target);
-    if (!zone) {
-      clear();
-      return;
-    }
-    ev.preventDefault();
-    ev.dataTransfer.dropEffect = 'move';
+  const over = (x, y) => {
+    const zone = zoneAt(x, y);
+    if (!zone) return clear();
     const col = zone.closest('.ws-task-col');
-    doc.querySelectorAll('.ws-task-col.ws-drop-on').forEach(x => { if (x !== col) x.classList.remove('ws-drop-on'); });
-    col.classList.add('ws-drop-on');
+    doc.querySelectorAll('.ws-task-col.ws-drop-on').forEach(c => { if (c !== col) c.classList.remove('ws-drop-on'); });
+    col?.classList.add('ws-drop-on');
+    // A provider's card changes column only: no line where it would land.
+    if (dragged?.hasAttribute?.('data-provider')) return marker?.remove();
     if (!marker) {
       marker = doc.createElement('div');
       marker.className = 'ws-task-insert';
       marker.setAttribute('aria-hidden', 'true');
     }
-    const anchor = before(zone, ev.clientY) || zone.querySelector(':scope > .ws-task-col-empty, :scope > .ws-task-quick');
+    const anchor = before(zone, y) || zone.querySelector(':scope > .ws-task-col-empty, :scope > .ws-task-quick');
     if (marker.parentNode !== zone || marker.nextSibling !== anchor) zone.insertBefore(marker, anchor);
+  };
+  doc.addEventListener('pointerdown', ev => {
+    const card = ev.target?.closest?.('.ws-task-board [data-task]');
+    // The card's own controls (its menu, the tick, the quick buttons) keep their clicks.
+    if (!card || ev.target.closest('.ws-task-tools, .ws-task-actions, input, textarea, select, details')) return;
+    trackPress(ev, {
+      cursor: 'move',
+      onStart: () => {
+        if (!card.isConnected) return false;
+        dragId = card.dataset.task;
+        dragged = card;
+        dragging(true);
+        card.classList.add('ws-dragging');
+        return true;
+      },
+      onMove: at => over(at.clientX, at.clientY),
+      onEnd: at => {
+        const id = dragId;
+        const zone = zoneAt(at.clientX, at.clientY);
+        const target = zone && before(zone, at.clientY);
+        end();
+        if (id && zone) ctl.onDrop(id, zone.dataset.drop, target?.dataset.task || null).catch(fail);
+      },
+      onCancel: end,
+    });
   });
-  doc.addEventListener('drop', ev => {
-    const zone = dragId && zoneOf(ev.target);
-    if (!zone) return;
-    ev.preventDefault();
-    const id = dragId;
-    const card = before(zone, ev.clientY);
-    end();
-    ctl.onDrop(id, zone.dataset.drop, card?.dataset.task || null).catch(fail);
-  });
-  doc.addEventListener('dragend', end);
 }

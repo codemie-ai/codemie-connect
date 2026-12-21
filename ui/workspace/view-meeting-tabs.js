@@ -8,7 +8,7 @@ import { icon } from './icons.js';
 import { avatar, badge, button, card, emptyState, toggle } from './ui.js';
 import { agoLabel, durationLabel, formatTime } from './format.js';
 import { renderMarkdown } from './markdown.js';
-import { columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, quickDates, taskStatus } from './tasks-model.js';
+import { columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, providerInUse, quickDates, taskStatus } from './tasks-model.js';
 import { meetingErrors, meetingTasks, peopleOf, resolveKnowledgeTarget, resolveTemplate, ruleText, tabsOf, templatesOf } from './meetings-model.js';
 import { THIS_COMPUTER } from './platform.js';
 import { linesBox, rowEstimate } from './transcript-window.js';
@@ -649,6 +649,7 @@ export function tasksTab(p, mc, { alone = false } = {}) {
   const tasks = [...mc.tasks].sort((a, b) => order(a) - order(b) || (Number(a.data.line) || 0) - (Number(b.data.line) || 0));
   const review = mc.review.length;
   const me = meOf(p.s);
+  const provider = providerInUse(p.s);
   // A recorded meeting: where each task was found, and where it was heard again.
   const rec = mc.rec?.parts.length ? mc.rec : null;
   const quote = t => {
@@ -668,7 +669,16 @@ export function tasksTab(p, mc, { alone = false } = {}) {
     const goto = mc.rec ? ` data-src="${src === 'combined' ? 'best' : e(src)}"` : '';
     return `<button type="button" class="ws-mtg-quote" data-action="meeting-goto-line" data-id="${e(m.id)}" data-line="${e(line)}"${goto} title="Show in the transcript">${icon('quote')}<span>${first ? `${e(first)}: ` : ''}“${e(short)}”</span>${at ? `<em>${e(at)}</em>` : ''}</button>`;
   };
+  // A task provider's task: what it says, nothing to change here (changes come with sync).
+  const providerRow = t => {
+    const info = dueInfo(t.data.due || '', p.now, p.zone);
+    return `<div class="ws-mtg-trow ws-mtg-trow-provider">
+      <span class="ws-mtg-trow-title">${e(t.data.text)}</span>
+      <div class="ws-mtg-trow-meta"><span class="ws-mtg-chip ws-mtg-chip-owner" title="Owner">${e(ownerOf(t, me).name)}</span>${info ? `<span class="ws-mtg-chip ws-mtg-chip-due ws-due-${info.tone}" title="${e(info.title)}">${icon('calendar')}<span>${e(info.text)}</span></span>` : ''}</div>
+    </div>`;
+  };
   const row = t => {
+    if (t.provider) return providerRow(t);
     const status = taskStatus(t);
     const isReview = status === 'review';
     const done = status === 'done';
@@ -691,9 +701,9 @@ export function tasksTab(p, mc, { alone = false } = {}) {
   const heading = review ? `<h3>${review} to review</h3>${board ? `<small>· ${board} on the board</small>` : ''}` : `<h3>${mc.tasks.length ? plural(mc.tasks.length, 'task') : 'Tasks'}</h3>`;
   return `<section class="ws-mtg-tasks${alone ? ' ws-mtg-tasks-alone' : ''}">
     <header class="ws-mtg-tasks-head">${heading}<span class="ws-spacer"></span>${review > 1 ? button(`Accept all ${review}`, { action: 'meeting-tasks-accept', iconName: 'check', size: 'sm', attrs: { 'data-id': m.id } }) : ''}${button('Open board', { action: 'meeting-board', variant: 'ghost', size: 'sm', iconRight: 'arrow', attrs: { 'data-id': m.id } })}</header>
-    ${review ? '<p class="ws-mtg-tasks-hint">Found in the notes. Check the owner and the date, then accept.</p>' : ''}
+    ${review ? '<p class="ws-mtg-tasks-hint">Found in the notes. Check the owner and the date, then accept.</p>' : ''}${provider ? '<p class="ws-mtg-tasks-hint">Changes to these tasks come with sync.</p>' : ''}
     <div class="ws-mtg-tasks-body">${rec ? matchedLine(tasks) : ''}${tasks.length ? `<div class="ws-mtg-trows">${tasks.map(row).join('')}</div>` : empty}
-      <form class="ws-mtg-add-task" data-form="meeting-task" data-id="${e(m.id)}">${icon('plus')}<input class="ws-input" name="text" maxlength="2000" placeholder="Add a task from this meeting…" aria-label="New task from this meeting" autocomplete="off">${selectBox('name="owner" aria-label="Owner of the new task"', `${option(mine, 'Me', true)}${people.map(x => option(x.address, x.name, false)).join('')}${option('', 'Nobody yet', false)}`)}${button('Add', { type: 'submit' })}</form>
+      ${provider ? '' : `<form class="ws-mtg-add-task" data-form="meeting-task" data-id="${e(m.id)}">${icon('plus')}<input class="ws-input" name="text" maxlength="2000" placeholder="Add a task from this meeting…" aria-label="New task from this meeting" autocomplete="off">${selectBox('name="owner" aria-label="Owner of the new task"', `${option(mine, 'Me', true)}${people.map(x => option(x.address, x.name, false)).join('')}${option('', 'Nobody yet', false)}`)}${button('Add', { type: 'submit' })}</form>`}
     </div>
   </section>`;
 }

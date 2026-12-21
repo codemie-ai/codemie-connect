@@ -5,7 +5,7 @@
 // escaped; the live editors are in settings-meetings-editors.js.
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
-import { badge, button, card, checkbox, emptyState, field, select, settingRow, spinner, textInput, toggle } from './ui.js';
+import { badge, button, card, checkbox, emptyState, field, radio, select, settingRow, spinner, textInput, toggle } from './ui.js';
 import { zonedParts } from './format.js';
 import { COLUMNS, COLUMN_NAMES, columnName } from './tasks-model.js';
 import { RULE_FIELDS, meetingItems, ruleMatches, ruleText, templatesOf, transcriptsAllowed, firstRule } from './meetings-model.js';
@@ -363,6 +363,43 @@ function glossaryPanel(s, { v }) {
 
 const COLUMN_TONE = { review: 'purple', todo: 'muted', doing: 'blue', waiting: 'amber', done: 'green' };
 
+/** Native sends the token sentence already escaped; read it back to text so it is escaped once. */
+const unescapeOnce = t => String(t).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&amp;/g, '&');
+
+/** The provider section: which list Today and Tasks use, and whether the provider was read. */
+function providerSection(s) {
+  const p = s.taskProvider;
+  if (!p) return '';
+  const own = (s.settings.meetings || {}).taskList === 'connect' ? 'connect' : 'provider';
+  const choice = (value, label) => radio({ name: 'taskList', value, checked: own === value, label, attrs: { 'data-change': 'meetings-settings-set', 'data-key': 'taskList' } });
+  // With Connect's own list chosen no read runs, so there is nothing to report. A failed push
+  // after a good read (token, offline, slowed) leaves the list read and in use.
+  const listed = p.state === 'read' || (['token', 'offline', 'slowed'].includes(p.state) && p.inUse);
+  let status = '';
+  if (own === 'provider' && listed && p.readAt) {
+    const at = zonedParts(p.readAt < 1e12 ? p.readAt * 1000 : p.readAt, s.settings.timeZone);
+    status = `Read at ${pad(at.hour)}:${pad(at.minute)}`;
+  } else if (own === 'provider' && listed) status = 'Read';
+  else if (own === 'provider' && p.state === 'pending') status = 'Connect hasn’t read your provider’s tasks yet. Connect’s own list shows meanwhile.';
+  else if (own === 'provider') status = 'Connect couldn’t read your provider’s tasks. Connect’s own list shows meanwhile.';
+  const lines = [];
+  if (own === 'provider') {
+    if (p.state === 'token' && p.syncMessage) lines.push(e(unescapeOnce(p.syncMessage)));
+    if (p.state === 'offline') lines.push('Offline. Changes wait until Connect is back online.');
+    if (p.state === 'slowed') {
+      const at = p.retryAt ? zonedParts(p.retryAt < 1e12 ? p.retryAt * 1000 : p.retryAt, s.settings.timeZone) : null;
+      lines.push(`Slowed by ${e(p.name || p.plugin)}${at ? `. Next try at ${pad(at.hour)}:${pad(at.minute)}` : ''}.`);
+    }
+    if (p.pending > 0) lines.push(`${p.pending} ${p.pending === 1 ? 'change' : 'changes'} waiting to be sent`);
+    if (p.refused?.text) lines.push(`${e(p.name || p.plugin)} didn't accept a change to '${e(p.refused.text)}'`);
+    if (p.skipped?.text) lines.push(`Connect stopped trying to send a change to '${e(p.skipped.text)}' to ${e(p.name || p.plugin)}`);
+  }
+  return card({
+    title: 'Task list', iconName: 'board',
+    body: `<div class="ws-task-list-choice" role="radiogroup" aria-label="Task list">${choice('provider', p.name || p.plugin)}${choice('connect', 'Connect’s own list')}</div>${status ? `<small class="ws-field-hint ws-task-list-hint">${e(status)}</small>` : ''}${lines.map(l => `<small class="ws-field-hint ws-task-list-hint">${l}</small>`).join('')}`,
+  });
+}
+
 function tasksPanel(s, { v }) {
   const m = s.settings.meetings || {};
   const review = columnName('review', s.settings);
@@ -381,7 +418,7 @@ function tasksPanel(s, { v }) {
       ${row(v, 'doneDays', { title: 'Archive done tasks after', text: 'They move to the Archive on the Tasks page and stay in the meeting’s tasks.json.', control: choose('doneDays', [[7, '7 days'], [14, '14 days'], [30, '30 days']], m.doneDays ?? 14, 'Archive done tasks after', x => `${x} days`) })}
       ${row(v, 'remind', { title: 'Remind me about tasks due today', text: 'A desktop notification at 09:00 with what you owe today.', control: set('remind', m.remind !== false, 'Remind me about tasks due today') })}`,
   });
-  return fromNotes + board;
+  return providerSection(s) + fromNotes + board;
 }
 
 // ---------------------------------------------------------------- Recording (spec §10)

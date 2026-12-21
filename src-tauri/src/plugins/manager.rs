@@ -130,6 +130,31 @@ impl crate::workspace::plugin_data::PluginCaller for ManagerCaller {
             .unwrap_or_default()
     }
 
+    fn task_provider(&self) -> Option<(String, Vec<String>)> {
+        self.0.upgrade()?.services.task_provider()
+    }
+
+    fn plugin_name(&self, plugin: &str) -> Option<String> {
+        let manager = self.0.upgrade()?;
+        let reg = Registry::load(&manager.paths).ok()?;
+        let p = reg.installed.get(plugin)?;
+        super::install::installed_manifest(&manager.paths, plugin, p).map(|m| m.name)
+    }
+
+    fn ask_tasks(
+        &self,
+        plugin: &str,
+        op: &str,
+        args: Value,
+        deadline: Instant,
+    ) -> BoxFuture<'static, Result<Value, AskError>> {
+        let Some(manager) = self.0.upgrade() else {
+            return Box::pin(async { Err(AskError::NotLoaded) });
+        };
+        let (plugin, op) = (plugin.to_string(), op.to_string());
+        Box::pin(async move { manager.ask_tasks(&plugin, &op, args, deadline).await })
+    }
+
     fn list_playbooks(
         &self,
         plugin: &str,
@@ -450,6 +475,29 @@ impl PluginManager {
             .ask_by(plugin, &provider, ask, deadline)
             .await
             .map_err(ask_error)
+    }
+
+    /// Asks `plugin`'s task provider for `tasks:{op}` by `deadline` (`PluginCaller::ask_tasks`).
+    /// Never waits for a reload: a plugin not loaded, or any reload pending, is `NotLoaded`.
+    pub(crate) async fn ask_tasks(
+        &self,
+        plugin: &str,
+        op: &str,
+        args: Value,
+        deadline: Instant,
+    ) -> Result<Value, AskError> {
+        if self.reloads_pending() > 0 || !lock(&self.loaded).contains_key(plugin) {
+            return Err(AskError::NotLoaded);
+        }
+        self.host
+            .ask_by(plugin, &format!("tasks:{op}"), args, deadline)
+            .await
+            .map_err(|e| match e.code {
+                // The host's own `not_found` (stopped, or nothing provides the op) is not the
+                // plugin's `not_found:`; it reads as a plugin not loaded.
+                ErrorCode::NotFound => AskError::NotLoaded,
+                _ => ask_error(e),
+            })
     }
 
     /// The plugin's `playbooks()` listing by `deadline`, validated; nothing is cached here
@@ -1095,10 +1143,17 @@ mod tests {
             }
             std::fs::write(dir.join("echo-plugin.json"), m.to_string()).unwrap();
             std::fs::write(dir.join("main.js"), main).unwrap();
-            let agreed: Vec<String> = m["uses"]
+            let mut agreed: Vec<String> = m["uses"]
                 .as_object()
                 .map(|u| u.keys().cloned().collect())
                 .unwrap_or_default();
+            // Installed as Settings does: the whole sheet agreed, the tasks role's line too.
+            if m["provides"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|r| r == "tasks"))
+            {
+                agreed.push(crate::plugins::capabilities::TASKS_KEY.into());
+            }
             Registry::update(paths, |r| {
                 r.installed.insert(
                     id.to_string(),
@@ -1139,6 +1194,117 @@ mod tests {
           ctx.inbox.set('hello', { title: 'Hello from v1' })
         }
     "#;
+
+    /// A plugin installed before Connect judged it at load is judged again: one needing a
+    /// feature Connect lacks gets the install sentence and nothing registered.
+    #[tokio::test]
+    async fn a_plugin_needing_a_feature_connect_lacks_is_not_run() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install(
+            "needy",
+            "1.0.0",
+            json!({"requires": ["sessions"]}),
+            PING,
+            true,
+        );
+        s.manager.reload().await;
+        assert!(s.manager.loaded().is_empty());
+        assert_eq!(
+            s.manager.problems()["needy"],
+            "It needs sessions, which Connect doesn't have."
+        );
+        assert!(s.manager.services().granted("needy").is_err());
+    }
+
+    /// A task provider loads, and its operations make it Connect's task provider (AC1).
+    #[tokio::test]
+    async fn a_task_provider_plugin_loads_and_is_the_provider() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install(
+            "todo",
+            "1.0.0",
+            json!({"requires": ["tasks_provider"], "provides": ["tasks"]}),
+            "export function apply(ctx) { ctx.tasks.provide({ list() { return [] }, status() { return {} } }) }",
+            true,
+        );
+        s.manager.reload().await;
+        assert_eq!(s.manager.loaded(), ["todo"]);
+        assert!(
+            s.manager.problems().is_empty(),
+            "{:?}",
+            s.manager.problems()
+        );
+        assert_eq!(
+            s.manager.services().task_provider(),
+            Some(("todo".into(), vec!["status".into(), "list".into()]))
+        );
+    }
+
+    /// The caller finds the task provider and asks its `list`; an unloaded plugin is `NotLoaded`;
+    /// a provider with no `list` isn't offered.
+    #[tokio::test]
+    async fn ask_tasks_reaches_the_list_provider() {
+        use crate::workspace::plugin_data::PluginCaller;
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install(
+            "todo",
+            "1.0.0",
+            json!({"requires": ["tasks_provider"], "provides": ["tasks"]}),
+            "export function apply(ctx) { ctx.tasks.provide({ list() { return [1] } }) }",
+            true,
+        );
+        s.manager.reload().await;
+        let c = caller(&s);
+        assert_eq!(
+            c.task_provider(),
+            Some(("todo".into(), vec!["list".into()]))
+        );
+        assert_eq!(
+            c.ask_tasks("todo", "list", json!({}), soon(10_000)).await,
+            Ok(json!([1]))
+        );
+        assert_eq!(
+            c.ask_tasks("nope", "list", json!({}), soon(10_000)).await,
+            Err(AskError::NotLoaded)
+        );
+        s.manager.reloads.send_modify(|n| *n += 1);
+        assert_eq!(
+            c.ask_tasks("todo", "list", json!({}), soon(10_000)).await,
+            Err(AskError::NotLoaded)
+        );
+        s.manager.reloads.send_modify(|n| *n -= 1);
+
+        s.install(
+            "nolist",
+            "1.0.0",
+            json!({"requires": ["tasks_provider"], "provides": ["tasks"]}),
+            "export function apply(ctx) { ctx.tasks.provide({ status() { return {} } }) }",
+            true,
+        );
+        s.set_enabled("todo", false);
+        s.manager.reload().await;
+        assert_eq!(c.task_provider(), None);
+    }
+
+    /// A host `not_found` (nothing provides the op) is `NotLoaded`, not an error string.
+    #[tokio::test]
+    async fn ask_tasks_host_not_found_is_not_loaded() {
+        use crate::workspace::plugin_data::PluginCaller;
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install(
+            "todo",
+            "1.0.0",
+            json!({"requires": ["tasks_provider"], "provides": ["tasks"]}),
+            "export function apply(ctx) { ctx.tasks.provide({ list() { return [1] } }) }",
+            true,
+        );
+        s.manager.reload().await;
+        let c = caller(&s);
+        assert_eq!(
+            c.ask_tasks("todo", "update", json!({}), soon(10_000)).await,
+            Err(AskError::NotLoaded)
+        );
+    }
 
     #[tokio::test]
     async fn manager_loads_enabled_and_reloads_on_change() {
@@ -2000,6 +2166,17 @@ mod tests {
     }
 
     use crate::workspace::plugin_data::PluginCaller;
+
+    #[test]
+    fn plugin_name_is_the_manifests() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let mut m = reply_manifest();
+        m["name"] = json!("Styler");
+        s.install("styler", "1.0.0", m, REPLY, true);
+        let c = caller(&s);
+        assert_eq!(c.plugin_name("styler").as_deref(), Some("Styler"));
+        assert_eq!(c.plugin_name("nope"), None);
+    }
 
     #[tokio::test]
     async fn not_loaded_or_reload_pending_answers_at_once() {

@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "branch": "worktree-todoist-provider-read",
+  "head": "b52e7e07c51debfc43922f33b2de4c12305aab50",
+  "runner": "custom",
+  "started_at": "2026-12-17T20:16:41Z",
+  "completed_at": "2026-12-17T20:20:52Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2000,
+      "command": "make fmt-check",
+      "exit_code": 0,
+      "notes": "ran with $HOME/.cargo/bin prepended to PATH (command unchanged)"
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6000,
+      "command": "make lint",
+      "exit_code": 0,
+      "notes": "clippy -D warnings clean; tracked files unchanged"
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 82000,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "JS: 1569 tests, 1565 pass, 0 fail, 4 skipped (CONNECT_ECHO_PLUGINS_DIR unset, per guide Skip-if). Rust --lib: 1813 passed, 5 failed (commands::runner::tests x4, updates::tests::a_panicking_round_ends_and_the_schedule_goes_on) - same 5 as the previous run at 9629e981; neither src/commands/runner.rs nor src/updates/mod.rs is in the diff; previous run found runner tests fail in the agent sandbox and updates test is a timing flake. cargo stopped after --lib, so src-tauri/tests integration targets and doctests did not run."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 145000,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Skip-if did not hold (tests not green, UI views changed); 'Done. All assertions passed.'; covers CI tauri build + check-speech-bundle.sh"
+    },
+    {
+      "id": "ci-secrets-detection",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml (gitleaks)",
+      "notes": "gitleaks/trufflehog not installed locally; install gitleaks and run 'gitleaks detect --redact' to check locally. Still owed to CI."
+    },
+    {
+      "id": "ci-pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": "shared commit-lint workflow on PR title",
+      "notes": "no PR exists yet; branch commit subjects follow type(scope): form. Still owed to CI."
+    },
+    {
+      "id": "ci-codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "github/codeql-action over .github/workflows",
+      "notes": "needs GitHub CodeQL; scope is .github/workflows, which the diff does not touch"
+    },
+    {
+      "id": "ci-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": "Lint & Tests (Windows): clippy, npm test, cargo test, build-installer.ps1",
+      "notes": "needs a Windows runner; macOS equivalents ran above. Still owed to CI."
+    }
+  ],
+  "failures": {
+    "test": "test updates::tests::own_cli_is_never_installed_by_the_schedule ... ok\ntest workspace::voice::layers::tests::voice_layer_ops_do_not_block_the_runtime ... ok\ntest updates::tests::the_cli_install_holds_its_own_flag_and_waits_for_connects_update ... ok\ntest updates::tests::checks_asked_for_during_a_check_run_once_after_it ... ok\ntest workspace::voice::playbooks::tests::playbooks_listing_deadline_does_not_delay_gather ... ok\ntest updates::tests::offline_check_backs_off_and_says_when ... ok\ntest updates::tests::new_versions_are_told_once_and_only_when_someone_was_told ... ok\ntest updates::tests::quiet_hours_and_focus_hold_the_notice_until_they_end ... ok\ntest updates::tests::notifies_once_per_version ... ok\n\nfailures:\n\n---- commands::runner::tests::capture_kills_the_process_group_at_the_limit stdout ----\n\nthread 'commands::runner::tests::capture_kills_the_process_group_at_the_limit' (102200553) panicked at src/commands/runner.rs:396:14:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last stdout ----\n\nthread 'commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last' (102201497) panicked at src/commands/runner.rs:445:9:\n[(\"CodeMie didn't answer within 1 minutes.\", \"stderr\")]\n\n---- commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe' (102200537) panicked at src/commands/runner.rs:478:9:\nwaited for the descendant\n\n---- commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe' (102201448) panicked at src/commands/runner.rs:508:9:\nwaited for the descendant\n\n---- updates::tests::a_panicking_round_ends_and_the_schedule_goes_on stdout ----\n\nthread 'updates::tests::a_panicking_round_ends_and_the_schedule_goes_on' (102216028) panicked at src/updates/mod.rs:1495:18:\nthe waiter got an answer: Elapsed(())\n\n\nfailures:\n    commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::capture_kills_the_process_group_at_the_limit\n    commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last\n    updates::tests::a_panicking_round_ends_and_the_schedule_goes_on\n\ntest result: FAILED. 1813 passed; 5 failed; 20 ignored; 0 measured; 0 filtered out; finished in 50.59s\n\nerror: test failed, to rerun pass `--lib`\nmake: *** [test-rust] Error 101\n"
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "branch": "worktree-todoist-provider-sync",
+  "head": "9ad627be26489fb7dea9add107f7dcdc968b8109",
+  "runner": "custom",
+  "started_at": "2026-12-17T22:22:53Z",
+  "completed_at": "2026-12-17T22:27:44Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2000,
+      "command": "make fmt-check",
+      "exit_code": 0,
+      "notes": "cargo is not on the agent shell PATH (first attempt exit 2: 'cargo: command not found'); rerun with ~/.cargo/bin prepended to PATH, command unchanged. Also covers CI step 'Check Rust formatting'."
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "make lint",
+      "exit_code": 0,
+      "notes": "Covers CI step 'Lint Rust (clippy)'."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 65000,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "JS: 1570 pass, 0 fail, 4 skipped (knowledge.css skipped: CONNECT_ECHO_PLUGINS_DIR unset). Rust lib: 1862 passed, 4 failed: commands::runner::tests::{capture_kills_the_process_group_at_the_limit, stream_does_not_wait_for_a_descendant_holding_the_pipe, stream_timeout_kills_the_group_and_sends_the_sentence_last}, updates::tests::a_panicking_round_ends_and_the_schedule_goes_on. None of these files (src/commands, src/updates) are in the diff. Isolated rerun: the two runner tests capture_kills_... and stream_timeout_... fail again (pid file NotFound / process-group kill), the other two pass, so the runner failures look environmental (sandboxed shell, real /bin/zsh -lc process groups) and the updates one load-sensitive; not confirmed outside the sandbox. Later test targets (src-tauri/tests/*) did not run because cargo stopped at the lib target."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 175000,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Skip if (logic-only change already verified by tests) did not hold because the test gate failed, so build ran. 'Done. All assertions passed.' Covers CI steps stage-speech, tauri build, check-speech-bundle."
+    },
+    {
+      "id": "ui",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "",
+      "notes": "UI surface changed (ui/workspace/*.js) but no configured UI test script in the guide; end-to-end proof belongs to feature-verification. (Makefile has test-ui / npm run test:ui, not a guide gate.)"
+    },
+    {
+      "id": "secrets",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml (GitHub Actions)",
+      "notes": "CI job 'Security' uses a remote reusable workflow; gitleaks/trufflehog not installed locally. To run locally: install gitleaks and run 'gitleaks detect --redact'. Only CI can settle this check."
+    },
+    {
+      "id": "windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CI job test-windows (build-installer.ps1)",
+      "notes": "Needs a Windows runner; not reachable from macOS."
+    },
+    {
+      "id": "pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "command": "PR Checks workflow (shared commit-lint)",
+      "notes": "Runs against the PR title; no PR exists in this run."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CodeQL workflow",
+      "notes": "Scans GitHub Actions workflows only via GitHub CodeQL; no workflow files changed."
+    }
+  ],
+  "failures": {
+    "test": "test workspace::voice::render::tests::answer_text_cannot_close_voice_or_facts ... ok\ntest workspace::voice::layers::tests::updated_plugin_entry_stays_on ... ok\ntest workspace::voice::playbooks::tests::playbooks_filters_off_and_private_layers_and_caps_50 ... ok\ntest workspace::voice::playbooks::tests::contract_fixtures_match_the_real_playbooks ... ok\ntest workspace::voice::playbooks::tests::playbooks_open_refreshes_stale_cache_and_reload_forgets ... ok\ntest workspace::voice::playbooks::tests::playbooks_serves_fresh_cache_without_plugin_call ... ok\ntest updates::tests::a_switch_that_waits_is_retried_at_each_tick_without_a_new_check ... ok\ntest updates::tests::checks_asked_for_during_a_check_run_once_after_it ... ok\ntest updates::tests::the_cli_install_holds_its_own_flag_and_waits_for_connects_update ... ok\ntest workspace::voice::layers::tests::voice_layer_ops_do_not_block_the_runtime ... ok\ntest workspace::voice::playbooks::tests::playbooks_listing_deadline_does_not_delay_gather ... ok\ntest updates::tests::offline_check_backs_off_and_says_when ... ok\ntest updates::tests::new_versions_are_told_once_and_only_when_someone_was_told ... ok\ntest updates::tests::quiet_hours_and_focus_hold_the_notice_until_they_end ... ok\ntest updates::tests::notifies_once_per_version ... ok\n\nfailures:\n\n---- commands::runner::tests::capture_kills_the_process_group_at_the_limit stdout ----\n\nthread 'commands::runner::tests::capture_kills_the_process_group_at_the_limit' (103230527) panicked at src/commands/runner.rs:396:14:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last stdout ----\n\nthread 'commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last' (103232026) panicked at src/commands/runner.rs:445:9:\n[(\"CodeMie didn't answer within 1 minutes.\", \"stderr\")]\n\n---- commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe' (103231430) panicked at src/commands/runner.rs:508:9:\nwaited for the descendant\n\n---- updates::tests::a_panicking_round_ends_and_the_schedule_goes_on stdout ----\n\nthread 'updates::tests::a_panicking_round_ends_and_the_schedule_goes_on' (103246009) panicked at src/updates/mod.rs:1495:18:\nthe waiter got an answer: Elapsed(())\n\n\nfailures:\n    commands::runner::tests::capture_kills_the_process_group_at_the_limit\n    commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last\n    updates::tests::a_panicking_round_ends_and_the_schedule_goes_on\n\ntest result: FAILED. 1862 passed; 4 failed; 20 ignored; 0 measured; 0 filtered out; finished in 49.64s\n\nerror: test failed, to rerun pass `--lib`\nmake: *** [test-rust] Error 101\n"
+  }
+}

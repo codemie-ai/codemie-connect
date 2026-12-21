@@ -14,6 +14,7 @@ import {
 } from './selectors.js';
 import { draftRequest, defaultOptions } from './draft-state.js';
 import { summaryOffered } from './summary-state.js';
+import { tasksOf } from './tasks-model.js';
 import { todayModel } from './view-today.js';
 import { TEMPLATES, toAutomation, draftFromAutomation, automationResultsCard } from './view-automations.js';
 import { shouldAutoOpen, attention } from './codemie/model.js';
@@ -81,7 +82,7 @@ export function counts(s, { hidden = new Set(), nowMs = Date.now(), updates = 0 
     critical: attentionRows.filter(x => x.data.lane === 'critical').length,
     todayEvents: { timed: m.today.timed.length, allDay: m.today.allDay.length, remaining: m.remaining.length },
     automations: { total: automations.length, on: automations.filter(a => a.data.enabled !== false).length },
-    commitments: records(s, 'commitment').length,
+    commitments: tasksOf(s).length,
     notes: records(s, 'note').length,
     todayCards: active(s)?.layout?.length ?? 0,
     connection: c ? { status: c.status, capabilities: (c.enabled || []).slice().sort(), lastSync: c.lastSync ?? null, syncError: !!c.syncError } : null,

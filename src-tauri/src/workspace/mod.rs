@@ -30,6 +30,8 @@ pub(crate) mod reply_context;
 pub mod repository;
 pub mod schedules;
 mod slots;
+mod task_provider;
+mod task_sync;
 pub(crate) mod tasks;
 mod today;
 pub mod twin;
@@ -203,6 +205,8 @@ pub struct Core {
     menu_bar_dirty: AtomicBool,
     /// What the tray shows now; `None` until the first recount.
     menu_bar_shown: Mutex<Option<menu_bar::Display>>,
+    /// The task provider's open tasks, held in memory only (`task_provider`).
+    task_provider: Mutex<task_provider::ProviderList>,
 }
 
 /// What `Core` keeps for the meeting recorder (`crate::recording`), which has `Core` as its sink:
@@ -584,10 +588,12 @@ impl Core {
             menu_bar: Mutex::new({
                 let mut sources = menu_bar::Sources::default();
                 sources.register(menu_bar::INBOX, "Inbox: needs you");
+                sources.register(menu_bar::TASKS, "Tasks due or overdue");
                 sources
             }),
             menu_bar_dirty: AtomicBool::new(true),
             menu_bar_shown: Default::default(),
+            task_provider: Default::default(),
         });
         if let Some(app) = &core.app {
             core.meeting_popup
@@ -1123,6 +1129,7 @@ impl Core {
             *last_sync = now();
             let _ = self.queue_sync();
         }
+        self.maybe_read_provider(*ticks);
         if self.menu_bar_dirty.swap(false, Ordering::SeqCst) || ticks.is_multiple_of(30) {
             if let Err(e) = self.recount_menu_bar() {
                 eprintln!("menu bar: recount failed: {}", e.message);
@@ -1416,6 +1423,7 @@ impl Core {
             snapshot.note_templates = meetings::templates::all(&snapshot.records);
             snapshot.features = self.features().into_iter().collect();
             snapshot.recorder = self.recorder_state();
+            snapshot.task_provider = self.provider_view();
             return Ok(
                 json!({"snapshot":snapshot,"scope":scope,"authPending":self.auth_attempt.lock().await.is_some(),"authError":self.auth_error.lock().await.clone()}),
             );
@@ -1721,6 +1729,7 @@ impl Core {
                     .get("root")
                     .and_then(|_| self.texts_root());
                 self.update_settings(&req.data)?;
+                self.provider_settings_saved(&req.data);
                 match self.carry_texts(root) {
                     Some(texts) => json!({"saved": true, "texts": texts}),
                     None => json!({"saved":true}),
@@ -1737,6 +1746,7 @@ impl Core {
                     return Err(WorkspaceError::new("validation", "Unsupported local item."));
                 }
                 if kind == tasks::KIND {
+                    self.refuse_provider_id(&req.data)?;
                     // A commitment is a task: the change is merged into it, so its status,
                     // history and meeting fields stay, and its meeting's tasks.json follows.
                     let mut data = req.data.clone();
@@ -1781,6 +1791,7 @@ impl Core {
                 }
                 let rid = required(&req.data, "id", 200)?;
                 if kind == tasks::KIND {
+                    self.refuse_provider_id(&req.data)?;
                     // Its meeting's tasks.json follows; one already gone is deleted all the same.
                     let _folders = self.meeting_lock();
                     match tasks::task_delete(&mut *self.repo()?, &w.id, rid) {
@@ -2042,6 +2053,7 @@ impl Core {
             | Operation::MeetingRuleOrder
             | Operation::MeetingTextSave => self.library_op(&req)?,
             Operation::TaskSave | Operation::TaskDelete => self.task_op(&req)?,
+            Operation::ProviderTask => self.provider_task_op(&req)?,
             Operation::CommRuleSave => self.comm_rule_save(&req)?,
             Operation::CommRuleDelete => self.comm_rule_delete(&req)?,
             Operation::AutopilotSet => self.autopilot_set(&req)?,

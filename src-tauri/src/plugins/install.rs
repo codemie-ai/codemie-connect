@@ -83,6 +83,15 @@ fn checked_id(id: &str) -> Result<()> {
     }
 }
 
+/// Whether this Connect can run a manifest: its engine and Echo ranges, the features it
+/// `requires` and the roles it `provides` (`check_compat`), and the Connect features it turns on
+/// (`features::check`). Judged at install and again at every load; a refusal is the sentence
+/// the UI shows.
+pub fn admission(m: &Manifest, connect_version: &str) -> std::result::Result<(), String> {
+    check_compat(m).map_err(sentence)?;
+    super::features::check(m, connect_version).map_err(sentence)
+}
+
 /// Judges a manifest: its id is the catalog's, its Echo range includes Connect's, Connect has
 /// the features it turns on (`features::check`), its sheet can be read, and no line blocks it. A refusal's message is the sentence the UI shows.
 pub fn admit(m: &Manifest, id: &str) -> Result<Vec<SheetLine>> {
@@ -92,9 +101,8 @@ pub fn admit(m: &Manifest, id: &str) -> Result<Vec<SheetLine>> {
             format!("its {MANIFEST_FILE} names it “{}”", m.id),
         ));
     }
-    check_compat(m).map_err(|e| WorkspaceError::new("incompatible", sentence(e)))?;
-    super::features::check(m, env!("CARGO_PKG_VERSION"))
-        .map_err(|e| WorkspaceError::new("incompatible", sentence(e)))?;
+    admission(m, env!("CARGO_PKG_VERSION"))
+        .map_err(|why| WorkspaceError::new("incompatible", why))?;
     let lines = sheet(m).map_err(|e| refused(id, e))?;
     if let Some(why) = lines.iter().find_map(|l| match l.support {
         Support::Blocking(why) => Some(why),
@@ -1995,5 +2003,62 @@ mod tests {
             crate::plugins::services::resolve_namespace(&env.paths, later_inst),
             ("local".into(), false)
         );
+    }
+
+    fn todo_provider() -> serde_json::Value {
+        let mut m = manifest("todo", "1.0.0");
+        m["requires"] = json!(["tasks_provider"]);
+        m["provides"] = json!(["tasks"]);
+        m
+    }
+
+    fn granted_roles(env: &Env, id: &str) -> Vec<String> {
+        let p = installed(env, id).unwrap();
+        crate::plugins::services::Granted::of(&env.paths, id, &p)
+            .unwrap()
+            .provides
+    }
+
+    #[test]
+    fn the_tasks_role_is_granted_only_once_agreed() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[todo_provider()]);
+        install_shown(&env, "todo").unwrap();
+        assert!(installed(&env, "todo")
+            .unwrap()
+            .agreed
+            .contains(&crate::plugins::capabilities::TASKS_KEY.to_string()));
+        assert_eq!(granted_roles(&env, "todo"), ["tasks"]);
+
+        // Installed before Connect asked for it: no role until it is turned on again with consent.
+        Registry::update(&env.paths, |r| {
+            let p = r.installed.get_mut("todo").unwrap();
+            p.agreed.clear();
+            p.agreed_text.clear();
+            Ok(())
+        })
+        .unwrap();
+        assert!(granted_roles(&env, "todo").is_empty());
+        set_enabled(&env.paths, "todo", false).unwrap();
+        match enable(&env.paths, "todo", true, None).unwrap() {
+            Outcome::NeedsConsent { lines, .. } => assert!(lines
+                .iter()
+                .any(|l| l.key == crate::plugins::capabilities::TASKS_KEY)),
+            other => panic!("expected NeedsConsent, got {other:?}"),
+        }
+    }
+
+    /// The Todoist plugin's manifest fields (AC9): a task provider that reaches its API.
+    #[test]
+    fn todoist_manifest_passes_admission() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = manifest("todoist", "1.0.0");
+        m["engine"] = json!(">=1.0");
+        m["requires"] = json!(["tasks_provider"]);
+        m["provides"] = json!(["tasks"]);
+        m["uses"] = json!({"network": {"hosts": ["api.todoist.com"]}});
+        testkit::write_plugin(d.path(), m);
+        let m = parse_manifest(d.path()).unwrap();
+        assert_eq!(admission(&m, env!("CARGO_PKG_VERSION")), Ok(()));
     }
 }

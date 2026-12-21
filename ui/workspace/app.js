@@ -36,8 +36,8 @@ import { analyticsView, analyticsCharts } from './view-analytics.js';
 import { createAnalyticsController, attachAnalyticsTips } from './analytics-controller.js';
 import { SESSIONS_PAGE } from './analytics-model.js';
 import { tasksPage } from './view-tasks.js';
-import { createTasksController, attachBoardDrag } from './tasks-controller.js';
-import { newTasksView, previewTaskDelete, previewTaskSave } from './tasks-model.js';
+import { createTasksController, attachBoardDrag, saveTask } from './tasks-controller.js';
+import { newTasksView, previewTaskDelete, previewTaskSave, tasksOf } from './tasks-model.js';
 import { meetings, shownCall, MEETINGS_DOCK } from './view-meetings.js';
 import { createMeetingsController } from './meetings-controller.js';
 import { createMeetingsSettingsController, newMeetingsSettingsView } from './meetings-settings-controller.js';
@@ -2080,7 +2080,7 @@ function commitmentDialog(source) {
       ${source?.data.text ? `<blockquote class="ws-quote">${e(source.data.text.slice(0, 400))}</blockquote>` : ''}`,
     submit: 'Add task',
     onSubmit: async f => {
-      await mutate('task_save', { text: f.get('text'), owner: f.get('owner'), due: f.get('due') || null, status: 'todo', sourceId: source?.id || null, sourceRevision: source?.revision || null, quote: source?.data.text ? String(source.data.text).slice(0, 2000) : null });
+      await saveTask({ mutate }, null, { text: f.get('text'), owner: f.get('owner'), due: f.get('due') || null, status: 'todo', sourceId: source?.id || null, sourceRevision: source?.revision || null, quote: source?.data.text ? String(source.data.text).slice(0, 2000) : null });
       toast('Task added to To do.', 'success', { label: 'Open', run: () => route('tasks') });
     },
   });
@@ -2728,7 +2728,7 @@ async function handle(action, el, ev) {
       if (getRecord('commitment', id) || asksSaving.has(id)) return;
       asksSaving.add(id);
       try {
-        await mutate('task_save', askCommitment(key, ask));
+        await saveTask({ mutate }, null, askCommitment(key, ask));
       } finally {
         asksSaving.delete(id);
       }
@@ -2799,7 +2799,7 @@ async function handle(action, el, ev) {
 
     // Commitments & notes
     // Today's checkbox: done, or back to To do.
-    case 'commitment-toggle': return mutate('task_save', { id, status: el.checked ? 'done' : 'todo' });
+    case 'commitment-toggle': return saveTask({ mutate }, tasksOf(snap()).find(r => r.id === id), { id, status: el.checked ? 'done' : 'todo' });
     case 'local-delete': return mutate('local_delete', { kind: el.dataset.kind, id });
 
     // Rules, schedules, jobs, notifications, data
@@ -2831,7 +2831,7 @@ async function submitForm(form) {
     case 'commitment-add': {
       const text = String(f.get('text') || '').trim();
       if (!text) return form.querySelector('[name=text]').focus();
-      await mutate('task_save', { text, owner: 'You', due: f.get('due') || null, status: 'todo' });
+      await saveTask({ mutate }, null, { text, owner: 'You', due: f.get('due') || null, status: 'todo' });
       root.querySelector('[data-form=commitment-add] [name=text]')?.focus();
       return;
     }

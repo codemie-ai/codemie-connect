@@ -23,6 +23,13 @@ pub enum Support {
     Blocking(&'static str),
 }
 
+/// The sheet key of the `tasks` role (`provides: ["tasks"]`): the role is granted only once
+/// it is agreed to.
+pub const TASKS_KEY: &str = "provides_tasks";
+/// Its words, as Todoist 1.1.0's users agreed to them.
+pub const TASKS_TEXT: &str =
+    "Hold your tasks: what you add and change in Connect goes to it, and Connect shows the tasks it lists.";
+
 /// One line of the permission sheet.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SheetLine {
@@ -234,6 +241,14 @@ pub fn sheet(m: &Manifest) -> Result<Vec<SheetLine>, ManifestError> {
                 });
             }
         }
+    }
+    // Holding the user's tasks replaces Connect's own list, so it is agreed to like any `uses`.
+    if m.provides.iter().any(|r| r == "tasks") {
+        lines.push(SheetLine {
+            key: TASKS_KEY.into(),
+            text: TASKS_TEXT.into(),
+            support: Support::Supported,
+        });
     }
     // What stops an install first, then what won't work, what works with limits, what works.
     let rank = |s: &Support| match s {
@@ -742,6 +757,30 @@ mod tests {
         let j = json!({"id": "hello", "name": "Hello", "version": "1.0.0", "uses": uses});
         std::fs::write(d.path().join(MANIFEST_FILE), j.to_string()).unwrap();
         parse_manifest(d.path()).unwrap()
+    }
+
+    #[test]
+    fn a_task_provider_asks_to_hold_your_tasks() {
+        let d = tempfile::tempdir().unwrap();
+        let j = json!({"id": "todo", "name": "Todo", "version": "1.0.0",
+            "requires": ["tasks_provider"], "provides": ["tasks"],
+            "uses": {"network": {"hosts": ["api.todoist.com"]}}});
+        std::fs::write(d.path().join(MANIFEST_FILE), j.to_string()).unwrap();
+        let lines = sheet(&parse_manifest(d.path()).unwrap()).unwrap();
+        let got: Vec<(&str, &str)> = lines
+            .iter()
+            .map(|l| (l.key.as_str(), l.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("network", "Connect to api.todoist.com"),
+                (TASKS_KEY, TASKS_TEXT),
+            ]
+        );
+        assert!(lines.iter().all(|l| l.support == Support::Supported));
+        let plain = manifest_with(json!({"network": {"hosts": ["api.todoist.com"]}}));
+        assert!(sheet(&plain).unwrap().iter().all(|l| l.key != TASKS_KEY));
     }
 
     #[test]

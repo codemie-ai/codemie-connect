@@ -861,7 +861,15 @@ impl Core {
                 .as_ref()
                 .map(|c| r.policy(Some(&w.id), Some(&c.id)))
                 .transpose()?;
-            let source = trigger_source(&r, &w, account.as_ref(), &log.trigger);
+            let source = trigger_source(&r, &w, account.as_ref(), &log.trigger).or_else(|| {
+                // A task of the provider's list (the overdue trigger reads that list).
+                let id = log.trigger["sourceId"].as_str()?;
+                (task_trigger(&log.trigger) && w.id == PERSONAL)
+                    .then(|| self.provider_task_records(&r))
+                    .flatten()?
+                    .into_iter()
+                    .find(|t| t.id == id)
+            });
             (w, account, account_policy, source, me, autopilot)
         };
         log.connection_id = account.as_ref().map(|c| c.id.clone());
@@ -930,7 +938,13 @@ impl Core {
             }
             _ => (FullTexts::new(), Vec::new()),
         };
-        let zone = self.repo()?.settings()?.time_zone;
+        let (zone, shown_tasks) = {
+            let repo = self.repo()?;
+            let shown = (w.id == PERSONAL)
+                .then(|| self.provider_task_records(&repo))
+                .flatten();
+            (repo.settings()?.time_zone, shown)
+        };
         let reading = Reading {
             now: generated_at,
             zone: &zone,
@@ -946,6 +960,7 @@ impl Core {
             me: &me,
             chats: &chats,
             covered: covered.as_ref(),
+            tasks: shown_tasks.as_deref(),
         };
         let built = context::build(&*self.repo()?, &run, &reading)?;
         log.sources = built.sources.iter().map(Source::to_json).collect();

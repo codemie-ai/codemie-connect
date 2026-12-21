@@ -87,6 +87,28 @@ pub trait PluginCaller: Send + Sync {
         Box::pin(async { Err(AskError::NotLoaded) })
     }
 
+    /// The active task provider's plugin id and the operations it registered, now (never cached).
+    fn task_provider(&self) -> Option<(String, Vec<String>)> {
+        None
+    }
+
+    /// The plugin's name as its manifest gives it, for the window.
+    fn plugin_name(&self, _plugin: &str) -> Option<String> {
+        None
+    }
+
+    /// Asks `plugin`'s task provider for `tasks:{op}` by `deadline`. A plugin that isn't loaded,
+    /// or while a reload is pending, answers `NotLoaded` at once.
+    fn ask_tasks(
+        &self,
+        _plugin: &str,
+        _op: &str,
+        _args: Value,
+        _deadline: Instant,
+    ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, AskError>> {
+        Box::pin(async { Err(AskError::NotLoaded) })
+    }
+
     /// The Connect features plugins turn on (`plugins::features`).
     fn features(&self) -> std::collections::BTreeSet<String> {
         std::collections::BTreeSet::new()

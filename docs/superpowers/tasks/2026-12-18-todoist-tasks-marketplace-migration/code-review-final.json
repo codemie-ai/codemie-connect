@@ -1,0 +1,456 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "targeted check: CR-001 resolved, confidence high, 0 blocking; 9 minor advisory fix-later (incl. release conditions CR-002 version >= 3.2.0, CR-007 tag todoist-1.2.0 must exist)"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "10 findings, 1 blocking (CR-001), confidence high"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "targeted check: CR-001 resolved, confidence high, 0 blocking; 9 minor advisory fix-later (incl. release conditions CR-002 version >= 3.2.0, CR-007 tag todoist-1.2.0 must exist)"
+    }
+  ],
+  "reviewed_head": "1a5fef9f31ef54549d604a43c5ce58e19dea6d72",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted re-check of fix set CR-001 (code): resolved by current source at manager.rs:1292-1341, which now asserts the pause inside work, holds the reload lock to show run_replacing parked with 1.0.0 still loaded and pkg still paused, then asserts the pause is released after return; reordering drop(pause) ahead of reload or a non-pausing before_retire now fails it. 0 unresolved, no new findings; business_review and standards_review carried forward; test execution is left to Stage 7.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "auth",
+    "migration"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/plugins/manager.rs",
+      "line": 1292,
+      "title": "run_replacing test does not check pause order",
+      "problem": "run_replacing_updates_loaded_plugin_and_reloads_before_resume is the only direct test of PluginManager::run_replacing, the safety sequence this change extracted from plugins_request and now shares with the start-up migration. It asserts only Outcome::Installed, loaded version 1.1.0 and that pkg/1.0.0 is gone, all of which a plain synchronous reload produces. It never observes that before_retire paused the plugin's scripts or that the retiring generation is unloaded before the pause is released (services/scripts.rs:65 is_paused is unused). Broken-verification gap from the verification-gap lens.",
+      "impact": "Moving drop(pause) ahead of self.reload().await, or a before_retire that never calls pause_plugin_scripts, would reopen script admission for the outgoing generation while its files are replaced during a Settings update/remove (commands.rs:155-161) or a migration update (manager.rs:409), and this test would still pass. The code read at manager.rs:441-462 is correct today; the test cannot catch a regression of it.",
+      "recommendation": "In run_replacing_updates_loaded_plugin_and_reloads_before_resume, assert s.manager.services.scripts.is_paused(\"pkg\") inside the work closure right after before_retire(\"pkg\"), assert the pause still holds when the retiring generation is unloaded (or run a held script as update_kills_the_old_versions_run does and assert no old-generation script starts between drop and reload), and assert !is_paused(\"pkg\") after run_replacing returns.",
+      "status": "resolved",
+      "check_notes": "manager.rs:1305-1341 holds reloading lock; asserts paused in work, still paused with 1.0.0 loaded while parked at reload, unpaused after return",
+      "fix": {
+        "change": "run_replacing test now asserts the pause after before_retire, holds the reload lock to assert scripts stay paused with 1.0.0 still loaded until reload, and asserts resume after return; proven red by moving drop(pause) ahead of reload",
+        "test": "cd src-tauri && cargo test --lib run_replacing_updates_loaded_plugin_and_reloads_before_resume"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "decision",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/Cargo.toml",
+      "title": "Release must be 3.2.0 or later",
+      "problem": "Spec ship condition: the release job sets CARGO_PKG_VERSION from the tag, and below 3.2.0 check_compat refuses Todoist 1.2.0. Nothing in this diff can satisfy it; it is a release process step.",
+      "impact": "Released below 3.2.0, every migrating install stays in the AC6 state for good: re-attributed to the new marketplace, left at Todoist 1.1.0, never retried.",
+      "recommendation": "Who checks that the release tag is 3.2.0 or later, and at which release step?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/commands.rs",
+      "line": 155,
+      "title": "plugins_request run_replacing routing has no test",
+      "problem": "The rewritten branch sends changes ops through manager.run_replacing with dispatch_with's before_retire and everything else through dispatch. No test runs the command body; caller.rs only checks its first statement is require_main_frame.",
+      "impact": "No behaviour consequence today: the branch read at commands.rs:155-177 routes correctly, and the Tauri command body was untested before this change too. A future wrong arm or a no-op in place of before_retire would ship unnoticed.",
+      "recommendation": "Extract the changes routing into a helper taking Option<Arc<PluginManager>>, op and data, and test an update/remove on a loaded plugin: paused during retirement, reloaded on return.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/manager.rs",
+      "line": 281,
+      "title": "Migration fetch holds back the tick loop",
+      "problem": "PluginManager::start awaits migrate_codemie_market (a git clone of codemie-connect-plugins, bounded by GIT_TIMEOUT 60s in git.rs:22) inside the same task as the tick loop, before the first tick. The stop flag is not checked meanwhile.",
+      "impact": "Narrow trigger: only while the built-in codemie is still on the old address with a plugin installed from it, and only on a slow or hanging network (an offline or missing-tag fetch fails fast). Widget/work-row ticks, profile refresh and fault restarts then wait up to 60s at start; the window itself is not delayed.",
+      "recommendation": "Spawn the migration as its own task (tauri::async_runtime::spawn with a clone of the manager) after first.await and enter the tick loop immediately.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/manager.rs",
+      "line": 283,
+      "title": "Start-up migration call has no test",
+      "problem": "The only production call of migrate_codemie_market is in PluginManager::start's spawned task; every test calls the method directly on a Setup manager, and no test runs start.",
+      "impact": "No behaviour consequence today: the call is present after first.await. Removing or reordering it would leave old-address users never migrated while every migration test still passes.",
+      "recommendation": "Factor the spawned body into a function taking the manager and a Git that a test can call against an old-address registry and assert the codemie source is Source::codemie() afterwards, or add a smoke-mode check.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/manager.rs",
+      "line": 397,
+      "title": "Failed migration updates are hard to see",
+      "problem": "migrate_codemie_market turns a Registry::load error into a silent skip via .ok() with no log line, and logs a failed update (Err) at info rather than warn.",
+      "impact": "Narrow trigger: a registry read failure or a failed update during the one-time migration. The plugin stays at its version as AC6 allows, but nothing at warn level says so, so a broken migration is easy to miss in support logs.",
+      "recommendation": "Log the Registry::load error and the Err(e) update arm at warn, naming the plugin id and version.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "decision",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/plugins/market.rs",
+      "line": 587,
+      "title": "Tag todoist-1.2.0 must exist before release",
+      "problem": "CODEMIE_MIGRATION_TAG = \"todoist-1.2.0\" is hard-coded and its comment says the tag must exist in codemie-connect-plugins before a Connect carrying it ships. Every test serves it through FakeGit, which accepts any reference, and it is a mutable git tag rather than a commit.",
+      "impact": "If the tag is missing or misnamed, the fetch fails on every start, the marketplace stays on the old address and Todoist is never updated; the only sign is a warn log.",
+      "recommendation": "Who confirms the tag is published in codemie-ai/codemie-connect-plugins (for example git ls-remote --tags shows refs/tags/todoist-1.2.0), and at which release step?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/market.rs",
+      "line": 632,
+      "title": "Install during migration window skips fetch",
+      "problem": "migrate_codemie decides whether to fetch from an unlocked Registry::load snapshot, then re-attributes carried plugins from the locked registry. A plugin installed from the old codemie between the two is re-attributed even though nothing was fetched, and the old clone is then deleted.",
+      "impact": "Narrow trigger: no plugin from the old codemie at the snapshot and an install from it in the short window at start right after the first reload. That plugin is re-attributed to an unfetched marketplace and is offered no update until the user refreshes the marketplace.",
+      "recommendation": "Under the lock, if fetched is None and locked.reg.installed has any carried plugin, return Ok(None) so the next start fetches and migrates.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/market.rs",
+      "line": 649,
+      "title": "Duplicate marketplace at the new address",
+      "problem": "migrate_codemie sets the built-in codemie's source to Source::codemie() without the already_added check (market.rs:339) that market_add applies. A user who had added codemie-ai/codemie-connect-plugins as their own marketplace ends up with two marketplaces at the same place. Reachability unconfirmed beyond the trigger itself.",
+      "impact": "Narrow trigger: only users who added the new repository by hand before the move. Its plugins are listed and offered twice; no data is lost and removing the user-added entry is a cheap workaround.",
+      "recommendation": "Under the lock, when another marketplace already has same_place(&Source::codemie()), skip the re-point (or merge) and log it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/market.rs",
+      "line": 675,
+      "title": "Save failure leaks the moved-aside clone",
+      "problem": "When locked.save() fails, migrate_codemie discards only new_dir. The aside path record_fetch/place_clone returned (a pre-existing folder at the new address moved aside) is neither restored nor deleted.",
+      "impact": "Narrow trigger: a registry save failure (for example a full disk) while a folder already exists at the new marketplace path. A tmp folder leaks and that earlier folder is lost; the registry still points at the old address, so the next start retries.",
+      "recommendation": "On save failure, after discard(&new_dir), rename aside back to new_dir when it is Some.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: old codemie + Todoist 1.1.0 with token: after upgrade codemie re-pointed, Todoist at 1.2.0, token and settings kept, no re-setup",
+      "status": "pass",
+      "notes": "migrate_codemie + migrate_codemie_market; test migrate_codemie_market_updates_todoist_keeping_token_settings_and_grants"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: other plugins from old codemie updated automatically from new marketplace, keeping settings",
+      "status": "pass",
+      "notes": "test migrate_codemie_market_updates_every_plugin_from_old_entry"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3 (negative): user-added codemie marketplace and its plugins left untouched",
+      "status": "pass",
+      "notes": "is_old_codemie requires built_in && same_place; test migrate_codemie_leaves_user_added_or_other_place_alone"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4 (negative): already re-pointed install: nothing re-pointed or reinstalled, no saved setting changes",
+      "status": "pass",
+      "notes": "test migrate_codemie_market_second_start_is_a_no_op"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 1 Target: built-in codemie at old URL, no ref, sign-in ignored",
+      "status": "pass",
+      "notes": "is_old_codemie uses same_place against old URL, reference None"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 2 When: once per start, background, after first reload; window start not delayed",
+      "status": "pass",
+      "notes": "manager.rs:279-284 spawned task"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 3 Fetch first at pinned tag only when a plugin is carried; failure changes nothing; no plugin -> no fetch",
+      "status": "pass",
+      "notes": "fetch before Locked::take; tests fetch_failure_changes_nothing, without_plugins_repoints_without_fetch"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 4 Re-point shares refresh_with body under lock; discard on save failure; old clone deleted after lock",
+      "status": "pass",
+      "notes": "record_fetch shared; test discards_the_fetch_when_the_entry_changed_meanwhile"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 5 Update re-attributed plugins once, keeping agreement, via one PluginManager method",
+      "status": "pass",
+      "notes": "PluginManager::run_replacing used by plugins_request and migrate_codemie_market"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 6 Reload once if re-point changed registry and no update reloaded",
+      "status": "pass",
+      "notes": "on_registry_change when no run_replacing returned Ok"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: codemie at codemie-connect-plugins, Todoist 1.2.0 installed, enabled, token, settings kept, no consent asked",
+      "status": "pass",
+      "notes": "test asserts each field"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: every other plugin from old codemie re-attributed and updated when offered newer",
+      "status": "pass",
+      "notes": "test migrate_codemie_market_updates_every_plugin_from_old_entry"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: codemie built_in false or other place untouched, with its plugins",
+      "status": "pass",
+      "notes": "test leaves_user_added_or_other_place_alone"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: start after successful migration fetches and changes nothing",
+      "status": "pass",
+      "notes": "test second_start_is_a_no_op compares bytes and git calls"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: fetch failure leaves registry unchanged and next start migrates",
+      "status": "pass",
+      "notes": "test migrate_codemie_fetch_failure_changes_nothing"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: update needing consent, incompatible, not offered or interrupted leaves plugin at its version, not retried",
+      "status": "pass",
+      "notes": "test leaves_refused_updates_for_the_badge; interrupted case has no dedicated test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: old codemie with no plugin re-pointed with no fetch",
+      "status": "pass",
+      "notes": "test migrate_codemie_without_plugins_repoints_without_fetch"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: old codemie with git sign-in migrated alike, saved with sign-in off",
+      "status": "pass",
+      "notes": "test migrate_codemie_ignores_signin_and_saves_it_off"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: migration fetch clones the release-named tag; saved source has no ref",
+      "status": "pass",
+      "notes": "CODEMIE_MIGRATION_TAG passed as reference; Source::codemie() has no ref"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no consent rule change, no permission auto-agreed",
+      "status": "pass",
+      "notes": "update_with called with agreement None"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no UI, notice or contract-fixture change",
+      "status": "pass",
+      "notes": "Rust plugin modules only; response shape unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no general auto-update for plugins or marketplaces",
+      "status": "pass",
+      "notes": "updates only ids migrate_codemie returns"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no bump of Connect's version",
+      "status": "pass",
+      "notes": "Cargo.toml not in diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: old marketplace clone deleted, not kept",
+      "status": "pass",
+      "notes": "old_dir discarded after lock"
+    },
+    {
+      "kind": "spec",
+      "item": "Constraint: tests use FakeGit and fixture marketplaces, cover AC1-AC9, no network",
+      "status": "pending-stage-7",
+      "notes": "execution result owned by Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "Constraint: Todoist 1.2.0 published in codemie-connect-plugins under the tag the release names",
+      "status": "na",
+      "notes": "process step: tag todoist-1.2.0 must exist before release (CR-007)"
+    },
+    {
+      "kind": "spec",
+      "item": "Ship condition: release tag is 3.2.0 or later so check_compat admits Todoist 1.2.0",
+      "status": "na",
+      "notes": "process step: release version (CR-002)"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "git-workflow.md Commit Message Format R1: all 3 subjects in fc6011b4..HEAD use allowed types (feat, refactor, feat) with scope (plugins) and are under 100 characters; R2 Jira key applies to the PR title only, not working-branch commits"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "no .ai-run/guides/standards/code-quality.md in the repo and no ref passed; absent standard"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in the repo and no ref passed; absent standard. No concrete defect found in the changed plugin files (no user-input path building, no logged secrets, built-in https source only). Observation for triage: market::migrate_codemie fetches at start-up without a user action and pins CODEMIE_MIGRATION_TAG (a mutable git tag, not a commit), and PluginManager::migrate_codemie_market then auto-updates carried plugins via install::update_with with prior consent (new grants still return NeedsConsent)"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; 1 blocking finding: CR-001, the run_replacing test is named for reload-before-resume but observes neither the script pause nor that order. 10 findings in total, 9 of them advisory (2 release process questions: tag todoist-1.2.0 must exist in codemie-connect-plugins and the release must be 3.2.0 or later; 7 minors), 0 deferred, 9 dismissed as noise (see code-review-dismissed.local.md).",
+    "confidence": "high",
+    "risk_flags": [
+      "migration",
+      "auth"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Plugin marketplaces and registry (re-point of the built-in codemie entry)",
+        "level": "critical",
+        "why": "Rewrites stored registry.json on existing installs: re-points the built-in codemie market, re-attributes its installed plugins and swaps the marketplace clone, with a startup fetch.",
+        "files": 2
+      },
+      {
+        "name": "Plugin install and update (kept agreement)",
+        "level": "critical",
+        "why": "Runs the normal update unattended and keeps the earlier agreement; the consent check is the only permission control on that path, and the updated plugin keeps access to its saved token.",
+        "files": 0
+      },
+      {
+        "name": "Plugin manager start and the update retire sequence",
+        "level": "medium",
+        "why": "Starts the migration in the background after the plugin manager starts and reloads plugins when anything changed; extends startup behaviour without touching a critical area.",
+        "files": 2
+      }
+    ],
+    "critical_hits": [
+      "Plugin marketplaces and registry (re-point of the built-in codemie entry)"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src-tauri/src/plugins/testkit.rs"
+    ],
+    "outside_plan": [
+      "src-tauri/src/plugins/testkit.rs"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Plugin marketplaces and registry (re-point of the built-in codemie entry) touched"
+  }
+}

@@ -191,7 +191,11 @@ impl Core {
             record_rows.retain(|c| {
                 !matches!(
                     c.kind.as_str(),
-                    "automation_state" | "twin_state" | "ai_run" | super::message_text::KIND
+                    "automation_state"
+                        | "twin_state"
+                        | "task_sync"
+                        | "ai_run"
+                        | super::message_text::KIND
                 )
             });
             if record_rows.len() > MAX_RECORDS
@@ -314,6 +318,7 @@ impl Core {
         delta["meetingsRoot"] = json!(self.shown_meetings_root(&settings.meetings));
         delta["features"] = json!(self.features());
         delta["recorder"] = json!(self.recorder_state());
+        delta["taskProvider"] = self.provider_view();
         delta["authPending"] = self.auth_attempt.lock().await.is_some().into();
         delta["authError"] = json!(self.auth_error.lock().await.clone());
         Ok(delta)
@@ -390,6 +395,91 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    /// Registers a task provider, chooses it in the settings and applies one good read of `p1`.
+    fn use_provider(core: &Arc<Core>, workspace: &str) {
+        use super::super::task_provider::tests::{items, read, Fake};
+        core.set_plugin_caller(Fake::new("todo"));
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.meetings.task_list = "provider".into();
+            s.active_workspace = workspace.into();
+            r.settings_update(&s).unwrap();
+        }
+        let mut list = items(1);
+        list[0]["id"] = json!("p1");
+        read(core, 0, 1_800_000_000, Ok(list));
+    }
+
+    #[tokio::test]
+    async fn task_sync_bookkeeping_is_not_in_a_delta() {
+        use crate::workspace::task_sync::store::{entry_row, Entry, Fields};
+        let (_dir, core) = core();
+        connect(&core);
+        let before = snapshot(&core).await;
+        let e = Entry {
+            id: "a".into(),
+            plugin: "todoist".into(),
+            op: "update".into(),
+            task_id: "t1".into(),
+            fields: Fields::default(),
+            state: "pending".into(),
+            at: 1,
+        };
+        core.repo()
+            .unwrap()
+            .put_bookkeeping(&[entry_row(&e)], &[])
+            .unwrap();
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false);
+        assert!(!ids(&delta, "records").contains(&"e:todoist:a".to_string()));
+    }
+
+    #[tokio::test]
+    async fn snapshot_and_delta_carry_task_provider() {
+        let (_dir, core) = core();
+        connect(&core);
+        let before = snapshot(&core).await;
+        assert_eq!(before["snapshot"]["taskProvider"], Value::Null);
+        assert_eq!(since(&core, &before).await["taskProvider"], Value::Null);
+        use_provider(&core, "personal");
+        let snap = snapshot(&core).await;
+        let delta = since(&core, &before).await;
+        for view in [&snap["snapshot"]["taskProvider"], &delta["taskProvider"]] {
+            assert_eq!(view["inUse"], true, "{view}");
+            assert_eq!(view["tasks"][0]["id"], "p1");
+        }
+        assert!(!ids(&delta, "records").contains(&"p1".to_string()));
+        let recs = snap["snapshot"]["records"].as_array().unwrap();
+        assert!(recs.iter().all(|r| r["id"] != "p1"));
+    }
+
+    #[tokio::test]
+    async fn non_personal_has_no_provider() {
+        let (_dir, core) = core();
+        connect(&core);
+        write(
+            &core,
+            Operation::WorkspaceCreate,
+            json!({"name": "Work", "kind": "work"}),
+        )
+        .await;
+        let w = core
+            .repo()
+            .unwrap()
+            .snapshot_scoped()
+            .unwrap()
+            .0
+            .workspaces
+            .into_iter()
+            .find(|w| w.id != "personal")
+            .unwrap();
+        use_provider(&core, &w.id);
+        let snap = snapshot(&core).await;
+        assert_eq!(snap["snapshot"]["taskProvider"], Value::Null);
+        assert_eq!(since(&core, &snap).await["taskProvider"], Value::Null);
     }
 
     #[tokio::test]
@@ -538,6 +628,7 @@ mod tests {
             "noteTemplates",
             "features",
             "recorder",
+            "taskProvider",
             "authPending",
             "scope",
         ] {
@@ -1063,6 +1154,7 @@ mod tests {
             "noteTemplates",
             "features",
             "recorder",
+            "taskProvider",
         ] {
             snap[field] = delta[field].clone();
         }
