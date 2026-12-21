@@ -27,7 +27,7 @@ use crate::workspace::{
         engine::{
             canonical_conv_id, clean_reply, keep_offered, load_autopilot_settings,
             resolve_dispatch_surface, DispatchSurface, GatedReply, ReplyTarget, StoredCitation,
-            TwinModelOutput, TwinOutcome,
+            TwinModelOutput, TwinOutcome, WorkflowGate,
         },
         pack::{self, SkillMode, SkillPackStatus},
         rules::{ActionMode, CommRule, DeliveryShape, RelevanceMode, TargetKind},
@@ -371,6 +371,8 @@ struct WorkflowSend {
     target: ReplyTarget,
     /// What an outcome's approval carries besides the reply ([`outcome_approval_fields`]).
     approval_fields: Option<Value>,
+    /// The outcome the reply follows and the run's own hold; `None` for a non-outcome reply.
+    workflow: Option<WorkflowGate>,
 }
 
 /// The Twin model output for a workflow's text. A missing confidence counts as 0 and any risk
@@ -506,6 +508,7 @@ fn plan_reply(
                 output: workflow_output(a, text, parsed),
                 target: ReplyTarget::WorkflowPost,
                 approval_fields: None,
+                workflow: None,
             })));
         }
     }
@@ -532,6 +535,7 @@ fn plan_reply(
                 output: workflow_output(a, text, parsed),
                 target: ReplyTarget::WorkflowReply,
                 approval_fields: None,
+                workflow: None,
             })))
         }
         _ => Ok(ReplyPlan::None),
@@ -552,10 +556,12 @@ fn thread_to(
         .collect())
 }
 
-/// The reply a workflow outcome prepares, held for the user's Send whatever the outcome's
-/// confidence: a reply-all to the trigger mail, addressed to [`outcome_recipients`], with the
-/// outcome's mention rendered into `replyHtml` under one `anchorId` drawn here. Nothing when
-/// Decide chose no outcome of the record or wrote no reply, or the run has no trigger mail.
+/// The reply a workflow outcome prepares: a reply-all to the trigger mail, addressed to
+/// [`outcome_recipients`], with the outcome's mention rendered into `replyHtml` under one
+/// `anchorId` drawn here. It goes to the gate under an Auto rule only when the outcome is
+/// `auto_confident` and the workflow is on; otherwise it is held for the user's Send whatever
+/// the confidence. Nothing when Decide chose no outcome of the record or wrote no reply, or the
+/// run has no trigger mail.
 fn plan_outcome_reply(
     r: &Repository,
     a: &Automation,
@@ -575,9 +581,11 @@ fn plan_outcome_reply(
     else {
         return Ok(ReplyPlan::None);
     };
-    if a.send_mode_for(Some(&outcome.id)) != Some("ask_approval") {
-        return Ok(ReplyPlan::None);
-    }
+    let rule_mode = match a.send_mode_for(Some(&outcome.id)) {
+        Some("auto_confident") if a.enabled => ActionMode::Auto,
+        Some("ask_approval" | "auto_confident") => ActionMode::Draft,
+        _ => return Ok(ReplyPlan::None),
+    };
     let DispatchSurface::Mail {
         provider_id,
         conversation_id,
@@ -618,11 +626,16 @@ fn plan_outcome_reply(
         },
         source: source.clone(),
         thread: thread_to(r, w, c, source)?,
-        rule: workflow_comm_rule(a, &conv_id, ActionMode::Draft),
+        rule: workflow_comm_rule(a, &conv_id, rule_mode),
         conv_id,
         output,
         target: ReplyTarget::WorkflowReply,
         approval_fields: Some(fields),
+        workflow: Some(WorkflowGate {
+            automation_id: a.id.clone(),
+            outcome_id: Some(outcome.id.clone()),
+            hold: None,
+        }),
     })))
 }
 
@@ -775,13 +788,15 @@ pub(super) fn parse_post_target_surface(
 /// The rule a workflow's reply or post (`rule`, `workflow:<automation id>`) goes out under now,
 /// rebuilt from the automation as it is stored: it may have been turned off, set to Ask approval
 /// or Draft only, retargeted or deleted while the run was under way. `None` when it is gone.
-/// Only an automation that is on, still `auto_confident` and, for a post (its `source` is the
-/// stand-in [`parse_post_target_surface`] made), still posts to `rule`'s conversation sends on
-/// its own; anything else comes back as Draft, held for approval.
+/// Only an automation that is on, still `auto_confident` (for an outcome's reply, `outcome_id`'s
+/// send mode) and, for a post (its `source` is the stand-in [`parse_post_target_surface`] made),
+/// still posts to `rule`'s conversation sends on its own; anything else comes back as Draft,
+/// held for approval.
 pub(in crate::workspace) fn current_workflow_rule(
     r: &Repository,
     rule: &CommRule,
     source: &Record,
+    outcome_id: Option<&str>,
 ) -> Result<Option<CommRule>> {
     let id = rule.id.strip_prefix("workflow:").unwrap_or(&rule.id);
     let a = match stored(r, id) {
@@ -795,7 +810,8 @@ pub(in crate::workspace) fn current_workflow_rule(
             .as_deref()
             .and_then(|t| parse_post_target_surface(t, 0).ok())
             .is_some_and(|(_, _, conv_id)| conv_id == rule.target_ref);
-    let mode = if a.enabled && a.send_mode_for(None) == Some("auto_confident") && same_target {
+    let mode = if a.enabled && a.send_mode_for(outcome_id) == Some("auto_confident") && same_target
+    {
         ActionMode::Auto
     } else {
         ActionMode::Draft
@@ -1443,6 +1459,7 @@ impl Core {
                             time_zone: &zone,
                             target: send.target,
                             approval_fields: send.approval_fields.as_ref(),
+                            workflow: send.workflow,
                         },
                         &mut output,
                     )
@@ -6544,6 +6561,486 @@ mod tests {
         v["updatedAt"] = 1_795_000_500.into();
         v["data"]["createdAt"] = 1_795_000_500.into();
         crate::plugins::testkit::contract_fixture("twin-approval-outcome.json", &v);
+    }
+
+    // --- Automatic outcome sends: every Twin gate check holds an `auto_confident` outcome ---
+
+    const OUTCOME_TRIGGER: &str = "https://graph.microsoft.com/v1.0/me/messages/p-m1?$select=internetMessageHeaders,toRecipients,ccRecipients";
+    const OUTCOME_CHECK: &str = "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft";
+    const OUTCOME_POST: &str = "https://graph.microsoft.com/v1.0/me/messages/p-m1/replyAll";
+    const OUTCOME_TEXT: &str = "Can you approve a 500 budget for the offsite?";
+
+    /// The budget workflow with its Approve outcome set to send on its own.
+    fn auto_budget_workflow() -> Value {
+        let mut w = budget_workflow();
+        w["outcomes"][0]["sendMode"] = "auto_confident".into();
+        w
+    }
+
+    /// Decide chooses Approve with `confidence` (none when `None`) and `flags`.
+    fn approve_with(confidence: Option<f64>, flags: &[&str]) -> RunOutcome {
+        let mut d = json!({"outcomeId": "approve", "reason": "Ann asks for 500, under the limit.",
+            "reply": "Hi Ann,\n\nApproved.\n\nTaylor", "riskFlags": flags});
+        if let Some(c) = confidence {
+            d["confidence"] = c.into();
+        }
+        answer(d, "claude-sonnet-4-5", 2000, 0.01)
+    }
+
+    /// Microsoft has Ann's mail to the user alone, with ordinary headers.
+    fn plain_outcome_trigger() -> Value {
+        json!({"internetMessageHeaders": [{"name": "Subject", "value": "Q3 budget"}],
+            "toRecipients": [entry("Taylor Reed", "taylor@example.test")], "ccRecipients": []})
+    }
+
+    /// A core that may send (Autopilot armed, send permissions) with Decide scripted as `script`,
+    /// and Microsoft answering the trigger and the live check with nothing in the way.
+    async fn auto_outcome_core(
+        dir: &std::path::Path,
+        script: Vec<std::result::Result<RunOutcome, AiError>>,
+    ) -> (Arc<Core>, Arc<FakeGraph>) {
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(
+            dir,
+            Arc::new(FakeRunner::new(script)),
+            ready(),
+            graph.clone(),
+        );
+        seed_sending(&core).await;
+        graph.answer(OUTCOME_TRIGGER, plain_outcome_trigger());
+        graph.answer(OUTCOME_CHECK, json!({"value": []}));
+        (core, graph)
+    }
+
+    /// Ann's budget mail starts `workflow`; the run is queued, not run.
+    async fn queue_auto_outcome(core: &Arc<Core>, graph: &FakeGraph, workflow: Value) -> String {
+        save(core, workflow).await;
+        budget_mail(core, graph, "m1", BASE, OUTCOME_TEXT);
+        queue_mail_run(core, "auto-budget", "m1")
+    }
+
+    /// Runs `workflow` for Ann's mail to the end.
+    async fn run_auto_outcome(core: &Arc<Core>, graph: &FakeGraph, workflow: Value) -> String {
+        let jid = queue_auto_outcome(core, graph, workflow).await;
+        let done = run_next(core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+        jid
+    }
+
+    /// Nothing went to Microsoft; one approval card holds the Approve reply with `reason`, and
+    /// the run says so.
+    fn outcome_held_with(core: &Core, jid: &str, reason: &str) {
+        assert!(core.sent_graph_posts().is_empty(), "nothing is sent");
+        let approvals = twin_records(core, KIND_TWIN_APPROVAL);
+        assert_eq!(approvals.len(), 1);
+        assert_eq!(approvals[0].data["holdReason"], reason);
+        assert_eq!(approvals[0].data["outcomeId"], "approve");
+        assert_eq!(approvals[0].data["ruleId"], "workflow:auto-budget");
+        let run = run_of(core, jid);
+        assert!(delivered(&run).contains(&"approval_held".to_string()));
+        assert!(!delivered(&run).contains(&"reply_sent".to_string()));
+    }
+
+    /// Two automatic sends at `at` in `conv`.
+    fn auto_sends(core: &Core, conv: &str, at: i64) {
+        for i in 0..2 {
+            let id = format!("sent-{conv}-{i}");
+            put(
+                core,
+                local(
+                    &id,
+                    KIND_TWIN_ACTIVITY,
+                    json!({"id": id, "conversationId": conv, "outcome": "auto_sent",
+                        "createdAt": at}),
+                ),
+            );
+        }
+    }
+
+    async fn autopilot(core: &Arc<Core>, settings: Value) {
+        core.request(mutation(core, Operation::AutopilotSet, settings))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_sends_when_all_checks_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+
+        assert!(graph.calls().iter().any(|u| u == OUTCOME_TRIGGER));
+        assert!(graph.calls().iter().any(|u| u == OUTCOME_CHECK));
+        let posts = core.sent_graph_posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].url, OUTCOME_POST);
+        assert!(twin_records(&core, KIND_TWIN_APPROVAL).is_empty());
+        let activity = twin_records(&core, KIND_TWIN_ACTIVITY);
+        assert_eq!(activity.len(), 1);
+        assert_eq!(activity[0].data["outcome"], "auto_sent");
+        assert_eq!(activity[0].data["ruleId"], "workflow:auto-budget");
+        let run = run_of(&core, &jid);
+        assert!(delivered(&run).contains(&"reply_sent".to_string()));
+        assert!(!delivered(&run).contains(&"approval_held".to_string()));
+        assert_eq!(run.data["outcomeId"], "approve");
+    }
+
+    #[tokio::test]
+    async fn ask_approval_outcome_never_auto() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.99), &[]))]).await;
+        let jid = run_auto_outcome(&core, &graph, budget_workflow()).await;
+        outcome_held_with(&core, &jid, "Set to ask for approval before sending");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_by_loop_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        auto_sends(&core, "mail:conv-1", now() - 60);
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        outcome_held_with(&core, &jid, "Loop guard: 2 auto-replies sent in last 15m");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_by_hourly_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        autopilot(&core, json!({"maxAutoSendsPerHour": 2})).await;
+        auto_sends(&core, "chat:other", now() - 300);
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        outcome_held_with(
+            &core,
+            &jid,
+            "Hourly auto-reply cap reached (2/h across all rules)",
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_by_daily_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        autopilot(&core, json!({"maxAutoSendsPerDay": 2})).await;
+        auto_sends(&core, "chat:other", now() - 7_200);
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        outcome_held_with(
+            &core,
+            &jid,
+            "Daily auto-reply cap reached (2/day across all rules)",
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_when_autopilot_disarmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        autopilot(&core, json!({"armed": false})).await;
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        outcome_held_with(
+            &core,
+            &jid,
+            "Autopilot is disarmed; held for human approval",
+        );
+    }
+
+    /// Runs the automatic Approve outcome while `during` changes the workflow as Decide runs.
+    async fn auto_outcome_changed_mid_run(during: impl FnOnce(&Arc<Core>)) {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, gate) = FakeRunner::gated(vec![Ok(approve_with(Some(0.95), &[]))]);
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), Arc::new(fake), ready(), graph.clone());
+        seed_sending(&core).await;
+        graph.answer(OUTCOME_TRIGGER, plain_outcome_trigger());
+        graph.answer(OUTCOME_CHECK, json!({"value": []}));
+        let jid = queue_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        let done = run_with(&core, &gate, || during(&core)).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+        outcome_held_with(
+            &core,
+            &jid,
+            "The workflow changed while this reply was being written",
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_when_workflow_off() {
+        auto_outcome_changed_mid_run(|core| {
+            core.automation_op(&mutation(
+                core,
+                Operation::AutomationToggle,
+                json!({"id": "auto-budget", "enabled": false}),
+            ))
+            .unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_when_outcome_set_to_ask_me() {
+        auto_outcome_changed_mid_run(|core| {
+            core.automation_op(&mutation(
+                core,
+                Operation::AutomationSave,
+                budget_workflow(),
+            ))
+            .unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_below_confidence_085() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.84), &[]))]).await;
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        outcome_held_with(&core, &jid, "Confidence 0.84 below threshold 0.85");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_with_missing_confidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = auto_outcome_core(dir.path(), vec![Ok(approve_with(None, &[]))]).await;
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        outcome_held_with(&core, &jid, "Confidence 0.00 below threshold 0.85");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_with_risk_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = auto_outcome_core(
+            dir.path(),
+            vec![Ok(approve_with(Some(0.97), &["budget_or_spend"]))],
+        )
+        .await;
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        outcome_held_with(&core, &jid, "Risk flags: budget_or_spend");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_in_quiet_hours() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        // An hour either side of now (UTC, the seeded zone).
+        let hhmm = |t: i64| {
+            chrono::DateTime::from_timestamp(t, 0)
+                .unwrap()
+                .format("%H:%M")
+                .to_string()
+        };
+        let at = now();
+        autopilot(
+            &core,
+            json!({"quietHours": [hhmm(at - 3_600), hhmm(at + 3_600)]}),
+        )
+        .await;
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        outcome_held_with(&core, &jid, "Held during Autopilot quiet hours");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_during_active_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        autopilot(&core, json!({"pauseInCalls": true})).await;
+        let at = now();
+        put(
+            &core,
+            Record {
+                id: "ev-live-call".into(),
+                kind: "event".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: "calendar:cal-1".into(),
+                revision: "1".into(),
+                updated_at: at,
+                data: json!({"title": "Architecture Sync", "start": rfc(at - 300),
+                    "end": rfc(at + 1_500), "allDay": false, "cancelled": false,
+                    "showAs": "busy", "response": "accepted"}),
+            },
+        );
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        outcome_held_with(&core, &jid, "Paused during active calendar call");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_without_mail_send_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        {
+            let mut r = core.repo().unwrap();
+            let mut c = r.connection(ACCT).unwrap();
+            c.scopes.retain(|s| s != "Mail.Send");
+            c.enabled.retain(|s| s != "mail_send");
+            r.save_connection(&c).unwrap();
+        }
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        outcome_held_with(&core, &jid, "Missing Microsoft mail_send permission");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_for_mailing_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        let mut live = plain_outcome_trigger();
+        live["internetMessageHeaders"] =
+            json!([{"name": "List-Id", "value": "<budget.example.test>"}]);
+        graph.answer(OUTCOME_TRIGGER, live);
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        outcome_held_with(
+            &core,
+            &jid,
+            "Mailing list: replies to a list always wait for approval",
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_for_large_recipient_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        let mut live = plain_outcome_trigger();
+        live["ccRecipients"] = (0..9)
+            .map(|i| entry(&format!("P{i}"), &format!("p{i}@example.test")))
+            .collect();
+        graph.answer(OUTCOME_TRIGGER, live);
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        outcome_held_with(&core, &jid, "Large recipient list (>8)");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_by_collision_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        // The live collision check cannot complete: Stage 6 fails closed.
+        graph.fail(
+            OUTCOME_CHECK,
+            crate::workspace::WorkspaceError::new("offline", "Graph is unreachable."),
+        );
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        outcome_held_with(&core, &jid, "Live Graph pre-send check unavailable");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_stops_when_the_user_replied_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        graph.answer(
+            OUTCOME_CHECK,
+            json!({"value": [{"id": "p-mine", "receivedDateTime": rfc(BASE + 30),
+                "from": {"emailAddress": {"name": "Taylor Reed", "address": "taylor@example.test"}},
+                "subject": "RE: Q3 budget", "bodyPreview": "Approved."}]}),
+        );
+        run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        assert!(core.sent_graph_posts().is_empty(), "nothing is sent");
+        assert!(twin_records(&core, KIND_TWIN_APPROVAL).is_empty());
+        let activity = twin_records(&core, KIND_TWIN_ACTIVITY);
+        assert_eq!(activity.len(), 1);
+        assert_eq!(activity[0].data["outcome"], "aborted_user_replied");
+    }
+
+    #[tokio::test]
+    async fn auto_outcome_held_by_stage6_newer_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.95), &[]))]).await;
+        graph.answer(
+            OUTCOME_CHECK,
+            json!({"value": [{"id": "p-m2", "receivedDateTime": rfc(BASE + 30),
+                "from": {"emailAddress": {"name": "Ann Lee", "address": "ann@example.test"}},
+                "subject": "RE: Q3 budget", "bodyPreview": "Make it 5000 instead."}]}),
+        );
+        let jid = run_auto_outcome(&core, &graph, auto_budget_workflow()).await;
+        outcome_held_with(
+            &core,
+            &jid,
+            "New messages arrived before the reply was sent",
+        );
+    }
+
+    #[tokio::test]
+    async fn gate_hold_reason_from_workflow_gate() {
+        use super::{GatedReply, ReplyPlan, ReplyTarget, TwinOutcome};
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = auto_outcome_core(dir.path(), Vec::new()).await;
+        save(&core, auto_budget_workflow()).await;
+        budget_mail(&core, &graph, "m1", BASE, OUTCOME_TEXT);
+        // The loop guard would hold too: the run's own hold is tested first.
+        auto_sends(&core, "mail:conv-1", now() - 60);
+        let r = core.repo().unwrap();
+        let a = super::stored(&r, "auto-budget").unwrap();
+        let w = r.workspace("personal").unwrap();
+        let c = r.connection(ACCT).unwrap();
+        let source = r.record("message", "m1", Some(ACCT), None).unwrap();
+        let parsed = outcome_parsed(
+            &a,
+            json!({"outcomeId": "approve", "reason": "Under the limit.",
+                "reply": "Hi Ann, approved.", "confidence": 0.97, "riskFlags": []}),
+        );
+        let plan = super::plan_reply(&r, &a, &w, Some(&c), Some(&source), &parsed, 0).unwrap();
+        let ReplyPlan::Gate(send) = plan else {
+            panic!("an automatic outcome reply goes to the gate");
+        };
+        assert_eq!(send.rule.mode, super::ActionMode::Auto);
+        assert_eq!(send.rule.id, "workflow:auto-budget");
+        let mut workflow = send.workflow.clone().expect("a workflow gate");
+        assert_eq!(workflow.automation_id, "auto-budget");
+        assert_eq!(workflow.outcome_id.as_deref(), Some("approve"));
+        assert_eq!(workflow.hold, None);
+        workflow.hold = Some("Check \"Project exists\" could not run".into());
+        let policy = r.policy(Some("personal"), Some(ACCT)).unwrap();
+        let job = crate::workspace::new_job(
+            "automation_run",
+            "automation:auto-budget:m1".into(),
+            Some("personal".into()),
+            None,
+            now(),
+            r.policy(Some("personal"), None).unwrap(),
+            json!({"automationId": "auto-budget"}),
+        );
+        drop(r);
+        let mut output = send.output;
+        let gated = core
+            .gate_and_dispatch(
+                &GatedReply {
+                    job: &job,
+                    w: &w,
+                    c: &c,
+                    account_policy: &policy,
+                    source: &send.source,
+                    thread: &send.thread,
+                    rule: &send.rule,
+                    conv_id: &send.conv_id,
+                    surface: &send.surface,
+                    time_zone: "UTC",
+                    target: ReplyTarget::WorkflowReply,
+                    approval_fields: send.approval_fields.as_ref(),
+                    workflow: Some(workflow),
+                },
+                &mut output,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(gated.outcome, TwinOutcome::HeldForApproval));
+        assert!(core.sent_graph_posts().is_empty());
+        let approvals = twin_records(&core, KIND_TWIN_APPROVAL);
+        assert_eq!(approvals.len(), 1);
+        assert_eq!(
+            approvals[0].data["holdReason"],
+            "Check \"Project exists\" could not run"
+        );
     }
 
     // --- Checks (spec `2026-12-15-workflow-check-role` Design items 4-6, 8) ---

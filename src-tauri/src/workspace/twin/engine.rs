@@ -171,6 +171,17 @@ pub(in crate::workspace) enum ReplyTarget {
     WorkflowPost,
 }
 
+/// What the gate knows of the workflow a reply comes from: its automation, the outcome Decide
+/// chose (so the rule is rebuilt from that outcome's send mode as it is stored now), and a hold
+/// the run itself decided before the gate (a check that could not run, recipients it cannot
+/// vouch for), which Stage 5 tests first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::workspace) struct WorkflowGate {
+    pub(in crate::workspace) automation_id: String,
+    pub(in crate::workspace) outcome_id: Option<String>,
+    pub(in crate::workspace) hold: Option<String>,
+}
+
 /// One reply, ready for the deterministic Stage 5 gate and the Stage 6 live lock.
 pub(in crate::workspace) struct GatedReply<'a> {
     /// The job that sends: its claim (while running) and its own policy are checked before
@@ -191,6 +202,8 @@ pub(in crate::workspace) struct GatedReply<'a> {
     /// Fields a held approval carries besides the reply (a workflow outcome's `outcomeId`,
     /// `outcomeName`, `outcomeReason`, `recipients`, `anchorId`, `replyHtml`).
     pub(in crate::workspace) approval_fields: Option<&'a Value>,
+    /// The workflow a reply comes from; `None` for the Twin's own reply.
+    pub(in crate::workspace) workflow: Option<WorkflowGate>,
 }
 
 /// What the shared gate did with a reply, and the approval it held it in, if any.
@@ -344,15 +357,18 @@ pub(in crate::workspace) fn load_autopilot_settings(
 /// conversation over a fallback or domain rule). `None` when nothing matches or the match is
 /// disabled, `off` or `digest`. A rule other than `rule`, the one the run started under, never
 /// sends on its own: it comes back as Draft. A workflow's rule is made again from its automation
-/// as it is stored now ([`crate::workspace::automations::current_workflow_rule`]).
+/// as it is stored now ([`crate::workspace::automations::current_workflow_rule`]), from the
+/// send mode of `workflow`'s outcome when it names one.
 fn current_send_rule(
     r: &Repository,
     wid: &str,
     rule: &CommRule,
     source: &Record,
+    workflow: Option<&WorkflowGate>,
 ) -> Result<Option<CommRule>> {
     if rule.id.starts_with("workflow:") {
-        return crate::workspace::automations::current_workflow_rule(r, rule, source);
+        let outcome_id = workflow.and_then(|wf| wf.outcome_id.as_deref());
+        return crate::workspace::automations::current_workflow_rule(r, rule, source, outcome_id);
     }
     let rules = load_comm_rules(r, wid)?;
     let Some(matched) = match_rule(&rules, source)
@@ -2836,7 +2852,7 @@ impl Core {
         // Arming and the rule may have changed while Claude ran: decide on what holds now.
         let (autopilot, rule, too_old) = {
             let r = self.repo()?;
-            let fresh_rule = current_send_rule(&r, &w.id, &rule, &source)?;
+            let fresh_rule = current_send_rule(&r, &w.id, &rule, &source, None)?;
             let too_old = too_old_to_answer(&r, &w.id, &rule.id, &source, now())?;
             (load_autopilot_settings(&r, &w.id)?, fresh_rule, too_old)
         };
@@ -2908,6 +2924,7 @@ impl Core {
             time_zone: &time_zone,
             target: ReplyTarget::TwinReply,
             approval_fields: None,
+            workflow: None,
         };
 
         // Stage 5: Deterministic Safety & Escalation Gate
@@ -3180,7 +3197,8 @@ impl Core {
         let (hold_reason, send_revision): (Option<String>, u64) = {
             let r = self.repo()?;
             let autopilot = load_autopilot_settings(&r, &g.w.id)?;
-            let Some(rule) = current_send_rule(&r, &g.w.id, g.rule, g.source)? else {
+            let Some(rule) = current_send_rule(&r, &g.w.id, g.rule, g.source, g.workflow.as_ref())?
+            else {
                 return Ok(GateResult::of(TwinOutcome::Skipped));
             };
             // `g.rule` carries the playbook's threshold folded in (`execute_twin_job`).
@@ -3204,7 +3222,11 @@ impl Core {
                     }
                 }
             };
-            let reason = if let Some(reason) = stage1 {
+            // A hold the workflow's run decided comes first, with its own reason.
+            let run_hold = g.workflow.as_ref().and_then(|wf| wf.hold.clone());
+            let reason = if let Some(reason) = run_hold {
+                Some(reason)
+            } else if let Some(reason) = stage1 {
                 Some(reason)
             } else if let Some(reason) = global_cap {
                 Some(reason)
