@@ -217,8 +217,9 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
         .max()
         .unwrap_or(0)
         + 1;
-    // A rebuilt outcome keeps the send mode the user chose for the saved outcome of the same
-    // name, while the rebuilt flow may still send on its own (`validate`); otherwise it asks.
+    // A rebuilt outcome keeps the send mode and the two ticks the user chose for the saved
+    // outcome of the same name; "Send automatically" only while the rebuilt flow may still send
+    // on its own (`validate`), otherwise it asks.
     let may_send_alone = !a.read.knowledge_vault
         && a.read.extra_ref_dirs.is_empty()
         && a.read.channels.is_empty()
@@ -231,21 +232,26 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
         .enumerate()
         .map(|(i, o)| {
             let name = prompts::clean_output(&o.name);
-            let kept = saved
+            // The builder names no ids (a rebuilt outcome always gets a new one): the saved
+            // outcome is matched by name.
+            let same = saved
                 .iter()
-                .find(|s| s.name.trim().eq_ignore_ascii_case(name.trim()))
+                .find(|s| s.name.trim().eq_ignore_ascii_case(name.trim()));
+            let approves_request = o.approves_request || same.is_some_and(|s| s.approves_request);
+            let send_mode = same
                 .map(|s| s.send_mode.as_str())
-                .filter(|m| *m == "auto_confident" && may_send_alone && !o.approves_request);
+                .filter(|m| *m == "auto_confident" && may_send_alone && !approves_request)
+                .unwrap_or("ask_approval");
             Outcome {
                 id: format!("outcome-{}", first + i),
                 name,
                 when: prompts::clean_output(&o.when),
                 reply_instruction: prompts::clean_output(&o.reply_instruction),
-                send_mode: kept.unwrap_or("ask_approval").into(),
+                send_mode: send_mode.into(),
                 mention: o.mention,
-                approves_request: o.approves_request,
+                approves_request,
                 // A task is completed by the tracked item: no Track step, no task.
-                add_task: o.add_task && tracks,
+                add_task: (o.add_task || same.is_some_and(|s| s.add_task)) && tracks,
             }
         })
         .collect();
@@ -1407,6 +1413,55 @@ mod tests {
             out["automation"]["outcomes"][0]["sendMode"], "ask_approval",
             "a flow reading channels asks"
         );
+    }
+
+    /// A rebuild keeps the saved same-named outcome's "approves a request" and "add a task"
+    /// ticks; a kept task tick goes when the rebuilt flow has no Track step.
+    #[tokio::test]
+    async fn rebuild_keeps_the_ticks_of_the_same_named_outcome() {
+        let track = json!({"stages": [
+            {"id": "needs", "label": "Needs you", "kind": "needs_us"},
+            {"id": "set", "label": "Set", "kind": "done"}]});
+        let run = |track: Option<Value>| async move {
+            let mut current = json!({
+                "id": "auto-1", "name": "Old", "enabled": true,
+                "trigger": {"kind": "event", "event": "mail_from", "senders": ["@example.test"]},
+                "prompt": "old",
+                "outcomes": [
+                    {"id": "outcome-1", "name": "Approve", "when": "w", "replyInstruction": "r",
+                        "sendMode": "ask_approval", "approvesRequest": true},
+                    {"id": "outcome-2", "name": "Ask for details", "when": "w",
+                        "replyInstruction": "r", "sendMode": "ask_approval", "addTask": true},
+                ],
+            });
+            if let Some(t) = track {
+                current["track"] = t;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let fake = Arc::new(FakeRunner::new(vec![]));
+            fake.push_json(budget_output());
+            let core = core_with(fake, dir.path());
+            core.request(describe(
+                json!({"description": "x", "checks": budget_checks(),
+                "chats": [], "current": current}),
+            ))
+            .await
+            .unwrap()
+        };
+        let out = run(Some(track)).await;
+        let o = &out["automation"]["outcomes"];
+        assert_eq!(o[0]["approvesRequest"], true, "{o}");
+        assert_eq!(o[0]["sendMode"], "ask_approval");
+        assert_eq!(o[1]["addTask"], true, "{o}");
+        assert_ne!(
+            o[2]["approvesRequest"], true,
+            "a new outcome starts unticked"
+        );
+        assert_ne!(o[2]["addTask"], true);
+        let out = run(None).await;
+        let o = &out["automation"]["outcomes"];
+        assert_eq!(o[0]["approvesRequest"], true);
+        assert_ne!(o[1]["addTask"], true, "no Track step, no task: {o}");
     }
 
     /// The editor's view of a built outcome that approves a request and adds a task (the saved
