@@ -1,5 +1,6 @@
 //! Automations (DESIGN 6.6): the model, its validation, when a run is due and which new
 //! messages or ended meetings start one. A due run is queued as an `automation_run` job.
+use super::library::{self, LibraryEntry};
 #[cfg(test)]
 use super::patterns::PatternField;
 use super::patterns::{all_hold, Matcher, PatternFilter, MAX_PATTERNS, MAX_PATTERN_CHARS};
@@ -57,6 +58,10 @@ pub struct Automation {
     /// `outcomes` is non-empty (`validate`) (spec `2026-12-15-workflow-check-role` Design 3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckRef>,
+    /// Library checks (inline, or a saved set by id), allowed only when `outcomes` is non-empty
+    /// (`validate`); `library::resolve` expands the sets at run time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub library_checks: Vec<LibraryEntry>,
     /// The Track block: conversations this workflow matches become tracked items with
     /// stages. Allowed on mail, chat and channel message triggers only (`validate`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -619,6 +624,7 @@ impl Default for Automation {
             category: None,
             outcomes: Vec::new(),
             checks: Vec::new(),
+            library_checks: Vec::new(),
             track: None,
             meaning: None,
             relevance: None,
@@ -1597,6 +1603,38 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
                         c.id
                     ),
                 ));
+            }
+        }
+    }
+    if !a.library_checks.is_empty() && !a.has_outcomes() {
+        return Err(invalid_at(
+            "libraryChecks",
+            "Checks are only available on a workflow with outcomes.",
+        ));
+    }
+    {
+        // Ids are unique across the plugin checks and the inline library checks; a set's
+        // checks are compared on save, where the sets can be read (`library::validate_saved`).
+        let mut seen_ids: HashSet<&str> = a.checks.iter().map(|c| c.id.as_str()).collect();
+        for (i, entry) in a.library_checks.iter().enumerate() {
+            match entry {
+                LibraryEntry::Set { set } => {
+                    if set.trim().is_empty() {
+                        return Err(invalid_at(
+                            &format!("libraryChecks[{i}].set"),
+                            "Choose a check set.",
+                        ));
+                    }
+                }
+                LibraryEntry::Check(c) => {
+                    library::validate_check(i, c)?;
+                    if !seen_ids.insert(c.id.as_str()) {
+                        return Err(invalid_at(
+                            &format!("libraryChecks[{i}].id"),
+                            format!("Two checks are called \"{}\": give each its own id.", c.id),
+                        ));
+                    }
+                }
             }
         }
     }
@@ -3220,6 +3258,100 @@ mod tests {
             check("other", "c"),
         ];
         assert!(validate(&a).is_ok());
+    }
+
+    fn library(v: serde_json::Value) -> Vec<super::super::library::LibraryEntry> {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn library_only_on_outcome_workflows() {
+        use serde_json::json;
+        let checks = json!([{"id": "cc", "name": "Cost center", "kind": "field",
+            "label": "Cost center"}]);
+        let mut no_outcomes = schedule(&[1], "08:45");
+        no_outcomes.library_checks = library(checks.clone());
+        let err = validate(&no_outcomes).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("libraryChecks"));
+        let mut sets_only = schedule(&[1], "08:45");
+        sets_only.library_checks = library(json!([{"set": "set-1"}]));
+        assert_eq!(
+            validate(&sets_only).unwrap_err().field.as_deref(),
+            Some("libraryChecks")
+        );
+
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome("o1", "ask_approval", None)];
+        a.library_checks = library(checks);
+        validate(&a).unwrap();
+        // Absent when empty: an old record serializes as before.
+        let mut plain = a.clone();
+        plain.library_checks.clear();
+        assert!(serde_json::to_value(&plain)
+            .unwrap()
+            .get("libraryChecks")
+            .is_none());
+
+        // Each kind names the field it is missing.
+        for (c, field) in [
+            (
+                json!({"id": "p", "name": "P", "kind": "pattern", "field": "body", "pattern": "("}),
+                "libraryChecks[0].pattern",
+            ),
+            (
+                json!({"id": "p", "name": "P", "kind": "pattern", "field": "sender", "pattern": "x"}),
+                "libraryChecks[0].field",
+            ),
+            (
+                json!({"id": "f", "name": "F", "kind": "field", "label": " "}),
+                "libraryChecks[0].label",
+            ),
+            (
+                json!({"id": "d", "name": "D", "kind": "pii", "pii": []}),
+                "libraryChecks[0].pii",
+            ),
+            (
+                json!({"id": "c", "name": "C", "kind": "custom", "instruction": ""}),
+                "libraryChecks[0].instruction",
+            ),
+            (
+                json!({"id": "", "name": "C", "kind": "custom", "instruction": "x"}),
+                "libraryChecks[0].id",
+            ),
+            (
+                json!({"id": "c", "name": "", "kind": "custom", "instruction": "x"}),
+                "libraryChecks[0].name",
+            ),
+            (json!({"set": ""}), "libraryChecks[0].set"),
+        ] {
+            a.library_checks = library(json!([c]));
+            assert_eq!(
+                validate(&a).unwrap_err().field.as_deref(),
+                Some(field),
+                "{c}"
+            );
+        }
+    }
+
+    #[test]
+    fn ids_unique_across_plugin_and_library() {
+        use serde_json::json;
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome("o1", "ask_approval", None)];
+        a.checks = vec![check("projects", "exists")];
+        a.library_checks = library(json!([
+            {"id": "exists", "name": "Exists", "kind": "custom", "instruction": "x"}]));
+        let err = validate(&a).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("libraryChecks[0].id"));
+        a.library_checks = library(json!([
+            {"id": "cc", "name": "A", "kind": "custom", "instruction": "x"},
+            {"id": "cc", "name": "B", "kind": "custom", "instruction": "y"}]));
+        let err = validate(&a).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("libraryChecks[1].id"));
+        a.library_checks = library(json!([
+            {"id": "cc", "name": "A", "kind": "custom", "instruction": "x"},
+            {"id": "dd", "name": "B", "kind": "custom", "instruction": "y"}]));
+        validate(&a).unwrap();
     }
 
     #[test]

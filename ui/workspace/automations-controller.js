@@ -320,8 +320,13 @@ export function createAutomationsController({
     folders: Array.isArray(pack.discoveredVaults) ? pack.discoveredVaults.map(String) : [],
     vault: pack.mode === 'knowledge_vault' && pack.primaryAvailable ? String(pack.root || '') : '',
   } : null);
+  // The saved check sets the snapshot holds, for the library's set picker (typed by id when none).
+  const checkSetsOf = s => {
+    const sets = (s.records || []).filter(r => r.kind === 'check_set').map(r => ({ id: r.id, name: r.data?.name || r.id }));
+    return sets.length ? sets : null;
+  };
   const editorCtx = (error = null) => ({
-    zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()), checks: offeredChecks, editor: editorState,
+    zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()), checks: offeredChecks, checkSets: checkSetsOf(snap()), editor: editorState,
     channels: channelContext(snap(), editorChannels), knowledge: knowledgeContext(ui().pack.data),
   });
 

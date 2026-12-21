@@ -9,6 +9,7 @@ mod describe;
 mod engine;
 mod help_write;
 mod known;
+mod library;
 mod meaning;
 mod mention;
 mod patterns;

@@ -5,6 +5,7 @@ use super::checks::{self, CheckResult, MailText};
 use super::context::{self, Source};
 use super::coverage::{self, Covered};
 use super::engine::stored;
+use super::library;
 use super::mention;
 use super::relevance;
 use super::rules::{Automation, Mention, Outcome};
@@ -657,9 +658,12 @@ fn plan_outcome_reply(
     // Only an automatic send is held by what the run saw; a Draft is held anyway.
     let hold = match rule_mode {
         ActionMode::Auto if o.started_by_hand => Some(STARTED_BY_HAND.to_string()),
-        ActionMode::Auto => {
-            outcome_hold(&a.checks, &o.checks, source, &thread, &recipients, mention)
-        }
+        ActionMode::Auto => match library::resolve(r, a) {
+            Ok(resolved) => {
+                outcome_hold(&resolved, &o.checks, source, &thread, &recipients, mention)
+            }
+            Err(_) => Some(CHECKS_UNREAD.to_string()),
+        },
         _ => None,
     };
     let mut output = workflow_output(a, text.to_string(), parsed);
@@ -739,15 +743,19 @@ fn outcome_task(
     Ok(Some(tasks::task_save(r, PERSONAL, &payload, now)?.id))
 }
 
+/// A held automatic send's reason when the flow's checks could not be read.
+const CHECKS_UNREAD: &str = "The workflow's checks could not be read";
+
 /// Why an automatic outcome reply must wait for the user, from what only the run saw: a check
 /// that could not run (a reused `yes`/`no` ran; an `error` is never reused) or one of the flow's
-/// `configured` checks with no result at all, a `Reply-To` on the
+/// `configured` checks (plugin or library, [`library::resolve`]) with no result at all, a saved
+/// check set that did not resolve, a library check that failed, a `Reply-To` on the
 /// trigger mail other than its sender, or a recipient that appears nowhere earlier in `thread`
 /// (the conversation up to `source`) and is not the trigger's sender or the outcome's `mention`
 /// person. Addresses are compared lower-cased. `None` when nothing holds it here; the gate's own
 /// checks still apply.
 fn outcome_hold(
-    configured: &[super::rules::CheckRef],
+    configured: &library::Resolved,
     checks: &[CheckResult],
     source: &Record,
     thread: &[Record],
@@ -758,10 +766,26 @@ fn outcome_hold(
         return Some(format!("Check \"{}\" could not run", c.label));
     }
     if let Some(c) = configured
+        .plugin
         .iter()
         .find(|c| !checks.iter().any(|r| r.plugin == c.plugin && r.id == c.id))
     {
         return Some(format!("Check \"{}\" could not run", c.id));
+    }
+    if let Some(set) = configured.unresolved_sets.first() {
+        return Some(format!("Check set \"{set}\" was not found"));
+    }
+    for c in &configured.library {
+        match checks
+            .iter()
+            .find(|r| r.plugin == library::NAMESPACE && r.id == c.id)
+        {
+            None => return Some(format!("Check \"{}\" could not run", c.name)),
+            Some(r) if r.result == CheckResultKind::No => {
+                return Some(format!("Check \"{}\" failed", c.name))
+            }
+            Some(_) => {}
+        }
     }
     let addresses = |d: &Value, keys: &[&str]| -> Vec<String> {
         keys.iter()
@@ -1437,7 +1461,7 @@ impl Core {
         // The workflow's checks (spec Design items 4-6), with no lock held and before any
         // Claude run of Decide: Stop here ends the run as stopped, with no Decide.
         let mut extract_cost = 0.0;
-        if !a.checks.is_empty() {
+        if !a.checks.is_empty() || !a.library_checks.is_empty() {
             let trigger = MailText {
                 subject: message
                     .and_then(|m| m.data["title"].as_str())
@@ -7596,12 +7620,73 @@ mod tests {
             id: "exists".into(),
         }];
         let recipients = vec!["ann@example.test".to_string()];
+        let resolved = |plugin| super::super::library::Resolved {
+            plugin,
+            ..Default::default()
+        };
         assert_eq!(
-            super::outcome_hold(&configured, &[], &source, &[], &recipients, None).as_deref(),
+            super::outcome_hold(&resolved(configured), &[], &source, &[], &recipients, None)
+                .as_deref(),
             Some("Check \"exists\" could not run")
         );
         assert_eq!(
-            super::outcome_hold(&[], &[], &source, &[], &recipients, None),
+            super::outcome_hold(&resolved(vec![]), &[], &source, &[], &recipients, None),
+            None
+        );
+    }
+
+    #[test]
+    fn auto_send_held_when_library_check_has_no_result() {
+        let source = mail("m1", BASE, "Ann Lee", "ann@example.test", OUTCOME_TEXT);
+        let recipients = vec!["ann@example.test".to_string()];
+        let resolved = super::super::library::Resolved {
+            library: vec![
+                serde_json::from_value(json!({"id": "cc", "name": "Cost center",
+                "kind": "field", "label": "Cost center"}))
+                .unwrap(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            super::outcome_hold(&resolved, &[], &source, &[], &recipients, None).as_deref(),
+            Some("Check \"Cost center\" could not run")
+        );
+        // A plugin result with the same id is not the library check's result.
+        let plugin_result = super::CheckResult {
+            plugin: "projects".into(),
+            id: "cc".into(),
+            label: "Cost center".into(),
+            value: None,
+            result: CheckResultKind::Yes,
+            note: String::new(),
+            reused: false,
+            instruction_hash: None,
+        };
+        assert_eq!(
+            super::outcome_hold(
+                &resolved,
+                std::slice::from_ref(&plugin_result),
+                &source,
+                &[],
+                &recipients,
+                None
+            )
+            .as_deref(),
+            Some("Check \"Cost center\" could not run")
+        );
+        let library_result = super::CheckResult {
+            plugin: "library".into(),
+            ..plugin_result
+        };
+        assert_eq!(
+            super::outcome_hold(
+                &resolved,
+                &[library_result],
+                &source,
+                &[],
+                &recipients,
+                None
+            ),
             None
         );
     }
@@ -7764,6 +7849,98 @@ mod tests {
         assert_eq!(check_calls(&plugin).len(), 1, "the check was asked");
         assert_eq!(run_of(&core, &jid).data["checks"][0]["result"], "error");
         outcome_held_with(&core, &jid, "Check \"Check exists\" could not run");
+    }
+
+    /// The automatic budget workflow with these library checks.
+    fn auto_budget_with_library(checks: Value) -> Value {
+        let mut w = auto_budget_workflow();
+        w["libraryChecks"] = checks;
+        w
+    }
+
+    fn field_check() -> Value {
+        json!({"id": "cc", "name": "Cost center", "kind": "field", "label": "Cost center"})
+    }
+
+    #[tokio::test]
+    async fn auto_send_goes_when_library_checks_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.97), &[]))]).await;
+        let checks = json!([{"id": "pii", "name": "No personal data", "kind": "pii",
+            "pii": ["email", "card"]}]);
+        let jid = run_auto_outcome(&core, &graph, auto_budget_with_library(checks)).await;
+        let run = run_of(&core, &jid);
+        assert_eq!(run.data["checks"][0]["plugin"], "library");
+        assert_eq!(run.data["checks"][0]["result"], "yes");
+        auto_sent_to(&core, "m1");
+    }
+
+    #[tokio::test]
+    async fn auto_send_held_when_library_check_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.97), &[]))]).await;
+        // Ann's mail has no "Cost center:" line.
+        let jid = run_auto_outcome(
+            &core,
+            &graph,
+            auto_budget_with_library(json!([field_check()])),
+        )
+        .await;
+        let run = run_of(&core, &jid);
+        assert_eq!(run.data["checks"][0]["id"], "cc");
+        assert_eq!(run.data["checks"][0]["result"], "no");
+        outcome_held_with(&core, &jid, "Check \"Cost center\" failed");
+        // Decide and the card read the result like a plugin check's.
+        let held = twin_records(&core, KIND_TWIN_APPROVAL);
+        assert_eq!(held[0].data["checks"][0]["label"], "Cost center");
+    }
+
+    #[tokio::test]
+    async fn auto_send_held_when_set_id_unresolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) =
+            auto_outcome_core(dir.path(), vec![Ok(approve_with(Some(0.97), &[]))]).await;
+        put(
+            &core,
+            local(
+                "set-1",
+                "check_set",
+                json!({"name": "Finance", "checks": [{"id": "pii", "name": "No personal data",
+                    "kind": "pii", "pii": ["email"]}]}),
+            ),
+        );
+        save(&core, auto_budget_with_library(json!([{"set": "set-1"}]))).await;
+        // The set is gone by the time the mail comes.
+        core.repo()
+            .unwrap()
+            .delete_local("check_set", "set-1", "personal")
+            .unwrap();
+        budget_mail(&core, &graph, "m1", BASE, OUTCOME_TEXT);
+        let jid = queue_mail_run(&core, "auto-budget", "m1");
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+        outcome_held_with(&core, &jid, "Check set \"set-1\" was not found");
+    }
+
+    #[tokio::test]
+    async fn auto_send_held_when_custom_check_call_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = auto_outcome_core(
+            dir.path(),
+            vec![
+                Err(AiError::new(ErrorClass::Failed)),
+                Ok(approve_with(Some(0.97), &[])),
+            ],
+        )
+        .await;
+        let checks = json!([{"id": "polite", "name": "Polite", "kind": "custom",
+            "instruction": "Is the request polite?"}]);
+        let jid = run_auto_outcome(&core, &graph, auto_budget_with_library(checks)).await;
+        let run = run_of(&core, &jid);
+        assert_eq!(run.data["checks"][0]["result"], "error");
+        outcome_held_with(&core, &jid, "Check \"Polite\" could not run");
     }
 
     #[tokio::test]

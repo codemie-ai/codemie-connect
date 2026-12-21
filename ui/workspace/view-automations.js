@@ -1490,6 +1490,8 @@ export function draftFromAutomation(a = {}) {
     outcomes: Array.isArray(a.outcomes) ? a.outcomes : [],
     // Each {plugin, id}; the Check step toggles these on a workflow with outcomes (DESIGN item 9).
     checks: Array.isArray(a.checks) ? a.checks : [],
+    // Library checks as saved: `{set}` or `{id, name, kind, ...}`, edited in the Check step.
+    libraryChecks: Array.isArray(a.libraryChecks) ? a.libraryChecks : [],
     // The Track step (mail, chat and channel triggers): null when the flow does not track.
     track: a.track ? trackDraft(a.track) : null,
     // "Describe the flow": the text Build steps sends; never saved.
@@ -1725,6 +1727,7 @@ export function editorDraft(form) {
     category: str('auto-category'), templateId: str('auto-template'),
     outcomes: outcomesFromForm(form),
     checks: form.getAll('auto-check').map(decodeCheckKey).filter(Boolean),
+    libraryChecks: libraryFromForm(form),
     track: form.has('auto-track-on') ? trackFromForm(form) : null,
     describe: str('auto-describe'),
   };
@@ -1733,6 +1736,49 @@ export function editorDraft(form) {
 const splitList = text => String(text || '').split(/[,;\n]+/).map(x => x.trim()).filter(Boolean);
 /** A list field that is an array in a draft, or (from older callers) text separated by commas. */
 const listOfDraft = value => (Array.isArray(value) ? value.map(x => String(x).trim()).filter(Boolean) : splitList(value));
+
+/** The editor's library check rows (`auto-lib-<i>-*`); a row with no kind is blank or removed. */
+function libraryFromForm(form) {
+  const out = [];
+  for (let i = 0; form.has(`auto-lib-${i}-kind`); i++) {
+    const get = key => String(form.get(`auto-lib-${i}-${key}`) ?? '');
+    const kind = get('kind');
+    if (kind === 'set') out.push({ set: get('set') });
+    else if (LIBRARY_KINDS.some(([v]) => v && v === kind)) {
+      out.push({
+        id: get('id'), name: get('name'), kind, field: get('field'), pattern: get('pattern'), absent: form.has(`auto-lib-${i}-absent`),
+        label: get('label'), pii: form.getAll(`auto-lib-${i}-pii`).map(String), instruction: get('instruction'),
+      });
+    }
+  }
+  return out;
+}
+
+/** A check's id from its name: lower-case words joined by `-`, never one already `taken`. */
+function libraryId(name, taken) {
+  const base = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'check';
+  let id = base;
+  for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
+  return id;
+}
+
+/** The saved `libraryChecks`: each row with only its kind's fields; a new row's id comes from its name. */
+function libraryOut(list) {
+  const rows = Array.isArray(list) ? list : [];
+  const taken = new Set(rows.map(c => String(c?.id || '').trim()).filter(Boolean));
+  return rows.map(c => {
+    if (c && 'set' in c) return { set: String(c.set || '').trim() };
+    const id = String(c.id || '').trim() || libraryId(c.name, taken);
+    taken.add(id);
+    const base = { id, name: String(c.name || '').trim(), kind: c.kind };
+    switch (c.kind) {
+      case 'pattern': return { ...base, field: c.field === 'body' ? 'body' : 'subject', pattern: String(c.pattern || ''), ...(c.absent ? { absent: true } : {}) };
+      case 'field': return { ...base, label: String(c.label || '').trim() };
+      case 'pii': return { ...base, pii: PII_KINDS.map(([v]) => v).filter(v => (c.pii || []).includes(v)) };
+      default: return { ...base, instruction: String(c.instruction || '').trim() };
+    }
+  });
+}
 
 /** The editor's pattern filters (`auto-pattern-<i>-*`); a row with no pattern text is blank. */
 function patternsFromForm(form) {
@@ -1889,6 +1935,8 @@ export function toAutomation(d) {
     ...(Array.isArray(d.outcomes) && d.outcomes.length ? { outcomes: d.outcomes } : {}),
     // The Checks section's toggles (DESIGN item 9); native enforces at most 3, unique and only on an outcome workflow.
     ...(Array.isArray(d.checks) && d.checks.length ? { checks: d.checks.map(c => ({ plugin: c.plugin, id: c.id })) } : {}),
+    // The library checks and saved sets; native allows them only on an outcome workflow.
+    ...(Array.isArray(d.libraryChecks) && d.libraryChecks.length ? { libraryChecks: libraryOut(d.libraryChecks) } : {}),
     // The Track step, on a mail, chat or channel trigger only.
     ...(track ? { track } : {}),
     ...(meaning ? { meaning } : {}),
@@ -1942,6 +1990,9 @@ function fieldId(name) {
   // `trigger.channelPatterns[i].teams|text` is that name rule's card; `read.channels[i]` the Read item.
   const rule = /^trigger\.channelPatterns\[(\d+)\]/.exec(text);
   if (rule) return `auto-channel-rule-${rule[1]}`;
+  const lib = /^libraryChecks\[(\d+)\]\.(\w+)$/.exec(text);
+  if (lib) return `auto-lib-${lib[1]}-${lib[2] === 'id' ? 'name' : lib[2]}`;
+  if (text === 'libraryChecks') return 'auto-step-check';
   const filter = /^trigger\.patterns\[(\d+)\]/.exec(text);
   if (filter) return `auto-pattern-${filter[1]}-text`;
   if (text === 'trigger.patterns') return 'auto-pattern-0-text';
@@ -1972,7 +2023,7 @@ export function fieldShown(draft, id, ai = {}) {
     case 'auto-category': return !!draft.deliver?.report;
     case 'auto-cap': return !capOff(draft, ai);
     case 'auto-post-target': return writeAction(draft, message) === 'post';
-    case 'auto-step-check': return (draft.checks || []).length > 0;
+    case 'auto-step-check': return (draft.checks || []).length > 0 || (draft.libraryChecks || []).length > 0;
     case 'auto-step-outcomes': return (draft.outcomes || []).length > 0;
     case 'auto-step-track': case 'auto-track-limit': return !!draft.track && canTrack(draft);
     case 'auto-track-hours-days': case 'auto-track-hours-start': case 'auto-track-hours-end': return !!draft.track?.workingHours && canTrack(draft);
@@ -1983,6 +2034,7 @@ export function fieldShown(draft, id, ai = {}) {
       const outcome = /^auto-outcome-(\d+)$/.exec(id);
       if (/^auto-channel-rule-\d+$/.test(id)) return event === 'channel_message';
       if (/^auto-pattern-\d+-text$/.test(id)) return PATTERN_EVENTS.has(event);
+      if (/^auto-lib-\d+-/.test(id)) return (draft.outcomes || []).length > 0;
       if (id === 'auto-meaning-on') return PATTERN_EVENTS.has(event);
       if (id === 'auto-meaning-description' || /^auto-meaning-example-\d+$/.test(id)) return PATTERN_EVENTS.has(event) && !!draft.meaningOn;
       return outcome ? Number(outcome[1]) < (draft.outcomes || []).length : true;
@@ -2398,6 +2450,54 @@ function checksBody(selected, offered) {
   </div>`;
 }
 
+/** The library kinds a row may take; a row with none is the blank one, or one being removed. */
+const LIBRARY_KINDS = [['', 'Add a check…'], ['pattern', 'Pattern present or absent'], ['field', 'Required field'], ['pii', 'No personal data'], ['custom', 'Custom check (plain words)'], ['set', 'Saved check set']];
+const PII_KINDS = [['email', 'Email address'], ['phone', 'Phone number'], ['card', 'Card number'], ['iban', 'IBAN']];
+const LIBRARY_FIELDS = [['subject', 'Subject'], ['body', 'Body']];
+
+/** One library row: its kind, then that kind's fields. A set is picked from `sets` when the list
+ *  is known, else typed by id. */
+function libraryRow(c, i, sets, error) {
+  const p = key => `auto-lib-${i}-${key}`;
+  const kind = c ? ('set' in c ? 'set' : c.kind) : '';
+  const kinds = c ? [['', 'Remove this check'], ...LIBRARY_KINDS.slice(1)] : LIBRARY_KINDS;
+  const head = select(kinds, kind, { id: p('kind'), name: p('kind'), 'data-action': 'automation-form', 'aria-label': 'Kind of check' });
+  if (!c) return `<div class="ws-form-row ws-auto-library-row">${head}</div>`;
+  const input = (key, label, value, extra = {}) => errorField(label, textInput({ id: p(key), name: p(key), value: value ?? '', autocomplete: 'off', ...extra, ...invalid(p(key), error) }), '', p(key), error);
+  if (kind === 'set') {
+    const id = String(c.set || '');
+    const known = Array.isArray(sets) ? sets : null;
+    const options = known && [['', 'Choose a set'], ...(id && !known.some(s => s.id === id) ? [[id, `${id} (not found)`]] : []), ...known.map(s => [s.id, s.name || s.id])];
+    const picker = options
+      ? errorField('Check set', select(options, id, { id: p('set'), name: p('set'), ...invalid(p('set'), error) }), '', p('set'), error)
+      : input('set', 'Check set id', id, { placeholder: 'set id' });
+    return `<div class="ws-form-row ws-auto-library-row">${head}${picker}</div>`;
+  }
+  const rows = [`<input type="hidden" name="${p('id')}" value="${e(c.id || '')}">`, input('name', 'Name', c.name, { maxlength: 80 })];
+  if (kind === 'pattern') {
+    rows.push(field('Look in', select(LIBRARY_FIELDS, c.field === 'body' ? 'body' : 'subject', { id: p('field'), name: p('field') })), errorText(p('field'), error),
+      input('pattern', 'Pattern (regular expression)', c.pattern, { placeholder: 'INV-\\d+' }),
+      switchRow({ name: p('absent'), id: p('absent'), checked: !!c.absent, label: 'Must be absent', hint: 'Passes only when the pattern is not found.' }));
+  } else if (kind === 'field') {
+    rows.push(input('label', 'Label the line starts with', c.label, { placeholder: 'Cost center' }));
+  } else if (kind === 'pii') {
+    rows.push(`<div class="ws-field-wrap" id="${p('pii')}" role="group" aria-label="Personal data to look for">${PII_KINDS.map(([v, label]) => checkbox({ name: p('pii'), value: v, label, checked: (c.pii || []).includes(v) })).join('')}${errorText(p('pii'), error)}</div>`);
+  } else {
+    rows.push(errorField('The check, in plain words', textArea(c.instruction || '', { id: p('instruction'), name: p('instruction'), rows: 2, maxlength: 500, ...invalid(p('instruction'), error) }), '', p('instruction'), error));
+  }
+  return `<div class="ws-form-row ws-auto-library-row">${head}${rows.join('')}</div>`;
+}
+
+/** The Check step's library: each configured check or set, then one blank row for the next. */
+function libraryBody(draft, sets, error) {
+  const list = Array.isArray(draft.libraryChecks) ? draft.libraryChecks : [];
+  return `<div class="ws-auto-checks" id="auto-library-section">
+    <span class="ws-field-label">Library checks</span>
+    <p class="ws-muted ws-hint">${icon('info')}<span>Patterns, required fields and personal data are checked by Connect at no AI cost; custom checks are judged together by the cheapest Claude model. A failed check holds an automatic send.</span></p>
+    ${[...list.map((c, i) => libraryRow(c, i, sets, error)), libraryRow(null, list.length, sets, error)].join('')}
+  </div>`;
+}
+
 // ---------------------------------------------------------------- the step pipeline
 
 const STEP_LABELS = { when: 'When', match: 'Match', read: 'Read', check: 'Check', decide: 'Decide', outcomes: 'Outcomes', track: 'Track', do: 'Do' };
@@ -2688,7 +2788,7 @@ function describeBox(draft, editor) {
  * Every record field keeps its `auto-*` input, so `editorDraft` reads the same FormData; a family
  * or step not shown stays in the form, hidden, so switching back keeps what was typed.
  */
-export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, chats = null, checks = null, editor = null, channels = null, knowledge = null } = {}) {
+export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, chats = null, checks = null, checkSets = null, editor = null, channels = null, knowledge = null } = {}) {
   const channelCtx = { catalog: [], automations: [], pinned: [], ...(channels || {}) };
   const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
   const event = eventOf({ ...draft, family });
@@ -2704,7 +2804,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
   const flagged = id => unresolvedAt(editor, id).length > 0;
   const readInUse = READ_KEYS.some(key => draft.read?.[key]) || (draft.chats || []).length > 0 || (draft.readChannels || []).length > 0 || (draft.extraRefDirs || []).length > 0
     || (draft.knowledgeFolders || []).length > 0 || replying || draft.templateId === 'chats-digest' || added.has('read') || error?.field === 'auto-read' || flagged('auto-step-read');
-  const checkInUse = (draft.checks || []).length > 0 || added.has('check') || error?.field === 'auto-step-check' || flagged('auto-step-check');
+  const checkInUse = (draft.checks || []).length > 0 || (draft.libraryChecks || []).length > 0 || added.has('check') || error?.field === 'auto-step-check' || flagged('auto-step-check');
   const outcomesShown = outcomesMode || added.has('outcomes') || flagged('auto-step-outcomes');
   const trackable = canTrack(draft);
   // A track kept on a trigger that cannot track stays in the form, hidden, so moving back keeps it.
@@ -2804,7 +2904,8 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
     </div>`;
 
   const { chosen: chosenChecks } = checkRows(draft.checks, checks);
-  const checkSummary = chosenChecks.map(c => (c.unavailable ? `${c.id} (unavailable)` : c.label)).join(' · ') || 'No check chosen yet';
+  const checkSummary = [...chosenChecks.map(c => (c.unavailable ? `${c.id} (unavailable)` : c.label)),
+    ...(draft.libraryChecks || []).map(c => (c && 'set' in c ? `Set ${c.set}` : c?.name || 'New check'))].join(' · ') || 'No check chosen yet';
 
   // A tracking flow that runs no Claude needs no instructions (native's `runs_claude`).
   const promptOptional = !!track && !runsClaude(draft);
@@ -2872,7 +2973,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
         ${step('when', { summary: whenSummary(draft, family, event), body: whenBody })}
         ${step('match', { summary: matchSummary(draft, event), body: matchBody, shown: !!event })}
         ${step('read', { summary: readSummary(draft, event), body: readBody, shown: readInUse })}
-        ${checkInUse ? step('check', { summary: checkSummary, body: checksBody(draft.checks, checks) }) : ''}
+        ${checkInUse ? step('check', { summary: checkSummary, body: checksBody(draft.checks, checks) + libraryBody(draft, checkSets, error) }) : ''}
         ${outcomesMode ? step('decide', { summary: `Claude picks one of ${plural(outcomes.length, 'outcome')}`, body: instructions }) : ''}
         ${outcomesShown ? step('outcomes', { summary: outcomesMode ? `${outcomes.map(o => o?.name || 'New outcome').join(' · ')} · ${outcomes.some(o => o?.sendMode === 'auto_confident') ? 'Some send automatically' : 'Ask me'}` : 'No outcome yet', body: outcomesBody }) : ''}
         ${track ? step('track', { summary: trackSummary(track), body: trackBody, shown: trackable }) : ''}

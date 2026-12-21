@@ -1435,6 +1435,40 @@ test('the editor’s Checks section offers a toggle per check, keeps an unavaila
   assert.match(empty, /No approved plugin offers a check yet\./);
 });
 
+test('library checks of the four kinds and a saved set round-trip through the draft, the editor form and the saved record', () => {
+  const outcomes = [{ id: 'approve', name: 'Approve', when: 'Ann asks for 500 or less.', replyInstruction: 'Confirm.', sendMode: 'ask_approval' }];
+  const { checkSet, libraryChecks } = contract('check-set');
+  const inline = checkSet.data.checks;
+  const saved = [...libraryChecks, ...inline];
+  const automation = { ...v2(WORKFLOWS.mail), outcomes, libraryChecks: saved };
+  const draft = draftFromAutomation(automation);
+  assert.deepEqual(draft.libraryChecks, saved);
+  assert.deepEqual(toAutomation(draft).libraryChecks, saved);
+  const ctx = { zone: 'UTC', ai: AI, checks: [], checkSets: [{ id: 'set-finance', name: 'Finance basics' }] };
+  const html = automationEditor(draft, ctx);
+  assert.match(html, /id="auto-library-section"/);
+  // The set is picked by id from the existing sets; each kind shows its own fields.
+  assert.match(tagWith(html, 'name="auto-lib-0-set"'), /<select/);
+  assert.match(html, /<option value="set-finance" selected>Finance basics<\/option>/);
+  assert.match(tagWith(html, 'name="auto-lib-2-pattern"'), /value="INV-\\d\+"/);
+  assert.match(tagWith(html, 'name="auto-lib-3-absent"'), /\bchecked\b/);
+  assert.match(tagWith(html, 'name="auto-lib-4-label"'), /value="Cost center"/);
+  assert.match(html, /name="auto-lib-6-instruction"[^>]*>Is the request polite\?<\/textarea>/);
+  assert.deepEqual(toAutomation(editorDraft(formOf(html))).libraryChecks, saved, 'round-trips through the rendered form');
+  // A blank row offers the next check and saves nothing; a new row's id comes from its name.
+  assert.match(html, /name="auto-lib-7-kind"/);
+  const fresh = draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes });
+  const added = { ...fresh, libraryChecks: [{ kind: 'field', name: 'PO number', label: 'PO' }] };
+  assert.deepEqual(toAutomation(editorDraft(formOf(automationEditor(added, ctx)))).libraryChecks,
+    [{ id: 'po-number', name: 'PO number', kind: 'field', label: 'PO' }]);
+  // No set list yet: the set id is typed.
+  assert.match(tagWith(automationEditor(draft, { ...ctx, checkSets: null }), 'name="auto-lib-0-set"'), /value="set-finance"/);
+  // None configured: nothing saved, the plain record unchanged.
+  assert.equal(toAutomation(fresh).libraryChecks, undefined);
+  // Native names a library check's field: the error shows at that row.
+  assert.deepEqual(errorTarget({ code: 'validation', field: 'libraryChecks[2].pattern', message: 'bad' }, draft), { field: 'auto-lib-2-pattern', message: 'bad' });
+});
+
 test('the Checks section reads the native `list_checks` answer (contract fixture): label, input description, and the toggle round-trips {plugin, id}', () => {
   const offered = contract('plugins-list-checks').checks;
   assert.ok(offered.length > 0);

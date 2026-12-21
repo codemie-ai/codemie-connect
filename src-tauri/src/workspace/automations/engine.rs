@@ -1156,6 +1156,7 @@ impl Core {
                     serde_json::from_value(req.data.clone()).map_err(|_| invalid_form())?;
                 a.normalize();
                 validate(&a)?;
+                super::library::validate_saved(&r, &a)?;
                 if a.id.is_empty() {
                     a.id = req.operation_id.clone().unwrap_or_else(id);
                 } else if a.id.chars().count() > 200 {
