@@ -60,6 +60,8 @@ struct Built {
     outcomes: Vec<BuiltOutcome>,
     #[serde(default)]
     checks: Vec<CheckRef>,
+    #[serde(default)]
+    meaning: Option<Meaning>,
 }
 
 #[derive(Deserialize)]
@@ -196,8 +198,36 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
         ..Default::default()
     });
     let extra_ref_dirs = std::mem::take(&mut a.read.extra_ref_dirs);
+    let knowledge_folders = std::mem::take(&mut a.read.knowledge_folders);
+    let saved_patterns = match &mut a.trigger {
+        Trigger::Event { patterns, .. } => std::mem::take(patterns),
+        _ => Vec::new(),
+    };
     a.name = prompts::clean_output(&built.name);
     a.trigger = built.trigger;
+    // The saved filters stay when the builder wrote none, on a trigger that can carry them.
+    if let Trigger::Event {
+        event: EventKind::MailFrom | EventKind::ChatFrom | EventKind::ChannelMessage,
+        patterns,
+        ..
+    } = &mut a.trigger
+    {
+        if patterns.is_empty() {
+            *patterns = saved_patterns;
+        }
+    }
+    // Same for meaning: the builder's wins; the saved one stays only where it still validates.
+    let on_message = matches!(
+        &a.trigger,
+        Trigger::Event {
+            event: EventKind::MailFrom | EventKind::ChatFrom | EventKind::ChannelMessage,
+            unanswered_mins: None,
+            ..
+        }
+    );
+    a.meaning = built
+        .meaning
+        .or_else(|| a.meaning.take().filter(|_| on_message));
     // The builder never writes a Track block, and a trigger that cannot track takes it away.
     if !super::tracked::trackable(&a) {
         a.track = None;
@@ -206,6 +236,9 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
         extra_ref_dirs,
         ..built.read
     };
+    if a.read.knowledge_folders.is_empty() {
+        a.read.knowledge_folders = knowledge_folders;
+    }
     a.prompt = prompts::clean_output(&built.prompt);
     a.deliver = built.deliver;
     // Runs and approvals name an outcome by id, so a rebuilt outcome never takes an id a
@@ -1171,6 +1204,7 @@ mod tests {
         full.read.channels = vec!["t:c".into()];
         full.read.chats_days = 1;
         full.read.extra_ref_dirs = vec!["d".into()];
+        full.meaning = Some(Meaning::default());
         full.deliver.write_reply_mode = Some("ask_approval".into());
         full.deliver.post_target = Some("t".into());
         let full = serde_json::to_value(&full).unwrap();
@@ -1205,11 +1239,27 @@ mod tests {
             mention_or_name: true,
             recipient_filter: RecipientFilter::To,
             keyword_scope: KeywordScope::Subject,
-            patterns: Vec::new(),
+            patterns: vec![super::super::patterns::PatternFilter {
+                field: super::super::patterns::PatternField::Body,
+                pattern: "p".into(),
+                negate: true,
+            }],
         })
         .unwrap();
         let trigger_props = &schema["properties"]["trigger"]["properties"];
-        for k in ["channelPatterns", "channels", "senders", "keywords"] {
+        for k in keys(&trigger_props["patterns"]["items"]["properties"]) {
+            assert!(trigger["patterns"][0].get(&k).is_some(), "patterns.{k}");
+        }
+        for k in keys(&schema["properties"]["meaning"]["properties"]) {
+            assert!(full["meaning"].get(&k).is_some(), "meaning.{k}");
+        }
+        for k in [
+            "channelPatterns",
+            "channels",
+            "senders",
+            "keywords",
+            "patterns",
+        ] {
             assert!(trigger[k].is_array(), "trigger.{k}");
             assert!(trigger_props.get(k).is_some(), "schema trigger.{k}");
         }
@@ -1238,6 +1288,134 @@ mod tests {
                 "{k} is not the builder's"
             );
         }
+    }
+
+    fn built(v: Value) -> Built {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn saved_with_new_keys() -> Automation {
+        serde_json::from_value(json!({
+            "id": "auto-1", "name": "Old", "enabled": true,
+            "trigger": {"kind": "event", "event": "mail_from", "senders": ["@example.test"],
+                "patterns": [{"field": "subject", "pattern": "^Budget"}]},
+            "prompt": "old",
+            "read": {"knowledgeFolders": ["/k/one"]},
+            "meaning": {"description": "A budget ask", "examples": ["Please approve 5k"]},
+            "relevance": {"description": "Budget talk", "inboxFyi": true},
+            "libraryChecks": [{"id": "cc", "name": "Cost center", "kind": "field", "label": "Cost center"}],
+        }))
+        .unwrap()
+    }
+
+    /// The builder writes `trigger.patterns` and `meaning`, validated like a save; its values win
+    /// over the saved flow's.
+    #[tokio::test]
+    async fn builder_schema_writes_patterns_and_meaning() {
+        let schema = prompts::schema(prompts::DESCRIBE_SCHEMA);
+        let props =
+            &schema["properties"]["trigger"]["properties"]["patterns"]["items"]["properties"];
+        assert!(props.get("field").is_some() && props.get("pattern").is_some());
+        assert!(schema["properties"]["meaning"]["properties"]
+            .get("examples")
+            .is_some());
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut output = budget_output();
+        output["trigger"]["patterns"] =
+            json!([{"field": "body", "pattern": "invoice", "negate": true}]);
+        output["meaning"] = json!({"description": "A new budget request", "examples": ["Need 3k"]});
+        fake.push_json(output.clone());
+        let core = core_with(fake.clone(), dir.path());
+        let out = core
+            .request(describe(json!({
+                "description": "x", "checks": budget_checks(), "chats": [],
+                "current": Automation { relevance: None, ..saved_with_new_keys() },
+            })))
+            .await
+            .unwrap();
+        let a = &out["automation"];
+        assert_eq!(
+            a["trigger"]["patterns"],
+            json!([{"field": "body", "pattern": "invoice", "negate": true}])
+        );
+        assert_eq!(a["meaning"]["description"], "A new budget request");
+        assert_eq!(a["meaning"]["examples"], json!(["Need 3k"]));
+
+        // A pattern that does not compile fails the build, naming the field.
+        output["trigger"]["patterns"] = json!([{"field": "body", "pattern": "("}]);
+        fake.push_json(output);
+        let err = core
+            .request(describe(json!({
+                "description": "x", "checks": budget_checks(), "chats": [],
+            })))
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("pattern"), "{}", err.message);
+    }
+
+    #[test]
+    fn lay_over_keeps_patterns_knowledge_folders_meaning_relevance_library_checks_when_omitted() {
+        let b = built(json!({
+            "name": "n",
+            "trigger": {"kind": "event", "event": "mail_from", "senders": ["@example.test"]},
+            "read": {}, "prompt": "p",
+        }));
+        let a = lay_over(b, Some(saved_with_new_keys()));
+        let Trigger::Event { patterns, .. } = &a.trigger else {
+            panic!("event trigger");
+        };
+        assert_eq!(patterns.len(), 1);
+        assert_eq!(a.read.knowledge_folders, vec!["/k/one".to_string()]);
+        assert_eq!(a.meaning.as_ref().unwrap().description, "A budget ask");
+        assert_eq!(a.relevance.as_ref().unwrap().description, "Budget talk");
+        assert_eq!(a.library_checks.len(), 1);
+
+        // Where the builder writes them, its values win.
+        let b = built(json!({
+            "name": "n",
+            "trigger": {"kind": "event", "event": "mail_from",
+                "patterns": [{"field": "sender", "pattern": "boss"}]},
+            "read": {}, "prompt": "p",
+            "meaning": {"description": "Other", "examples": []},
+        }));
+        let a = lay_over(b, Some(saved_with_new_keys()));
+        let Trigger::Event { patterns, .. } = &a.trigger else {
+            panic!("event trigger");
+        };
+        assert_eq!(patterns[0].pattern, "boss");
+        assert_eq!(a.meaning.as_ref().unwrap().description, "Other");
+
+        // A trigger that cannot carry patterns or meaning drops them rather than failing.
+        let b =
+            built(json!({"name": "n", "trigger": {"kind": "manual"}, "read": {}, "prompt": "p"}));
+        let a = lay_over(b, Some(saved_with_new_keys()));
+        assert!(a.meaning.is_none());
+    }
+
+    #[test]
+    fn lay_over_keeps_track_on_schedule_relevance_flow() {
+        let mut current = saved_with_new_keys();
+        current.trigger = Trigger::Schedule {
+            days: vec![1],
+            time: "08:00".into(),
+            every_mins: None,
+            window_end: None,
+        };
+        current.meaning = None;
+        current.track = Some(super::super::tracked::Track::default());
+        let b = built(json!({
+            "name": "n",
+            "trigger": {"kind": "schedule", "days": [1], "time": "09:00"},
+            "read": {"chats": ["c"]}, "prompt": "p",
+        }));
+        let a = lay_over(b, Some(current));
+        assert!(
+            a.track.is_some(),
+            "a scheduled flow with relevance keeps its track"
+        );
+        assert!(a.relevance.is_some());
     }
 
     /// Teams senders come from cached chat and channel messages only, deduped by sender id
@@ -1554,6 +1732,31 @@ mod tests {
             .await
             .unwrap();
         crate::plugins::testkit::contract_fixture("automation-describe.json", &out);
+    }
+
+    /// The new-shape JSON: patterns and meaning written by the builder, the other kept keys
+    /// carried from the saved flow. `automation-describe.json` stays as it was.
+    #[tokio::test]
+    async fn contract_fixtures_match_the_describe_with_new_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut output = budget_output();
+        output["trigger"]["patterns"] = json!([{"field": "subject", "pattern": "^Budget"}]);
+        output["meaning"] = json!({"description": "A budget request", "examples": ["Need 3k"]});
+        fake.push_json(output);
+        let core = core_with(fake, dir.path());
+        let current = Automation {
+            relevance: None,
+            ..saved_with_new_keys()
+        };
+        let out = core
+            .request(describe(json!({
+                "description": "Budget flow", "checks": budget_checks(), "chats": [],
+                "current": current,
+            })))
+            .await
+            .unwrap();
+        crate::plugins::testkit::contract_fixture("automation-describe-v2.json", &out);
     }
 
     /// Hand-run: the real `claude` CLI (signed in) builds the budget flow.
