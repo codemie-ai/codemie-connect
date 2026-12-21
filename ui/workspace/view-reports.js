@@ -82,6 +82,7 @@ function reportDoc(s, run, zone, adding = false) {
     d.automationName ? `<span>${e(d.automationName)}</span>` : '',
     coverageLabel(run, zone) ? `<span class="ws-muted" title="A run reads only what happened since the workflow last ran">${e(coverageLabel(run, zone))}</span>` : '',
     (d.delivered || []).includes('today') ? badge('On Today', 'neutral', 'pin') : '',
+    keptLabel(d) ? badge(keptLabel(d), 'info', 'sliders') : '',
   ].join('');
   const fresh = workflow
     ? button(job ? 'Running…' : 'Run Fresh Now', { action: 'automation-run', variant: 'primary', size: 'sm', iconName: 'refresh', disabled: !!job, title: job ? 'This workflow is running' : 'Run this workflow again now', attrs: { 'data-id': d.automationId } })
@@ -97,6 +98,14 @@ function reportDoc(s, run, zone, adding = false) {
     </header>
     <div class="ws-reports-body">${readCutsBlock(run, zone)}${kpisHtml(o)}${sectionsHtml(s, run)}${eventsHtml(s, run)}${tasksHtml(s, run, adding)}</div>
   </article>`;
+}
+
+/** "Kept 3 posts" on a relevance run (`automation_run.kept`, written by Connect), with
+ *  "· not every post fits" when the caps cut the list (`keptCut`); '' on any other run. */
+function keptLabel(d) {
+  if (!Array.isArray(d.kept) && !d.keptCut) return '';
+  const n = Array.isArray(d.kept) ? d.kept.length : 0;
+  return `Kept ${n} post${n === 1 ? '' : 's'}${d.keptCut ? ' · not every post fits' : ''}`;
 }
 
 function kpisHtml(o) {

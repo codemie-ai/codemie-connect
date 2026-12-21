@@ -65,7 +65,24 @@ pub struct Automation {
     /// judge has judged it against this. Mail, chat and channel triggers only (`validate`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meaning: Option<Meaning>,
+    /// The relevance step: a scheduled flow that reads chats or channels keeps only the posts
+    /// that match this, stored on its run as `kept[]` (`relevance::validate`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relevance: Option<Relevance>,
 }
+
+/// `automation.relevance`: what matters in the chats and channels the flow reads, whether its
+/// kept posts also show in the Inbox, and whether a kept post that needs an answer is tracked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Relevance {
+    pub description: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub inbox_fyi: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub track_needs_answer: bool,
+}
+pub const RELEVANCE_DESCRIPTION_MAX: usize = 1000;
 
 /// `automation.meaning`: what a matching message is about, with up to
 /// [`MEANING_EXAMPLES_MAX`] examples. Its version ([`super::meaning::version`]) is these two.
@@ -604,6 +621,7 @@ impl Default for Automation {
             checks: Vec::new(),
             track: None,
             meaning: None,
+            relevance: None,
         }
     }
 }
@@ -1460,6 +1478,7 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
     }
     tracked::validate(a)?;
     validate_meaning(a)?;
+    super::relevance::validate(a)?;
     let channel_flow = !a.read.channels.is_empty()
         || matches!(&a.trigger, Trigger::Event { channel_patterns, .. } if !channel_patterns.is_empty());
     if channel_flow {

@@ -203,7 +203,7 @@ fn shorten(block: &Block, chars: usize) -> Block {
 /// name or password, and its text holds no control character, space, quote, angle bracket,
 /// backslash or backtick (entities are already decoded by the parser, so `&#x22;` counts as a
 /// quote). It is written percent-encoded, with nothing that could end a Markdown link.
-fn web_link(destination: &str) -> Option<String> {
+pub(in crate::workspace) fn web_link(destination: &str) -> Option<String> {
     if destination.chars().count() > MAX_LINK_CHARS
         || destination.chars().any(|c| {
             c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '\\' | '`')
@@ -373,7 +373,7 @@ impl Walk {
 
 /// Canonical Markdown of `blocks`: `### ` headings, `- ` items, paragraphs, every text run
 /// escaped.
-fn render(blocks: &[Block]) -> String {
+pub(in crate::workspace) fn render(blocks: &[Block]) -> String {
     let mut out = String::new();
     for (n, block) in blocks.iter().enumerate() {
         render_block(block, n.checked_sub(1).map(|p| &blocks[p]), &mut out);

@@ -360,3 +360,24 @@ test('a report names each conversation read only in part, from the run record an
   // No cuts: nothing said.
   assert.doesNotMatch(reader(renderReportsTab(snapshot({ runs: [run] }), { selected: run.id })), /read back to/);
 });
+
+// ---------------------------------------------------------------- the relevance digest
+
+test('A relevance run reads in Reports as Connect\'s digest: links first, then the kept posts, with how many were kept', () => {
+  const run = contract('automation-run-kept');
+  const html = reader(renderReportsTab(snapshot({ runs: [run] }), { selected: run.id }));
+  // The links come first, each title a button naming its index among the summary's links.
+  assert.ok(html.indexOf('>Links<') < html.indexOf('>LLM chat<'));
+  assert.match(tagWith(html, 'data-link="0"'), /title="https:\/\/example\.test\/release"/);
+  assert.match(tagWith(html, 'data-link="1"'), /title="https:\/\/news\.example\/gpt"/);
+  // Teams' card title and text, and the address under them.
+  assert.match(html, /GPT-9 is out<\/strong><\/button> — The release, in short<br>https:\/\/news\.example\/gpt/);
+  assert.match(html, /Asks which model to use · needs an answer/);
+  assert.match(html, /Kept 2 posts</);
+  assert.doesNotMatch(html, /not every post fits/);
+  assert.doesNotMatch(html, NO_ADDRESS);
+  // A cut list says so beside the count.
+  const cut = clone(run);
+  cut.data.keptCut = true;
+  assert.match(reader(renderReportsTab(snapshot({ runs: [cut] }), { selected: cut.id })), /Kept 2 posts · not every post fits/);
+});

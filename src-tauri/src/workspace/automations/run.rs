@@ -6,6 +6,7 @@ use super::context::{self, Source};
 use super::coverage::{self, Covered};
 use super::engine::stored;
 use super::mention;
+use super::relevance;
 use super::rules::{Automation, Mention, Outcome};
 use crate::ai::command::{FolderRun, RunSpec};
 use crate::ai::profiles::AiProfile;
@@ -220,6 +221,8 @@ enum ParsedWorkflowOutput {
     Report(prompts::ReportOutput),
     /// A workflow with outcomes: the Decide step's choice for the trigger mail.
     Outcome(Box<OutcomeRun>),
+    /// A relevance flow: the posts it kept, checked, and the digest Connect rendered.
+    Relevance(Box<relevance::Digest>),
 }
 
 /// A decision as the run log shows it: the chosen outcome's name as the title (or "No outcome")
@@ -260,6 +263,7 @@ impl ParsedWorkflowOutput {
             Self::Standard(o) => &o.title,
             Self::Report(r) => &r.title,
             Self::Outcome(o) => &o.title,
+            Self::Relevance(d) => &d.title,
         }
     }
     fn summary_markdown(&self) -> &str {
@@ -267,6 +271,7 @@ impl ParsedWorkflowOutput {
             Self::Standard(o) => &o.summary_markdown,
             Self::Report(r) => &r.summary_markdown,
             Self::Outcome(o) => &o.summary.markdown,
+            Self::Relevance(d) => &d.markdown,
         }
     }
     /// An outcome's reply is not a draft: it is only logged on the run for now.
@@ -274,7 +279,7 @@ impl ParsedWorkflowOutput {
         match self {
             Self::Standard(o) => o.draft.as_deref(),
             Self::Report(r) => r.draft.as_deref(),
-            Self::Outcome(_) => None,
+            Self::Outcome(_) | Self::Relevance(_) => None,
         }
     }
     /// The outcome of `a` this run chose; `None` for no outcome or any other run.
@@ -323,6 +328,14 @@ impl ParsedWorkflowOutput {
                 "summaryBlocks": o.summary.blocks,
                 "items": [],
             }),
+            // The digest is the summary (Today) and the report's one section (Reports).
+            Self::Relevance(d) => json!({
+                "title": d.title,
+                "summaryMarkdown": d.markdown,
+                "summaryBlocks": d.blocks,
+                "sections": [{"heading": "Digest", "bodyBlocks": d.blocks, "items": []}],
+                "items": [],
+            }),
         }
     }
     /// The tasks `deliver.createTasks` makes: a report's `suggestedTasks` only. A summary's
@@ -341,7 +354,7 @@ impl ParsedWorkflowOutput {
                 })
                 .take(10)
                 .collect(),
-            Self::Standard(_) | Self::Outcome(_) => Vec::new(),
+            Self::Standard(_) | Self::Outcome(_) | Self::Relevance(_) => Vec::new(),
         }
     }
     /// How sure Claude said it is that the draft or posted summary can go out as written.
@@ -350,6 +363,7 @@ impl ParsedWorkflowOutput {
             Self::Standard(o) => o.confidence,
             Self::Report(r) => r.confidence,
             Self::Outcome(o) => o.decision.confidence,
+            Self::Relevance(_) => None,
         }
     }
     /// The risks Claude tagged the draft or posted summary with.
@@ -358,6 +372,7 @@ impl ParsedWorkflowOutput {
             Self::Standard(o) => &o.risk_flags,
             Self::Report(r) => &r.risk_flags,
             Self::Outcome(o) => &o.decision.risk_flags,
+            Self::Relevance(_) => &[],
         }
     }
 }
@@ -440,9 +455,9 @@ fn give_voice(
         ParsedWorkflowOutput::Standard(o) => (o.playbook_used.clone(), o.citations.clone()),
         // An outcome workflow writes no reply or post of its own (validation refuses both), so
         // it is never given a voice; named here only to keep the match whole.
-        ParsedWorkflowOutput::Report(_) | ParsedWorkflowOutput::Outcome(_) => {
-            ("auto".to_string(), Vec::new())
-        }
+        ParsedWorkflowOutput::Report(_)
+        | ParsedWorkflowOutput::Outcome(_)
+        | ParsedWorkflowOutput::Relevance(_) => ("auto".to_string(), Vec::new()),
     };
     let mut kept = TwinModelOutput {
         decision: String::new(),
@@ -1365,6 +1380,15 @@ impl Core {
             tasks: shown_tasks.as_deref(),
         };
         let mut built = context::build(&*self.repo()?, &run, &reading)?;
+        // A relevance flow keeps posts of what it read: the input names each by its handle.
+        let posts = match &a.relevance {
+            Some(r) => {
+                built.input["relevance"] =
+                    json!({"description": prompts::sanitize_text(&r.description, 1000)});
+                relevance::read_posts(&chats)
+            }
+            None => Vec::new(),
+        };
         log.sources = built.sources.iter().map(Source::to_json).collect();
         let handles = built.handles();
         // What this run covers, so the next one reads only what is new.
@@ -1575,7 +1599,9 @@ impl Core {
             })
         };
 
-        let (system_prompt, schema_str) = if a.has_outcomes() {
+        let (system_prompt, schema_str) = if a.relevance.is_some() {
+            (relevance::SYSTEM, relevance::SCHEMA)
+        } else if a.has_outcomes() {
             (prompts::OUTCOME_SYSTEM, prompts::OUTCOME_SCHEMA)
         } else if a.deliver.report {
             (
@@ -1618,7 +1644,10 @@ impl Core {
         let is_report = a.deliver.report;
         let (reported, answer) = self
             .run_claude_reported(&started, spec, &profile, &log.id, |answer| {
-                if a.has_outcomes() {
+                if a.relevance.is_some() {
+                    relevance::parse(answer, &posts, &a.name)
+                        .map(|d| ParsedWorkflowOutput::Relevance(Box::new(d)))
+                } else if a.has_outcomes() {
                     prompts::parse_decision(answer, a.outcomes())
                         .ok()
                         .map(|d| ParsedWorkflowOutput::Outcome(Box::new(OutcomeRun::new(a, d))))
@@ -1735,7 +1764,14 @@ impl Core {
             .chosen_outcome(a)
             .filter(|o| o.add_task)
             .zip(message);
-        let _meeting_guard = if a.deliver.create_tasks || task_outcome.is_some() {
+        let tracks_kept = match &parsed_output {
+            ParsedWorkflowOutput::Relevance(d) => {
+                a.relevance.as_ref().is_some_and(|r| r.track_needs_answer)
+                    && d.kept.iter().any(|k| k.needs_answer)
+            }
+            _ => false,
+        };
+        let _meeting_guard = if a.deliver.create_tasks || task_outcome.is_some() || tracks_kept {
             Some(self.meeting_lock())
         } else {
             None
@@ -1821,6 +1857,18 @@ impl Core {
             }
         }
 
+        // Each kept post that needs an answer opens a tracked item, at its current stage.
+        if let (true, true, Some(c), ParsedWorkflowOutput::Relevance(d)) =
+            (local, tracks_kept, &account, &parsed_output)
+        {
+            let aliases = crate::workspace::twin::engine::build_me_aliases(c, &autopilot);
+            if let Err(e) =
+                relevance::track_needs_answer(&mut r, &c.id, PERSONAL, a, &d.kept, &posts, &aliases)
+            {
+                log::warn!("automations: cannot track a kept post: {}", e.code);
+            }
+        }
+
         let notification = if local && a.deliver.notify && r.settings()?.notifications {
             Some(new_job(
                 "notification",
@@ -1835,9 +1883,11 @@ impl Core {
         } else {
             None
         };
+        // A relevance flow's digest always goes to Today and Reports.
+        let digest = matches!(parsed_output, ParsedWorkflowOutput::Relevance(_));
         let delivered: Vec<&str> = [
-            (a.deliver.report, "report"),
-            (a.deliver.today, "today"),
+            (a.deliver.report || digest, "report"),
+            (a.deliver.today || digest, "today"),
             // Only queued here: what became of it is noted on the run as `notification`.
             (notification.is_some(), "notification_queued"),
             (draft.is_some(), "draft"),
@@ -1858,7 +1908,7 @@ impl Core {
                 "delivered": delivered,
             }),
         );
-        if a.deliver.report {
+        if a.deliver.report || digest {
             let md = parsed_output.summary_markdown().to_string();
             record.data["summary"] = md.clone().into();
             record.data["text"] = md.into();
@@ -1870,6 +1920,14 @@ impl Core {
             // Where a later mail of the same thread finds this decision (`earlier_outcome`).
             if let Some(m) = message {
                 record.data["conversationKey"] = prompts::conversation_key(m).into();
+            }
+        }
+        if let ParsedWorkflowOutput::Relevance(d) = &parsed_output {
+            if !d.kept.is_empty() {
+                record.data["kept"] = json!(d.kept);
+            }
+            if d.cut {
+                record.data["keptCut"] = true.into();
             }
         }
         if let Some(cat) = &a.category {
@@ -8945,5 +9003,248 @@ mod tests {
             "{}",
             run.data
         );
+    }
+
+    // ---- the relevance step (spec flow-blocks-relevance item 3) ----
+
+    const LLM_CHAT: &str = "19:llm@thread.v2";
+
+    fn relevance_flow(relevance: Value, track: Option<Value>) -> Value {
+        let mut a = json!({"id": "auto-llm", "name": "LLM digest", "enabled": true,
+            "trigger": {"kind": "schedule", "days": [1, 2, 3, 4, 5], "time": "08:45"},
+            "read": {"chats": [LLM_CHAT]},
+            "prompt": "Keep what matters.", "ai": {}, "deliver": {"today": true},
+            "relevance": relevance});
+        if let Some(t) = track {
+            a["track"] = t;
+        }
+        a
+    }
+
+    fn relevance_answer() -> RunOutcome {
+        answer(
+            json!({"title": "2 posts kept", "moreKept": false, "kept": [
+                {"id": "p2", "reason": "A new model release", "needsAnswer": false, "links": [
+                    {"url": "https://example.test/release", "title": "Release notes", "preview": "What changed"},
+                    {"url": "https://news.example/gpt", "title": "Run's own", "preview": "Run's own"},
+                    {"url": "https://evil.example/x", "title": "Not in the post", "preview": ""}]},
+                {"id": "p1", "reason": "Asks which model to use", "needsAnswer": true, "links": []},
+                {"id": "p7", "reason": "Invented", "needsAnswer": false, "links": []}]}),
+            "claude-haiku-4-5",
+            2000,
+            0.01,
+        )
+    }
+
+    /// A relevance flow over one chat (Ann asks, Bob shares a link with a preview card) run once.
+    async fn relevance_run(
+        relevance: Value,
+        track: Option<Value>,
+        cache: impl FnOnce(&Core, i64),
+    ) -> (
+        tempfile::TempDir,
+        Arc<Core>,
+        Arc<FakeRunner>,
+        Arc<FakeGraph>,
+        Record,
+    ) {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(relevance_answer())]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        put(
+            &core,
+            Record {
+                id: "chats".into(),
+                kind: "catalog".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: "catalog".into(),
+                revision: "v1".into(),
+                updated_at: at,
+                data: json!({"values": [{"id": LLM_CHAT, "chatType": "group", "topic": "LLM chat"}]}),
+            },
+        );
+        let mut shared = chat_msg(
+            "a2",
+            at - 600,
+            ("u-bob", "Bob Stone"),
+            r#"<p>Out now: <a href="https://example.test/release">notes</a></p>"#,
+        );
+        shared["attachments"] = json!([{"contentType": "application/vnd.microsoft.card.thumbnail",
+            "content": "{\"title\":\"GPT-9 is out\",\"text\":\"The release, in short\",\"tap\":{\"type\":\"openUrl\",\"value\":\"https://news.example/gpt\"}}"}]);
+        graph.answer(
+            &chat_url(LLM_CHAT, "2026-11-17T21:06:40Z"),
+            chat_page(
+                vec![
+                    shared,
+                    chat_msg(
+                        "a1",
+                        at - 3600,
+                        ("u-ann", "Ann Lee"),
+                        "<p>Which model should we use?</p>",
+                    ),
+                ],
+                None,
+            ),
+        );
+        cache(&core, at);
+        save(&core, relevance_flow(relevance, track)).await;
+        let jid = run_now(&core, "auto-llm").await;
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+        let run = core
+            .repo()
+            .unwrap()
+            .record("automation_run", &jid, None, Some("personal"))
+            .unwrap();
+        (dir, core, fake, graph, run)
+    }
+
+    #[tokio::test]
+    async fn digest_goes_to_today_and_reports() {
+        let (_dir, _core, fake, _graph, run) = relevance_run(
+            json!({"description": "New model releases", "inboxFyi": true}),
+            None,
+            |_, _| {},
+        )
+        .await;
+        let spec = &fake.calls()[0];
+        assert_eq!(spec.system, super::super::relevance::SYSTEM);
+        assert_eq!(
+            spec.schema,
+            Some(prompts::schema(super::super::relevance::SCHEMA))
+        );
+        assert_eq!(spec.input["relevance"]["description"], "New model releases");
+        let chat = spec.input["chosenChats"][0].as_str().unwrap();
+        assert!(
+            chat.contains("[p1] [Wed 18 Nov 20:06] Ann Lee: Which model should we use?"),
+            "{chat}"
+        );
+        assert!(
+            chat.contains("[p2] [Wed 18 Nov 20:56] Bob Stone: Out now:"),
+            "{chat}"
+        );
+
+        // Only the posts and links the run read are stored, once, on the run.
+        assert_eq!(
+            run.data["kept"],
+            json!([
+                {"sourceKey": format!("chat-message:{LLM_CHAT}:a2"), "conversation": LLM_CHAT,
+                 "reason": "A new model release", "needsAnswer": false, "links": [
+                    {"url": "https://example.test/release", "title": "Release notes", "preview": "What changed"},
+                    {"url": "https://news.example/gpt", "title": "GPT-9 is out", "preview": "The release, in short"}]},
+                {"sourceKey": format!("chat-message:{LLM_CHAT}:a1"), "conversation": LLM_CHAT,
+                 "reason": "Asks which model to use", "needsAnswer": true, "links": []}
+            ])
+        );
+        assert!(run.data.get("keptCut").is_none());
+        // Connect's digest is the run's summary (Today) and its one report section (Reports).
+        let o = &run.data["output"];
+        assert_eq!(o["summaryBlocks"][0]["inlines"][0]["text"], "Links");
+        assert_eq!(o["sections"][0]["bodyBlocks"], o["summaryBlocks"]);
+        assert_eq!(o["items"], json!([]));
+        let delivered = run.data["delivered"].as_array().unwrap();
+        assert!(delivered.contains(&json!("today")) && delivered.contains(&json!("report")));
+        assert!(run.data["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("### Links"));
+
+        let mut v = serde_json::to_value(&run).unwrap();
+        // Random ids and clock values are pinned so the file only changes with the shape.
+        v["id"] = "run-1".into();
+        v["revision"] = "rev-1".into();
+        v["updatedAt"] = 1_795_000_500.into();
+        v["data"]["durationMs"] = 900.into();
+        crate::plugins::testkit::contract_fixture("automation-run-kept.json", &v);
+    }
+
+    #[tokio::test]
+    async fn no_link_is_fetched() {
+        let (_dir, _core, fake, graph, _run) = relevance_run(
+            json!({"description": "New model releases"}),
+            None,
+            |_, _| {},
+        )
+        .await;
+        assert_eq!(fake.calls().len(), 1);
+        let calls = graph.calls();
+        assert!(!calls.is_empty());
+        for url in calls {
+            assert!(
+                url.starts_with(&crate::workspace::graph::endpoint("/")),
+                "{url}"
+            );
+            assert!(
+                !["example.test/release", "news.example", "evil.example"]
+                    .iter()
+                    .any(|u| url.contains(u)),
+                "{url}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn track_needs_answer_opens_via_replay() {
+        let source = format!("chat:{LLM_CHAT}");
+        let cached = |id: &str, at: i64, mine: bool, text: &str| Record {
+            id: crate::workspace::graph::canonical_id(&source, "message", id),
+            kind: "message".into(),
+            connection_id: Some(ACCT.into()),
+            workspace_id: None,
+            source: source.clone(),
+            revision: "v1".into(),
+            updated_at: at,
+            data: json!({"channel": "chat", "chatType": "group", "title": "LLM chat",
+                "conversationId": source, "from": if mine { "Taylor Reed" } else { "Ann Lee" },
+                "fromId": if mine { "me-1" } else { "u-ann" }, "isMine": mine, "at": at, "text": text}),
+        };
+        let track = json!({"stages": [
+            {"id": "n", "label": "Needs us", "kind": "needs_us"},
+            {"id": "w", "label": "Waiting", "kind": "waiting"},
+            {"id": "d", "label": "Done", "kind": "done"}]});
+        let (_dir, core, _fake, _graph, _run) = relevance_run(
+            json!({"description": "New model releases", "trackNeedsAnswer": true}),
+            Some(track),
+            |core, at| {
+                put(
+                    core,
+                    cached("a1", at - 3600, false, "Which model should we use?"),
+                );
+                // The user answered after the post the run kept: the item opens at Waiting.
+                put(
+                    core,
+                    cached("a3", at - 300, true, "Use the new one, I will send details"),
+                );
+            },
+        )
+        .await;
+        let items =
+            crate::workspace::automations::list_tracked(&core.repo().unwrap(), ACCT, "personal");
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].automation_id, "auto-llm");
+        assert_eq!(items[0].stage_id, "w");
+        assert_eq!(items[0].title, "LLM chat");
+    }
+
+    #[tokio::test]
+    async fn kept_posts_open_nothing_without_track_needs_answer() {
+        let track = json!({"stages": [
+            {"id": "n", "label": "Needs us", "kind": "needs_us"},
+            {"id": "d", "label": "Done", "kind": "done"}]});
+        let (_dir, core, _fake, _graph, run) = relevance_run(
+            json!({"description": "New model releases"}),
+            Some(track),
+            |_, _| {},
+        )
+        .await;
+        assert_eq!(run.data["kept"][1]["needsAnswer"], true);
+        let items =
+            crate::workspace::automations::list_tracked(&core.repo().unwrap(), ACCT, "personal");
+        assert!(items.is_empty(), "{items:?}");
     }
 }

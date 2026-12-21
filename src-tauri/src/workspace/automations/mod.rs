@@ -12,6 +12,7 @@ mod known;
 mod meaning;
 mod mention;
 mod patterns;
+mod relevance;
 mod rules;
 mod run;
 mod tracked;

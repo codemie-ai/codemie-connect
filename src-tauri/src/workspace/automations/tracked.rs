@@ -704,14 +704,16 @@ pub fn classify(
 }
 
 /// Whether a trigger may carry a Track block: new mail, chat and channel messages only.
-pub(super) fn trackable(t: &Trigger) -> bool {
-    matches!(
-        t,
-        Trigger::Event {
-            event: EventKind::MailFrom | EventKind::ChatFrom | EventKind::ChannelMessage,
-            ..
-        }
-    )
+pub(super) fn trackable(a: &Automation) -> bool {
+    match &a.trigger {
+        Trigger::Event { event, .. } => matches!(
+            event,
+            EventKind::MailFrom | EventKind::ChatFrom | EventKind::ChannelMessage
+        ),
+        // A kept post that needs an answer opens an item (`relevance::track_needs_answer`).
+        Trigger::Schedule { .. } => a.relevance.is_some(),
+        Trigger::Manual => false,
+    }
 }
 
 /// The Track rules of `validate`; each failure names its field.
@@ -719,10 +721,10 @@ pub(super) fn validate(a: &Automation) -> Result<()> {
     let Some(t) = &a.track else {
         return Ok(());
     };
-    if !trackable(&a.trigger) {
+    if !trackable(a) {
         return Err(invalid_at(
             "track",
-            "Tracking works only on an email, chat or channel message trigger.",
+            "Tracking works only on an email, chat or channel message trigger, or a scheduled flow that keeps only what matters.",
         ));
     }
     let n = t.stages.len();
@@ -955,6 +957,30 @@ mod tests {
     }
     fn field_of(a: &Automation) -> Option<String> {
         validate(a).err().and_then(|e| e.field)
+    }
+
+    #[test]
+    fn schedule_relevance_flow_is_trackable() {
+        let mut a = flow("f", "F");
+        a.trigger =
+            serde_json::from_value(json!({"kind": "schedule", "days": [1], "time": "08:00"}))
+                .unwrap();
+        // A schedule alone cannot track.
+        assert!(!trackable(&a));
+        assert_eq!(field_of(&a).as_deref(), Some("track"));
+        // With the relevance step it can: each kept post that needs an answer opens an item.
+        a.relevance = Some(super::super::rules::Relevance {
+            description: "Questions about the release".into(),
+            track_needs_answer: true,
+            ..Default::default()
+        });
+        assert!(trackable(&a));
+        assert!(validate(&a).is_ok());
+        // The message triggers track as before.
+        let mut chat = flow("f", "F");
+        chat.trigger =
+            serde_json::from_value(json!({"kind": "event", "event": "chat_from"})).unwrap();
+        assert!(trackable(&chat));
     }
 
     #[test]

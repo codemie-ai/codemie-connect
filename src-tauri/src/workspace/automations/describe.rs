@@ -199,7 +199,7 @@ fn lay_over(built: Built, current: Option<Automation>) -> Automation {
     a.name = prompts::clean_output(&built.name);
     a.trigger = built.trigger;
     // The builder never writes a Track block, and a trigger that cannot track takes it away.
-    if !super::tracked::trackable(&a.trigger) {
+    if !super::tracked::trackable(&a) {
         a.track = None;
     }
     a.read = ReadSet {
@@ -1336,8 +1336,10 @@ mod tests {
         output["trigger"] = json!({"kind": "manual"});
         fake.push_json(output);
         let core = core_with(fake, dir.path());
-        let mut current = Automation::default();
-        current.track = Some(super::super::tracked::Track::default());
+        let current = Automation {
+            track: Some(super::super::tracked::Track::default()),
+            ..Automation::default()
+        };
         let out = core
             .request(describe(json!({
                 "description": "Budget flow", "checks": budget_checks(), "chats": [],

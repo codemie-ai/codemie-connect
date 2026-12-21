@@ -1468,6 +1468,8 @@ export function draftFromAutomation(a = {}) {
     patterns: (t.patterns || []).map(p => ({ field: String(p.field), pattern: String(p.pattern || ''), negate: !!p.negate })),
     meaningOn: !!a.meaning, meaningDescription: String(a.meaning?.description || ''),
     meaningExamples: (a.meaning?.examples || []).map(String),
+    relevanceOn: !!a.relevance, relevanceDescription: String(a.relevance?.description || ''),
+    relevanceInboxFyi: !!a.relevance?.inboxFyi, relevanceTrack: !!a.relevance?.trackNeedsAnswer,
     read: {
       calendarToday: !!r.calendarToday, calendarWeek: !!r.calendarWeek, calendarPrep: !!r.calendarPrep,
       needsReply: !!r.needsReply, waiting: !!r.waiting, overnightMessages: !!r.overnightMessages,
@@ -1535,6 +1537,10 @@ export function withOutcomeAdded(draft) {
 
 /** The triggers that may carry a Track block, as native's `trackable` has them. */
 const TRACK_EVENTS = new Set(['mail_from', 'chat_from', 'channel_message']);
+/** Whether the draft has the relevance step: a scheduled flow with it switched on. */
+const relevanceOf = d => d.family === 'schedule' && !!d.relevanceOn;
+/** Native's `trackable`: a mail, chat or channel trigger, or a scheduled flow with the relevance step. */
+const canTrack = d => TRACK_EVENTS.has(eventOf(d)) || relevanceOf(d);
 const STAGE_KINDS = [['needs_us', 'Needs us'], ['waiting', 'Waiting'], ['done', 'Done']];
 const TRACK_MOVES = [
   ['onMyReply', 'When I reply', 'auto-track-on-my'],
@@ -1703,6 +1709,8 @@ export function editorDraft(form) {
     patterns: patternsFromForm(form),
     meaningOn: form.has('auto-meaning-on'), meaningDescription: str('auto-meaning-description'),
     meaningExamples: Array.from({ length: MEANING_EXAMPLES }, (_, i) => str(`auto-meaning-example-${i}`)),
+    relevanceOn: form.has('auto-relevance-on'), relevanceDescription: str('auto-relevance-description'),
+    relevanceInboxFyi: form.has('auto-relevance-inbox'), relevanceTrack: form.has('auto-relevance-track'),
     read: Object.fromEntries(READ_KEYS.map(key => [key, read.has(key)])),
     senderDays: positive(str('auto-sender-days')) || 7, completedDays: positive(str('auto-completed-days')) || 7,
     extraRefDirs: form.getAll('auto-ref-dir').map(String).filter(Boolean),
@@ -1861,7 +1869,11 @@ export function toAutomation(d) {
     ...(writeReplyMode ? { writeReplyMode } : {}), ...(postTarget ? { postTarget } : {}),
     createTasks: !!dv.report && !!dv.createTasks, stageVaultNote: !!dv.stageVaultNote,
   };
-  const track = TRACK_EVENTS.has(event) && d.track ? trackOut(d.track) : null;
+  const track = canTrack(d) && d.track ? trackOut(d.track) : null;
+  // The relevance step, on a scheduled flow only; native checks it reads chats or channels.
+  const relevance = relevanceOf(d)
+    ? { description: String(d.relevanceDescription || '').trim(), ...(d.relevanceInboxFyi ? { inboxFyi: true } : {}), ...(d.relevanceTrack ? { trackNeedsAnswer: true } : {}) }
+    : null;
   // Match by meaning, on a mail, chat or channel trigger only; native checks the lengths.
   const meaning = PATTERN_EVENTS.has(event) && d.meaningOn
     ? { description: String(d.meaningDescription || '').trim(), examples: (d.meaningExamples || []).map(x => String(x).trim()).filter(Boolean) }
@@ -1880,6 +1892,7 @@ export function toAutomation(d) {
     // The Track step, on a mail, chat or channel trigger only.
     ...(track ? { track } : {}),
     ...(meaning ? { meaning } : {}),
+    ...(relevance ? { relevance } : {}),
   };
 }
 
@@ -1935,6 +1948,9 @@ function fieldId(name) {
   if (text === 'meaning') return 'auto-meaning-on';
   if (text === 'meaning.description') return 'auto-meaning-description';
   if (text === 'meaning.examples') return 'auto-meaning-example-0';
+  if (text === 'relevance') return 'auto-relevance-on';
+  if (text === 'relevance.description') return 'auto-relevance-description';
+  if (text === 'relevance.trackNeedsAnswer' || text === 'relevance.inboxFyi') return text === 'relevance.inboxFyi' ? 'auto-relevance-inbox' : 'auto-relevance-track';
   if (/^read\.channels/.test(text)) return 'auto-read';
   if (/^track(\.|$)/.test(text)) return TRACK_FIELD_IDS[text] || 'auto-step-track';
   return FIELD_IDS[name] || null;
@@ -1958,9 +1974,11 @@ export function fieldShown(draft, id, ai = {}) {
     case 'auto-post-target': return writeAction(draft, message) === 'post';
     case 'auto-step-check': return (draft.checks || []).length > 0;
     case 'auto-step-outcomes': return (draft.outcomes || []).length > 0;
-    case 'auto-step-track': case 'auto-track-limit': return !!draft.track && TRACK_EVENTS.has(event);
-    case 'auto-track-hours-days': case 'auto-track-hours-start': case 'auto-track-hours-end': return !!draft.track?.workingHours && TRACK_EVENTS.has(event);
+    case 'auto-step-track': case 'auto-track-limit': return !!draft.track && canTrack(draft);
+    case 'auto-track-hours-days': case 'auto-track-hours-start': case 'auto-track-hours-end': return !!draft.track?.workingHours && canTrack(draft);
     case 'auto-track-mentions': return !!draft.track && TRACK_EVENTS.has(event) && event !== 'mail_from';
+    case 'auto-relevance-on': return draft.family === 'schedule';
+    case 'auto-relevance-description': case 'auto-relevance-inbox': case 'auto-relevance-track': return relevanceOf(draft);
     default: {
       const outcome = /^auto-outcome-(\d+)$/.exec(id);
       if (/^auto-channel-rule-\d+$/.test(id)) return event === 'channel_message';
@@ -2223,6 +2241,17 @@ function patternRows(draft, error) {
   return `<div class="ws-field-wrap"><span class="ws-field-label">Pattern filters (optional)</span>
     <p class="ws-muted ws-hint">Every filter and the words above must hold. Case is ignored; no AI cost.</p>
     ${rows.map(row).join('')}</div>`;
+}
+
+/** The relevance step's switch (scheduled flows, off by default): what matters, the Inbox mark and tracking. */
+function relevanceRows(draft, error) {
+  const on = !!draft.relevanceOn;
+  return `<div class="ws-field-wrap ws-auto-relevance">
+    ${switchRow({ name: 'auto-relevance-on', id: 'auto-relevance-on', checked: on, action: 'automation-form', label: 'Keep only what matters', hint: 'Claude keeps the posts of the chosen chats and channels that match what you describe, and Connect lists their links first. No link is opened.' })}${errorText('auto-relevance-on', error)}
+    ${shownIf(on, `${errorField('What matters', textArea(draft.relevanceDescription || '', { id: 'auto-relevance-description', name: 'auto-relevance-description', rows: 3, maxlength: 1000, placeholder: 'New model releases, benchmarks and questions about our evaluation', ...invalid('auto-relevance-description', error) }), 'Up to 1,000 characters.', 'auto-relevance-description', error)}
+      ${switchRow({ name: 'auto-relevance-inbox', id: 'auto-relevance-inbox', checked: !!draft.relevanceInboxFyi, label: 'Also show in the Inbox', hint: 'Kept posts that synced show as FYI, tagged with this flow.' })}
+      ${switchRow({ name: 'auto-relevance-track', id: 'auto-relevance-track', checked: !!draft.relevanceTrack, label: 'Track posts that need an answer', hint: 'Each kept post that asks you something opens a tracked item. Add the Track step for its stages.' })}${errorText('auto-relevance-track', error)}`)}
+  </div>`;
 }
 
 /** The "Match by meaning" switch (off by default) with its description and up to 5 examples. */
@@ -2677,7 +2706,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
     || (draft.knowledgeFolders || []).length > 0 || replying || draft.templateId === 'chats-digest' || added.has('read') || error?.field === 'auto-read' || flagged('auto-step-read');
   const checkInUse = (draft.checks || []).length > 0 || added.has('check') || error?.field === 'auto-step-check' || flagged('auto-step-check');
   const outcomesShown = outcomesMode || added.has('outcomes') || flagged('auto-step-outcomes');
-  const trackable = TRACK_EVENTS.has(event);
+  const trackable = canTrack(draft);
   // A track kept on a trigger that cannot track stays in the form, hidden, so moving back keeps it.
   const track = draft.track || (trackable && added.has('track') ? defaultTrack() : null);
   const addable = ADDABLE_STEPS.filter(([key]) => (key === 'read' ? !readInUse : key === 'track' ? trackable && !track : mail && (key === 'check' ? !checkInUse : !outcomesShown)));
@@ -2770,6 +2799,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
       ${readsFolders && (draft.extraRefDirs || []).length ? `<p class="ws-muted ws-hint">${icon('folder')}<span>Also reads ${draft.extraRefDirs.length} reference folder${draft.extraRefDirs.length === 1 ? '' : 's'}.</span></p>` : ''}
       ${chatPicker(draft, chats)}
       ${readChannelPicker(draft, channelCtx, !chatPickerShown(draft, chats))}
+      ${shownIf(family === 'schedule', relevanceRows(draft, error))}
       ${errorText('auto-read', error)}
     </div>`;
 

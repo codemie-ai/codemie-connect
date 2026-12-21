@@ -405,7 +405,7 @@ pub fn build(repo: &Repository, run: &Run, reading: &Reading) -> Result<RunInput
     let chosen =
         if run.account.is_some() && !(a.read.chats.is_empty() && a.read.channels.is_empty()) {
             totals.push(("chosenChats", run.chats.len()));
-            chosen_chats(run.chats, tz, reading.now)
+            chosen_chats(run.chats, tz, reading.now, a.relevance.is_some())
         } else {
             Vec::new()
         };
@@ -574,7 +574,10 @@ pub fn nothing_new(run: &Run, built: &RunInput) -> bool {
 /// Each line of a chosen conversation as Claude reads it, oldest first: `[Thu 3 Dec 14:02]
 /// Ann Lee: …`; a channel's lines name their thread, `(thread 2)`, and an earlier post shown
 /// for its replies.
-fn chat_rows(chat: &ConversationRead, tz: Tz) -> Vec<String> {
+/// With `posts` (a relevance flow), each post that may be kept starts with its handle
+/// (`relevance::handle`), counted on from `posts` across the conversations as
+/// `relevance::read_posts` counts them.
+fn chat_rows(chat: &ConversationRead, tz: Tz, mut posts: Option<&mut usize>) -> Vec<String> {
     let mut threads: Vec<&str> = Vec::new();
     for line in &chat.lines {
         if let Some(t) = line.thread.as_deref() {
@@ -603,8 +606,15 @@ fn chat_rows(chat: &ConversationRead, tz: Tz) -> Vec<String> {
                 }
                 None => String::new(),
             };
+            let handle = match posts.as_deref_mut() {
+                Some(n) if !line.context && chat.error.is_none() => {
+                    *n += 1;
+                    format!("[{}] ", super::relevance::handle(*n))
+                }
+                _ => String::new(),
+            };
             format!(
-                "[{}] {thread}{who}: {text}",
+                "{handle}[{}] {thread}{who}: {text}",
                 prompts::local(line.at, tz, "%a %-d %b %H:%M")
             )
         })
@@ -620,7 +630,7 @@ pub fn fit_chats_budget(reads: &mut [ConversationRead], tz: Tz) {
     let costs: Vec<Vec<usize>> = reads
         .iter()
         .map(|c| {
-            chat_rows(c, tz)
+            chat_rows(c, tz, None)
                 .iter()
                 .map(|r| r.chars().count() + 1)
                 .collect()
@@ -665,8 +675,9 @@ pub fn fit_chats_budget(reads: &mut [ConversationRead], tz: Tz) {
 /// channel: its messages since it was read from (the period's start, or the automation's last
 /// run), oldest first, one line each ([`chat_rows`]), as [`fit_chats_budget`] left them. One
 /// read only in part says why; one Microsoft refused says why.
-fn chosen_chats(reads: &[ConversationRead], tz: Tz, now: i64) -> Vec<Block> {
+fn chosen_chats(reads: &[ConversationRead], tz: Tz, now: i64, numbered: bool) -> Vec<Block> {
     let to = prompts::local(now, tz, "%a %-d %b %H:%M");
+    let mut posts = 0;
     reads
         .iter()
         .enumerate()
@@ -674,7 +685,7 @@ fn chosen_chats(reads: &[ConversationRead], tz: Tz, now: i64) -> Vec<Block> {
             let what = if chat.is_channel() { "channel" } else { "chat" };
             let from = prompts::local(chat.since, tz, "%a %-d %b %H:%M");
             let title = prompts::sanitize_line(&chat.label, 200);
-            let lines = chat_rows(chat, tz);
+            let lines = chat_rows(chat, tz, numbered.then_some(&mut posts));
             let total = chat.lines.iter().filter(|l| !l.context).count();
             let mut attrs = format!(" period=\"{from} – {to}\" messages=\"{total}\"");
             if chat.new_since_last_run {
@@ -1877,6 +1888,7 @@ mod tests {
                     pictures: Vec::new(),
                     thread: None,
                     context: false,
+                    cards: Vec::new(),
                 })
                 .collect(),
             cut: cut.map(|reason| ReadCut {
@@ -1900,7 +1912,7 @@ mod tests {
         assert!((25..100).contains(&shown), "{shown}");
         let all: usize = reads
             .iter()
-            .flat_map(|r| chat_rows(r, Tz::UTC))
+            .flat_map(|r| chat_rows(r, Tz::UTC, None))
             .map(|r| r.chars().count() + 1)
             .sum();
         assert!(all <= CHOSEN_CHATS_CHARS, "{all}");

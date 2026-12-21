@@ -1,0 +1,227 @@
+{
+  "connectionId": null,
+  "data": {
+    "automationId": "auto-llm",
+    "automationName": "LLM digest",
+    "connectionId": "acct",
+    "costUsd": 0.01,
+    "coverage": {
+      "chats": [
+        "19:llm@thread.v2"
+      ],
+      "from": null,
+      "given": {
+        "chat-message:19:llm@thread.v2:a2": 1795035400
+      },
+      "sections": [
+        "chosenChats"
+      ],
+      "to": 1795036000
+    },
+    "delivered": [
+      "report",
+      "today"
+    ],
+    "durationMs": 900,
+    "kept": [
+      {
+        "conversation": "19:llm@thread.v2",
+        "links": [
+          {
+            "preview": "What changed",
+            "title": "Release notes",
+            "url": "https://example.test/release"
+          },
+          {
+            "preview": "The release, in short",
+            "title": "GPT-9 is out",
+            "url": "https://news.example/gpt"
+          }
+        ],
+        "needsAnswer": false,
+        "reason": "A new model release",
+        "sourceKey": "chat-message:19:llm@thread.v2:a2"
+      },
+      {
+        "conversation": "19:llm@thread.v2",
+        "links": [],
+        "needsAnswer": true,
+        "reason": "Asks which model to use",
+        "sourceKey": "chat-message:19:llm@thread.v2:a1"
+      }
+    ],
+    "model": "claude-haiku-4-5",
+    "output": {
+      "items": [],
+      "sections": [
+        {
+          "bodyBlocks": [
+            {
+              "inlines": [
+                {
+                  "text": "Links"
+                }
+              ],
+              "type": "heading"
+            },
+            {
+              "inlines": [
+                {
+                  "bold": true,
+                  "href": "https://example.test/release",
+                  "text": "Release notes"
+                },
+                {
+                  "text": " — What changed"
+                },
+                {
+                  "text": "\nhttps://example.test/release"
+                }
+              ],
+              "type": "item"
+            },
+            {
+              "inlines": [
+                {
+                  "bold": true,
+                  "href": "https://news.example/gpt",
+                  "text": "GPT-9 is out"
+                },
+                {
+                  "text": " — The release, in short"
+                },
+                {
+                  "text": "\nhttps://news.example/gpt"
+                }
+              ],
+              "type": "item"
+            },
+            {
+              "inlines": [
+                {
+                  "text": "LLM chat"
+                }
+              ],
+              "type": "heading"
+            },
+            {
+              "inlines": [
+                {
+                  "text": "A new model release"
+                }
+              ],
+              "type": "item"
+            },
+            {
+              "inlines": [
+                {
+                  "text": "Asks which model to use"
+                },
+                {
+                  "text": " · needs an answer"
+                }
+              ],
+              "type": "item"
+            }
+          ],
+          "heading": "Digest",
+          "items": []
+        }
+      ],
+      "summaryBlocks": [
+        {
+          "inlines": [
+            {
+              "text": "Links"
+            }
+          ],
+          "type": "heading"
+        },
+        {
+          "inlines": [
+            {
+              "bold": true,
+              "href": "https://example.test/release",
+              "text": "Release notes"
+            },
+            {
+              "text": " — What changed"
+            },
+            {
+              "text": "\nhttps://example.test/release"
+            }
+          ],
+          "type": "item"
+        },
+        {
+          "inlines": [
+            {
+              "bold": true,
+              "href": "https://news.example/gpt",
+              "text": "GPT-9 is out"
+            },
+            {
+              "text": " — The release, in short"
+            },
+            {
+              "text": "\nhttps://news.example/gpt"
+            }
+          ],
+          "type": "item"
+        },
+        {
+          "inlines": [
+            {
+              "text": "LLM chat"
+            }
+          ],
+          "type": "heading"
+        },
+        {
+          "inlines": [
+            {
+              "text": "A new model release"
+            }
+          ],
+          "type": "item"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Asks which model to use"
+            },
+            {
+              "text": " · needs an answer"
+            }
+          ],
+          "type": "item"
+        }
+      ],
+      "summaryMarkdown": "### Links\n\n- [**Release notes**](https://example.test/release) — What changed\\\nhttps://example.test/release\n- [**GPT\\-9 is out**](https://news.example/gpt) — The release, in short\\\nhttps://news.example/gpt\n\n### LLM chat\n\n- A new model release\n- Asks which model to use · needs an answer",
+      "title": "2 posts kept"
+    },
+    "profile": "claude",
+    "sources": [
+      {
+        "at": 1795035400,
+        "channel": "chat",
+        "id": "chat:19:llm@thread.v2",
+        "kind": "chat",
+        "title": "LLM chat"
+      }
+    ],
+    "startedAt": 1795036000,
+    "status": "ok",
+    "summary": "### Links\n\n- [**Release notes**](https://example.test/release) — What changed\\\nhttps://example.test/release\n- [**GPT\\-9 is out**](https://news.example/gpt) — The release, in short\\\nhttps://news.example/gpt\n\n### LLM chat\n\n- A new model release\n- Asks which model to use · needs an answer",
+    "text": "### Links\n\n- [**Release notes**](https://example.test/release) — What changed\\\nhttps://example.test/release\n- [**GPT\\-9 is out**](https://news.example/gpt) — The release, in short\\\nhttps://news.example/gpt\n\n### LLM chat\n\n- A new model release\n- Asks which model to use · needs an answer",
+    "trigger": {
+      "kind": "manual"
+    }
+  },
+  "id": "run-1",
+  "kind": "automation_run",
+  "revision": "rev-1",
+  "source": "automation",
+  "updatedAt": 1795000500,
+  "workspaceId": "personal"
+}

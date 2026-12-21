@@ -2390,3 +2390,39 @@ test('Send automatically disabled when the flow reads Knowledge folders', () => 
   assert.ok(!offered(automationEditor(picked, { ...actionsCtx, knowledge: KNOWLEDGE })), 'knowledgeFolders');
   assert.equal(fieldForError('Attach at most 20 Knowledge and reference folders.'), 'auto-read');
 });
+
+test('the relevance step round-trips on a scheduled chat flow, and lets it track posts that need an answer', () => {
+  const ctx = { zone: 'UTC', ai: AI };
+  const track = { stages: [{ id: 'n', label: 'Needs us', kind: 'needs_us' }, { id: 'd', label: 'Done', kind: 'done' }] };
+  const relevance = { description: 'New model releases', inboxFyi: true, trackNeedsAnswer: true };
+  const saved = {
+    id: 'auto-llm', name: 'LLM digest', enabled: true, trigger: { kind: 'schedule', days: [1, 2, 3, 4, 5], time: '08:45' },
+    read: { chats: ['19:llm@thread.v2'], chatsDays: 1 }, prompt: 'Keep what matters.', ai: {}, deliver: { today: true }, relevance, track,
+  };
+  const draft = draftFromAutomation(saved);
+  assert.equal(draft.relevanceOn, true);
+  const out = toAutomation(draft);
+  assert.deepEqual(out.relevance, relevance);
+  // A scheduled flow with the relevance step can track (native's `trackable`).
+  assert.deepEqual(out.track.stages, track.stages);
+  const html = automationEditor(draft, ctx);
+  assert.match(tagWith(html, 'name="auto-relevance-on"'), /\bchecked\b/);
+  assert.match(html, /Also show in the Inbox/);
+  assert.match(html, /Track posts that need an answer/);
+  const back = toAutomation(editorDraft(formOf(html)));
+  assert.deepEqual(back.relevance, relevance, 'round-trips through the rendered form');
+  assert.deepEqual(back.track.stages, track.stages);
+  // The booleans are left out when off; switched off, nothing is saved, and the track goes too.
+  assert.deepEqual(toAutomation({ ...draft, relevanceInboxFyi: false, relevanceTrack: false }).relevance, { description: 'New model releases' });
+  const off = toAutomation({ ...draft, relevanceOn: false });
+  assert.equal(off.relevance, undefined);
+  assert.equal(off.track, undefined);
+  // A message trigger never writes it.
+  const mail = { ...draftFromAutomation(v2(WORKFLOWS.mail)), relevanceOn: true, relevanceDescription: 'x' };
+  assert.equal(toAutomation(mail).relevance, undefined);
+  // Native's field names land on the editor's fields.
+  const at = field => errorTarget({ code: 'validation', field, message: 'x' }, draft)?.field;
+  assert.equal(at('relevance'), 'auto-relevance-on');
+  assert.equal(at('relevance.description'), 'auto-relevance-description');
+  assert.equal(at('relevance.trackNeedsAnswer'), 'auto-relevance-track');
+});

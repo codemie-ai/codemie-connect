@@ -83,6 +83,8 @@ pub struct ChatLine {
     pub thread: Option<String>,
     /// A thread's first post written before the period, shown for its replies in the period.
     pub context: bool,
+    /// The link preview cards Teams attached (`relevance::link_cards`).
+    pub cards: Vec<super::relevance::LinkCard>,
 }
 
 /// The first day the run reads: `days` (1 to 7) before `now`.
@@ -368,6 +370,7 @@ fn message_line(m: &Value, me: &str, home: &pictures::PictureHome) -> ChatLine {
         pictures,
         thread: None,
         context: false,
+        cards: super::relevance::link_cards(m),
     }
 }
 
