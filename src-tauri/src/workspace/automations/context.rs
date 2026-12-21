@@ -24,7 +24,6 @@ use std::collections::{HashMap, HashSet};
 const PERSONAL: &str = "personal";
 const MAX_EVENTS: usize = 30;
 const MAX_NEEDS_REPLY: usize = 20;
-#[allow(dead_code)]
 const MAX_FYI: usize = 25;
 const MAX_SENDER_MAIL: usize = 20;
 const MAX_COMMITMENTS: usize = 30;
@@ -1145,7 +1144,6 @@ fn lane_messages(
 
 /// The rows of the Needs-your-reply list the prompt shows (newest first, at most
 /// `MAX_NEEDS_REPLY`) and whether the cap dropped any.
-#[allow(dead_code)] // read by the briefing composer
 pub(super) fn select_needs_reply(
     repo: &Repository,
     w: &Workspace,
@@ -1158,7 +1156,6 @@ pub(super) fn select_needs_reply(
 }
 
 /// The newest `MAX_FYI` Inbox rows in the `fyi` lane and whether the cap dropped any.
-#[allow(dead_code)] // read by the briefing composer
 pub(super) fn select_fyi(
     repo: &Repository,
     w: &Workspace,
@@ -1170,7 +1167,6 @@ pub(super) fn select_fyi(
     Ok(capped(messages, MAX_FYI))
 }
 
-#[allow(dead_code)] // read by the briefing composer
 fn capped(mut rows: Vec<Record>, max: usize) -> (Vec<Record>, bool) {
     let cut = rows.len() > max;
     rows.truncate(max);
@@ -1764,7 +1760,6 @@ fn due_tasks(repo: &Repository, w: &Workspace, tz: Tz, now: i64) -> Result<Vec<R
 
 /// The tasks the prompt's due list shows (at most `MAX_COMMITMENTS`) and whether the cap dropped
 /// any.
-#[allow(dead_code)] // read by the briefing composer
 pub(super) fn select_tasks_due(
     repo: &Repository,
     w: &Workspace,
