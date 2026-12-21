@@ -83,8 +83,9 @@ export function lanesFromForm(order, shown, hideEmpty = []) {
   return order.map(key => ({ key, shown: on.has(key), hideEmpty: auto.has(key) }));
 }
 
-/** Tabs that offer "Mark all as done"; Critical needs a review and Decisions holds no messages. */
-const MARK_ALL_LANES = ['reply', 'waiting', 'fyi', 'low'];
+/** Tabs that offer "Mark all as done"; Decisions holds no messages. Done on Critical
+ *  acknowledges its incidents (native), with Undo and no confirmation. */
+export const MARK_ALL_LANES = ['critical', 'reply', 'waiting', 'fyi', 'low'];
 
 /** Bulk actions on everything the tab shows, read by the bar above the list. A new bulk action is
  *  one entry here: `primary` puts it on the bar as well as in its ⋯ menu, and `m365` files it under
@@ -218,7 +219,7 @@ function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
     d.hasAttachments ? `<span title="Attachment">${icon('attachment')}Attachment</span>` : '',
     d.flagged ? `<span>${icon('flag')}Flagged</span>` : '',
   ].join('');
-  return `<button type="button" role="option" aria-selected="${isSelected}" class="ws-inbox-row${isSelected ? ' ws-selected' : ''}${unread ? ' ws-unread' : ''}" data-action="select-message" data-id="${e(m.id)}">
+  return `<div class="ws-inbox-row-wrap"><button type="button" role="option" aria-selected="${isSelected}" class="ws-inbox-row${isSelected ? ' ws-selected' : ''}${unread ? ' ws-unread' : ''}" data-action="select-message" data-id="${e(m.id)}">
     <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 36, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph">${d.channel === 'chat' ? teamsGlyph : outlookGlyph}</span></span>
     <span class="ws-msg-main">
       <span class="ws-msg-top"><strong>${e(d.isMine ? 'You' : d.from || 'Unknown sender')}</strong>${count > 1 ? `<span class="ws-thread-count" title="${count} messages in this chat">${count}</span>` : ''}<time title="${e(formatDateTime(d.at, zone))}">${e(relativeAge(d.at, zone))}</time></span>
@@ -227,7 +228,7 @@ function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
       ${flags ? `<span class="ws-msg-flags">${flags}</span>` : ''}
     </span>
     ${unread ? '<span class="ws-unread-dot" aria-label="Unread"></span>' : ''}
-  </button>`;
+  </button><button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon ws-inbox-done" data-action="message-done" data-id="${e(m.id)}" title="Mark done" aria-label="Mark done">${icon('check-circle')}</button></div>`;
 }
 
 function readerEmpty(state, count) {

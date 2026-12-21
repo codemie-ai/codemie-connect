@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore, escapeHtml, REBASE_SAFE, refreshDelay } from '../workspace/store.js';
 import { runReadOnlyProbe } from '../workspace/safe-probe.js';
+import { markDone } from '../workspace/inbox-done.js';
 import {
   calendarDays, calendarWindow, calendarCoverage, calendarIds, calendarColor, eventSpan, eventsOnDay,
   layoutColumns, freeSlots, groupCalendarEvents,
@@ -11,7 +12,7 @@ import {
 } from '../workspace/format.js';
 import { attentionMessages, attentionSplit, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable, visibleMessages } from '../workspace/selectors.js';
 const visibleMessagesOf = s => visibleMessages(s).map(m => m.id);
-import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm, recipientLine, visibleLanes } from '../workspace/view-inbox.js';
+import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, MARK_ALL_LANES, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm, recipientLine, visibleLanes } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
 import { PRESETS } from '../workspace/today-grid.js';
 import { calendar, periodTitle, eventDetails, eventActions, CALENDAR_DOCK } from '../workspace/view-calendar.js';
@@ -1263,13 +1264,17 @@ test('The bulk bar puts primary actions on the bar and every action in its ⋯ m
     html = listOf(s, { lane: 'reply' });
     assert.match(menu(html), /Also changes Outlook \/ Teams<\/p>[^]*?data-action="inbox-test-read"/, 'a new entry lands in its group');
     assert.doesNotMatch(bar(html).slice(0, bar(html).indexOf('<details')), /inbox-test-read/, 'not primary, so not on the bar');
-    assert.doesNotMatch(listOf(s, { lane: 'critical' }), /ws-inbox-bulk/, 'an action shows only on the lanes it lists');
+    assert.doesNotMatch(listOf(s, { lane: 'waiting' }), /inbox-test-read/, 'an action shows only on the lanes it lists');
   } finally { BULK_ACTIONS.pop(); }
 });
 
-test('Mark all as done is absent on Critical, Decisions and an empty tab', () => {
+test('Mark all as done shows on Critical and is absent on Decisions and an empty tab', () => {
   const s = markAllSnapshot();
-  for (const lane of ['critical', 'decisions']) assert.doesNotMatch(listOf(s, { lane }), /inbox-mark-all|Mark all as done/, lane);
+  assert.ok(MARK_ALL_LANES.includes('critical'));
+  assert.match(listOf(s, { lane: 'critical' }), /class="ws-inbox-bulk"[^]*?data-action="inbox-mark-all"/, 'critical');
+  assert.doesNotMatch(listOf(s, { lane: 'decisions' }), /inbox-mark-all|Mark all as done/, 'decisions');
+  s.records = s.records.filter(r => r.id !== 'k1');
+  assert.doesNotMatch(listOf(s, { lane: 'critical' }), /inbox-mark-all/, 'an empty Critical has no control');
   s.records = s.records.filter(r => r.id !== 'l1');
   assert.doesNotMatch(listOf(s, { lane: 'low' }), /inbox-mark-all|Mark all as done/, 'no rows, no control');
   assert.doesNotMatch(listOf(s, { lane: 'reply', search: 'nothing matches this' }), /inbox-mark-all/, 'search leaves nothing');
@@ -1286,8 +1291,55 @@ test('markAllIds covers every shown message of the tab, not just the drawn rows'
   assert.deepEqual(ids({ lane: 'reply', showSnoozed: true }), ['c1', 'c2', 'c3', 'r-snoozed', 'r1', 'r2', 'r3'], 'snoozed only when shown');
   assert.deepEqual(ids({ lane: 'reply', showArchived: true }), [], 'archived rows are left alone');
   assert.deepEqual(ids({ lane: 'waiting' }), ['w1']);
-  assert.deepEqual(ids({ lane: 'critical' }), []);
+  assert.deepEqual(ids({ lane: 'critical' }), ['k1']);
   assert.deepEqual(ids({ lane: 'decisions' }), []);
+});
+
+test('Mark all as done on Critical under the Outlook filter leaves Teams Critical alone', () => {
+  const s = markAllSnapshot();
+  const k1 = s.records.find(r => r.id === 'k1');
+  s.records.push({ ...k1, id: 'k-teams', source: 'chat:chat:k', data: { ...k1.data, channel: 'chat', conversationId: 'chat:k' } });
+  assert.deepEqual(markAllIds(s, ctx({ lane: 'critical', channel: 'mail' }).state), ['k1']);
+  assert.deepEqual(markAllIds(s, ctx({ lane: 'critical' }).state).sort(), ['k-teams', 'k1']);
+});
+
+test('every message row has a Done button beside its row, Decisions cards none', () => {
+  const s = markAllSnapshot();
+  for (const [lane, id] of [['critical', 'k1'], ['reply', 'r1'], ['waiting', 'w1'], ['fyi', 'f1'], ['low', 'l1']]) {
+    const html = listOf(s, { lane });
+    const row = html.match(new RegExp(`<div class="ws-inbox-row-wrap"><button type="button" role="option"[^>]*data-action="select-message" data-id="${id}">[^]*?</button><button type="button" class="ws-btn[^"]*ws-inbox-done"[^>]*data-action="message-done" data-id="${id}"`));
+    assert.ok(row, `${lane}: Done is the row's sibling`);
+    assert.doesNotMatch(row[0].slice(0, row[0].lastIndexOf('<button')), /message-done/, `${lane}: not inside the row`);
+  }
+  assert.doesNotMatch(listOf(s, { lane: 'decisions' }), /message-done/);
+});
+
+test('markDone: each Done has its own Undo that restores only what it changed', async () => {
+  const calls = [];
+  const toasts = [];
+  const mutate = async (op, data) => {
+    calls.push([op, data]);
+    return op === 'inbox_bulk_decision' ? { changed: data.action === 'archive' ? data.ids.filter(i => !i.startsWith('gone')) : data.ids, skipped: [] } : { saved: true };
+  };
+  const toast = (message, tone, action) => toasts.push({ message, tone, action });
+  await markDone({ mutate, toast }, ['a']);
+  await markDone({ mutate, toast }, ['b']);
+  assert.deepEqual(calls, [['inbox_decision', { id: 'a', action: 'archive' }], ['inbox_decision', { id: 'b', action: 'archive' }]]);
+  assert.equal(toasts.length, 2, 'the toasts stack');
+  assert.ok(toasts.every(t => t.action?.label === 'Undo'));
+  await toasts[0].action.run();
+  assert.deepEqual(calls.at(-1), ['inbox_decision', { id: 'a', action: 'restore' }], 'the first Undo restores the first thread only');
+  assert.equal(calls.length, 3);
+  // Many: one bulk write, and Undo restores exactly what changed.
+  await markDone({ mutate, toast }, ['c', 'gone', 'd']);
+  assert.deepEqual(calls.at(-1), ['inbox_bulk_decision', { ids: ['c', 'gone', 'd'], action: 'archive' }]);
+  assert.equal(toasts.at(-1).message, 'Marked 2 done.');
+  await toasts.at(-1).action.run();
+  assert.deepEqual(calls.at(-1), ['inbox_bulk_decision', { ids: ['c', 'd'], action: 'restore' }]);
+  // Nothing changed: no Undo.
+  await markDone({ mutate, toast }, ['gone', 'gone-too']);
+  assert.equal(toasts.at(-1).message, 'Nothing to mark done.');
+  assert.equal(toasts.at(-1).action, undefined);
 });
 
 test('the reader shows the newest twelve messages newest first, under the reply box', () => {

@@ -16,6 +16,7 @@ import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './do
 import { attachDock } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
 import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread } from './view-inbox.js';
+import { markDone } from './inbox-done.js';
 import { createMessageTexts, frameHtml, textKey } from './message-text.js';
 import { fillMailFrames, refitMailFrames } from './mail-frame.js';
 import {
@@ -2551,6 +2552,8 @@ async function handle(action, el, ev) {
     case 'lanes-scroll': { const strip = el.parentElement.querySelector('.ws-lanes'); strip.scrollLeft += Number(el.dataset.dir) * strip.clientWidth * 0.7; syncLaneEdges(); return undefined; }
     case 'channel': state.channel = el.dataset.channel; state.selectedMessage = null; return render();
     case 'select-message': return selectMessage(id);
+    // A row's Done: that row's thread only, without selecting, opening or acknowledging another.
+    case 'message-done': return markDone({ mutate, toast }, [id]);
     case 'open-message': {
       const m = getRecord('message', id);
       if (m) {
@@ -2567,21 +2570,19 @@ async function handle(action, el, ev) {
     case 'show-snoozed': state.showSnoozed = el.checked; return render();
     case 'message-archive': {
       const m = getRecord('message', id);
-      const restore = m?.data.lifecycle === 'archived';
       // Native marks the message's whole thread done (or back), so one request covers the row.
+      if (m?.data.lifecycle !== 'archived') return markDone({ mutate, toast }, [id]);
       try {
-        await store.mutate('inbox_decision', { id, action: restore ? 'restore' : 'archive' });
+        await store.mutate('inbox_decision', { id, action: 'restore' });
       } finally {
         if (!modalOpen()) await render();
       }
-      return toast(restore ? 'Moved back to the Inbox.' : 'Marked done.', 'success');
+      return toast('Moved back to the Inbox.', 'success');
     }
     // Every message the tab shows, archived in one write; Undo restores exactly what changed.
     case 'inbox-mark-all': {
       el.closest('details')?.removeAttribute('open');
-      const r = await mutate('inbox_bulk_decision', { ids: markAllIds(snap(), state), action: 'archive' });
-      if (!r.changed.length) return toast('Nothing to mark done.', 'info');
-      return toast(`Marked ${r.changed.length} done.`, 'success', { label: 'Undo', run: () => mutate('inbox_bulk_decision', { ids: r.changed, action: 'restore' }) });
+      return markDone({ mutate, toast }, markAllIds(snap(), state));
     }
     case 'message-snooze': {
       const until = snoozeUntil(el.dataset.preset);

@@ -1059,6 +1059,9 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-inbox-row.ws-selected{background:var(--ws-selected);border-color:color-mix(in srgb,var(--ws-accent) 40%,transparent)}
 .ws-inbox-row.ws-unread .ws-msg-top strong,.ws-inbox-row.ws-unread .ws-msg-title{font-weight:700;color:var(--ws-text)}
 .ws-inbox-row .ws-msg-preview{-webkit-line-clamp:2}
+.ws-inbox-row-wrap{position:relative}
+.ws-inbox-done{position:absolute;right:8px;bottom:8px;opacity:0;transition:opacity .12s}
+.ws-inbox-row-wrap:hover .ws-inbox-done,.ws-inbox-done:focus-visible{opacity:1}
 .ws-unread-dot{position:absolute;left:3px;top:50%;width:6px;height:6px;margin-top:-3px;border-radius:50%;background:var(--ws-accent)}
 .ws-imp{color:var(--ws-red);font-weight:800}
 .ws-msg-flags{display:flex;flex-wrap:wrap;gap:12px;margin-top:4px;font-size:11px;color:var(--ws-muted)}
