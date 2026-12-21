@@ -9,7 +9,7 @@ import {
 import {
   dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate,
 } from '../workspace/format.js';
-import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable, visibleMessages } from '../workspace/selectors.js';
+import { attentionMessages, attentionSplit, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable, visibleMessages } from '../workspace/selectors.js';
 const visibleMessagesOf = s => visibleMessages(s).map(m => m.id);
 import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm, recipientLine, visibleLanes } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
@@ -957,6 +957,28 @@ test('Needs your reply shows the number of messages its options ask for', () => 
   const chats = ids(today(s, ctx()));
   assert.ok(chats.length > 0);
   assert.ok(chats.every(id => s.records.find(r => r.id === id).data.channel === 'chat'), 'Teams only');
+});
+
+test('Today titles the attention card and stat "Needs you", shows the total and opens Critical first', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const split = attentionSplit(s);
+  assert.ok(split.critical > 0 && split.reply > 0, 'the fixture has both');
+  const html = today(s, ctx());
+  const card = tileOf(html, 'inbox');
+  assert.match(card, /<\/span>Needs you<\/h2>/);
+  assert.match(card, /Critical and needs reply/);
+  assert.match(card, new RegExp(`data-action="route"[^>]*data-route="inbox" data-lane="critical"[^>]*>[^]*?Inbox · ${split.total}`));
+  assert.match(tileOf(html, 'focus'), new RegExp(`data-route="inbox" data-lane="critical"><span class="ws-stat-icon">[^]*?<strong>${split.total}</strong><span>Needs you</span>`));
+  // Nothing critical left: both lead to Needs reply.
+  for (const r of s.records) if (r.kind === 'message' && r.data.lane === 'critical') r.data.acknowledgedAt = 1;
+  const calm = today(s, ctx());
+  assert.match(tileOf(calm, 'inbox'), /data-route="inbox" data-lane="reply"/);
+  assert.match(tileOf(calm, 'focus'), /data-route="inbox" data-lane="reply"><span class="ws-stat-icon">[^]*?<span>Needs you<\/span>/);
+  // The widget picker, the stat option and the Inbox pin use the same label.
+  assert.equal(WIDGETS.inbox.title, 'Needs you');
+  assert.equal(WIDGETS.inbox.description, 'Critical and needs reply');
+  assert.ok(WIDGETS.focus.options.find(o => o.key === 'stats').choices.some(([k, label]) => k === 'reply' && label === 'Needs you'));
+  assert.equal(INBOX_DOCK.tabs['inbox-list'].pinTitle, 'Needs you');
 });
 
 test('Tasks no longer draws Notes; Notes keeps the textarea id today-note', () => {

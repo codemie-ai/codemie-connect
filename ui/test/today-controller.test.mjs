@@ -382,7 +382,7 @@ test('the widget menu sets width, height, collapses and moves to the top', async
   assert.equal(at(saved()[1].today.items, 'inbox').h, 3);
   await ctl.handle('today-collapse', item({ id: 'inbox' }));
   assert.deepEqual(at(saved()[2].today.items, 'inbox'), { id: 'inbox', x: 0, y: 4, w: 12, h: 1, collapsed: true, prevH: 3 });
-  assert.equal(calls.announced.at(-1), 'Needs your reply collapsed');
+  assert.equal(calls.announced.at(-1), 'Needs you collapsed');
   await ctl.handle('today-collapse', item({ id: 'inbox' }));
   assert.deepEqual(at(saved()[3].today.items, 'inbox'), { id: 'inbox', x: 0, y: 4, w: 12, h: 3 });
   await ctl.handle('today-top', item({ id: 'notes' }));

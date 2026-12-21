@@ -200,3 +200,14 @@ test('review_badge_is_zero_with_provider', () => {
   s.taskProvider = { plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, tasks: [{ id: 'p1', text: 'P', status: 'todo' }] };
   assert.doesNotMatch(renderShell({ snapshot: s, route: 'today', resolvedDark: true }), /Tasks to review/);
 });
+
+test('the Inbox badge shows the total and its tooltip splits it into critical and needs reply', () => {
+  const s = buildSnapshot(NOW, { photo: false });
+  const base = s.records.find(r => r.kind === 'message');
+  const msg = (id, lane) => ({ ...base, id, source: `mail:${id}`, data: { channel: 'mail', lane, at: 100, text: 'Hello', conversationId: id } });
+  s.records = s.records.filter(r => r.kind !== 'message');
+  for (let i = 0; i < 93; i++) s.records.push(msg(`crit-${i}`, 'critical'));
+  s.records.push(msg('reply-1', 'reply'));
+  const html = renderShell({ snapshot: s, route: 'today', resolvedDark: true, now: NOW });
+  assert.match(html, /data-route="inbox"[^>]*>[^]*?<span>Inbox<\/span><small class="ws-count" title="93 critical \+ 1 needs reply">94<\/small><\/button>/);
+});

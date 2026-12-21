@@ -104,7 +104,7 @@ export function markAllIds(s, state) {
 export const INBOX_DOCK = {
   title: 'Inbox',
   tabs: {
-    'inbox-list': { title: 'Messages', icon: 'mail', min: 320, w: 420, pin: 'inbox', pinTitle: 'Needs your reply' },
+    'inbox-list': { title: 'Messages', icon: 'mail', min: 320, w: 420, pin: 'inbox', pinTitle: 'Needs you' },
     'inbox-reader': { title: 'Message', icon: 'reply', min: 380, w: 720 },
   },
   initial: [['inbox-list'], ['inbox-reader']],
