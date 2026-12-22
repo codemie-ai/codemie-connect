@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "branch": "feat/flow-blocks",
+  "head": "3ef97912717d361cbb8cb019ab18b055738deddf",
+  "runner": "custom",
+  "started_at": "2026-12-22T20:38:55Z",
+  "completed_at": "2026-12-22T20:43:55Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "format", "source": "guide", "status": "PASS", "duration_ms": 2000, "command": "make fmt-check", "exit_code": 0},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 8000, "command": "make lint", "exit_code": 0},
+    {"id": "test", "source": "guide", "status": "PASS", "duration_ms": 86000, "command": "make test", "exit_code": 0, "notes": "node:test 1760 tests, 1756 pass, 0 fail, 4 skipped (env-gated plugin checks, e.g. 'skipped: knowledge.css not found (set CONNECT_ECHO_PLUGINS_DIR)'); cargo test all targets 'test result: ok' (lib 2300 passed, 24 ignored incl. live_*). Env-gated plugin tests skip per the guide's Skip if."},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 165000, "command": "make build", "exit_code": 0, "notes": "Skip if (logic-only change) does not hold: diff touches ui/workspace/workspace.css and UI views. Output: 'Done. All assertions passed.'"},
+    {"id": "ui", "source": "guide", "status": "SKIPPED", "command": "", "notes": "UI surface changed but no configured UI test script; end-to-end proof belongs to feature-verification."},
+    {"id": "ci-macos-lint-tests", "source": "ci", "status": "PASS", "command": "CI job 'Lint & Tests (macOS)'", "notes": "Covered by guide gates: cargo fmt --check (format), clippy -D warnings (lint), npm test + cargo test (test), stage-speech + tauri build app dmg + check-speech-bundle.sh (build via build-installer.sh). Build here is unsigned-equivalent; DMG checksum/upload steps are CI-only."},
+    {"id": "ci-secrets-detection", "source": "ci", "status": "SKIPPED", "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml@main", "notes": "Shared reusable workflow; neither gitleaks nor trufflehog is installed locally. Still owed to CI; install gitleaks and run 'gitleaks detect --redact' to check locally."},
+    {"id": "ci-windows", "source": "ci", "status": "N/A", "command": ".\\build-installer.ps1 (Lint & Tests (Windows) job)", "notes": "Needs a Windows runner; only CI can settle it. Diff has one Rust file (src-tauri/src/workspace/automations/rules.rs) that the Windows clippy/cargo test will also compile."},
+    {"id": "ci-pr-title-lint", "source": "ci", "status": "N/A", "command": "shared commit-lint workflow (PR Checks)", "notes": "Checks the PR title, which does not exist yet; settled at PR creation."},
+    {"id": "ci-codeql", "source": "ci", "status": "N/A", "command": "github/codeql-action over workflows", "notes": "Needs GitHub CodeQL; diff does not touch .github/workflows."}
+  ],
+  "failures": {}
+}

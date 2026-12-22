@@ -1,0 +1,959 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "user approved check round: all 23 fix-set ids resolved, 0 new findings"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "user chose Fix all: 23 findings fix-now, 3 questions accepted"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "user approved check round: all 23 fix-set ids resolved, 0 new findings"
+    }
+  ],
+  "reviewed_head": "9492cc9b1fb0001a6537f0756a4c8097f9630a54",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the fix set: all 10 blocking findings (CR-001..CR-010) resolved on current source, CR-008 and CR-009 also on the recorded fix-now decisions; all 13 advisory ids in the fix set resolved. No new findings by design; business and standards rows carried forward from the final round; tests were not executed by this verifier (Stage 7 owns execution).",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 8,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/test/automations-controller.test.mjs",
+      "line": 1936,
+      "title": "Save and run leak test cannot see a leak",
+      "problem": "The test 'the flag of a click never leaks into the next plain Save' refuses every automation_save, so both submits return before the run branch. automation_run_now can never be reached, whatever runAfterSave holds (broken-verification-gap).",
+      "impact": "If the runAfterSave reset in onSubmit (automations-controller.js:717) is removed or moved after the early returns, a refused Save and run followed by a plain Save would start an unrequested run, and this test would still pass.",
+      "recommendation": "In 'Save and run: the flag of a click never leaks into the next plain Save', refuse only the first automation_save (a `refuse` toggle as in the AC9 test) and let the second succeed; assert h.log is exactly ['automation_save', 'automation_save'] with no 'automation_run_now'.",
+      "status": "resolved",
+      "check_notes": "Leak test refuses only the first automation_save and asserts the log is exactly two saves, so a leaked run would now show (automations-controller.test.mjs).",
+      "fix": {
+        "change": "Leak test refuses only the first save, so the plain Save after it could reach a run; asserts the log is exactly two saves",
+        "test": "ui/test/automations-controller.test.mjs 'Save and run: the flag of a click never leaks into the next plain Save'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/test/browser/workflow-editor-checks.mjs",
+      "line": 44,
+      "title": "Browser close wait is a no-op",
+      "problem": "closeEditor (line 44) and closeIn (line 306) wait on the selector list `${ASK}, :not(:has(${PANEL}))`. Its second branch matches almost any element (e.g. head) at once, so the wait returns immediately. The following count of ASK can run before the confirm opens, skip the discard, and then time out waiting for the panel to detach.",
+      "impact": "The browser checks for the editor are flaky. Stage 7 evidence for AC17, AC18 and S4 can fail or pass by timing rather than behaviour.",
+      "recommendation": "Replace the selector list `${ASK}, :not(:has(${PANEL}))` (which matches e.g. `head` at once) with a wait on a function: the confirm dialog is open or the panel is gone (e.g. page.waitForFunction checking document.querySelector(ASK) || !document.querySelector(PANEL)); apply the same fix at line 306.",
+      "status": "resolved",
+      "check_notes": "closeEditor and closeIn wait via askedOrClosed (waitForFunction: confirm open or panel gone) instead of the always-matching selector list.",
+      "fix": {
+        "change": "closeEditor and closeIn wait on a function (confirm open or panel gone) instead of a selector list that matched at once",
+        "test": "ui/test/browser/workflow-editor-checks.mjs (askedOrClosed)"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/test/browser/workflow-editor-checks.mjs",
+      "line": 197,
+      "title": "No close check while Build or Help runs",
+      "problem": "Spec S4 requires one check per way to close (Cancel, Close, Escape, backdrop) that asks when the draft changed or while Build or Help me write runs. guardCheck (lines 197-217) covers only the changed and unchanged draft. The editorState.busy path in beforeClose (automations-controller.js:707) has no check.",
+      "impact": "A required spec verification is partly missing. A regression that lets the panel close mid-Build and lose the draft would ship unseen.",
+      "recommendation": "Add a guardCheck case per way to close (Cancel, Close, Escape, backdrop) with Build steps or Help me write in flight (a held bridge answer), asserting the discard confirm opens even when the draft is unchanged.",
+      "status": "resolved",
+      "check_notes": "busyCheck covers Cancel, Close, Escape and backdrop with Help me write in flight (__helpDelay hook, #auto-pipeline aria-busy) and an unchanged draft; beforeClose asks on editorState.busy.",
+      "fix": {
+        "change": "Added a busy check per way to close (Cancel, Close, Escape, backdrop): with Help me write in flight and the draft unchanged, the discard confirm opens and Keep editing leaves the editor; once the run is done the unchanged editor closes at once. Related fix: patternsFromForm no longer keeps the blank next-filter row, so a redraw stops adding auto-pattern rows and an untouched draft no longer reads as changed to the discard guard",
+        "test": "ui/test/browser/workflow-editor-checks.mjs 'S4: <way> asks while Help me write runs, the draft unchanged'; ui/test/automations.test.mjs 'a redraw adds no pattern row: the blank row for the next filter is not part of the draft'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/test/browser/workflow-editor-checks.mjs",
+      "title": "No browser check clicks Save and run",
+      "problem": "No browser check clicks automation-save-run, so the real path is never run (delegated click in app.js:2913-2929, then handle, form.requestSubmit(), wireDialog onSubmit, and [data-commit] disable/re-enable). The controller tests replace requestSubmit with a direct panel.onSubmit call (regression-gap).",
+      "impact": "A regression in the app.js [data-commit] exemption could leave the button disabled after a refused save, or re-enable it mid-save so a second click sets runAfterSave again. Every existing test would still pass.",
+      "recommendation": "In workflow-editor-checks.mjs, open a valid workflow, click `${PANEL} [data-action=\"automation-save-run\"]` and assert the bridge recorded automation_save then automation_run_now (via the unused `calls`); also assert a refused save leaves both [data-commit] buttons enabled.",
+      "status": "resolved",
+      "check_notes": "AC11 browser check clicks the real automation-save-run: refused run keeps both [data-commit] enabled and runs nothing; valid one records save then run_now. calls is passed by workspace-e2e.",
+      "fix": {
+        "change": "Browser check clicks the real Save and run: a refused one leaves both [data-commit] buttons enabled and runs nothing; a valid one records automation_save then automation_run_now",
+        "test": "ui/test/browser/workflow-editor-checks.mjs 'AC11: Save and run saves then runs'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/workspace/app.js",
+      "line": 2920,
+      "title": "Rail arrow keys lose focus on disabled option",
+      "problem": "openPanel's Up/Down handler runs to.focus(); to.click(). app.js:2920-2921 then sets el.disabled = true on the rail option before handle runs, because 'automation-select-step' is not in KEEP_FOCUS (app.js:231). The select-step case reads el.matches(':focus-visible') (automations-controller.js:1489) after the disable. refreshEditor restores focus only if it is still inside the body.",
+      "impact": "Engines that blur a disabled focused element read keyboard:false. Arrowing onto a step with problems then jumps into its field, and on other steps focus leaves the rail after the redraw. This breaks AC18's Up/Down in the rail. Reachability is unconfirmed: it depends on how WKWebView handles focus on a disabled element.",
+      "recommendation": "Add 'automation-select-step' (and the step previous/next/next-problem actions) to KEEP_FOCUS in app.js:231 so the delegated click handler does not disable the rail option that Up/Down just focused.",
+      "status": "resolved",
+      "check_notes": "automation-select-step, step-prev, step-next and next-problem are in KEEP_FOCUS (app.js:231), so the delegated click no longer disables the focused rail option.",
+      "fix": {
+        "change": "automation-select-step, step-prev, step-next and next-problem added to KEEP_FOCUS so the delegated click no longer disables the rail option Up/Down focused",
+        "test": "ui/test/browser/workflow-editor-checks.mjs AC18 rail arrows (fails with focus on BODY when select-step is removed)"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 289,
+      "title": "Pre-check blocks save while channels refused",
+      "problem": "save() runs draftProblems(draft) on the draft as typed. Only afterwards, when Microsoft channel access is refused, does it drop channels, channelPatterns and readChannels. A draft with a channel name rule without a team (automation-problems.js:61), or chats plus channels over CHATS_MAX (view-automations.js:1951), is refused although the record actually saved would drop that data and the core would accept it. The only refusal test (automations-controller.test.mjs ~1220-1252) uses valid channel data, so it passes in either order.",
+      "impact": "A regression introduced by this change: while channel access is refused, the user cannot save the flow at all. The footer points at a channel field the user cannot fix until access returns. Previously the drop ran before conversion and the save succeeded.",
+      "recommendation": "Run the pre-check on the draft as it will be saved: compute `refused` first, drop channels/channelPatterns/readChannels when refused, then `draftProblems(checked)`. Add a test with refused: ['channels'] and an invalid channel rule (channelPatterns: [{ teams: [], match: 'contains', text: 'rel' }]) asserting save() calls automation_save and returns a record.",
+      "status": "resolved",
+      "check_notes": "save() builds the refusal-trimmed draft (kept) before draftProblems(kept); new test covers an invalid channel rule while channels are refused.",
+      "fix": {
+        "change": "save() drops channel data for a refusal before draftProblems, so the pre-check reads the draft as saved",
+        "test": "ui/test/automations-controller.test.mjs 'CR-006: while channels are refused, the pre-check reads the draft as it will be saved'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 580,
+      "title": "Unresolved rail mark never clears",
+      "problem": "Story AC19 requires the unresolved mark to stay on a step until its field is filled. editorState.unresolved is set only by Build (line 580) and never pruned. unresolvedAt (view-automations.js:2859) reads that list without looking at the field value. onEditorInput (line 486) patches only each rail option's innerHTML, never its data-unresolved attribute.",
+      "impact": "A required story criterion is only partly met. The amber mark and the 'Build couldn't fill this' hint stay after the user fills the field, until the next Build or until the editor closes.",
+      "recommendation": "Prune editorState.unresolved for a field once it holds a value (in onEditorInput, and in refreshEditor before rendering), and patch each rail option's data-unresolved attribute in onEditorInput alongside its innerHTML.",
+      "status": "resolved",
+      "check_notes": "onEditorInput calls pruneUnresolved for filled fields and patches each rail option's data-unresolved from railParts' new unresolved flag; AC19 test added.",
+      "fix": {
+        "change": "onEditorInput prunes editorState.unresolved for fields that now hold a value (drops the field mark and hint) and patches each rail option's data-unresolved; railParts returns the flag",
+        "test": "ui/test/automations-controller.test.mjs 'AC19: the unresolved mark leaves the rail once its field is filled'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 690,
+      "title": "Editor opens on Match, not first step",
+      "problem": "Story AC1 says the first step is selected when the editor opens. openEditor selects 'match' when needsSenders(draft) is true (the SLA and draft-reply templates), with a comment saying this is intended. Those templates open on step 2.",
+      "impact": "A required story criterion is partly unmet, by an implementer's deliberate deviation that only the product owner can accept.",
+      "recommendation": "Product owner decides: either open every workflow on its first step as AC1 states (drop the needsSenders branch, keep the focus on #auto-senders only when Match is the first shown step), or amend AC1 to allow the SLA and draft-reply templates to open on Match.",
+      "status": "decided",
+      "check_notes": "Decision recorded (fix-now, AC1 unchanged); source confirms openEditor selects the first shown step and the needsSenders branch and From focus are gone.",
+      "fix": {
+        "change": "openEditor selects the first shown step for every workflow (needsSenders branch and the From focus removed), as AC1 says",
+        "test": "ui/test/automations-controller.test.mjs 'AC1: an editor whose trigger needs senders still opens on its first step'; browser 'the panel opens ... Up and Down move between steps'"
+      },
+      "decision": {
+        "outcome": "fix-now: every workflow opens on its first step, as AC1 says; drop the needsSenders branch that opened the SLA and draft-reply templates on Match",
+        "rationale": "User chose option 2 (Fix all) at the code-review.final gate; AC1 is unchanged"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all: templates open on step 1 per AC1",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "ui/workspace/ui.js",
+      "line": 186,
+      "title": "openModal now ignores repeat submits",
+      "problem": "Spec Design 1 says openModal's markup and behaviour stay as they are. The shared wireDialog adds a `pending` guard (ui.js:183-186) that ignores any submit while one is in flight, and it disables every commitSelector button. Before this change it disabled only the submitter and had no guard, so every openModal dialog now behaves differently.",
+      "impact": "This deviates from an approved spec requirement in a shared dialog used across the app. It is likely harmless or even an improvement, but only the spec owner can accept it.",
+      "recommendation": "Spec owner decides: either keep openModal's behaviour as the spec requires by applying the `pending` guard only to the panel (an option passed by openPanel), or amend Design 1 / S2 to accept the guard for every openModal dialog.",
+      "status": "decided",
+      "check_notes": "Decision recorded (fix-now, Design 1 unchanged); source confirms the pending guard and all-commit hold apply only with hold: true, passed by openPanel alone.",
+      "fix": {
+        "change": "wireDialog's pending guard and all-commit-buttons hold apply only with hold: true (openPanel); openModal again disables only its submitter and has no guard",
+        "test": "ui/test/ui-dialog.test.mjs 'an openModal dialog keeps its behaviour...' and 'the editor panel (hold)...'"
+      },
+      "decision": {
+        "outcome": "fix-now: only the workflow editor panel ignores repeat submits; openModal keeps its old behaviour per spec Design 1",
+        "rationale": "User chose option 2 (Fix all) at the code-review.final gate; Design 1 and S2 are unchanged"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all: scope the repeat-submit guard to the workflow panel",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/workspace/workspace.css",
+      "line": 1694,
+      "title": "Editor inputs use a different font",
+      "problem": "Story AC15 and decision D12 require text boxes to use the same font as text boxes on the app's other screens. workspace.css:1694 sets `.ws-auto-panel :is(.ws-input,.ws-textarea,.ws-select)` to --font-sans. Elsewhere .ws-input and .ws-select inherit --font-ui through workspace.css:121-122, and only .ws-textarea is sans (workspace.css:281).",
+      "impact": "A required story criterion fails: single-line inputs and selects in the editor do not match the rest of the app.",
+      "recommendation": "Limit the panel's sans override to `.ws-textarea` (already sans on other screens, workspace.css:281) so `.ws-input` and `.ws-select` inherit --font-ui like every other screen, as AC15 and D12 require.",
+      "status": "resolved",
+      "check_notes": "Panel sans override limited to .ws-auto-panel .ws-textarea; .ws-input and .ws-select inherit --font-ui.",
+      "fix": {
+        "change": "Panel sans override limited to .ws-textarea; .ws-input and .ws-select inherit --font-ui as on other screens",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/test/automations-controller.test.mjs",
+      "line": 1930,
+      "title": "Test passes ignored run option; submitter unused",
+      "problem": "wireDialog now passes { submitter } as a third argument to onSubmit, and nothing reads it. The test 'a failed save keeps the editor open' calls panel.onSubmit(h.form, null, { run: true }), but onSubmit reads editorState.runAfterSave and ignores that option. It looks like a leftover from an earlier API.",
+      "impact": "No behaviour consequence today. The dead argument and the misleading test call make readers believe a run option exists.",
+      "recommendation": "Drop the unused { submitter } argument (or use it), and remove { run: true } from the test call.",
+      "status": "resolved",
+      "check_notes": "wireDialog no longer passes { submitter }; the test call drops { run: true }.",
+      "fix": {
+        "change": "wireDialog no longer passes the unused { submitter } argument; the test call drops { run: true }",
+        "test": "ui/test/automations-controller.test.mjs 'Save and run: a failed save keeps the editor open and runs nothing'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automation-problems.js",
+      "line": 170,
+      "title": "draftProblems calls toAutomation unguarded",
+      "problem": "Once the four conversionProblems converters pass, draftProblems calls toAutomation(draft) without a try. Any other throw would escape from save() before its try, from problemsOf inside refreshEditor (leaving the redraw half done), and from onEditorInput (stopping the later app.js input handlers). canRun catches such a throw; problemsOf does not.",
+      "impact": "Reachability unconfirmed. Every throw site in view-automations.js (lines 1877, 1928-1929, 1937, 1951) is inside writeOf, capOf, triggerOf or readChatsOf, which conversionProblems already covers. No trigger could be built.",
+      "recommendation": "Wrap the toAutomation call in draftProblems (as canRun does) and turn an unexpected throw into a footer problem, so the editor never stops mid-redraw.",
+      "status": "resolved",
+      "check_notes": "draftProblems wraps conversion and toAutomation in try/catch and returns one field-less editor problem.",
+      "fix": {
+        "change": "draftProblems catches an unexpected throw and returns it as one footer problem (field null)",
+        "test": "ui/test/automations.test.mjs 'draftProblems turns an unexpected failure into one problem rather than throwing'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "ui/workspace/automation-problems.js",
+      "title": "Pre-check omits the outcome rules",
+      "problem": "The file header says the rules are the core's and that it finds every problem. editorProblems models no outcome-field rules: blank name, when or reply, outcome count, unknown moveTo stage, send-mode blocks, and ourSide address validity. Those still come back one at a time as core refusals, and the fixture lists only the cases it mirrors.",
+      "impact": "Core refusals still catch these, one per Save (AC9 handles that path). Users meet these outcome problems one round-trip at a time rather than all at once.",
+      "recommendation": "Question for the author: should editorProblems also mirror the outcome rules (with fixture cases), or should the header claim be narrowed to the rules it mirrors?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "question accepted by user (option 2)",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 369,
+      "title": "Live regions rewritten on every keystroke",
+      "problem": "patchFooter rewrites the role=alert [data-save-note] slot and the status count on every input event, even when nothing changed. After a failed save, every field error also renders with role=alert at once.",
+      "impact": "Screen readers may announce the same alert repeatedly while typing. This is an accessibility nuisance and blocks nothing.",
+      "recommendation": "Only write the slots when their HTML changes, and render field errors without role=alert (aria-describedby already links them).",
+      "status": "resolved",
+      "check_notes": "patchFooter writes slots only on change; fieldErrorHtml drops role=alert.",
+      "fix": {
+        "change": "patchFooter writes the status and note slots only when their HTML changes; fieldErrorHtml drops role=alert",
+        "test": "ui/test/automations-controller.test.mjs 'typing that changes no problem leaves the footer slots as they are'; ui/test/automations.test.mjs 'a field sentence is no alert of its own'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 486,
+      "title": "Rail not re-keyed when steps change",
+      "problem": "onEditorInput patches rail options by key only. A checkbox input without a data-action, such as unticking the last Read item, can change which steps are shown. The removed step then keeps its option and number, the others renumber around it, and a newly shown step gets no option.",
+      "impact": "Narrow trigger: ticking or unticking the item that decides whether Read or Check is shown. Rail numbering is wrong until the next full redraw. No data is lost.",
+      "recommendation": "If the set of keys railParts returns differs from the rendered rail options, call refreshEditor(form) instead of patching.",
+      "status": "resolved",
+      "check_notes": "onEditorInput compares rendered rail keys to railParts keys and calls refreshEditor on a mismatch.",
+      "fix": {
+        "change": "onEditorInput redraws (refreshEditor) when the shown step keys differ from the rendered rail options",
+        "test": "ui/test/automations-controller.test.mjs 'a change that shows or hides a step redraws the rail rather than patching it'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 529,
+      "title": "Patched stage error lands after Add stage",
+      "problem": "patchFieldErrors appends a new error to el.closest('.ws-field-wrap'). For a stage label input that wrap is the whole Stages block (view-automations.js trackStepBody), so the sentence goes after Add stage. The render puts it after each .ws-auto-stage, and the `.ws-auto-stage` fallback is never reached for stages.",
+      "impact": "Narrow trigger: a stage-name problem that first appears while typing after a failed Save. The message shows in the wrong place until the next redraw.",
+      "recommendation": "Check el.closest('.ws-auto-stage') before the .ws-field-wrap lookup and insert the error after that stage row.",
+      "status": "resolved",
+      "check_notes": "patchFieldErrors places a stage-name error after its .ws-auto-stage row before the .ws-field-wrap fallback.",
+      "fix": {
+        "change": "patchFieldErrors puts a new stage-name error after its .ws-auto-stage row before falling back to .ws-field-wrap",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 538,
+      "title": "Previous/Next ignore problem-shown steps",
+      "problem": "stepBy builds editorLayout without `error`, but refreshEditor passes error: es.problems. A step shown only because a problem sits in it (Read through a 'read' error, Check through auto-step-check) is missing from stepBy's list.",
+      "impact": "Narrow trigger: such a problem usually comes with data that shows the step anyway. When it does not, Previous/Next skip the step or go somewhere other than the pager's label.",
+      "recommendation": "Pass error: editorState.problems to editorLayout in stepBy, as refreshEditor does.",
+      "status": "resolved",
+      "check_notes": "stepBy passes error: editorState.problems to editorLayout.",
+      "fix": {
+        "change": "stepBy passes error: editorState.problems to editorLayout, as refreshEditor does",
+        "test": "ui/test/automations-controller.test.mjs 'Previous and Next reach a step shown only by its problem'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 693,
+      "title": "Visible title and subtitle dropped",
+      "problem": "openPanel shows the title ('Edit ...' or 'New workflow / report') only as aria-label, so no visible heading remains. The old subtitle 'Replies it sends go through your Twin's checks.' was dropped, and nothing replaces it.",
+      "impact": "Sighted users lose the dialog heading and the reassurance about Twin checks. It is correct if AC1's name-in-header layout means to replace both.",
+      "recommendation": "Question for the author: was dropping the visible title and the Twin-checks subtitle intended, or should the subtitle move into the panel (for example the footer hint)?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "question accepted by user (option 2)",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 704,
+      "title": "Panel can close while a save is in flight",
+      "problem": "requestClose in wireDialog does not check `pending`, and beforeClose ignores an in-flight save. newEditorState adds saving: false, but nothing sets or reads it. With an unchanged draft, Escape or Close mid-save closes at once. With a changed draft, the user can confirm Discard while the save still commits. onSubmit then runs goToProblem or showCreated against a detached dialog, and its late editorState = newEditorState() can overwrite the state of an editor opened afterwards.",
+      "impact": "Narrow trigger: closing during the save round-trip, which is usually short. If it happens, the 'discarded' changes are saved anyway, or a later editor's state is reset.",
+      "recommendation": "Set editorState.saving = true around save()/startRun in onSubmit and have beforeClose return false while it is set (or remove the unused field).",
+      "status": "resolved",
+      "check_notes": "onSubmit sets es.saving around save(); beforeClose vetoes while saving; reset only replaces this editor's own state.",
+      "fix": {
+        "change": "onSubmit sets editorState.saving around save(); beforeClose returns false while it is set; the reset only replaces this editor's own state",
+        "test": "ui/test/automations-controller.test.mjs 'the editor does not close while its save is on its way'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 736,
+      "title": "Discard prompt after a successful Save and run",
+      "problem": "After a successful save, onSubmit sets editorState = newEditorState() (snapshot null) and then awaits startRun. If Escape or Cancel is pressed during that await, beforeClose compares the draft with null and asks 'Discard your changes?' about a workflow that is already saved.",
+      "impact": "Narrow trigger: closing while the run is starting. The prompt is misleading, but nothing is lost.",
+      "recommendation": "Reset editorState only after the dialog closes, or set editorState.snapshot to the saved draft before startRun.",
+      "status": "resolved",
+      "check_notes": "After a successful save the snapshot becomes the saved draft and the state reset moves after startRun.",
+      "fix": {
+        "change": "After a successful save the snapshot becomes the saved draft and the state reset moves after startRun",
+        "test": "ui/test/automations-controller.test.mjs 'closing while Save and run starts the run does not ask about the saved workflow'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 738,
+      "title": "Save and run toast loses creation details",
+      "problem": "When the Claude gate fails or is cancelled on a new workflow, the 'Saved. Not run: <reason>.' toast replaces the creation toast. 'It stays off until you turn it on' and the Today-card sentence are lost.",
+      "impact": "Narrow trigger: a new workflow plus a cancelled Claude choice. The user is not told that the workflow is off or where its results appear.",
+      "recommendation": "Append the creation details to the 'Saved. Not run' toast when creating.",
+      "status": "resolved",
+      "check_notes": "Saved. Not run toast appends the off and Today-card sentences when creating.",
+      "fix": {
+        "change": "The 'Saved. Not run' toast for a new workflow keeps the off and Today-card sentences",
+        "test": "ui/test/automations-controller.test.mjs 'Save and run: a new workflow not run still says where its results appear'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 744,
+      "title": "Save and run may send an empty id",
+      "problem": "startRun is called with result.record?.id || result.data.id. For a new workflow whose save answer carried no record, data.id is '', so automation_run_now would be sent with an empty id.",
+      "impact": "Reachability unconfirmed. It depends on whether automation_save always returns a record, and no such trigger could be built from the code read.",
+      "recommendation": "Skip the run with a 'Saved. Not run' toast when no record id is returned.",
+      "status": "resolved",
+      "check_notes": "Run is skipped with a Saved. Not run toast when the save returns no id.",
+      "fix": {
+        "change": "Save and run skips the run with a 'Saved. Not run' toast when the save returns no id",
+        "test": "ui/test/automations-controller.test.mjs 'Save and run with no saved id runs nothing and says so'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 1489,
+      "title": "Keyboard pick decided by :focus-visible",
+      "problem": "automation-select-step treats a pick as keyboard when el.matches(':focus-visible'). A step reached with Tab and picked with Enter or Space counts as keyboard and does not jump to its first problem. The result varies by engine (WKWebView).",
+      "impact": "Keyboard users picking a marked step with Enter may not reach the problem as AC8 describes for pointer picks. It is correct only if 'keyboard' was meant to cover Enter too.",
+      "recommendation": "Question for the author: should only Up/Down count as keyboard (pass keyboard explicitly from the openPanel keydown handler) so Enter/Space behave like a click?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "question accepted by user (option 2)",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-automations.js",
+      "line": 2250,
+      "title": "fieldShown narrows inline core refusals",
+      "problem": "fieldShown used to default to true for ids it did not list. It now returns true only for ids editorLayout puts in fields or more, plus auto-name. A core refusal that fieldId maps to an unlisted id now shows only in the footer.",
+      "impact": "Reachability unconfirmed. fieldId maps outcome and track paths mostly to listed ids (auto-outcome-N, TRACK_FIELD_IDS), and no unlisted mapping was confirmed. The refusal still shows and counts in the footer.",
+      "recommendation": "Add a fixture case per fieldId target asserting fieldShown is true when that field renders, or fall back to true for ids editorLayout does not model.",
+      "status": "resolved",
+      "check_notes": "Test-only fix: fixture test asserts every fieldId target is shown by some template or variant layout.",
+      "fix": {
+        "change": "Test-only: every native field fieldId maps is shown by some template or variant layout, so its core refusal shows at the field",
+        "test": "ui/test/automations.test.mjs 'every field the core names is one some editor layout shows'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-automations.js",
+      "line": 3046,
+      "title": "midWord lower-cases weekdays and names",
+      "problem": "midWord lower-cases the first letter of every ' · ' part matching /^[A-Z][a-z ]/ unless it starts with Outlook, Teams, Claude or Knowledge. 'Mondays', 'Mon, Wed at 09:00', and person or team names at the start of a part come out lower-cased in rail and step titles.",
+      "impact": "Narrow trigger: a summary part that starts with a proper noun. The title casing is wrong, and behaviour is unaffected.",
+      "recommendation": "Add weekday names to the proper-noun exception (or lower-case only known generic lead words).",
+      "status": "resolved",
+      "check_notes": "midWord keeps the capital of parts starting with Mon..Sun.",
+      "fix": {
+        "change": "midWord keeps the capital of a part starting with a weekday (Mon..Sun)",
+        "test": "ui/test/automations.test.mjs 'a step title keeps the capital of a weekday'"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-automations.js",
+      "title": "Rail listbox holds non-option content",
+      "problem": "The rail is role=listbox, but besides its options it holds a span section label and the Add step details menu with role=menuitem buttons. Every option is a separate Tab stop with no roving tabindex.",
+      "impact": "Screen readers get a listbox that does not follow the ARIA pattern. Keyboard use still works through Tab and Up/Down.",
+      "recommendation": "Keep only options inside the listbox (move the label and Add step outside) and use a roving tabindex, or drop the listbox role for a nav list of buttons.",
+      "status": "resolved",
+      "check_notes": "Rail listbox holds only options (role=group labelled Steps); Add step sits outside; roving tabindex 0/-1 on the selected option.",
+      "fix": {
+        "change": "Rail listbox holds only options (Describe, then a role=group labelled Steps); Add step sits outside; roving tabindex (selected 0, others -1)",
+        "test": "ui/test/automations.test.mjs 'AC1: the rail lists Describe the flow...'; ui/test/browser/workflow-editor-checks.mjs AC18"
+      },
+      "disposition": {
+        "rationale": "user chose Fix all",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: editor fills window, name in header, rail with Describe the flow and numbered steps, first step selected",
+      "status": "partial",
+      "notes": "openEditor selects Match for templates that need senders (automations-controller.js:690); see CR-008"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: rail step or Previous/Next shows that step, marks it selected, keeps edits",
+      "status": "pass",
+      "notes": "selectStep/stepBy; aria-selected on rail option"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: rail title updates as I type without losing focus",
+      "status": "pass",
+      "notes": "onEditorInput patches rail option innerHTML via railParts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: advanced options behind closed More options with a count",
+      "status": "pass",
+      "notes": "moreSection + MORE_SET in view-automations.js"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: default model reads 'Same as default (...)'",
+      "status": "pass",
+      "notes": "aiSection sameAs()"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: one 'When sending replies' setting with Mixed and per-outcome choice",
+      "status": "pass",
+      "notes": "sendingSetting/sendingField, withOutcomeAdded, outcomesFromForm"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: Save with form-only problems refused, every problem shown at once",
+      "status": "pass",
+      "notes": "save() returns {problems}; editorFooterStatus; fieldErrorHtml"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: Go to next problem selects step, opens More options, focuses field",
+      "status": "pass",
+      "notes": "goToProblem/nextProblem/selectStep"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: core refusal after pre-check shows at its field and counts",
+      "status": "pass",
+      "notes": "coreProblem + editorState.core"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: fixing a problem updates message, badge and count at once",
+      "status": "pass",
+      "notes": "onEditorInput -> problemsOf, patchFooter, patchFieldErrors"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11: Save and run saves with same checks then runs once",
+      "status": "pass",
+      "notes": "runAfterSave, runGate before save, startRun after; canRun hides button"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12: stage and section rows on one line at narrowest width, both themes",
+      "status": "pending-stage-7",
+      "notes": "needs the S1 browser run"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC13: Add step has one plus; Help me write in label row; hints describe state",
+      "status": "pass",
+      "notes": "Add step label; helpButton in .ws-auto-label-tools"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC14: light-theme hint colour #6B6B6B app-wide",
+      "status": "pass",
+      "notes": "--ws-faint changed in workspace.css:82"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC15: CodeMie typeface for labels; text boxes same font as other screens",
+      "status": "fail",
+      "notes": "workspace.css:1694 forces .ws-input/.ws-select to sans; elsewhere they inherit --font-ui; see CR-010"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC16: saving an unchanged workflow stores what the current editor saves",
+      "status": "pass",
+      "notes": "toAutomation split into writeOf/capOf/triggerOf/readChatsOf, same logic"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC17: Cancel or close with unsaved changes asks first",
+      "status": "pass",
+      "notes": "beforeClose compares draft to snapshot and busy"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC18: keyboard reaches rail, Up/Down between steps, focus visible",
+      "status": "pending-stage-7",
+      "notes": "needs browser evidence; see CR-005"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC19: Build's unresolved mark stays on the step until the field is filled",
+      "status": "partial",
+      "notes": "editorState.unresolved never pruned; onEditorInput never patches data-unresolved; see CR-007"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC20: editor's own check never refuses what the app would save; tested against core",
+      "status": "pass",
+      "notes": "rules.rs fixture test + editor-precheck-cases.json + editor-problems.test.mjs"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 1: panel shell; wiring shared with openModal; openModal markup and behaviour unchanged",
+      "status": "partial",
+      "notes": "wireDialog pending guard also changes every openModal dialog; see CR-009"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 1: discard guard on changed draft or while Build/Help runs",
+      "status": "pass",
+      "notes": "beforeClose + editorState.snapshot"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 2: editorState kept through redraws; typing patches only rail, footer, errors",
+      "status": "pass",
+      "notes": "refreshEditor restores scroll, More options, focus, caret"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 3: one editorLayout read by editor, rail, problem lookup, fieldShown, More count",
+      "status": "pass",
+      "notes": "editorLayout used throughout"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 4: toAutomation keeps conversion checks; editorProblems; save refuses on problems",
+      "status": "pass",
+      "notes": "automation-problems.js; save() gate"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 5: core refusal shown as sent, kept until edit or next Save",
+      "status": "pass",
+      "notes": "coreProblem; onEditorInput drops edited core problems"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 6: sending setting derived from sendMode with Mixed",
+      "status": "pass",
+      "notes": "sendingSetting; no new stored field"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 7: problems -> Claude gate -> save -> run; runNow split into gate and startRun",
+      "status": "pass",
+      "notes": "runGate/startRun shared with list"
+    },
+    {
+      "kind": "spec",
+      "item": "AC20 (spec): Rust test writes core verdicts to contract fixture; UI test asserts parity",
+      "status": "pass",
+      "notes": "rules.rs test, editor-precheck-cases.json"
+    },
+    {
+      "kind": "spec",
+      "item": "S1: browser check opens all 14 templates in both themes at narrowest width",
+      "status": "pending-stage-7",
+      "notes": "needs a browser run"
+    },
+    {
+      "kind": "spec",
+      "item": "S2: other openModal dialogs keep their markup; .ws-modal[open] checks pass",
+      "status": "pending-stage-7",
+      "notes": "needs a browser run"
+    },
+    {
+      "kind": "spec",
+      "item": "S3: selection, More options, scroll, focus and caret survive every redraw",
+      "status": "pass",
+      "notes": "refreshEditor + selectedStep fallback; browser checks"
+    },
+    {
+      "kind": "spec",
+      "item": "S4: one check per way to close, changed draft or Build/Help running",
+      "status": "partial",
+      "notes": "no check for the Build/Help running case; see CR-003"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to how the core stores, checks or runs workflows",
+      "status": "pass",
+      "notes": "rules.rs change is a test only"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no typeface or other-screen change apart from the hint colour",
+      "status": "pass",
+      "notes": "font override scoped to .ws-auto-panel"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no new step types, outcomes or templates",
+      "status": "pass",
+      "notes": "none added"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: Run now on the workflow list unchanged",
+      "status": "pass",
+      "notes": "runNow via runGate/startRun"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: Describe/Build behaviour unchanged beyond moving to top of rail",
+      "status": "pass",
+      "notes": "describeBox wrapped as a step"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no client rewording of the core's sentences",
+      "status": "pass",
+      "notes": "coreProblem passes err.message through"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 11 subjects in 8daf8127..HEAD follow git-workflow.md Commit R1: Conventional Commit <type>(<scope>): <subject> with types feat/refactor/test/style from type-enum, each subject under 100 characters; R2 lets working-branch commits omit the Jira key"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "no .ai-run/guides/standards/code-quality.md in the repo and no code-quality ref passed; absent standard"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in the repo and no security ref passed; absent standard. Spot check of the new innerHTML sinks found no concrete issue: openPanel, the footer problem lines, railInner, stepTitleHtml, field errors and refusedNotice all pass user-derived text (problem messages that quote sender values, step titles, channel rule text) through e()"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Oversized diff: the lenses could not read all of it, and triage verified only each candidate's window. All 4 lenses ran. Two decision_needed items remain (CR-008 AC1 opens on Match; CR-009 openModal submit guard against spec Design 1), with AC15 failing and AC19 and S4 partial. 26 findings: 10 blocking and 16 advisory; 0 deferred, 8 dismissed (code-review-dismissed.local.md); CR-005 reachability unconfirmed.",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "medium",
+    "level": "medium",
+    "components": [
+      {
+        "name": "Workflow editor view",
+        "level": "medium",
+        "why": "The editor becomes a wide panel with a step rail, one pre-check list of every form-only problem, and a derived sending setting; the saved record stays the same.",
+        "files": 1
+      },
+      {
+        "name": "Automations controller",
+        "level": "medium",
+        "why": "Selection and disclosure state through the redraw, the save gate on the problem list, and Save and run (Claude choice, save, run once).",
+        "files": 1
+      },
+      {
+        "name": "Shared dialog shell",
+        "level": "medium",
+        "why": "A separate panel shell for the editor, with close and discard wiring shared with openModal, whose markup and behaviour for other dialogs stay as they are.",
+        "files": 1
+      },
+      {
+        "name": "Workspace styles and tokens",
+        "level": "minor",
+        "why": "Panel and stage/section row layout, and the shared light-theme hint colour for every screen; behaviour unchanged.",
+        "files": 1
+      },
+      {
+        "name": "Automations core (test fixture writer only)",
+        "level": "minor",
+        "why": "A Rust test writes the core's verdicts to a contract fixture; how workflows are stored, checked or run is unchanged (NG1).",
+        "files": 1
+      }
+    ],
+    "critical_hits": [],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "ui/test/automations-controller.test.mjs",
+      "ui/test/automations.test.mjs",
+      "ui/test/browser/automations-v2-checks.mjs",
+      "ui/test/browser/workflow-editor-checks.mjs",
+      "ui/test/browser/workspace-e2e.mjs",
+      "ui/test/editor-problems.test.mjs",
+      "ui/test/fixtures/contract/editor-precheck-cases.json",
+      "ui/test/fixtures/editor-field-shown.json",
+      "ui/test/ui-dialog.test.mjs",
+      "ui/workspace/app.js",
+      "ui/workspace/automation-problems.js"
+    ],
+    "outside_plan": [
+      "ui/test/fixtures/editor-field-shown.json",
+      "ui/workspace/automations-controller.js",
+      "ui/workspace/view-automations.js",
+      "ui/workspace/workspace.css"
+    ],
+    "confirmed": false,
+    "effect": "no step-down: medium"
+  }
+}
