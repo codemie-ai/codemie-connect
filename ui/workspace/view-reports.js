@@ -51,16 +51,16 @@ export function renderReportsTab(s, uiState = {}) {
   }
   const zone = s.settings?.timeZone;
   const adding = !!uiState.sending?.[`report-tasks:${run.id}`];
-  return `<div class="ws-reports"><div class="ws-reports-shell">${historyList(runs, run, zone)}${reportDoc(s, run, zone, adding)}</div></div>`;
+  return `<div class="ws-reports"><div class="ws-reports-shell">${historyList(s, runs, run, zone)}${reportDoc(s, run, zone, adding)}</div></div>`;
 }
 
-function historyList(runs, current, zone) {
+function historyList(s, runs, current, zone) {
   return `<nav class="ws-reports-nav" aria-label="Report history">
     <header class="ws-reports-nav-head"><h2>Reports &amp; briefings</h2>${button('New report', { action: 'automations-tab', variant: 'ghost', size: 'sm', iconName: 'plus', attrs: { 'data-tab': 'workflows' } })}</header>
     <div class="ws-reports-list">${runs.map(run => {
       const o = run.data.output;
       return `<button type="button" class="ws-reports-entry" data-action="select-report" data-id="${e(run.id)}" aria-current="${run.id === current.id}">
-        <span class="ws-reports-entry-top">${tag(reportCategory(run))}<time>${e(formatDateTime(run.data.startedAt, zone))}</time></span>
+        <span class="ws-reports-entry-top">${tag(reportCategory(run, s))}<time>${e(formatDateTime(run.data.startedAt, zone))}</time></span>
         <strong class="ws-reports-entry-title">${e(o.title || run.data.automationName || 'Report')}</strong>
         ${o.subtitle ? `<span class="ws-reports-entry-sub">${e(o.subtitle)}</span>` : ''}
       </button>`;
@@ -77,7 +77,7 @@ function reportDoc(s, run, zone, adding = false) {
   const job = activeRun(s, d.automationId);
   const workflow = records(s, 'automation').some(a => a.id === d.automationId);
   const meta = [
-    tag(reportCategory(run), 'sparkles'),
+    tag(reportCategory(run, s), 'sparkles'),
     `<time>${e(formatDateTime(d.startedAt, zone))}</time>`,
     d.automationName ? `<span>${e(d.automationName)}</span>` : '',
     coverageLabel(run, zone) ? `<span class="ws-muted" title="A run reads only what happened since the workflow last ran">${e(coverageLabel(run, zone))}</span>` : '',

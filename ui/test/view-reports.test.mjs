@@ -382,6 +382,16 @@ test('A relevance run reads in Reports as Connect\'s digest: links first, then t
   assert.match(reader(renderReportsTab(snapshot({ runs: [cut] }), { selected: cut.id })), /Kept 2 posts · not every post fits/);
 });
 
+test('Reports: a briefing\'s report is badged Briefing, whatever its category; other reports keep theirs', () => {
+  const run = contract('automation-run-briefing');
+  const daily = { ...clone(run), data: { ...clone(run.data), category: 'daily' } };
+  const s = snapshot({ runs: [daily], automations: false, extra: [{ id: 'auto-briefing', kind: 'automation', data: { id: 'auto-briefing', name: 'Morning briefing', category: 'daily', briefing: { sections: [{ id: 'due', title: 'Tasks due', source: { read: 'tasksDue' } }] } } }] });
+  const html = renderReportsTab(s, { selected: run.id });
+  assert.match(html, /ws-reports-entry-top">[^]*?ws-badge-info[^>]*>Briefing</);
+  assert.match(reader(html), /ws-badge-info[^>]*>(?:<[^>]+>)*Briefing/);
+  assert.doesNotMatch(html, /Daily plan/);
+});
+
 test('Reports reader: a briefing task line with no conversation opens the task in the app', () => {
   const run = contract('automation-run-briefing');
   const doc = reader(renderReportsTab(snapshot({ runs: [run] }), { selected: run.id }));

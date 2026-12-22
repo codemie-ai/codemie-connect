@@ -1330,10 +1330,21 @@ impl Core {
             };
             return self.commit_skipped(job, log, reason);
         }
-        let (profile, model) = self.automation_route(a).await?;
-        log.profile = Some(profile.id.clone());
-        log.model = model.clone();
-        let started = self.start_run(job, &profile, &model)?;
+        // A briefing calls Claude only for its Group chats, which need the account: without
+        // either it runs with no Claude chosen.
+        let calls_claude = a.briefing.is_none() || (a.briefing_needs_claude() && account.is_some());
+        let route = match self.automation_route(a).await {
+            Ok(route) => Some(route),
+            Err(_) if !calls_claude => None,
+            Err(e) => return Err(e),
+        };
+        log.profile = route.as_ref().map(|(p, _)| p.id.clone());
+        log.model = route.as_ref().and_then(|(_, m)| m.clone());
+        let started = self.start_run_as(
+            job,
+            route.as_ref().map(|(p, _)| p.id.as_str()),
+            &log.model.clone(),
+        )?;
 
         let message = source.as_ref().filter(|s| s.kind == "message");
         let wants_reply_action = a.deliver.write_reply_mode.is_some() && a.replies_to_message();
@@ -1448,10 +1459,12 @@ impl Core {
                 built: &built,
                 generated_at,
             };
+            let (profile, model) = route.map_or((None, None), |(p, m)| (Some(p), m));
             return self
-                .run_briefing(job, a, log, &read, &started, &profile, model)
+                .run_briefing(job, a, log, &read, &started, profile.as_ref(), model)
                 .await;
         }
+        let (profile, model) = route.ok_or_else(|| AiError::new(ErrorClass::NeedsChoice))?;
         // What this run covers, so the next one reads only what is new.
         let coverage = (!about_source).then(|| {
             let sections: Vec<&str> = coverage::STREAM_SECTIONS
@@ -2087,7 +2100,7 @@ impl Core {
         log: &mut RunLog,
         read: &BriefingRead<'_>,
         started: &StartedRun<'_>,
-        profile: &AiProfile,
+        profile: Option<&AiProfile>,
         model: Option<String>,
     ) -> Result<String> {
         let (w, c, built) = (read.w, read.c, read.built);
@@ -2102,7 +2115,9 @@ impl Core {
             },
         )?;
         let mut duration_ms = None;
-        let summary = if composed.chats && read.chats.iter().any(|chat| !chat.lines.is_empty()) {
+        let summary = if let Some(profile) = profile
+            .filter(|_| composed.chats && read.chats.iter().any(|chat| !chat.lines.is_empty()))
+        {
             let handles = built.handles();
             let spec = RunSpec {
                 purpose: wire_name(Purpose::Automation),
@@ -10112,6 +10127,55 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    /// A briefing that will call no Claude (no Group chats section, or signed out so the
+    /// chats cannot be read) runs with no Claude chosen; one that will still needs the choice.
+    #[tokio::test]
+    async fn briefing_without_a_claude_call_runs_with_no_claude_chosen() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        briefing_items(&core, at);
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.ai.default_profile = None;
+            r.settings_update(&s).unwrap();
+        }
+        save(&core, briefing_flow(item_sections(), json!({}), "")).await;
+        run_now(&core, "auto-briefing").await;
+        let done = run_next(&core).await;
+        assert_eq!(
+            done.state, "succeeded",
+            "no chats section: {:?}",
+            done.result
+        );
+
+        let chats = briefing_flow(
+            with_chats(item_sections()),
+            json!({}),
+            "Summarize the chats.",
+        );
+        save(&core, chats).await;
+        run_now(&core, "auto-briefing").await;
+        let failed = run_next(&core).await;
+        assert_eq!(failed.state, "failed", "signed in with chats needs Claude");
+        assert_eq!(failed.error_class.as_deref(), Some("needs_choice"));
+
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = None;
+            r.settings_update(&s).unwrap();
+        }
+        run_now(&core, "auto-briefing").await;
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "signed out: {:?}", done.result);
+        assert!(fake.calls().is_empty(), "no Claude call");
     }
 
     #[tokio::test]

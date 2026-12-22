@@ -400,8 +400,12 @@ export function latestPinnedReports(s, n = 2) {
 }
 
 const CATEGORY = { daily: ['Daily plan', 'info'], weekly: ['Weekly wins', 'success'], meeting: ['Pre-meeting', 'purple'] };
-/** The report's kind as a badge: `[label, tone]`. */
-export const reportCategory = run => CATEGORY[run?.data?.category] || ['Report', 'neutral'];
+/** The report's kind as a badge: `[label, tone]`. A briefing's (its workflow in `s` has a
+ *  Briefing step) is "Briefing", whatever its category. */
+export function reportCategory(run, s) {
+  if (s && records(s, 'automation').some(a => a.id === run?.data?.automationId && a.data?.briefing)) return ['Briefing', 'info'];
+  return CATEGORY[run?.data?.category] || ['Report', 'neutral'];
+}
 
 const words = text => str(text).trim().replace(/\s+/g, ' ').toLowerCase();
 /**

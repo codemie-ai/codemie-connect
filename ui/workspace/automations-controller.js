@@ -227,6 +227,10 @@ export function createAutomationsController({
   async function claudeReadyFor(a) {
     const ai = state.ai || {};
     if (ai.status !== 'ready' || a.ai?.profile || ai.settings?.routes?.automation?.profile || ai.settings?.defaultProfile) return true;
+    // A briefing calls Claude only for its Group chats, which need the account (native's
+    // `briefing_needs_claude`).
+    const signedIn = snap()?.connection?.status === 'connected';
+    if (a.briefing && !(signedIn && (a.briefing.sections || []).some(x => x?.source?.read === 'chats'))) return true;
     return !!(await ensureClaudeChoice());
   }
 

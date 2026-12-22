@@ -808,6 +808,17 @@ impl Core {
         profile: &AiProfile,
         model: &Option<String>,
     ) -> Result<StartedRun<'_>> {
+        self.start_run_as(job, Some(&profile.id), model)
+    }
+
+    /// [`Self::start_run`] for a run that may call no Claude (a briefing with none chosen):
+    /// the job notes no profile then.
+    pub(super) fn start_run_as(
+        &self,
+        job: &Job,
+        profile: Option<&str>,
+        model: &Option<String>,
+    ) -> Result<StartedRun<'_>> {
         let cancel = self.ai_cancel.child_token();
         let stop = StopHandle::register(self, &job.id, cancel.clone());
         {
@@ -815,7 +826,7 @@ impl Core {
             r.check_claim(&job.id, job.attempts)?;
             let mut current = stored_job(&r, job)?;
             current.payload["startedAt"] = now().into();
-            current.payload["profile"] = profile.id.clone().into();
+            current.payload["profile"] = profile.into();
             current.payload["model"] = model.clone().into();
             r.save_job(&current)?;
         }

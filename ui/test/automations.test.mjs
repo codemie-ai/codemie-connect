@@ -1462,8 +1462,13 @@ test('library checks of the four kinds and a saved set round-trip through the dr
   const added = { ...fresh, libraryChecks: [{ kind: 'field', name: 'PO number', label: 'PO' }] };
   assert.deepEqual(toAutomation(editorDraft(formOf(automationEditor(added, ctx)))).libraryChecks,
     [{ id: 'po-number', name: 'PO number', kind: 'field', label: 'PO' }]);
+  // The Check step's header names the set as the picker does, never by its id.
+  const checkHead = h => h.match(/data-step="check"[^>]*>\s*<summary[^>]*>[\s\S]*?ws-auto-step-what">([^<]*)</)?.[1] || '';
+  assert.match(checkHead(html), /^Set Finance basics · /);
+  assert.match(checkHead(automationEditor(draft, { ...ctx, checkSets: [] })), /^Check set not found · /);
   // No set list yet: the set id is typed.
   assert.match(tagWith(automationEditor(draft, { ...ctx, checkSets: null }), 'name="auto-lib-0-set"'), /value="set-finance"/);
+  assert.match(checkHead(automationEditor(draft, { ...ctx, checkSets: null })), /^Saved check set · /);
   // None configured: nothing saved, the plain record unchanged.
   assert.equal(toAutomation(fresh).libraryChecks, undefined);
   // Native names a library check's field: the error shows at that row.

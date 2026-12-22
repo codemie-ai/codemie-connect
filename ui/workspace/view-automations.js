@@ -2576,6 +2576,13 @@ function librarySetSave(list, sets, editing) {
   </div>`;
 }
 
+/** A set in the Check step's header: by its name, as the picker shows it, never by its id. */
+function setSummary(id, sets) {
+  if (!Array.isArray(sets)) return 'Saved check set';
+  const saved = sets.find(x => x.id === id);
+  return saved ? `Set ${saved.name || 'without a name'}` : 'Check set not found';
+}
+
 /** The Check step's library: each configured check or set, then one blank row for the next. */
 function libraryBody(draft, sets, error, editor) {
   const list = Array.isArray(draft.libraryChecks) ? draft.libraryChecks : [];
@@ -3029,7 +3036,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, f
 
   const { chosen: chosenChecks } = checkRows(draft.checks, checks);
   const checkSummary = [...chosenChecks.map(c => (c.unavailable ? `${c.id} (unavailable)` : c.label)),
-    ...(draft.libraryChecks || []).map(c => (c && 'set' in c ? `Set ${c.set}` : c?.name || 'New check'))].join(' · ') || 'No check chosen yet';
+    ...(draft.libraryChecks || []).map(c => (c && 'set' in c ? setSummary(c.set, checkSets) : c?.name || 'New check'))].join(' · ') || 'No check chosen yet';
 
   // A tracking flow that runs no Claude needs no instructions (native's `runs_claude`).
   const promptOptional = (!!track && !runsClaude(draft)) || (!!briefing && !briefingChats(draft));

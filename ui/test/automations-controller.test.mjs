@@ -122,6 +122,22 @@ test('Run now asks which Claude first when nothing would choose one', async () =
   await ready.ctl.handle('automation-run', control({ id: 'auto-reply' }));
   assert.equal(asked, false);
   assert.equal(ready.calls.mutate.length, 1);
+  // A briefing asks only when it will call Claude: a Group chats section while signed in.
+  const briefing = (sections, connected) => {
+    const snapshot = snapshotOf();
+    snapshot.records.push({ id: 'auto-brief-m', kind: 'automation', data: { id: 'auto-brief-m', name: 'Morning briefing', enabled: true, prompt: 'Summarize the chats.', deliver: { report: true }, briefing: { sections } } });
+    if (!connected) snapshot.connection = null;
+    return snapshot;
+  };
+  const due = [{ id: 'due', title: 'Tasks due', source: { read: 'tasksDue' } }];
+  const chats = [...due, { id: 'chats', title: 'Group chats', source: { read: 'chats' } }];
+  for (const [sections, connected, asks] of [[chats, false, false], [due, true, false], [chats, true, true]]) {
+    let briefAsked = false;
+    const h = harness({ snapshot: briefing(sections, connected), ai: unchosen, ensure: async () => { briefAsked = true; return 'claude'; } });
+    await h.ctl.handle('automation-run', control({ id: 'auto-brief-m' }));
+    assert.equal(briefAsked, asks, `chats ${sections.length > 1}, signed in ${connected}`);
+    assert.deepEqual(h.calls.mutate, [['automation_run_now', { id: 'auto-brief-m' }]]);
+  }
   // A failed run's "Choose Claude" asks, then runs again.
   const choose = harness({ ai: unchosen, ensure: async () => 'claude' });
   await choose.ctl.handle('automation-choose', control({ id: 'auto-reply' }));
