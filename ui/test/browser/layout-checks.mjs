@@ -271,7 +271,7 @@ export async function layoutChecks({ open, check, assert, shot, settled, calls }
       await savedAfter(page, 2);
       assert((await lastSave(page)).today.options.inbox?.max === '3', 'Messages shown is not saved');
       await page.waitForFunction(() => document.querySelectorAll('[data-tile="inbox"] .ws-msg-row').length === 3);
-      assert(await page.locator('.ws-today-options[aria-label="Customize Needs your reply"]').count() === 1, 'the panel closed');
+      assert(await page.locator('.ws-today-options[aria-label="Customize Needs you"]').count() === 1, 'the panel closed');
       await shot(page, 'layout-e4-options');
       await page.click('.ws-today-options-foot [data-action="today-options"]');
       await page.waitForSelector('.ws-today-options', { state: 'detached' });

@@ -1,11 +1,14 @@
-//! The count beside the menu bar icon: `Settings.menuBar` switches, the counter sources summed
-//! into one total, and the display rules for the tray title and tooltip.
+//! The count beside the menu bar icon: `Settings.menuBar` switches, the counter sources (the
+//! Inbox split into critical and needs reply, and tasks due), and the display rules for the tray
+//! title and tooltip.
 
 use super::models::{now, Record, Result, WorkspaceError};
 use super::repository::{record_selected, source_permitted, CHAT_LANES};
 use super::{inbox, poisoned, Core};
+use crate::recording::tray::{item, recorder_rows, Item, TrayState};
+use crate::recording::RecorderState;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// The id the tray icon is built with (`setup_tray`), so the recount can find it.
 pub const TRAY_ID: &str = "main";
@@ -72,9 +75,10 @@ pub enum Count {
     Known(u32),
 }
 
-/// The counter sources behind the menu bar total, in registration order.
+/// The counter sources behind the menu bar total, in registration order, and the Inbox count
+/// split into critical and needs reply.
 #[derive(Debug, Default)]
-pub struct Sources(Vec<(String, String, Count)>);
+pub struct Sources(Vec<(String, String, Count)>, Option<inbox::Attention>);
 impl Sources {
     /// Adds a source that starts `Unknown`; registering an id again changes nothing.
     pub fn register(&mut self, id: &str, label: &str) {
@@ -88,16 +92,24 @@ impl Sources {
             source.2 = count;
         }
     }
-    /// The sum of the known counts of the sources that are on.
-    pub fn total(&self, s: &MenuBarSettings) -> u32 {
+    /// Records the Inbox split; the Inbox source reports its total.
+    pub fn report_split(&mut self, a: inbox::Attention) {
+        self.1 = Some(a);
+        self.report(INBOX, Count::Known(a.total()));
+    }
+    /// The Inbox split, `None` while the Inbox count is Unknown.
+    pub fn split(&self) -> Option<inbox::Attention> {
+        match self.count(INBOX) {
+            Count::Known(_) => self.1,
+            Count::Unknown => None,
+        }
+    }
+    /// A source's count; `Unknown` for an id never registered.
+    pub fn count(&self, id: &str) -> Count {
         self.0
             .iter()
-            .filter(|(id, ..)| s.is_on(id))
-            .map(|(.., count)| match count {
-                Count::Known(n) => *n,
-                Count::Unknown => 0,
-            })
-            .sum()
+            .find(|(i, ..)| i == id)
+            .map_or(Count::Unknown, |(.., count)| *count)
     }
 }
 
@@ -118,25 +130,167 @@ pub fn tooltip_with(d: &Display, recording: Option<&str>) -> String {
     }
 }
 
-/// The tray text for `total`: nothing at zero or with the count switched off, "99+" above 99.
-pub fn display(total: u32, s: &MenuBarSettings) -> Display {
-    if !s.show || total == 0 {
-        return Display {
-            title: None,
-            tooltip: "CodeMie Connect".into(),
-        };
+/// "1 task" or "N tasks".
+fn tasks_word(n: u32) -> String {
+    format!("{n} task{}", if n == 1 { "" } else { "s" })
+}
+
+/// The tray text: the Inbox and the tasks apart ("94 · 3 tasks", "99+" above 99) and the
+/// tooltip with the Inbox split. A part that is zero (in the title), switched off or Unknown is
+/// left out; nothing left, or the count switched off, shows no title.
+pub fn display(sources: &Sources, s: &MenuBarSettings) -> Display {
+    let none = Display {
+        title: None,
+        tooltip: "CodeMie Connect".into(),
+    };
+    if !s.show {
+        return none;
+    }
+    let split = sources.split().filter(|_| s.is_on(INBOX));
+    let tasks = match sources.count(TASKS) {
+        Count::Known(n) if s.is_on(TASKS) && n > 0 => Some(n),
+        _ => None,
+    };
+    let mut title = Vec::new();
+    let mut tip = Vec::new();
+    if let Some(a) = split {
+        let n = a.total();
+        if n > 0 {
+            title.push(if n > 99 { "99+".into() } else { n.to_string() });
+            tip.push(format!(
+                "{n} in Inbox need you ({} critical + {} needs reply)",
+                a.critical, a.reply
+            ));
+        } else {
+            tip.push("Inbox: nothing needs you".into());
+        }
+    }
+    if let Some(n) = tasks {
+        title.push(tasks_word(n));
+        tip.push(format!("{} due today or overdue", tasks_word(n)));
+    }
+    if tip.is_empty() {
+        return none;
     }
     Display {
-        title: Some(if total > 99 {
-            "99+".into()
-        } else {
-            total.to_string()
-        }),
-        tooltip: format!("{total} need you"),
+        title: (!title.is_empty()).then(|| title.join(" · ")),
+        tooltip: tip.join(" · "),
     }
 }
 
+/// What the tray menu's count rows are drawn from: the menu bar settings, the Inbox split
+/// (`None` while Unknown) and the tasks count.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CountRows {
+    pub settings: MenuBarSettings,
+    pub split: Option<inbox::Attention>,
+    pub tasks: Count,
+}
+
+/// The whole tray menu: the count rows (Inbox with Critical and Needs reply under it, then tasks),
+/// a separator, the recorder's rows, a separator, then Open and Quit. Rows follow `show` and the
+/// per-source off list; a known count shows its number, zero included, an Unknown one none.
+pub fn tray_menu(rows: &CountRows, rec: &TrayState) -> Vec<Item> {
+    let row = |id: &str, label: &str, n: Option<u32>| -> Item {
+        let label = match n {
+            Some(n) => format!("{label}  {n}"),
+            None => label.to_string(),
+        };
+        item(id, &label, true)
+    };
+    let s = &rows.settings;
+    let mut counts = Vec::new();
+    if s.show && s.is_on(INBOX) {
+        let a = rows.split;
+        counts.push(row("inbox:open", "Inbox: needs you", a.map(|a| a.total())));
+        counts.push(row("inbox:critical", "    Critical", a.map(|a| a.critical)));
+        counts.push(row("inbox:reply", "    Needs reply", a.map(|a| a.reply)));
+    }
+    if s.show && s.is_on(TASKS) {
+        let n = match rows.tasks {
+            Count::Known(n) => Some(n),
+            Count::Unknown => None,
+        };
+        counts.push(row("tasks:due", "Tasks due today or overdue", n));
+    }
+    let mut items = Vec::new();
+    for group in [counts, recorder_rows(rec)] {
+        if !group.is_empty() {
+            items.extend(group);
+            items.push(item("-", "", false));
+        }
+    }
+    let recording = matches!(rec.recorder, RecorderState::Recording { .. });
+    items.push(item("show", "Open CodeMie Connect", true));
+    items.push(item(
+        "quit",
+        if recording {
+            "Quit (saves the recording)"
+        } else {
+            "Quit CodeMie Connect"
+        },
+        true,
+    ));
+    items
+}
+
+/// The window's open target for the tray row `id` (`workspace:notification-open`): Inbox on
+/// Critical or Needs reply, the header row on Critical while it has unseen items (no lane while
+/// the count is Unknown), or Tasks with the Due filter "today". `None` for any other id.
+pub fn tray_open_payload(id: &str, split: Option<inbox::Attention>) -> Option<Value> {
+    let inbox = |lane: &str| json!({"route": "inbox", "lane": lane});
+    Some(match id {
+        "inbox:critical" => inbox("critical"),
+        "inbox:reply" => inbox("reply"),
+        "inbox:open" => match split {
+            Some(a) if a.critical > 0 => inbox("critical"),
+            Some(_) => inbox("reply"),
+            None => json!({"route": "inbox"}),
+        },
+        "tasks:due" => json!({"route": "tasks", "due": "today"}),
+        _ => return None,
+    })
+}
+
+/// Open tasks due on or before `today` ("YYYY-MM-DD"), as the Tasks Due filter "today"
+/// (`isDueTodayOrOverdue`, ui/workspace/tasks-model.js) keeps them; kept equal by
+/// `ui/test/fixtures/tasks-due-today.json`.
+pub fn due_today_or_overdue(tasks: &[Value], today: &str) -> u32 {
+    tasks
+        .iter()
+        .filter(|t| {
+            crate::workspace::tasks::is_open(t)
+                && t["due"].as_str().is_some_and(|d| is_day(d) && d <= today)
+        })
+        .count() as u32
+}
+
+/// A "YYYY-MM-DD" day, as the Tasks Due filter's `DATE` accepts it.
+fn is_day(d: &str) -> bool {
+    let b = d.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+}
+
 impl Core {
+    /// What the tray menu's count rows show now. Settings are read first and the repository
+    /// released; the counts come from the `menu_bar` mutex alone.
+    pub(super) fn count_rows(&self) -> Result<CountRows> {
+        let settings = self.repo()?.settings()?.menu_bar;
+        let sources = self.menu_bar.lock().map_err(|_| poisoned())?;
+        Ok(CountRows {
+            settings,
+            split: sources.split(),
+            tasks: sources.count(TASKS),
+        })
+    }
+
     /// Counts the active workspace's Inbox "needs you" messages from the stored records (not
     /// the snapshot) and updates the tray. Unknown while no account is shown, and while the count
     /// or its Inbox source is off: then no mail is read (turning it on emits a change, which
@@ -170,7 +324,7 @@ impl Core {
         };
         let tasks = self.menu_bar_tasks_count()?;
         let count = match work {
-            None => Count::Unknown,
+            None => None,
             Some((w, c, mut records, inputs)) => {
                 inbox::project_in_memory(&w, &c, &mut records, None, &inputs);
                 let messages: Vec<Record> = records
@@ -190,13 +344,16 @@ impl Core {
                         messages.len()
                     );
                 }
-                Count::Known(count)
+                Some(count)
             }
         };
-        self.menu_bar
-            .lock()
-            .map_err(|_| poisoned())?
-            .report(INBOX, count);
+        {
+            let mut sources = self.menu_bar.lock().map_err(|_| poisoned())?;
+            match count {
+                Some(a) => sources.report_split(a),
+                None => sources.report(INBOX, Count::Unknown),
+            }
+        }
         self.menu_bar
             .lock()
             .map_err(|_| poisoned())?
@@ -204,18 +361,24 @@ impl Core {
         self.render_menu_bar()
     }
 
-    /// The task provider's open tasks due today or overdue (workspace zone), while its list is
-    /// chosen and read (whichever workspace is active) and the count and the Tasks source are on.
-    /// Unknown otherwise.
+    /// Open tasks due today or overdue (workspace zone) on the list Tasks shows: the task
+    /// provider's once it is chosen and read (whichever workspace is active), else Connect's own
+    /// tasks of the personal workspace. Unknown while the count or the Tasks source is off.
     fn menu_bar_tasks_count(&self) -> Result<Count> {
         let r = self.repo()?;
         let s = r.settings()?;
         if !s.menu_bar.show || !s.menu_bar.is_on(TASKS) {
             return Ok(Count::Unknown);
         }
-        // As Today shows it: a task completed or moved in Connect counts as it is now.
-        let Some(tasks) = self.provider_tasks_shown(&r) else {
-            return Ok(Count::Unknown);
+        // As Tasks shows it: the provider's list once read (a task completed or moved in Connect
+        // counts as it is now), else Connect's own tasks.
+        let tasks = match self.provider_tasks_shown(&r) {
+            Some(tasks) => tasks,
+            None => r
+                .local_records("personal", crate::workspace::tasks::KIND)?
+                .into_iter()
+                .map(|t| t.data)
+                .collect(),
         };
         drop(r);
         let zone: chrono_tz::Tz = s.time_zone.parse().unwrap_or(chrono_tz::UTC);
@@ -223,25 +386,14 @@ impl Core {
             .with_timezone(&zone)
             .format("%Y-%m-%d")
             .to_string();
-        let due = tasks
-            .iter()
-            .filter(|t| {
-                crate::workspace::tasks::is_open(t)
-                    && t["due"].as_str().is_some_and(|d| d <= today.as_str())
-            })
-            .count();
-        Ok(Count::Known(due as u32))
+        Ok(Count::Known(due_today_or_overdue(&tasks, &today)))
     }
 
-    /// The tray text for the current total and the menu bar settings.
+    /// The tray text for the current counts and the menu bar settings.
     pub(crate) fn menu_bar_display(&self) -> Result<Display> {
         let settings = self.repo()?.settings()?.menu_bar;
-        let total = self
-            .menu_bar
-            .lock()
-            .map_err(|_| poisoned())?
-            .total(&settings);
-        Ok(display(total, &settings))
+        let sources = self.menu_bar.lock().map_err(|_| poisoned())?;
+        Ok(display(&sources, &settings))
     }
 
     /// Puts the total on the tray, only when the text changed since the tray last took it. Text
@@ -362,47 +514,153 @@ mod tests {
         s
     }
 
-    #[test]
-    fn the_total_sums_the_sources_that_are_on() {
-        let s = sources(Count::Known(3), Count::Known(2));
-        assert_eq!(s.total(&settings(true, &[])), 5);
-        assert_eq!(s.total(&settings(true, &["test"])), 3);
+    fn split(critical: u32, reply: u32) -> inbox::Attention {
+        inbox::Attention { critical, reply }
+    }
+    /// Inbox and Tasks registered as `mod.rs` does, Inbox with `split`, Tasks with `tasks`.
+    fn both(inbox: Option<inbox::Attention>, tasks: Count) -> Sources {
+        let mut s = Sources::default();
+        s.register(INBOX, "Inbox: needs you");
+        s.register(TASKS, "Tasks due today or overdue");
+        if let Some(a) = inbox {
+            s.report_split(a);
+        }
+        s.report(TASKS, tasks);
+        s
     }
 
     #[test]
     fn an_unknown_inbox_adds_nothing_and_shows_no_title() {
         let mut s = Sources::default();
         s.register(INBOX, "Inbox: needs you");
-        assert_eq!(s.total(&settings(true, &[])), 0);
-        assert_eq!(display(0, &settings(true, &[])).title, None);
+        assert_eq!(s.split(), None);
+        assert_eq!(s.count(INBOX), Count::Unknown);
+        assert_eq!(display(&s, &settings(true, &[])).title, None);
     }
 
     #[test]
-    fn zero_shows_no_title_and_the_default_tooltip() {
+    fn report_split_reports_the_inbox_total() {
+        let s = both(Some(split(93, 1)), Count::Unknown);
+        assert_eq!(s.count(INBOX), Count::Known(94));
+        assert_eq!(s.split(), Some(split(93, 1)));
+        assert_eq!(s.count("ghost"), Count::Unknown);
+        let mut gone = s;
+        gone.report(INBOX, Count::Unknown);
+        assert_eq!(gone.split(), None, "no split while the Inbox is Unknown");
+    }
+
+    #[test]
+    fn both_sources_on_show_inbox_and_tasks_apart() {
+        let d = display(
+            &both(Some(split(93, 1)), Count::Known(3)),
+            &settings(true, &[]),
+        );
+        assert_eq!(d.title.as_deref(), Some("94 · 3 tasks"));
         assert_eq!(
-            display(0, &settings(true, &[])),
+            d.tooltip,
+            "94 in Inbox need you (93 critical + 1 needs reply) · 3 tasks due today or overdue"
+        );
+    }
+
+    #[test]
+    fn tasks_off_shows_the_inbox_alone() {
+        let d = display(
+            &both(Some(split(93, 1)), Count::Known(3)),
+            &settings(true, &[TASKS]),
+        );
+        assert_eq!(d.title.as_deref(), Some("94"));
+        assert_eq!(
+            d.tooltip,
+            "94 in Inbox need you (93 critical + 1 needs reply)"
+        );
+    }
+
+    #[test]
+    fn above_99_reads_99_plus_and_the_tooltip_keeps_the_exact_split() {
+        let d = display(
+            &both(Some(split(100, 20)), Count::Known(1)),
+            &settings(true, &[]),
+        );
+        assert_eq!(d.title.as_deref(), Some("99+ · 1 task"));
+        assert_eq!(
+            d.tooltip,
+            "120 in Inbox need you (100 critical + 20 needs reply) · 1 task due today or overdue"
+        );
+        let at_99 = display(
+            &both(Some(split(0, 99)), Count::Unknown),
+            &settings(true, &[]),
+        );
+        assert_eq!(at_99.title.as_deref(), Some("99"));
+    }
+
+    #[test]
+    fn an_empty_inbox_with_tasks_due_shows_the_tasks() {
+        let d = display(
+            &both(Some(split(0, 0)), Count::Known(3)),
+            &settings(true, &[]),
+        );
+        assert_eq!(d.title.as_deref(), Some("3 tasks"));
+        assert_eq!(
+            d.tooltip,
+            "Inbox: nothing needs you · 3 tasks due today or overdue"
+        );
+    }
+
+    #[test]
+    fn the_inbox_source_off_never_says_need_you() {
+        let mut s = both(None, Count::Known(3));
+        s.report(INBOX, Count::Unknown);
+        let d = display(&s, &settings(true, &[INBOX]));
+        assert_eq!(d.title.as_deref(), Some("3 tasks"));
+        assert_eq!(d.tooltip, "3 tasks due today or overdue");
+        assert!(!d.tooltip.contains("need you"));
+        // Even with a count left from before it was turned off.
+        let stale = display(
+            &both(Some(split(2, 2)), Count::Known(3)),
+            &settings(true, &[INBOX]),
+        );
+        assert!(!stale.tooltip.contains("need you"), "{}", stale.tooltip);
+        assert_eq!(stale.title.as_deref(), Some("3 tasks"));
+    }
+
+    #[test]
+    fn unknown_tasks_leave_no_tasks_part() {
+        let d = display(
+            &both(Some(split(1, 2)), Count::Unknown),
+            &settings(true, &[]),
+        );
+        assert_eq!(d.title.as_deref(), Some("3"));
+        assert_eq!(
+            d.tooltip,
+            "3 in Inbox need you (1 critical + 2 needs reply)"
+        );
+        assert!(!d.tooltip.contains("task"));
+    }
+
+    #[test]
+    fn nothing_known_shows_no_title_and_the_default_tooltip() {
+        assert_eq!(
+            display(&both(None, Count::Unknown), &settings(true, &[])),
             Display {
                 title: None,
                 tooltip: "CodeMie Connect".into()
             }
         );
-    }
-
-    #[test]
-    fn above_99_reads_99_plus_and_the_tooltip_keeps_the_exact_count() {
-        let d = display(142, &settings(true, &[]));
-        assert_eq!(d.title.as_deref(), Some("99+"));
-        assert_eq!(d.tooltip, "142 need you");
-        assert_eq!(
-            display(99, &settings(true, &[])).title.as_deref(),
-            Some("99")
+        let zero = display(
+            &both(Some(split(0, 0)), Count::Known(0)),
+            &settings(true, &[]),
         );
+        assert_eq!(zero.title, None);
+        assert_eq!(zero.tooltip, "Inbox: nothing needs you");
     }
 
     #[test]
     fn show_off_hides_the_count() {
         assert_eq!(
-            display(5, &settings(false, &[])),
+            display(
+                &both(Some(split(2, 3)), Count::Known(1)),
+                &settings(false, &[])
+            ),
             Display {
                 title: None,
                 tooltip: "CodeMie Connect".into()
@@ -413,28 +671,33 @@ mod tests {
     #[test]
     fn the_tooltip_says_what_the_recorder_does_before_the_count() {
         let rec = "CodeMie Connect: ● Recording · Weekly sync · since 10:02";
-        let count = display(3, &settings(true, &[]));
-        let none = display(0, &settings(true, &[]));
-        assert_eq!(tooltip_with(&count, None), "3 need you");
+        let count = display(
+            &both(Some(split(1, 2)), Count::Unknown),
+            &settings(true, &[]),
+        );
+        let none = display(&both(None, Count::Unknown), &settings(true, &[]));
+        let need = "3 in Inbox need you (1 critical + 2 needs reply)";
+        assert_eq!(tooltip_with(&count, None), need);
         assert_eq!(tooltip_with(&none, None), "CodeMie Connect");
         assert_eq!(tooltip_with(&none, Some(rec)), rec);
-        assert_eq!(
-            tooltip_with(&count, Some(rec)),
-            format!("{rec} · 3 need you")
-        );
+        assert_eq!(tooltip_with(&count, Some(rec)), format!("{rec} · {need}"));
     }
 
     #[test]
     fn every_source_off_shows_no_title() {
-        let off = settings(true, &[INBOX, "test"]);
-        let s = sources(Count::Known(3), Count::Known(2));
-        assert_eq!(display(s.total(&off), &off).title, None);
+        let off = settings(true, &[INBOX, TASKS]);
+        let d = display(&both(Some(split(3, 0)), Count::Known(2)), &off);
+        assert_eq!(d.title, None);
+        assert_eq!(d.tooltip, "CodeMie Connect");
     }
 
     #[test]
     fn an_unregistered_id_left_out_changes_nothing() {
-        let s = sources(Count::Known(3), Count::Known(2));
-        assert_eq!(s.total(&settings(true, &["ghost"])), 5);
+        let s = both(Some(split(3, 0)), Count::Known(2));
+        assert_eq!(
+            display(&s, &settings(true, &["ghost"])),
+            display(&s, &settings(true, &[]))
+        );
     }
 
     #[test]
@@ -442,14 +705,244 @@ mod tests {
         let mut s = sources(Count::Known(3), Count::Unknown);
         s.register(INBOX, "Inbox: needs you");
         s.report("ghost", Count::Known(9));
-        assert_eq!(s.total(&settings(true, &[])), 3);
+        assert_eq!(s.count(INBOX), Count::Known(3));
+        assert_eq!(s.count("ghost"), Count::Unknown);
     }
 
     #[test]
     fn equal_inputs_give_an_equal_display() {
         let on = settings(true, &[]);
-        assert_eq!(display(7, &on), display(7, &on));
-        assert_ne!(display(7, &on), display(8, &on));
+        let a = both(Some(split(3, 4)), Count::Unknown);
+        assert_eq!(display(&a, &on), display(&a, &on));
+        assert_ne!(
+            display(&a, &on),
+            display(&both(Some(split(3, 5)), Count::Unknown), &on)
+        );
+    }
+
+    mod tray_rows {
+        use super::*;
+        use crate::recording::tray::{Item, TrayState};
+        use crate::recording::{ArmBy, LiveState, RecorderState};
+
+        fn it(id: &str, label: &str) -> Item {
+            (id.into(), label.into(), true)
+        }
+        fn sep() -> Item {
+            ("-".into(), String::new(), false)
+        }
+        fn rec(on: bool, recorder: RecorderState) -> TrayState {
+            TrayState {
+                on,
+                recorder,
+                in_call: false,
+                title: "Weekly sync".into(),
+                since: "10:02".into(),
+                upcoming: Vec::new(),
+            }
+        }
+        fn off() -> TrayState {
+            rec(false, RecorderState::default())
+        }
+        fn rows(
+            settings: MenuBarSettings,
+            split: Option<inbox::Attention>,
+            tasks: Count,
+        ) -> CountRows {
+            CountRows {
+                settings,
+                split,
+                tasks,
+            }
+        }
+        fn open_quit() -> [Item; 2] {
+            [
+                it("show", "Open CodeMie Connect"),
+                it("quit", "Quit CodeMie Connect"),
+            ]
+        }
+
+        #[test]
+        fn both_sources_on_list_the_inbox_split_then_tasks() {
+            let menu = tray_menu(
+                &rows(settings(true, &[]), Some(split(93, 1)), Count::Known(3)),
+                &off(),
+            );
+            let mut want = vec![
+                it("inbox:open", "Inbox: needs you  94"),
+                it("inbox:critical", "    Critical  93"),
+                it("inbox:reply", "    Needs reply  1"),
+                it("tasks:due", "Tasks due today or overdue  3"),
+                sep(),
+            ];
+            want.extend(open_quit());
+            assert_eq!(menu, want);
+        }
+
+        #[test]
+        fn rows_follow_show_and_the_per_source_off_list() {
+            let tasks_off = tray_menu(
+                &rows(settings(true, &[TASKS]), Some(split(1, 2)), Count::Known(3)),
+                &off(),
+            );
+            assert!(!tasks_off.iter().any(|i| i.0 == "tasks:due"));
+            assert_eq!(tasks_off[0], it("inbox:open", "Inbox: needs you  3"));
+            let inbox_off = tray_menu(
+                &rows(settings(true, &[INBOX]), Some(split(1, 2)), Count::Known(3)),
+                &off(),
+            );
+            assert!(!inbox_off.iter().any(|i| i.0.starts_with("inbox:")));
+            assert_eq!(
+                inbox_off[0],
+                it("tasks:due", "Tasks due today or overdue  3")
+            );
+            let hidden = tray_menu(
+                &rows(settings(false, &[]), Some(split(1, 2)), Count::Known(3)),
+                &off(),
+            );
+            assert_eq!(
+                hidden,
+                open_quit().to_vec(),
+                "the count off: Open and Quit alone"
+            );
+        }
+
+        #[test]
+        fn a_known_zero_shows_0_and_an_unknown_source_shows_no_number() {
+            let zero = tray_menu(
+                &rows(settings(true, &[]), Some(split(0, 0)), Count::Known(0)),
+                &off(),
+            );
+            assert_eq!(zero[0], it("inbox:open", "Inbox: needs you  0"));
+            assert_eq!(zero[1], it("inbox:critical", "    Critical  0"));
+            assert_eq!(zero[2], it("inbox:reply", "    Needs reply  0"));
+            assert_eq!(zero[3], it("tasks:due", "Tasks due today or overdue  0"));
+            let unknown = tray_menu(&rows(settings(true, &[]), None, Count::Unknown), &off());
+            assert_eq!(
+                unknown[..4],
+                [
+                    it("inbox:open", "Inbox: needs you"),
+                    it("inbox:critical", "    Critical"),
+                    it("inbox:reply", "    Needs reply"),
+                    it("tasks:due", "Tasks due today or overdue"),
+                ]
+            );
+            assert!(!unknown.iter().any(|i| i.1.ends_with(" 0")), "never 0");
+        }
+
+        #[test]
+        fn recorder_rows_sit_between_the_counts_and_open_quit() {
+            let recording = RecorderState::Recording {
+                stamp: "2026-12-11_100200".into(),
+                meeting_id: "ev-0".into(),
+                since: 1_765_447_320,
+                live: LiveState::Live,
+                by: ArmBy::Record,
+            };
+            let menu = tray_menu(
+                &rows(settings(true, &[INBOX]), None, Count::Known(2)),
+                &rec(true, recording),
+            );
+            assert_eq!(
+                menu,
+                vec![
+                    it("tasks:due", "Tasks due today or overdue  2"),
+                    sep(),
+                    (
+                        "status".into(),
+                        "● Recording · Weekly sync · since 10:02".into(),
+                        false
+                    ),
+                    it("rec:stop", "Stop recording"),
+                    sep(),
+                    it("show", "Open CodeMie Connect"),
+                    it("quit", "Quit (saves the recording)"),
+                ]
+            );
+            // No count rows: the recorder's rows lead, with one separator before Open.
+            let idle = tray_menu(
+                &rows(settings(false, &[]), None, Count::Unknown),
+                &rec(true, RecorderState::default()),
+            );
+            assert_eq!(idle[0].0, "rec:record_any");
+            assert_eq!(idle.iter().filter(|i| i.0 == "-").count(), 1);
+        }
+
+        #[test]
+        fn count_rows_with_only_different_counts_compare_unequal() {
+            let a = rows(settings(true, &[]), Some(split(1, 2)), Count::Known(3));
+            assert_eq!(a, a.clone());
+            assert_ne!(
+                a,
+                rows(settings(true, &[]), Some(split(1, 3)), Count::Known(3))
+            );
+            assert_ne!(
+                a,
+                rows(settings(true, &[]), Some(split(1, 2)), Count::Known(4))
+            );
+            assert_ne!(a, rows(settings(true, &[]), None, Count::Known(3)));
+        }
+    }
+
+    #[test]
+    fn tray_open_payload_names_the_lane_or_the_due_filter() {
+        let a = Some(split(2, 3));
+        assert_eq!(
+            tray_open_payload("inbox:critical", a),
+            Some(json!({"route": "inbox", "lane": "critical"}))
+        );
+        assert_eq!(
+            tray_open_payload("inbox:reply", a),
+            Some(json!({"route": "inbox", "lane": "reply"}))
+        );
+        assert_eq!(
+            tray_open_payload("inbox:open", a),
+            Some(json!({"route": "inbox", "lane": "critical"})),
+            "Critical while it has unseen items"
+        );
+        assert_eq!(
+            tray_open_payload("inbox:open", Some(split(0, 3))),
+            Some(json!({"route": "inbox", "lane": "reply"}))
+        );
+        assert_eq!(
+            tray_open_payload("inbox:open", None),
+            Some(json!({"route": "inbox"})),
+            "Unknown: the Inbox, no lane"
+        );
+        assert_eq!(
+            tray_open_payload("tasks:due", None),
+            Some(json!({"route": "tasks", "due": "today"}))
+        );
+        for other in ["show", "quit", "rec:stop", "inbox:", "tasks:other"] {
+            assert_eq!(tray_open_payload(other, a), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn due_today_or_overdue_matches_the_shared_fixture() {
+        let doc: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ui/test/fixtures/tasks-due-today.json"
+        )))
+        .unwrap();
+        let tasks = doc["tasks"].as_array().unwrap();
+        let today = doc["today"].as_str().unwrap();
+        assert_eq!(
+            due_today_or_overdue(tasks, today),
+            doc["expectedIds"].as_array().unwrap().len() as u32
+        );
+        let each: Vec<&str> = tasks
+            .iter()
+            .filter(|t| due_today_or_overdue(std::slice::from_ref(*t), today) == 1)
+            .map(|t| t["id"].as_str().unwrap())
+            .collect();
+        let want: Vec<&str> = doc["expectedIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(each, want);
     }
 
     const ACCT: &str = "acct-menu-bar";
@@ -550,10 +1043,17 @@ mod tests {
         core.recount_menu_bar().unwrap();
         assert_eq!(inbox_count(&core), Count::Known(3));
         assert_eq!(
+            core.menu_bar.lock().unwrap().split(),
+            Some(inbox::Attention {
+                critical: 1,
+                reply: 2
+            })
+        );
+        assert_eq!(
             core.menu_bar_display().unwrap(),
             Display {
                 title: Some("3".into()),
-                tooltip: "3 need you".into()
+                tooltip: "3 in Inbox need you (1 critical + 2 needs reply)".into()
             }
         );
     }
@@ -689,8 +1189,105 @@ mod tests {
         );
     }
 
+    /// Connect's own tasks (the task list is not the provider): due yesterday, today, tomorrow,
+    /// never, an empty due, and one done yesterday.
+    fn local_tasks(core: &crate::workspace::Core) {
+        let zone: chrono_tz::Tz = core
+            .repo()
+            .unwrap()
+            .settings()
+            .unwrap()
+            .time_zone
+            .parse()
+            .unwrap_or(chrono_tz::UTC);
+        let today = chrono::Utc::now().with_timezone(&zone).date_naive();
+        let day = |d: i64| {
+            (today + chrono::Duration::days(d))
+                .format("%Y-%m-%d")
+                .to_string()
+        };
+        let mut r = core.repo().unwrap();
+        for (id, body) in [
+            (
+                "a",
+                json!({"text": "Yesterday", "status": "todo", "due": day(-1)}),
+            ),
+            (
+                "b",
+                json!({"text": "Today", "status": "doing", "due": day(0)}),
+            ),
+            (
+                "c",
+                json!({"text": "Tomorrow", "status": "todo", "due": day(1)}),
+            ),
+            ("d", json!({"text": "Undated", "status": "todo"})),
+            (
+                "e",
+                json!({"text": "Empty due", "status": "todo", "due": ""}),
+            ),
+            (
+                "f",
+                json!({"text": "Paid", "status": "done", "due": day(-1)}),
+            ),
+        ] {
+            r.put_record(&Record {
+                id: id.into(),
+                kind: crate::workspace::tasks::KIND.into(),
+                connection_id: Some(String::new()),
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: "1".into(),
+                updated_at: 1,
+                data: body,
+            })
+            .unwrap();
+        }
+    }
+
     #[test]
-    fn tasks_source_unknown_without_provider() {
+    fn tasks_source_counts_connect_tasks_when_no_provider_is_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        local_tasks(&core);
+        core.recount_menu_bar().unwrap();
+        assert_eq!(
+            tasks_count(&core),
+            Count::Known(2),
+            "future, undated, empty-due and done tasks are left out"
+        );
+    }
+
+    #[test]
+    fn due_today_or_overdue_needs_a_date() {
+        let tasks = [
+            json!({"status": "todo", "due": ""}),
+            json!({"status": "todo", "due": "soon"}),
+            json!({"status": "todo", "due": "2026-12-01"}),
+        ];
+        assert_eq!(due_today_or_overdue(&tasks, "2026-12-22"), 1);
+    }
+
+    #[test]
+    fn tasks_source_counts_connect_tasks_while_the_chosen_provider_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        local_tasks(&core);
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.meetings.task_list = "provider".into();
+            r.settings_update(&s).unwrap();
+        }
+        core.recount_menu_bar().unwrap();
+        assert_eq!(
+            tasks_count(&core),
+            Count::Known(2),
+            "Tasks shows Connect's own tasks until the provider is read"
+        );
+    }
+
+    #[test]
+    fn tasks_source_without_tasks_counts_none() {
         let dir = tempfile::tempdir().unwrap();
         let core = core(dir.path());
         connect(&core, &["mail"]);
@@ -702,10 +1299,10 @@ mod tests {
             json!({"channel": "mail"}),
         );
         core.recount_menu_bar().unwrap();
-        assert_eq!(tasks_count(&core), Count::Unknown);
+        assert_eq!(tasks_count(&core), Count::Known(0));
         assert_eq!(inbox_count(&core), Count::Known(1));
-        let total = core.menu_bar.lock().unwrap().total(&settings(true, &[]));
-        assert_eq!(total, 1, "the total is the Inbox's alone");
+        let title = core.menu_bar_display().unwrap().title;
+        assert_eq!(title.as_deref(), Some("1"), "the Inbox's alone");
     }
 
     #[test]

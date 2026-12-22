@@ -16,6 +16,7 @@ import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './do
 import { attachDock } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
 import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread } from './view-inbox.js';
+import { markDone } from './inbox-done.js';
 import { createMessageTexts, frameHtml, textKey } from './message-text.js';
 import { fillMailFrames, refitMailFrames } from './mail-frame.js';
 import {
@@ -48,7 +49,7 @@ import { Terminal } from '../vendor/xterm.mjs';
 import { FitAddon } from '../vendor/addon-fit.mjs';
 import { nextAiSettings, withCodemieSignIn, LOGIN_STEPS } from './settings-ai.js';
 import { chooserBody, CHOOSER_TITLE } from './ai-chooser.js';
-import { bootWorkspace, notificationWorkspaceToSelect } from './boot.js';
+import { applyOpenTarget, bootWorkspace, notificationWorkspaceToSelect } from './boot.js';
 import { recoveryPage, firstReport, USE_DEFAULT_WARNING } from './recovery.js';
 import { formatBytes, removeOldBody, useDefaultBody } from './settings-storage.js';
 import { createVoiceController, newVoiceState, voiceBanner } from './settings-voice.js';
@@ -2551,6 +2552,8 @@ async function handle(action, el, ev) {
     case 'lanes-scroll': { const strip = el.parentElement.querySelector('.ws-lanes'); strip.scrollLeft += Number(el.dataset.dir) * strip.clientWidth * 0.7; syncLaneEdges(); return undefined; }
     case 'channel': state.channel = el.dataset.channel; state.selectedMessage = null; return render();
     case 'select-message': return selectMessage(id);
+    // A row's Done: that row's thread only, without selecting, opening or acknowledging another.
+    case 'message-done': return markDone({ mutate, toast }, [id]);
     case 'open-message': {
       const m = getRecord('message', id);
       if (m) {
@@ -2567,21 +2570,19 @@ async function handle(action, el, ev) {
     case 'show-snoozed': state.showSnoozed = el.checked; return render();
     case 'message-archive': {
       const m = getRecord('message', id);
-      const restore = m?.data.lifecycle === 'archived';
       // Native marks the message's whole thread done (or back), so one request covers the row.
+      if (m?.data.lifecycle !== 'archived') return markDone({ mutate, toast }, [id]);
       try {
-        await store.mutate('inbox_decision', { id, action: restore ? 'restore' : 'archive' });
+        await store.mutate('inbox_decision', { id, action: 'restore' });
       } finally {
         if (!modalOpen()) await render();
       }
-      return toast(restore ? 'Moved back to the Inbox.' : 'Marked done.', 'success');
+      return toast('Moved back to the Inbox.', 'success');
     }
     // Every message the tab shows, archived in one write; Undo restores exactly what changed.
     case 'inbox-mark-all': {
       el.closest('details')?.removeAttribute('open');
-      const r = await mutate('inbox_bulk_decision', { ids: markAllIds(snap(), state), action: 'archive' });
-      if (!r.changed.length) return toast('Nothing to mark done.', 'info');
-      return toast(`Marked ${r.changed.length} done.`, 'success', { label: 'Undo', run: () => mutate('inbox_bulk_decision', { ids: r.changed, action: 'restore' }) });
+      return markDone({ mutate, toast }, markAllIds(snap(), state));
     }
     case 'message-snooze': {
       const until = snoozeUntil(el.dataset.preset);
@@ -3359,8 +3360,9 @@ async function openNotification(payload) {
   }
   // Notes made by themselves (and anything else about a meeting): the meeting.
   if (payload.meetingId) return meetingsUi.open(payload.meetingId, 'notes');
-  // Tasks due today.
-  if (payload.route === 'tasks') return route('tasks');
+  // Tasks due today, and the menu bar's count rows: an Inbox lane or the Tasks Due filter.
+  const target = applyOpenTarget(state, payload);
+  if (target) return route(target);
   // A new version of Connect or the CLI: Inbox → Decisions.
   if (payload.route === 'decisions') {
     Object.assign(state, { lane: 'decisions', selectedMessage: null });

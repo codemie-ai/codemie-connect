@@ -1038,6 +1038,8 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-inbox-head .ws-lane[aria-selected=true]{color:var(--ws-text);background:none;border-bottom-color:var(--ws-accent)}
 .ws-inbox-head .ws-lane .ws-count{min-width:0;height:auto;padding:0;background:none;color:var(--ws-faint);font-weight:500}
 .ws-inbox-head .ws-lane-critical .ws-count{background:none;color:var(--ws-red)}
+.ws-tab-counted::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ws-muted);margin-right:6px;vertical-align:middle}
+.ws-lanes-legend{margin:6px 0 0;font-size:12px;line-height:16px;color:var(--ws-muted)}
 /* The bulk-actions bar above the list: the count it acts on, primary actions, then the ⋯ menu. */
 .ws-inbox-bulk{display:flex;align-items:center;gap:4px;min-height:36px;padding:0 8px 0 16px;border-bottom:1px solid var(--ws-border);background:color-mix(in srgb,var(--ws-text) 2%,transparent)}
 .ws-inbox-bulk-count{flex:1;min-width:0;color:var(--ws-muted);font-size:11px;white-space:nowrap}
@@ -1057,6 +1059,10 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-inbox-row.ws-selected{background:var(--ws-selected);border-color:color-mix(in srgb,var(--ws-accent) 40%,transparent)}
 .ws-inbox-row.ws-unread .ws-msg-top strong,.ws-inbox-row.ws-unread .ws-msg-title{font-weight:700;color:var(--ws-text)}
 .ws-inbox-row .ws-msg-preview{-webkit-line-clamp:2}
+.ws-inbox-row-wrap{position:relative}
+.ws-inbox-row-wrap .ws-inbox-row{padding-right:44px}
+.ws-inbox-done{position:absolute;right:8px;bottom:8px;opacity:0;transition:opacity .12s}
+.ws-inbox-row-wrap:hover .ws-inbox-done,.ws-inbox-done:focus-visible{opacity:1}
 .ws-unread-dot{position:absolute;left:3px;top:50%;width:6px;height:6px;margin-top:-3px;border-radius:50%;background:var(--ws-accent)}
 .ws-imp{color:var(--ws-red);font-weight:800}
 .ws-msg-flags{display:flex;flex-wrap:wrap;gap:12px;margin-top:4px;font-size:11px;color:var(--ws-muted)}

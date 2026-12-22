@@ -90,7 +90,7 @@ function toolbar(p) {
     <div class="ws-tasks-filters">
       ${selectBox('data-action="tasks-filter" data-filter="person" aria-label="Person"', `${option('', 'Any person', !f.person)}${option(mineKey, 'Me', f.person && isMine({ owner: f.person }, p.me))}${persons.map(([key, name]) => option(key, name, f.person.toLowerCase() === key.toLowerCase())).join('')}`)}
       ${selectBox('data-action="tasks-filter" data-filter="meeting" aria-label="Meeting"', `${option('', 'Any meeting', !f.meeting)}${meetings.map(m => option(m.id, `${m.title}${m.start ? ` · ${formatDate(m.start, p.zone)}` : ''}`, f.meeting === m.id)).join('')}`)}
-      ${selectBox('data-action="tasks-filter" data-filter="due" aria-label="Due"', [['any', 'Any due date'], ['overdue', `Overdue${overdue ? ` (${overdue})` : ''}`], ['week', 'Due this week'], ['none', 'No due date']].map(([v, l]) => option(v, l, f.due === v)).join(''))}
+      ${selectBox('data-action="tasks-filter" data-filter="due" aria-label="Due"', [['any', 'Any due date'], ['overdue', `Overdue${overdue ? ` (${overdue})` : ''}`], ['today', 'Due today or overdue'], ['week', 'Due this week'], ['none', 'No due date']].map(([v, l]) => option(v, l, f.due === v)).join(''))}
       <label class="ws-search ws-tasks-search">${icon('search')}<input id="tasks-search" type="search" value="${e(f.q)}" placeholder="Search tasks" aria-label="Search tasks" autocomplete="off"></label>
       ${any ? button('Clear filters', { action: 'tasks-clear', variant: 'ghost', size: 'sm', iconName: 'close' }) : ''}
     </div>

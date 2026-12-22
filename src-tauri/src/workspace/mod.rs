@@ -588,7 +588,7 @@ impl Core {
             menu_bar: Mutex::new({
                 let mut sources = menu_bar::Sources::default();
                 sources.register(menu_bar::INBOX, "Inbox: needs you");
-                sources.register(menu_bar::TASKS, "Tasks due or overdue");
+                sources.register(menu_bar::TASKS, "Tasks due today or overdue");
                 sources
             }),
             menu_bar_dirty: AtomicBool::new(true),
@@ -2308,15 +2308,7 @@ impl Core {
         let siblings = match action {
             "archive" | "restore" => {
                 let mut done = std::collections::HashSet::from([rid.to_string()]);
-                thread_lifecycle(
-                    &items,
-                    &source,
-                    &c,
-                    &w,
-                    &data["lifecycle"],
-                    false,
-                    &mut done,
-                )
+                thread_lifecycle(&items, &source, &c, &w, &data["lifecycle"], &mut done)
             }
             _ => Vec::new(),
         };
@@ -2332,7 +2324,16 @@ impl Core {
         };
         let mut writes = vec![r];
         writes.extend(siblings);
-        self.repo()?.put_records(&writes)?;
+        {
+            let mut repo = self.repo()?;
+            if action == "archive" {
+                // Done acknowledges the Critical messages it closes, in the same write.
+                let incidents = archive_incidents(&items, &writes);
+                repo.put_records_acknowledging(&writes, &c.id, &incidents, now())?;
+            } else {
+                repo.put_records(&writes)?;
+            }
+        }
         if action == "acknowledge" || req.data["acknowledge"].as_bool() == Some(true) {
             self.acknowledge_incident(&c.id, source.data["incidentId"].as_str().unwrap_or(rid))?;
         }
@@ -2395,10 +2396,6 @@ impl Core {
                 skipped.push(json!({"id":rid,"code":e.code}));
                 continue;
             }
-            if lifecycle == "archived" && source.data["lane"] == "critical" {
-                skipped.push(json!({"id":rid,"code":"review_required"}));
-                continue;
-            }
             if !done.contains(rid) {
                 let mut data = decisions.get(rid).map(|r| r.data.clone()).unwrap_or_else(
                     || json!({"lane":null,"lifecycle":"open","snoozedUntil":null,"sourceRevision":source.revision}),
@@ -2421,22 +2418,17 @@ impl Core {
                 }
                 done.insert(rid.to_string());
             }
-            // The rest of its thread, as Done on one message does; critical ones keep their review.
-            for sibling in thread_lifecycle(
-                &items,
-                source,
-                &c,
-                &w,
-                &Value::from(lifecycle),
-                true,
-                &mut done,
-            ) {
+            // The rest of its thread, as Done on one message does.
+            for sibling in
+                thread_lifecycle(&items, source, &c, &w, &Value::from(lifecycle), &mut done)
+            {
                 changed.push(sibling.id.clone());
                 writes.push(sibling);
             }
         }
         if !writes.is_empty() {
-            repo.put_records(&writes)?;
+            let incidents = archive_incidents(&items, &writes);
+            repo.put_records_acknowledging(&writes, &c.id, &incidents, now())?;
         }
         Ok(json!({"changed":changed,"skipped":skipped}))
     }
@@ -2860,9 +2852,16 @@ impl Core {
                     let at = message.data["at"].as_i64().unwrap_or(0);
                     if let Some(previous) = &previous {
                         let ack = previous.data["acknowledgedAt"].as_i64();
+                        // Done closed the alert: any newer message is a new episode. Seen or
+                        // acknowledged: one within 15 minutes still belongs to it.
+                        let guard = if previous.data["acknowledgedBy"] == "done" {
+                            0
+                        } else {
+                            900
+                        };
                         if ack.is_none()
                             || !ack.is_some_and(|ack| {
-                                at > ack + 900
+                                at > ack + guard
                                     && at > previous.data["sourceAt"].as_i64().unwrap_or(0)
                             })
                         {
@@ -3342,9 +3341,10 @@ fn hh_mm(at: i64) -> String {
 }
 
 pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use crate::recording::tray::{tray_menu, TrayState};
+    use crate::recording::tray::TrayState;
     use tauri::tray::TrayIconBuilder;
-    // Connect's usual two items until meeting recording turns on (`recording::tray`).
+    // No counts yet and no recorder rows until meeting recording turns on (`recording::tray`);
+    // `follow_recording_in_tray` redraws it within a second.
     let off = TrayState {
         on: false,
         recorder: Default::default(),
@@ -3353,7 +3353,12 @@ pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::erro
         since: String::new(),
         upcoming: Vec::new(),
     };
-    let menu = tray_menu_of(app.handle(), &tray_menu(&off))?;
+    let counts = menu_bar::CountRows {
+        settings: Default::default(),
+        split: None,
+        tasks: menu_bar::Count::Unknown,
+    };
+    let menu = tray_menu_of(app.handle(), &menu_bar::tray_menu(&counts, &off))?;
     let tray = TrayIconBuilder::with_id(menu_bar::TRAY_ID)
         .tooltip("CodeMie Connect")
         .menu(&menu)
@@ -3374,7 +3379,7 @@ pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::erro
     Ok(())
 }
 
-/// The tray's menu from `recording::tray`'s rows (`-` a separator).
+/// The tray's menu from `menu_bar::tray_menu`'s rows (`-` a separator).
 fn tray_menu_of(
     app: &tauri::AppHandle,
     items: &[crate::recording::tray::Item],
@@ -3405,6 +3410,19 @@ fn show_main(app: &tauri::AppHandle) {
 fn tray_menu_event(app: &tauri::AppHandle, id: &str) {
     if id == "show" {
         show_main(app);
+        return;
+    }
+    // A count row: the window opens its Inbox lane or Tasks filter. The split comes from the
+    // `menu_bar` mutex alone.
+    if id.starts_with("inbox:") || id.starts_with("tasks:") {
+        let split = app
+            .try_state::<WorkspaceState>()
+            .and_then(|s| s.core.clone())
+            .and_then(|core| core.menu_bar.lock().ok().and_then(|s| s.split()));
+        if let Some(payload) = menu_bar::tray_open_payload(id, split) {
+            show_main(app);
+            let _ = app.emit("workspace:notification-open", payload);
+        }
         return;
     }
     let (app, item) = (app.clone(), id.to_string());
@@ -3488,10 +3506,10 @@ fn tray_refuses(action: &Value, recovery_done: bool) -> bool {
         )
 }
 
-/// Keeps the tray's menu, icon and tooltip in step with the recorder, once a second, changing
-/// them only when what they show changes.
+/// Keeps the tray's menu, icon and tooltip in step with the recorder and the counts, once a
+/// second, changing them only when what they show changes. The one writer of the tray menu.
 fn follow_recording_in_tray(app: tauri::AppHandle) {
-    use crate::recording::tray::{tray_icon, tray_menu, tray_tooltip};
+    use crate::recording::tray::{tray_icon, tray_tooltip};
     let spawned = std::thread::Builder::new()
         .name("tray-recording".into())
         .spawn(move || {
@@ -3514,12 +3532,25 @@ fn follow_recording_in_tray(app: tauri::AppHandle) {
                     upcoming = (at, core.teams_coming_up(at, 2));
                 }
                 let state = core.tray_state(upcoming.1.clone());
-                if shown.as_ref() == Some(&state) {
+                // Read with the repository released, then the `menu_bar` mutex alone.
+                let counts = match core.count_rows() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        log::warn!("tray: the counts weren't read: {}", e.message);
+                        continue;
+                    }
+                };
+                let next = (state, counts);
+                if shown.as_ref() == Some(&next) {
                     continue;
                 }
-                let (items, icon, tip) =
-                    (tray_menu(&state), tray_icon(&state), tray_tooltip(&state));
-                shown = Some(state);
+                let (state, counts) = &next;
+                let (items, icon, tip) = (
+                    menu_bar::tray_menu(counts, state),
+                    tray_icon(state),
+                    tray_tooltip(state),
+                );
+                shown = Some(next);
                 // The tooltip is the menu bar's: the recorder's state, then its count.
                 if let Ok(mut t) = core.recorder.tray_tip.lock() {
                     *t = tip;
@@ -3577,18 +3608,35 @@ fn set_tray_icon(
 #[cfg(any(test, feature = "test-support"))]
 use std::path::Path;
 
+/// The incidents Done closes: the distinct `incidentId` of each message of `items` (projected)
+/// in the Critical lane that `writes` archive, siblings included. None for a restore.
+fn archive_incidents(items: &[Record], writes: &[Record]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in writes.iter().filter(|w| w.data["lifecycle"] == "archived") {
+        let incident = items
+            .iter()
+            .find(|m| m.kind == "message" && m.id == w.id && m.data["lane"] == "critical")
+            .and_then(|m| m.data["incidentId"].as_str());
+        if let Some(iid) = incident {
+            if !out.iter().any(|o| o == iid) {
+                out.push(iid.to_string());
+            }
+        }
+    }
+    out
+}
+
 /// The `decision` writes that give the other messages of `source`'s thread
 /// ([`inbox::thread_key`]) in `items` (projected) the lifecycle `lifecycle` (`archived` or
 /// `open`), each keeping the rest of its decision: Done, and its undo, apply to a whole
 /// conversation. Left out: messages already written (`done`, which gains the ones returned),
-/// not selected, already there, and with `keep_critical`, critical ones being archived.
+/// not selected and already there.
 fn thread_lifecycle(
     items: &[Record],
     source: &Record,
     c: &Connection,
     w: &Workspace,
     lifecycle: &Value,
-    keep_critical: bool,
     done: &mut std::collections::HashSet<String>,
 ) -> Vec<Record> {
     let thread = inbox::thread_key(source);
@@ -3601,7 +3649,6 @@ fn thread_lifecycle(
                 && inbox::thread_key(m) == thread
                 && inbox_source_check(m, c, w).is_ok()
                 && (m.data["lifecycle"] == "archived") != archive
-                && !(archive && keep_critical && m.data["lane"] == "critical")
         })
         .collect();
     siblings
@@ -4663,15 +4710,189 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bulk_archive_skips_critical_with_review_required() {
+    async fn bulk_archive_includes_critical() {
         let dir = tempfile::tempdir().unwrap();
         let core = bulk_core(dir.path());
         let reply = bulk(&core, &["m-crit", "m-1"], "archive").await.unwrap();
-        assert_eq!(
-            reply,
-            json!({"changed":["m-1"],"skipped":[{"id":"m-crit","code":"review_required"}]})
+        assert_eq!(reply, json!({"changed":["m-crit","m-1"],"skipped":[]}));
+        assert_eq!(lifecycle(&core, "m-crit").as_deref(), Some("archived"));
+    }
+
+    /// A message `id` alone in conversation `conv-<id>`, put in the Critical lane by hand.
+    fn critical_message(core: &Core, id: &str, at: i64, conversation: &str) {
+        let mut r = core.repo().unwrap();
+        r.put_record(&Record {
+            id: id.into(),
+            kind: "message".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: "mail:inbox".into(),
+            revision: "1".into(),
+            updated_at: at,
+            data: json!({"channel":"mail","title":format!("Subject {id}"),"text":"Production is down","from":"Sam Park","fromId":"u-2","isMine":false,"at":at,"conversationId":conversation}),
+        })
+        .unwrap();
+        r.put_record(&Record {
+            id: id.into(),
+            kind: "decision".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: Some("personal".into()),
+            source: "mail:inbox".into(),
+            revision: "1".into(),
+            updated_at: at,
+            data: json!({"lane":"critical","lifecycle":"open","snoozedUntil":null}),
+        })
+        .unwrap();
+    }
+    /// The active workspace's records, projected as the Inbox reads them.
+    fn projected(core: &Core) -> Vec<Record> {
+        let r = core.repo().unwrap();
+        let w = r.workspace("personal").unwrap();
+        let c = r.connection("acct").unwrap();
+        let mut items = r.account_workspace_records("acct", "personal").unwrap();
+        inbox::project(&r, &w, Some(&c), &mut items).unwrap();
+        items.retain(|m| m.kind == "message");
+        items
+    }
+    fn incident_of(core: &Core, message: &str) -> Record {
+        let iid = projected(core)
+            .into_iter()
+            .find(|m| m.id == message)
+            .unwrap()
+            .data["incidentId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        core.repo()
+            .unwrap()
+            .record("incident", &iid, Some("acct"), None)
+            .unwrap()
+    }
+    /// The notification jobs of `incident` in `state`.
+    fn incident_jobs(core: &Core, incident: &str, state: &str) -> usize {
+        core.repo()
+            .unwrap()
+            .jobs()
+            .unwrap()
+            .into_iter()
+            .filter(|j| j.payload["incidentId"].as_str() == Some(incident) && j.state == state)
+            .count()
+    }
+
+    #[tokio::test]
+    async fn bulk_archive_acknowledges_every_critical_incident() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = bulk_core(dir.path());
+        critical_message(&core, "m-crit-2", 120, "conv-m-crit-2");
+        core.refresh_incidents().unwrap();
+        let (a, b) = (incident_of(&core, "m-crit"), incident_of(&core, "m-crit-2"));
+        assert_ne!(a.id, b.id, "two incidents");
+        for i in [&a, &b] {
+            assert!(i.data["acknowledgedAt"].is_null());
+            assert!(incident_jobs(&core, &i.id, "queued") > 0);
+        }
+        let reply = bulk(&core, &["m-crit", "m-crit-2"], "archive")
+            .await
+            .unwrap();
+        assert_eq!(reply, json!({"changed":["m-crit","m-crit-2"],"skipped":[]}));
+        for message in ["m-crit", "m-crit-2"] {
+            let i = incident_of(&core, message);
+            assert!(i.data["acknowledgedAt"].is_i64(), "{i:?}");
+            assert_eq!(i.data["acknowledgedBy"], "done");
+            assert_eq!(incident_jobs(&core, &i.id, "queued"), 0);
+            assert!(incident_jobs(&core, &i.id, "cancelled") > 0);
+        }
+        assert_ne!(
+            incident_of(&core, "m-crit").revision,
+            a.revision,
+            "a new revision"
         );
-        assert_eq!(lifecycle(&core, "m-crit").as_deref(), Some("open"));
+    }
+
+    #[tokio::test]
+    async fn done_on_a_row_acknowledges_the_critical_message_of_its_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = thread_core(dir.path());
+        core.refresh_incidents().unwrap();
+        let before = incident_of(&core, "t-crit");
+        assert!(before.data["acknowledgedAt"].is_null());
+        assert!(incident_jobs(&core, &before.id, "queued") > 0);
+        decide(&core, "t-3", "archive").await.unwrap();
+        let after = incident_of(&core, "t-crit");
+        assert!(after.data["acknowledgedAt"].is_i64(), "{after:?}");
+        assert_eq!(after.data["acknowledgedBy"], "done");
+        assert_eq!(incident_jobs(&core, &after.id, "queued"), 0);
+        // Restore brings the thread back but leaves the incident acknowledged.
+        decide(&core, "t-3", "restore").await.unwrap();
+        assert_eq!(lifecycle(&core, "t-crit").as_deref(), Some("open"));
+        let restored = incident_of(&core, "t-crit");
+        assert_eq!(
+            restored.data["acknowledgedAt"],
+            after.data["acknowledgedAt"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_critical_message_after_done_starts_a_new_episode_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = bulk_core(dir.path());
+        core.refresh_incidents().unwrap();
+        decide(&core, "m-crit", "archive").await.unwrap();
+        let ack = incident_of(&core, "m-crit").data["acknowledgedAt"]
+            .as_i64()
+            .unwrap();
+        core.refresh_incidents().unwrap();
+        assert_eq!(inbox::attention_count(&projected(&core), now()).critical, 0);
+        // A minute later Sam writes again in the same conversation.
+        critical_message(&core, "m-crit-again", ack + 60, "conv-m-crit");
+        core.refresh_incidents().unwrap();
+        let messages = projected(&core);
+        let again = messages.iter().find(|m| m.id == "m-crit-again").unwrap();
+        assert_eq!(again.data["lifecycle"], "open");
+        assert_eq!(inbox::attention_count(&messages, now()).critical, 1);
+        let iid = again.data["incidentId"].as_str().unwrap();
+        let queued: Vec<Job> = core
+            .repo()
+            .unwrap()
+            .jobs()
+            .unwrap()
+            .into_iter()
+            .filter(|j| j.payload["incidentId"].as_str() == Some(iid) && j.state == "queued")
+            .collect();
+        assert!(!queued.is_empty(), "a new alert is queued");
+        assert!(queued.iter().all(|j| j.key.starts_with("critical:")));
+    }
+
+    #[tokio::test]
+    async fn a_done_thread_stays_done_until_a_message_arrives_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = thread_core(dir.path());
+        decide(&core, "t-3", "archive").await.unwrap();
+        critical_message(&core, "other", 400, "conv-other");
+        let lifecycle_of = |id: &str| {
+            projected(&core)
+                .into_iter()
+                .find(|m| m.id == id)
+                .unwrap()
+                .data["lifecycle"]
+                .clone()
+        };
+        assert_eq!(lifecycle_of("t-3"), "archived", "another chat's message");
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "t-4".into(),
+                kind: "message".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: None,
+                source: "mail:inbox".into(),
+                revision: "1".into(),
+                updated_at: 410,
+                data: json!({"channel":"mail","title":"Q3 budget","text":"One more thing","from":"Sam Park","fromId":"u-2","isMine":false,"at":410,"conversationId":"conv-t"}),
+            })
+            .unwrap();
+        assert_eq!(lifecycle_of("t-4"), "open", "a new message in the thread");
+        assert_eq!(lifecycle_of("t-3"), "archived");
     }
 
     #[tokio::test]
@@ -4854,7 +5075,7 @@ mod tests {
             .collect();
         assert_eq!(changed[0], "t-3", "the asked-for message first");
         changed.sort();
-        assert_eq!(changed, vec!["m-1", "t-1", "t-2", "t-3"]);
+        assert_eq!(changed, vec!["m-1", "t-1", "t-2", "t-3", "t-crit"]);
         assert_eq!(
             reply["skipped"],
             json!([]),
@@ -4862,16 +5083,16 @@ mod tests {
         );
         assert_eq!(
             lifecycle(&core, "t-crit").as_deref(),
-            Some("open"),
-            "a critical message still needs its review"
+            Some("archived"),
+            "a critical message is done with its thread"
         );
-        let undo = bulk(&core, &["t-3", "t-1", "t-2", "m-1"], "restore")
+        let undo = bulk(&core, &["t-3", "t-1", "t-2", "t-crit", "m-1"], "restore")
             .await
             .unwrap();
-        assert_eq!(undo["changed"].as_array().unwrap().len(), 4);
+        assert_eq!(undo["changed"].as_array().unwrap().len(), 5);
         assert_eq!(
-            lifecycles(&core, &["t-1", "t-2", "t-3", "m-1"]),
-            vec![Some("open".to_string()); 4]
+            lifecycles(&core, &["t-1", "t-2", "t-3", "t-crit", "m-1"]),
+            vec![Some("open".to_string()); 5]
         );
     }
 

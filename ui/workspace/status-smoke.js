@@ -9,7 +9,7 @@
 //
 // Everything is injected, so node:test drives the choices and the counts without a window.
 import {
-  records, attentionMessages, visibleMessages, collapseChats, LANES, draftKeyOf, draftJob, latestDraft,
+  records, attentionMessages, attentionSplit, visibleMessages, collapseChats, LANES, draftKeyOf, draftJob, latestDraft,
   savedReply, summaryKeyOf, summaryFor, summaryJob, conversation, syncRunning, decisions, active,
 } from './selectors.js';
 import { draftRequest, defaultOptions } from './draft-state.js';
@@ -71,15 +71,15 @@ export function counts(s, { hidden = new Set(), nowMs = Date.now(), updates = 0 
     byLane[lane] = collapseChats(messages.filter(m => m.data.lane === lane)).items.length;
   }
   byLane.decisions = decisions(s).length + updates;
-  const attentionRows = attentionMessages(s);
+  const split = attentionSplit(s);
   const m = todayModel(s, hidden, nowMs);
   const automations = records(s, 'automation');
   const c = s.connection;
   return {
     inbox: byLane,
     messages: { mail: messages.filter(x => x.data.channel === 'mail').length, chat: messages.filter(x => x.data.channel === 'chat').length },
-    needsReply: attentionRows.filter(x => x.data.lane === 'reply').length,
-    critical: attentionRows.filter(x => x.data.lane === 'critical').length,
+    needsReply: split.reply,
+    critical: split.critical,
     todayEvents: { timed: m.today.timed.length, allDay: m.today.allDay.length, remaining: m.remaining.length },
     automations: { total: automations.length, on: automations.filter(a => a.data.enabled !== false).length },
     commitments: tasksOf(s).length,

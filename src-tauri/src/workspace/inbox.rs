@@ -489,12 +489,26 @@ pub fn thread_key(m: &Record) -> String {
     }
 }
 
-/// The Inbox "needs you" count: a port of `attentionMessages` (ui/workspace/selectors.js), kept
+/// The Inbox "needs you" count, split by lane. A conversation in both counts once, under
+/// `critical`; `reply` holds only Needs reply conversations with no unacknowledged critical message.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Attention {
+    pub critical: u32,
+    pub reply: u32,
+}
+
+impl Attention {
+    pub fn total(&self) -> u32 {
+        self.critical + self.reply
+    }
+}
+
+/// The Inbox "needs you" count: a port of `attentionSplit` (ui/workspace/selectors.js), kept
 /// equal by `ui/test/fixtures/attention-parity.json`. Unacknowledged critical messages plus
-/// replies, one per Teams chat, a chat with a critical message counted once. Your own messages
-/// and threads you answered last never count. `messages` must be projected already (`data.lane`
-/// and `data.threadAnswered` set).
-pub fn attention_count(messages: &[Record], now: i64) -> u32 {
+/// replies, one per Teams chat, a chat with a critical message counted once, under critical.
+/// Your own messages and threads you answered last never count. `messages` must be projected
+/// already (`data.lane` and `data.threadAnswered` set).
+pub fn attention_count(messages: &[Record], now: i64) -> Attention {
     // JavaScript truthiness, as the window reads these fields.
     fn truthy(v: &Value) -> bool {
         match v {
@@ -541,7 +555,10 @@ pub fn attention_count(messages: &[Record], now: i64) -> u32 {
             _ => {}
         }
     }
-    (critical.len() + reply.difference(&critical).count()) as u32
+    Attention {
+        critical: critical.len() as u32,
+        reply: reply.difference(&critical).count() as u32,
+    }
 }
 
 #[cfg(test)]
@@ -722,10 +739,33 @@ mod tests {
         (records, doc["expected"].as_u64().unwrap() as u32)
     }
 
+    fn split_of(v: &Value) -> Attention {
+        Attention {
+            critical: v["critical"].as_u64().unwrap() as u32,
+            reply: v["reply"].as_u64().unwrap() as u32,
+        }
+    }
+
     #[test]
     fn attention_count_matches_the_shared_fixture() {
         let (records, expected) = parity_fixture();
-        assert_eq!(attention_count(&records, now()), expected);
+        let doc: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ui/test/fixtures/attention-parity.json"
+        )))
+        .unwrap();
+        let count = attention_count(&records, now());
+        assert_eq!(count, split_of(&doc["split"]));
+        assert_eq!(count.total(), expected);
+        for case in doc["cases"].as_array().unwrap() {
+            let records: Vec<Record> = serde_json::from_value(case["records"].clone()).unwrap();
+            assert_eq!(
+                attention_count(&records, now()),
+                split_of(&case["split"]),
+                "{}",
+                case["name"]
+            );
+        }
     }
 
     #[test]
@@ -734,8 +774,8 @@ mod tests {
         let mut m = records.into_iter().find(|r| r.id == "reply-mail").unwrap();
         m.data["snoozedUntil"] = 2_000.into();
         let one = std::slice::from_ref(&m);
-        assert_eq!(attention_count(one, 1_999), 0);
-        assert_eq!(attention_count(one, 2_001), 1);
+        assert_eq!(attention_count(one, 1_999).total(), 0);
+        assert_eq!(attention_count(one, 2_001).total(), 1);
     }
 
     #[test]
@@ -888,6 +928,6 @@ mod tests {
             "another thread's reply is not an answer"
         );
         // Neither an answered thread nor your own message counts as needing you.
-        assert_eq!(attention_count(&records, now()), 2, "c3 and solo");
+        assert_eq!(attention_count(&records, now()).total(), 2, "c3 and solo");
     }
 }

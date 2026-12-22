@@ -229,6 +229,8 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
   const emit = name => setTimeout(() => (listeners[name] || []).forEach(fn => fn({ payload: {} })), 10);
   const active = wid => s.workspaces.find(w => w.id === (wid || s.settings.activeWorkspace));
   const find = (kind, id) => s.records.find(r => r.kind === kind && r.id === id);
+  // Native's archive acknowledges a Critical message's incident (`put_records_acknowledging`).
+  const ackDone = x => { if (x.data.lane === 'critical' && !x.data.acknowledgedAt) x.data.acknowledgedAt = now(); };
   // A message's thread (native `inbox::thread_key`): its conversation, or the message alone.
   const thread = m => (m.data.conversationId ? s.records.filter(r => r.kind === 'message' && r.data.conversationId === m.data.conversationId) : [m]);
   const fail = (code, message, cls) => { throw cls ? { code, message, class: cls } : { code, message }; };
@@ -372,14 +374,16 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     inbox_decision: d => {
       const m = find('message', d.id);
       if (d.action === 'lane') m.data.lane = d.lane;
-      // As native: Done and Restore apply to the message's whole thread.
-      if (d.action === 'archive') for (const x of thread(m)) x.data.lifecycle = 'archived';
+      // As native: Done and Restore apply to the message's whole thread, and Done acknowledges
+      // its Critical messages (Undo leaves them acknowledged).
+      if (d.action === 'archive') for (const x of thread(m)) { x.data.lifecycle = 'archived'; ackDone(x); }
       if (d.action === 'restore') for (const x of thread(m)) x.data.lifecycle = 'open';
       if (d.action === 'snooze') m.data.snoozedUntil = d.until;
       if (d.action === 'acknowledge' || d.acknowledge) m.data.acknowledgedAt = now();
       return { saved: true };
     },
-    // Same skip rules as native: unknown ids, a Critical archive, and an unchanged lifecycle.
+    // Same skip rules as native: unknown ids and an unchanged lifecycle. Critical is marked done
+    // too, and acknowledged.
     inbox_bulk_decision: d => {
       const changed = [];
       const skipped = [];
@@ -387,17 +391,17 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       for (const id of new Set(d.ids)) {
         const m = find('message', id);
         if (!m) { skipped.push({ id, code: 'not_found' }); continue; }
-        if (d.action === 'archive' && m.data.lane === 'critical') { skipped.push({ id, code: 'review_required' }); continue; }
         if (!changed.includes(id)) {
           if ((m.data.lifecycle || 'open') === target) skipped.push({ id, code: 'unchanged' });
           else { m.data.lifecycle = target; changed.push(id); }
         }
-        // The rest of its thread, critical messages left for their review.
+        // The rest of its thread.
         for (const x of thread(m)) {
-          if (changed.includes(x.id) || (x.data.lifecycle || 'open') === target || (d.action === 'archive' && x.data.lane === 'critical')) continue;
+          if (changed.includes(x.id) || (x.data.lifecycle || 'open') === target) continue;
           x.data.lifecycle = target;
           changed.push(x.id);
         }
+        if (d.action === 'archive') for (const x of thread(m)) ackDone(x);
       }
       return { changed, skipped };
     },
@@ -1647,6 +1651,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
   // A background refresh, as the loop or a sync sends one (nothing in the snapshot changes).
   window.__refresh = () => { s.revision++; emit('workspace:changed'); };
   // A sync changes an event (e.g. Graph names its series): the window reads the new snapshot.
+  window.__messageData = (id, data) => { const m = s.records.find(r => r.kind === 'message' && r.id === id); Object.assign(m.data, data); s.revision++; emit('workspace:changed'); };
   window.__eventData = (id, data) => { const ev = s.records.find(r => r.kind === 'event' && r.id === id); Object.assign(ev.data, data); s.revision++; emit('workspace:changed'); };
   window.__setSummaryStale = value => { for (const r of s.records) if (r.kind === 'summary') r.data.stale = value; s.revision++; emit('workspace:changed'); };
   window.__bridgeCalls = calls;
@@ -2214,6 +2219,62 @@ for (const theme of ['dark', 'light']) {
     await shot(page, `${theme}-inbox-mark-all`);
     await page.evaluate(() => window.__workspace.store.mutate('inbox_decision', { id: 'm-fyi-2', action: 'restore' }));
     await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(t => t.remove()));
+  });
+
+  await check(`${theme}: Done on a Critical row, reader Done and Mark all on Critical drop the badge, Undo brings them back seen`, async () => {
+    // Read now, without waiting: a missing count is the answer, not something to wait for.
+    const badge = () => page.evaluate(() => Number(document.querySelector('.ws-nav button[data-route=inbox] small')?.textContent || 0));
+    const criticalTab = () => page.evaluate(() => document.querySelector('.ws-lane[data-lane=critical] .ws-count')?.textContent || '');
+    const clearToasts = () => page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(t => t.remove()));
+    const row = '.ws-inbox-row[data-id="m-critical"]';
+    await page.evaluate(() => window.__messageData('m-critical', { acknowledgedAt: null, lifecycle: 'open' }));
+    await page.click('.ws-segmented button[data-channel=all]');
+    await page.click('.ws-lane[data-lane=critical]');
+    await page.waitForSelector(row);
+    await page.waitForFunction(() => document.querySelector('.ws-lane[data-lane=critical] .ws-count')?.textContent === '1', null, { timeout: 3000 });
+    const before = await badge();
+    await clearToasts();
+    // The row's Done: the row leaves and the counts drop together.
+    await page.hover(row);
+    await page.click('.ws-inbox-done[data-id="m-critical"]');
+    await page.waitForSelector(row, { state: 'detached', timeout: 3000 });
+    await page.waitForSelector('.ws-toast:has-text("Marked done.") .ws-toast-action:has-text("Undo")', { timeout: 3000 });
+    assert(await badge() === before - 1, `badge ${await badge()} after Done, was ${before}`);
+    assert(await criticalTab() === '', `Critical tab ${await criticalTab()}`);
+    await page.click('.ws-toast:has-text("Marked done.") .ws-toast-action');
+    await page.waitForSelector(`${row} .ws-flag-seen`, { timeout: 3000 });
+    assert(await badge() === before - 1, 'Undo brought it back counted');
+    // The reader's Done: the same Done, with its Undo.
+    await clearToasts();
+    await page.click(row);
+    await page.locator('.ws-read-actions button:has-text("Done")').click();
+    await page.waitForSelector(row, { state: 'detached', timeout: 3000 });
+    await page.click('.ws-toast:has-text("Marked done.") .ws-toast-action:has-text("Undo")');
+    await page.waitForSelector(row, { timeout: 3000 });
+    // Mark all as done on Critical: native skips nothing.
+    await clearToasts();
+    await page.evaluate(() => window.__messageData('m-critical', { acknowledgedAt: null }));
+    await page.waitForFunction(() => document.querySelector('.ws-lane[data-lane=critical] .ws-count')?.textContent === '1', null, { timeout: 3000 });
+    await page.click('.ws-inbox-bulk > [data-action="inbox-mark-all"]');
+    await page.waitForSelector('.ws-toast:has-text("done.") .ws-toast-action:has-text("Undo")', { timeout: 3000 });
+    await page.waitForSelector('.ws-inbox-row', { state: 'detached', timeout: 3000 });
+    assert(await badge() === before - 1, `badge ${await badge()} after Mark all`);
+    await page.click('.ws-toast:has-text("done.") .ws-toast-action');
+    await page.waitForSelector(`${row} .ws-flag-seen`, { timeout: 3000 });
+    await shot(page, `${theme}-inbox-critical-done`);
+    await clearToasts();
+  });
+
+  await check(`${theme}: menu bar rows open their Inbox lane or Tasks due today, filters cleared`, async () => {
+    await page.click('.ws-segmented button[data-channel=mail]');
+    await page.fill('#inbox-search', 'zzz');
+    await page.click('.ws-nav button[data-route=today]');
+    await page.evaluate(() => window.__emitNative('workspace:notification-open', { route: 'inbox', lane: 'critical' }));
+    await page.waitForSelector('.ws-lane[data-lane=critical][aria-selected=true]', { timeout: 3000 });
+    assert(await page.locator('#inbox-search').inputValue() === '', 'search kept');
+    assert(await page.locator('.ws-segmented button[data-channel=all][aria-selected=true]').count() === 1, 'source filter kept');
+    await page.evaluate(() => window.__emitNative('workspace:notification-open', { route: 'tasks', due: 'today' }));
+    await page.waitForFunction(() => document.querySelector('[data-filter="due"]')?.value === 'today', null, { timeout: 3000 });
   });
 
   await check(`${theme}: Settings shows profile, automatic sources and toggles`, async () => {

@@ -2,7 +2,7 @@
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { avatar, button } from './ui.js';
-import { active, attentionMessages, decisions, syncShown } from './selectors.js';
+import { active, attentionSplit, decisions, syncShown } from './selectors.js';
 import { agoLabel } from './format.js';
 import { taskStatus, tasksOf } from './tasks-model.js';
 import { meetingCounts } from './meetings-model.js';
@@ -118,7 +118,7 @@ export function pluginNav(activities = [], current = null, { rail = false, folde
 export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, settingsDot = false, updates = 0, sidebarCollapsed = false, sidebarFolded = {}, terminals = null, now = Date.now(), meetingsHidden = null, recorder = null }) {
   const w = active(s);
   const c = s.connection;
-  const replies = attentionMessages(s).length;
+  const split = attentionSplit(s);
   const pendingDecisions = decisions(s).length + updates;
   const toReview = tasksOf(s).filter(r => taskStatus(r) === 'review').length;
   // Meetings: transcripts to make notes from, and meetings that need the person.
@@ -126,8 +126,8 @@ export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, se
   const cls = sidebarCollapsed ? 'ws-count ws-count-dot' : 'ws-count';
   // Automations: replies your Twin holds for your approval.
   const held = pendingApprovalsCount(s);
-  const counted = { inbox: replies, tasks: toReview, meetings: meetingsWaiting, automations: held };
-  const countTitle = { tasks: ' title="Tasks to review"', meetings: ' title="Transcripts waiting for you"', automations: ` title="${held} ${held === 1 ? 'reply' : 'replies'} held for your approval"` };
+  const counted = { inbox: split.total, tasks: toReview, meetings: meetingsWaiting, automations: held };
+  const countTitle = { inbox: ` title="${split.critical} critical + ${split.reply} needs reply"`, tasks: ' title="Tasks to review"', meetings: ' title="Transcripts waiting for you"', automations: ` title="${held} ${held === 1 ? 'reply' : 'replies'} held for your approval"` };
   const count = id => (counted[id] ? `<small class="${cls}"${countTitle[id] || ''}>${counted[id]}</small>` : '');
   const pageRow = id => row(id, NAV_LABEL[id], `<button type="button" data-action="route" data-tip="${NAV_LABEL[id]}" data-route="${id}" ${id === route ? 'aria-current="page"' : ''}>${icon(id)}<span>${NAV_LABEL[id]}</span>${count(id)}</button>`, { current: id === route, badge: counted[id] || '' });
   const groups = NAV_GROUPS.map(g => navGroup(g, g.pages.map(pageRow), { folded: groupFolded(g.id, sidebarFolded), rail: sidebarCollapsed })).join('');

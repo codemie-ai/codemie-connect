@@ -5,7 +5,7 @@ import { normalizeDock } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import { icon, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, badge, button, emptyState, segmented, checkbox, select, textArea } from './ui.js';
-import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable } from './selectors.js';
+import { LANES, laneLabel, attentionSplit, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable } from './selectors.js';
 import { formatDateTime, relativeAge } from './format.js';
 import { listTitle } from './view-today.js';
 import { decisionCount } from './updates-model.js';
@@ -83,8 +83,9 @@ export function lanesFromForm(order, shown, hideEmpty = []) {
   return order.map(key => ({ key, shown: on.has(key), hideEmpty: auto.has(key) }));
 }
 
-/** Tabs that offer "Mark all as done"; Critical needs a review and Decisions holds no messages. */
-const MARK_ALL_LANES = ['reply', 'waiting', 'fyi', 'low'];
+/** Tabs that offer "Mark all as done"; Decisions holds no messages. Done on Critical
+ *  acknowledges its incidents (native), with Undo and no confirmation. */
+export const MARK_ALL_LANES = ['critical', 'reply', 'waiting', 'fyi', 'low'];
 
 /** Bulk actions on everything the tab shows, read by the bar above the list. A new bulk action is
  *  one entry here: `primary` puts it on the bar as well as in its ⋯ menu, and `m365` files it under
@@ -104,7 +105,7 @@ export function markAllIds(s, state) {
 export const INBOX_DOCK = {
   title: 'Inbox',
   tabs: {
-    'inbox-list': { title: 'Messages', icon: 'mail', min: 320, w: 420, pin: 'inbox', pinTitle: 'Needs your reply' },
+    'inbox-list': { title: 'Messages', icon: 'mail', min: 320, w: 420, pin: 'inbox', pinTitle: 'Needs you' },
     'inbox-reader': { title: 'Message', icon: 'reply', min: 380, w: 720 },
   },
   initial: [['inbox-list'], ['inbox-reader']],
@@ -145,9 +146,12 @@ export function inboxSections(s, ctx) {
   // Updates (updates-model.js) lead Decisions; a quiet one ("updated") is shown, not counted.
   const updates = ctx.updates?.items || [];
   const rows = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length + decisionCount(updates) : collapseChats(inLane(base, key)).items.length]));
-  // The Critical badge counts only unacknowledged alerts, the same rule as the Inbox badge and the
-  // menu bar; hiding an empty tab and the bulk bar go by the rows the list holds.
-  const counts = { ...rows, critical: collapseChats(inLane(base, 'critical').filter(m => !m.data.acknowledgedAt)).items.length };
+  // Critical and Needs reply are counted: they show the attention split, the same rule as the
+  // Inbox badge and the menu bar, as "x of y" (filtered of unfiltered) under a filter. Show
+  // archived is the archive view: nothing in it is counted, so every tab shows its plain rows.
+  // Hiding an empty tab and the bulk bar go by the rows the list holds.
+  const counted = state.showArchived ? [] : COUNTED;
+  const counts = { ...rows, ...(state.showArchived ? {} : countedBadges(s, state, base)) };
   const collapsed = collapseChats(state.lane === 'decisions' ? [] : inLane(base, state.lane));
   const bulk = bulkBar(state.lane, rows[state.lane]);
   const items = collapsed.items;
@@ -179,9 +183,10 @@ export function inboxSections(s, ctx) {
         </div>
         <div class="ws-lanes-strip">
           <button type="button" class="ws-lanes-edge ws-lanes-prev" data-action="lanes-scroll" data-dir="-1" aria-label="Earlier lanes" tabindex="-1">${icon('chevron-left')}</button>
-          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${visibleLanes(state.lanePrefs, rows, state.lane).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}">${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
+          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${visibleLanes(state.lanePrefs, rows, state.lane).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}${counted.includes(key) ? ' ws-tab-counted' : ''}"${counted.includes(key) ? ` title="${COUNTED_TITLE}"` : ''}>${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
           <button type="button" class="ws-lanes-edge ws-lanes-next" data-action="lanes-scroll" data-dir="1" aria-label="More lanes" tabindex="-1">${icon('chevron-right')}</button>
         </div>
+        ${state.showArchived ? `<p class="ws-lanes-legend">${ARCHIVED_LEGEND}</p>` : ''}
       </header>
       ${bulk}
       ${banners}
@@ -191,17 +196,37 @@ export function inboxSections(s, ctx) {
   };
 }
 
+/** The tabs the Inbox badge and the menu bar count. */
+const COUNTED = ['critical', 'reply'];
+const COUNTED_TITLE = 'Counted in the Inbox badge and the menu bar';
+const ARCHIVED_LEGEND = 'Archived — not counted';
+
+/** The counted tabs' badges: the attention split of the list's messages, written "x of y" when a
+ *  filter is on or the two differ; 0 when both are 0. y counts under the same visibility as x
+ *  (Include snoozed adds to both), so only the source and search narrow x. Not used under Show
+ *  archived, which counts nothing. */
+function countedBadges(s, state, filtered) {
+  const x = attentionSplit(s, filtered);
+  const y = attentionSplit(s, filteredMessages(s, { ...state, channel: 'all', search: '' }));
+  const filtering = state.channel !== 'all' || !!state.search.trim() || !!state.showSnoozed;
+  const badge = lane => (filtering || x[lane] !== y[lane]) && (x[lane] || y[lane]) ? `${x[lane]} of ${y[lane]}` : x[lane];
+  return { critical: badge('critical'), reply: badge('reply') };
+}
+
 function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
   const d = m.data;
   const unread = d.channel === 'mail' && d.isRead === false;
   const snoozed = d.snoozedUntil > Date.now() / 1000;
+  // A Critical message once opened or done: still listed, no longer counted.
+  const seen = d.lane === 'critical' && !!d.acknowledgedAt;
   const flags = [
     drafting ? `<span class="ws-flag-ai">${icon('spark')}Drafting…</span>` : '',
     snoozed ? `<span>${icon('snooze')}Snoozed</span>` : '',
+    seen ? `<span class="ws-flag-seen" title="Seen: not counted in the Inbox badge">${icon('eye')}Seen</span>` : '',
     d.hasAttachments ? `<span title="Attachment">${icon('attachment')}Attachment</span>` : '',
     d.flagged ? `<span>${icon('flag')}Flagged</span>` : '',
   ].join('');
-  return `<button type="button" role="option" aria-selected="${isSelected}" class="ws-inbox-row${isSelected ? ' ws-selected' : ''}${unread ? ' ws-unread' : ''}" data-action="select-message" data-id="${e(m.id)}">
+  return `<div class="ws-inbox-row-wrap" role="presentation"><button type="button" role="option" aria-selected="${isSelected}" class="ws-inbox-row${isSelected ? ' ws-selected' : ''}${unread ? ' ws-unread' : ''}${seen ? ' ws-seen' : ''}" data-action="select-message" data-id="${e(m.id)}">
     <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 36, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph">${d.channel === 'chat' ? teamsGlyph : outlookGlyph}</span></span>
     <span class="ws-msg-main">
       <span class="ws-msg-top"><strong>${e(d.isMine ? 'You' : d.from || 'Unknown sender')}</strong>${count > 1 ? `<span class="ws-thread-count" title="${count} messages in this chat">${count}</span>` : ''}<time title="${e(formatDateTime(d.at, zone))}">${e(relativeAge(d.at, zone))}</time></span>
@@ -210,7 +235,7 @@ function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
       ${flags ? `<span class="ws-msg-flags">${flags}</span>` : ''}
     </span>
     ${unread ? '<span class="ws-unread-dot" aria-label="Unread"></span>' : ''}
-  </button>`;
+  </button>${d.lifecycle === 'archived' ? '' : `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon ws-inbox-done" data-action="message-done" data-id="${e(m.id)}" title="Mark done" aria-label="Mark done">${icon('check-circle')}</button>`}</div>`;
 }
 
 function readerEmpty(state, count) {

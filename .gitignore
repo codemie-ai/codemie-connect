@@ -70,6 +70,7 @@ docs/superpowers/tasks/*/**/mr-title.txt
 docs/superpowers/tasks/*/**/mr-description.md
 # Shape rules: disposable machine state, whatever the Factory names it next
 docs/superpowers/tasks/*/**/*.local.*
+docs/stories/*/**/*.local.*
 docs/superpowers/reviews/*/**/*.local.*
 # The legacy reviews/ folder keeps the same split: verdicts stay, review inputs go
 docs/superpowers/reviews/*/**/lens-*
