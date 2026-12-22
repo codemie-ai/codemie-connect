@@ -13,6 +13,7 @@ import { gallery } from '../workspace/today-edit-view.js';
 import { pluginWidgetCatalog, pluginWidgetCard, pluginsCard, showPluginsCard, heldText, parseLayoutId } from '../workspace/today-plugins.js';
 import { relativeAge } from '../workspace/format.js';
 import { settings } from '../workspace/view-settings.js';
+import { NO_PAGES } from '../plugins/frame-url.js';
 import { buildSnapshot } from './fixtures/workspace-fixture.mjs';
 
 const contract = name => JSON.parse(readFileSync(new URL(`./fixtures/contract/${name}.json`, import.meta.url), 'utf8'));
@@ -430,6 +431,10 @@ test('a plugin whose host half did not load says why, and can still be turned of
   // A page that failed after it started says so in those words.
   const failed = installedDetail(readyUi({ installed: [{ ...p, loadError: null }] }), 'telegram', { error: 'Page “main”: boom', errors: ['Page “main”: boom'] });
   assert.match(failed, /Its page failed: Page “main”: boom/);
+  // Where Connect opens no plugin page at all, that is no failure of the plugin's.
+  const noPage = installedDetail(readyUi({ installed: [{ ...p, loadError: null }] }), 'telegram', { error: NO_PAGES, errors: [NO_PAGES] });
+  assert.ok(noPage.includes(NO_PAGES), noPage);
+  assert.doesNotMatch(noPage, /failed/);
 });
 
 test('plugin widget time comes from asOf', () => {

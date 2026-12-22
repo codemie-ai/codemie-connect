@@ -69,7 +69,7 @@ import { modelProgress, progressText, setupSheet } from './view-recording-setup.
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
 import { pluginBoards, renderPluginBoard } from './view-plugin-board.js';
 import { createPluginBoardController } from './plugin-board-controller.js';
-import { IS_WINDOWS, MENU_BAR, isBrowserKey } from './platform.js';
+import { IS_WINDOWS, MENU_BAR, isBrowserKey, keyLetter } from './platform.js';
 
 const ROUTES = HASH_ROUTES;
 const root = document.getElementById('workspace-app');
@@ -706,10 +706,17 @@ document.addEventListener('keydown', ev => {
   terminalDock.toggle();
 });
 
-// WebView2 is a browser underneath: its own keys would reload Connect or print the page, and a file
-// dropped where nothing takes it would open there.
+// WebView2 is a browser underneath: its own keys and its menu would reload Connect or print the page,
+// and a file dropped where nothing takes it would open there.
 if (IS_WINDOWS) {
   document.addEventListener('keydown', ev => { if (isBrowserKey(ev)) ev.preventDefault(); });
+  // Its menu stays where it cuts, copies or pastes, or copies a link.
+  window.addEventListener('contextmenu', ev => {
+    const selection = getSelection();
+    if (ev.target.closest?.('input,textarea,[contenteditable],a[href]')) return;
+    if (!selection.isCollapsed && selection.containsNode(ev.target, true)) return;
+    ev.preventDefault();
+  });
   for (const name of ['dragover', 'drop']) {
     window.addEventListener(name, ev => {
       if (ev.defaultPrevented || !ev.dataTransfer?.types?.includes('Files')) return;
@@ -3279,7 +3286,7 @@ document.addEventListener('keydown', ev => {
 // Today: ⌘Z undoes the last layout change and ⇧⌘Z redoes it, outside text fields, as the edit
 // bar's Undo and Redo do (locked, they say so instead).
 document.addEventListener('keydown', ev => {
-  if (!ready || state.route !== 'today' || modalOpen() || sheetOpen() || editing() || ev.altKey || !(ev.metaKey || ev.ctrlKey) || ev.key.toLowerCase() !== 'z') return;
+  if (!ready || state.route !== 'today' || modalOpen() || sheetOpen() || editing() || ev.altKey || !(ev.metaKey || ev.ctrlKey) || keyLetter(ev) !== 'z') return;
   ev.preventDefault();
   todayUi.handle(ev.shiftKey ? 'today-redo' : 'today-undo').catch(fail);
 });

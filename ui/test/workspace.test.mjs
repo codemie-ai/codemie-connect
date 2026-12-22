@@ -30,6 +30,7 @@ import { meetings, makeNotesBody, shownCall } from '../workspace/view-meetings.j
 import { createMeetingsController } from '../workspace/meetings-controller.js';
 import { callOfMeeting, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
 import { active } from '../workspace/selectors.js';
+import { MENU_BAR } from '../workspace/platform.js';
 import { buildSnapshot, withTasks, withMeetings, meetingFolders, meetingContract } from './fixtures/workspace-fixture.mjs';
 import { emptyCodemie } from '../workspace/codemie/model.js';
 import { readFileSync } from 'node:fs';
@@ -1239,7 +1240,7 @@ test('Critical and Needs reply tabs show the attention split, carry a counted ma
   assert.doesNotMatch(html, /data-lane="decisions"[^>]*ws-tab-counted/);
   // No explanatory paragraph under the tabs; the counted tabs explain themselves on hover.
   assert.doesNotMatch(html, /ws-lanes-legend|ws-counted-mark|Marked tabs/);
-  assert.match(html, /data-lane="critical"[^>]*title="Counted in the Inbox badge and the (menu bar|system tray)"/);
+  assert.match(html, new RegExp(`data-lane="critical"[^>]*title="Counted in the Inbox badge and the ${MENU_BAR}"`));
 });
 
 test('Show archived is the archive view: plain archived counts, no counted marks, an "not counted" legend', () => {

@@ -25,4 +25,8 @@ export const hasMod = (ev) => (IS_WINDOWS ? ev.ctrlKey : ev.metaKey);
 /** Whether WebView2 would do something with a key that Connect has no use for: reload (F5, Ctrl+R),
  *  print, downloads, save, view source or caret browsing. Find in page (Ctrl+F) stays. */
 export const isBrowserKey = ev => ev.key === 'F5' || ev.key === 'F7'
-  || (!!ev.ctrlKey && !ev.altKey && ['r', 'p', 'j', 's', 'u'].includes(String(ev.key).toLowerCase()));
+  || (!!ev.ctrlKey && !ev.altKey && ['r', 'p', 'j', 's', 'u'].includes(keyLetter(ev)));
+/** The letter of a shortcut's key. On Windows by its key code, as Windows itself reads one: with a
+ *  Cyrillic or Greek layout Ctrl+R comes with the key "к" or "ρ", and still reloads. */
+export const keyLetter = (ev, windows = IS_WINDOWS) => (windows && ev.keyCode >= 65 && ev.keyCode <= 90
+  ? String.fromCharCode(ev.keyCode) : String(ev.key)).toLowerCase();
