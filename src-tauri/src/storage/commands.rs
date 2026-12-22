@@ -42,8 +42,7 @@ pub fn storage_status_of(
 ) -> StorageStatus {
     let live = location::resolve(default_root);
     let there = matches!(live.status, RootStatus::Ready | RootStatus::NotWritable);
-    // statfs is unix-only; elsewhere free space reads as 0, which means "unknown".
-    let full = cfg!(unix) && there && vol.free_bytes(&live.data_root) < LOW_SPACE;
+    let full = there && vol.free_bytes(&live.data_root) < LOW_SPACE;
     let back = live.status == RootStatus::Ready && !open;
     let issue = open_error
         .or_else(|| full.then(|| "The disk that holds your data folder is full.".into()))
@@ -683,8 +682,8 @@ pub(crate) fn reveal(place: Place, path: &Path) -> Result<()> {
         Err(WorkspaceError::new("io", "Connect couldn’t open Finder."))
     }
 }
-/// File Explorer: `/select,` shows a data folder in its parent's window; the logs folder and
-/// meeting folders open. Explorer answers 1 even when it worked, so only a failed start counts.
+/// File Explorer shows a data folder selected in its parent's window; the logs folder and
+/// meeting folders open.
 #[cfg(windows)]
 pub(crate) fn reveal(place: Place, path: &Path) -> Result<()> {
     if !path.exists() {
@@ -693,15 +692,8 @@ pub(crate) fn reveal(place: Place, path: &Path) -> Result<()> {
             "That folder doesn’t exist right now.",
         ));
     }
-    let mut arg = OsString::new();
-    if !matches!(place, Place::Logs | Place::Meetings | Place::Meeting) {
-        arg.push("/select,");
-    }
-    arg.push(path);
-    std::process::Command::new("explorer.exe")
-        .arg(arg)
-        .status()
-        .map(drop)
+    let select = !matches!(place, Place::Logs | Place::Meetings | Place::Meeting);
+    crate::child::explorer(path, select)
         .map_err(|_| WorkspaceError::new("io", "Connect couldn’t open File Explorer."))
 }
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -888,10 +880,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "free space isn't read on Windows yet (GetDiskFreeSpaceExW); docs/superpowers/plans/2026-11-30-windows-parity.md Task 3.6"
-    )]
     fn a_full_disk_is_named_more_precisely_than_the_status() {
         let dir = tempfile::tempdir().unwrap();
         let full = Space(1024);
@@ -1157,17 +1145,16 @@ mod tests {
                 name == "check-recovery.json",
             );
             crate::plugins::testkit::pin_paths(&mut value, &places);
-            let text = serde_json::to_string_pretty(&value).unwrap() + "\n";
+            // The fixtures are written on macOS, whose words the network drive's message uses.
+            let text = serde_json::to_string_pretty(&value)
+                .unwrap()
+                .replace("connected to this PC", "connected to this Mac")
+                + "\n";
             assert!(
                 !text.contains("tmp"),
                 "{name} names a temporary folder: {text}"
             );
             let path = dir.join(name);
-            // Free space isn't checked on Windows yet, so a tight disk offers a move there
-            // (docs/superpowers/plans/2026-11-30-windows-parity.md Task 3.6).
-            if cfg!(windows) && name == "check-tight.json" {
-                continue;
-            }
             if update {
                 fs::create_dir_all(&dir).unwrap();
                 fs::write(&path, &text).unwrap();

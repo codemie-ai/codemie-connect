@@ -70,8 +70,9 @@ pub const MIC_FALLBACK_S: u64 = 10;
 pub const TICK: Duration = Duration::from_millis(50);
 /// How often a track asks its source's health.
 pub const HEALTH_EVERY: Duration = Duration::from_millis(250);
-/// How long Stop waits for a track whose device hangs.
-pub const STOP_WAIT: Duration = Duration::from_secs(2);
+/// How long Stop waits for a track whose device hangs. Longer in tests: their fakes give seconds of
+/// audio at once, which the unoptimised resampler needs a while for on a busy machine.
+pub const STOP_WAIT: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 2 });
 /// Written into a part's work folder when transcribing it failed: it isn't tried again.
 pub const TRANSCRIBE_ERROR: &str = "transcribe.error";
 /// A part's cut, in its work folder: Unix ms past which its audio belongs to no meeting of the

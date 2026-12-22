@@ -113,7 +113,7 @@ objc2-av-foundation = { version = "0.3", default-features = false, features = ["
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
-windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_Threading"] }
 # Meeting recording: Teams call detection (recording/detect/windows.rs, WASAPI), the watcher's awake
 # clock (recording/watch.rs), and the Teams window reader (recording/teams_ui/windows.rs: UI Automation
 # and the foreground window). ProcessStatus: the budget tests' peak memory (finish::testkit).

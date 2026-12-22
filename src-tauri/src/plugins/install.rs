@@ -24,6 +24,7 @@ use super::registry::{
 };
 use super::tree::{check_tree, copy_tree, delete_path, hex, tree_hash, TreeError};
 use super::valid_id;
+use crate::storage::rename_folder;
 use crate::workspace::models::{Result, WorkspaceError};
 use semver::Version;
 use sha2::{Digest, Sha256};
@@ -570,7 +571,7 @@ fn commit(
     if fs::symlink_metadata(&target).is_ok() {
         delete_path(&target).map_err(|e| io_error("replace the plugin’s files", &e))?;
     }
-    fs::rename(&staged.dir, &target).map_err(|e| io_error("move the plugin into place", &e))?;
+    rename_folder(&staged.dir, &target).map_err(|e| io_error("move the plugin into place", &e))?;
     let agreed: Vec<String> = staged
         .sheet
         .iter()

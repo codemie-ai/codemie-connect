@@ -17,6 +17,7 @@
 use super::git::{Git, GitAuth};
 use super::registry::{io_error, now, Locked, Market, PluginPaths, Registry, Source};
 use super::tree::{check_market_tree, delete_path, open_plain};
+use crate::storage::rename_folder;
 use crate::workspace::models::{Result, WorkspaceError};
 use serde::Deserialize;
 use serde_json::Value;
@@ -484,15 +485,15 @@ fn place_clone(paths: &PluginPaths, market: &Market, clone: &Path) -> Result<Opt
         .map_err(|e| io_error("prepare the marketplaces folder", &e))?;
     let old = if std::fs::symlink_metadata(&target).is_ok() {
         let aside = paths.tmp().join(uuid::Uuid::new_v4().to_string());
-        std::fs::rename(&target, &aside)
+        rename_folder(&target, &aside)
             .map_err(|e| io_error("replace the marketplace’s files", &e))?;
         Some(aside)
     } else {
         None
     };
-    if let Err(e) = std::fs::rename(clone, &target) {
+    if let Err(e) = rename_folder(clone, &target) {
         if let Some(aside) = &old {
-            if let Err(back) = std::fs::rename(aside, &target) {
+            if let Err(back) = rename_folder(aside, &target) {
                 log::warn!(
                     "plugins: the previous files of {} stay in {}: {back}",
                     market.name,

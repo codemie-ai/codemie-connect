@@ -5,7 +5,7 @@
 // glossary reading (`parseGlossary`, `parseTags`, meetings/glossary.rs), which must give the same
 // answers as the contract fixtures native writes. Also the page's hash, `#/meetings/<id>/<tab>`.
 import { can } from './selectors.js';
-import { dayKey } from './format.js';
+import { dayKey, lastFolder } from './format.js';
 import { tasksOf } from './tasks-model.js';
 
 export const TABS = ['notes', 'transcript', 'tasks', 'files'];
@@ -130,7 +130,7 @@ const hasLink = d => typeof d?.joinUrl === 'string' && d.joinUrl.trim() !== '';
  *  meeting has a folder. `notes`: it has notes to read. */
 export function callOfMeeting(m) {
   const folder = typeof m?.rec?.data?.folder === 'string' ? m.rec.data.folder : '';
-  const name = folder.split('/').filter(Boolean).pop() || '';
+  const name = lastFolder(folder);
   if (!name || name.length > 600) return null;
   const stamp = /^\d{4}-\d{2}-\d{2}_\d{6}/.exec(name)?.[0] || name;
   const docs = Array.isArray(m.rec.data.docs) ? m.rec.data.docs : [];

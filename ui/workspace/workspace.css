@@ -326,6 +326,18 @@ button.ws-sync-pill:hover{border-color:var(--ws-border);color:var(--ws-text)}
 .ws-switch input:focus-visible+.ws-switch-track{outline:2px solid var(--ws-focus);outline-offset:2px}
 .ws-switch input:disabled+.ws-switch-track{opacity:.45}
 .ws-switch-label{font-size:12px;color:var(--color-text-tertiary,var(--ws-muted))}
+/* Windows' high contrast paints every fill the same: an on switch is told by the system's own colours. */
+@media (forced-colors:active){
+  .ws-switch .ws-switch-track{border-color:ButtonText;background:Canvas}
+  .ws-switch .ws-switch-thumb{background:ButtonText}
+  .ws-switch input:checked+.ws-switch-track{border-color:Highlight;background:Highlight}
+  .ws-switch input:checked+.ws-switch-track .ws-switch-thumb{background:HighlightText}
+}
+/* The same for the other controls that show what is chosen by a fill, a gradient or a shadow alone. */
+@media (forced-colors:active){
+  :is(.ws-segmented button,.ws-lane):is([aria-selected=true],[aria-pressed=true]),:is(.ws-nav,.ws-settings-nav) button[aria-current=page],.ws-day input:checked+span{forced-color-adjust:none;border-color:Highlight;background:Highlight;color:HighlightText}
+  .ws-radio input:checked+.ws-check-box,[aria-pressed=true] .ws-radio-dot,.ws-dl-mode:has(input:checked) .ws-radio-dot,.cm-choice:has(input:checked) .cm-choice-mark::after{forced-color-adjust:none;border-color:Highlight;background:Highlight}
+}
 
 /* segmented (TabsMenu) */
 .ws-segmented{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--ws-border);background:var(--ws-card-2)}

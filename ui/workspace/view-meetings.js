@@ -24,7 +24,7 @@ import {
 import {
   callKnSaved, dotsSummary, explainer, filesTab, makeNotesForm, meetingContext, menu, menuItems, notesTab, peopleList, plural, PAUSED, pausedFix, saveNextStep, tasksTab, tplChip, tplColor, transcriptTab,
 } from './view-meeting-tabs.js';
-import { FILE_MANAGER } from './platform.js';
+import { ALT_CLICK, FILE_MANAGER } from './platform.js';
 import { headChip, recordingNow, sourceMarks } from './view-meeting-sources.js';
 import { canRecordNow, recorderView } from './recorder-model.js';
 
@@ -368,7 +368,7 @@ function list(p) {
     // Today's meetings still to come have their own group (`d.label`), soonest first.
     const title = d.label ? `<strong>${e(d.label)}</strong><span>${e(rel || shortDay(d.start, p.zone))}</span>`
       : `<strong>${e(rel || shortDay(d.start, p.zone))}</strong>${rel ? `<span>${e(shortDay(d.start, p.zone))}</span>` : ''}`;
-    const head = foldButton(`data-action="meeting-day-fold" data-day="${e(d.key)}"`, !closed, title, 'Fold or unfold this day (⌥-click keeps only this day open)');
+    const head = foldButton(`data-action="meeting-day-fold" data-day="${e(d.key)}"`, !closed, title, `Fold or unfold this day (${ALT_CLICK} keeps only this day open)`);
     const tail = closed ? `<span class="ws-spacer"></span>${waiting ? `<span class="ws-mtg-day-dot" title="Need you or have tasks to review">● ${waiting}</span>` : ''}<span class="ws-mtg-count">${plural(d.items.length, 'meeting')}</span>` : '';
     const label = d.label ? `${d.label}, ${longDay(d.start, p.zone)}` : longDay(d.start, p.zone);
     return `<div class="ws-mtg-group" role="group" aria-label="${e(label)}" data-day="${e(d.key)}"><div class="ws-mtg-day">${head}${tail}</div>${closed ? '' : d.items.map(m => row(p, m)).join('')}</div>`;

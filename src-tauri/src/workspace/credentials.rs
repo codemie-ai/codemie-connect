@@ -158,7 +158,13 @@ fn windows_secret(dir: &Path, cid: &str, input: Option<&[u8]>) -> Result<Vec<u8>
     };
     let path = dir.join(format!("{cid}.credential"));
     let encrypted = if input.is_none() {
-        std::fs::read(&path)?
+        std::fs::read(&path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => WorkspaceError::new(
+                "needs_login",
+                "Sign in with Microsoft in Settings to create a Connect-owned session.",
+            ),
+            _ => e.into(),
+        })?
     } else {
         Vec::new()
     };
@@ -206,9 +212,7 @@ fn windows_secret(dir: &Path, cid: &str, input: Option<&[u8]>) -> Result<Vec<u8>
         v
     };
     if input.is_some() {
-        let tmp = path.with_extension("pending");
-        std::fs::write(&tmp, &value)?;
-        std::fs::rename(tmp, path)?;
+        crate::storage::location::write_atomic(&path, &value)?;
         Ok(Vec::new())
     } else {
         Ok(value)

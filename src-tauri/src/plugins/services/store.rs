@@ -115,7 +115,9 @@ pub fn relative(rel: &str, allow_root: bool) -> Result<Vec<String>, HostError> {
     let mut parts = Vec::new();
     for c in Path::new(rel).components() {
         match c {
-            Component::Normal(name) => parts.push(name.to_string_lossy().into_owned()),
+            Component::Normal(name) if !odd_on_windows(&name.to_string_lossy()) => {
+                parts.push(name.to_string_lossy().into_owned())
+            }
             _ => return Err(refused()),
         }
     }
@@ -123,6 +125,44 @@ pub fn relative(rel: &str, allow_root: bool) -> Result<Vec<String>, HostError> {
         return Err(refused());
     }
     Ok(parts)
+}
+
+/// On Windows, a name that opens something other than a file of that name: a device (`NUL`,
+/// `com1.txt`), a stream of another file (`a.md:x`), or the name without its last dots and spaces.
+fn odd_on_windows(name: &str) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let numbered = |device: &str| {
+        let mut rest = stem.chars();
+        let name: String = rest.by_ref().take(3).collect();
+        name.eq_ignore_ascii_case(device)
+            && matches!(rest.next(), Some('1'..='9' | '¹' | '²' | '³'))
+            && rest.next().is_none()
+    };
+    name.contains(['<', '>', ':', '"', '|', '?', '*'])
+        || name.ends_with(['.', ' '])
+        || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+            .iter()
+            .any(|d| stem.eq_ignore_ascii_case(d))
+        || numbered("COM")
+        || numbered("LPT")
+}
+
+/// Whether `path`, which ends in `part`, opens a file of another name: the short one NTFS gives a
+/// long name (`GIT~1` is `.git`), which would pass every rule that goes by a name.
+#[cfg(windows)]
+fn short_name(path: &Path, part: &str) -> bool {
+    part.contains('~')
+        && std::fs::canonicalize(path).is_ok_and(|real| {
+            real.file_name()
+                .is_some_and(|n| n.to_string_lossy().to_lowercase() != part.to_lowercase())
+        })
+}
+#[cfg(not(windows))]
+fn short_name(_path: &Path, _part: &str) -> bool {
+    false
 }
 
 /// `rel` under `base`, refused when any part of the way is a link (or `base` itself is one).
@@ -134,9 +174,14 @@ pub fn inside(base: &Path, rel: &str, allow_root: bool) -> Result<PathBuf, HostE
     }
     let mut path = base.to_path_buf();
     for part in parts {
-        path.push(part);
+        path.push(&part);
         if linked(&path) {
             return Err(permission(format!("“{rel}” passes through a link")));
+        }
+        if short_name(&path, &part) {
+            return Err(permission(format!(
+                "“{rel}” has a short file name in it: use the whole one"
+            )));
         }
     }
     Ok(path)
@@ -221,6 +266,56 @@ mod tests {
     use crate::plugins::host::{ErrorCode, Grants, PluginHost};
     use serde_json::{json, Value};
     use std::sync::Arc;
+
+    #[cfg(windows)]
+    #[test]
+    fn names_windows_opens_as_something_else_are_refused() {
+        for name in [
+            "NUL",
+            "con",
+            "notes/aux.md",
+            "COM1",
+            "lpt9.txt",
+            "COM¹",
+            "conin$",
+            "a.md:hidden",
+            "secret.",
+            "x/.git ",
+            "what?.md",
+        ] {
+            assert!(super::relative(name, false).is_err(), "{name}");
+        }
+        for name in [
+            "console.md",
+            "com10.txt",
+            "COM",
+            "Ünïcode/ведомость.md",
+            ".gitignore",
+        ] {
+            assert!(super::relative(name, false).is_ok(), "{name}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_short_name_is_refused_and_a_real_one_with_a_tilde_is_not() {
+        let d = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(d.path()).unwrap();
+        std::fs::create_dir(base.join(".git")).unwrap();
+        std::fs::write(base.join(".git/config"), "x").unwrap();
+        std::fs::write(base.join("draft~1.md"), "x").unwrap();
+        assert!(super::inside(&base, ".git/config", false).is_ok());
+        assert!(super::inside(&base, "draft~1.md", false).is_ok());
+        assert!(super::inside(&base, "DRAFT~1.md", false).is_ok());
+        assert!(super::inside(&base, "new~2.md", false).is_ok());
+        // Some volumes keep no short names.
+        if base.join("GIT~1/config").exists() {
+            let e = super::inside(&base, "GIT~1/config", false).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Permission);
+        } else {
+            eprintln!("skipped: this volume has no short names");
+        }
+    }
 
     #[test]
     fn store_write_compares_and_creates_with_echos_words() {

@@ -149,8 +149,7 @@ pub fn check(places: &Places, picked: &Path, workspace_open: bool, vol: &dyn Vol
             format!("That folder already has a “{DATA_DIR_NAME}” folder that isn’t Connect’s. Choose another folder."),
         ));
     } else {
-        // statfs is unix-only; elsewhere free space reads as 0, which means "unknown".
-        let roomy = !cfg!(unix) || report.free_bytes >= needed_bytes;
+        let roomy = report.free_bytes >= needed_bytes;
         if workspace_open && roomy {
             modes.push(Mode::Move);
         } else if workspace_open {
@@ -354,7 +353,7 @@ fn build(target: &Path, source: Option<&Path>) -> Result<Marker> {
                 ),
             ));
         }
-        fs::rename(&staging, target)
+        folders::rename_folder(&staging, target)
             .map_err(|e| failed("Connect couldn’t finish the new data folder", e))?;
         Ok(marker)
     });
@@ -1590,10 +1589,6 @@ pub(crate) mod tests {
     // ---------------------------------------------------------------- check
 
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "free space isn't read on Windows yet (GetDiskFreeSpaceExW); docs/superpowers/plans/2026-11-30-windows-parity.md Task 3.6"
-    )]
     fn check_offers_the_modes_the_folder_allows() {
         let f = Fixture::new();
         fs::create_dir_all(f.default.join("plugins")).unwrap();
@@ -1657,10 +1652,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "free space isn't read on Windows yet (GetDiskFreeSpaceExW); docs/superpowers/plans/2026-11-30-windows-parity.md Task 3.6"
-    )]
     fn a_move_needs_twice_the_data_free() {
         let f = Fixture::new();
         // A large plugin file (sparse: it takes no disk space) makes the data 200 MiB.

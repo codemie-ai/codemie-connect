@@ -1,113 +1,75 @@
-# Building the CodeMie Installer on Windows
+# Building CodeMie Connect on Windows
 
-The Windows bundle must be built **on a Windows machine** — it cannot be
-cross-compiled from macOS (the `ring` crypto dependency needs a Windows C
-toolchain, and NSIS bundling is Windows-only).
-
-> **Phase scope:** Phase 1 produces a per-user NSIS installer (`.exe`) that
-> launches the wizard UI. Installer **steps** (shell invocation, PATH,
-> downloads, elevation) are being ported in later phases and are not yet
-> functional on Windows.
-
----
+The Windows installer is built **on a Windows machine**: it can't be cross-compiled from macOS.
+CI builds an unsigned one for every pull request (`.github/workflows/ci.yaml`, job
+`Lint & Tests (Windows)`); the signed release installer is made by hand (README, "Windows installer").
 
 ## Prerequisites
 
-1. **Visual Studio Build Tools** with the "Desktop development with C++"
-   workload — provides the MSVC `link.exe` linker and Windows SDK headers that
-   the `ring` crypto dependency requires.
-   Download: <https://visualstudio.microsoft.com/visual-cpp-build-tools/>
+1. **Visual Studio Build Tools** with the "Desktop development with C++" workload:
+   <https://visualstudio.microsoft.com/visual-cpp-build-tools/>. Git also ships a `link.exe` (a
+   POSIX tool); if you see `linker 'link.exe' not found` or odd linker errors, the Build Tools are
+   missing.
+2. **Rust** with the MSVC toolchain (`x86_64-pc-windows-msvc`, the default): <https://rustup.rs>.
+3. **Node.js** LTS: <https://nodejs.org/>.
+4. **PowerShell 7** (`winget install Microsoft.PowerShell`): `build-installer.ps1` doesn't run in
+   Windows PowerShell 5.1.
 
-   > **Note:** Git also ships a `link.exe` (a POSIX hardlink utility) that ends
-   > up on `PATH` before the MSVC one. Rust's `x86_64-pc-windows-msvc` target
-   > requires the *MSVC* `link.exe`. If you see `linker 'link.exe' not found`,
-   > Build Tools are not installed. Install them with the silent bootstrapper:
-   > ```powershell
-   > Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vs_buildtools.exe" -OutFile "$env:TEMP\vs_buildtools.exe"
-   > Start-Process -FilePath "$env:TEMP\vs_buildtools.exe" -Wait -ArgumentList "--quiet","--norestart","--add","Microsoft.VisualStudio.Workload.VCTools","--includeRecommended"
-   > ```
-   > Open a **new** shell afterwards so the updated `PATH` takes effect.
-
-2. **Rust (MSVC toolchain)**: install via <https://rustup.rs>. The default
-   target `x86_64-pc-windows-msvc` is correct.
-
-3. **Node.js LTS** — needed for the frontend tooling and any npm build scripts.
-   Download: <https://nodejs.org/>
-
-4. **WebView2 Runtime** — preinstalled on Windows 11; on older Windows the
-   NSIS installer bootstraps it automatically at install time
-   (`webviewInstallMode: downloadBootstrapper`).
-
-5. **Tauri CLI** — install via npm (prebuilt binary; `cargo install` fails on current
-   stable Rust due to a version pincer between `home-0.5.12` and `tauri-utils-2.9.2`):
-   ```powershell
-   npm install --global @tauri-apps/cli@^2
-   ```
-   Verify: `tauri --version` should print `tauri-cli 2.x.x`.
-
----
+The Tauri CLI needs no install: the script runs the version CI pins with `npx`.
 
 ## Build
 
 ```powershell
-# From the repository root
-tauri build
+.\build-installer.ps1
 ```
 
-> **`cargo tauri` is not available** when the CLI is installed via npm.
-> Use `tauri build` (global) or `npx tauri build` (project-local install).
-
-The per-user NSIS installer is written to:
+It writes `assets\windows\bin\runtime-key` (from `runtime.json`; `cargo` can't build without it),
+downloads the pinned speech runtime and checks its SHA-256, builds the installer, and checks what is
+in it. The installer is:
 
 ```
-src-tauri\target\release\bundle\nsis\CodeMie Installer_2.0.0_x64-setup.exe
+src-tauri\target\release\bundle\nsis\CodeMie-Connect-<version>-x64-setup.exe
 ```
 
-(Exact filename may vary with version.)
+Node.js and the CodeMie CLI are not in it: Connect downloads them on the first launch.
 
----
-
-## Install and Launch Verification
-
-1. Run the `*-setup.exe`. Because `installMode` is `currentUser`, **no admin
-   prompt appears** for the app install itself.
-2. Launch "CodeMie Installation Wizard" from the Start Menu or the install
-   completion screen.
-3. Confirm the window and UI look identical to the macOS build: same dark
-   theme, same layout, same step list.
-
----
-
-## Test Suite Verification
-
-Unix-only shell tests are excluded on Windows by `#[cfg(unix)]`. The rest must
-compile and pass:
+A new checkout that only needs `cargo build` or `cargo test` can write the key alone:
 
 ```powershell
-# From the repo root
-cargo test
-cargo clippy --all-targets -- -D warnings
+$c = Get-Content runtime.json -Raw | ConvertFrom-Json
+[IO.File]::WriteAllText("$PWD\assets\windows\bin\runtime-key", "$($c.cliVersion)-node$($c.nodeVersion)")
 ```
 
-Expected: all tests PASS, no warnings.
+## Checks
 
-If `cargo clippy` reports a dead-code warning, note the symbol and report it —
-that is a Phase 1 gap to fix.
+```powershell
+npm test
+cd src-tauri
+cargo fmt --check
+cargo clippy -- -D warnings
+cargo test
+```
 
----
+## What the installer does
 
-## Known Limitations (Phase 1)
+- It installs per user in `%LOCALAPPDATA%\CodeMie Connect`, without administrator rights.
+- Windows 11 and an up-to-date Windows 10 have the WebView2 runtime. Where it is missing the
+  installer runs Microsoft's own setup for it, which is inside the installer and downloads the
+  runtime. That needs internet: without it nothing is installed.
+- Your data is in `%APPDATA%\com.epam.codemie.installer\workspace`, the downloaded CLI runtime in
+  `%LOCALAPPDATA%\CodeMie\runtime` and the logs in `%LOCALAPPDATA%\CodeMie\Logs`.
+- Uninstalling removes the app, the CLI runtime and the app's own entry in the user PATH. Your data
+  stays unless you tick the box to delete it. The logs, a data folder you moved elsewhere and the
+  coding agents in `%USERPROFILE%\.codemie\agents`, with their PATH entry, always stay.
+- An update from inside Connect keeps everything. Running a newer installer by hand first uninstalls
+  the old version, if you leave its first choice selected: the CLI runtime is downloaded again, and
+  "Launch at login" has to be turned off and on once in Settings.
 
-The following are **intentionally deferred** and will not work until later phases:
+## Different from macOS
 
-| Feature | Phase |
-|---|---|
-| Shell/terminal invocation (run_capture, run_stream, PTY) | Phase 2 |
-| PATH management (candidate dirs, zprofile persistence) | Phase 3 |
-| Node + Git installer downloads | Phase 4 |
-| Elevation / UAC | Phase 4 |
-| Logger path (`%LOCALAPPDATA%`) | Phase 2 |
-| Windows-specific `steps.yaml` wording | Phase 2 |
-
-The wizard UI will render, but install steps will fail or behave unexpectedly
-until those phases land.
+- What a plugin draws itself (pages, widgets, its Settings section) doesn't open yet, because
+  WebView2 can't isolate it the way macOS does. The plugin's background part works: routines, scripts
+  and services.
+- HTML mail is shown as text.
+- A plugin's `.sh` scripts need Git for Windows, its Python scripts Python 3.
+- Meeting recording needs Windows build 19041 or newer and is a preview.

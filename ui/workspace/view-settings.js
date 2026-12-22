@@ -11,7 +11,7 @@ import { pluginsPage } from './settings-plugins.js';
 import { layoutPanel } from './settings-layout.js';
 import { voicePanel } from './settings-voice.js';
 import { meetingsSettingsHeader, meetingsSettingsPanel, newMeetingsSettingsView, TAB_TEXT as MEETINGS_TAB_TEXT } from './view-settings-meetings.js';
-import { MOD_THEN_SHIFT, THIS_COMPUTER, MENU_BAR, OS_NAME, IS_WINDOWS } from './platform.js';
+import { ALT_CLICK, MOD_THEN_SHIFT, THIS_COMPUTER, MENU_BAR, OS_NAME, IS_WINDOWS } from './platform.js';
 import { agentUpdates, agentsManaged, cliBusyText, cliFacts, decisionCount, failureText, newerApp, unsignedText } from './updates-model.js';
 import { cliOldNotice } from './codemie/model.js';
 
@@ -137,7 +137,7 @@ export function settings(s, ctx) {
     const shown = folded ? hits.filter(([id]) => id === tab) : hits;
     const alert = folded && hits.some(([id]) => id !== tab && dot(id));
     const gid = `ws-group-${g.name.toLowerCase()}`;
-    return `<div class="ws-nav-section${folded ? ' ws-folded' : ''}"><button type="button" class="ws-nav-group" data-action="settings-group" data-group="${e(g.name)}" aria-expanded="${!folded}" aria-controls="${gid}" title="${folded ? 'Show' : 'Hide'} ${e(g.name)} · ⌥-click keeps only this group open" ${q ? 'disabled' : ''}>${icon('chevron-down', 'ws-group-chev')}<span>${e(g.name)}</span>${folded ? `<small class="ws-count">${hits.length}</small>` : ''}${alert ? '<span class="ws-dot-alert" aria-label="Something here needs attention"></span>' : ''}</button><div class="ws-nav-items" id="${gid}">${shown.map(([id, text, ico]) => item(id, text, ico)).join('')}</div></div>`;
+    return `<div class="ws-nav-section${folded ? ' ws-folded' : ''}"><button type="button" class="ws-nav-group" data-action="settings-group" data-group="${e(g.name)}" aria-expanded="${!folded}" aria-controls="${gid}" title="${folded ? 'Show' : 'Hide'} ${e(g.name)} · ${ALT_CLICK} keeps only this group open" ${q ? 'disabled' : ''}>${icon('chevron-down', 'ws-group-chev')}<span>${e(g.name)}</span>${folded ? `<small class="ws-count">${hits.length}</small>` : ''}${alert ? '<span class="ws-dot-alert" aria-label="Something here needs attention"></span>' : ''}</button><div class="ws-nav-items" id="${gid}">${shown.map(([id, text, ico]) => item(id, text, ico)).join('')}</div></div>`;
   };
   const anyOpen = SETTINGS_GROUPS.some(g => !menu.folded.includes(g.name));
   const foldTitle = anyOpen ? 'Fold all groups' : 'Unfold all groups';
@@ -370,7 +370,7 @@ function queuesPanel(s) {
 function privacyPanel(s) {
   return card({
     title: 'Your data stays on this device', iconName: 'shield',
-    body: `<p class="ws-muted ws-hint">Workspace data lives in Connect’s own database. Microsoft sign-in is stored in Connect’s private files (macOS) or encrypted for your Windows account. CodeMie profiles and other apps are separate.</p>
+    body: `<p class="ws-muted ws-hint">Workspace data lives in Connect’s own database. Microsoft sign-in is ${IS_WINDOWS ? 'encrypted for your Windows account' : 'stored in Connect’s private files (macOS) or encrypted for your Windows account'}. CodeMie profiles and other apps are separate.</p>
       ${settingRow({ title: 'Export local data', text: 'Notes, drafts and commitments as JSON. Microsoft content and credentials are excluded.', control: button('Export', { action: 'export', iconName: 'download' }) })}
       ${settingRow({ title: 'Remove Microsoft data', text: 'Sign out and delete synchronized messages and events. Your own notes stay.', control: button('Sign out…', { action: 'graph-disconnect', variant: 'danger', disabled: !s.connection || s.connection.status === 'disconnected' }) })}`,
   });

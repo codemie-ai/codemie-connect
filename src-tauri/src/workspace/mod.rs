@@ -781,8 +781,10 @@ impl Core {
         self.ai_cancel.cancel();
         self.kill_graph_reads();
         self.stop_plugin_scripts();
-        // The process exits without dropping tasks: an analytics export would outlive it.
+        // The process exits without dropping tasks: an analytics export would outlive it, and on
+        // Windows a Claude run too.
         self.analytics_cli.stop();
+        self.runner.stop();
         #[cfg(target_os = "macos")]
         curl::cleanup(&self.paths.private);
     }
@@ -1028,10 +1030,7 @@ impl Core {
                     }
                 }
             }
-            if let Some(w) = click_app.get_webview_window("main") {
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
+            show_main(&click_app);
         });
         self.refresh_org();
         let core = self.clone();
@@ -2675,7 +2674,11 @@ impl Core {
             &mut r,
             job,
             "submitted",
-            "Sent to macOS; Focus and notification settings decide whether it shows.",
+            if cfg!(windows) {
+                "Sent to Windows; Do not disturb and notification settings decide whether it shows."
+            } else {
+                "Sent to macOS; Focus and notification settings decide whether it shows."
+            },
         );
         drop(r);
         Ok("OS submission requested; display depends on OS Focus and notification settings".into())
@@ -3374,6 +3377,21 @@ pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::erro
         Some(icon) => tray.icon(icon.clone()),
         None => tray,
     };
+    // Windows opens an app with a click on its tray icon and its menu with a right click.
+    #[cfg(windows)]
+    let tray = tray
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main(tray.app_handle());
+            }
+        });
     tray.build(app)?;
     follow_recording_in_tray(app.handle().clone());
     Ok(())
@@ -3396,9 +3414,12 @@ fn tray_menu_of(
     Ok(menu)
 }
 
-fn show_main(app: &tauri::AppHandle) {
+pub(crate) fn show_main(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
+        // On Windows neither of the others brings a minimized window back.
+        #[cfg(windows)]
+        let _ = w.unminimize();
         let _ = w.set_focus();
     }
 }

@@ -8,6 +8,7 @@
 //! plugins test for). A sign-in grants no network: the API host must be in `network.hosts`.
 use super::settings::write_private;
 use super::{at, bad, permission, read_json, text, Granted, Services};
+use crate::child::NoWindow;
 use crate::plugins::host::{ErrorCode, HostError};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
@@ -39,6 +40,7 @@ impl SignInSource for GhCli {
                 .args(["auth", "token", "--hostname", &host])
                 .stdin(std::process::Stdio::null())
                 .kill_on_drop(true)
+                .no_window()
                 .output();
             let out = tokio::time::timeout(Duration::from_secs(15), run)
                 .await

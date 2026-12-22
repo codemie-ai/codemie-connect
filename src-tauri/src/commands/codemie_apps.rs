@@ -133,6 +133,7 @@ pub fn app_states(env: &AppDirs) -> Vec<AppStateInfo> {
     ]
 }
 
+#[cfg(not(target_os = "macos"))]
 fn env_path(key: &str) -> Option<PathBuf> {
     std::env::var_os(key)
         .filter(|v| !v.is_empty())
@@ -140,9 +141,7 @@ fn env_path(key: &str) -> Option<PathBuf> {
 }
 
 fn app_dirs() -> AppDirs {
-    let home = env_path("HOME")
-        .or_else(|| env_path("USERPROFILE"))
-        .unwrap_or_default();
+    let home = crate::ai::discover::home_dir();
     #[cfg(windows)]
     {
         AppDirs {

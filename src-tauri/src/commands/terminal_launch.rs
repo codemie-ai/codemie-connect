@@ -2,6 +2,7 @@
 // who never type a `cd`. Every value that reaches the shell is validated here
 // first; the folder is single-quoted, the launcher and profile are allowlisted
 // shapes.
+use crate::child::NoWindow;
 use crate::error::{CmdResult, InstallerError};
 use std::path::Path;
 
@@ -121,6 +122,7 @@ pub fn download_url(app_id: &str) -> Option<&'static str> {
 fn spawn(program: &str, args: &[&str]) -> CmdResult<()> {
     std::process::Command::new(program)
         .args(args)
+        .no_window()
         .spawn()
         .map(|_| ())
         .map_err(|e| InstallerError::Other(format!("Connect couldn’t open {program}: {e}")))

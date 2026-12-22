@@ -3,7 +3,9 @@
 # installer via Tauri, and verifies the bundle. Node and the CLI are NOT bundled: the
 # app downloads them on first launch (src-tauri/src/commands/runtime.rs).
 #
-# Usage: .\build-installer.ps1
+# Usage: .\build-installer.ps1 (PowerShell 7)
+
+#Requires -Version 7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
@@ -62,6 +64,9 @@ if (Test-Path (Join-Path $ReleaseDir "cli")) { Fail "the CLI is bundled: $Releas
 $SetupExe = Get-ChildItem (Join-Path $ReleaseDir "bundle\nsis\*-setup.exe") -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $SetupExe) { Fail "no *-setup.exe produced in $ReleaseDir\bundle\nsis" }
+# The name a release asset needs: scripts/generate-release-manifest.mjs looks for it.
+$SetupExe = Move-Item $SetupExe.FullName (Join-Path $SetupExe.DirectoryName ($SetupExe.Name -replace "[ _]", "-")) -Force -PassThru
+if ($SetupExe.Name -notmatch '^CodeMie-Connect-.+-x64-setup\.exe$') { Fail "unexpected installer name $($SetupExe.Name)" }
 
 $installerMb = [math]::Round($SetupExe.Length / 1MB, 1)
 if ($SetupExe.Length -gt 40MB) { Fail "installer is $installerMb MB (limit 40 MB) - a runtime tree or WebView2 offline installer was bundled" }

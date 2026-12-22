@@ -7,7 +7,7 @@ import { agoLabel } from './format.js';
 import { taskStatus, tasksOf } from './tasks-model.js';
 import { meetingCounts } from './meetings-model.js';
 import { pendingApprovalsCount } from './twin-model.js';
-import { MOD } from './platform.js';
+import { MOD, TERMINAL_KEY } from './platform.js';
 import { micMenu, recorderControl } from './view-recorder.js';
 
 export const NAV = [['today', 'Today'], ['inbox', 'Inbox'], ['calendar', 'Calendar'], ['meetings', 'Meetings'], ['tasks', 'Tasks'], ['automations', 'Automations'], ['analytics', 'Analytics']];
@@ -177,5 +177,5 @@ export function bell(pendingDecisions, held) {
  *  hidden, a green count says how many sessions still run. */
 export function terminalButton({ count = 0, running = 0, shown = false } = {}) {
   const label = `Terminal: ${count} ${count === 1 ? 'session' : 'sessions'}${running ? `, ${running} running` : ''}`;
-  return `<button type="button" class="ws-btn ws-btn-ghost ws-btn-icon ws-term-toggle" data-action="terminal-toggle" aria-pressed="${shown}" aria-label="${e(label)}" title="${shown ? 'Hide the terminal' : 'Show the terminal'} (⌃\`)">${icon('terminal')}${!shown && running ? `<span class="ws-term-count" aria-hidden="true">${running}</span>` : ''}</button>`;
+  return `<button type="button" class="ws-btn ws-btn-ghost ws-btn-icon ws-term-toggle" data-action="terminal-toggle" aria-pressed="${shown}" aria-label="${e(label)}" title="${shown ? 'Hide the terminal' : 'Show the terminal'} (${TERMINAL_KEY})">${icon('terminal')}${!shown && running ? `<span class="ws-term-count" aria-hidden="true">${running}</span>` : ''}</button>`;
 }

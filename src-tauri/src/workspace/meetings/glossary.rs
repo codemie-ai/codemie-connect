@@ -242,8 +242,9 @@ pub fn unreadable(path: &Path, e: &std::io::Error) -> WorkspaceError {
     WorkspaceError::new(
         "unreadable",
         format!(
-            "Connect can’t read {} ({why}), so it won’t change it. Check the file in Finder, then try again.",
-            file_label(path)
+            "Connect can’t read {} ({why}), so it won’t change it. Check the file in {}, then try again.",
+            file_label(path),
+            if cfg!(windows) { "File Explorer" } else { "Finder" }
         ),
     )
 }

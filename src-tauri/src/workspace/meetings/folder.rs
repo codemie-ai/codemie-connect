@@ -206,7 +206,7 @@ pub fn write_transcript_folder(
     let _ = fs::remove_dir_all(&partial);
     let written = fs::create_dir(&partial)
         .and_then(|_| write_files(&partial, files))
-        .and_then(|_| fs::rename(&partial, &target));
+        .and_then(|_| crate::storage::rename_folder(&partial, &target));
     if written.is_err() {
         let _ = fs::remove_dir_all(&partial);
         return Err(unwritable(root));

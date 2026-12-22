@@ -17,7 +17,7 @@ import { healthPanel } from './view-health.js';
 import { profilesPanel } from './view-profiles.js';
 import { agentsPanel, KIND as AGENT_KIND } from './view-agents.js';
 import { appsPanel } from './view-apps.js';
-import { THIS_COMPUTER, IS_WINDOWS, MENU_BAR } from '../platform.js';
+import { THIS_COMPUTER, IS_WINDOWS, MENU_BAR, homePath } from '../platform.js';
 
 const PREF = {
   introduced: 'codemie.setup.introduced',
@@ -784,7 +784,7 @@ export function createCodemieController(deps) {
         return true;
       }
       case 'cm-profile-file':
-        await writeText('~/.codemie/codemie-cli.config.json');
+        await writeText(homePath('.codemie/codemie-cli.config.json'));
         toast('Copied the configuration file path', 'success');
         return true;
       default:

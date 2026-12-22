@@ -13,7 +13,7 @@ import { dotsSummary, menu, plural, tplColor } from './view-meeting-tabs.js';
 import {
   SECTION_LABELS, fieldError, mdEditor, ruleTestResult, sortedRules, subCard, templateEditor, tplIcon,
 } from './settings-meetings-editors.js';
-import { FILE_MANAGER, THIS_COMPUTER } from './platform.js';
+import { FILE_MANAGER, IS_WINDOWS, THIS_COMPUTER } from './platform.js';
 import { modelProgress, sizeOf } from './view-recording-setup.js';
 
 /** The page's view state: the template being edited (`{id, isNew, draft}`), refusals by field,
@@ -342,13 +342,14 @@ function glossaryPanel(s, { v }) {
   const m = s.settings.meetings || {};
   const linked = m.glossarySource === 'file';
   const source = (value, title, text) => `<label class="ws-ms-radio-card"><input type="radio" name="glossarySource" value="${value}" data-change="meetings-settings-set" data-key="glossarySource"${(value === 'file') === linked ? ' checked' : ''}><span><strong>${e(title)}</strong><small>${e(text)}</small></span></label>`;
+  const example = name => (IS_WINDOWS ? `C:\\Users\\you\\knowledge\\${name}` : `/Users/you/knowledge/${name}`);
   const path = (key, label, example) => `${field(label, textInput({ 'data-commit': 'meetings-settings-field', 'data-key': key, value: v.drafts?.[`meetings.${key}`] ?? (m[key] || ''), placeholder: example, spellcheck: 'false', autocomplete: 'off', class: 'ws-input ws-ms-mono' }))}${fieldError(v, `meetings.${key}`)}`;
   const where = card({
     body: `<div class="ws-ms-source">
       <span class="ws-field-label" id="ms-source-label">Where these live</span>
       <div class="ws-ms-options ws-ms-two" role="radiogroup" aria-labelledby="ms-source-label">${source('connect', 'Here in Connect', 'Two Markdown files in your meetings folder, edited on this page.')}${source('file', 'Files I already keep', 'Point at your own Markdown, e.g. the twin knowledge base’s TERMS_TAXONOMY.md and TAG_TAXONOMY.md.')}</div>
       ${fieldError(v, 'meetings.glossarySource')}
-      ${linked ? `<div class="ws-ms-paths">${path('glossaryFile', 'Glossary file', '/Users/you/knowledge/TERMS_TAXONOMY.md')}${path('tagsFile', 'Tags file', '/Users/you/knowledge/TAG_TAXONOMY.md')}<small class="ws-field-hint">Full paths of Markdown files. Connect reads them before every run and never changes them.</small></div>` : ''}
+      ${linked ? `<div class="ws-ms-paths">${path('glossaryFile', 'Glossary file', example('TERMS_TAXONOMY.md'))}${path('tagsFile', 'Tags file', example('TAG_TAXONOMY.md'))}<small class="ws-field-hint">Full paths of Markdown files. Connect reads them before every run and never changes them.</small></div>` : ''}
     </div>`,
   });
   const speakers = card({

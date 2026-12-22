@@ -295,7 +295,7 @@ fn stop_finishes_every_track_even_if_one_failed() {
     let t0 = Instant::now();
     // The mic's device hangs once it has given 1 s; Teams' file fails.
     let mut mic = Fake::new(vec![sine(Some(t0), 0.0, 1.0, 48_000, 10.0, 0.5)]);
-    mic.hang = Some(Duration::from_secs(10));
+    mic.hang = Some(STOP_WAIT + Duration::from_secs(8));
     let remote = Fake::new(vec![sine(Some(t0), 0.0, 1.0, 48_000, 10.0, 0.5)]);
     let run = start_failing(mic, remote, false, t0, Some(44 + 1000));
     until(|| run.mic.hanging.load(Ordering::SeqCst) && run.remote.done.load(Ordering::SeqCst));

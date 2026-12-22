@@ -152,7 +152,7 @@ Every AI feature depends on this: inbox drafts, summaries, Morning brief, automa
 **Files:** `src-tauri/src/plugins/protocol.rs:36`, `src-tauri/src/navigation.rs:20-24`, `ui/plugins/frame-url.js:11-12`, `ui/workspace/settings-plugins.js`, `ui/workspace/shell.js`, `src-tauri/src/plugins/services/store.rs:100-167`
 - [ ] **Short term (ship first):** on Windows, Settings → Plugins shows "Plugins aren't available on Windows yet". Marketplace Fetch and Install stay disabled, and nothing reaches the frame code. The `ctx.*` services stay compiled and tested.
 - [x] **Store bug** (fixed in Phase 1): `ensure_dirs` (`store.rs:162-167`) joins the path components with `/`. A nested `ctx.store.write("a/b/c.json")` used to fail on Windows because `relative()` rejects `\`.
-- [ ] On Windows, refuse `:` (alternate data streams) and reserved device names (`CON`, `NUL`, `COM1`…) in `relative()` and in meetings `plain_name` (`workspace/meetings/ops.rs:201-206`).
+- [ ] On Windows, refuse `:` (alternate data streams) and reserved device names (`CON`, `NUL`, `COM1`…) in `relative()` and in meetings `plain_name` (`workspace/meetings/ops.rs:201-206`). Done for `relative()`.
 - [ ] **Long term (separate design doc):** WebView2 isolation equal to macOS's. This needs ruling R30 revisited: wry injects the invoke key into subframes. The options are a separate webview per plugin page, or main-frame-only script injection via `AddScriptToExecuteOnDocumentCreated` plus a frame-origin check in `caller.rs`. The isolation smoke (`CODEMIE_PLUGIN_SMOKE=isolation`) must pass on Windows before `PLUGIN_FRAMES_SUPPORTED` turns on.
 
 ### Task 2.4: Terminal dock on Windows (needed once plugins or agents use it)
@@ -169,22 +169,22 @@ Every AI feature depends on this: inbox drafts, summaries, Morning brief, automa
 
 ### Task 3.1: No console windows from a GUI app
 **Files:** a new `src-tauri/src/commands/proc.rs` helper (`no_window(&mut Command)`), used in `ai/profiles.rs:238-247`, `workspace/analytics/cli.rs:148-156`, `plugins/git.rs:138-160`, `plugins/services/vault_git.rs:253-269`, `plugins/services/signin.rs:38-42`, `commands/runtime.rs:1212,1320,1442`, `commands/terminal_launch.rs:216`
-- [ ] Set `creation_flags(CREATE_NO_WINDOW)` on every Windows spawn of a console program. Only `runner.rs:46` and `inspector.rs:190` do it today. A release build otherwise flashes a console on each profile probe, git call and analytics export, and keeps one open during the first-launch npm install.
+- [x] Set `creation_flags(CREATE_NO_WINDOW)` on every Windows spawn of a console program. Only `runner.rs:46` and `inspector.rs:190` do it today. A release build otherwise flashes a console on each profile probe, git call and analytics export, and keeps one open during the first-launch npm install.
 - [ ] A lint test: `grep`-style unit test that every `Command::new` in `src/` outside tests goes through the helper on Windows.
 
 ### Task 3.2: Claude/CodeMie discovery on Windows
 **Files:** `src-tauri/src/ai/discover.rs:89-145`
-- [ ] **Security:** stop adding `/opt/homebrew/bin` and `/usr/local/bin` on Windows. They become `C:\opt\…` and `C:\usr\local\bin`, which any local user can create, and they are searched before `%APPDATA%\npm`. Limit the newest-`package.json` heuristic to real install layouts.
+- [x] **Security:** stop adding `/opt/homebrew/bin` and `/usr/local/bin` on Windows. They become `C:\opt\…` and `C:\usr\local\bin`, which any local user can create, and they are searched before `%APPDATA%\npm`. Limit the newest-`package.json` heuristic to real install layouts.
 - [ ] On Windows, search `%USERPROFILE%\.codemie\agents`: npm puts the `.cmd` shims in the prefix root on Windows, not `bin\`.
 - [ ] Tests: `cfg(windows)` discovery tests over temp dirs (`claude.exe`, `claude.cmd`, agents prefix, no planted dirs).
 
 ### Task 3.3: Kill analytics exports with their tree
 **Files:** `src-tauri/src/workspace/analytics/cli.rs:155-156, 203-213`
-- [ ] Use a Job Object per call (shared with 2.2). Today `kill_on_drop` only kills the `cmd.exe` running `codemie.cmd`, so node keeps running after timeout or quit and can block a data-folder move.
+- [x] Use a Job Object per call (shared with 2.2). Today `kill_on_drop` only kills the `cmd.exe` running `codemie.cmd`, so node keeps running after timeout or quit and can block a data-folder move. Done with `taskkill /T` (`child::kill_tree`), not a Job Object.
 
 ### Task 3.4: One home directory
 **Files:** `src-tauri/src/commands/codemie_config.rs:230-236`, `src-tauri/src/commands/codemie_apps.rs:141-143` (and any `HOME` read)
-- [ ] On Windows use `USERPROFILE` first, matching Node's `os.homedir()` and `ai::discover::home_dir()`. Git Bash and corporate `H:` setups set `HOME`, and CodeMie profiles then read as "not configured".
+- [x] On Windows use `USERPROFILE` first, matching Node's `os.homedir()` and `ai::discover::home_dir()`. Git Bash and corporate `H:` setups set `HOME`, and CodeMie profiles then read as "not configured".
 
 ### Task 3.5: Connected apps detection
 **Files:** `src-tauri/src/commands/codemie_apps.rs:112-128`, `ui/workspace/codemie/view-apps.js`
@@ -193,16 +193,16 @@ Every AI feature depends on this: inbox drafts, summaries, Morning brief, automa
 
 ### Task 3.6: Data-folder checks on Windows
 **Files:** `src-tauri/src/storage/location.rs:257-271, 394-463`, `src-tauri/src/storage/commands.rs:46`, `src-tauri/src/storage/migrate.rs:153, 583-586`
-- [ ] Use `GetVolumeInformationW` (file-system name: refuse FAT32 and exFAT), `GetDriveTypeW` and UNC detection (refuse remote), and `GetDiskFreeSpaceExW` (free space; today it is always 0, so a move skips the space check).
+- [x] Use `GetVolumeInformationW` (file-system name: refuse FAT32 and exFAT), `GetDriveTypeW` and UNC detection (refuse remote), and `GetDiskFreeSpaceExW` (free space; today it is always 0, so a move skips the space check).
 - [ ] Cloud folders: OneDrive (`%OneDrive%`, `%OneDriveCommercial%`, Known-Folder-Move Documents and Desktop), `%USERPROFILE%\iCloudDrive`, Google Drive `G:\My Drive` and Dropbox.
 - [ ] Refuse a data folder inside the install dir (`current_exe().parent()`, `%LOCALAPPDATA%\CodeMie Connect`), which an update or uninstall wipes.
 - [ ] `copy_symlink`: copy the reparse point, or report it instead of silently dropping it.
-- [ ] Re-enable on Windows the tests Phase 1 marked `ignore` for this task: `storage::commands::tests::a_full_disk_is_named_more_precisely_than_the_status`, `storage::migrate::tests::{check_offers_the_modes_the_folder_allows, a_move_needs_twice_the_data_free}`, and the `check-tight.json` comparison that `contract_fixtures_match_the_real_data_location` skips on Windows. Drop the `cfg!(unix)` guards at `storage/commands.rs:46` and `storage/migrate.rs:153` once free space is real.
+- [x] Re-enable on Windows the tests Phase 1 marked `ignore` for this task: `storage::commands::tests::a_full_disk_is_named_more_precisely_than_the_status`, `storage::migrate::tests::{check_offers_the_modes_the_folder_allows, a_move_needs_twice_the_data_free}`, and the `check-tight.json` comparison that `contract_fixtures_match_the_real_data_location` skips on Windows. Drop the `cfg!(unix)` guards at `storage/commands.rs:46` and `storage/migrate.rs:153` once free space is real.
 
 ### Task 3.7: Single instance before the webview
 **Files:** `src-tauri/src/lib.rs:105-116`
-- [ ] Register `tauri_plugin_single_instance` on the `Builder` (first plugin), so a second launch exits before it creates a WebView2. It currently panics (exit 101, `0x8007139F`) when its WebView2 arguments differ from the running instance's, and always starts a browser process. Keep the PATH-ordering concern from the existing comment: the callback only shows and focuses the window, which needs no PATH.
-- [ ] Test by hand: launch twice; the second exits 0 with no `Chrome_WidgetWin` log, and the first window comes forward.
+- [x] Register `tauri_plugin_single_instance` on the `Builder` (first plugin), so a second launch exits before it creates a WebView2. It currently panics (exit 101, `0x8007139F`) when its WebView2 arguments differ from the running instance's, and always starts a browser process. Keep the PATH-ordering concern from the existing comment: the callback only shows and focuses the window, which needs no PATH.
+- [x] Test by hand: launch twice; the second exits 0 with no `Chrome_WidgetWin` log, and the first window comes forward.
 
 ### Task 3.8: Git marketplaces behind a corporate proxy
 **Files:** `src-tauri/src/plugins/git.rs:79-89, 152-154`, `src-tauri/src/plugins/services/vault_git.rs:46`
@@ -214,23 +214,23 @@ Every AI feature depends on this: inbox drafts, summaries, Morning brief, automa
 
 ### Task 4.1: Platform wording
 **Files:** `ui/workspace/platform.js` (add `DEVICE = IS_WINDOWS ? 'this computer' : 'this Mac'`, `TRAY = IS_WINDOWS ? 'the system tray' : 'the menu bar'`, `NOTIFICATION_CENTER`, `ALT = IS_WINDOWS ? 'Alt+' : '⌥'`), plus a Rust `platform_text` helper for native messages.
-- [ ] UI: "Show in Finder" (`view-meeting-tabs.js:637`); "Not on this Mac" (`codemie/view-apps.js`); "macOS Focus and Do Not Disturb" and "Managed by macOS" (`view-settings.js:274-287`); "Keep running in the menu bar" (`view-settings.js:161`); "Check Notification Center" (`app.js:2319`); "The macOS system proxy settings aren't used" (`settings-plugins.js:17`); "⌥-click" (`settings-layout.js:19`, `view-settings.js:128`, `view-meetings.js:289`); "Draft (⌘↵ or Ctrl+Enter)" (`view-inbox.js:303`); `/Users/you/...` placeholders (`view-settings-meetings.js:305`); the analytics toast; and every "this Mac" (about 40 sites, listed in the audit).
-- [ ] Native: "Sent to macOS", "this Mac", "another Mac", "in Finder" (`workspace/mod.rs:1773`, `storage/location.rs:351,355`, `workspace/paths.rs:91`, `storage/folders.rs:169`, `plugins/services/window.rs:58,163`, `meetings/glossary.rs:245`).
-- [ ] Copy the resolved config path, not a literal `~/.codemie/codemie-cli.config.json` (`codemie/controller.js:763`).
+- [x] UI: "Show in Finder" (`view-meeting-tabs.js:637`); "Not on this Mac" (`codemie/view-apps.js`); "macOS Focus and Do Not Disturb" and "Managed by macOS" (`view-settings.js:274-287`); "Keep running in the menu bar" (`view-settings.js:161`); "Check Notification Center" (`app.js:2319`); "The macOS system proxy settings aren't used" (`settings-plugins.js:17`); "⌥-click" (`settings-layout.js:19`, `view-settings.js:128`, `view-meetings.js:289`); "Draft (⌘↵ or Ctrl+Enter)" (`view-inbox.js:303`); `/Users/you/...` placeholders (`view-settings-meetings.js:305`); the analytics toast; and every "this Mac" (about 40 sites, listed in the audit).
+- [x] Native: "Sent to macOS", "this Mac", "another Mac", "in Finder" (`workspace/mod.rs:1773`, `storage/location.rs:351,355`, `workspace/paths.rs:91`, `storage/folders.rs:169`, `plugins/services/window.rs:58,163`, `meetings/glossary.rs:245`).
+- [x] Copy the resolved config path, not a literal `~/.codemie/codemie-cli.config.json` (`codemie/controller.js:763`).
 
 ### Task 4.2: Tray and window
-- [ ] Tray: a left-click shows and focuses the window; `show_menu_on_left_click(false)` (`workspace/mod.rs:2186-2233`).
+- [x] Tray: a left-click shows and focuses the window; `show_menu_on_left_click(false)` (`workspace/mod.rs:2186-2233`).
 
 ### Task 4.3: Smaller correctness items
-- [ ] `workspace/credentials.rs:117-118, 158-161`: map a missing Windows credential file to `needs_login`, not a generic I/O error.
+- [x] `workspace/credentials.rs:117-118, 158-161`: map a missing Windows credential file to `needs_login`, not a generic I/O error.
 - [ ] `plugins/services/settings.rs:110-146`: protect plugin secrets with DPAPI on Windows, as the Graph token is.
 - [ ] `commands/logger.rs:33-49`: take the log dir from `%LOCALAPPDATA%` and use `Path::join`.
-- [ ] Explorer reveal (`storage/commands.rs:679-688`, `plugins/services/window.rs:147-152`): pass `/select,"<path>"` with `raw_arg`, or use `SHOpenFolderAndSelectItems`. Check paths with commas and spaces.
+- [x] Explorer reveal (`storage/commands.rs:679-688`, `plugins/services/window.rs:147-152`): pass `/select,"<path>"` with `raw_arg`, or use `SHOpenFolderAndSelectItems`. Check paths with commas and spaces.
 - [ ] `commands/pathman.rs:179-186`: at startup, merge the expanded `HKCU`/`HKLM` `Environment\Path`, so tools installed after login are found.
 - [ ] `commands/smoke.rs:69-90`: on Windows, detect a running Connect through the single-instance mutex.
 - [ ] Settings → Claude "This month": don't count failed or unsupported runs.
 - [ ] `plugins/tree.rs:74-124` and `plugins/services/fs.rs:181-186`: a file identity check on Windows (volume serial number and file index from `GetFileInformationByHandle`, `FILE_FLAG_OPEN_REPARSE_POINT` for no-follow). Today a plugin file swapped after the walk is read. Re-enable `plugins::tree::tests::a_file_swapped_or_linked_after_the_walk_is_not_read`, which Phase 1 marked `ignore` on Windows.
-- [ ] `tauri.conf.json` `webviewInstallMode`: consider `downloadBootstrapper` for Windows 10 images without WebView2.
+- [x] `tauri.conf.json` `webviewInstallMode`: consider `downloadBootstrapper` for Windows 10 images without WebView2.
 - [ ] Consider `app_local_data_dir()` for the default data root on Windows. Today the SQLite file sits in Roaming `%APPDATA%`. Needs a migration (adopt the old folder), so decide before the first Windows release of the workspace.
 
 ---

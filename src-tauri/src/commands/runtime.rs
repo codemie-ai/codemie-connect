@@ -1620,6 +1620,7 @@ mod win {
     use tauri::{AppHandle, Emitter};
     use tokio::io::AsyncWriteExt;
 
+    use crate::child::NoWindow;
     use crate::error::{CmdResult, InstallerError};
 
     use super::shared::{newer, reports_version, REGISTRY_LATEST};
@@ -2048,6 +2049,7 @@ mod win {
                 .arg(format!("{prefix}/node_modules/npm"))
                 .arg(format!("{prefix}/npm.cmd"))
                 .arg(format!("{prefix}/npx.cmd"))
+                .no_window()
                 .output(),
         )?;
         if !out.status.success() {

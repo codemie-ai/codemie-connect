@@ -1179,10 +1179,24 @@ fn open_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         if !w.is_visible().unwrap_or(true) {
-            let _ = w.show();
+            show_beside(&w);
         }
     });
     Ok(())
+}
+
+/// Shows the popup and leaves the keyboard with the app in front. On Windows `show` would take it:
+/// tao forgets `focused(false)` once a window is made.
+fn show_beside(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    if let Ok(handle) = window.hwnd() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_SHOWNOACTIVATE};
+        // SAFETY: the handle of a window of this process; one closed meanwhile only fails the call.
+        let _ = unsafe { ShowWindowAsync(HWND(handle.0), SW_SHOWNOACTIVATE) };
+        return;
+    }
+    let _ = window.show();
 }
 
 /// The popup's top-left corner, logical pixels: the top-right of the work area of the screen it
@@ -1394,7 +1408,7 @@ pub async fn meeting_alert_fit(
         let _ = window.set_position(tauri::LogicalPosition::new(x, y));
     }
     if !window.is_visible().unwrap_or(false) {
-        let _ = window.show();
+        show_beside(&window);
     }
     Ok(json!({"height": height}))
 }

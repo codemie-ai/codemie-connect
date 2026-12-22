@@ -793,8 +793,13 @@ pub(super) fn sync_standalone_to_claude_home(
             if inspect_file_origin(&claude_skill_dir, rel_key, &existing)
                 != FileOrigin::ConnectUnmodified
             {
+                let skill = if cfg!(windows) {
+                    r"%USERPROFILE%\.claude\skills\reply-twin"
+                } else {
+                    "~/.claude/skills/reply-twin"
+                };
                 warnings.push(format!(
-                    "Skipped syncing {rel_key} to ~/.claude/skills/reply-twin because it was created or edited outside Connect."
+                    "Skipped syncing {rel_key} to {skill} because it was created or edited outside Connect."
                 ));
                 return Ok(());
             }

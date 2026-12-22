@@ -164,10 +164,15 @@ pub fn script_env(
                 && upper != "PATH"
                 && upper != "ECHO_PLUGIN_SCRIPT"
                 && upper != "ECHO_PLUGIN_CACHE"
+                && !(cfg!(windows) && upper == "PYTHONUTF8")
         })
         .collect();
     env.push((OsString::from("PATH"), path.to_os_string()));
     env.push((OsString::from("ECHO_PLUGIN_SCRIPT"), OsString::from("1")));
+    // Python writes the console's code page to a pipe there; Connect reads UTF-8.
+    if cfg!(windows) {
+        env.push((OsString::from("PYTHONUTF8"), OsString::from("1")));
+    }
     env.push((
         OsString::from("ECHO_PLUGIN_CACHE"),
         cache.as_os_str().to_os_string(),
@@ -282,6 +287,49 @@ fn resolve_on_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// The program a `#!` line names, and arguments that go before the line's own.
+#[cfg(not(windows))]
+fn find_interpreter(name: &str, path_var: &OsStr) -> Option<(PathBuf, Vec<String>)> {
+    resolve_on_path(name, path_var).map(|p| (p, Vec::new()))
+}
+
+/// The program a `#!` line names, and arguments that go before the line's own. Windows has no
+/// `/bin` or `/usr/bin`, so only the name counts: `sh` and `bash` are Git's, and Python is
+/// whatever its installer put on the `PATH` (`python`, or the `py` launcher).
+#[cfg(windows)]
+fn find_interpreter(name: &str, path_var: &OsStr) -> Option<(PathBuf, Vec<String>)> {
+    let name = name.rsplit('/').next().unwrap_or(name);
+    let on_path = |n: &str| resolve_on_path(n, path_var);
+    // What Windows itself puts on the PATH: WSL's bash, which can't read a Windows path, and the
+    // Store's stand-ins for a Python that may not be installed.
+    let from_windows = |p: &PathBuf| {
+        let dir = p.parent().and_then(Path::file_name).unwrap_or_default();
+        dir.eq_ignore_ascii_case("System32") || dir.eq_ignore_ascii_case("WindowsApps")
+    };
+    match name {
+        "sh" | "bash" => {
+            // `<Git>\cmd\git.exe`, `<Git>\bin\git.exe` or `<Git>\mingw64\bin\git.exe`.
+            let git = on_path("git").and_then(|git| {
+                git.ancestors()
+                    .skip(2)
+                    .take(2)
+                    .map(|root| root.join("bin").join(format!("{name}.exe")))
+                    .find(|p| is_runnable_file(p))
+            });
+            git.or_else(|| on_path(name).filter(|p| !from_windows(p)))
+                .map(|p| (p, Vec::new()))
+        }
+        "python" | "python3" => ["python3", "python"]
+            .iter()
+            .filter_map(|n| on_path(n))
+            .find(|p| !from_windows(p))
+            .map(|p| (p, Vec::new()))
+            .or_else(|| on_path("py").map(|p| (p, vec!["-3".to_string()])))
+            .or_else(|| on_path(name).map(|p| (p, Vec::new()))),
+        _ => on_path(name).map(|p| (p, Vec::new())),
+    }
 }
 
 fn is_runnable_file(p: &Path) -> bool {
@@ -689,7 +737,7 @@ pub(crate) async fn run_with_env(
         })?
     };
 
-    let program = resolve_on_path(&interp_name, &path_var).ok_or_else(|| {
+    let (program, first_args) = find_interpreter(&interp_name, &path_var).ok_or_else(|| {
         bad(format!(
             "{}/{} needs {interp_name}, which isn't on this computer",
             decl.skill, decl.script
@@ -790,7 +838,8 @@ pub(crate) async fn run_with_env(
         WinJob::create_kill_on_close().map_err(|e| io_failed("prepare the script job", &e))?;
 
     let mut cmd = Command::new(&program);
-    cmd.args(&interp_args)
+    cmd.args(&first_args)
+        .args(&interp_args)
         .arg(&script_file)
         .args(&user_args)
         .current_dir(&cwd)
@@ -1083,6 +1132,44 @@ mod tests {
             Some(("/bin/sh".into(), vec!["-e".into()]))
         );
         assert_eq!(interpreter("console.log('hi')\n"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn interpreters_are_found_where_windows_keeps_them() {
+        let d = tempfile::tempdir().unwrap();
+        let put = |rel: &str| {
+            let p = d.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "").unwrap();
+            p
+        };
+        let find = |name: &str, dirs: &[&str]| {
+            let path = std::env::join_paths(dirs.iter().map(|x| d.path().join(x))).unwrap();
+            find_interpreter(name, &path)
+        };
+        // WSL's bash and the Store's Python stand-in come first on the PATH and are passed over.
+        let wsl = put("System32/bash.exe");
+        let store = put("WindowsApps/python3.exe");
+        assert_eq!(find("/bin/bash", &["System32"]), None);
+        put("Git/cmd/git.exe");
+        let bash = put("Git/bin/bash.exe");
+        let sh = put("Git/bin/sh.exe");
+        let dirs = ["System32", "WindowsApps", "Git/cmd", "Python"];
+        assert_eq!(find("/bin/bash", &dirs), Some((bash, vec![])));
+        assert_eq!(find("sh", &dirs), Some((sh, vec![])));
+        assert!(wsl.exists());
+        // Only the stand-in: it says itself how to get Python.
+        assert_eq!(find("python3", &dirs), Some((store, vec![])));
+        let py = put("Launcher/py.exe");
+        let with_py = [&dirs[..], &["Launcher"]].concat();
+        assert_eq!(
+            find("/usr/bin/python3", &with_py),
+            Some((py, vec!["-3".to_string()]))
+        );
+        let python = put("Python/python.exe");
+        assert_eq!(find("python3", &with_py), Some((python, vec![])));
+        assert_eq!(find("/opt/tool", &dirs), None);
     }
 
     #[cfg(unix)]
