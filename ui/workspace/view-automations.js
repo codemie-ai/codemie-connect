@@ -2074,41 +2074,83 @@ function fieldId(name) {
   return FIELD_IDS[name] || null;
 }
 
+/**
+ * The editor's steps in order, When → Match → Read → Check → Decide → Outcomes → Briefing → Track
+ * → Do, as `[{key, shown, fields, more}]`: only the steps the form holds, whether each shows, and
+ * the editor ids of the fields it shows (`more`: those under More options). `ctx.ai` is the
+ * `ai_status` answer, `ctx.editor` the editor state, `ctx.error` `{field}` the field an error is at.
+ */
+export function editorLayout(draft, { ai = {}, editor = null, error = null } = {}) {
+  const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
+  const event = eventOf({ ...draft, family });
+  const message = !!event && MESSAGE_EVENTS.has(event);
+  const action = writeAction(draft, message);
+  const outcomes = Array.isArray(draft.outcomes) ? draft.outcomes : [];
+  const outcomesMode = outcomes.length > 0;
+  const added = editor?.added instanceof Set ? editor.added : new Set();
+  const flagged = id => unresolvedAt(editor, id).length > 0;
+  const indexed = (list, id) => (list || []).map((_, i) => id(i));
+  const when = [
+    ...(family === 'schedule' ? ['auto-days', 'auto-time'] : []), ...(family === 'schedule' && draft.cadence === 'interval' ? ['auto-every', 'auto-window-end'] : []),
+    ...(event === 'meeting_soon' ? ['auto-before'] : []), ...(SCOPES[event] ? ['auto-scope'] : []),
+  ];
+  const match = [
+    ...(message ? ['auto-senders', 'auto-mention'] : []), ...(message && draft.unanswered ? ['auto-unanswered'] : []),
+    ...(event === 'channel_message' ? ['auto-channels', ...indexed(draft.channelPatterns, i => `auto-channel-rule-${i}`)] : []), 'auto-keywords',
+  ];
+  const patternRowCount = (draft.patterns || []).length + ((draft.patterns || []).length < MAX_PATTERNS ? 1 : 0);
+  const matchMore = PATTERN_EVENTS.has(event) ? [
+    ...Array.from({ length: patternRowCount }, (_, i) => `auto-pattern-${i}-text`), 'auto-meaning-on',
+    ...(draft.meaningOn ? ['auto-meaning-description', ...Array.from({ length: MEANING_EXAMPLES }, (_, i) => `auto-meaning-example-${i}`)] : []),
+  ] : [];
+  const readMore = family === 'schedule' ? ['auto-relevance-on', ...(relevanceOf(draft) ? ['auto-relevance-description', 'auto-relevance-inbox', 'auto-relevance-track'] : [])] : [];
+  const readFields = ['auto-read'];
+  const replying = action === 'draft' || action === 'reply';
+  const readInUse = READ_KEYS.some(key => draft.read?.[key]) || (draft.chats || []).length > 0 || (draft.readChannels || []).length > 0 || (draft.extraRefDirs || []).length > 0
+    || (draft.knowledgeFolders || []).length > 0 || replying || draft.templateId === 'chats-digest' || added.has('read')
+    || [...readFields, ...readMore].includes(error?.field) || flagged('auto-step-read');
+  const checked = (draft.checks || []).length > 0 || (draft.libraryChecks || []).length > 0;
+  const checkInUse = checked || added.has('check') || error?.field === 'auto-step-check' || flagged('auto-step-check');
+  const outcomesShown = outcomesMode || added.has('outcomes') || flagged('auto-step-outcomes');
+  const trackable = canTrack(draft);
+  const track = draft.track || (trackable && added.has('track') ? defaultTrack() : null);
+  const briefing = Array.isArray(draft.briefing) ? draft.briefing : null;
+  const instructions = ['auto-prompt', ...(capOff(draft, ai) ? [] : ['auto-cap'])];
+  const claudeMore = ['auto-profile', 'auto-model'];
+  return [
+    { key: 'when', shown: true, fields: when, more: family === 'schedule' ? ['auto-catchup'] : [] },
+    { key: 'match', shown: !!event, fields: match, more: matchMore },
+    { key: 'read', shown: readInUse, fields: readFields, more: readMore },
+    checkInUse && { key: 'check', shown: true, fields: [...(checked ? ['auto-step-check'] : []), ...(outcomesMode ? (draft.libraryChecks || []).flatMap((_, i) => ['name', 'pattern', 'set'].map(part => `auto-lib-${i}-${part}`)) : [])], more: [] },
+    outcomesMode && { key: 'decide', shown: true, fields: instructions, more: claudeMore },
+    outcomesShown && { key: 'outcomes', shown: true, fields: ['auto-step-outcomes', ...outcomes.flatMap((_, i) => [`auto-outcome-${i}`, `auto-outcome-${i}-task`])], more: [] },
+    briefing && { key: 'briefing', shown: family === 'schedule', fields: ['auto-step-briefing', ...briefing.flatMap((_, i) => [`auto-brief-${i}-title`, `auto-brief-${i}-source`])], more: [] },
+    track && {
+      key: 'track', shown: trackable,
+      fields: ['auto-step-track', 'auto-track-limit', ...indexed(track.stages, i => `auto-track-stage-${i}-label`), ...(TRACK_EVENTS.has(event) && event !== 'mail_from' ? ['auto-track-mentions'] : [])],
+      more: ['auto-track-hours-own', ...(track.workingHours ? ['auto-track-hours-days', 'auto-track-hours-start', 'auto-track-hours-end'] : [])],
+    },
+    {
+      key: 'do', shown: true,
+      fields: [...(outcomesMode ? [] : instructions), 'auto-deliver', ...(draft.deliver?.report ? ['auto-category'] : []), ...(action === 'post' ? ['auto-post-target'] : [])],
+      more: outcomesMode ? [] : claudeMore,
+    },
+  ].filter(Boolean);
+}
+
+/** The step a problem (`{field, target?}`) sits in, 'name' for the name, or null for the form as a whole. */
+export function problemStep(problem, layout) {
+  for (const id of [problem?.target, fieldId(problem?.field)].filter(Boolean)) {
+    const step = layout.find(s => s.fields.includes(id) || s.more.includes(id));
+    if (step) return step.key;
+  }
+  const root = String(problem?.field || '').split(/[.[]/)[0];
+  return { name: 'name', track: 'track', outcomes: 'outcomes', briefing: 'briefing', libraryChecks: 'check', checks: 'check', read: 'read' }[root] || null;
+}
+
 /** Whether the editor shows the field `id` for this draft (a hidden or disabled one can't hold an error). */
 export function fieldShown(draft, id, ai = {}) {
-  const event = eventOf(draft);
-  const message = !!event && MESSAGE_EVENTS.has(event);
-  switch (id) {
-    case 'auto-days': case 'auto-time': return draft.family === 'schedule';
-    case 'auto-every': case 'auto-window-end': return draft.family === 'schedule' && draft.cadence === 'interval';
-    case 'auto-senders': case 'auto-mention': return message;
-    case 'auto-unanswered': return message && !!draft.unanswered;
-    case 'auto-channels': return event === 'channel_message';
-    case 'auto-keywords': return !!event;
-    case 'auto-before': return event === 'meeting_soon';
-    case 'auto-scope': return !!SCOPES[event];
-    case 'auto-category': return !!draft.deliver?.report;
-    case 'auto-cap': return !capOff(draft, ai);
-    case 'auto-post-target': return writeAction(draft, message) === 'post';
-    case 'auto-step-check': return (draft.checks || []).length > 0 || (draft.libraryChecks || []).length > 0;
-    case 'auto-step-outcomes': return (draft.outcomes || []).length > 0;
-    case 'auto-step-briefing': return Array.isArray(draft.briefing) && draft.family === 'schedule';
-    case 'auto-step-track': case 'auto-track-limit': return !!draft.track && canTrack(draft);
-    case 'auto-track-hours-days': case 'auto-track-hours-start': case 'auto-track-hours-end': return !!draft.track?.workingHours && canTrack(draft);
-    case 'auto-track-mentions': return !!draft.track && TRACK_EVENTS.has(event) && event !== 'mail_from';
-    case 'auto-relevance-on': return draft.family === 'schedule';
-    case 'auto-relevance-description': case 'auto-relevance-inbox': case 'auto-relevance-track': return relevanceOf(draft);
-    default: {
-      const outcome = /^auto-outcome-(\d+)$/.exec(id);
-      if (/^auto-channel-rule-\d+$/.test(id)) return event === 'channel_message';
-      if (/^auto-pattern-\d+-text$/.test(id)) return PATTERN_EVENTS.has(event);
-      if (/^auto-brief-\d+-/.test(id)) return Array.isArray(draft.briefing) && draft.family === 'schedule';
-      if (/^auto-lib-\d+-/.test(id)) return (draft.outcomes || []).length > 0;
-      if (id === 'auto-meaning-on') return PATTERN_EVENTS.has(event);
-      if (id === 'auto-meaning-description' || /^auto-meaning-example-\d+$/.test(id)) return PATTERN_EVENTS.has(event) && !!draft.meaningOn;
-      return outcome ? Number(outcome[1]) < (draft.outcomes || []).length : true;
-    }
-  }
+  return id === 'auto-name' || editorLayout(draft, { ai, error: { field: id } }).some(s => s.shown && (s.fields.includes(id) || s.more.includes(id)));
 }
 
 /** Where to show a save error: `{field, message}` at a visible field, or null for the dialog's own error line. */
@@ -2959,11 +3001,11 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, f
   // Outcomes take the place of the report and a reply or post; Decide then holds the instructions.
   const outcomesMode = outcomes.length > 0;
   const added = editor?.added instanceof Set ? editor.added : new Set();
-  const flagged = id => unresolvedAt(editor, id).length > 0;
-  const readInUse = READ_KEYS.some(key => draft.read?.[key]) || (draft.chats || []).length > 0 || (draft.readChannels || []).length > 0 || (draft.extraRefDirs || []).length > 0
-    || (draft.knowledgeFolders || []).length > 0 || replying || draft.templateId === 'chats-digest' || added.has('read') || error?.field === 'auto-read' || flagged('auto-step-read');
-  const checkInUse = (draft.checks || []).length > 0 || (draft.libraryChecks || []).length > 0 || added.has('check') || error?.field === 'auto-step-check' || flagged('auto-step-check');
-  const outcomesShown = outcomesMode || added.has('outcomes') || flagged('auto-step-outcomes');
+  const layout = editorLayout(draft, { ai, editor, error });
+  const inLayout = key => layout.some(s => s.key === key);
+  const readInUse = layout.find(s => s.key === 'read').shown;
+  const checkInUse = inLayout('check');
+  const outcomesShown = inLayout('outcomes');
   const trackable = canTrack(draft);
   // A track kept on a trigger that cannot track stays in the form, hidden, so moving back keeps it.
   const track = draft.track || (trackable && added.has('track') ? defaultTrack() : null);
@@ -3117,6 +3159,17 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, f
 
   const trackBody = track ? trackStepBody(track, editor, error, mail) : '';
 
+  const cards = {
+    when: () => ({ summary: whenSummary(draft, family, event), body: whenBody }),
+    match: () => ({ summary: matchSummary(draft, event), body: matchBody }),
+    read: () => ({ summary: readSummary(draft, event), body: readBody }),
+    check: () => ({ summary: checkSummary, body: checksBody(draft.checks, checks) + libraryBody(draft, checkSets, error, editor) }),
+    decide: () => ({ summary: `Claude picks one of ${plural(outcomes.length, 'outcome')}`, body: instructions }),
+    outcomes: () => ({ summary: outcomesMode ? `${outcomes.map(o => o?.name || 'New outcome').join(' · ')} · ${outcomes.some(o => o?.sendMode === 'auto_confident') ? 'Some send automatically' : 'Ask me'}` : 'No outcome yet', body: outcomesBody }),
+    briefing: () => ({ summary: briefingSummary(briefing), body: briefingBody(briefing, flows, draft.id, error) }),
+    track: () => ({ summary: trackSummary(track), body: trackBody }),
+    do: () => ({ summary: doSummary(draft, action, outcomesMode), body: doBody }),
+  };
   const busy = !!editor?.busy;
   return `<input type="hidden" name="auto-id" value="${e(draft.id)}">
     <input type="hidden" name="auto-enabled" value="${draft.enabled ? 'true' : 'false'}">
@@ -3129,16 +3182,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, f
     <fieldset class="ws-auto-pipeline" id="auto-pipeline" aria-label="Steps"${busy ? ' disabled aria-busy="true"' : ''}>
       ${errorField('Name', textInput({ id: 'auto-name', name: 'auto-name', value: draft.name, maxlength: NAME_MAX, placeholder: 'e.g. 09:00 Daily plan', autocomplete: 'off', ...invalid('auto-name', error) }), '', 'auto-name', error)}
       <div class="ws-auto-steps">
-        ${step('when', { summary: whenSummary(draft, family, event), body: whenBody })}
-        ${step('match', { summary: matchSummary(draft, event), body: matchBody, shown: !!event })}
-        ${step('read', { summary: readSummary(draft, event), body: readBody, shown: readInUse })}
-        ${checkInUse ? step('check', { summary: checkSummary, body: checksBody(draft.checks, checks) + libraryBody(draft, checkSets, error, editor) }) : ''}
-        ${outcomesMode ? step('decide', { summary: `Claude picks one of ${plural(outcomes.length, 'outcome')}`, body: instructions }) : ''}
-        ${outcomesShown ? step('outcomes', { summary: outcomesMode ? `${outcomes.map(o => o?.name || 'New outcome').join(' · ')} · ${outcomes.some(o => o?.sendMode === 'auto_confident') ? 'Some send automatically' : 'Ask me'}` : 'No outcome yet', body: outcomesBody }) : ''}
-        ${briefing ? step('briefing', { summary: briefingSummary(briefing), body: briefingBody(briefing, flows, draft.id, error), shown: family === 'schedule' }) : ''}
-        ${track ? step('track', { summary: trackSummary(track), body: trackBody, shown: trackable }) : ''}
-        ${addStep}
-        ${step('do', { summary: doSummary(draft, action, outcomesMode), body: doBody })}
+        ${layout.map(({ key, shown }) => `${key === 'do' ? `${addStep}\n        ` : ''}${step(key, { ...cards[key](), shown })}`).join('\n        ')}
       </div>
     </fieldset>`;
 }

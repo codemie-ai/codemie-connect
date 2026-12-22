@@ -7,7 +7,7 @@ import {
   automations, automationEditor, draftFromAutomation, editorDraft, toAutomation, fieldForError, runLog, outputText,
   triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK,
   AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats, CHECKS_MAX,
-  newEditorState, templateDraft, withOutcomeAdded, withSectionAdded, withSectionMoved, runsClaude, summaryHtml,
+  newEditorState, templateDraft, withOutcomeAdded, withSectionAdded, withSectionMoved, runsClaude, summaryHtml, fieldShown, editorLayout, problemStep,
 } from '../workspace/view-automations.js';
 import { escapeHtml as e } from '../workspace/store.js';
 import { channelCatalog, overCapChannels, resolveChannels } from '../workspace/channel-picker.js';
@@ -2583,4 +2583,65 @@ test('a briefing task line with no conversation opens the task, without shifting
   const odd = structuredClone(run);
   odd.data.output.summaryBlocks = [{ type: 'item', inlines: [{ text: 'x', taskId: '"><b>' }] }];
   assert.match(summaryHtml(odd), /data-id="&quot;&gt;&lt;b&gt;"/);
+});
+
+// ---------------------------------------------------------------- editorLayout
+
+const STEP_ORDER = ['when', 'match', 'read', 'check', 'decide', 'outcomes', 'briefing', 'track', 'do'];
+const templateOf = id => [...WORKFLOW_TEMPLATES, ...TEMPLATES].find(t => t.id === id);
+/** The step that lists `id` in its fields or More options, '' when none does. */
+const layoutStepOf = (layout, id) => layout.find(s => s.fields.includes(id) || s.more.includes(id))?.key || '';
+
+test('editorLayout lists the steps in order, with the instructions under Decide only when there are outcomes', () => {
+  const outcomes = templateDraft(templateOf('budget-requests'));
+  const layout = editorLayout(outcomes, { ai: AI });
+  const keys = layout.map(s => s.key);
+  assert.deepEqual(keys, STEP_ORDER.filter(k => keys.includes(k)));
+  assert.deepEqual(keys, ['when', 'match', 'read', 'check', 'decide', 'outcomes', 'track', 'do'].filter(k => keys.includes(k)));
+  assert.ok(keys.includes('decide') && keys.includes('outcomes') && keys.includes('track'));
+  assert.equal(layoutStepOf(layout, 'auto-prompt'), 'decide');
+  const plain = editorLayout(templateDraft(templateOf('daily-9am')), { ai: AI });
+  assert.equal(layoutStepOf(plain, 'auto-prompt'), 'do');
+  assert.ok(!plain.some(s => s.key === 'decide'));
+});
+
+test('editorLayout shows the unanswered wait only where fieldShown did: a message trigger with the switch on', () => {
+  const mail = templateDraft(templateOf('draft-replies'));
+  const shownIn = d => editorLayout(d, { ai: AI }).filter(s => s.shown).some(s => s.fields.includes('auto-unanswered') || s.more.includes('auto-unanswered'));
+  assert.equal(shownIn({ ...mail, unanswered: false }), false);
+  assert.equal(shownIn({ ...mail, unanswered: true }), true);
+  assert.equal(layoutStepOf(editorLayout({ ...mail, unanswered: true }, { ai: AI }), 'auto-unanswered'), 'match');
+  assert.equal(shownIn({ ...templateDraft(templateOf('daily-9am')), unanswered: true }), false);
+});
+
+test('editorLayout puts profile, model, own hours, catch-up, relevance, patterns and meaning under More options', () => {
+  const more = d => editorLayout(d, { ai: AI }).flatMap(s => s.more);
+  const daily = more(templateDraft(templateOf('daily-9am')));
+  for (const id of ['auto-profile', 'auto-model', 'auto-catchup', 'auto-relevance-on']) assert.ok(daily.includes(id), id);
+  const budget = more(templateDraft(templateOf('budget-requests')));
+  for (const id of ['auto-profile', 'auto-model', 'auto-track-hours-own', 'auto-pattern-0-text', 'auto-meaning-on']) assert.ok(budget.includes(id), id);
+  const fields = editorLayout(templateDraft(templateOf('budget-requests')), { ai: AI }).flatMap(s => s.fields);
+  for (const id of ['auto-profile', 'auto-model', 'auto-track-hours-own', 'auto-pattern-0-text', 'auto-meaning-on']) assert.ok(!fields.includes(id), id);
+});
+
+test('problemStep finds the step of a problem through its target, its field id or its field\'s root', () => {
+  const layout = editorLayout(templateDraft(templateOf('budget-requests')), { ai: AI });
+  assert.equal(problemStep({ field: 'track.stages' }, layout), 'track');
+  assert.equal(problemStep({ field: 'track.stages' }, []), 'track');
+  assert.equal(problemStep({ field: 'track.stages', target: 'auto-track-stage-0-label' }, layout), 'track');
+  assert.equal(problemStep({ field: 'outcomes[1].addTask', target: 'auto-outcome-1-task' }, layout), 'outcomes');
+  assert.equal(problemStep({ field: 'prompt' }, layout), 'decide');
+  assert.equal(problemStep({ field: 'senders' }, layout), 'match');
+  assert.equal(problemStep({ field: 'name' }, layout), 'name');
+  assert.equal(problemStep({ field: 'nothing.here' }, layout), null);
+});
+
+test('fieldShown answers every template\'s fields as before editorLayout (snapshot)', () => {
+  const before = JSON.parse(readFileSync(new URL('./fixtures/editor-field-shown.json', import.meta.url), 'utf8'));
+  assert.deepEqual(Object.keys(before).sort(), [...WORKFLOW_TEMPLATES, ...TEMPLATES].map(t => t.id).sort());
+  assert.equal(Object.keys(before).length, 14);
+  for (const [id, answers] of Object.entries(before)) {
+    const draft = templateDraft(templateOf(id));
+    for (const [field, shown] of Object.entries(answers)) assert.equal(fieldShown(draft, field, {}), shown, `${id} ${field}`);
+  }
 });
