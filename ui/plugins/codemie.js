@@ -29,8 +29,11 @@ const failure = (code, message) => Object.assign(new Error(message), { code });
  */
 export function createCodemieBridge({ send, dialogs, now = () => Date.now() }) {
   // This window shows no dialog yet, so one Rust still has open is the last window's. Said before
-  // any call, or it could be a dialog of this one.
-  const started = send('frame_codemie_start', {}).catch(() => {});
+  // any call, or it could be a dialog of this one: when Rust refuses it (the data folder is being
+  // moved), the next call says it again first.
+  let started = null;
+  const start = () => (started ??= send('frame_codemie_start', {}).catch(e => { started = null; throw e; }));
+  start().catch(() => {});
   /** frame → {calls, cancelledAt, page}: `page` aborts when the page in the frame goes. */
   const frames = new WeakMap();
   const stateOf = rec => {
@@ -45,7 +48,7 @@ export function createCodemieBridge({ send, dialogs, now = () => Date.now() }) {
     frame.calls++;
     const { signal } = frame.page;
     try {
-      await started;
+      await start();
       let reply = await send('frame_codemie', { id: rec.id, op, args, onScreen });
       if (reply?.confirm && now() - frame.cancelledAt < AGAIN_MS) return await refuse(rec.id, reply);
       while (reply?.confirm) reply = await (signal.aborted ? refuse(rec.id, reply) : confirm(rec.id, reply.confirm, frame, signal));

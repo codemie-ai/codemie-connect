@@ -238,6 +238,11 @@ impl Codemie {
     }
 }
 
+/// Whether `op` changes something, so that it works only while the plugin's page is on screen.
+pub fn changes(op: &str) -> bool {
+    OPS.iter().any(|o| o.name == op && o.on_screen)
+}
+
 /// Runs `op` for plugin `id`, or asks the user first. `on_screen` is the window's own knowledge.
 pub async fn request(
     s: &Arc<Services>,
@@ -279,15 +284,13 @@ async fn run(s: &Arc<Services>, p: &Granted, op: &'static str, args: Value) -> R
         }
         "account.signOut" => {
             let NoArgs {} = arguments(op, args)?;
-            let Ok(session) = c.session() else {
-                // Again, in case an earlier sign-out couldn't delete the file.
-                c.sign_out()?;
+            let Some(account) = c.account_or_none_left()? else {
                 return Ok(Reply::Value(signed_out()));
             };
             let facts = json!({
                 "plugin": p.name,
-                "name": session.account.user.shown(),
-                "server": session.account.origin,
+                "name": account.user.shown(),
+                "server": account.origin,
             });
             c.ask(&p.id, "sign_out", facts, Then::SignOut)
         }

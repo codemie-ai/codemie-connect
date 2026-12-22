@@ -436,6 +436,39 @@ async fn a_sign_out_that_failed_can_be_tried_again() {
     assert!(!file.exists());
 }
 
+/// Signing out with nobody signed in deletes what an earlier try left. It asks nobody, so it must
+/// never end a sign-in that is saved at the same moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_sign_out_of_nobody_never_ends_a_sign_in_beside_it() {
+    let server = Server::codemie().await;
+    let env = Env::new();
+    env.plugin("codemie", all(), json!([]));
+    let s = env.services.clone();
+    for _ in 0..20 {
+        s.codemie.sign_out().unwrap();
+        let outs: Vec<_> = (0..6)
+            .map(|_| {
+                let s = s.clone();
+                tokio::spawn(async move {
+                    for _ in 0..20 {
+                        let _ = request(&s, "codemie", "account.signOut", json!({}), true).await;
+                    }
+                })
+            })
+            .collect();
+        let account = testing::account(&server, "mira");
+        let c = s.clone();
+        tokio::spawn(async move { c.codemie.save(account).unwrap() })
+            .await
+            .unwrap();
+        for out in outs {
+            out.await.unwrap();
+        }
+        assert!(s.codemie.session().is_ok());
+        assert!(s.paths.codemie_account().exists());
+    }
+}
+
 #[tokio::test]
 async fn a_sign_in_that_worked_is_not_said_to_have_failed() {
     let server = Server::start(|r| match r.path() {

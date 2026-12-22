@@ -359,7 +359,20 @@ impl Codemie {
 
     /// Forgets the account, in memory first.
     pub(super) fn sign_out(&self) -> Result<(), Fail> {
+        self.remove(&mut self.held())
+    }
+
+    /// The account in use. When there is none, its file is deleted again, in case an earlier
+    /// sign-out couldn't: under one lock, so that this never ends a sign-in saved just now.
+    pub(super) fn account_or_none_left(&self) -> Result<Option<Arc<Account>>, Fail> {
         let mut held = self.held();
+        if held.account.is_none() {
+            self.remove(&mut held)?;
+        }
+        Ok(held.account.clone())
+    }
+
+    fn remove(&self, held: &mut Held) -> Result<(), Fail> {
         held.change(None);
         crate::plugins::install::forget_codemie_account(&self.paths).map_err(|e| {
             log::warn!("[codemie] {}", e.message);

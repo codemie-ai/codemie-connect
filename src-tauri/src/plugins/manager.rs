@@ -459,7 +459,8 @@ impl PluginManager {
         }
     }
 
-    /// A page's `ctx.codemie.call`.
+    /// A page's `ctx.codemie.call`. One that changes something never waits for its plugin to load:
+    /// by then the page may be off screen, or its window gone.
     pub async fn codemie(
         &self,
         id: &str,
@@ -467,7 +468,9 @@ impl PluginManager {
         args: Value,
         on_screen: bool,
     ) -> Result<codemie::Reply, codemie::Fail> {
-        self.loading(id).await;
+        if !codemie::changes(op) {
+            self.loading(id).await;
+        }
         codemie::request(&self.services, id, op, args, on_screen).await
     }
 
@@ -1446,6 +1449,24 @@ pub(crate) mod tests {
             .await
             .expect("refused without waiting");
         assert_eq!(at_once.unwrap_err().code, "not_found");
+    }
+
+    /// What the window saw on screen, and the window itself, may be gone when a reload ends.
+    #[tokio::test]
+    async fn a_codemie_call_that_changes_something_never_waits_for_its_plugin() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let uses = json!({"uses": {"codemie": {"chat": true}}});
+        s.install("harbor", "1.0.0", uses, PING, true);
+        let sign_in = || {
+            s.manager
+                .codemie("harbor", "account.signIn", Value::Null, true)
+        };
+        let reload = s.manager.ask_reload();
+        let (refused, ()) = tokio::join!(sign_in(), reload);
+        assert_eq!(refused.unwrap_err().code, "not_found");
+        // Loaded by now, it asks; and nothing was left open before.
+        let asked = sign_in().await.unwrap();
+        assert!(matches!(asked, codemie::Reply::Confirm { .. }));
     }
 
     /// A synthetic plugin that uses most of `ctx` (store, settings, inbox, a widget, Claude,

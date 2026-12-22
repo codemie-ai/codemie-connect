@@ -217,9 +217,29 @@ test('the_bridge_says_that_the_window_started_before_any_call', async () => {
   const call = bridge.call(REC, 'account.get', {}, true);
   await settle();
   assert.equal(sent.length, 1, 'a dialog of this window can’t be taken for one of the last');
-  // Rust can't: the calls say so themselves.
-  started(failed('storage_unavailable'));
-  assert.equal(await call, 1);
+  started(failed('storage_unavailable', 'Your data folder isn’t open'));
+  await assert.rejects(call, { code: 'storage_unavailable' });
+});
+
+test('a_start_rust_refused_is_said_again_before_the_next_call', async () => {
+  // Connect was moving its data folder when the window was loaded again: Rust refuses everything,
+  // and still has the last window's dialog open.
+  let moving = true;
+  const sent = [];
+  const send = async op => {
+    sent.push(op);
+    if (moving) throw failed('busy', 'Connect is changing its data folder.');
+    return { value: 1 };
+  };
+  const bridge = createCodemieBridge({ send, dialogs: {} });
+  await settle();
+  await assert.rejects(bridge.call(REC, 'account.get', {}, true), { code: 'busy' });
+  assert.deepEqual(sent, ['frame_codemie_start', 'frame_codemie_start'], 'no call goes ahead of it');
+  // The move is over (or it failed): the dialog is closed first, once.
+  moving = false;
+  assert.deepEqual(await Promise.all([bridge.call(REC, 'x', {}, true), bridge.call(REC, 'y', {}, true)]), [1, 1]);
+  assert.equal(await bridge.call(REC, 'z', {}, true), 1);
+  assert.deepEqual(sent.slice(2), ['frame_codemie_start', 'frame_codemie', 'frame_codemie', 'frame_codemie']);
 });
 
 test('a_dialog_that_comes_after_cancel_is_answered_no', async () => {
