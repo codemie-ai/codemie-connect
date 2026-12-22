@@ -149,6 +149,67 @@ export function onModalClose(fn) {
 export const COMMIT_GUARD_MS = 400;
 
 /**
+ * Wires a dialog built by `openModal` or a sibling: close buttons, Escape, backdrop, `beforeClose`
+ * (sync or async; `false` vetoes), close cleanup and submit. While a submit is pending every
+ * `commitSelector` button is disabled and further submits are ignored. `validate: false` skips
+ * `checkValidity`. `dialog.beforeClose` set later is honoured too.
+ */
+export function wireDialog(dialog, { onSubmit, onClose, beforeClose, validate = true, guard = false, commitSelector = '[type=submit]' }) {
+  const requestClose = async () => {
+    const veto = beforeClose || dialog.beforeClose;
+    if (!veto || (await veto()) !== false) dialog.close();
+  };
+  dialog.querySelectorAll('[data-modal-close]').forEach(b => { b.onclick = () => requestClose().catch(err => toast(err.message || String(err), 'error')); });
+  dialog.addEventListener('cancel', ev => {
+    ev.preventDefault();
+    requestClose().catch(err => toast(err.message || String(err), 'error'));
+  });
+  dialog.addEventListener('mousedown', ev => {
+    if (ev.target === dialog) requestClose().catch(() => {});
+  });
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    onClose?.();
+    closeHook?.();
+  }, { once: true });
+  const form = dialog.querySelector('form');
+  dialog.arm = () => { dialog.armedAt = performance.now(); };
+  dialog.arm();
+  if (guard) {
+    dialog.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' && ev.repeat) ev.preventDefault();
+    }, true);
+  }
+  let pending = false;
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    if (pending) return;
+    if (guard && performance.now() - dialog.armedAt < COMMIT_GUARD_MS) return;
+    if (!onSubmit) return dialog.close();
+    const invalid = validate && [...form.elements].find(el => el.willValidate && !el.checkValidity());
+    const error = dialog.querySelector('.ws-modal-error');
+    if (invalid) {
+      error.textContent = invalid.validationMessage;
+      invalid.focus();
+      return;
+    }
+    const buttons = [...form.querySelectorAll(commitSelector)];
+    pending = true;
+    buttons.forEach(b => { b.disabled = true; });
+    error.textContent = '';
+    try {
+      const result = await onSubmit(new FormData(form), dialog);
+      if (result !== false && dialog.open) dialog.close();
+    } catch (err) {
+      error.textContent = err?.message || String(err);
+    } finally {
+      pending = false;
+      buttons.forEach(b => { b.disabled = false; });
+    }
+  };
+}
+
+/**
  * CodeMie dialog: 50% scrim, 8px panel, 16px semibold title, close button, right-aligned
  * footer. `onSubmit(formData, dialog)` may return false to keep the dialog open; thrown errors
  * render inline. `beforeClose()` may veto closing (unsaved edits).
@@ -169,54 +230,7 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
     <div class="ws-modal-error" role="alert"></div>
     ${submit || cancel ? `<footer class="ws-modal-footer">${footerExtra}<span class="ws-spacer"></span>${cancel ? `<button type="button" class="ws-btn ws-btn-secondary" data-modal-close>${e(cancel)}</button>` : ''}${submit ? `<button type="submit" class="ws-btn ws-btn-${variant}">${e(submit)}</button>` : ''}</footer>` : ''}
   </form>`;
-  const requestClose = async () => {
-    if (!dialog.beforeClose || (await dialog.beforeClose()) !== false) dialog.close();
-  };
-  dialog.querySelectorAll('[data-modal-close]').forEach(b => { b.onclick = () => requestClose().catch(err => toast(err.message || String(err), 'error')); });
-  dialog.addEventListener('cancel', ev => {
-    ev.preventDefault();
-    requestClose().catch(err => toast(err.message || String(err), 'error'));
-  });
-  dialog.addEventListener('mousedown', ev => {
-    if (ev.target === dialog) requestClose().catch(() => {});
-  });
-  dialog.addEventListener('close', () => {
-    dialog.remove();
-    restore?.focus?.({ preventScroll: true });
-    onClose?.();
-    closeHook?.();
-  }, { once: true });
-  const form = dialog.querySelector('form');
-  dialog.arm = () => { dialog.armedAt = performance.now(); };
-  dialog.arm();
-  if (guard) {
-    dialog.addEventListener('keydown', ev => {
-      if (ev.key === 'Enter' && ev.repeat) ev.preventDefault();
-    }, true);
-  }
-  form.onsubmit = async ev => {
-    ev.preventDefault();
-    if (guard && performance.now() - dialog.armedAt < COMMIT_GUARD_MS) return;
-    if (!onSubmit) return dialog.close();
-    const invalid = [...form.elements].find(el => el.willValidate && !el.checkValidity());
-    const error = dialog.querySelector('.ws-modal-error');
-    if (invalid) {
-      error.textContent = invalid.validationMessage;
-      invalid.focus();
-      return;
-    }
-    const submitter = ev.submitter || form.querySelector('[type=submit]');
-    if (submitter) submitter.disabled = true;
-    error.textContent = '';
-    try {
-      const result = await onSubmit(new FormData(form), dialog);
-      if (result !== false && dialog.open) dialog.close();
-    } catch (err) {
-      error.textContent = err?.message || String(err);
-    } finally {
-      if (submitter) submitter.disabled = false;
-    }
-  };
+  wireDialog(dialog, { onSubmit, onClose: () => { restore?.focus?.({ preventScroll: true }); onClose?.(); }, guard });
   document.body.append(dialog);
   dialog.showModal();
   const first = dialog.querySelector('.ws-modal-body input:not([type=hidden]):not([type=checkbox]), .ws-modal-body textarea, .ws-modal-body select');
