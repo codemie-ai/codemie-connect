@@ -37,8 +37,9 @@ export function visibleMessages(s, { archived = false, snoozed = false, waiting 
       const d = r.data;
       // The last row of a tracked item stays whoever wrote it: its stage, not who spoke last, decides the lane.
       const last = !!d.trackedItemId && !d.trackedHidden && lastRows.get(d.trackedItemId) === r;
-      // A done item's last row leaves the lanes (Done, when archived, still lists it).
-      if (last && d.trackedKind === 'done' && !archived) return false;
+      // A done item's last row leaves the lanes (Done, when archived, still lists it), unless it is
+      // flagged "Set without your approval": that stays, so its reader's Clear can be reached.
+      if (last && d.trackedKind === 'done' && d.trackedFlag !== 'unapproved' && !archived) return false;
       return !d.deleted
         && (last || !d.isMine)
         && (archived ? d.lifecycle === 'archived' : d.lifecycle !== 'archived' && (!d.threadAnswered || last || (waiting && d.lane === 'waiting')))

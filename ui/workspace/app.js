@@ -6,7 +6,7 @@ import { updateItems, decisionCount, laterUntil, newerApp, updatesSignature } fr
 import { icon } from './icons.js';
 import { badge, button, toast, openModal, confirmModal, onModalClose, field, textInput, textArea, select, checkbox, controlSelector, soleMatch } from './ui.js';
 import { calendarWindow, calendarCoverage, calendarIds, calendarCatalog, calendarColors } from './calendar-model.js';
-import { active, decisions, connectionState, records, LANES, messageTitle, collapseChats, messageKey, conversation, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryJob, summaryFor } from './selectors.js';
+import { active, decisions, connectionState, records, LANES, messageTitle, messageKey, conversation, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryJob, summaryFor } from './selectors.js';
 import { isChannelPost } from './twin-model.js';
 import { askCommitment, askCommitmentId } from './summary-state.js';
 import { dayKey, dateFromKey, lastFolder, zonedParts } from './format.js';
@@ -16,7 +16,7 @@ import { GRID, todayOf } from './today-grid.js';
 import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './dock-model.js';
 import { attachDock, markTabOverflow } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
-import { inbox, trackedMove, trackedFlagClear, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread } from './view-inbox.js';
+import { inbox, trackedMove, trackedFlagClear, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread, keepSelection, openMessageState } from './view-inbox.js';
 import { createMessageTexts, frameHtml, textKey } from './message-text.js';
 import { fillMailFrames, refitMailFrames } from './mail-frame.js';
 import {
@@ -741,12 +741,7 @@ document.addEventListener('keydown', ev => {
 });
 
 function ensureSelection(s) {
-  if (state.lane === 'decisions') return;
-  const items = collapseChats(filteredMessages(s, state).filter(m => m.data.lane === state.lane)).items;
-  // Follow the conversation when a chat's newest message changes under the selection.
-  const pick = items.find(m => m.id === state.selectedMessage) || items.find(m => messageKey(m) === state.selectedKey) || items[0];
-  state.selectedMessage = pick?.id || null;
-  state.selectedKey = pick ? messageKey(pick) : null;
+  keepSelection(s, state);
 }
 
 // ---------------------------------------------------------------- navigation
@@ -2588,14 +2583,7 @@ async function handle(action, el, ev) {
     case 'message-done': return markDone({ mutate, toast }, [id]);
     case 'open-message': {
       const m = getRecord('message', id);
-      if (m) {
-        state.lane = m.data.lane || 'reply';
-        state.tracked = false;
-        state.channel = 'all';
-        state.search = '';
-        state.selectedMessage = id;
-        state.selectedKey = messageKey(m);
-      }
+      if (m) Object.assign(state, openMessageState(m));
       return route('inbox');
     }
     case 'inbox-more': state.inboxLimit += 200; return render();

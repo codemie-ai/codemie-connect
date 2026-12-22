@@ -5,7 +5,7 @@ import { normalizeDock } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import { icon, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, badge, button, emptyState, segmented, checkbox, select, textArea } from './ui.js';
-import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable, trackedItems, trackedBadgeText, trackedStages, keptByText } from './selectors.js';
+import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, messageKey, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable, trackedItems, trackedBadgeText, trackedStages, keptByText } from './selectors.js';
 import { formatDateTime, relativeAge } from './format.js';
 import { deadlineChip, flagChip, listTitle } from './view-today.js';
 import { decisionCount } from './updates-model.js';
@@ -46,6 +46,23 @@ export function filteredMessages(s, state) {
   return all.filter(m => (state.channel === 'all' || (m.data.channel === 'chat' ? 'chat' : 'mail') === state.channel)
     && (!q || [m.data.title, messageText(m.data), m.data.from, m.data.fromAddress].some(v => String(v || '').toLowerCase().includes(q))));
 }
+
+/** Keeps the Inbox selection on a row the list shows (the Tracked filter's rows when it is on,
+ *  else the lane's), else its first row; follows a chat's conversation when its newest message
+ *  changes under the selection. */
+export function keepSelection(s, state) {
+  if (state.lane === 'decisions' && !state.tracked) return;
+  const items = state.tracked
+    ? trackedItems(s, state).flatMap(g => g.items.map(i => i.row))
+    : collapseChats(filteredMessages(s, state).filter(m => m.data.lane === state.lane)).items;
+  const pick = items.find(m => m.id === state.selectedMessage) || items.find(m => messageKey(m) === state.selectedKey) || items[0];
+  state.selectedMessage = pick?.id || null;
+  state.selectedKey = pick ? messageKey(pick) : null;
+}
+
+/** The Inbox state that opens message `m` from elsewhere (Today, a flow, a report): its lane,
+ *  every filter off, the message selected. */
+export const openMessageState = m => ({ lane: m.data.lane || 'reply', tracked: false, channel: 'all', search: '', selectedMessage: m.id, selectedKey: messageKey(m) });
 
 /** The tab's messages under the current filters, one entry per message (chats not collapsed). */
 export function laneMessages(s, state, lane) {

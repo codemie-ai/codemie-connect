@@ -3,8 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { trackedBadgeText } from '../workspace/selectors.js';
-import { inboxSections, trackedFlagClear } from '../workspace/view-inbox.js';
+import { trackedBadgeText, visibleMessages } from '../workspace/selectors.js';
+import { inboxSections, trackedFlagClear, keepSelection, openMessageState } from '../workspace/view-inbox.js';
 import { today } from '../workspace/view-today.js';
 import { REBASE_SAFE } from '../workspace/store.js';
 import { buildSnapshot } from './fixtures/workspace-fixture.mjs';
@@ -69,4 +69,38 @@ test('flag clear goes through mutate as tracked_flag_clear', async () => {
   await trackedFlagClear((op, data) => calls.push([op, data]), { item: 'mail:conv-1' });
   assert.deepEqual(calls, [['tracked_flag_clear', { itemId: 'mail:conv-1' }]]);
   assert.ok(REBASE_SAFE.has('tracked_flag_clear'));
+});
+
+// A flagged done item stays listed until the clear: its row is in its lane and selectable, so
+// its reader (with Clear) opens. A done item without the flag still leaves the lanes.
+test('a flagged done item stays visible and selectable; an unflagged one leaves the lanes', () => {
+  const s = flagSnapshot({ trackedFlag: 'unapproved' });
+  assert.deepEqual(visibleMessages(s).map(m => m.id), ['m1']);
+  assert.deepEqual(visibleMessages(flagSnapshot()).map(m => m.id), []);
+  // The Tracked filter keeps the clicked row selected, whatever lane was current.
+  const st = ctx({ tracked: true, lane: 'reply', selectedMessage: 'm1' }).state;
+  keepSelection(s, st);
+  assert.equal(st.selectedMessage, 'm1');
+  assert.match(inboxSections(s, { ...ctx(), state: st })['inbox-reader'], /data-action="tracked-flag-clear"[^>]*data-item="mail:conv-1"/);
+});
+
+test('opening a flagged item from Today selects it in the Inbox and its reader shows Clear', async () => {
+  const s = flagSnapshot({ trackedFlag: 'unapproved' });
+  const home = today(s, ctx());
+  assert.match(home, /1 set without your approval/);
+  const id = home.match(/data-action="open-message" data-id="([^"]+)"[^]*?ws-tracked-flag/)[1];
+  const st = { ...ctx({ lane: 'reply' }).state, ...openMessageState(s.records.find(r => r.id === id)) };
+  keepSelection(s, st);
+  assert.equal(st.selectedMessage, id);
+  const reader = inboxSections(s, { ...ctx(), state: st })['inbox-reader'];
+  assert.match(reader, CHIP);
+  const item = reader.match(/data-action="tracked-flag-clear"[^>]*data-item="([^"]+)"/)[1];
+  const calls = [];
+  await trackedFlagClear((op, data) => calls.push([op, data]), { item });
+  assert.deepEqual(calls, [['tracked_flag_clear', { itemId: 'mail:conv-1' }]]);
+  // Once cleared, the done item leaves the lanes as any done item does.
+  const cleared = flagSnapshot();
+  const after = { ...st };
+  keepSelection(cleared, after);
+  assert.equal(after.selectedMessage, null);
 });

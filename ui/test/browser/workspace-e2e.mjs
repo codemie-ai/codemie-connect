@@ -3524,7 +3524,7 @@ for (const theme of ['dark', 'light']) {
       assert(await page.locator('[data-action="automation-new"]').count() === 1, 'New workflow offered twice on the empty Workflows list');
       await noOverflow(page, 'empty list');
       await shot(page, `${tag}-automations-empty`);
-      assert(await page.locator('.ws-auto2-template').count() === 7, 'seven templates');
+      assert(await page.locator('.ws-auto2-template').count() === 10, 'ten templates');
       await page.locator('[data-action="automation-template"][data-id="daily-9am"]').scrollIntoViewIfNeeded();
       await noOverflow(page, 'templates');
       await shot(page, `${tag}-automations-templates`);
