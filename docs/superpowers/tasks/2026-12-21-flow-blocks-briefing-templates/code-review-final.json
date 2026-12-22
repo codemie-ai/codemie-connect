@@ -1,0 +1,1010 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved over CR-001 (fixed, evidence was missing) and accepted the additive breaking-change flag (optional taskId; existing fixtures unchanged)"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "Full roster ran; diff oversized (7624 lines), so confidence low. 21 findings, 9 blocking, 2 decision_needed."
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User (low-confidence and breaking-change escalation): CR-002 only an approval since the item last reopened counts; CR-009 accept the generated flow-templates.js with its drift test (amend the spec); fix all 9 blocking and keep old behaviour (CR-006 legacy done items keep their retention clock; a briefing without a signed-in account still runs its non-Microsoft sections)."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "request-changes",
+      "source": "stand-in",
+      "rationale": "Check round: CR-002..CR-008 resolved; CR-001 unresolved only for missing evidence logs (now regenerated: no subject over 100 chars, 273078cf replaced by 735bb756). risk_flags breaking-change, public-api. fixup_critical_hits: none"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved over CR-001 (fixed, evidence was missing) and accepted the additive breaking-change flag (optional taskId; existing fixtures unchanged)"
+    }
+  ],
+  "reviewed_head": "46ebae0c4e3e375f73ec9864eeaff5d0cc6da299",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "7 of 8 fix-set findings resolved on current source or the recorded CR-002 decision; CR-001 stays unresolved only because its two mapped evidence logs are missing (the mapped commands report exit 0 at HEAD and the reworded header is compliant), so regenerating them should clear it. CR-009 was waived (accepted) and is not graded; the fixer's signed-out briefing change (filed under the user's CR-006 note) skips flow sections when signed out, as assumed, and adds only an optional taskId field.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "breaking-change",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 6,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 2
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "evidence",
+      "severity": "major",
+      "triage": "patch",
+      "file": "commit 273078cf",
+      "title": "Commit header exceeds commitlint 100 chars",
+      "problem": "git-workflow.md R1 requires a Conventional Commit that passes commitlint.config.cjs, which extends @commitlint/config-conventional (header-max-length 100). The header of 273078cf ('feat(automations): four flow templates from one JSON file, SLA watchdog off the list, briefing section linking') is 110 characters.",
+      "impact": "If this header becomes the PR title or the squash subject, pr-title-lint.yml rejects it and the PR cannot merge into main.",
+      "recommendation": "Shorten the header of 273078cf to 100 characters or fewer (move the SLA watchdog and section-linking clauses into the body), or make sure the PR title and squash subject is a compliant subject of its own.",
+      "status": "wont-fix",
+      "check_notes": "Mapped commands exit 0 at HEAD 70f85ffe and 735bb756's header is 86 chars, but both mapped artifacts (verify/1-headers.local.log, verify/2-reworded.local.log) are missing; evidence unverifiable",
+      "fix": {
+        "change": "273078cf was already reworded on the branch (now 735bb756, under 100 chars); the run's ten headers are all <=100 chars",
+        "test": "n/a (git log header-length check, see fix evidence)"
+      },
+      "evidence": {
+        "artifacts": [
+          {
+            "path": "/Users/Nikita_Levyankov/repos/codemie-ai/codemie-connect/.claude/worktrees/workflow-outcomes/docs/superpowers/tasks/2026-12-21-flow-blocks-briefing-templates/verify/1-headers.local.log"
+          },
+          {
+            "path": "/Users/Nikita_Levyankov/repos/codemie-ai/codemie-connect/.claude/worktrees/workflow-outcomes/docs/superpowers/tasks/2026-12-21-flow-blocks-briefing-templates/verify/2-reworded.local.log"
+          }
+        ],
+        "commands": [
+          {
+            "command": "git log --format=%s -10 > subjects.txt && awk 'length > 100 { print \"too long: \" $0; bad = 1 } END { exit bad }' subjects.txt",
+            "exit_code": 0,
+            "head": "70f85ffe6155203a81dd56cf577443822a493e68"
+          },
+          {
+            "command": "! git merge-base --is-ancestor 273078cf HEAD",
+            "exit_code": 0,
+            "head": "70f85ffe6155203a81dd56cf577443822a493e68"
+          }
+        ]
+      },
+      "disposition": {
+        "rationale": "Already fixed: 273078cf was reworded to 735bb756 (86-char subject); no branch subject exceeds 100 chars. Evidence logs regenerated in verify/1-headers.local.log and verify/2-reworded.local.log.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/automations/approval.rs",
+      "line": 86,
+      "title": "Earliest approval hides later unapproved sets",
+      "problem": "ApprovalIndex::from_records keeps the minimum reply_sent_at over every approves-request run the (flow, conversation) has ever had (`*slot = (*slot).min(at)`), and unapproved() treats any approval at or before doneAt as covering the done. In a long-lived mail thread or channel, an item that was approved and set, then reopened by a new request (apply_messages clears done_at), and later set by a closing reply without approval, compares the new doneAt against the old approval and is not flagged. The spec's wording ('no approved-sent run of one before doneAt') reads literally as the current code; story AC21 says an item set without the user's approval is flagged.",
+      "impact": "The control that a budget request is never set without the user's approval goes silent for every later request in a conversation that once had an approved send: no red chip in Tracked, Today or the briefing, and the item is hidden and deleted after 7 days as usual. The path is live: tracked.rs:478-481 reopens and re-dones items on new messages.",
+      "recommendation": "Product owner decides which approval counts for a done: any approved send ever in the conversation (current code, the spec's literal wording), or only one sent since the item last opened (for example reply_sent_at >= the item's needs-us or reopen time). If the latter, store the approvals per item cycle rather than the minimum over all runs.",
+      "status": "decided",
+      "check_notes": "Decision recorded (approval only since the item last needed the user); approval.rs:76-86 checks approvals in [needsUsSince|openedAt, doneAt]; test approve_set_reopen_set_flags_the_second_done",
+      "fix": {
+        "change": "ApprovalIndex keeps every approves-request send per conversation; unapproved counts only one between the item's needsUsSince (else openedAt) and its done",
+        "test": "approval::tests::approve_set_reopen_set_flags_the_second_done"
+      },
+      "decision": {
+        "outcome": "Only an approved send since the item last started needing the user counts for a done; a reopened request set again without a new approval is flagged.",
+        "rationale": "The user chose option b so the 'never set without your approval' control holds for every request in a long-lived conversation, not only the first."
+      },
+      "disposition": {
+        "rationale": "User decision: only an approved send since the item last started needing the user counts for a done. Store approvals per item cycle (for example reply_sent_at >= the item's needs-us or reopen time); a reopened request set without a new approval gets the flag. Add a test for approve-set-reopen-set.",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/briefing.rs",
+      "line": 476,
+      "title": "Briefing task lines carry no link",
+      "problem": "Spec item 4 requires every section line to be linked to its conversation or task. item_line renders Item::Task with plain(...) and no href, and an Item::Kept post gets a link only when its Inbox row exists (href from the row), so a kept channel post that never synced to the Inbox is unlinked.",
+      "impact": "The Tasks due section and some kept posts in every briefing cannot be opened from the briefing; a required spec behaviour is partially missing.",
+      "recommendation": "Give Item::Task lines an href to the task (as Item::Tracked and Item::Message use linked()), and give a kept post with no Inbox row a link to its conversation from the stored conversationKey, so every item line is linked as spec item 4 requires.",
+      "status": "resolved",
+      "check_notes": "briefing.rs: Item::Task carries its conversation link from Inbox rows, else Inline.taskId (task-open-today button in both renderers); kept posts without a row fall back to rows.link(key)",
+      "fix": {
+        "change": "briefing.rs: task lines and kept posts with no Inbox row link to their conversation; a task with no conversation carries Inline.taskId (not an href, so link indexes hold), rendered as a task-open-today button in view-automations.js and view-reports.js; new fixture automation-run-briefing.json",
+        "test": "briefing::tests::task_and_unsynced_kept_lines_link_to_their_conversation; run::tests::briefing_without_chats_makes_no_claude_call; automations.test.mjs and view-reports.test.mjs 'task line with no conversation'"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 26,
+      "title": "Describe drops the Budget request check set",
+      "problem": "Story AC20 and spec AC4/item 9 require Describe to produce the same shapes as the templates, checks included. flow_templates() deserializes only each template's `automation` key, while the 'Budget request fields' check set sits in the template's top-level `checkSet` (ui/workspace/flow-templates.json:6). lay_over therefore never lays it, and the automation-build branch in automations-controller.js:384-398 does not save or attach it either; only template open does (automations-controller.js:1151-1152). The test base_template_lays_stages_checks_sections_ticks_move_to covers library checks only on a synthetic template.",
+      "impact": "A Budget requests flow made with Describe has no saved check set: it never checks code format, amount, period, owner or owner approval, so AC21's check behaviour is missing on that path.",
+      "recommendation": "Read each template's top-level checkSet in flow_templates() (or move it under automation) and lay it in lay_over, or have the automation-build branch in automations-controller.js save it with check_set_save reuseByName and attach it as the template-open path does (automations-controller.js:1151-1152), so a Budget requests flow made with Describe runs its check set.",
+      "status": "resolved",
+      "check_notes": "automations-controller.js:399-405 saves base.checkSet via check_set_save reuseByName and attaches it once; baseTemplate field matches describe response",
+      "fix": {
+        "change": "automations-controller.js: Describe over a base template with a checkSet saves it with check_set_save reuseByName and attaches it once",
+        "test": "automations-controller.test.mjs build_over_budget_requests_saves_and_attaches_the_templates_check_set"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 338,
+      "title": "Describe over Morning briefing fails on reads",
+      "problem": "lay_over lays the morning-briefing template's sections but takes a.read wholesale from the builder (`..built.read`). validate_briefing (rules.rs:1342-1373) rejects any calendar, needsReply, waiting, tasksDue, twinActivity or similar read on a briefing flow. Nothing clears the builder's non-section reads when the result carries a briefing, and the only morning-briefing Describe test (describe.rs:1708) passes an empty read.",
+      "impact": "A description of a morning briefing that leads the builder to tick a read (calendar today, needs reply, tasks due) fails with 'A briefing reads only through its sections', so Describe cannot produce the Morning briefing shape AC4 asks for. Reachability unconfirmed: whether the builder sets these reads for such a description was not established.",
+      "recommendation": "When the laid flow has a briefing, clear the non-section reads the builder wrote (keep read.chats and read.channels, the Group chats parameters) before validation, and add a Describe test over morning-briefing whose builder output sets a read such as calendarToday or needsReply.",
+      "status": "resolved",
+      "check_notes": "describe.rs lay_over keeps only chats, channels, chatsDays when the flow has a briefing; test validates the morning-briefing result",
+      "fix": {
+        "change": "describe.rs lay_over: a flow with a briefing keeps only read.chats, channels and chatsDays of the builder's reads",
+        "test": "describe::tests::describe_over_morning_briefing_keeps_only_section_reads"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 653,
+      "title": "Flow save restarts legacy done retention",
+      "problem": "reconcile_for_flow sets done_at = now on every unchanged item whose shown stage is done and has no done_at. `was` is computed under the new track, so the branch cannot tell a stage the edit turned into done from a legacy done item stored before doneAt existed: every legacy done item of the flow gets done_at = now on any save.",
+      "impact": "After any save of a tracked flow, its legacy done items restart their 7-day retention (done_since) and reappear for up to 7 more days; for a flow with an approves-request outcome, a flag the user already cleared (flagClearedAt < new doneAt) shows again. Path is live: every flow save runs reconcile_for_flow. This breaks AC7 (old records behave as before).",
+      "recommendation": "Set done_at = now in reconcile_for_flow only when the edit actually turned the item's stage into a done stage (compare the stage kind under the old track with the new one); leave items that were already done before the edit with done_at None, so done_since keeps falling back to stage_since.",
+      "status": "resolved",
+      "check_notes": "reconcile_for_flow takes the pre-save Track (engine.rs reads previous record before save) and skips doneAt for items already done under it; test reconcile_keeps_legacy_done_without_done_at",
+      "fix": {
+        "change": "reconcile_for_flow takes the saved flow's Track and sets doneAt only when the item was not done under it; a signed-out briefing now runs, writes Tasks due and ends with a 'Not shown' line naming the skipped sections",
+        "test": "tracked::tests::reconcile_keeps_legacy_done_without_done_at; run::tests::briefing_signed_out_delivers_sections_without_an_account"
+      },
+      "disposition": {
+        "rationale": "User decision: keep old behaviour. reconcile_for_flow sets done_at only when the edit actually turned the item's stage into done (compare the stage kind under the old and new track); legacy done items keep done_at None so retention keeps falling back to stage_since. Also: a briefing without a signed-in Microsoft account must still run and deliver its sections that need no Connection (Tasks due, flow sections from stored records), and say which sections were skipped, instead of failing. Add tests.",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/twin/digest.rs",
+      "line": 1949,
+      "title": "No test pins replySentAt before dispatch",
+      "problem": "The move relies on replySentAt being taken before the approved reply is sent (dispatch_started_at at digest.rs:1949, stamped at :2080), because tracked.rs apply_messages moves only an own message with m.at >= replySentAt. The only stamp test (approved_send_stamps_reply_sent_at) pins one clock value across the whole resolve, and the engine move tests write replySentAt by hand via put_approved_run, so a stamp taken after the send would pass every test.",
+      "impact": "A regression that moves the stamp to resolve time would date it after Graph's sent time: the approved reply would follow onMyReply, a Budget request would never reach 'waiting-operator', and the next own message would take the move instead, with all tests green. Consumer: engine.rs track_round via ApprovalIndex::move_to.",
+      "recommendation": "In digest.rs approved_send_stamps_reply_sent_at, advance the pinned clock during the Graph POST (re-pin inside the fake's answer) and assert replySentAt is no later than the sent message's time; or add an end-to-end test that resolves approve_send on a run whose outcome has moveTo, syncs the sent reply back, and asserts the moveTo stage.",
+      "status": "resolved",
+      "check_notes": "digest.rs test re-pins clock to 6000 inside the Graph POST hook and asserts replySentAt stays 5000 (pre-send)",
+      "fix": {
+        "change": "approved_send_stamps_reply_sent_at moves the clock forward during the Graph POST and asserts replySentAt is the pre-send time (checked red against a stamp taken after the send)",
+        "test": "twin::digest::tests::approved_send_stamps_reply_sent_at"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/test/changes.test.mjs",
+      "title": "Flag-clear delta never applied via applyChanges",
+      "problem": "The new changes-tracked-flag.json contract fixture is never run through the window's applyChanges (ui/workspace/changes.js). tracked-badge.test.mjs reads only the Rust-produced before and after rows, and changes.test.mjs applies changes-since.json and changes-tracked-move.json but not this one; changes-tracked-move.json only changes a value and drops no key.",
+      "impact": "If applyChanges merged a re-sent record's data instead of replacing it, the red 'Set without your approval' chip would stay in the Inbox and Today after the user clicks Clear until a full snapshot reload, and no test would catch it. Consumer: store.js after the tracked-flag-clear action (app.js).",
+      "recommendation": "In ui/test/changes.test.mjs, apply changes-tracked-flag.json through applyChanges as is done for changes-tracked-move.json, assert the result equals its after rows, and assert m3 no longer carries trackedFlag.",
+      "status": "resolved",
+      "check_notes": "changes.test.mjs applies changes-tracked-flag.json via applyChanges, asserts after rows and that m3 loses trackedFlag",
+      "fix": {
+        "change": "changes.test.mjs applies changes-tracked-flag.json through applyChanges and asserts m3 loses trackedFlag",
+        "test": "changes.test.mjs applyChanges drops a cleared flag from the re-sent rows"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "ui/workspace/view-automations.js",
+      "line": 10,
+      "title": "Templates imported from a generated second copy",
+      "problem": "Spec item 9 asks for one template source: the four bodies in one JSON file that the JS imports and describe.rs reads with include_str!. describe.rs reads flow-templates.json, but the JS imports a generated second copy, ui/workspace/flow-templates.js (view-automations.js:10), because WKWebView cannot import JSON modules; a parity test keeps the two in step. This is an implementer's accepted limitation against a spec requirement.",
+      "impact": "Two template files exist where the spec required one; an edit to the JSON that skips regenerating the JS ships different templates to the editor and to Describe until the parity test runs.",
+      "recommendation": "Product owner or spec owner decides: accept the generated ui/workspace/flow-templates.js kept in step by the parity test (and amend spec item 9), or require one file the JS loads at run time (for example fetched or inlined by the build).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "User decision: accept the generated ui/workspace/flow-templates.js, kept identical to flow-templates.json by the drift test, because macOS 10.15 WKWebView cannot import JSON modules. Spec item 9 is amended to say so.",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/approval.rs",
+      "line": 54,
+      "title": "Approved-sent fallback time postdates the reply",
+      "problem": "When a run has no replySentAt, from_records falls back to the approved_sent twin_activity's createdAt, which is written after the send (digest.rs:2079-2096). The approved reply's Graph time is then earlier than the fallback, so apply_messages skips it for the move. Same root cause as CR-020.",
+      "impact": "Narrow trigger: only when the stamp write fails (CR-020) or for a pre-upgrade approved run whose outcome later gains moveTo; the next own message, not the approved reply, takes the moveTo stage.",
+      "recommendation": "Fall back to the activity's earliest sent-message time, or skip the move when only the activity createdAt is known.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/approval.rs",
+      "line": 104,
+      "title": "Unreadable flow records drop approval facts",
+      "problem": "ApprovalIndex::load (and briefing.rs FlowData::load) drop any automation record that fails to deserialize via filter_map(... .ok()?), for example a flow saved by a newer build with an unknown BriefRead value (SectionSource is untagged).",
+      "impact": "Narrow trigger (a downgrade or a newer record shape): that flow reads as 'A flow is off' in briefings and its approvals stop counting; the drop is silent with no log line.",
+      "recommendation": "Log a warning naming the flow id when a record fails to parse, and consider an unknown-variant fallback for BriefRead.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/approval.rs",
+      "line": 137,
+      "title": "Move map ignores which flow ran",
+      "problem": "ApprovalIndex::move_to collects into a map keyed by conversation key only, dropping the flow id from the (flow, key) key, and apply_messages looks it up by item.conversation_key without checking item.automation_id.",
+      "impact": "Narrow trigger: two tracking flows both with moveTo outcomes whose latest runs hit the same conversation; HashMap collect keeps one at random, so the tracked item's own move can be lost or another flow's stage id applied when it exists in this flow's track.",
+      "recommendation": "Key MoveTo by (automationId, conversationKey) and look it up with item.automation_id in apply_messages.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/briefing.rs",
+      "line": 291,
+      "title": "Cut line counts rows before dedupe",
+      "problem": "stream() reports Cut::Newest(shown) with shown = rows.len() taken before the 7-day floor filter and before compose drops items already placed in an earlier section; the Tasks cut (Cut::First, briefing.rs:366) has the same issue. When both the read cap and the 7-day cap apply, only the read cut is reported.",
+      "impact": "Narrow trigger (a capped read whose rows are also floored or deduped): the line says 'Showing the newest 25.' over fewer lines; wrong count only, no item is lost.",
+      "recommendation": "Compute the cut count from the items finally placed, after the floor filter and dedupe.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/briefing.rs",
+      "line": 509,
+      "title": "Section titles rendered without one_line",
+      "problem": "validate_briefing checks section titles only for length and NUL, and render uses s.title as the heading text via plain() without one_line, while item text goes through one_line.",
+      "impact": "Narrow trigger: a title containing newlines or markdown characters (the user's own input) breaks the heading in summaryMarkdown, the report and the notification body. Reachability unconfirmed for the editor input.",
+      "recommendation": "Pass the title through one_line in render, or reject control characters in validate_briefing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 201,
+      "title": "Off flow keeps flagged items forever",
+      "problem": "delete_old_done skips an item while unapproved(...) is true, and unapproved does not check flow.enabled; current_stage_flagged hides every item of an off flow, so the Inbox and Today show no chip or Clear button.",
+      "impact": "Narrow trigger (a flow switched off while it has flagged done items): those records stay in the store indefinitely; workaround: switch the flow back on and clear the flags.",
+      "recommendation": "Skip the unapproved check (allow deletion) when the flow is off: `if f.enabled && unapproved(...) { continue; }`.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "evidence",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "title": "Process step: 2,000-run measurement unrecorded",
+      "problem": "The plan asks to measure the once-per-round approval index on a profile with about 2,000 runs; the diff adds measure_tracking_pass_2000_runs as an #[ignore] test that only prints the time.",
+      "impact": "No behaviour consequence today; the performance claim is unverified until someone runs it.",
+      "recommendation": "Who runs measure_tracking_pass_2000_runs by hand, and where is the measured time recorded before handoff?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/rules.rs",
+      "line": 1295,
+      "title": "Briefing accepts settings it never acts on",
+      "problem": "validate_briefing rejects other reads but not outcomes, track, relevance, deliver.postTarget, draftReply or createTasks, and run_briefing returns before all of those paths.",
+      "impact": "Narrow trigger: a briefing saved with any of them (for example via Describe over morning-briefing producing outcomes) is accepted and silently never acts on that configuration.",
+      "recommendation": "Reject (or clear) outcomes, track, relevance and the reply/post/task delivery options on a briefing flow in validate_briefing, naming the field.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 465,
+      "title": "Clock skew can skip the approved-reply move",
+      "problem": "apply_messages compares the Graph-assigned message time (m.at) with replySentAt, a local now() taken before dispatch, with no skew allowance.",
+      "impact": "Narrow trigger: the local clock runs ahead of the server by more than the dispatch latency; the approved reply then misses the move and the next own message takes the moveTo stage.",
+      "recommendation": "Allow a small skew: `m.at >= *at - SEND_SKEW_SECS`.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 637,
+      "title": "Edit-made done stage keeps no doneAt",
+      "problem": "In reconcile_for_flow the doneAt branch runs only when `!changed`; an edit that drops the manual stage (changed = true) and leaves the stored stage done in one save keeps done_at None. Same root cause as CR-006.",
+      "impact": "Narrow trigger (a single save that both drops the manual stage and makes the stored stage done): retention and flag timing use the old stage_since.",
+      "recommendation": "Set done_at = Some(now) whenever the post-edit kind is done, done_at is None and the edit made it done, regardless of the other changes.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/digest.rs",
+      "line": 503,
+      "title": "replySentAt stamp failures are discarded",
+      "problem": "stamp_run_reply_sent ignores a local_records error and drops the put_record result (`let _ = r.put_record(&run)`); it also scans every automation run on each approved send.",
+      "impact": "Narrow trigger (a repository write failure): the stamp is lost silently and the move falls back to the activity time (CR-010), with no log to diagnose it.",
+      "recommendation": "Log the error: `if let Err(e) = r.put_record(&run) { log::warn!(\"twin: replySentAt not stamped: {}\", e.message) }`, and look the run up by approvalId rather than scanning all runs.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 396,
+      "title": "Any template id treated as a placeholder",
+      "problem": "The build-over-base branch treats a section as a placeholder whenever its flow id equals any WORKFLOW_TEMPLATES id, including non-flow templates such as daily-9am, chats-digest or custom; linkedFlow then returns '' when no single saved flow matches, leaving `flow:`.",
+      "impact": "Reachability unconfirmed: only a saved flow whose id equals a template id would be reset, and no such id shape was confirmed; the user would have to pick the flow again.",
+      "recommendation": "Limit the placeholder check to the section flow ids that the base template itself carries.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC19: each item appears in exactly one section, the first that claims it",
+      "status": "pass",
+      "notes": "briefing.rs compose placed-set over item_key"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC19: sections with nothing are left out",
+      "status": "pass",
+      "notes": "briefing.rs compose skips empty sections"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC19: covers everything since the previous briefing (first run 24 hours, at most 7 days)",
+      "status": "pass",
+      "notes": "Window::floor/unseen, FIRST_RUN_SECS, WINDOW_CAP_SECS, SYNC_LAG_SECS"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC20: four templates offered, pre-filled and editable",
+      "status": "pass",
+      "notes": "flow-templates.json spread into WORKFLOW_TEMPLATES"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC20: \"Describe the flow\" can produce the same shapes",
+      "status": "partial",
+      "notes": "Budget request fields checkSet is never laid by Describe (CR-004)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC20: Client support channels replaces SLA watchdog; an existing SLA watchdog workflow keeps working",
+      "status": "pass",
+      "notes": "template list change only; no run-path change"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC21: runs its saved check set (code format, amount, period, owner, owner approval)",
+      "status": "pass",
+      "notes": "checkSet saved on template open via check_set_save reuseByName"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC21: chooses approve-and-@mention, ask for missing details, or ask the owner to approve",
+      "status": "pass",
+      "notes": "budget-requests outcomes outcome-1..3"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC21: holds the reply for approval",
+      "status": "pass",
+      "notes": "every template outcome sendMode ask_approval"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC21: tracks needs you -> waiting for operator / requester -> set",
+      "status": "pass",
+      "notes": "template track stages and outcome moveTo"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC21: an item set without the user's approval is flagged",
+      "status": "pass",
+      "notes": "approval.rs unapproved; see CR-002 on long-lived conversations"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC21: there is no automatic approval",
+      "status": "pass",
+      "notes": "approvesRequest forces ask; budget build without it rejected"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 1: ordered briefing.sections, title and one source, 1-10 sections, title 1-60",
+      "status": "pass",
+      "notes": "rules.rs validate_briefing"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 1: flow section shows tracked items needing us, flagged items, kept posts new in window",
+      "status": "pass",
+      "notes": "briefing.rs FlowData::items"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 1: FYI is a new source of Inbox fyi-lane rows, newest 25",
+      "status": "pass",
+      "notes": "context.rs select_fyi, MAX_FYI=25"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 1: Needs reply, Tasks due, FYI share one record selection with context::build",
+      "status": "pass",
+      "notes": "context.rs lane_messages/due_tasks"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 1: section sources are the only reads; validation rejects other read.* on a briefing",
+      "status": "pass",
+      "notes": "rules.rs validate_briefing other chain"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 1: FYI cut or 7-day cap ends the section with a line saying so",
+      "status": "pass",
+      "notes": "Cut::Newest/Week + cut_line; count accuracy in CR-013"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 2: one key function by conversation_key, a task by its id",
+      "status": "pass",
+      "notes": "briefing.rs item_key"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 2: kept post uses stored conversationKey, falling back to its Inbox row",
+      "status": "pass",
+      "notes": "relevance.rs validate_kept; briefing.rs fallback"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 2: a task whose conversationKey is already placed is skipped",
+      "status": "pass",
+      "notes": "briefing.rs compose Item::Task filter"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 3: act-on items show every briefing until handled; streams only when new",
+      "status": "pass",
+      "notes": "test acted_on_items_repeat_stream_items_only_new"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 3: stream sources use the coverage window; placed ids recorded in given",
+      "status": "pass",
+      "notes": "run.rs run_briefing coverage::record"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 3: FYI joins STREAM_SECTIONS and CACHE_SECTIONS",
+      "status": "pass",
+      "notes": "coverage.rs"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 3: only new window rules are a 7-day cap and a 24-hour first run",
+      "status": "pass",
+      "notes": "briefing.rs FIRST_RUN_SECS, WINDOW_CAP_SECS"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 4: composer in its own module, compose pure, render to Blocks, both from run.rs",
+      "status": "pass",
+      "notes": "automations/briefing.rs"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 4: every section as Blocks, one line per item, linked to its conversation or task",
+      "status": "partial",
+      "notes": "task lines unlinked; kept posts unlinked without Inbox row (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 4: kept posts use a per-item line split out of relevance::render_digest",
+      "status": "pass",
+      "notes": "relevance.rs kept_line"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 4: Claude writes only the Group chats summary; chosen chats only; no tools",
+      "status": "pass",
+      "notes": "run.rs run_briefing RunSpec folder None"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 4: briefing without Group chats renders with no Claude call; prompt optional",
+      "status": "pass",
+      "notes": "rules.rs briefing_needs_claude; promptOptional"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 4: failed chats summary reads 'Chats summary unavailable', run ok, coverage not advanced",
+      "status": "pass",
+      "notes": "test chats_summary_failure_keeps_sections_and_coverage"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 4: delivery is report, Today and notify, as today",
+      "status": "pass",
+      "notes": "run.rs run_briefing delivered list"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 5: approved-send path finds the run by approvalId and stamps replySentAt",
+      "status": "pass",
+      "notes": "twin/digest.rs stamp_run_reply_sent; test gap in CR-007"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 5: unstamped runs fall back to an approved_sent twin_activity",
+      "status": "pass",
+      "notes": "approval.rs from_records sent_at"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 5: one predicate 'held reply approved and sent' feeds the move and the flag",
+      "status": "pass",
+      "notes": "approval.rs ApprovalIndex"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 6: outcome moveTo used for the first own message at or after replySentAt",
+      "status": "pass",
+      "notes": "tracked.rs apply_messages pending_move"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 6: validation names the field when moveTo is unknown or set without track",
+      "status": "pass",
+      "notes": "rules.rs outcomes[i].moveTo"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 7: flag derived (not stored) in the tracked row projection",
+      "status": "pass",
+      "notes": "inbox.rs load_inputs trackedFlag"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 7: flag when done, not own move, approves-request outcome, no approved send before doneAt",
+      "status": "pass",
+      "notes": "approval.rs unapproved"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 7: red 'Set without your approval' chip in Tracked filter, Today and briefing",
+      "status": "pass",
+      "notes": "view-today.js flagChip; briefing.rs item_line"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 7: new operation stores flagClearedAt only, fenced, caller check, no notification",
+      "status": "pass",
+      "notes": "engine.rs Operation::TrackedFlagClear"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 7: flagged done item neither hidden nor deleted until cleared; then 7-day retention",
+      "status": "pass",
+      "notes": "tracked.rs done_since; engine.rs delete_old_done; off flows in CR-015"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 8: new-workflow list is exactly the ten named templates; SLA watchdog leaves",
+      "status": "pass",
+      "notes": "automations.test.mjs ids assertion"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 8: Budget requests template",
+      "status": "pass",
+      "notes": "flow-templates.json budget-requests"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 8: Client support channels template",
+      "status": "pass",
+      "notes": "flow-templates.json client-support"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 8: Relevant-only channels template",
+      "status": "pass",
+      "notes": "flow-templates.json relevant-only"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 8: Morning briefing template",
+      "status": "pass",
+      "notes": "flow-templates.json morning-briefing"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 8: sections linked to flows once, on opening the template, by templateId",
+      "status": "pass",
+      "notes": "automations-controller.js linkedFlow"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 8: unknown or off flow section renders one line; validation checks id shape only",
+      "status": "pass",
+      "notes": "briefing.rs Body::Off; view-automations.js offMark"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 9: one template source: one JSON file the JS imports and describe.rs reads",
+      "status": "partial",
+      "notes": "JS imports a generated copy flow-templates.js kept by a parity test (CR-009)"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 9: Connect lays builder output over the base template's blocks (stages, checks, sections, ticks, moveTo)",
+      "status": "partial",
+      "notes": "checkSet never laid (CR-004)"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 9: precedence builder output over current over template",
+      "status": "pass",
+      "notes": "describe.rs lay_over"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 9: template outcome ticks and moveTo carried by position or id, not by name",
+      "status": "pass",
+      "notes": "describe.rs outcomes.get(i)"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 9: validation rejects a budget-requests build with no approves-request outcome",
+      "status": "pass",
+      "notes": "describe.rs invalid_at outcomes"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 9: UI restore list leaves out track when the result names a baseTemplate",
+      "status": "pass",
+      "notes": "automations-controller.js automation-build branch"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 9: a new flow built over a base template takes its templateId",
+      "status": "pass",
+      "notes": "describe.rs lay_over template_id"
+    },
+    {
+      "kind": "spec",
+      "item": "Item 9: the builder still never writes Track",
+      "status": "pass",
+      "notes": "test builder_never_writes_track"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: briefing from flows and lane sources, each item once, empty sections left out, sync lag covered",
+      "status": "pass",
+      "notes": "see AC19 rows"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: act-on items repeat until handled; streams only when new",
+      "status": "pass",
+      "notes": "briefing.rs compose"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: Connect writes every section line; no-chats briefing saves without prompt and calls no Claude",
+      "status": "pass",
+      "notes": "run.rs run_briefing tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: four templates beside the kept ones, pre-filled and editable",
+      "status": "pass",
+      "notes": "WORKFLOW_TEMPLATES with FLOW_TEMPLATES"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: Describe produces the same shapes, Track and the approves-a-request tick included",
+      "status": "partial",
+      "notes": "check set not laid (CR-004); morning-briefing reads can fail (CR-005)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: Client support replaces SLA watchdog; saved SLA watchdog, daily-9am, morning-brief keep running",
+      "status": "pass",
+      "notes": "template list change only"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: Budget requests runs its check set, picks an outcome, holds the reply, tracks via moveTo",
+      "status": "pass",
+      "notes": "approval.rs move_to + tracked.rs apply_messages"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: approve outcome pre-ticked 'approves a request'; every outcome is Ask me",
+      "status": "pass",
+      "notes": "flow-templates.json outcome-1"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: sync-round test covers approved and closing reply in one batch, both orders",
+      "status": "pass",
+      "notes": "engine.rs sync_round_approved_and_closing_in_one_batch_both_orders"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: unapproved set shows the red chip until cleared; not hidden or deleted before the clear",
+      "status": "pass",
+      "notes": "approval.rs unapproved; engine.rs delete_old_done"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: records without the new fields load, behave and serialize as before; new shapes get new fixtures",
+      "status": "pass",
+      "notes": "skip_serializing_if; legacy done retention issue in CR-006"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: builder_schema_properties_are_automation_keys passes with baseTemplate exemption",
+      "status": "pass",
+      "notes": "describe.rs test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: tests use FakeRunner, Graph fakes and the browser fake; no real mail; live_* not run",
+      "status": "pass",
+      "notes": "no live_* test added"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no auto approval, builder never writes Track/sections, no migration, only SLA watchdog removed",
+      "status": "pass",
+      "notes": "no contradicting change found"
+    },
+    {
+      "kind": "spec",
+      "item": "For the plan: one latest_outcome_run serves earlier_outcome, the move and the flag",
+      "status": "pass",
+      "notes": "approval.rs latest_outcome_run"
+    },
+    {
+      "kind": "spec",
+      "item": "For the plan: approval index loaded once per round; measure on about 2,000 runs",
+      "status": "na",
+      "notes": "process step: measure_tracking_pass_2000_runs is #[ignore] and must be run by hand (CR-016)"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "partial",
+      "notes": "git-workflow.md R1: all 10 subjects use allowed types and scope, but the 273078cf header is 110 chars against commitlint header-max-length 100"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": ".ai-run/guides/standards/code-quality.md is absent from the repo and no ref was passed; absent standard"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": ".ai-run/guides/security/security-practices.md is absent; added unwraps test-only, new HTML escaped, no SQL formatting or secret logging; no concrete security issue found"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "The diff was oversized (about 330 KB), so the four lenses (all ran, none failed or truncated) could not read all of it; 9 blocking findings remain, among them 3 critical spec/story partials (Describe drops the Budget request check set, unlinked briefing task lines, the generated second template copy), and the commit-format standard is partial on the 110-char header of 273078cf. Two decision_needed items (CR-002 approval window, CR-009 template source) keep confidence low; 0 deferred (no backlog file written), 12 advisory findings within the 21 total, 16 dismissed (see code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change",
+      "public-api"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Workflow engine (model, validation, runs, reads, coverage, tracked items, relevance, Describe, workspace operations)",
+        "level": "critical",
+        "why": "Adds briefing sections, a per-outcome move to, the stored \"set without your approval\" flag and a new workspace operation that clears it; it changes the automation, outcome, tracked item and run record shapes (data-contract) and the control that no request is approved without the user.",
+        "files": 11
+      },
+      {
+        "name": "Reply Twin approved send",
+        "level": "critical",
+        "why": "The approval the flag and \"move to\" depend on is recorded only here (the approved send writes an approved_sent activity and deletes the approval); the review's recommended plan records it on the run from this send path.",
+        "files": 1
+      },
+      {
+        "name": "Inbox tracked row projection",
+        "level": "medium",
+        "why": "Rows project trackedFlag: \"unapproved\", beside the existing auto-sent chip.",
+        "files": 1
+      },
+      {
+        "name": "Workflows UI (templates, editor, Describe caller, tracked chips, Today)",
+        "level": "medium",
+        "why": "Ships the four templates, the section and move-to editors, the red chip and the Describe base template; removes SLA watchdog from the list.",
+        "files": 10
+      },
+      {
+        "name": "Contract fixtures",
+        "level": "medium",
+        "why": "New shapes get new automation, automation-describe, automation-run and tracked snapshot and delta fixtures; old-shape fixtures stay unchanged (AC7).",
+        "files": 6
+      }
+    ],
+    "critical_hits": [
+      "Reply Twin approved send",
+      "Workflow engine (model, validation, runs, reads, coverage, tracked items, relevance, Describe, workspace operations)"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src-tauri/src/workspace/changes.rs",
+      "src-tauri/src/workspace/markdown.rs",
+      "src-tauri/src/workspace/mod.rs",
+      "src-tauri/src/workspace/models.rs",
+      "src-tauri/src/workspace/prompts.rs",
+      "ui/test/automations-controller.test.mjs",
+      "ui/test/automations.test.mjs",
+      "ui/test/changes.test.mjs",
+      "ui/test/tracked-badge.test.mjs",
+      "ui/test/view-reports.test.mjs"
+    ],
+    "outside_plan": [
+      "src-tauri/src/workspace/changes.rs",
+      "src-tauri/src/workspace/markdown.rs",
+      "src-tauri/src/workspace/prompts.rs",
+      "ui/test/changes.test.mjs",
+      "ui/test/fixtures/contract/automation-run-briefing.json",
+      "ui/test/view-reports.test.mjs",
+      "ui/workspace/flow-templates.js",
+      "ui/workspace/store.js",
+      "ui/workspace/view-reports.js"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Reply Twin approved send, Workflow engine (model, validation, runs, reads, coverage, tracked items, relevance, Describe, workspace operations) touched"
+  }
+}

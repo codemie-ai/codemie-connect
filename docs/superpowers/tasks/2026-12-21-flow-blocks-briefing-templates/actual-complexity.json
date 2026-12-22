@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-12-22T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 23,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 41,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New abstractions in the automations engine (briefing compose/render with first-claim sections and a coverage window, ApprovalIndex as the shared home for approval facts) plus changes to tracked items, describe, rules, run, context, relevance, coverage, and to Inbox, changes, the twin digest and prompts. On the UI side, the automations controller, store, selectors and the inbox/reports/today views change, and a new template source (flow-templates.json shared with Rust through include_str, re-exported as JS) is added." },
+    { "dimension": "technical_risk", "reason": "The outcome and tracked-item patterns already exist on this branch, but composing other flows' items into sections has no exact precedent. The approval path is safety-sensitive: no automatic approval, and an item set without the user's approval is flagged across the briefing, the Inbox and the context. The AC lists edge cases (first run 24h, 7-day cap, first section that claims an item wins, empty sections left out). Contract fixtures and unit tests cover these, so the score stays at L and does not go higher." },
+    { "dimension": "file_change_estimate", "reason": "Diffstat shows 41 files and about 6.7k insertions: about 18 Rust files under src-tauri/src/workspace(/automations, /twin), about 11 UI modules, 6 new contract fixtures and 6 test files (2 new). That is far above the 16+ XXL threshold." },
+    { "dimension": "affected_layers", "reason": "UI views and the store, the workspace_request API (response shapes changed, fixtures regenerated), the automations service layer, and persisted record shapes for runs, tracked items and approval activities, with no schema migration. Claude is used only through the existing runner and prompts for the Group chats summary, so no new external integration." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: affects multiple workflows (the briefing composes items from every other flow, and the four templates replace or add flow shapes)"
+  ],
+  "split_recommendation": null
+}

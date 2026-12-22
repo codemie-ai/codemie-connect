@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "branch": "feat/flow-blocks",
+  "head": "dc6231e5fc67254278f9a093e69da793f193b3c4",
+  "runner": "custom",
+  "started_at": "2026-12-22T08:03:16Z",
+  "completed_at": "2026-12-22T08:05:34Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "format", "source": "guide", "status": "PASS", "duration_ms": 2000, "command": "make fmt-check", "exit_code": 0},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 1000, "command": "make lint", "exit_code": 0, "notes": "clippy -D warnings clean (incremental; target already compiled at this HEAD)."},
+    {"id": "test", "source": "guide", "status": "PASS", "duration_ms": 65000, "command": "make test", "exit_code": 0, "notes": "Run outside sandbox with empty ZDOTDIR. node:test 1681 tests: 1677 pass, 0 fail, 4 skipped (guide Skip-if: e.g. 'skipped: knowledge.css not found (set CONNECT_ECHO_PLUGINS_DIR)'). cargo test all targets ok: lib 2298 passed/0 failed/24 ignored (live_* ignored, not run); main 0; tests/bundle_resources 5 passed; tests/codemie_plugins 1 passed; tests/echo_plugins 16 passed/1 ignored; tests/private_marketplace 1 passed; doctests 0. Integration targets in src-tauri/tests/ ran this pass. Known flakes all passed in the full run, no isolated re-run needed: recording::tests::reader_stops_before_the_part_closes ok (failed last pass), updates::tests::a_panicking_round_ends_and_the_schedule_goes_on ok, commands::pathman::tests::resolve_shell_path_captures_real_login_shell_path ok. Plugin integration tests self-skip without CONNECT_ECHO_PLUGINS_DIR / CONNECT_PRIVATE_MARKETPLACE_DIR / CONNECT_CODEMIE_PLUGINS_DIR set."},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 24000, "command": "make build", "exit_code": 0, "notes": "Skip-if (logic-only change) not taken: diff touches ui/workspace/*.js and workspace.css. Output: 'Done. All assertions passed.'; speech runtime already staged, release target already compiled at this HEAD (incremental), app and DMG re-bundled, speech bundle check passed. Covers CI macOS job's tauri build + check-speech-bundle."},
+    {"id": "ui", "source": "guide", "status": "SKIPPED", "notes": "UI surface changed but no configured UI test script; end-to-end proof belongs to feature-verification. (package.json test:ui points at another task's dynamic-tests folder, so it is not in the plan; ui/test/browser/workspace-e2e.mjs is run by feature-verification, with 4 known baseline failures predating this branch.)"},
+    {"id": "ci-secrets-detection", "source": "ci", "status": "SKIPPED", "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml (no local scanner installed)", "notes": "CI job 'Security' uses a shared remote workflow; no local scanner ('gitleaks not found', trufflehog and detect-secrets also absent). Install gitleaks and run 'gitleaks git --redact' to check locally; only CI settles this."},
+    {"id": "ci-windows", "source": "ci", "status": "N/A", "command": ".\\build-installer.ps1 (Windows job)", "notes": "CI job 'Lint & Tests (Windows)' needs a Windows runner; not reachable from macOS. Only CI settles it."},
+    {"id": "ci-pr-title", "source": "ci", "status": "N/A", "command": "codemie-ai/ci-workflows reusable-commit-lint.yml (PR title)", "notes": "Lints the PR title, which does not exist yet; branch commit subjects follow conventional format."},
+    {"id": "ci-codeql", "source": "ci", "status": "N/A", "command": "CodeQL over .github/workflows", "notes": "Runs on GitHub only and scans .github/workflows, which this diff does not touch."}
+  ],
+  "failures": {}
+}
