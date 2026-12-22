@@ -16,6 +16,7 @@ import { meetingSettingsChecks } from './meetings-settings-checks.mjs';
 import { layoutChecks } from './layout-checks.mjs';
 import { analyticsChecks } from './analytics-checks.mjs';
 import { automationsV2Checks } from './automations-v2-checks.mjs';
+import { workflowEditorChecks } from './workflow-editor-checks.mjs';
 import { updateChecks } from './updates-checks.mjs';
 
 const UI = fileURLToPath(new URL('../../', import.meta.url));
@@ -606,6 +607,18 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
   // a job that runs and stores a run from the contract fixture, or the failure in
   // `window.__automationPlan` ({ outcome: 'fail' }).
   Object.assign(ops, {
+    // A template's named check set (`check_set_save`): with `reuseByName` the set of that name is
+    // answered again, as native makes it on first use and finds it by name after.
+    check_set_save: d => {
+      calls.push(['check_set_save', clone(d)]);
+      const { reuseByName, ...data } = d;
+      const same = reuseByName && s.records.find(r => r.kind === 'check_set' && r.data.name === data.name);
+      if (same) return { record: same };
+      const id = data.id || crypto.randomUUID();
+      const record = { id, kind: 'check_set', source: 'local', connectionId: null, workspaceId: 'personal', revision: crypto.randomUUID(), updatedAt: now(), data: { ...data, id } };
+      s.records = s.records.filter(r => !(r.kind === 'check_set' && r.id === id)).concat(record);
+      return { record };
+    },
     automation_save: d => {
       calls.push(['automation_save', d]);
       const invalid = (field, message) => { throw { code: 'validation', field, message }; };
@@ -688,10 +701,18 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     },
     // "✦ Build steps" (workflow-editor-ai task 7): the budget-flow answer from the contract
     // fixture, whatever the description; native's own validation is kept (a blank description).
-    automation_describe: d => {
+    // `__describeDelay` (ms) keeps a Build running, so a check can work in the editor meanwhile.
+    automation_describe: async d => {
       calls.push(['automation_describe', d]);
+      if (window.__describeDelay) await new Promise(r => setTimeout(r, window.__describeDelay));
       if (!String(d.description || '').trim()) throw { code: 'validation', field: 'description', message: 'Describe the workflow first.' };
       return clone(automationTemplates.describe);
+    },
+    // "✦ Help me write": a rewrite of the text sent; `__helpDelay` (ms) keeps it running.
+    automation_help_write: async d => {
+      calls.push(['automation_help_write', clone(d)]);
+      if (window.__helpDelay) await new Promise(r => setTimeout(r, window.__helpDelay));
+      return { text: `${String(d.text || '').trim()} Keep it short.`.trim() };
     },
   });
   // Reply Twin (the Automations hub, the Inbox pill): answers from the Rust contract fixtures
@@ -1842,7 +1863,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         const op = ops[r.op];
         if (!op) throw { code: 'validation', message: `Mock does not implement ${r.op}` };
         const result = await op(r.data || {}, r.workspaceId);
-        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'voice_layers', 'message_text', 'automation_describe'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
+        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'voice_layers', 'message_text', 'automation_describe', 'automation_help_write'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
         return clone(result);
       },
     },
@@ -1975,9 +1996,10 @@ const text = (page, selector) => page.locator(selector).first().innerText();
 /** What the mock recorded for native operation `op` (e.g. `layout_save`), oldest first. */
 const bridgeCalls = async (page, op) => (await page.evaluate(() => window.__bridgeCalls)).filter(([o]) => o === op).map(([, d]) => d);
 
-// `WORKSPACE_E2E_ONLY=plugins` (or `meetings`, `meetings-settings`, `layout`, `analytics`, `automations-v2`, `updates`) runs those checks alone (they run last otherwise).
-if (['plugins', 'meetings', 'meetings-settings', 'layout', 'analytics', 'automations-v2', 'updates'].includes(process.env.WORKSPACE_E2E_ONLY)) {
+// `WORKSPACE_E2E_ONLY=plugins` (or `meetings`, `meetings-settings`, `layout`, `analytics`, `automations-v2`, `workflow-editor`, `updates`) runs those checks alone (they run last otherwise).
+if (['plugins', 'meetings', 'meetings-settings', 'layout', 'analytics', 'automations-v2', 'workflow-editor', 'updates'].includes(process.env.WORKSPACE_E2E_ONLY)) {
   if (process.env.WORKSPACE_E2E_ONLY === 'analytics') await analyticsChecks({ open, check, assert, shot, settled, OUT });
+  else if (process.env.WORKSPACE_E2E_ONLY === 'workflow-editor') await workflowEditorChecks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
   else if (process.env.WORKSPACE_E2E_ONLY === 'automations-v2') await automationsV2Checks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
   else if (process.env.WORKSPACE_E2E_ONLY === 'updates') await updateChecks({ open, check, assert, shot });
   else if (process.env.WORKSPACE_E2E_ONLY === 'meetings') await meetingChecks({ open, check, assert, shot, settled, OUT });
@@ -3477,7 +3499,7 @@ for (const theme of ['dark', 'light']) {
 // Automations (DESIGN 6.6, the 7b hub): create from a Workflows template, run, see it on Today,
 // turn off; the editor, its validation and the Audit Log; both themes at 1440, 1000 and 1680 px.
 const noOverflow = async (page, what) => {
-  const overflow = await page.evaluate(() => Math.max(document.documentElement.scrollWidth - window.innerWidth, ...[...document.querySelectorAll('.ws-main, .ws-modal[open] .ws-modal-body')].map(el => el.scrollWidth - el.clientWidth)));
+  const overflow = await page.evaluate(() => Math.max(document.documentElement.scrollWidth - window.innerWidth, ...[...document.querySelectorAll('.ws-main, .ws-modal[open] .ws-modal-body, .ws-modal[open] .ws-auto-pane, .ws-modal[open] .ws-auto-rail')].map(el => el.scrollWidth - el.clientWidth)));
   assert(overflow <= 0, `${what} overflows by ${overflow}px`);
 };
 const noToasts = page => page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(t => t.remove()));
@@ -3508,6 +3530,11 @@ const editorOpen = async page => {
   await page.waitForSelector('.ws-modal[open] #automation-editor');
   await page.waitForTimeout(250);
 };
+/** Picks step `key` in the editor's rail and waits for its form to show. */
+const editorStep = async (page, key) => {
+  await page.click(`.ws-modal[open] .ws-auto-rail [data-step="${key}"]`);
+  await page.waitForSelector(`.ws-modal[open] #auto-step-${key}:not([hidden])`);
+};
 for (const theme of ['dark', 'light']) {
   for (const [width, height] of [[1440, 900], [1000, 760], [1680, 960]]) {
     const tag = `${theme}-${width}`;
@@ -3537,7 +3564,8 @@ for (const theme of ['dark', 'light']) {
       assert((await text(page, '.ws-modal[open]')).includes('Europe/Kyiv'), 'zone shown');
       await noOverflow(page, 'schedule editor');
       await shot(page, `${tag}-automation-editor-schedule`);
-      await page.evaluate(() => { const body = document.querySelector('.ws-modal[open] .ws-modal-body'); body.scrollTop = body.scrollHeight; });
+      await editorStep(page, 'do');
+      await page.evaluate(() => { const pane = document.querySelector('.ws-modal[open] .ws-auto-pane'); pane.scrollTop = pane.scrollHeight; });
       await shot(page, `${tag}-automation-editor-schedule-bottom`);
       await page.click('.ws-modal[open] button[type=submit]');
       await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
@@ -3599,10 +3627,13 @@ for (const theme of ['dark', 'light']) {
       await page.click('[data-action="automation-new"]');
       await editorOpen(page);
       await page.fill('#auto-name', 'Draft replies to Ann');
+      await editorStep(page, 'do');
       await page.fill('#auto-prompt', 'Draft a reply to the message that started this run.');
+      await editorStep(page, 'when');
       await page.click('.ws-modal[open] [data-action="automation-kind"][data-kind="message"]');
       await page.waitForSelector('.ws-modal[open] select#auto-event-message');
       assert(await page.inputValue('.ws-modal[open] select#auto-event-message') === 'mail_from', 'event');
+      await editorStep(page, 'do');
       await page.selectOption('.ws-modal[open] #auto-reply', 'draft');
       await page.waitForFunction(() => document.querySelector('.ws-modal[open] [data-read="triggerConversation"]')?.disabled === true);
       const conversation = page.locator('.ws-modal[open] [data-read="triggerConversation"]');
@@ -3614,13 +3645,18 @@ for (const theme of ['dark', 'light']) {
       assert((await text(page, '.ws-modal[open] .ws-field-error')).includes('Add at least one sender or domain'), 'inline sentence');
       assert(await page.evaluate(() => document.activeElement?.id) === 'auto-senders', 'focus on the field');
       await shot(page, `${tag}-automation-editor-error`);
+      // The refusal opened the step that holds the field.
+      assert(await page.getAttribute('.ws-modal[open] .ws-auto-rail [data-step="match"]', 'aria-selected') === 'true', 'Match selected');
       // Turning the reply draft off unlocks the conversation; a schedule has no reply draft.
+      await editorStep(page, 'do');
       await page.selectOption('.ws-modal[open] #auto-reply', 'off');
       await page.waitForFunction(() => !document.querySelector('.ws-modal[open] [data-read="triggerConversation"]').disabled);
+      await editorStep(page, 'when');
       await page.click('.ws-modal[open] [data-action="automation-kind"][data-kind="schedule"]');
       await page.waitForSelector('#auto-time:visible');
       assert(await page.locator('.ws-modal[open] #auto-reply option[value="draft"]').count() === 0, 'reply draft on a schedule');
       await page.click('.ws-modal[open] [data-action="automation-kind"][data-kind="message"]');
+      await editorStep(page, 'match');
       await page.fill('#auto-senders', 'ann@example.test');
       await page.click('.ws-modal[open] button[type=submit]');
       await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
@@ -3646,7 +3682,7 @@ for (const theme of ['dark', 'light']) {
         await noOverflow(page, `${event} editor`);
         await shot(page, `${tag}-automation-editor-${name}`);
       }
-      await page.click('.ws-modal[open] .ws-modal-footer [data-modal-close]');
+      await page.click('.ws-modal[open] .ws-auto-footer [data-modal-close]');
       await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
     });
 
@@ -4040,6 +4076,9 @@ await analyticsChecks({ open, check, assert, shot, settled, OUT });
 // Automations hub and the Reply Twin (spec 5.3–5.6): the six tabs, Reports, the Thread Inspector,
 // Voice & Knowledge, the Inbox pill and Reply all, Today's card and the sidebar count.
 await automationsV2Checks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
+
+// The workflow editor's panel (workflow-editor-ux): the rail, the selected step and what a redraw keeps.
+await workflowEditorChecks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
 
 // Connect's own update: What's new once after an update, the download's progress, the refusals.
 await updateChecks({ open, check, assert, shot });

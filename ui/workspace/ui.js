@@ -239,6 +239,43 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
   return dialog;
 }
 
+/**
+ * The workflow editor's panel: a near-full-window `.ws-modal` dialog (so it keeps the dialogs'
+ * contract: actions, `modalOpen`, workspace scope, close on navigation) with `name` (the name
+ * field's markup) in its header beside Close, `body` (the step rail and the form pane) and a
+ * sticky footer of `footer`. Wired by `wireDialog` without the browser's constraint check; every
+ * `[data-commit]` button is off while a submit is in flight. `beforeClose` may veto closing.
+ * Up and Down move between the rail's steps, choosing the one they land on (AC18).
+ */
+export function openPanel({ title = '', name = '', body = '', footer = '', workspaceId, onSubmit, beforeClose, onClose }) {
+  const restore = document.activeElement;
+  const dialog = document.createElement('dialog');
+  dialog.className = 'ws-modal ws-auto-panel';
+  if (title) dialog.setAttribute('aria-label', title);
+  if (workspaceId) dialog.dataset.workspaceId = workspaceId;
+  dialog.innerHTML = `<form class="ws-modal-form ws-auto-panel-form" novalidate>
+    <header class="ws-auto-head">${name}<button type="button" class="ws-btn ws-btn-ghost ws-btn-icon" data-modal-close aria-label="Close dialog">${icon('close')}</button></header>
+    ${body}
+    <div class="ws-modal-error" role="alert"></div>
+    <footer class="ws-auto-footer">${footer}</footer>
+  </form>`;
+  wireDialog(dialog, { onSubmit, beforeClose, onClose: () => { restore?.focus?.({ preventScroll: true }); onClose?.(); }, validate: false, commitSelector: '[data-commit]' });
+  dialog.addEventListener('keydown', ev => {
+    if ((ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') || ev.altKey || ev.metaKey || ev.ctrlKey) return;
+    const option = ev.target.closest?.('.ws-auto-rail [role=option]');
+    if (!option) return;
+    const options = [...dialog.querySelectorAll('.ws-auto-rail [role=option]')];
+    const to = options[options.indexOf(option) + (ev.key === 'ArrowDown' ? 1 : -1)];
+    ev.preventDefault();
+    if (!to || to.disabled) return;
+    to.focus();
+    to.click();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
+
 export function confirmModal({ title, text, confirm = 'Confirm', variant = 'primary', onConfirm, workspaceId, initialFocus, guard, onClose }) {
   return openModal({ title, body: `<p class="ws-modal-text">${e(text)}</p>`, submit: confirm, variant, onSubmit: onConfirm, size: 'sm', workspaceId, initialFocus, guard, onClose });
 }

@@ -1,0 +1,189 @@
+// Browser checks of the workflow editor's panel (workflow-editor-ux): the step rail beside one
+// selected step's form, and what every redraw keeps (S3): Build, Help me write, a step, an
+// outcome, a stage or a section added or removed, and a kind change each keep the selected step,
+// the rail's scroll and the caret; a redraw that hides the selected step selects the nearest one.
+// Dark, 1000 × 560 px, so the rail scrolls. Each check opens the editor itself: the runner closes
+// any dialog between checks.
+//
+//   WORKSPACE_E2E_ONLY=workflow-editor PLAYWRIGHT_CORE=… node ui/test/browser/workspace-e2e.mjs
+import { join } from 'node:path';
+
+const PANEL = '.ws-modal[open].ws-auto-panel';
+
+export async function workflowEditorChecks({ open, check, assert, settled, OUT }) {
+  const { page, context, errors } = await open({ theme: 'dark', width: 1000, height: 560, hash: '#/automations' });
+  const shot = name => page.screenshot({ path: join(OUT, `workflow-editor-${name}.png`) });
+  const pause = () => page.waitForTimeout(150);
+
+  /** Opens the editor on a Workflows template (`id`) or on a new workflow (no id). A click that
+   *  lands while the hub redraws (its catch-up loading) is lost, so it is tried again. */
+  const openEditor = async id => {
+    await page.waitForSelector('.ws-page-automations .ws-automations');
+    await page.click('[data-action="dock-tab"][data-tab="auto-list"]');
+    await page.waitForSelector('.ws-auto2-template');
+    for (let attempt = 0; ; attempt++) {
+      await settled(page);
+      await page.click(id ? `[data-action="automation-template"][data-id="${id}"]` : '[data-action="automation-new"]');
+      try {
+        await page.waitForSelector(`${PANEL} #automation-editor`, { timeout: 3000 });
+        break;
+      } catch (err) {
+        if (attempt >= 2) throw err;
+      }
+    }
+    await pause();
+  };
+  const closeEditor = async () => {
+    await page.click(`${PANEL} .ws-auto-footer [data-modal-close]`);
+    await page.waitForSelector(PANEL, { state: 'detached' });
+  };
+  const selected = () => page.getAttribute(`${PANEL} .ws-auto-rail [aria-selected="true"]`, 'data-step');
+  const pick = async key => {
+    await page.click(`${PANEL} .ws-auto-rail [role="option"][data-step="${key}"]`);
+    await page.waitForSelector(`${PANEL} #auto-step-${key}:not([hidden])`);
+  };
+  /** Scrolls the rail to its end and answers how far that is. */
+  const scrollRail = () => page.evaluate(sel => { const r = document.querySelector(`${sel} .ws-auto-rail`); r.scrollTop = r.scrollHeight; return r.scrollTop; }, PANEL);
+  const rail = () => page.evaluate(sel => { const r = document.querySelector(`${sel} .ws-auto-rail`); return { top: r.scrollTop, max: r.scrollHeight - r.clientHeight }; }, PANEL);
+  /** The cursor put in `selector` from `start` to `end`. */
+  const caretIn = (selector, start, end) => page.evaluate(([s, a, b]) => { const el = document.querySelector(s); el.focus(); el.setSelectionRange(a, b); }, [`${PANEL} ${selector}`, start, end]);
+  const caret = () => page.evaluate(() => { const el = document.activeElement; return [el?.id, el?.selectionStart, el?.selectionEnd]; });
+  /** After a redraw: the step is still `step` and the rail scrolls where it did (or as far as it now can). */
+  const kept = async (what, step, top) => {
+    assert(await selected() === step, `${what}: selected ${await selected()}, wanted ${step}`);
+    const now = await rail();
+    assert(Math.abs(now.top - Math.min(top, now.max)) <= 1, `${what}: rail scroll ${now.top}, was ${top}`);
+  };
+
+  await check('workflow-editor: the panel opens with the name in its header and the rail; Up and Down move between steps', async () => {
+    await openEditor('budget-requests');
+    assert(await page.locator(`${PANEL} .ws-auto-head #auto-name`).count() === 1, 'the name in the header');
+    assert(await page.locator(`${PANEL} .ws-auto-rail[role="listbox"]`).count() === 1, 'the rail');
+    // Budget requests has no sender yet: it opens on Match with the cursor in From.
+    assert(await selected() === 'match', `selected ${await selected()}`);
+    assert(await page.evaluate(() => document.activeElement?.id) === 'auto-senders', 'the cursor in From');
+    assert(await page.locator(`${PANEL} .ws-auto-step:not([hidden])`).count() === 1, 'one step shows');
+    const box = await page.locator(PANEL).boundingBox();
+    assert(box.width > 900, `the panel fills the window: ${box.width}px`);
+    await page.focus(`${PANEL} .ws-auto-rail [role="option"][data-step="match"]`);
+    await page.keyboard.press('ArrowUp');
+    await page.waitForSelector(`${PANEL} #auto-step-when:not([hidden])`);
+    assert(await page.evaluate(() => document.activeElement?.dataset.step) === 'when', 'focus moved with the selection');
+    await page.keyboard.press('ArrowDown');
+    await page.waitForSelector(`${PANEL} #auto-step-match:not([hidden])`);
+    await page.click(`${PANEL} [data-action="automation-step-next"]`);
+    await page.waitForSelector(`${PANEL} #auto-step-read:not([hidden])`);
+    await page.click(`${PANEL} [data-action="automation-step-prev"]`);
+    await page.waitForSelector(`${PANEL} #auto-step-match:not([hidden])`);
+    await shot('open');
+  });
+
+  await check('workflow-editor S3: a stage and an outcome added or removed keep the step and the rail scroll', async () => {
+    await openEditor('budget-requests');
+    await pick('track');
+    const top = await scrollRail();
+    assert(top > 0, 'the rail scrolls at 560 px');
+    const stages = () => page.locator(`${PANEL} #auto-step-track .ws-auto-stage`).count();
+    const before = await stages();
+    await page.click(`${PANEL} #auto-step-track [data-action="automation-add-stage"]`);
+    await page.waitForFunction(([s, n]) => document.querySelectorAll(`${s} #auto-step-track .ws-auto-stage`).length === n + 1, [PANEL, before]);
+    await kept('add a stage', 'track', top);
+    assert(await page.evaluate(() => document.activeElement?.dataset.action) === 'automation-add-stage', 'focus back on Add stage');
+    await page.locator(`${PANEL} #auto-step-track [data-action="automation-remove-stage"]`).last().click();
+    await page.waitForFunction(([s, n]) => document.querySelectorAll(`${s} #auto-step-track .ws-auto-stage`).length === n, [PANEL, before]);
+    await kept('remove a stage', 'track', top);
+    await pick('outcomes');
+    const outcomeTop = await scrollRail();
+    const outcomes = () => page.locator(`${PANEL} #auto-step-outcomes .ws-auto-outcome`).count();
+    const had = await outcomes();
+    await page.click(`${PANEL} [data-action="automation-add-outcome"]`);
+    await page.waitForFunction(([s, n]) => document.querySelectorAll(`${s} #auto-step-outcomes .ws-auto-outcome`).length === n + 1, [PANEL, had]);
+    await kept('add an outcome', 'outcomes', outcomeTop);
+    await page.locator(`${PANEL} #auto-step-outcomes [data-action="automation-remove-outcome"]`).last().click();
+    await page.waitForFunction(([s, n]) => document.querySelectorAll(`${s} #auto-step-outcomes .ws-auto-outcome`).length === n, [PANEL, had]);
+    await kept('remove an outcome', 'outcomes', outcomeTop);
+  });
+
+  await check('workflow-editor S3: Help me write keeps the step, the rail scroll and the caret', async () => {
+    await openEditor('budget-requests');
+    await pick('decide');
+    const top = await scrollRail();
+    await page.evaluate(() => { window.__helpDelay = 500; });
+    await page.click(`${PANEL} #auto-step-decide [data-action="automation-help"][data-kind="prompt"]`);
+    await caretIn('#auto-name', 2, 5);
+    await page.waitForSelector(`${PANEL} [data-action="automation-help-accept"]`, { timeout: 5000 });
+    await page.evaluate(() => { window.__helpDelay = 0; });
+    await kept('Help me write', 'decide', top);
+    const [id, start, end] = await caret();
+    assert(id === 'auto-name' && start === 2 && end === 5, `caret ${id} ${start}-${end}`);
+    await page.click(`${PANEL} [data-action="automation-help-keep"]`);
+    await pause();
+    await kept('Keep mine', 'decide', top);
+  });
+
+  await check('workflow-editor S3: Build keeps the step, the rail scroll and the caret', async () => {
+    await openEditor('budget-requests');
+    await pick('describe');
+    const top = await scrollRail();
+    await page.fill(`${PANEL} #auto-describe`, 'Budget requests sent to me: check the project, then approve.');
+    await page.evaluate(() => { window.__describeDelay = 500; });
+    await page.click(`${PANEL} [data-action="automation-build"]`);
+    await page.waitForSelector(`${PANEL} [data-action="automation-build"][aria-busy="true"]`);
+    await caretIn('#auto-name', 1, 4);
+    await page.waitForSelector(`${PANEL} [data-action="automation-build"]:not([aria-busy])`, { timeout: 5000 });
+    await page.evaluate(() => { window.__describeDelay = 0; });
+    await kept('Build', 'describe', top);
+    const [id, start, end] = await caret();
+    assert(id === 'auto-name' && start === 1 && end === 4, `caret ${id} ${start}-${end}`);
+  });
+
+  await check('workflow-editor S3: Stop tracking selects the nearest step; a kind change keeps When and its focus', async () => {
+    await openEditor('budget-requests');
+    await pick('track');
+    const top = await scrollRail();
+    await page.click(`${PANEL} [data-action="automation-remove-track"]`);
+    await page.waitForSelector(`${PANEL} #auto-step-track`, { state: 'detached' });
+    await kept('Stop tracking', 'do', top);
+    assert(await page.locator(`${PANEL} .ws-auto-step:not([hidden])`).count() === 1, 'one step shows');
+    await pick('when');
+    const whenTop = await scrollRail();
+    await page.click(`${PANEL} [data-action="automation-kind"][data-kind="schedule"]`);
+    await page.waitForSelector(`${PANEL} #auto-time:visible`);
+    await kept('a kind change', 'when', whenTop);
+    assert(await page.evaluate(() => document.activeElement?.dataset.kind) === 'schedule', 'focus on the kind picked');
+    await shot('kind-change');
+    await closeEditor();
+  });
+
+  await check('workflow-editor S3: a step and a section added or removed keep the step; taking the selected one away selects the nearest', async () => {
+    await openEditor();
+    await pick('do');
+    await page.fill(`${PANEL} #auto-prompt`, 'Summarize my morning.');
+    const addStep = async key => {
+      await page.click(`${PANEL} .ws-auto-add-step > summary`);
+      await page.click(`${PANEL} [data-action="automation-add-step"][data-step="${key}"]`);
+      await page.waitForSelector(`${PANEL} .ws-auto-rail [role="option"][data-step="${key}"]`);
+    };
+    await addStep('read');
+    await kept('add Read', 'do', 0);
+    await addStep('briefing');
+    await kept('add Briefing', 'do', 0);
+    assert(await page.inputValue(`${PANEL} #auto-prompt`) === 'Summarize my morning.', 'typed text kept');
+    await pick('briefing');
+    const sections = () => page.locator(`${PANEL} #auto-step-briefing .ws-auto-stage`).count();
+    const had = await sections();
+    await page.click(`${PANEL} [data-action="automation-brief-add"]`);
+    await page.waitForFunction(([s, n]) => document.querySelectorAll(`${s} #auto-step-briefing .ws-auto-stage`).length === n + 1, [PANEL, had]);
+    await kept('add a section', 'briefing', (await rail()).top);
+    await page.locator(`${PANEL} [data-action="automation-brief-remove"]`).last().click();
+    await page.waitForFunction(([s, n]) => document.querySelectorAll(`${s} #auto-step-briefing .ws-auto-stage`).length === n, [PANEL, had]);
+    await kept('remove a section', 'briefing', (await rail()).top);
+    await page.click(`${PANEL} [data-action="automation-remove-briefing"]`);
+    await page.waitForSelector(`${PANEL} .ws-auto-rail [role="option"][data-step="briefing"]`, { state: 'detached' });
+    assert(await selected() === 'do', `Stop briefing selects the nearest step: ${await selected()}`);
+    await closeEditor();
+  });
+
+  await check('workflow-editor: no page errors', async () => assert(errors.length === 0, errors.join(' | ')));
+  await context.close().catch(() => {});
+}

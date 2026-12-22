@@ -8,6 +8,7 @@ import {
   triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK,
   AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats, CHECKS_MAX,
   newEditorState, templateDraft, withOutcomeAdded, withSectionAdded, withSectionMoved, runsClaude, summaryHtml, fieldShown, editorLayout, problemStep,
+  stepTitle, selectedStep, automationEditorParts,
 } from '../workspace/view-automations.js';
 import { escapeHtml as e } from '../workspace/store.js';
 import { channelCatalog, overCapChannels, resolveChannels } from '../workspace/channel-picker.js';
@@ -1463,7 +1464,7 @@ test('library checks of the four kinds and a saved set round-trip through the dr
   assert.deepEqual(toAutomation(editorDraft(formOf(automationEditor(added, ctx)))).libraryChecks,
     [{ id: 'po-number', name: 'PO number', kind: 'field', label: 'PO' }]);
   // The Check step's header names the set as the picker does, never by its id.
-  const checkHead = h => h.match(/data-step="check"[^>]*>\s*<summary[^>]*>[\s\S]*?ws-auto-step-what">([^<]*)</)?.[1] || '';
+  const checkHead = h => railTitle(h, 'check').replace(/^Check: /, '');
   assert.match(checkHead(html), /^Set Finance basics · /);
   assert.match(checkHead(automationEditor(draft, { ...ctx, checkSets: [] })), /^Check set not found · /);
   // No set list yet: the set id is typed.
@@ -1500,13 +1501,21 @@ test('the Checks section reads the native `list_checks` answer (contract fixture
 
 // ---------------------------------------------------------------- the step pipeline (workflow-editor-ai)
 
-/** The step cards a rendered editor shows (not hidden), in order. */
-const shownSteps = html => [...html.matchAll(/<details\b[^>]*\bdata-step="([a-z]+)"[^>]*>/g)].filter(([tag]) => !/\shidden(\s|>)/.test(tag)).map(m => m[1]);
-/** One step card's markup, from its opening tag to its closing `</details>`. */
+/** The steps the rail lists (the steps in use), in order; Describe the flow is not one of them. */
+const shownSteps = html => [...html.matchAll(/<button\b[^>]*\brole="option"[^>]*\bdata-step="([a-z]+)"/g)].map(m => m[1]).filter(k => k !== 'describe');
+/** One step's markup, from its `<section>` to its closing `</section>`. */
 function stepOf(html, key) {
   const at = html.indexOf(`id="auto-step-${key}"`);
   if (at < 0) return '';
-  return html.slice(html.lastIndexOf('<details', at), html.indexOf('</details>', at));
+  return html.slice(html.lastIndexOf('<section', at), html.indexOf('</section>', at));
+}
+/** A rail option's title as text (tags dropped), '' when the rail does not list the step. */
+function railTitle(html, key) {
+  const at = html.search(new RegExp(`<button\\b[^>]*role="option"[^>]*data-step="${key}"`));
+  if (at < 0) return '';
+  const option = html.slice(at, html.indexOf('</button>', at));
+  const title = option.indexOf('class="ws-auto-rail-title"');
+  return unescape(option.slice(option.indexOf('>', title) + 1).replace(/<[^>]+>/g, '')).trim();
 }
 /** One outcome card's markup (`auto-outcome-<i>`). */
 function outcomeCard(html, i) {
@@ -1529,13 +1538,14 @@ test('pipeline_shows_only_when_read_do_for_a_daily_today_workflow', () => {
   assert.deepEqual(shownSteps(html), ['when', 'read', 'do']);
   // Describe the flow sits above the pipeline, with Build steps.
   assert.match(html, /Describe the flow/);
-  assert.ok(html.indexOf('Describe the flow') < html.indexOf('id="auto-step-when"'));
+  assert.ok(html.indexOf('Describe the flow') < html.indexOf('data-step="when"'));
   assert.ok(tagWith(html, 'data-action="automation-build"'), 'a Build button');
   assert.match(html, /✦ Build steps/);
-  // Each step has a one-line summary.
-  assert.match(stepOf(html, 'when'), /Weekdays at 09:00/);
-  assert.match(stepOf(html, 'read'), /1 Teams chat/);
-  assert.match(stepOf(html, 'do'), /A card on Today/);
+  // Each step has a sentence title, in the rail and over its form.
+  assert.equal(railTitle(html, 'when'), 'When: weekdays at 09:00');
+  assert.equal(railTitle(html, 'read'), 'Read: 1 Teams chat');
+  assert.equal(railTitle(html, 'do'), 'Do: a card on Today');
+  assert.match(stepOf(html, 'when'), /weekdays at 09:00/);
   // The instructions and Claude sit in Do when there is no Decide step.
   assert.match(stepOf(html, 'do'), /id="auto-prompt"/);
   // Saved exactly as today.
@@ -1940,10 +1950,10 @@ test('unresolved_channels_are_highlighted_with_hint', () => {
 test('read_summary_uses_the_records_day_counts', () => {
   const draft = draftFromAutomation(v2(WORKFLOWS.mail, { read: { ...READ_OFF, mailFromSenderDays: 30, tasksCompletedDays: 14 } }));
   const html = unescape(automationEditor(draft, { zone: 'UTC', ai: AI, editor: newEditorState() }));
-  const summary = stepOf(html, 'read').match(/<span class="ws-auto-step-what">([^<]*)<\/span>/)?.[1] || '';
-  assert.match(summary, /The sender’s mail from the last 30 days/);
+  const summary = railTitle(html, 'read');
+  assert.match(summary, /^Read: the sender’s mail from the last 30 days/);
   assert.doesNotMatch(summary, /last 7 days/);
-  assert.match(summary, /Tasks completed in the last 14 days/);
+  assert.match(summary, /tasks completed in the last 14 days/);
 });
 
 test('the run log names each conversation read only in part, from the run record', () => {
@@ -2644,4 +2654,137 @@ test('fieldShown answers every template\'s fields as before editorLayout (snapsh
     const draft = templateDraft(templateOf(id));
     for (const [field, shown] of Object.entries(answers)) assert.equal(fieldShown(draft, field, {}), shown, `${id} ${field}`);
   }
+});
+
+// ---------------------------------------------------------------- the panel: rail and selected step (workflow-editor-ux task 5)
+
+/** Every step section's key with whether it is hidden, in order. */
+const stepSections = html => [...html.matchAll(/<section\b[^>]*\bclass="ws-auto-step"[^>]*>/g)].map(([tag]) => [tag.match(/data-step="([a-z]+)"/)[1], /\shidden(\s|>)/.test(tag)]);
+const visibleSteps = html => stepSections(html).filter(([, hidden]) => !hidden).map(([key]) => key);
+const templateDraftOf = id => templateDraft(templateOf(id));
+/** The rail option of `key`, its opening tag. */
+const railOption = (html, key) => html.match(new RegExp(`<button\\b[^>]*role="option"[^>]*data-step="${key}"[^>]*>`))?.[0] || '';
+
+test('AC1: the rail lists Describe the flow, then the numbered steps with sentence titles, then Add step; the first step is selected', () => {
+  const draft = templateDraftOf('budget-requests');
+  const { name, body } = automationEditorParts(draft, { zone: 'UTC', ai: AI, editor: newEditorState() });
+  // The name sits in the header part, not among the steps.
+  assert.match(name, /id="auto-name"/);
+  assert.doesNotMatch(body, /id="auto-name"/);
+  assert.equal(automationEditor(draft, { zone: 'UTC', ai: AI, editor: newEditorState() }), name + body);
+  const rail = body.slice(body.indexOf('class="ws-auto-rail"'), body.indexOf('class="ws-auto-pane"'));
+  assert.match(body, /<div class="ws-auto-rail" role="listbox" aria-label="Steps">/);
+  const options = [...rail.matchAll(/<button\b[^>]*role="option"[^>]*data-step="([a-z]+)"/g)].map(m => m[1]);
+  const layout = editorLayout(draft, { ai: AI, editor: newEditorState() }).filter(s => s.shown).map(s => s.key);
+  assert.deepEqual(options, ['describe', ...layout], 'Describe the flow, then one option per shown step');
+  assert.match(rail, /Describe the flow/);
+  assert.ok(rail.indexOf('Describe the flow') < rail.indexOf('data-step="when"'));
+  assert.ok(rail.lastIndexOf('role="option"') < rail.indexOf('Add step'), 'Add step comes last');
+  // Numbered from 1, with "Kind: sentence" titles.
+  layout.forEach((key, i) => assert.match(rail, new RegExp(`data-step="${key}"[^>]*><span class="ws-auto-rail-num">${i + 1}</span>`), key));
+  assert.equal(railTitle(body, 'when'), 'When: an Outlook mail arrives from a sender');
+  assert.match(railTitle(body, 'track'), /^Track: /);
+  // The first step is selected: only its form shows, in the rail too.
+  assert.deepEqual(visibleSteps(body), ['when']);
+  assert.match(railOption(body, 'when'), /aria-selected="true"/);
+  assert.match(railOption(body, 'describe'), /aria-selected="false"/);
+  for (const key of layout.slice(1)) assert.match(railOption(body, key), /aria-selected="false"/, key);
+  // Previous / Next under the form: none before step 1, Next names the step after.
+  const pane = body.slice(body.indexOf('class="ws-auto-pane"'));
+  assert.doesNotMatch(pane, /data-action="automation-step-prev"/);
+  assert.match(pane, /data-action="automation-step-next"[^>]*><span>Next: Match<\/span>/);
+});
+
+test('AC1: Describe the flow selected shows its box alone, with no pager', () => {
+  const html = automationEditor(templateDraftOf('daily-9am'), { zone: 'UTC', ai: AI, editor: { ...newEditorState(), selected: 'describe' } });
+  assert.deepEqual(visibleSteps(html), ['describe']);
+  assert.match(stepOf(html, 'describe'), /id="auto-describe"/);
+  assert.match(stepOf(html, 'describe'), /✦ Build steps/);
+  assert.doesNotMatch(html, /data-action="automation-step-(prev|next)"/);
+  assert.match(railOption(html, 'describe'), /aria-selected="true"/);
+});
+
+test('stepTitle reads each step as a sentence, with a faint placeholder for a missing value', () => {
+  const { unansweredMins, ...bare } = WORKFLOWS.mail;
+  void unansweredMins;
+  const mail = draftFromAutomation(v2({ ...bare, senders: [], keywords: [] }));
+  assert.deepEqual(stepTitle('when', mail), { text: 'an Outlook mail arrives from a sender' });
+  assert.deepEqual(stepTitle('match', mail), { text: 'from', placeholder: 'no sender yet' });
+  assert.equal(stepTitle('match', draftFromAutomation(v2(WORKFLOWS.mail))).placeholder, undefined);
+  assert.deepEqual(stepTitle('do', mail), { text: 'a card on Today' });
+  assert.deepEqual(stepTitle('when', draftFromAutomation(v2(WORKFLOWS.scheduleTime))), { text: 'weekdays at 09:00' });
+  const html = automationEditor(mail, { zone: 'UTC', ai: AI, editor: newEditorState() });
+  assert.match(html.slice(html.indexOf(railOption(html, 'match'))).split('</button>')[0], /<span class="ws-auto-ph">no sender yet<\/span>/);
+  assert.equal(railTitle(html, 'match'), 'Match: from no sender yet');
+  // A stage without a name reads as one.
+  const tracked = { ...templateDraftOf('budget-requests') };
+  tracked.track = { ...tracked.track, stages: tracked.track.stages.map((x, i) => (i === 0 ? { ...x, label: '' } : x)) };
+  assert.equal(stepTitle('track', tracked).placeholder, 'unnamed stage');
+});
+
+test('AC2: picking a step shows its form alone and keeps every other step’s values in the form', () => {
+  const draft = templateDraftOf('budget-requests');
+  const ctx = editor => ({ zone: 'UTC', ai: AI, editor: { ...newEditorState(), ...editor } });
+  const first = automationEditor(draft, ctx({}));
+  const keys = shownSteps(first);
+  for (const key of [...keys, 'describe']) {
+    const html = automationEditor(draft, ctx({ selected: key }));
+    assert.deepEqual(visibleSteps(html), [key], key);
+    assert.match(railOption(html, key), /aria-selected="true"/, key);
+    // Hidden, never removed: the same FormData, so the same draft and record.
+    assert.deepEqual(editorDraft(formOf(html)), editorDraft(formOf(first)), key);
+    assert.deepEqual([...formOf(html).entries()], [...formOf(first).entries()], key);
+  }
+  // Previous and Next walk the shown steps.
+  const mid = automationEditor(draft, ctx({ selected: keys[1] }));
+  assert.equal(keys[0], 'when');
+  assert.match(mid, /data-action="automation-step-prev"[^>]*>(?:<svg[^]*?<\/svg>)?<span>Previous: When<\/span>/);
+  assert.match(mid, new RegExp(`data-action="automation-step-next"[^>]*>(?:<svg[^]*?</svg>)?<span>Next: `));
+  const last = automationEditor(draft, ctx({ selected: keys.at(-1) }));
+  assert.doesNotMatch(last, /data-action="automation-step-next"/);
+});
+
+test('selectedStep keeps a shown choice and falls back to the nearest shown step when the choice is hidden', () => {
+  const mail = templateDraftOf('budget-requests');
+  const layout = editorLayout(mail, { ai: AI });
+  assert.equal(selectedStep(null, layout), 'when');
+  assert.equal(selectedStep({ selected: 'describe' }, layout), 'describe');
+  assert.equal(selectedStep({ selected: 'track' }, layout), 'track');
+  // Track taken away: the nearest shown step (Do, after it), the earlier one on a tie.
+  const untracked = editorLayout({ ...mail, track: null }, { ai: AI });
+  assert.equal(selectedStep({ selected: 'track' }, untracked), 'do');
+  assert.equal(selectedStep({ selected: 'read' }, [{ key: 'match', shown: true }, { key: 'check', shown: true }]), 'match', 'a tie goes to the earlier step');
+  // A schedule has no Match: the nearest is When.
+  const schedule = editorLayout({ ...mail, family: 'schedule' }, { ai: AI });
+  assert.ok(!schedule.find(s => s.key === 'match')?.shown);
+  assert.equal(selectedStep({ selected: 'match' }, schedule), 'when');
+  // The render agrees.
+  assert.deepEqual(visibleSteps(automationEditor({ ...mail, track: null }, { zone: 'UTC', ai: AI, editor: { ...newEditorState(), selected: 'track' } })), ['do']);
+});
+
+test('AC19: a step with a field Build could not fill carries the unresolved mark in the rail', () => {
+  const draft = draftFromAutomation({ ...v2({ ...WORKFLOWS.mail, senders: [] }), outcomes: [OUTCOMES[0], { ...OUTCOMES[1], mention: undefined }] });
+  const unresolved = [{ field: 'outcomes', index: 1, part: 'mention', hint: 'Choose who to mention.' }, { field: 'senders', hint: 'Who sends these?' }];
+  const html = automationEditor(draft, { zone: 'UTC', ai: AI, editor: { ...newEditorState(), unresolved } });
+  assert.match(railOption(html, 'outcomes'), /data-unresolved="true"/);
+  assert.match(railOption(html, 'match'), /data-unresolved="true"/);
+  for (const key of ['when', 'decide', 'do']) assert.doesNotMatch(railOption(html, key), /data-unresolved/, key);
+  // Filled in (Build's list empty): no mark.
+  assert.doesNotMatch(automationEditor(draft, { zone: 'UTC', ai: AI, editor: newEditorState() }), /role="option"[^>]*data-unresolved/);
+});
+
+test('AC16: every template, under every selected step, saves through the panel’s markup what the editor saves', () => {
+  const picks = { 'chats-digest': { chats: ['19:llm@thread.v2'] } };
+  for (const t of [...WORKFLOW_TEMPLATES, ...TEMPLATES]) {
+    const draft = { ...templateDraft(t), ...(picks[t.id] || {}) };
+    const ctx = selected => ({ zone: 'UTC', ai: AI, editor: { ...newEditorState(), selected } });
+    const first = automationEditor(draft, ctx(null));
+    const expected = toAutomation(draft);
+    for (const key of [null, 'describe', ...shownSteps(first)]) {
+      const back = editorDraft(formOf(automationEditor(draft, ctx(key))));
+      assert.deepEqual(back, editorDraft(formOf(first)), `${t.id} ${key}`);
+      assert.deepEqual(toAutomation(back), expected, `${t.id} ${key}`);
+    }
+  }
+  assert.equal([...WORKFLOW_TEMPLATES, ...TEMPLATES].length, 14);
 });

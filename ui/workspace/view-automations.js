@@ -1507,9 +1507,17 @@ export const templateDraft = template => ({ ...draftFromAutomation(template.auto
  * The editor's own state beside the form, held by the controller for one open dialog: steps added
  * but still empty (`added`), Build's `unresolved` list and `people`, an open Help `suggestion`,
  * the run in flight (`busy`, non-null while one runs), the Build `generation` and a failed
- * Build's reason (`buildError`).
+ * Build's reason (`buildError`). The panel's own: the `selected` step ('describe' or a step key,
+ * null for the first shown), the More options sections open (`openMore`), the problem visited
+ * last (`lastProblem`), whether a Save was tried (`saveAttempted`), the rail and form-pane scroll
+ * (`railTop`, `paneTop`), the pre-check's and the core's problems (`problems`, `core`), a save in
+ * flight (`saving`) and the draft as first drawn (`snapshot`). `refreshEditor` keeps them across
+ * a redraw.
  */
-export const newEditorState = () => ({ added: new Set(), unresolved: [], suggestion: null, busy: null, generation: 0, people: [], teamsPeople: [], buildError: '', editingSet: null });
+export const newEditorState = () => ({
+  added: new Set(), unresolved: [], suggestion: null, busy: null, generation: 0, people: [], teamsPeople: [], buildError: '', editingSet: null,
+  selected: null, openMore: new Set(), lastProblem: null, saveAttempted: false, railTop: 0, paneTop: 0, problems: [], core: [], saving: false, snapshot: null,
+});
 
 /** An outcome id the workflow doesn't use yet, as native mints them (`outcome-1..n`). */
 function mintOutcomeId(outcomes) {
@@ -2148,6 +2156,24 @@ export function problemStep(problem, layout) {
   return { name: 'name', track: 'track', outcomes: 'outcomes', briefing: 'briefing', libraryChecks: 'check', checks: 'check', read: 'read' }[root] || null;
 }
 
+/** The steps in the order the editor lays them out (`editorLayout`), for the nearest-step fallback. */
+const STEP_KEYS = ['when', 'match', 'read', 'check', 'decide', 'outcomes', 'briefing', 'track', 'do'];
+
+/**
+ * The step the panel shows: `editor.selected` while it is 'describe' or a shown step, the first
+ * shown step when nothing is chosen, and else (a kind change, a step taken away or a Build hid
+ * it) the nearest shown step in layout order, the earlier one on a tie.
+ */
+export function selectedStep(editor, layout) {
+  const shown = layout.filter(s => s.shown).map(s => s.key);
+  const want = editor?.selected;
+  if (want === 'describe' || shown.includes(want)) return want;
+  const at = STEP_KEYS.indexOf(want);
+  if (at < 0) return shown[0];
+  const distance = key => Math.abs(STEP_KEYS.indexOf(key) - at);
+  return shown.reduce((best, key) => (distance(key) < distance(best) ? key : best), shown[0]);
+}
+
 /** Whether the editor shows the field `id` for this draft (a hidden or disabled one can't hold an error). */
 export function fieldShown(draft, id, ai = {}) {
   return id === 'auto-name' || editorLayout(draft, { ai, error: { field: id } }).some(s => s.shown && (s.fields.includes(id) || s.more.includes(id)));
@@ -2700,8 +2726,6 @@ function unresolvedText(editor, id) {
   return `<p class="ws-auto-unresolved" id="${id}-unresolved">${icon('info')}<span>${hints.map(u => e(u.hint || 'Build steps couldn’t fill this in. Choose it yourself.')).join(' ')}</span></p>`;
 }
 
-const trackSummary = t => `${(t.stages || []).map(s => s.label.trim() || 'New stage').join(' → ')}${t.critical ? ' · Critical' : ''}`;
-
 /** The our-side picker's rows: the saved people, then mail people (`editor.people`), then Teams senders (`editor.teamsPeople`), each once. */
 function ourSideOptions(t, editor) {
   const rows = [];
@@ -2761,10 +2785,6 @@ function trackStepBody(t, editor, error, mail = false) {
     <p>${button('Stop tracking', { action: 'automation-remove-track', iconName: 'trash', size: 'sm' })}</p>`;
 }
 
-function briefingSummary(sections) {
-  return sections.length ? sections.map(x => x.title.trim() || 'Untitled').join(' · ') : 'No section yet';
-}
-
 /** The Briefing step: each section's title and source, with move and remove, and "Add section". */
 function briefingBody(sections, flows, selfId, error) {
   const sourceOptions = current => {
@@ -2792,14 +2812,18 @@ function briefingBody(sections, flows, selfId, error) {
     <p>${button('Stop briefing', { action: 'automation-remove-briefing', iconName: 'trash', size: 'sm' })}</p>`;
 }
 
-/** One step card: a one-line summary that folds open to edit the step in place. */
-function stepCard(key, { summary, body, shown = true, editor, error }) {
+/**
+ * One step of the panel: its "Step n of m" and sentence title over its form. Only the selected
+ * step shows; the others, and the steps not in use (`shown` false), stay in the form `hidden`, so
+ * FormData keeps their values.
+ */
+function stepCard(key, { title, body, shown = true, selected = false, number = 0, total = 0, editor, error }) {
   const id = `auto-step-${key}`;
   const flagged = unresolvedAt(editor, id).length > 0;
-  return `<details class="ws-auto-step" id="${id}" data-step="${key}" open${flagged ? ' data-unresolved="true"' : ''}${shown ? '' : ' hidden'}>
-    <summary class="ws-auto-step-head"><span class="ws-auto-step-kind">${STEP_LABELS[key]}</span><span class="ws-auto-step-what">${e(summary)}</span></summary>
+  return `<section class="ws-auto-step" id="${id}" data-step="${key}" aria-labelledby="${id}-title"${flagged ? ' data-unresolved="true"' : ''}${shown && selected ? '' : ' hidden'}>
+    <header class="ws-auto-step-head">${number ? `<span class="ws-auto-step-tag">Step ${number} of ${total}</span>` : ''}<h3 class="ws-auto-step-title" id="${id}-title">${title}</h3></header>
     <div class="ws-auto-step-body">${unresolvedText(editor, id)}${body}${errorText(id, error)}</div>
-  </details>`;
+  </section>`;
 }
 
 function whenSummary(draft, family, event) {
@@ -2871,6 +2895,82 @@ function doSummary(draft, action, outcomesMode) {
   if (dv.stageVaultNote) parts.push('A note in the Knowledge vault');
   if (!outcomesMode && WRITE_WORDS[action]) parts.push(WRITE_WORDS[action]);
   return parts.join(' · ') || 'Kept in the Audit Log only';
+}
+
+/** What starts a flow on an event, as the second half of "When: …". */
+const WHEN_TITLES = {
+  mail_from: 'an Outlook mail arrives from a sender', chat_from: 'a Teams chat message arrives from a person', channel_message: 'a message arrives in a team channel',
+  critical: 'a critical item arrives', meeting_soon: 'a meeting is about to start', meeting_ended: 'a meeting ends',
+  meeting_transcript_ready: 'a meeting’s transcript is ready', message_flagged: 'a message is flagged', task_overdue: 'a task becomes overdue',
+};
+/** A summary as the middle of a sentence: "Weekdays at 09:00" → "weekdays at 09:00" (not "Outlook", "IBAN" or a name). */
+const midWord = text => (/^[A-Z][a-z ]/.test(text) && !/^(Outlook|Teams|Claude|Knowledge)\b/.test(text) ? text[0].toLowerCase() + text.slice(1) : text);
+/** A " · " summary as the middle of a sentence, each part lower-cased the same way. */
+const midSentence = text => text.split(' · ').map(midWord).join(' · ');
+/** A list with its unnamed items as a trailing placeholder: `{text, placeholder}`. */
+function namedList(names, joiner, placeholder) {
+  const named = names.map(n => String(n || '').trim()).filter(Boolean);
+  if (named.length === names.length) return { text: named.join(joiner) };
+  return { text: named.length ? `${named.join(joiner)}${joiner.trimEnd()}` : '', placeholder };
+}
+
+/**
+ * A step's title after "<Step>: ", as a sentence: `{text}`, with `placeholder` for the value still
+ * missing ("no sender yet", "unnamed stage"), which the view shows faint. `ctx.checks` and
+ * `ctx.checkSets` name the Check step's checks; `ctx.track` is the Track the form shows (a step
+ * just added has the default one before the draft does).
+ */
+export function stepTitle(key, draft, { checks = null, checkSets = null, track = draft.track } = {}) {
+  const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
+  const event = eventOf({ ...draft, family });
+  const outcomes = Array.isArray(draft.outcomes) ? draft.outcomes : [];
+  switch (key) {
+    case 'when': {
+      if (family === 'manual') return { text: 'you run it' };
+      if (family === 'schedule') return { text: midSentence(whenSummary(draft, family, event)) };
+      const scope = (SCOPES[event] || []).find(([v]) => v && v === draft.scope)?.[1];
+      return { text: `${WHEN_TITLES[event] || 'an event happens'}${scope ? ` · ${midWord(scope)}` : ''}` };
+    }
+    case 'match': {
+      const summary = matchSummary(draft, event);
+      if (!FROM_PEOPLE.has(event) || splitList(draft.senders).length) return { text: midSentence(summary) };
+      return { text: summary === 'Everything it sees' ? 'from' : `${midSentence(summary)} · from`, placeholder: 'no sender yet' };
+    }
+    case 'read': {
+      const summary = readSummary(draft, event);
+      return summary === 'Nothing chosen yet' ? { text: '', placeholder: 'nothing chosen yet' } : { text: midSentence(summary) };
+    }
+    case 'check': {
+      const { chosen } = checkRows(draft.checks, checks);
+      const names = [...chosen.map(c => (c.unavailable ? `${c.id} (unavailable)` : c.label)),
+        ...(draft.libraryChecks || []).map(c => (c && 'set' in c ? setSummary(c.set, checkSets) : c?.name || 'New check'))];
+      return names.length ? { text: names.join(' · ') } : { text: '', placeholder: 'no check chosen yet' };
+    }
+    case 'decide': return { text: `Claude picks one of ${plural(outcomes.length, 'outcome')}` };
+    case 'outcomes': {
+      if (!outcomes.length) return { text: '', placeholder: 'no outcome yet' };
+      return { text: `${outcomes.map(o => o?.name || 'New outcome').join(' · ')} · ${outcomes.some(o => o?.sendMode === 'auto_confident') ? 'Some send automatically' : 'Ask me'}` };
+    }
+    case 'briefing': {
+      const sections = Array.isArray(draft.briefing) ? draft.briefing : [];
+      return sections.length ? namedList(sections.map(x => x.title), ' · ', 'unnamed section') : { text: '', placeholder: 'add a section' };
+    }
+    case 'track': {
+      const stages = track?.stages || [];
+      const list = namedList(stages.map(x => x.label), ' → ', 'unnamed stage');
+      return list.placeholder ? list : { text: `${list.text}${track?.critical ? ' · Critical' : ''}` };
+    }
+    case 'do': {
+      const message = !!event && MESSAGE_EVENTS.has(event);
+      return { text: midSentence(doSummary(draft, writeAction(draft, message), outcomes.length > 0)) };
+    }
+    default: return { text: '' };
+  }
+}
+/** `stepTitle` as markup: "<b>When:</b> weekdays at 09:00", a placeholder faint. */
+function stepTitleHtml(key, draft, ctx) {
+  const { text, placeholder } = stepTitle(key, draft, ctx);
+  return `<b>${e(STEP_LABELS[key])}:</b> ${e(text)}${placeholder ? `${text ? ' ' : ''}<span class="ws-auto-ph">${e(placeholder)}</span>` : ''}`;
 }
 
 /** "No one", the outcome's own mention, then the people Build returned (`editor.people`), each with its address. */
@@ -2965,30 +3065,35 @@ function outcomeActions(o, part, { autoBlock, trackOn, stages = [] }) {
  * (`editor.busy`), the button is `disabled` and `aria-busy="true"` with a spinner, and the box is
  * read-only; a failed Build's reason (`editor.buildError`) shows under it.
  */
-function describeBox(draft, editor) {
+function describeBox(draft, editor, selected = false) {
   const busy = !!editor?.busy;
-  return `<section class="ws-auto-describe">
+  return `<section class="ws-auto-step" id="auto-step-describe" data-step="describe" aria-labelledby="auto-step-describe-title"${selected ? '' : ' hidden'}>
+    <header class="ws-auto-step-head"><span class="ws-auto-step-tag">Optional</span><h3 class="ws-auto-step-title" id="auto-step-describe-title"><b>Describe the flow</b></h3></header>
+    <div class="ws-auto-describe">
     <label class="ws-field-label" for="auto-describe">Describe the flow</label>
     ${textArea(draft.describe || '', { id: 'auto-describe', name: 'auto-describe', rows: 3, readonly: busy, placeholder: 'e.g. When mail with “budget” in the subject arrives and I’m in To, check the project exists, then approve it or ask the owner.' })}
     <div class="ws-auto-describe-foot">
       ${button('✦ Build steps', { action: 'automation-build', variant: 'magic', size: 'sm', disabled: busy, attrs: { 'aria-busy': busy ? 'true' : undefined } })}
       ${busy ? spinner('Building the steps') : ''}
-      <span class="ws-muted ws-hint">Fills the steps below. Nothing is saved until you save.</span>
+      <span class="ws-muted ws-hint">Fills the steps. Nothing is saved until you save.</span>
     </div>
     ${editor?.buildError ? `<p class="ws-field-error" role="alert">Couldn't build the steps: ${e(editor.buildError)}</p>` : ''}
+    </div>
   </section>`;
 }
 
 /**
- * The editor form: "Describe the flow" over a vertical step pipeline, When → Match → Read → Check
- * → Decide → Outcomes → Do, showing only the steps in use. `ctx.zone` is the workspace time zone,
- * `ctx.ai` the `ai_status` answer, `ctx.error` `{field, message}` a sentence from the backend to
- * show at its field, `ctx.chats` the chats to pick from, `ctx.checks` the plugins_request
- * `list_checks` answer and `ctx.editor` the controller's `newEditorState()` for this dialog.
- * Every record field keeps its `auto-*` input, so `editorDraft` reads the same FormData; a family
- * or step not shown stays in the form, hidden, so switching back keeps what was typed.
+ * The editor form for the panel, in two parts: `name`, the workflow's name field for the
+ * panel's header, and `body`, the step rail ("Describe the flow", one option per step in use,
+ * "+ Add step") beside the form pane (the selected step, then Previous / Next). `ctx.zone` is the
+ * workspace time zone, `ctx.ai` the `ai_status` answer, `ctx.error` `{field, message}` a sentence
+ * from the backend to show at its field, `ctx.chats` the chats to pick from, `ctx.checks` the
+ * plugins_request `list_checks` answer and `ctx.editor` the controller's `newEditorState()` for
+ * this dialog (its `selected` step; `selectedStep` decides when it is not shown). Every record
+ * field keeps its `auto-*` input, so `editorDraft` reads the same FormData; a step not selected,
+ * a family or a step not in use stays in the form, hidden, so switching back keeps what was typed.
  */
-export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, flows = [], chats = null, checks = null, checkSets = null, editor = null, channels = null, knowledge = null } = {}) {
+export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = null, flows = [], chats = null, checks = null, checkSets = null, editor = null, channels = null, knowledge = null } = {}) {
   const channelCtx = { catalog: [], automations: [], pinned: [], ...(channels || {}) };
   const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
   const event = eventOf({ ...draft, family });
@@ -3037,7 +3142,6 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, f
   const triggerLabel = FAMILY_OF[event] === 'meeting' ? READS.meeting : event === 'task_overdue' ? READS.task : READS.triggerConversation;
   const scopes = SCOPES[event];
   const count = draft.prompt.length;
-  const step = (key, options) => stepCard(key, { editor, error, ...options });
 
   const whenBody = `
       <div class="ws-segmented ws-auto-kind ws-auto2-families" role="group" aria-label="What starts it">
@@ -3104,9 +3208,6 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, f
       ${errorText('auto-read', error)}
     </div>`;
 
-  const { chosen: chosenChecks } = checkRows(draft.checks, checks);
-  const checkSummary = [...chosenChecks.map(c => (c.unavailable ? `${c.id} (unavailable)` : c.label)),
-    ...(draft.libraryChecks || []).map(c => (c && 'set' in c ? setSummary(c.set, checkSets) : c?.name || 'New check'))].join(' · ') || 'No check chosen yet';
 
   // A tracking flow that runs no Claude needs no instructions (native's `runs_claude`).
   const promptOptional = (!!track && !runsClaude(draft)) || (!!briefing && !briefingChats(draft));
@@ -3159,30 +3260,64 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, f
 
   const trackBody = track ? trackStepBody(track, editor, error, mail) : '';
 
-  const cards = {
-    when: () => ({ summary: whenSummary(draft, family, event), body: whenBody }),
-    match: () => ({ summary: matchSummary(draft, event), body: matchBody }),
-    read: () => ({ summary: readSummary(draft, event), body: readBody }),
-    check: () => ({ summary: checkSummary, body: checksBody(draft.checks, checks) + libraryBody(draft, checkSets, error, editor) }),
-    decide: () => ({ summary: `Claude picks one of ${plural(outcomes.length, 'outcome')}`, body: instructions }),
-    outcomes: () => ({ summary: outcomesMode ? `${outcomes.map(o => o?.name || 'New outcome').join(' · ')} · ${outcomes.some(o => o?.sendMode === 'auto_confident') ? 'Some send automatically' : 'Ask me'}` : 'No outcome yet', body: outcomesBody }),
-    briefing: () => ({ summary: briefingSummary(briefing), body: briefingBody(briefing, flows, draft.id, error) }),
-    track: () => ({ summary: trackSummary(track), body: trackBody }),
-    do: () => ({ summary: doSummary(draft, action, outcomesMode), body: doBody }),
+  const bodies = {
+    when: () => whenBody,
+    match: () => matchBody,
+    read: () => readBody,
+    check: () => checksBody(draft.checks, checks) + libraryBody(draft, checkSets, error, editor),
+    decide: () => instructions,
+    outcomes: () => outcomesBody,
+    briefing: () => briefingBody(briefing, flows, draft.id, error),
+    track: () => trackBody,
+    do: () => doBody,
   };
   const busy = !!editor?.busy;
-  return `<input type="hidden" name="auto-id" value="${e(draft.id)}">
+  const shown = layout.filter(s => s.shown).map(s => s.key);
+  const selected = selectedStep(editor, layout);
+  const titleCtx = { checks, checkSets, track };
+  const titles = Object.fromEntries(layout.map(({ key }) => [key, stepTitleHtml(key, draft, titleCtx)]));
+  // A step with a field Build couldn't fill carries the amber mark in the rail (AC19).
+  const unresolvedSteps = new Set((editor?.unresolved || []).map(u => {
+    const id = unresolvedId(u);
+    return id.startsWith('auto-step-') ? id.slice(10) : problemStep({ target: id, field: u?.field }, layout);
+  }));
+  const option = (key, num, title) => `<button ${attrsOf({
+    type: 'button', class: 'ws-auto-rail-item', role: 'option', id: `auto-rail-${key}`, 'aria-selected': String(key === selected),
+    'data-action': 'automation-select-step', 'data-step': key, 'data-unresolved': unresolvedSteps.has(key) ? 'true' : undefined,
+  })}><span class="ws-auto-rail-num">${num}</span><span class="ws-auto-rail-title">${title}</span></button>`;
+  const rail = `<div class="ws-auto-rail" role="listbox" aria-label="Steps">
+      ${option('describe', icon('spark'), '<b>Describe the flow</b><small>Optional · Build steps fills the steps</small>')}
+      <span class="ws-auto-rail-sec" aria-hidden="true">Steps</span>
+      ${shown.map((key, i) => option(key, i + 1, titles[key])).join('\n      ')}
+      ${addStep}
+    </div>`;
+  const at = shown.indexOf(selected);
+  const [prev, next] = at < 0 ? [] : [shown[at - 1], shown[at + 1]];
+  const pager = at < 0 ? '' : `<div class="ws-auto-pager">
+        ${prev ? button(`Previous: ${STEP_LABELS[prev]}`, { action: 'automation-step-prev', iconName: 'chevron-left', variant: 'ghost' }) : '<span></span>'}
+        ${next ? button(`Next: ${STEP_LABELS[next]}`, { action: 'automation-step-next', iconRight: 'chevron-right' }) : ''}
+      </div>`;
+  const name = errorField('Workflow name', textInput({ id: 'auto-name', name: 'auto-name', value: draft.name, maxlength: NAME_MAX, placeholder: 'Name this workflow', autocomplete: 'off', readonly: busy, ...invalid('auto-name', error) }), '', 'auto-name', error);
+  const body = `<input type="hidden" name="auto-id" value="${e(draft.id)}">
     <input type="hidden" name="auto-enabled" value="${draft.enabled ? 'true' : 'false'}">
     <input type="hidden" name="auto-family" value="${family}">
     <input type="hidden" name="auto-template" value="${e(draft.templateId || '')}">
     <input type="hidden" name="auto-sender-days" value="${e(draft.senderDays || 7)}">
     <input type="hidden" name="auto-completed-days" value="${e(draft.completedDays || 7)}">
     ${(draft.extraRefDirs || []).map(p => `<input type="hidden" name="auto-ref-dir" value="${e(p)}">`).join('')}
-    ${describeBox(draft, editor)}
-    <fieldset class="ws-auto-pipeline" id="auto-pipeline" aria-label="Steps"${busy ? ' disabled aria-busy="true"' : ''}>
-      ${errorField('Name', textInput({ id: 'auto-name', name: 'auto-name', value: draft.name, maxlength: NAME_MAX, placeholder: 'e.g. 09:00 Daily plan', autocomplete: 'off', ...invalid('auto-name', error) }), '', 'auto-name', error)}
-      <div class="ws-auto-steps">
-        ${layout.map(({ key, shown }) => `${key === 'do' ? `${addStep}\n        ` : ''}${step(key, { ...cards[key](), shown })}`).join('\n        ')}
-      </div>
-    </fieldset>`;
+    ${rail}
+    <div class="ws-auto-pane">
+      ${describeBox(draft, editor, selected === 'describe')}
+      <fieldset class="ws-auto-pipeline" id="auto-pipeline" aria-label="Steps"${busy ? ' disabled aria-busy="true"' : ''}>
+        ${layout.map(({ key, shown: inUse }) => stepCard(key, { editor, error, title: titles[key], body: bodies[key](), shown: inUse, selected: key === selected, number: shown.indexOf(key) + 1, total: shown.length })).join('\n        ')}
+      </fieldset>
+      ${pager}
+    </div>`;
+  return { name, body };
 }
+
+/** The whole editor form as one string (the name, then the rail and the pane): what a browser would send back. */
+export const automationEditor = (draft, ctx = {}) => {
+  const { name, body } = automationEditorParts(draft, ctx);
+  return name + body;
+};

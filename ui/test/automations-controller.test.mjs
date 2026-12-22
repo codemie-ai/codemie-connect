@@ -249,6 +249,7 @@ function hubHarness({ snapshot = twinSnap(), answers = {}, onMutate, onRender, v
     route: async (name, tab) => { calls.route.push([name, tab]); state.route = name; if (tab) state.automations.tab = tab; },
     render: async () => { calls.render++; return onRender?.(); },
     openModal: options => { calls.modals.push(options); return modal || { close: () => {}, querySelector: () => null, classList: { add: () => {} } }; },
+    openPanel: options => { calls.modals.push(options); return modal || { close: () => {}, querySelector: () => null, classList: { add: () => {} } }; },
     confirmModal: options => { calls.confirms.push(options); },
     toast: (message, tone) => calls.toasts.push([message, tone]),
     ensureClaudeChoice: ensure, writeText: async () => {},
@@ -833,9 +834,12 @@ function editorForm(fields = {}) {
   const fd = new FormData();
   for (const [k, v] of Object.entries(fields)) for (const x of [].concat(v)) fd.append(k, String(x));
   const body = { innerHTML: '', closest: () => null };
-  fd.querySelector = sel => (sel === '#automation-editor' ? body : null);
+  // The panel's header holds the name field; the controller redraws it with the steps.
+  const head = { innerHTML: '' };
+  fd.querySelector = sel => (sel === '#automation-editor' ? body : sel === '#automation-editor-name' ? head : null);
   fd.ownerDocument = { activeElement: null };
   fd.body = body;
+  fd.head = head;
   return fd;
 }
 
@@ -860,7 +864,7 @@ test('build_fills_the_form_unsaved_and_marks_unresolved', async () => {
   assert.equal(payload.current.trigger.kind, 'schedule');
   assert.equal(calls.mutate.length, 0, 'nothing is saved');
   const html = form.body.innerHTML;
-  assert.match(html, /value="Budget requests"/, 'the built name fills the form');
+  assert.match(form.head.innerHTML, /id="auto-name"[^>]*value="Budget requests"/, 'the built name fills the form, in the header');
   assert.match(html, new RegExp(description.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the typed description is kept');
   assert.match(html, /id="auto-outcome-1-mention"[^>]*data-unresolved="true"/, "the fixture's unresolved mention is highlighted");
   assert.doesNotMatch(html, /Couldn't build the steps/);
@@ -891,11 +895,11 @@ test('stale_build_result_is_dropped_after_close_or_rebuild', async () => {
   resolveFirst(describeFixture());
   await first;
   assert.match(form.body.innerHTML, /aria-busy="true"/, 'still running the second Build');
-  assert.doesNotMatch(form.body.innerHTML, /value="Budget requests"/, "the first build's answer never landed");
+  assert.doesNotMatch(form.head.innerHTML, /value="Budget requests"/, "the first build's answer never landed");
   const second_build = { ...describeFixture(), automation: { ...describeFixture().automation, name: 'Second build' } };
   resolveSecond(second_build);
   await second;
-  assert.match(form.body.innerHTML, /value="Second build"/, "the second (latest) build's answer landed");
+  assert.match(form.head.innerHTML, /value="Second build"/, "the second (latest) build's answer landed");
 
   // The dialog closes and reopens (a fresh editor state) before a pending Build resolves.
   let resolvePending;
@@ -940,7 +944,7 @@ test('build_handles_needs_choice_with_ensureClaudeChoice', async () => {
   const form2 = editorForm({ 'auto-describe': 'Budget requests' });
   await chosen.ctl.handle('automation-build', control({}, { closest: () => form2 }));
   assert.equal(chosen.calls.query.filter(([op]) => op === 'automation_describe').length, 1);
-  assert.match(form2.body.innerHTML, /value="Budget requests"/);
+  assert.match(form2.head.innerHTML, /value="Budget requests"/);
 });
 
 test('save_clears_editor_state', async () => {
@@ -1048,22 +1052,22 @@ test('accepted_prompt_is_trimmed_to_4000', async () => {
   assert.equal(match[1].length, 4000, 'never over the 4,000-character cap Save enforces');
 });
 
-test('help_and_accept_keep_the_step_card_open_so_the_dialog_keeps_its_scroll', async () => {
-  // Folding the step that holds the field shrinks the dialog body, which clamps its scrollTop
-  // before the editor re-renders: the field the user was working on scrolls out of view.
+test('help_and_accept_in_a_step_and_a_menu_item_folds_its_menu', async () => {
+  // Steps are sections now, not <details>: a control in one has no fold to close.
   const h = await openedEditor({ answers: { automation_help_write: { text: 'Suggested rewrite.' } } });
   const form = editorForm({ 'auto-prompt': 'my own words' });
-  const step = { open: true, classList: { contains: c => c === 'ws-auto-step' }, removeAttribute(name) { if (name === 'open') this.open = false; } };
-  const inStep = dataset => control(dataset, { closest: sel => (sel === 'form' ? form : sel.startsWith('details') ? step : null) });
+  const inStep = dataset => control(dataset, { closest: sel => (sel === 'form' ? form : null) });
   await h.ctl.handle('automation-help', inStep({ kind: 'prompt' }));
-  assert.equal(step.open, true, 'Help me write leaves its step card open');
   await h.ctl.handle('automation-help-accept', inStep({ kind: 'prompt' }));
-  assert.equal(step.open, true, 'Accept leaves its step card open');
   assert.match(form.body.innerHTML, /<textarea[^>]*id="auto-prompt"[^>]*>Suggested rewrite\.<\/textarea>/);
   // A ⋯ menu still closes when one of its items is chosen.
   const menu = { open: true, classList: { contains: () => false }, removeAttribute(name) { if (name === 'open') this.open = false; } };
   await h.ctl.handle('automation-help-keep', control({ kind: 'prompt' }, { closest: sel => (sel === 'form' ? form : sel.startsWith('details') ? menu : null) }));
   assert.equal(menu.open, false);
+  // No fold is spared any more, whatever its class.
+  const fold = { open: true, classList: { contains: c => c === 'ws-auto-step' }, removeAttribute(name) { if (name === 'open') this.open = false; } };
+  await h.ctl.handle('automation-form', control({}, { closest: sel => (sel === 'form' ? form : sel.startsWith('details') ? fold : null) }));
+  assert.equal(fold.open, false);
 });
 
 test('suggestion_discarded_on_rebuild', async () => {
@@ -1110,6 +1114,8 @@ test('save_is_refused_while_a_run_is_busy', async () => {
   await pending;
 });
 
+/** The steps the rail lists, Describe the flow left out. */
+const railSteps = html => [...html.matchAll(/<button\b[^>]*\brole="option"[^>]*\bdata-step="([a-z]+)"/g)].map(m => m[1]).filter(k => k !== 'describe');
 const inputTag = (html, name) => html.match(new RegExp(`<input\\b[^>]*name="${name}"[^>]*>`))?.[0] || '';
 
 test('build_keeps_saved_workflow_fields_when_the_draft_does_not_convert', async () => {
@@ -1127,7 +1133,7 @@ test('build_keeps_saved_workflow_fields_when_the_draft_does_not_convert', async 
   assert.match(inputTag(html, 'auto-template'), /value="budget"/);
   assert.match(inputTag(html, 'auto-ref-dir'), /value="\/ref"/);
   assert.match(inputTag(html, 'auto-cap'), /value="abc"/, 'the cost cap as typed');
-  assert.match(html, /value="Budget requests"/, 'the built subset still fills the form');
+  assert.match(form.head.innerHTML, /value="Budget requests"/, 'the built subset still fills the form');
 });
 
 test('build_replaces_steps_added_but_unused', async () => {
@@ -1136,9 +1142,9 @@ test('build_replaces_steps_added_but_unused', async () => {
   const h = await openedEditor({ answers: { automation_describe: built } });
   const form = editorForm({ 'auto-describe': 'Budget requests' });
   await h.ctl.handle('automation-add-step', control({ step: 'read' }, { closest: () => form }));
-  assert.doesNotMatch(form.body.innerHTML, /<details[^>]*id="auto-step-read"[^>]*hidden/, 'added: shown');
+  assert.ok(railSteps(form.body.innerHTML).includes('read'), 'added: shown');
   await h.ctl.handle('automation-build', control({}, { closest: () => form }));
-  assert.match(form.body.innerHTML, /<details[^>]*id="auto-step-read"[^>]*hidden/, 'a Build that does not read hides Read again');
+  assert.ok(!railSteps(form.body.innerHTML).includes('read'), 'a Build that does not read hides Read again');
 });
 
 test('pipeline_actions_add_a_step_and_add_or_remove_an_outcome', async () => {
@@ -1146,7 +1152,7 @@ test('pipeline_actions_add_a_step_and_add_or_remove_an_outcome', async () => {
   const mail = { 'auto-family': 'message', 'auto-event-message': 'mail_from', 'auto-senders': '@example.test' };
   const form = editorForm({ ...mail, 'auto-describe': '' });
   await h.ctl.handle('automation-add-step', control({ step: 'check' }, { closest: () => form }));
-  assert.doesNotMatch(form.body.innerHTML, /<details[^>]*id="auto-step-check"[^>]*hidden/, 'Check is shown');
+  assert.ok(railSteps(form.body.innerHTML).includes('check'), 'Check is shown');
 
   const two = editorForm({
     ...mail,
@@ -1266,7 +1272,7 @@ test('track_step_actions_add_it_a_stage_and_take_it_away', async () => {
   const mail = { 'auto-family': 'message', 'auto-event-message': 'mail_from', 'auto-senders': '@example.test' };
   const form = editorForm({ ...mail, 'auto-describe': '' });
   await h.ctl.handle('automation-add-step', control({ step: 'track' }, { closest: () => form }));
-  assert.doesNotMatch(form.body.innerHTML, /<details[^>]*id="auto-step-track"[^>]*hidden/, 'Track is shown');
+  assert.ok(railSteps(form.body.innerHTML).includes('track'), 'Track is shown');
   assert.match(inputTag(form.body.innerHTML, 'auto-track-on'), /value="1"/);
   // One more stage with a fresh id; one taken away; then the whole step.
   const three = editorForm({ ...mail, 'auto-track-on': '1',
@@ -1502,4 +1508,130 @@ test('opening Morning briefing links each flow section to the one saved flow of 
   assert.match(asks, /value="flow:" selected/);
   assert.doesNotMatch(asks, /<option value="flow:f-b1" selected/);
   assert.equal((asks.match(/value="flow:" selected/g) || []).length, 3, 'all three ask');
+});
+
+// ---------------------------------------------------------------- the panel: selection through the redraw (workflow-editor-ux task 5)
+
+/** The step sections a redraw left visible. */
+const visibleSteps = html => [...html.matchAll(/<section\b[^>]*\bclass="ws-auto-step"[^>]*>/g)].filter(([tag]) => !/\shidden(\s|>)/.test(tag)).map(([tag]) => tag.match(/data-step="([a-z]+)"/)[1]);
+const MAIL = { 'auto-family': 'message', 'auto-event-message': 'mail_from', 'auto-senders': '@example.test', 'auto-describe': '' };
+const at = (form, dataset = {}) => control(dataset, { closest: sel => (sel === 'form' ? form : null) });
+
+/**
+ * `editorForm` with the panel's rail and pane (their scroll is lost on every redraw, as a real
+ * innerHTML swap loses it) and a focused Instructions box, whose redrawn twin records the focus
+ * and caret it is given back.
+ */
+function panelForm(fields = {}) {
+  const fd = editorForm(fields);
+  const rail = { scrollTop: 0 };
+  const pane = { scrollTop: 0 };
+  const restored = { focus: [], caret: null };
+  const focused = { tagName: 'TEXTAREA', attributes: [{ name: 'id', value: 'auto-prompt' }, { name: 'name', value: 'auto-prompt' }], selectionStart: 4, selectionEnd: 9, selectionDirection: 'forward' };
+  const twin = { focus: o => restored.focus.push(o), setSelectionRange: (...caret) => { restored.caret = caret; } };
+  let html = '';
+  Object.defineProperty(fd.body, 'innerHTML', { get: () => html, set: v => { html = v; rail.scrollTop = 0; pane.scrollTop = 0; } });
+  fd.body.querySelector = sel => (sel === '.ws-auto-rail' ? rail : sel === '.ws-auto-pane' ? pane : null);
+  fd.body.querySelectorAll = sel => (sel === 'textarea[id="auto-prompt"][name="auto-prompt"]' && html.includes('id="auto-prompt"') ? [twin] : []);
+  fd.body.contains = el => el === focused;
+  Object.assign(fd, { rail, pane, restored, focused });
+  return fd;
+}
+
+test('AC1: the editor opens as the panel, with the name in its header and the first step selected', async () => {
+  const h = await openedEditor();
+  const [panel] = h.calls.modals;
+  assert.match(panel.name, /id="automation-editor-name"[^]*id="auto-name"/, 'the name field in the header');
+  assert.doesNotMatch(panel.body, /id="auto-name"/);
+  assert.match(panel.body, /id="automation-editor"/);
+  assert.match(panel.body, /class="ws-auto-rail" role="listbox" aria-label="Steps"/);
+  assert.match(panel.footer, /type="submit"[^>]*data-commit/);
+  assert.equal(h.ctl.editor().selected, 'when');
+  assert.deepEqual(visibleSteps(panel.body), ['when']);
+  assert.ok(!('size' in panel), 'not the 720px dialog');
+});
+
+test('S3: a redraw keeps the selected step, the rail and pane scroll, focus and the caret', async () => {
+  const h = await openedEditor();
+  const form = panelForm({ 'auto-prompt': 'Summarize overnight mail.' });
+  await h.ctl.handle('automation-select-step', at(form, { step: 'do' }));
+  assert.equal(h.ctl.editor().selected, 'do');
+  assert.deepEqual(visibleSteps(form.body.innerHTML), ['do']);
+  assert.equal(form.pane.scrollTop, 0, 'a new step opens at its top');
+  form.rail.scrollTop = 120;
+  form.pane.scrollTop = 340;
+  form.ownerDocument.activeElement = form.focused;
+  await h.ctl.handle('automation-form', at(form));
+  assert.equal(h.ctl.editor().selected, 'do');
+  assert.deepEqual(visibleSteps(form.body.innerHTML), ['do']);
+  assert.deepEqual([form.rail.scrollTop, form.pane.scrollTop], [120, 340]);
+  assert.deepEqual([h.ctl.editor().railTop, h.ctl.editor().paneTop], [120, 340]);
+  assert.deepEqual(form.restored, { focus: [{ preventScroll: true }], caret: [4, 9, 'forward'] });
+});
+
+test('S3: Build and Help me write keep the selected step', async () => {
+  const h = await openedEditor({ answers: { automation_describe: describeFixture(), automation_help_write: { text: 'Better words.' } } });
+  const form = editorForm({ 'auto-describe': 'Budget requests sent to me', 'auto-prompt': 'approve budget requests' });
+  await h.ctl.handle('automation-select-step', at(form, { step: 'describe' }));
+  await h.ctl.handle('automation-build', at(form));
+  assert.equal(h.ctl.editor().selected, 'describe');
+  assert.deepEqual(visibleSteps(form.body.innerHTML), ['describe']);
+  await h.ctl.handle('automation-select-step', at(form, { step: 'do' }));
+  await h.ctl.handle('automation-help', at(form, { kind: 'prompt' }));
+  assert.equal(h.ctl.editor().selected, 'do');
+  assert.deepEqual(visibleSteps(form.body.innerHTML), ['do']);
+});
+
+test('S3: a kind change that hides the selected step selects the nearest shown step and forgets the last problem', async () => {
+  const h = await openedEditor();
+  const form = editorForm(MAIL);
+  await h.ctl.handle('automation-select-step', at(form, { step: 'match' }));
+  assert.deepEqual(visibleSteps(form.body.innerHTML), ['match']);
+  h.ctl.editor().lastProblem = 'auto-senders';
+  await h.ctl.handle('automation-kind', control({ kind: 'schedule' }, { closest: () => form }));
+  assert.equal(h.ctl.editor().selected, 'when', 'a schedule has no Match: When is the nearest');
+  assert.equal(h.ctl.editor().lastProblem, null);
+  assert.deepEqual(visibleSteps(form.body.innerHTML), ['when']);
+});
+
+test('S3: taking away the selected step (Stop tracking) selects the nearest shown step', async () => {
+  const h = await openedEditor();
+  const form = editorForm({ ...MAIL, 'auto-track-on': '1',
+    'auto-track-stage-0-id': 'a', 'auto-track-stage-0-label': 'A', 'auto-track-stage-0-kind': 'needs_us',
+    'auto-track-stage-1-id': 'b', 'auto-track-stage-1-label': 'B', 'auto-track-stage-1-kind': 'done' });
+  await h.ctl.handle('automation-select-step', at(form, { step: 'track' }));
+  assert.deepEqual(visibleSteps(form.body.innerHTML), ['track']);
+  h.ctl.editor().lastProblem = 'auto-track-stage-0-label';
+  await h.ctl.handle('automation-remove-track', at(form));
+  assert.equal(h.ctl.editor().selected, 'do');
+  assert.equal(h.ctl.editor().lastProblem, null);
+  assert.deepEqual(visibleSteps(form.body.innerHTML), ['do']);
+  // Adding a step keeps the selection where it was.
+  await h.ctl.handle('automation-add-step', at(form, { step: 'read' }));
+  assert.equal(h.ctl.editor().selected, 'do');
+});
+
+test('Previous and Next walk the shown steps and stop at the ends', async () => {
+  const h = await openedEditor();
+  const form = editorForm(MAIL);
+  await h.ctl.handle('automation-step-next', at(form));
+  assert.equal(h.ctl.editor().selected, 'match');
+  await h.ctl.handle('automation-step-next', at(form));
+  assert.equal(h.ctl.editor().selected, 'do');
+  await h.ctl.handle('automation-step-next', at(form));
+  assert.equal(h.ctl.editor().selected, 'do', 'nothing after the last step');
+  await h.ctl.handle('automation-step-prev', at(form));
+  await h.ctl.handle('automation-step-prev', at(form));
+  await h.ctl.handle('automation-step-prev', at(form));
+  assert.equal(h.ctl.editor().selected, 'when', 'nothing before the first step');
+  assert.deepEqual(visibleSteps(form.body.innerHTML), ['when']);
+});
+
+test('a refused save selects the step that holds the field', async () => {
+  const h = await openedEditor({ onMutate: op => { if (op === 'automation_save') throw failure('validation', 'Add at least one sender or domain for this trigger.', 'trigger.senders'); return {}; } });
+  const [panel] = h.calls.modals;
+  const fd = new FormData();
+  for (const [k, v] of Object.entries({ ...MAIL, 'auto-senders': '', 'auto-name': 'Mail', 'auto-prompt': 'Do it.', 'auto-deliver': 'today' })) fd.append(k, v);
+  assert.equal(await panel.onSubmit(fd), false);
+  assert.equal(h.ctl.editor().selected, 'match');
 });
