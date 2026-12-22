@@ -13,7 +13,9 @@
   ; string would cut a long PATH). The value is read unexpanded and written back with its type, so
   ; %USERPROFILE% entries stay as they are, and only when our entry is in it. The folder goes over
   ; in the environment: a quote in the user's name can't end the script's string. Setting a user
-  ; variable to nothing tells running programs that the environment changed.
+  ; variable to nothing tells running programs that the environment changed. An in-place update
+  ; keeps the entry.
+  ${If} $UpdateMode <> 1
   System::Call 'kernel32::SetEnvironmentVariable(t "CODEMIE_CONNECT_BIN", t "$INSTDIR\bin")'
   nsExec::Exec `powershell.exe -NoProfile -NonInteractive -Command "\
     $$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $$true); \
@@ -24,6 +26,7 @@
       [Environment]::SetEnvironmentVariable('CODEMIE_CONNECT_BIN', $$null, 'User') \
     }"`
   Pop $0
+  ${EndIf}
   ; Node and the CLI the app downloaded on first launch. Per-user, no admin.
   ; The user's own CodeMie config folder is not touched.
   ; Keep it on an in-place update: the download is ~200 MB.
