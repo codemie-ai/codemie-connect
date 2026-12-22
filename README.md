@@ -152,9 +152,10 @@ Windows signing cannot run in CI yet, so a maintainer adds the installer by hand
 generates `manifest.json` from the assets on the release, so the installer must be attached
 **before** the release is published. Do it in this order:
 
-1. **Build and sign** the NSIS installer on a Windows machine with the EPAM code-signing certificate.
-   Rename it to a name `scripts/generate-release-manifest.mjs` recognizes:
-   `CodeMie-Connect-<version>-x64-setup.exe` (or `CodeMie-Connect-<version>-windows-amd64.exe`).
+1. **Build** the NSIS installer on a Windows machine with `.\build-installer.ps1` (see
+   [docs/windows-build.md](docs/windows-build.md)) and **sign** it with the EPAM code-signing
+   certificate. The script names it `CodeMie-Connect-<version>-x64-setup.exe`, a name
+   `scripts/generate-release-manifest.mjs` recognizes; keep it.
 2. **Verify** the signature (`Get-AuthenticodeSignature <exe>` must report `Valid`, signer
    `EPAM Systems Inc.`) and write the checksum next to it, in the same format as the DMG's:
    `shasum -a 256 <exe> > <exe>.sha256` (Git Bash), or `(Get-FileHash <exe>).Hash.ToLower() + "  <exe>"` in PowerShell.

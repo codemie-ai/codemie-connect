@@ -45,5 +45,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error(`no installer assets matched any platform for ${tag}; refusing to write ${outFile}`);
     process.exit(1);
   }
+  if (!manifest.platforms['windows-x86_64']) {
+    // Windows' installer is added by hand (README, "Windows installer"): without it Connect on
+    // Windows isn't offered this version.
+    console.error(`::warning::${tag} has no Windows installer; upload it and generate the manifest again`);
+  }
   writeFileSync(outFile, JSON.stringify(manifest, null, 2) + '\n');
 }
