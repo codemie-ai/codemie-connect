@@ -282,6 +282,7 @@ pub fn kept_line(k: &Kept) -> Block {
         bold: false,
         italic: false,
         href: None,
+        task_id: None,
     };
     let mut inlines = vec![text(&k.reason)];
     if k.needs_answer {
@@ -301,6 +302,7 @@ pub fn render_digest(kept: &[Kept], cut: bool) -> Vec<Block> {
         bold: false,
         italic: false,
         href: None,
+        task_id: None,
     };
     let block = |kind, inlines| Block { kind, inlines };
     let mut out = Vec::new();
@@ -320,6 +322,7 @@ pub fn render_digest(kept: &[Kept], cut: bool) -> Vec<Block> {
                 bold: true,
                 italic: false,
                 href: web_link(&l.url),
+                task_id: None,
             }];
             if !l.preview.is_empty() {
                 inlines.push(text(&format!(" — {}", l.preview)));

@@ -19,12 +19,12 @@ pub struct RunFacts {
 
 type Key = (String, String);
 
-/// `(automationId, conversationKey)` to the newest ok outcome run, and to the earliest
-/// approved send of an outcome whose `approvesRequest` is true on the flow.
+/// `(automationId, conversationKey)` to the newest ok outcome run, and to every approved send
+/// of an outcome whose `approvesRequest` is true on the flow, oldest first.
 #[derive(Debug, Default)]
 pub struct ApprovalIndex {
     latest: HashMap<Key, RunFacts>,
-    approved_request: HashMap<Key, i64>,
+    approved_request: HashMap<Key, Vec<i64>>,
 }
 
 /// Whether `r` is an ok run of a flow that chose (or declined) an outcome in a conversation.
@@ -82,8 +82,11 @@ impl ApprovalIndex {
             let f = facts(r);
             if let Some(at) = f.reply_sent_at {
                 if approves(&key.0, f.outcome_id.as_deref()) {
-                    let slot = index.approved_request.entry(key.clone()).or_insert(at);
-                    *slot = (*slot).min(at);
+                    index
+                        .approved_request
+                        .entry(key.clone())
+                        .or_default()
+                        .push(at);
                 }
             }
             if newest.get(&key).is_none_or(|old| newer(r, old)) {
@@ -91,6 +94,9 @@ impl ApprovalIndex {
             }
         }
         index.latest = newest.into_iter().map(|(k, r)| (k, facts(r))).collect();
+        for sends in index.approved_request.values_mut() {
+            sends.sort_unstable();
+        }
         index
     }
 
@@ -138,31 +144,29 @@ impl ApprovalIndex {
             .collect()
     }
 
-    /// The earliest approved send of an outcome that approves the request.
-    pub fn approved_request_sent_at(&self, flow: &str, key: &str) -> Option<i64> {
+    /// Every approved send of an outcome that approves the request, oldest first.
+    pub fn approved_request_sends(&self, flow: &str, key: &str) -> &[i64] {
         self.approved_request
             .get(&(flow.to_string(), key.to_string()))
-            .copied()
+            .map_or(&[], Vec::as_slice)
     }
 }
 
 /// "Set without your approval" (spec item 7), derived and never stored: `item` shows a done
 /// stage the user did not set by hand (Tracked move, Inbox Done), `flow` has an outcome that
-/// approves the request, no such outcome's reply was approved and sent (`approved_at`,
-/// [`ApprovalIndex::approved_request_sent_at`]) at or before the done, and the user has not
-/// cleared the flag since the item became done.
-pub fn unapproved(
-    item: &TrackedItem,
-    flow: &Automation,
-    approved_at: Option<i64>,
-    now: i64,
-) -> bool {
+/// approves the request, no such outcome's reply was approved and sent (`approvals`,
+/// [`ApprovalIndex::approved_request_sends`]) in the item's current cycle (from when it last
+/// started needing us, else from its opening, up to the done), and the user has not cleared
+/// the flag since the item became done. An approval of an earlier request in the same
+/// conversation does not cover a reopened one.
+pub fn unapproved(item: &TrackedItem, flow: &Automation, approvals: &[i64], now: i64) -> bool {
     let cur = tracked::current_stage(item, Some(flow), now);
     let done_at = item.done_at.unwrap_or(item.stage_since);
+    let since = item.needs_us_since.unwrap_or(item.opened_at);
     cur.kind == StageKind::Done
         && item.manual_stage_id.as_deref() != Some(cur.stage_id.as_str())
         && flow.outcomes().iter().any(|o| o.approves_request)
-        && !approved_at.is_some_and(|a| a <= done_at)
+        && !approvals.iter().any(|&a| a >= since && a <= done_at)
         && !item.flag_cleared_at.is_some_and(|c| c >= done_at)
 }
 
@@ -256,9 +260,9 @@ mod tests {
             run("r2", 20, json!({"replySentAt": 60})),
         ];
         let yes = ApprovalIndex::from_records(&runs, &[], &[flow(true)]);
-        assert_eq!(yes.approved_request_sent_at("f1", "k1"), Some(60));
+        assert_eq!(yes.approved_request_sends("f1", "k1"), [60, 70]);
         let no = ApprovalIndex::from_records(&runs, &[], &[flow(false)]);
-        assert_eq!(no.approved_request_sent_at("f1", "k1"), None);
+        assert!(no.approved_request_sends("f1", "k1").is_empty());
         // The newest run is still the latest one.
         assert_eq!(yes.latest("f1", "k1").unwrap().run_id, "r2");
     }
@@ -334,7 +338,7 @@ mod tests {
         // The Tracked filter's move to the done stage.
         let mut moved = open_item("needs");
         assert!(tracked::set_manual(&mut moved, &f, "set", 200));
-        assert!(!unapproved(&moved, &f, None, 300));
+        assert!(!unapproved(&moved, &f, &[], 300));
         // Inbox Done: the flow's first done stage.
         let mut inbox_done = open_item("wait");
         assert!(tracked::set_manual_first(
@@ -343,34 +347,61 @@ mod tests {
             tracked::StageKind::Done,
             200
         ));
-        assert!(!unapproved(&inbox_done, &f, None, 300));
+        assert!(!unapproved(&inbox_done, &f, &[], 300));
         // Even over a stored done stage the sync set.
         let mut both = synced_done();
         assert!(tracked::set_manual(&mut both, &f, "set", 200));
-        assert!(!unapproved(&both, &f, None, 300));
+        assert!(!unapproved(&both, &f, &[], 300));
     }
 
     #[test]
     fn sync_done_without_approval_flags() {
         let f = tracked_flow(true);
-        assert!(unapproved(&synced_done(), &f, None, 300));
+        assert!(unapproved(&synced_done(), &f, &[], 300));
         // An approval sent after the done does not count.
-        assert!(unapproved(&synced_done(), &f, Some(150), 300));
+        assert!(unapproved(&synced_done(), &f, &[150], 300));
         // Not done, no approves-request outcome, or cleared: no flag.
-        assert!(!unapproved(&open_item("wait"), &f, None, 300));
-        assert!(!unapproved(&synced_done(), &tracked_flow(false), None, 300));
+        assert!(!unapproved(&open_item("wait"), &f, &[], 300));
+        assert!(!unapproved(&synced_done(), &tracked_flow(false), &[], 300));
         let cleared = TrackedItem {
             flag_cleared_at: Some(200),
             ..synced_done()
         };
-        assert!(!unapproved(&cleared, &f, None, 300));
+        assert!(!unapproved(&cleared, &f, &[], 300));
     }
 
     #[test]
     fn approval_before_done_does_not_flag() {
         let f = tracked_flow(true);
-        assert!(!unapproved(&synced_done(), &f, Some(90), 300));
-        assert!(!unapproved(&synced_done(), &f, Some(100), 300));
+        assert!(!unapproved(&synced_done(), &f, &[90], 300));
+        assert!(!unapproved(&synced_done(), &f, &[100], 300));
+    }
+
+    /// Approved and set, then reopened by a new request in the same conversation and set
+    /// again: the first approval does not cover the second done.
+    #[test]
+    fn approve_set_reopen_set_flags_the_second_done() {
+        let f = tracked_flow(true);
+        let first = TrackedItem {
+            needs_us_since: Some(60),
+            ..synced_done()
+        };
+        assert!(!unapproved(&first, &f, &[90], 300), "approved in its cycle");
+        // A new request at 200 reopened it (needs us again); the sync set it at 300.
+        let reopened = TrackedItem {
+            needs_us_since: Some(200),
+            stage_since: 300,
+            done_at: Some(300),
+            ..first.clone()
+        };
+        assert!(
+            unapproved(&reopened, &f, &[90], 400),
+            "the old approval is not this one's"
+        );
+        assert!(
+            !unapproved(&reopened, &f, &[90, 250], 400),
+            "a new approval covers it"
+        );
     }
 
     #[test]
@@ -379,15 +410,15 @@ mod tests {
         let mut repo = Repository::open(&dir.path().join("w.db")).unwrap();
         let f = tracked_flow(true);
         tracked::save_tracked(&mut repo, "acct", "personal", &open_item("wait")).unwrap();
-        assert!(!unapproved(&open_item("wait"), &f, None, 300));
+        assert!(!unapproved(&open_item("wait"), &f, &[], 300));
         // The flow is saved with "wait" turned into a done stage.
         let mut edited = f.clone();
         edited.track.as_mut().unwrap().stages[1].kind = tracked::StageKind::Done;
-        tracked::reconcile_for_flow(&mut repo, &edited, 400).unwrap();
+        tracked::reconcile_for_flow(&mut repo, &edited, f.track.as_ref(), 400).unwrap();
         let item = tracked::list_tracked(&repo, "acct", "personal").remove(0);
         assert_eq!(item.done_at, Some(400), "the done starts at the edit");
-        assert!(unapproved(&item, &edited, None, 500));
-        assert!(!unapproved(&item, &edited, Some(390), 500));
+        assert!(unapproved(&item, &edited, &[], 500));
+        assert!(!unapproved(&item, &edited, &[390], 500));
     }
 
     /// The shape of an approved outcome run: regenerate with

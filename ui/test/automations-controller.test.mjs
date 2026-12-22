@@ -824,8 +824,8 @@ function editorForm(fields = {}) {
 }
 
 /** Opens the editor on a blank workflow; `list_checks` answers the fixture's one check. */
-async function openedEditor({ answers = {}, ai, ensure } = {}) {
-  const h = hubHarness({ answers, request: async () => listChecksFixture(), ai, ensure });
+async function openedEditor({ answers = {}, ai, ensure, onMutate } = {}) {
+  const h = hubHarness({ answers, request: async () => listChecksFixture(), ai, ensure, onMutate });
   await h.ctl.handle('automation-new', control());
   return h;
 }
@@ -1285,8 +1285,10 @@ test('build_keeps_the_track_and_offers_teams_people', async () => {
 
 const baseTemplateFixture = () => JSON.parse(readFileSync(new URL('./fixtures/contract/automation-describe-base-template.json', import.meta.url), 'utf8'));
 
+const savedSet = () => ({ record: { id: 'set-budget' }, created: true });
+
 test('build_over_a_base_template_takes_track_and_a_new_flows_template_from_the_result', async () => {
-  const h = await openedEditor({ answers: { automation_describe: baseTemplateFixture() } });
+  const h = await openedEditor({ answers: { automation_describe: baseTemplateFixture() }, onMutate: savedSet });
   const form = editorForm({ 'auto-family': 'message', 'auto-event-message': 'mail_from', 'auto-senders': '@example.test', 'auto-describe': 'Budget requests', 'auto-track-on': '1',
     'auto-track-stage-0-id': 'a', 'auto-track-stage-0-label': 'A', 'auto-track-stage-0-kind': 'needs_us',
     'auto-track-stage-1-id': 'b', 'auto-track-stage-1-label': 'B', 'auto-track-stage-1-kind': 'done' });
@@ -1305,6 +1307,21 @@ test('build_over_a_base_template_takes_track_and_a_new_flows_template_from_the_r
     'auto-track-stage-1-id': 'b', 'auto-track-stage-1-label': 'B', 'auto-track-stage-1-kind': 'done' });
   await h2.ctl.handle('automation-build', control({}, { closest: () => form2 }));
   assert.match(inputTag(form2.body.innerHTML, 'auto-track-stage-1-id'), /value="b"/);
+});
+
+test('build_over_budget_requests_saves_and_attaches_the_templates_check_set', async () => {
+  const h = await openedEditor({ answers: { automation_describe: baseTemplateFixture() }, onMutate: savedSet });
+  const form = editorForm({ 'auto-family': 'message', 'auto-event-message': 'mail_from', 'auto-senders': '@example.test', 'auto-describe': 'Budget requests' });
+  await h.ctl.handle('automation-build', control({}, { closest: () => form }));
+  const template = WORKFLOW_TEMPLATES.find(t => t.id === 'budget-requests');
+  assert.deepEqual(h.calls.mutate, [['check_set_save', { ...template.checkSet, reuseByName: true }]], 'the named set, found by name as opening the template does');
+  assert.match(form.body.innerHTML, /name="auto-lib-0-set"[\s\S]*value="set-budget"/, 'the built flow runs the set');
+
+  // A form that already uses the set keeps one reference.
+  const h2 = await openedEditor({ answers: { automation_describe: () => { const r = baseTemplateFixture(); r.automation.libraryChecks = [{ set: 'set-budget' }]; return r; } }, onMutate: savedSet });
+  const form2 = editorForm({ 'auto-family': 'message', 'auto-event-message': 'mail_from', 'auto-senders': '@example.test', 'auto-describe': 'Budget requests' });
+  await h2.ctl.handle('automation-build', control({}, { closest: () => form2 }));
+  assert.doesNotMatch(form2.body.innerHTML, /name="auto-lib-1-set"/);
 });
 
 test('build_over_morning_briefing_links_its_placeholder_flow_sections', async () => {

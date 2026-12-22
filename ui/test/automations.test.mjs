@@ -7,7 +7,7 @@ import {
   automations, automationEditor, draftFromAutomation, editorDraft, toAutomation, fieldForError, runLog, outputText,
   triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK,
   AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats, CHECKS_MAX,
-  newEditorState, templateDraft, withOutcomeAdded, withSectionAdded, withSectionMoved, runsClaude,
+  newEditorState, templateDraft, withOutcomeAdded, withSectionAdded, withSectionMoved, runsClaude, summaryHtml,
 } from '../workspace/view-automations.js';
 import { escapeHtml as e } from '../workspace/store.js';
 import { channelCatalog, overCapChannels, resolveChannels } from '../workspace/channel-picker.js';
@@ -2563,4 +2563,19 @@ test('the briefing editor marks a section whose flow is off or missing', () => {
   const draft = { ...draftFromAutomation({ name: 'B', trigger: { kind: 'schedule', days: [1], time: '08:00' }, prompt: '', deliver: { today: true }, briefing: { sections: [{ id: 's1', title: 'Critical', source: { flow: 'f-on' } }, { id: 's2', title: 'Clients', source: { flow: 'f-off' } }, { id: 's3', title: 'Relevant', source: { flow: 'gone' } }] } }) };
   const html = automationEditor(draft, { zone: 'UTC', ai: AI, flows: [{ id: 'f-on', name: 'Budget', enabled: true }, { id: 'f-off', name: 'Clients', enabled: false }] });
   assert.equal((html.match(/ws-auto-flow-off/g) || []).length, 2);
+});
+
+test('a briefing task line with no conversation opens the task, without shifting the link indexes', () => {
+  const run = contract('automation-run-briefing');
+  const html = summaryHtml(run);
+  assert.match(tagWith(html, 'data-action="task-open-today"'), /<button type="button"[^>]*data-action="task-open-today" data-id="t1"/);
+  assert.match(html, /data-id="t1"[^>]*>Send the roadmap<\/button>/);
+  // The web links keep their index among the summary's hrefs.
+  const hrefs = run.data.output.summaryBlocks.flatMap(b => b.inlines).filter(i => i.href != null).map(i => i.href);
+  hrefs.forEach((href, n) => assert.match(tagWith(html, `title="${href.replace(/[.?/]/g, '\\$&')}"`), new RegExp(`data-link="${n}"`)));
+  assert.doesNotMatch(html, /href=/);
+  // An id that would break out of the attribute is escaped.
+  const odd = structuredClone(run);
+  odd.data.output.summaryBlocks = [{ type: 'item', inlines: [{ text: 'x', taskId: '"><b>' }] }];
+  assert.match(summaryHtml(odd), /data-id="&quot;&gt;&lt;b&gt;"/);
 });

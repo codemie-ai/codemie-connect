@@ -622,8 +622,14 @@ pub fn undo_manual_done(item: &mut TrackedItem, flow: &Automation, now: i64) -> 
 
 /// After `flow` was saved with its Track block: an item whose stage (or manual stage) the flow
 /// no longer has goes back to the stage their reply leads to, rather than reading as done. An
-/// item whose stage the edit made a done stage gets `doneAt` (the edit's time).
-pub fn reconcile_for_flow(repo: &mut Repository, flow: &Automation, now: i64) -> Result<()> {
+/// item whose stage the edit made a done stage (it was not done under `before`, the saved
+/// flow's Track) gets `doneAt` (the edit's time).
+pub fn reconcile_for_flow(
+    repo: &mut Repository,
+    flow: &Automation,
+    before: Option<&Track>,
+    now: i64,
+) -> Result<()> {
     let Some(track) = &flow.track else {
         return Ok(());
     };
@@ -649,8 +655,10 @@ pub fn reconcile_for_flow(repo: &mut Repository, flow: &Automation, now: i64) ->
             item.manual_stage_id = None;
             changed = true;
         }
-        // A stage the edit turned into a done stage: the item is done from now.
-        if !changed && was == Some(StageKind::Done) && item.done_at.is_none() {
+        // A stage the edit turned into a done stage: the item is done from now. One that was
+        // done before the edit (a legacy item without `doneAt`) keeps its age.
+        let done_before = before.is_some_and(|t| shown_kind(&item, t) == Some(StageKind::Done));
+        if !changed && was == Some(StageKind::Done) && !done_before && item.done_at.is_none() {
             item.done_at = Some(now);
             changed = true;
         }
@@ -1767,6 +1775,28 @@ mod tests {
     }
 
     #[test]
+    fn reconcile_keeps_legacy_done_without_done_at() {
+        let (mut r, dir) = repo();
+        let f = flow("f1", "Budget");
+        // Stored done before doneAt existed: the save leaves it as it was.
+        let legacy = TrackedItem {
+            automation_id: "f1".into(),
+            conversation_key: "k1".into(),
+            stage_id: "d".into(),
+            stage_since: T0 - 5000,
+            ..TrackedItem::default()
+        };
+        save_tracked(&mut r, "acct", "personal", &legacy).unwrap();
+        reconcile_for_flow(&mut r, &f, f.track.as_ref(), T0).unwrap();
+        let all = list_tracked(&r, "acct", "personal");
+        assert_eq!(
+            all[0].done_at, None,
+            "a done from before the edit keeps its age"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn reconcile_onto_needs_us_restarts_clock() {
         let (mut r, dir) = repo();
         let f = flow("f1", "Budget");
@@ -1777,7 +1807,7 @@ mod tests {
             ..needs_us_item(T0 - 5000)
         };
         save_tracked(&mut r, "acct", "personal", &it).unwrap();
-        reconcile_for_flow(&mut r, &f, T0).unwrap();
+        reconcile_for_flow(&mut r, &f, f.track.as_ref(), T0).unwrap();
         let all = list_tracked(&r, "acct", "personal");
         assert_eq!(
             (all[0].stage_id.as_str(), all[0].needs_us_since),

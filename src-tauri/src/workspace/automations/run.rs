@@ -1207,7 +1207,8 @@ pub(crate) fn stage_vault_note_safely(
 /// chosen chats and their quarantined input.
 struct BriefingRead<'a> {
     w: &'a Workspace,
-    c: &'a Connection,
+    /// `None` signed out: only the sections that need no account are written.
+    c: Option<&'a Connection>,
     covered: Option<&'a Covered>,
     chats: &'a [ConversationRead],
     built: &'a context::RunInput,
@@ -1288,9 +1289,16 @@ impl Core {
                 .unwrap_or_default();
             let autopilot = load_autopilot_settings(&r, PERSONAL)?;
             let account = if reads_microsoft(a, &log.trigger) {
-                let mut c = signed_in(&r, &w)?;
-                c.job_fence = Some((job.id.clone(), job.attempts));
-                Some(c)
+                match signed_in(&r, &w) {
+                    Ok(mut c) => {
+                        c.job_fence = Some((job.id.clone(), job.attempts));
+                        Some(c)
+                    }
+                    // A briefing still writes the sections that need no account and names
+                    // the ones it skipped.
+                    Err(e) if e.code == "needs_login" && a.briefing.is_some() => None,
+                    Err(e) => return Err(e),
+                }
             } else {
                 None
             };
@@ -1431,10 +1439,10 @@ impl Core {
         log.sources = built.sources.iter().map(Source::to_json).collect();
         let handles = built.handles();
         // A briefing: Connect writes its sections, Claude only the Group chats summary.
-        if let (Some(_), Some(c)) = (&a.briefing, account.as_ref()) {
+        if a.briefing.is_some() {
             let read = BriefingRead {
                 w: &w,
-                c,
+                c: account.as_ref(),
                 covered: covered.as_ref(),
                 chats: &chats,
                 built: &built,
@@ -2151,10 +2159,10 @@ impl Core {
             .filter_map(|s| match s.source {
                 SectionSource::Read {
                     read: BriefRead::NeedsReply,
-                } => Some("needsReply"),
+                } if c.is_some() => Some("needsReply"),
                 SectionSource::Read {
                     read: BriefRead::Fyi,
-                } => Some("fyi"),
+                } if c.is_some() => Some("fyi"),
                 SectionSource::Read {
                     read: BriefRead::Chats,
                 } if chats_read => Some("chosenChats"),
@@ -2178,7 +2186,7 @@ impl Core {
             .map(|((given_in, id), (section, item))| {
                 debug_assert_eq!(given_in, section);
                 let at = match item {
-                    briefing::Item::Message(r) | briefing::Item::Task(r) => {
+                    briefing::Item::Message(r) | briefing::Item::Task(r, _) => {
                         r.data["at"].as_i64().unwrap_or(0)
                     }
                     briefing::Item::Tracked { item, .. } => item.last_message_at,
@@ -2206,7 +2214,7 @@ impl Core {
             .collect();
         let coverage = coverage::record(
             read.covered,
-            coverage::covered_to(read.generated_at, c.last_sync, &sections),
+            coverage::covered_to(read.generated_at, c.and_then(|c| c.last_sync), &sections),
             &sections,
             &chats_covered,
             placed.chain(chat_lines),
@@ -2222,7 +2230,7 @@ impl Core {
             );
         }
 
-        check_run_guards(&*self.repo()?, job, w, Some(c))?;
+        check_run_guards(&*self.repo()?, job, w, c)?;
         let md = crate::workspace::markdown::render(&blocks);
         let title = match prompts::sanitize_line(&a.name, 80) {
             t if t.is_empty() => "Briefing".to_string(),
@@ -9875,6 +9883,7 @@ mod tests {
         let mut m = mail(id, at, "Ann Lee", "ann@example.test", text);
         m.data["conversationId"] = format!("conv-{id}").into();
         m.data["title"] = title.into();
+        m.data["url"] = format!("https://outlook.example.test/{id}").into();
         m
     }
 
@@ -10034,6 +10043,75 @@ mod tests {
         assert_eq!(run.data["output"]["sections"][0]["heading"], "Critical");
         assert_eq!(jobs_of(&core, "notification").len(), 1);
         assert!(run.data.get("profile").is_none_or(Value::is_null));
+        // A task with no conversation opens in the app: a task id, never an address.
+        let task = blocks
+            .iter()
+            .flat_map(|b| b["inlines"].as_array().unwrap())
+            .find(|i| i["text"] == "Send the roadmap")
+            .unwrap();
+        assert_eq!(task["taskId"], "t1");
+        assert!(task.get("href").is_none());
+        assert!(
+            !jobs_of(&core, "notification")[0].payload["body"]
+                .to_string()
+                .contains("t1"),
+            "the notification stays plain text"
+        );
+
+        let mut v = serde_json::to_value(run).unwrap();
+        // Random ids and clock values are pinned so the file only changes with the shape.
+        v["id"] = "run-briefing".into();
+        v["revision"] = "rev-1".into();
+        v["updatedAt"] = 1_795_000_500.into();
+        v["data"]["durationMs"] = Value::Null;
+        crate::plugins::testkit::contract_fixture("automation-run-briefing.json", &v);
+    }
+
+    /// Signed out of Microsoft, a briefing still runs: the sections that need no account are
+    /// delivered and one line names the ones it skipped.
+    #[tokio::test]
+    async fn briefing_signed_out_delivers_sections_without_an_account() {
+        let at = BASE + 10 * 3600;
+        let _clock = crate::workspace::models::pin_now(at);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        briefing_items(&core, at);
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = None;
+            r.settings_update(&s).unwrap();
+        }
+        save(
+            &core,
+            briefing_flow(
+                with_chats(item_sections()),
+                json!({}),
+                "Summarize the chats.",
+            ),
+        )
+        .await;
+        run_now(&core, "auto-briefing").await;
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+        assert!(fake.calls().is_empty(), "no Claude call");
+        let run = &runs(&core)[0];
+        assert_eq!(run.data["status"], "ok", "{}", run.data);
+        let text = run.data["text"].as_str().unwrap();
+        for line in ["Tasks due", "Send the roadmap"] {
+            assert!(text.contains(line), "{line} in {text}");
+        }
+        for line in ["Tracked budget for Atlas", "Owed answer", "Quarterly memo"] {
+            assert!(!text.contains(line), "{line} needs the account: {text}");
+        }
+        assert!(
+            text.contains(
+                "Sign in to Microsoft 365 in Settings to see: Critical, Needs reply, FYI, Group chats."
+            ),
+            "{text}"
+        );
     }
 
     #[tokio::test]

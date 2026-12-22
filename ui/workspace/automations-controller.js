@@ -397,6 +397,13 @@ export function createAutomationsController({
         const placeholder = x => x.source.startsWith('flow:') && WORKFLOW_TEMPLATES.some(t => t.id === x.source.slice(5));
         built.briefing = built.briefing.map(x => (placeholder(x) ? { ...x, source: `flow:${linkedFlow(x.source.slice(5))}` } : x));
       }
+      // The template's named check set, made on first use and found by name after, as opening the template does.
+      const base = WORKFLOW_TEMPLATES.find(t => t.id === result.baseTemplate);
+      if (base?.checkSet) {
+        const saved = await mutate('check_set_save', { ...base.checkSet, reuseByName: true });
+        if (stale()) return undefined;
+        if (!built.libraryChecks.some(c => c.set === saved.record.id)) built.libraryChecks = [...built.libraryChecks, { set: saved.record.id }];
+      }
       return refreshEditor(form, { ...built, id, enabled, profile, model, cap, templateId: templateId || built.templateId, category, catchUp, extraRefDirs, describe: current.describe });
     } catch (err) {
       if (stale()) return undefined;

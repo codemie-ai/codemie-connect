@@ -39,6 +39,10 @@ pub struct Inline {
     /// Only ever an `http`/`https` address that passed [`web_link`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub href: Option<String>,
+    /// A Connect task this text opens in the app (a briefing's task line with no conversation
+    /// link). Never an address, so it does not count among the `href` links.
+    #[serde(rename = "taskId", skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -191,6 +195,7 @@ fn shorten(block: &Block, chars: usize) -> Block {
             bold: false,
             italic: false,
             href: None,
+            task_id: None,
         }),
     }
     Block {
@@ -354,6 +359,7 @@ impl Walk {
             bold: self.strong > 0,
             italic: self.emphasis > 0,
             href: self.links.last().cloned().flatten(),
+            task_id: None,
         };
         let Some(block) = self.current.as_mut() else {
             return;
@@ -516,6 +522,7 @@ mod tests {
             bold: false,
             italic: false,
             href: None,
+            task_id: None,
         }
     }
 

@@ -343,6 +343,16 @@ fn lay_over(built: Built, current: Option<Automation>, base: Option<&Automation>
     if a.read.knowledge_folders.is_empty() {
         a.read.knowledge_folders = knowledge_folders;
     }
+    // A briefing reads only through its sections: of the builder's reads only the Group chats
+    // parameters stay.
+    if a.briefing.is_some() {
+        a.read = ReadSet {
+            chats: std::mem::take(&mut a.read.chats),
+            channels: std::mem::take(&mut a.read.channels),
+            chats_days: a.read.chats_days,
+            ..ReadSet::default()
+        };
+    }
     a.prompt = prompts::clean_output(&built.prompt);
     a.deliver = built.deliver;
     // Runs and approvals name an outcome by id, so a rebuilt outcome never takes an id a
@@ -1714,6 +1724,30 @@ mod tests {
         let a = lay_over(b, None, Some(t));
         assert_eq!(a.briefing, t.briefing);
         assert_eq!(a.template_id.as_deref(), Some("morning-briefing"));
+    }
+
+    /// A briefing reads only through its sections: the builder's other reads go, the Group
+    /// chats parameters stay, and the result saves.
+    #[test]
+    fn describe_over_morning_briefing_keeps_only_section_reads() {
+        let t = base("morning-briefing");
+        let b = built(json!({
+            "name": "Morning briefing",
+            "trigger": {"kind": "schedule", "days": [1, 2, 3, 4, 5], "time": "08:30"},
+            "read": {"calendarToday": true, "needsReply": true, "tasksDue": true,
+                "chats": ["chat-1"], "chatsDays": 2},
+            "prompt": "Summarize the chats.",
+        }));
+        let a = lay_over(b, None, Some(t));
+        assert_eq!(
+            a.read,
+            ReadSet {
+                chats: vec!["chat-1".into()],
+                chats_days: 2,
+                ..ReadSet::default()
+            }
+        );
+        validate(&a).unwrap_or_else(|e| panic!("{e:?}"));
     }
 
     #[test]

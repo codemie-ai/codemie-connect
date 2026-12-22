@@ -195,9 +195,9 @@ fn delete_old_done(r: &mut Repository, conn: &str, now: i64) -> Result<()> {
             if index.is_none() {
                 index = Some(super::approval::ApprovalIndex::load(r, PERSONAL)?);
             }
-            let approved = index
-                .as_ref()
-                .and_then(|x| x.approved_request_sent_at(&i.automation_id, &i.conversation_key));
+            let approved = index.as_ref().map_or(&[][..], |x| {
+                x.approved_request_sends(&i.automation_id, &i.conversation_key)
+            });
             if super::approval::unapproved(&i, f, approved, now) {
                 continue;
             }
@@ -1297,11 +1297,14 @@ impl Core {
                 if marks_change {
                     super::relevance::sync_kept_marks(&mut r, &a.id, Some(&a))?;
                 }
-                if previous.is_some() {
+                if let Some(p) = &previous {
                     if a.track.is_none() {
                         tracked::delete_for_flow(&mut r, &a.id)?;
                     } else {
-                        tracked::reconcile_for_flow(&mut r, &a, now())?;
+                        let before = serde_json::from_value::<Automation>(p.data.clone())
+                            .ok()
+                            .and_then(|old| old.track);
+                        tracked::reconcile_for_flow(&mut r, &a, before.as_ref(), now())?;
                     }
                 }
                 if sends_changed {
@@ -2522,9 +2525,9 @@ mod engine_tests {
             let index =
                 super::super::approval::ApprovalIndex::load(&core.repo().unwrap(), PERSONAL)
                     .unwrap();
-            let sent = index.approved_request_sent_at("auto-event", "mail:c-x");
+            let sent = index.approved_request_sends("auto-event", "mail:c-x");
             assert!(
-                sent.is_some_and(|s| item.done_at.is_some_and(|d| s <= d)),
+                sent.iter().any(|&s| item.done_at.is_some_and(|d| s <= d)),
                 "closing first: {closing_first}: {sent:?} {:?}",
                 item.done_at
             );

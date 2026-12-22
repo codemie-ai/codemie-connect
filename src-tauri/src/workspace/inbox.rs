@@ -81,7 +81,7 @@ pub fn load_inputs(
             .filter(|i| {
                 flows.get(&i.automation_id).is_some_and(|f| {
                     let approved =
-                        index.approved_request_sent_at(&i.automation_id, &i.conversation_key);
+                        index.approved_request_sends(&i.automation_id, &i.conversation_key);
                     unapproved(i, f, approved, at)
                 })
             })

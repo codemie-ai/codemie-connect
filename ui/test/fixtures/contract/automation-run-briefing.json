@@ -1,0 +1,213 @@
+{
+  "connectionId": null,
+  "data": {
+    "automationId": "auto-briefing",
+    "automationName": "Morning briefing",
+    "connectionId": "acct",
+    "costUsd": null,
+    "coverage": {
+      "chats": [],
+      "from": null,
+      "given": {
+        "fyi1": 1795035100,
+        "k-needs": 1795035940,
+        "q1": 1795035400
+      },
+      "sections": [
+        "needsReply",
+        "fyi"
+      ],
+      "to": 1795036000
+    },
+    "delivered": [
+      "report",
+      "today",
+      "notification_queued"
+    ],
+    "durationMs": null,
+    "model": null,
+    "output": {
+      "generatedAt": 1795036000,
+      "items": [],
+      "kpis": [],
+      "linkedEvents": [],
+      "sections": [
+        {
+          "bodyBlocks": [
+            {
+              "inlines": [
+                {
+                  "text": "Tracked budget for Atlas"
+                }
+              ],
+              "type": "item"
+            },
+            {
+              "inlines": [
+                {
+                  "text": "Flagged budget for Borealis"
+                },
+                {
+                  "text": " · Set without your approval"
+                }
+              ],
+              "type": "item"
+            }
+          ],
+          "bodyMarkdown": "- Tracked budget for Atlas\n- Flagged budget for Borealis · Set without your approval",
+          "heading": "Critical"
+        },
+        {
+          "bodyBlocks": [
+            {
+              "inlines": [
+                {
+                  "href": "https://outlook.example.test/q1",
+                  "text": "Ann Lee: Owed answer"
+                }
+              ],
+              "type": "item"
+            }
+          ],
+          "bodyMarkdown": "- [Ann Lee: Owed answer](https://outlook.example.test/q1)",
+          "heading": "Needs reply"
+        },
+        {
+          "bodyBlocks": [
+            {
+              "inlines": [
+                {
+                  "taskId": "t1",
+                  "text": "Send the roadmap"
+                },
+                {
+                  "text": " · due 2026-11-18"
+                }
+              ],
+              "type": "item"
+            }
+          ],
+          "bodyMarkdown": "- Send the roadmap · due 2026\\-11\\-18",
+          "heading": "Tasks due"
+        },
+        {
+          "bodyBlocks": [
+            {
+              "inlines": [
+                {
+                  "href": "https://outlook.example.test/fyi1",
+                  "text": "Ann Lee: Quarterly memo"
+                }
+              ],
+              "type": "item"
+            }
+          ],
+          "bodyMarkdown": "- [Ann Lee: Quarterly memo](https://outlook.example.test/fyi1)",
+          "heading": "FYI"
+        }
+      ],
+      "subtitle": "The last 24 hours",
+      "suggestedTasks": [],
+      "summaryBlocks": [
+        {
+          "inlines": [
+            {
+              "text": "Critical"
+            }
+          ],
+          "type": "heading"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Tracked budget for Atlas"
+            }
+          ],
+          "type": "item"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Flagged budget for Borealis"
+            },
+            {
+              "text": " · Set without your approval"
+            }
+          ],
+          "type": "item"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Needs reply"
+            }
+          ],
+          "type": "heading"
+        },
+        {
+          "inlines": [
+            {
+              "href": "https://outlook.example.test/q1",
+              "text": "Ann Lee: Owed answer"
+            }
+          ],
+          "type": "item"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Tasks due"
+            }
+          ],
+          "type": "heading"
+        },
+        {
+          "inlines": [
+            {
+              "taskId": "t1",
+              "text": "Send the roadmap"
+            },
+            {
+              "text": " · due 2026-11-18"
+            }
+          ],
+          "type": "item"
+        },
+        {
+          "inlines": [
+            {
+              "text": "FYI"
+            }
+          ],
+          "type": "heading"
+        },
+        {
+          "inlines": [
+            {
+              "href": "https://outlook.example.test/fyi1",
+              "text": "Ann Lee: Quarterly memo"
+            }
+          ],
+          "type": "item"
+        }
+      ],
+      "summaryMarkdown": "### Critical\n\n- Tracked budget for Atlas\n- Flagged budget for Borealis · Set without your approval\n\n### Needs reply\n\n- [Ann Lee: Owed answer](https://outlook.example.test/q1)\n\n### Tasks due\n\n- Send the roadmap · due 2026\\-11\\-18\n\n### FYI\n\n- [Ann Lee: Quarterly memo](https://outlook.example.test/fyi1)",
+      "title": "Morning briefing"
+    },
+    "profile": null,
+    "sources": [],
+    "startedAt": 1795036000,
+    "status": "ok",
+    "summary": "### Critical\n\n- Tracked budget for Atlas\n- Flagged budget for Borealis · Set without your approval\n\n### Needs reply\n\n- [Ann Lee: Owed answer](https://outlook.example.test/q1)\n\n### Tasks due\n\n- Send the roadmap · due 2026\\-11\\-18\n\n### FYI\n\n- [Ann Lee: Quarterly memo](https://outlook.example.test/fyi1)",
+    "text": "### Critical\n\n- Tracked budget for Atlas\n- Flagged budget for Borealis · Set without your approval\n\n### Needs reply\n\n- [Ann Lee: Owed answer](https://outlook.example.test/q1)\n\n### Tasks due\n\n- Send the roadmap · due 2026\\-11\\-18\n\n### FYI\n\n- [Ann Lee: Quarterly memo](https://outlook.example.test/fyi1)",
+    "trigger": {
+      "kind": "manual"
+    }
+  },
+  "id": "run-briefing",
+  "kind": "automation_run",
+  "revision": "rev-1",
+  "source": "automation",
+  "updatedAt": 1795000500,
+  "workspaceId": "personal"
+}

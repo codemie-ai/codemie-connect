@@ -381,3 +381,10 @@ test('A relevance run reads in Reports as Connect\'s digest: links first, then t
   cut.data.keptCut = true;
   assert.match(reader(renderReportsTab(snapshot({ runs: [cut] }), { selected: cut.id })), /Kept 2 posts · not every post fits/);
 });
+
+test('Reports reader: a briefing task line with no conversation opens the task in the app', () => {
+  const run = contract('automation-run-briefing');
+  const doc = reader(renderReportsTab(snapshot({ runs: [run] }), { selected: run.id }));
+  assert.match(doc, /<button type="button"[^>]*data-action="task-open-today" data-id="t1"[^>]*>Send the roadmap<\/button>/);
+  assert.doesNotMatch(doc, NO_ADDRESS);
+});

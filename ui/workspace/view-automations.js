@@ -361,6 +361,8 @@ function inlinesHtml(inlines, runId, nextLink) {
     let html = e(inline.text).replace(/\n/g, '<br>');
     if (inline.italic) html = `<em>${html}</em>`;
     if (inline.bold) html = `<strong>${html}</strong>`;
+    // A briefing's task with no conversation opens the task (never an address, not a counted link).
+    if (inline.href == null && inline.taskId != null) return `<button type="button" class="ws-run-link" data-action="task-open-today" data-id="${e(inline.taskId)}">${html}</button>`;
     if (inline.href == null) return html;
     // Native counts every link in the same order, so the index always names this one. A button,
     // never an <a href>: nothing can navigate the app window to an address Claude wrote.

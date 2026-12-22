@@ -5764,6 +5764,8 @@ mod tests {
         );
         seed_approval_run(&core, "ap1");
         let _clock = crate::workspace::models::pin_now(5000);
+        // Graph takes the reply later than the resolve began: the stamp is the time before it.
+        graph.after_post(|_, _| std::mem::forget(crate::workspace::models::pin_now(6000)));
         core.request(mutation(
             &core,
             Operation::TwinApprovalResolve,
@@ -5777,7 +5779,11 @@ mod tests {
             .unwrap()
             .record("automation_run", "run-ap", None, Some("personal"))
             .unwrap();
-        assert_eq!(run.data["replySentAt"], 5000, "{}", run.data);
+        assert_eq!(
+            run.data["replySentAt"], 5000,
+            "taken before the send, not after it: {}",
+            run.data
+        );
         assert_eq!(run.data["status"], "ok");
 
         // A dispatch that ends unknown_outcome leaves the run without the field.

@@ -66,7 +66,8 @@ pub enum Item {
         href: Option<String>,
     },
     Message(Record),
-    Task(Record),
+    /// A task due, with the link of its conversation when it has one.
+    Task(Record, Option<String>),
 }
 
 /// Why a section shows fewer items than its source holds.
@@ -117,6 +118,8 @@ pub struct Composed {
     pub given: Vec<(String, String)>,
     /// The briefing has a Group chats section.
     pub chats: bool,
+    /// The titles of the sections left out because no Microsoft account is signed in.
+    pub skipped: Vec<String>,
 }
 
 /// The key that decides "each item once": a conversation key, or a task's id.
@@ -125,7 +128,7 @@ pub fn item_key(source: &Item) -> String {
         Item::Tracked { item, .. } => item.conversation_key.clone(),
         Item::Kept { key, .. } => key.clone(),
         Item::Message(m) => prompts::conversation_key(m),
-        Item::Task(t) => t.id.clone(),
+        Item::Task(t, _) => t.id.clone(),
     }
 }
 
@@ -133,7 +136,7 @@ fn record_id(source: &Item) -> String {
     match source {
         Item::Tracked { item, .. } => item.conversation_key.clone(),
         Item::Kept { kept, .. } => kept.source_key.clone(),
-        Item::Message(r) | Item::Task(r) => r.id.clone(),
+        Item::Message(r) | Item::Task(r, _) => r.id.clone(),
     }
 }
 
@@ -145,13 +148,47 @@ fn url(m: &Record) -> Option<String> {
     m.data["url"].as_str().and_then(web_link)
 }
 
+/// The Inbox's message rows by id, and per conversation key the link of its newest message
+/// that has one: what a line without a row of its own links to.
+#[derive(Default)]
+struct Rows {
+    by_id: HashMap<String, Record>,
+    links: HashMap<String, (i64, String)>,
+}
+
+impl Rows {
+    fn load(repo: &Repository, w: &Workspace, c: &Connection) -> Result<Self> {
+        let mut rows = Rows::default();
+        for r in repo.account_workspace_records(&c.id, &w.id)? {
+            if r.kind != "message" {
+                continue;
+            }
+            if let Some(link) = url(&r) {
+                let at = at(&r);
+                let slot = rows
+                    .links
+                    .entry(prompts::conversation_key(&r))
+                    .or_insert((at, link.clone()));
+                if at > slot.0 {
+                    *slot = (at, link);
+                }
+            }
+            rows.by_id.insert(r.id.clone(), r);
+        }
+        Ok(rows)
+    }
+
+    fn link(&self, key: &str) -> Option<String> {
+        self.links.get(key).map(|(_, link)| link.clone())
+    }
+}
+
 /// What the flow sections read, loaded once when the briefing has one.
 struct FlowData {
     flows: HashMap<String, Automation>,
     runs: Vec<Record>,
     index: ApprovalIndex,
     tracked: Vec<TrackedItem>,
-    messages: HashMap<String, Record>,
 }
 
 impl FlowData {
@@ -169,18 +206,11 @@ impl FlowData {
         let activities = repo.local_records(&w.id, "twin_activity")?;
         let all: Vec<Automation> = flows.values().cloned().collect();
         let index = ApprovalIndex::from_records(&runs, &activities, &all);
-        let messages = repo
-            .account_workspace_records(&c.id, &w.id)?
-            .into_iter()
-            .filter(|r| r.kind == "message")
-            .map(|r| (r.id.clone(), r))
-            .collect();
         Ok(Self {
             flows,
             runs,
             index,
             tracked: list_tracked(repo, &c.id, &w.id),
-            messages,
         })
     }
 
@@ -188,6 +218,7 @@ impl FlowData {
     /// posts of its runs that are new in the window.
     fn items(
         &self,
+        rows: &Rows,
         f: &Automation,
         hours: &crate::workspace::working_hours::WorkingHours,
         tz: Tz,
@@ -200,13 +231,13 @@ impl FlowData {
         for i in self.tracked.iter().filter(|i| i.automation_id == f.id) {
             let approved = self
                 .index
-                .approved_request_sent_at(&f.id, &i.conversation_key);
+                .approved_request_sends(&f.id, &i.conversation_key);
             let flagged = unapproved(i, f, approved, now);
             let cur = current_stage_flagged(i, Some(f), now, flagged);
             if cur.hidden {
                 continue;
             }
-            let href = self.messages.get(&i.last_source_id).and_then(url);
+            let href = rows.by_id.get(&i.last_source_id).and_then(url);
             let entry = |overdue| Item::Tracked {
                 item: i.clone(),
                 overdue,
@@ -264,14 +295,14 @@ impl FlowData {
                     capped |= win.last.is_some();
                     continue;
                 }
-                let row = inbox_message_id(&k).and_then(|id| self.messages.get(&id));
+                let row = inbox_message_id(&k).and_then(|id| rows.by_id.get(&id));
                 let key = k
                     .conversation_key
                     .clone()
                     .or_else(|| row.map(prompts::conversation_key))
                     .unwrap_or_else(|| k.source_key.clone());
                 items.push(Item::Kept {
-                    href: row.and_then(url),
+                    href: row.and_then(url).or_else(|| rows.link(&key)),
                     kept: k,
                     key,
                 });
@@ -305,7 +336,7 @@ fn stream(rows: Vec<Record>, read_cut: bool, win: &Window) -> (Vec<Item>, Option
 pub fn compose(
     repo: &Repository,
     w: &Workspace,
-    c: &Connection,
+    account: Option<&Connection>,
     flow: &Automation,
     win: &Window,
 ) -> Result<Composed> {
@@ -315,18 +346,51 @@ pub fn compose(
     };
     let settings = repo.settings()?;
     let tz: Tz = settings.time_zone.parse().unwrap_or(chrono_tz::UTC);
-    let data = if b
-        .sections
-        .iter()
-        .any(|s| matches!(s.source, SectionSource::Flow { .. }))
-    {
-        Some(FlowData::load(repo, w, c)?)
-    } else {
-        None
+    let data = match account {
+        Some(c)
+            if b.sections
+                .iter()
+                .any(|s| matches!(s.source, SectionSource::Flow { .. })) =>
+        {
+            Some(FlowData::load(repo, w, c)?)
+        }
+        _ => None,
+    };
+    // Flow items and tasks link to their conversations through the Inbox's rows.
+    let rows = match account {
+        Some(c)
+            if b.sections.iter().any(|s| {
+                matches!(
+                    s.source,
+                    SectionSource::Flow { .. }
+                        | SectionSource::Read {
+                            read: BriefRead::TasksDue
+                        }
+                )
+            }) =>
+        {
+            Rows::load(repo, w, c)?
+        }
+        _ => Rows::default(),
     };
     let fresh = |section: &str| win.last.and_then(|l| l.fresh(section));
     let mut placed: HashSet<String> = HashSet::new();
     for s in &b.sections {
+        // Signed out, only the tasks due need no account: the rest are named as skipped.
+        let c = match (account, &s.source) {
+            (Some(c), _) => Some(c),
+            (
+                None,
+                SectionSource::Read {
+                    read: BriefRead::TasksDue,
+                },
+            ) => None,
+            (None, _) => {
+                out.skipped.push(s.title.clone());
+                continue;
+            }
+        };
+        let signed_in = || c.expect("only the tasks due read without an account");
         let (items, cut) = match &s.source {
             SectionSource::Flow { flow: id } => {
                 let data = data.as_ref().expect("loaded for flow sections");
@@ -342,27 +406,35 @@ pub fn compose(
                     });
                     continue;
                 };
-                data.items(f, &settings.working_hours, tz, win)
+                data.items(&rows, f, &settings.working_hours, tz, win)
             }
             SectionSource::Read {
                 read: BriefRead::NeedsReply,
             } => {
-                let (rows, cut) = select_needs_reply(repo, w, c, win.now, fresh("needsReply"))?;
+                let (rows, cut) =
+                    select_needs_reply(repo, w, signed_in(), win.now, fresh("needsReply"))?;
                 stream(rows, cut, win)
             }
             SectionSource::Read {
                 read: BriefRead::Fyi,
             } => {
-                let (rows, cut) = select_fyi(repo, w, c, win.now, fresh("fyi"))?;
+                let (rows, cut) = select_fyi(repo, w, signed_in(), win.now, fresh("fyi"))?;
                 stream(rows, cut, win)
             }
             SectionSource::Read {
                 read: BriefRead::TasksDue,
             } => {
-                let (rows, cut) = select_tasks_due(repo, w, tz, win.now)?;
-                let shown = rows.len();
+                let (due, cut) = select_tasks_due(repo, w, tz, win.now)?;
+                let shown = due.len();
                 (
-                    rows.into_iter().map(Item::Task).collect(),
+                    due.into_iter()
+                        .map(|t| {
+                            let href = t.data["conversationKey"]
+                                .as_str()
+                                .and_then(|k| rows.link(k));
+                            Item::Task(t, href)
+                        })
+                        .collect(),
                     cut.then_some(Cut::First(shown)),
                 )
             }
@@ -381,7 +453,7 @@ pub fn compose(
         let items: Vec<Item> = items
             .into_iter()
             .filter(|i| {
-                if let Item::Task(t) = i {
+                if let Item::Task(t, _) = i {
                     if t.data["conversationKey"]
                         .as_str()
                         .is_some_and(|k| placed.contains(k))
@@ -412,6 +484,7 @@ fn plain(text: &str) -> Inline {
         bold: false,
         italic: false,
         href: None,
+        task_id: None,
     }
 }
 
@@ -473,8 +546,14 @@ fn item_line(i: &Item) -> Block {
             };
             vec![linked(text, url(m))]
         }
-        Item::Task(t) => {
-            let mut v = vec![plain(&one_line(t.data["text"].as_str().unwrap_or("")))];
+        Item::Task(t, href) => {
+            let text = one_line(t.data["text"].as_str().unwrap_or(""));
+            let mut first = linked(text, href.clone());
+            // No conversation to link: the line opens the task in the app.
+            if href.is_none() {
+                first.task_id = Some(t.id.clone());
+            }
+            let mut v = vec![first];
             if let Some(due) = t.data["due"].as_str() {
                 v.push(plain(&format!(" · due {due}")));
             }
@@ -498,7 +577,8 @@ fn cut_line(cut: Cut) -> String {
 
 /// `c` as Blocks: per section its title, then one line per item and the cut line, or the
 /// one "is off" line. The Group chats section holds `chats_summary`, or "Chats summary
-/// unavailable" when it failed; without a summary it is left out.
+/// unavailable" when it failed; without a summary it is left out. Sections skipped for want
+/// of a Microsoft account end the briefing as one "Not shown" line naming them.
 pub fn render(
     c: &Composed,
     chats_summary: Option<std::result::Result<Vec<Block>, ()>>,
@@ -534,6 +614,16 @@ pub fn render(
                 }
             }
         }
+    }
+    if !c.skipped.is_empty() {
+        out.push(block(BlockKind::Heading, vec![plain("Not shown")]));
+        out.push(block(
+            BlockKind::Paragraph,
+            vec![plain(&format!(
+                "Sign in to Microsoft 365 in Settings to see: {}.",
+                c.skipped.join(", ")
+            ))],
+        ));
     }
     out
 }
@@ -717,7 +807,7 @@ mod tests {
         last: Option<&Covered>,
         now: i64,
     ) -> Composed {
-        compose(r, w, c, a, &Window { last, now }).unwrap()
+        compose(r, w, Some(c), a, &Window { last, now }).unwrap()
     }
 
     fn ids(c: &Composed, section: &str) -> Vec<String> {
@@ -761,6 +851,86 @@ mod tests {
             blocks[3].inlines[0].href.as_deref(),
             Some("https://outlook.example.test/m2"),
             "each line links to its conversation"
+        );
+    }
+
+    #[test]
+    fn task_and_unsynced_kept_lines_link_to_their_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, w, c) = repo(dir.path());
+        save_flow(&mut r, &source_flow("rel", "Relevant-only channels", true));
+        // The threads are in the Inbox; the kept post itself never synced.
+        r.put_record(&fyi("m1", BASE - 3 * DAY)).unwrap();
+        r.put_record(&fyi("m2", BASE - 3 * DAY)).unwrap();
+        let k = Kept {
+            source_key: "chat-message:19:a:p1".into(),
+            conversation: "19:a".into(),
+            reason: "A new benchmark".into(),
+            conversation_key: Some("mail:conv-m1".into()),
+            ..Kept::default()
+        };
+        r.put_record(&kept_run("run1", "rel", BASE - 600, &[k]))
+            .unwrap();
+        r.put_record(&local(
+            "t1",
+            "commitment",
+            json!({"text": "Answer Ann", "done": false, "due": "2026-11-18",
+                "conversationKey": "mail:conv-m2"}),
+            BASE - 60,
+        ))
+        .unwrap();
+        r.put_record(&local(
+            "t2",
+            "commitment",
+            json!({"text": "Send the roadmap", "done": false, "due": "2026-11-18"}),
+            BASE - 60,
+        ))
+        .unwrap();
+        let a = briefing(vec![
+            section("relevant", "Relevant", flow_src("rel")),
+            section("tasks", "Tasks due", read(BriefRead::TasksDue)),
+        ]);
+        let got = compose_at(&r, &w, &c, &a, None, BASE);
+        let blocks = render(&got, None);
+        assert_eq!(
+            texts(&blocks),
+            [
+                "Relevant",
+                "A new benchmark",
+                "Tasks due",
+                "Answer Ann · due 2026-11-18",
+                "Send the roadmap · due 2026-11-18"
+            ]
+        );
+        assert_eq!(
+            blocks[3].inlines[0].task_id, None,
+            "its conversation link is enough"
+        );
+        let own = &blocks[4].inlines[0];
+        assert_eq!(
+            (own.href.as_deref(), own.task_id.as_deref()),
+            (None, Some("t2")),
+            "a task with no conversation opens the task in the app"
+        );
+        assert_eq!(
+            serde_json::to_value(&blocks[4]).unwrap()["inlines"][0]["taskId"],
+            "t2"
+        );
+        assert!(
+            serde_json::to_value(&blocks[1]).unwrap()["inlines"][0]
+                .get("taskId")
+                .is_none(),
+            "lines without a task serialize as before"
+        );
+        assert_eq!(
+            blocks[1].inlines[0].href.as_deref(),
+            Some("https://outlook.example.test/m1"),
+            "a kept post with no Inbox row links to its thread"
+        );
+        assert_eq!(
+            blocks[3].inlines[0].href.as_deref(),
+            Some("https://outlook.example.test/m2"),
+            "a task links to its conversation"
         );
     }
 
@@ -984,6 +1154,7 @@ mod tests {
                 bold: false,
                 italic: false,
                 href: None,
+                task_id: None,
             }],
         };
         assert_eq!(
