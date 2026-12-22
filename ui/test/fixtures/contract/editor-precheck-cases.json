@@ -1,0 +1,7153 @@
+[
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "name.max"
+  },
+  {
+    "accepted": false,
+    "field": "name",
+    "message": "Give the automation a name (up to 80 characters).",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "name.over"
+  },
+  {
+    "accepted": false,
+    "field": "name",
+    "message": "Give the automation a name (up to 80 characters).",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "   ",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "name.blank"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "prompt.max"
+  },
+  {
+    "accepted": false,
+    "field": "prompt",
+    "message": "Instructions can be up to 4,000 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "prompt.over"
+  },
+  {
+    "accepted": false,
+    "field": "prompt",
+    "message": "Write the instructions for the automation.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "  ",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "prompt.blank"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "prompt.optionalWithTrack"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "briefing": {
+        "sections": [
+          {
+            "id": "s0",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          }
+        ]
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "prompt.optionalInBriefing"
+  },
+  {
+    "accepted": false,
+    "field": "prompt",
+    "message": "Write the instructions for the automation.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "briefing": {
+        "sections": [
+          {
+            "id": "s0",
+            "source": {
+              "read": "chats"
+            },
+            "title": "Needs reply"
+          }
+        ]
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "prompt.requiredForBriefingChats"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          7
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "days.edge"
+  },
+  {
+    "accepted": false,
+    "field": "days",
+    "message": "Choose at least one day for the schedule.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "days.none"
+  },
+  {
+    "accepted": false,
+    "field": "days",
+    "message": "Days run from Monday (1) to Sunday (7).",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          8
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "days.over"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "23:59"
+      }
+    },
+    "rule": "time.edge"
+  },
+  {
+    "accepted": false,
+    "field": "time",
+    "message": "Enter the time as HH:MM, for example 08:45.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "24:00"
+      }
+    },
+    "rule": "time.over"
+  },
+  {
+    "accepted": false,
+    "field": "time",
+    "message": "Enter the time as HH:MM, for example 08:45.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "8:45"
+      }
+    },
+    "rule": "time.short"
+  },
+  {
+    "accepted": false,
+    "field": "time",
+    "message": "Enter the time as HH:MM, for example 08:45.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": ""
+      }
+    },
+    "rule": "time.empty"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1
+        ],
+        "everyMins": 15,
+        "kind": "schedule",
+        "time": "08:00",
+        "windowEnd": "18:00"
+      }
+    },
+    "rule": "everyMins.min"
+  },
+  {
+    "accepted": false,
+    "field": "everyMins",
+    "message": "Choose an interval between 15 and 720 minutes.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1
+        ],
+        "everyMins": 14,
+        "kind": "schedule",
+        "time": "08:00",
+        "windowEnd": "18:00"
+      }
+    },
+    "rule": "everyMins.below"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1
+        ],
+        "everyMins": 720,
+        "kind": "schedule",
+        "time": "08:00",
+        "windowEnd": "18:00"
+      }
+    },
+    "rule": "everyMins.max"
+  },
+  {
+    "accepted": false,
+    "field": "everyMins",
+    "message": "Choose an interval between 15 and 720 minutes.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1
+        ],
+        "everyMins": 721,
+        "kind": "schedule",
+        "time": "08:00",
+        "windowEnd": "18:00"
+      }
+    },
+    "rule": "everyMins.above"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1
+        ],
+        "everyMins": 60,
+        "kind": "schedule",
+        "time": "08:00",
+        "windowEnd": "08:00"
+      }
+    },
+    "rule": "windowEnd.equal"
+  },
+  {
+    "accepted": false,
+    "field": "windowEnd",
+    "message": "End time must be at or after the start time.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1
+        ],
+        "everyMins": 60,
+        "kind": "schedule",
+        "time": "08:00",
+        "windowEnd": "07:59"
+      }
+    },
+    "rule": "windowEnd.before"
+  },
+  {
+    "accepted": false,
+    "field": "windowEnd",
+    "message": "Enter the end time as HH:MM, for example 19:00.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1
+        ],
+        "everyMins": 60,
+        "kind": "schedule",
+        "time": "08:00",
+        "windowEnd": "25:00"
+      }
+    },
+    "rule": "windowEnd.bad"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "ann@example.org"
+        ]
+      }
+    },
+    "rule": "senders.mail.address"
+  },
+  {
+    "accepted": false,
+    "field": "senders",
+    "message": "Add at least one sender or domain for this trigger.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "rule": "senders.mail.none"
+  },
+  {
+    "accepted": false,
+    "field": "senders",
+    "message": "\"ann\" is not an email address or a domain such as epam.com.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "ann"
+        ]
+      }
+    },
+    "rule": "senders.mail.bad"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "u0@example.org",
+          "u1@example.org",
+          "u2@example.org",
+          "u3@example.org",
+          "u4@example.org",
+          "u5@example.org",
+          "u6@example.org",
+          "u7@example.org",
+          "u8@example.org",
+          "u9@example.org",
+          "u10@example.org",
+          "u11@example.org",
+          "u12@example.org",
+          "u13@example.org",
+          "u14@example.org",
+          "u15@example.org",
+          "u16@example.org",
+          "u17@example.org",
+          "u18@example.org",
+          "u19@example.org",
+          "u20@example.org",
+          "u21@example.org",
+          "u22@example.org",
+          "u23@example.org",
+          "u24@example.org",
+          "u25@example.org",
+          "u26@example.org",
+          "u27@example.org",
+          "u28@example.org",
+          "u29@example.org",
+          "u30@example.org",
+          "u31@example.org",
+          "u32@example.org",
+          "u33@example.org",
+          "u34@example.org",
+          "u35@example.org",
+          "u36@example.org",
+          "u37@example.org",
+          "u38@example.org",
+          "u39@example.org",
+          "u40@example.org",
+          "u41@example.org",
+          "u42@example.org",
+          "u43@example.org",
+          "u44@example.org",
+          "u45@example.org",
+          "u46@example.org",
+          "u47@example.org",
+          "u48@example.org",
+          "u49@example.org"
+        ]
+      }
+    },
+    "rule": "senders.max"
+  },
+  {
+    "accepted": false,
+    "field": "senders",
+    "message": "Use up to 50 senders.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "u0@example.org",
+          "u1@example.org",
+          "u2@example.org",
+          "u3@example.org",
+          "u4@example.org",
+          "u5@example.org",
+          "u6@example.org",
+          "u7@example.org",
+          "u8@example.org",
+          "u9@example.org",
+          "u10@example.org",
+          "u11@example.org",
+          "u12@example.org",
+          "u13@example.org",
+          "u14@example.org",
+          "u15@example.org",
+          "u16@example.org",
+          "u17@example.org",
+          "u18@example.org",
+          "u19@example.org",
+          "u20@example.org",
+          "u21@example.org",
+          "u22@example.org",
+          "u23@example.org",
+          "u24@example.org",
+          "u25@example.org",
+          "u26@example.org",
+          "u27@example.org",
+          "u28@example.org",
+          "u29@example.org",
+          "u30@example.org",
+          "u31@example.org",
+          "u32@example.org",
+          "u33@example.org",
+          "u34@example.org",
+          "u35@example.org",
+          "u36@example.org",
+          "u37@example.org",
+          "u38@example.org",
+          "u39@example.org",
+          "u40@example.org",
+          "u41@example.org",
+          "u42@example.org",
+          "u43@example.org",
+          "u44@example.org",
+          "u45@example.org",
+          "u46@example.org",
+          "u47@example.org",
+          "u48@example.org",
+          "u49@example.org",
+          "u50@example.org"
+        ]
+      }
+    },
+    "rule": "senders.over"
+  },
+  {
+    "accepted": false,
+    "field": "senders",
+    "message": "Add at least one sender or domain for this trigger.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "chat_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "rule": "senders.chat.none"
+  },
+  {
+    "accepted": false,
+    "field": "senders",
+    "message": "Teams messages carry names, not addresses. Enter the name as Teams shows it, for example Ann Lee.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "chat_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "ann@example.org"
+        ]
+      }
+    },
+    "rule": "senders.chat.address"
+  },
+  {
+    "accepted": false,
+    "field": "senders",
+    "message": "Teams messages carry names, not addresses. Enter the name as Teams shows it, for example Ann Lee.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "chat_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "example.org"
+        ]
+      }
+    },
+    "rule": "senders.chat.domain"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "chat_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      }
+    },
+    "rule": "senders.chat.nameMax"
+  },
+  {
+    "accepted": false,
+    "field": "senders",
+    "message": "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" is longer than a name as Teams shows it.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "chat_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      }
+    },
+    "rule": "senders.chat.nameOver"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "channels": [
+          "team-core:19:arch"
+        ],
+        "event": "channel_message",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      }
+    },
+    "rule": "senders.channel.nameMax"
+  },
+  {
+    "accepted": false,
+    "field": "senders",
+    "message": "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" is not an email address, a domain such as epam.com or a name as Teams shows it.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "channels": [
+          "team-core:19:arch"
+        ],
+        "event": "channel_message",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      }
+    },
+    "rule": "senders.channel.nameOver"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "channels": [
+          "team-core:c0",
+          "team-core:c1",
+          "team-core:c2",
+          "team-core:c3",
+          "team-core:c4",
+          "team-core:c5",
+          "team-core:c6",
+          "team-core:c7",
+          "team-core:c8",
+          "team-core:c9",
+          "team-core:c10",
+          "team-core:c11",
+          "team-core:c12",
+          "team-core:c13",
+          "team-core:c14",
+          "team-core:c15",
+          "team-core:c16",
+          "team-core:c17",
+          "team-core:c18",
+          "team-core:c19",
+          "team-core:c20",
+          "team-core:c21",
+          "team-core:c22",
+          "team-core:c23",
+          "team-core:c24",
+          "team-core:c25",
+          "team-core:c26",
+          "team-core:c27",
+          "team-core:c28",
+          "team-core:c29",
+          "team-core:c30",
+          "team-core:c31",
+          "team-core:c32",
+          "team-core:c33",
+          "team-core:c34",
+          "team-core:c35",
+          "team-core:c36",
+          "team-core:c37",
+          "team-core:c38",
+          "team-core:c39",
+          "team-core:c40",
+          "team-core:c41",
+          "team-core:c42",
+          "team-core:c43",
+          "team-core:c44",
+          "team-core:c45",
+          "team-core:c46",
+          "team-core:c47",
+          "team-core:c48",
+          "team-core:c49"
+        ],
+        "event": "channel_message",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "rule": "channels.max"
+  },
+  {
+    "accepted": false,
+    "field": "channels",
+    "message": "Use up to 50 channels of at most 200 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "channels": [
+          "team-core:c0",
+          "team-core:c1",
+          "team-core:c2",
+          "team-core:c3",
+          "team-core:c4",
+          "team-core:c5",
+          "team-core:c6",
+          "team-core:c7",
+          "team-core:c8",
+          "team-core:c9",
+          "team-core:c10",
+          "team-core:c11",
+          "team-core:c12",
+          "team-core:c13",
+          "team-core:c14",
+          "team-core:c15",
+          "team-core:c16",
+          "team-core:c17",
+          "team-core:c18",
+          "team-core:c19",
+          "team-core:c20",
+          "team-core:c21",
+          "team-core:c22",
+          "team-core:c23",
+          "team-core:c24",
+          "team-core:c25",
+          "team-core:c26",
+          "team-core:c27",
+          "team-core:c28",
+          "team-core:c29",
+          "team-core:c30",
+          "team-core:c31",
+          "team-core:c32",
+          "team-core:c33",
+          "team-core:c34",
+          "team-core:c35",
+          "team-core:c36",
+          "team-core:c37",
+          "team-core:c38",
+          "team-core:c39",
+          "team-core:c40",
+          "team-core:c41",
+          "team-core:c42",
+          "team-core:c43",
+          "team-core:c44",
+          "team-core:c45",
+          "team-core:c46",
+          "team-core:c47",
+          "team-core:c48",
+          "team-core:c49",
+          "team-core:c50"
+        ],
+        "event": "channel_message",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "rule": "channels.over"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "channels": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "event": "channel_message",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "rule": "channels.entryMax"
+  },
+  {
+    "accepted": false,
+    "field": "channels",
+    "message": "Use up to 50 channels of at most 200 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "channels": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "event": "channel_message",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "rule": "channels.entryOver"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "channelPatterns": [
+          {
+            "match": "contains",
+            "teams": [
+              "team-core"
+            ],
+            "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "channels": [
+          "team-core:19:arch"
+        ],
+        "event": "channel_message",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "rule": "channelPatterns.edge"
+  },
+  {
+    "accepted": false,
+    "field": "trigger.channelPatterns[0].teams",
+    "message": "Choose at least one team for the channel name rule.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "channelPatterns": [
+          {
+            "match": "contains",
+            "teams": [],
+            "text": "eng"
+          }
+        ],
+        "channels": [
+          "team-core:19:arch"
+        ],
+        "event": "channel_message",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "rule": "channelPatterns.noTeams"
+  },
+  {
+    "accepted": false,
+    "field": "trigger.channelPatterns[0].text",
+    "message": "Enter the channel name text, 1 to 100 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "channelPatterns": [
+          {
+            "match": "contains",
+            "teams": [
+              "team-core"
+            ],
+            "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "channels": [
+          "team-core:19:arch"
+        ],
+        "event": "channel_message",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "rule": "channelPatterns.textOver"
+  },
+  {
+    "accepted": false,
+    "field": "trigger.channelPatterns[0].text",
+    "message": "Enter the channel name text, 1 to 100 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "channelPatterns": [
+          {
+            "match": "contains",
+            "teams": [
+              "team-core"
+            ],
+            "text": ""
+          }
+        ],
+        "channels": [
+          "team-core:19:arch"
+        ],
+        "event": "channel_message",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "rule": "channelPatterns.textEmpty"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [
+          "k0",
+          "k1",
+          "k2",
+          "k3",
+          "k4",
+          "k5",
+          "k6",
+          "k7",
+          "k8",
+          "k9",
+          "k10",
+          "k11",
+          "k12",
+          "k13",
+          "k14",
+          "k15",
+          "k16",
+          "k17",
+          "k18",
+          "k19"
+        ],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "keywords.max"
+  },
+  {
+    "accepted": false,
+    "field": "keywords",
+    "message": "Use up to 20 keywords of at most 60 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [
+          "k0",
+          "k1",
+          "k2",
+          "k3",
+          "k4",
+          "k5",
+          "k6",
+          "k7",
+          "k8",
+          "k9",
+          "k10",
+          "k11",
+          "k12",
+          "k13",
+          "k14",
+          "k15",
+          "k16",
+          "k17",
+          "k18",
+          "k19",
+          "k20"
+        ],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "keywords.over"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "keywords.entryMax"
+  },
+  {
+    "accepted": false,
+    "field": "keywords",
+    "message": "Use up to 20 keywords of at most 60 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "keywords.entryOver"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ],
+        "unansweredMins": 5
+      }
+    },
+    "rule": "unansweredMins.min"
+  },
+  {
+    "accepted": false,
+    "field": "unansweredMins",
+    "message": "Choose an unanswered wait time between 5 and 720 minutes (12 hours).",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ],
+        "unansweredMins": 4
+      }
+    },
+    "rule": "unansweredMins.below"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ],
+        "unansweredMins": 720
+      }
+    },
+    "rule": "unansweredMins.max"
+  },
+  {
+    "accepted": false,
+    "field": "unansweredMins",
+    "message": "Choose an unanswered wait time between 5 and 720 minutes (12 hours).",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ],
+        "unansweredMins": 721
+      }
+    },
+    "rule": "unansweredMins.above"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "beforeMins": 1,
+        "event": "meeting_soon",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "rule": "beforeMins.min"
+  },
+  {
+    "accepted": false,
+    "field": "beforeMins",
+    "message": "Choose a meeting lead time between 1 and 240 minutes.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "beforeMins": 0,
+        "event": "meeting_soon",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "rule": "beforeMins.below"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "beforeMins": 240,
+        "event": "meeting_soon",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "rule": "beforeMins.max"
+  },
+  {
+    "accepted": false,
+    "field": "beforeMins",
+    "message": "Choose a meeting lead time between 1 and 240 minutes.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "beforeMins": 241,
+        "event": "meeting_soon",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "rule": "beforeMins.above"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "patterns": [
+          {
+            "field": "subject",
+            "pattern": "p0"
+          },
+          {
+            "field": "subject",
+            "pattern": "p1"
+          },
+          {
+            "field": "subject",
+            "pattern": "p2"
+          },
+          {
+            "field": "subject",
+            "pattern": "p3"
+          },
+          {
+            "field": "subject",
+            "pattern": "p4"
+          },
+          {
+            "field": "subject",
+            "pattern": "p5"
+          },
+          {
+            "field": "subject",
+            "pattern": "p6"
+          },
+          {
+            "field": "subject",
+            "pattern": "p7"
+          },
+          {
+            "field": "subject",
+            "pattern": "p8"
+          },
+          {
+            "field": "subject",
+            "pattern": "p9"
+          }
+        ],
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "patterns.max"
+  },
+  {
+    "accepted": false,
+    "field": "trigger.patterns",
+    "message": "Use up to 10 pattern filters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "patterns": [
+          {
+            "field": "subject",
+            "pattern": "p0"
+          },
+          {
+            "field": "subject",
+            "pattern": "p1"
+          },
+          {
+            "field": "subject",
+            "pattern": "p2"
+          },
+          {
+            "field": "subject",
+            "pattern": "p3"
+          },
+          {
+            "field": "subject",
+            "pattern": "p4"
+          },
+          {
+            "field": "subject",
+            "pattern": "p5"
+          },
+          {
+            "field": "subject",
+            "pattern": "p6"
+          },
+          {
+            "field": "subject",
+            "pattern": "p7"
+          },
+          {
+            "field": "subject",
+            "pattern": "p8"
+          },
+          {
+            "field": "subject",
+            "pattern": "p9"
+          },
+          {
+            "field": "subject",
+            "pattern": "p10"
+          }
+        ],
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "patterns.over"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "patterns": [
+          {
+            "field": "subject",
+            "pattern": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "patterns.textMax"
+  },
+  {
+    "accepted": false,
+    "field": "trigger.patterns[0].pattern",
+    "message": "Enter the pattern, 1 to 200 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "patterns": [
+          {
+            "field": "subject",
+            "pattern": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "patterns.textOver"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "meaning": {
+        "description": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "examples": []
+      },
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "meaning.descriptionMax"
+  },
+  {
+    "accepted": false,
+    "field": "meaning.description",
+    "message": "Describe the meaning to match (up to 500 characters).",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "meaning": {
+        "description": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "examples": []
+      },
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "meaning.descriptionOver"
+  },
+  {
+    "accepted": false,
+    "field": "meaning.description",
+    "message": "Describe the meaning to match (up to 500 characters).",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "meaning": {
+        "description": "  ",
+        "examples": []
+      },
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "meaning.descriptionBlank"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "meaning": {
+        "description": "Budget asks",
+        "examples": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      },
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "meaning.examplesMax"
+  },
+  {
+    "accepted": false,
+    "field": "meaning.examples",
+    "message": "Give up to 5 examples, each up to 500 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "meaning": {
+        "description": "Budget asks",
+        "examples": [
+          "e0",
+          "e1",
+          "e2",
+          "e3",
+          "e4",
+          "e5"
+        ]
+      },
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "meaning.examplesOver"
+  },
+  {
+    "accepted": false,
+    "field": "meaning.examples",
+    "message": "Give up to 5 examples, each up to 500 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "meaning": {
+        "description": "Budget asks",
+        "examples": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      },
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "meaning.exampleOver"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "briefing": {
+        "sections": [
+          {
+            "id": "s0",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s1",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s2",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s3",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s4",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s5",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s6",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s7",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s8",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s9",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          }
+        ]
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "briefing.sectionsMax"
+  },
+  {
+    "accepted": false,
+    "field": "briefing.sections",
+    "message": "Add 1 to 10 sections to the briefing.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "briefing": {
+        "sections": [
+          {
+            "id": "s0",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s1",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s2",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s3",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s4",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s5",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s6",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s7",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s8",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s9",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          },
+          {
+            "id": "s10",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "Needs reply"
+          }
+        ]
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "briefing.sectionsOver"
+  },
+  {
+    "accepted": false,
+    "field": "briefing.sections",
+    "message": "Add 1 to 10 sections to the briefing.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "briefing": {
+        "sections": []
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "briefing.sectionsNone"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "briefing": {
+        "sections": [
+          {
+            "id": "s0",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "briefing.titleMax"
+  },
+  {
+    "accepted": false,
+    "field": "briefing.sections[0].title",
+    "message": "Section titles are 1 to 60 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "briefing": {
+        "sections": [
+          {
+            "id": "s0",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "briefing.titleOver"
+  },
+  {
+    "accepted": false,
+    "field": "briefing.sections[0].title",
+    "message": "Section titles are 1 to 60 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "briefing": {
+        "sections": [
+          {
+            "id": "s0",
+            "source": {
+              "read": "needsReply"
+            },
+            "title": ""
+          }
+        ]
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "briefing.titleBlank"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "briefing": {
+        "sections": [
+          {
+            "id": "s0",
+            "source": {
+              "flow": "auto-budget"
+            },
+            "title": "Needs reply"
+          }
+        ]
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "briefing.sourceFlow"
+  },
+  {
+    "accepted": false,
+    "field": "briefing.sections[0].source",
+    "message": "Choose a flow for the section.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "briefing": {
+        "sections": [
+          {
+            "id": "s0",
+            "source": {
+              "flow": ""
+            },
+            "title": "Needs reply"
+          }
+        ]
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "briefing.sourceFlowEmpty"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "outcomes": [
+        {
+          "addTask": true,
+          "id": "o1",
+          "name": "Approve",
+          "replyInstruction": "Approve it.",
+          "sendMode": "ask_approval",
+          "when": "A request"
+        }
+      ],
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "outcomes.addTaskWithTrack"
+  },
+  {
+    "accepted": false,
+    "field": "outcomes[0].addTask",
+    "message": "Adding a task needs the Track step, because the tracked item completes it.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "outcomes": [
+        {
+          "addTask": true,
+          "id": "o1",
+          "name": "Approve",
+          "replyInstruction": "Approve it.",
+          "sendMode": "ask_approval",
+          "when": "A request"
+        }
+      ],
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "outcomes.addTaskWithoutTrack"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "checks": [
+        {
+          "id": "c0",
+          "plugin": "p"
+        },
+        {
+          "id": "c1",
+          "plugin": "p"
+        },
+        {
+          "id": "c2",
+          "plugin": "p"
+        }
+      ],
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "outcomes": [
+        {
+          "id": "o1",
+          "name": "Approve",
+          "replyInstruction": "Approve it.",
+          "sendMode": "ask_approval",
+          "when": "A request"
+        }
+      ],
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "checks.max"
+  },
+  {
+    "accepted": false,
+    "field": "checks",
+    "message": "Choose at most 3 checks.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "checks": [
+        {
+          "id": "c0",
+          "plugin": "p"
+        },
+        {
+          "id": "c1",
+          "plugin": "p"
+        },
+        {
+          "id": "c2",
+          "plugin": "p"
+        },
+        {
+          "id": "c3",
+          "plugin": "p"
+        }
+      ],
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "outcomes": [
+        {
+          "id": "o1",
+          "name": "Approve",
+          "replyInstruction": "Approve it.",
+          "sendMode": "ask_approval",
+          "when": "A request"
+        }
+      ],
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "checks.over"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "libraryChecks": [
+        {
+          "set": "set-1"
+        }
+      ],
+      "name": "Flow",
+      "outcomes": [
+        {
+          "id": "o1",
+          "name": "Approve",
+          "replyInstruction": "Approve it.",
+          "sendMode": "ask_approval",
+          "when": "A request"
+        }
+      ],
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "libraryChecks.set"
+  },
+  {
+    "accepted": false,
+    "field": "libraryChecks[0].set",
+    "message": "Choose a check set.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "libraryChecks": [
+        {
+          "set": ""
+        }
+      ],
+      "name": "Flow",
+      "outcomes": [
+        {
+          "id": "o1",
+          "name": "Approve",
+          "replyInstruction": "Approve it.",
+          "sendMode": "ask_approval",
+          "when": "A request"
+        }
+      ],
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "libraryChecks.setEmpty"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 30,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "read.senderDaysMax"
+  },
+  {
+    "accepted": false,
+    "field": "read",
+    "message": "Read the sender's mail from the last 1 to 30 days.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 31,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "read.senderDaysOver"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 90,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "read.completedDaysMax"
+  },
+  {
+    "accepted": false,
+    "field": "read",
+    "message": "Read completed tasks from the last 1 to 90 days.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 91,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "read.completedDaysOver"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "extraRefDirs": [
+          "/connect-precheck/folder-0",
+          "/connect-precheck/folder-1",
+          "/connect-precheck/folder-2",
+          "/connect-precheck/folder-3",
+          "/connect-precheck/folder-4",
+          "/connect-precheck/folder-5",
+          "/connect-precheck/folder-6",
+          "/connect-precheck/folder-7",
+          "/connect-precheck/folder-8",
+          "/connect-precheck/folder-9",
+          "/connect-precheck/folder-10",
+          "/connect-precheck/folder-11",
+          "/connect-precheck/folder-12",
+          "/connect-precheck/folder-13",
+          "/connect-precheck/folder-14",
+          "/connect-precheck/folder-15",
+          "/connect-precheck/folder-16",
+          "/connect-precheck/folder-17",
+          "/connect-precheck/folder-18",
+          "/connect-precheck/folder-19"
+        ],
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "read.foldersMax"
+  },
+  {
+    "accepted": false,
+    "field": "read",
+    "message": "Attach at most 20 Knowledge and reference folders.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "extraRefDirs": [
+          "/connect-precheck/folder-0",
+          "/connect-precheck/folder-1",
+          "/connect-precheck/folder-2",
+          "/connect-precheck/folder-3",
+          "/connect-precheck/folder-4",
+          "/connect-precheck/folder-5",
+          "/connect-precheck/folder-6",
+          "/connect-precheck/folder-7",
+          "/connect-precheck/folder-8",
+          "/connect-precheck/folder-9",
+          "/connect-precheck/folder-10",
+          "/connect-precheck/folder-11",
+          "/connect-precheck/folder-12",
+          "/connect-precheck/folder-13",
+          "/connect-precheck/folder-14",
+          "/connect-precheck/folder-15",
+          "/connect-precheck/folder-16",
+          "/connect-precheck/folder-17",
+          "/connect-precheck/folder-18",
+          "/connect-precheck/folder-19",
+          "/connect-precheck/folder-20"
+        ],
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "read.foldersOver"
+  },
+  {
+    "accepted": false,
+    "field": "read.knowledgeFolders",
+    "message": "Attach at most 20 Knowledge and reference folders.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeFolders": [
+          "/connect-precheck/folder-0",
+          "/connect-precheck/folder-1",
+          "/connect-precheck/folder-2",
+          "/connect-precheck/folder-3",
+          "/connect-precheck/folder-4",
+          "/connect-precheck/folder-5",
+          "/connect-precheck/folder-6",
+          "/connect-precheck/folder-7",
+          "/connect-precheck/folder-8",
+          "/connect-precheck/folder-9",
+          "/connect-precheck/folder-10",
+          "/connect-precheck/folder-11",
+          "/connect-precheck/folder-12",
+          "/connect-precheck/folder-13",
+          "/connect-precheck/folder-14",
+          "/connect-precheck/folder-15",
+          "/connect-precheck/folder-16",
+          "/connect-precheck/folder-17",
+          "/connect-precheck/folder-18",
+          "/connect-precheck/folder-19",
+          "/connect-precheck/folder-20"
+        ],
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "read.knowledgeFoldersOver"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "chats": [
+          "19:chat-0",
+          "19:chat-1",
+          "19:chat-2",
+          "19:chat-3",
+          "19:chat-4",
+          "19:chat-5",
+          "19:chat-6",
+          "19:chat-7",
+          "19:chat-8",
+          "19:chat-9",
+          "19:chat-10",
+          "19:chat-11",
+          "19:chat-12",
+          "19:chat-13",
+          "19:chat-14",
+          "19:chat-15",
+          "19:chat-16",
+          "19:chat-17",
+          "19:chat-18",
+          "19:chat-19"
+        ],
+        "chatsDays": 1,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "read.chatsMax"
+  },
+  {
+    "accepted": false,
+    "field": "read",
+    "message": "Choose at most 20 Teams chats and channels to read.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "chats": [
+          "19:chat-0",
+          "19:chat-1",
+          "19:chat-2",
+          "19:chat-3",
+          "19:chat-4",
+          "19:chat-5",
+          "19:chat-6",
+          "19:chat-7",
+          "19:chat-8",
+          "19:chat-9",
+          "19:chat-10",
+          "19:chat-11",
+          "19:chat-12",
+          "19:chat-13",
+          "19:chat-14",
+          "19:chat-15",
+          "19:chat-16",
+          "19:chat-17",
+          "19:chat-18",
+          "19:chat-19",
+          "19:chat-20"
+        ],
+        "chatsDays": 1,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "read.chatsOver"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "channels": [
+          "team-core:19:ch-0",
+          "team-core:19:ch-1",
+          "team-core:19:ch-2",
+          "team-core:19:ch-3",
+          "team-core:19:ch-4",
+          "team-core:19:ch-5",
+          "team-core:19:ch-6",
+          "team-core:19:ch-7",
+          "team-core:19:ch-8",
+          "team-core:19:ch-9"
+        ],
+        "chats": [
+          "19:chat-0",
+          "19:chat-1",
+          "19:chat-2",
+          "19:chat-3",
+          "19:chat-4",
+          "19:chat-5",
+          "19:chat-6",
+          "19:chat-7",
+          "19:chat-8",
+          "19:chat-9"
+        ],
+        "chatsDays": 1,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "read.chatsAndChannelsMax"
+  },
+  {
+    "accepted": false,
+    "field": "read.channels",
+    "message": "Choose at most 20 Teams chats and channels to read.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "channels": [
+          "team-core:19:ch-0",
+          "team-core:19:ch-1",
+          "team-core:19:ch-2",
+          "team-core:19:ch-3",
+          "team-core:19:ch-4",
+          "team-core:19:ch-5",
+          "team-core:19:ch-6",
+          "team-core:19:ch-7",
+          "team-core:19:ch-8",
+          "team-core:19:ch-9"
+        ],
+        "chats": [
+          "19:chat-0",
+          "19:chat-1",
+          "19:chat-2",
+          "19:chat-3",
+          "19:chat-4",
+          "19:chat-5",
+          "19:chat-6",
+          "19:chat-7",
+          "19:chat-8",
+          "19:chat-9",
+          "19:chat-10"
+        ],
+        "chatsDays": 1,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "read.chatsAndChannelsOver"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": 0.01,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "capUsd.min"
+  },
+  {
+    "accepted": false,
+    "field": "capUsd",
+    "message": "The cost cap must be between 0.01 and 100 US dollars.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": 0.009,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "capUsd.below"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": 100.0,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "capUsd.max"
+  },
+  {
+    "accepted": false,
+    "field": "capUsd",
+    "message": "The cost cap must be between 0.01 and 100 US dollars.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": 100.01,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "capUsd.above"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.stagesMin"
+  },
+  {
+    "accepted": false,
+    "field": "track.stages",
+    "message": "Use 2 to 8 stages for tracking.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.stagesOne"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "w1",
+            "kind": "waiting",
+            "label": "w1"
+          },
+          {
+            "id": "w2",
+            "kind": "waiting",
+            "label": "w2"
+          },
+          {
+            "id": "w3",
+            "kind": "waiting",
+            "label": "w3"
+          },
+          {
+            "id": "w4",
+            "kind": "waiting",
+            "label": "w4"
+          },
+          {
+            "id": "w5",
+            "kind": "waiting",
+            "label": "w5"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.stagesMax"
+  },
+  {
+    "accepted": false,
+    "field": "track.stages",
+    "message": "Use 2 to 8 stages for tracking.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "w1",
+            "kind": "waiting",
+            "label": "w1"
+          },
+          {
+            "id": "w2",
+            "kind": "waiting",
+            "label": "w2"
+          },
+          {
+            "id": "w3",
+            "kind": "waiting",
+            "label": "w3"
+          },
+          {
+            "id": "w4",
+            "kind": "waiting",
+            "label": "w4"
+          },
+          {
+            "id": "w5",
+            "kind": "waiting",
+            "label": "w5"
+          },
+          {
+            "id": "w6",
+            "kind": "waiting",
+            "label": "w6"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.stagesOver"
+  },
+  {
+    "accepted": false,
+    "field": "track.stages",
+    "message": "Tracking needs at least one stage that needs you and one that is done.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w",
+            "kind": "waiting",
+            "label": "w"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.stagesNoDone"
+  },
+  {
+    "accepted": false,
+    "field": "track.stages",
+    "message": "Tracking needs at least one stage that needs you and one that is done.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "stages": [
+          {
+            "id": "w",
+            "kind": "waiting",
+            "label": "w"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.stagesNoNeedsUs"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.labelMax"
+  },
+  {
+    "accepted": false,
+    "field": "track.stages",
+    "message": "Stage names are 1 to 40 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.labelOver"
+  },
+  {
+    "accepted": false,
+    "field": "track.stages",
+    "message": "Stage names are 1 to 40 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "  "
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.labelBlank"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "closingPhrases": [
+          "done 0",
+          "done 1",
+          "done 2",
+          "done 3",
+          "done 4",
+          "done 5",
+          "done 6",
+          "done 7",
+          "done 8",
+          "done 9"
+        ],
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.closingPhrasesMax"
+  },
+  {
+    "accepted": false,
+    "field": "track.closingPhrases",
+    "message": "Use up to 10 closing phrases of 1 to 100 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "closingPhrases": [
+          "done 0",
+          "done 1",
+          "done 2",
+          "done 3",
+          "done 4",
+          "done 5",
+          "done 6",
+          "done 7",
+          "done 8",
+          "done 9",
+          "done 10"
+        ],
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.closingPhrasesOver"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "closingPhrases": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.closingPhraseMax"
+  },
+  {
+    "accepted": false,
+    "field": "track.closingPhrases",
+    "message": "Use up to 10 closing phrases of 1 to 100 characters.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "closingPhrases": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.closingPhraseOver"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "ourSide": [
+          {
+            "address": "p0@example.org",
+            "name": "P0"
+          },
+          {
+            "address": "p1@example.org",
+            "name": "P1"
+          },
+          {
+            "address": "p2@example.org",
+            "name": "P2"
+          },
+          {
+            "address": "p3@example.org",
+            "name": "P3"
+          },
+          {
+            "address": "p4@example.org",
+            "name": "P4"
+          },
+          {
+            "address": "p5@example.org",
+            "name": "P5"
+          },
+          {
+            "address": "p6@example.org",
+            "name": "P6"
+          },
+          {
+            "address": "p7@example.org",
+            "name": "P7"
+          },
+          {
+            "address": "p8@example.org",
+            "name": "P8"
+          },
+          {
+            "address": "p9@example.org",
+            "name": "P9"
+          },
+          {
+            "address": "p10@example.org",
+            "name": "P10"
+          },
+          {
+            "address": "p11@example.org",
+            "name": "P11"
+          },
+          {
+            "address": "p12@example.org",
+            "name": "P12"
+          },
+          {
+            "address": "p13@example.org",
+            "name": "P13"
+          },
+          {
+            "address": "p14@example.org",
+            "name": "P14"
+          },
+          {
+            "address": "p15@example.org",
+            "name": "P15"
+          },
+          {
+            "address": "p16@example.org",
+            "name": "P16"
+          },
+          {
+            "address": "p17@example.org",
+            "name": "P17"
+          },
+          {
+            "address": "p18@example.org",
+            "name": "P18"
+          },
+          {
+            "address": "p19@example.org",
+            "name": "P19"
+          }
+        ],
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.ourSideMax"
+  },
+  {
+    "accepted": false,
+    "field": "track.ourSide",
+    "message": "Use up to 20 people for our side.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "ourSide": [
+          {
+            "address": "p0@example.org",
+            "name": "P0"
+          },
+          {
+            "address": "p1@example.org",
+            "name": "P1"
+          },
+          {
+            "address": "p2@example.org",
+            "name": "P2"
+          },
+          {
+            "address": "p3@example.org",
+            "name": "P3"
+          },
+          {
+            "address": "p4@example.org",
+            "name": "P4"
+          },
+          {
+            "address": "p5@example.org",
+            "name": "P5"
+          },
+          {
+            "address": "p6@example.org",
+            "name": "P6"
+          },
+          {
+            "address": "p7@example.org",
+            "name": "P7"
+          },
+          {
+            "address": "p8@example.org",
+            "name": "P8"
+          },
+          {
+            "address": "p9@example.org",
+            "name": "P9"
+          },
+          {
+            "address": "p10@example.org",
+            "name": "P10"
+          },
+          {
+            "address": "p11@example.org",
+            "name": "P11"
+          },
+          {
+            "address": "p12@example.org",
+            "name": "P12"
+          },
+          {
+            "address": "p13@example.org",
+            "name": "P13"
+          },
+          {
+            "address": "p14@example.org",
+            "name": "P14"
+          },
+          {
+            "address": "p15@example.org",
+            "name": "P15"
+          },
+          {
+            "address": "p16@example.org",
+            "name": "P16"
+          },
+          {
+            "address": "p17@example.org",
+            "name": "P17"
+          },
+          {
+            "address": "p18@example.org",
+            "name": "P18"
+          },
+          {
+            "address": "p19@example.org",
+            "name": "P19"
+          },
+          {
+            "address": "p20@example.org",
+            "name": "P20"
+          }
+        ],
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.ourSideOver"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "limitMins": 15,
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.limitMinsMin"
+  },
+  {
+    "accepted": false,
+    "field": "track.limitMins",
+    "message": "Use a limit of 15 to 2400 working minutes.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "limitMins": 14,
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.limitMinsBelow"
+  },
+  {
+    "accepted": true,
+    "field": null,
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "limitMins": 2400,
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.limitMinsMax"
+  },
+  {
+    "accepted": false,
+    "field": "track.limitMins",
+    "message": "Use a limit of 15 to 2400 working minutes.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "limitMins": 2401,
+        "stages": [
+          {
+            "id": "n",
+            "kind": "needs_us",
+            "label": "n"
+          },
+          {
+            "id": "w0",
+            "kind": "waiting",
+            "label": "w0"
+          },
+          {
+            "id": "d",
+            "kind": "done",
+            "label": "d"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "track.limitMinsAbove"
+  }
+]

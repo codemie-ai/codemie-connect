@@ -3905,6 +3905,775 @@ mod tests {
         );
     }
 
+    /// `editor-precheck-cases.json`: for each rule the editor's pre-check mirrors, a record at
+    /// the rule's edge that the save path accepts and one just past it that it refuses (one
+    /// defect each), with the field the refusal names. Records are in `toAutomation`'s shape.
+    /// Regenerate with `UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures`.
+    #[test]
+    fn contract_fixtures_hold_the_editor_precheck_cases() {
+        use serde_json::{json, Value};
+        fn set(mut v: Value, path: &str, x: Value) -> Value {
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            let target = v.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+            target.insert(key.into(), x);
+            v
+        }
+        fn list(n: usize, f: impl Fn(usize) -> Value) -> Value {
+            Value::from((0..n).map(f).collect::<Vec<_>>())
+        }
+        let text = |n: usize| Value::from("a".repeat(n));
+        let words = |n: usize, p: &str| list(n, |i| Value::from(format!("{p}{i}")));
+        let record = |trigger: Value| {
+            json!({
+                "id": "", "name": "Flow", "enabled": true, "trigger": trigger,
+                "read": {
+                    "calendarToday": false, "calendarWeek": false, "calendarPrep": false,
+                    "needsReply": false, "waiting": false, "overnightMessages": false,
+                    "triggerConversation": false, "mailFromSenderDays": 0,
+                    "commitmentsNotes": false, "tasksDue": false, "tasksCompletedDays": 0,
+                    "twinActivity": false, "knowledgeVault": false,
+                },
+                "prompt": "Do the work.", "ai": {"profile": null, "model": null}, "capUsd": null,
+                "deliver": {
+                    "report": false, "today": false, "notify": false, "draftReply": false,
+                    "createTasks": false, "stageVaultNote": false,
+                },
+                "catchUp": false,
+            })
+        };
+        let event = |event: &str, senders: Value| json!({"kind": "event", "event": event, "senders": senders, "keywords": []});
+        let schedule =
+            record(json!({"kind": "schedule", "days": [1, 2, 3, 4, 5], "time": "08:45"}));
+        let interval = record(json!({
+            "kind": "schedule", "days": [1], "time": "08:00", "everyMins": 60, "windowEnd": "18:00",
+        }));
+        let mail = record(event("mail_from", json!(["@example.org"])));
+        let chat = record(event("chat_from", json!(["Ann Lee"])));
+        let channel = record(set(
+            event("channel_message", json!([])),
+            "/channels",
+            json!(["team-core:19:arch"]),
+        ));
+        let meeting = record(set(
+            event("meeting_soon", json!([])),
+            "/beforeMins",
+            json!(15),
+        ));
+        let stage = |id: &str, kind: &str| json!({"id": id, "label": id, "kind": kind});
+        let stages = |middle: usize| {
+            let mut s = vec![stage("n", "needs_us")];
+            s.extend((0..middle).map(|i| stage(&format!("w{i}"), "waiting")));
+            s.push(stage("d", "done"));
+            Value::from(s)
+        };
+        let track = set(mail.clone(), "/track", json!({"stages": stages(1)}));
+        let section = |i: usize| json!({"id": format!("s{i}"), "title": "Needs reply", "source": {"read": "needsReply"}});
+        let briefing = set(
+            set(schedule.clone(), "/prompt", json!("")),
+            "/briefing",
+            json!({"sections": [section(0)]}),
+        );
+        let outcome = |add_task: bool| {
+            let o = json!({
+                "id": "o1", "name": "Approve", "when": "A request", "replyInstruction": "Approve it.",
+                "sendMode": "ask_approval",
+            });
+            if add_task {
+                set(o, "/addTask", json!(true))
+            } else {
+                o
+            }
+        };
+        let with_outcome = set(mail.clone(), "/outcomes", json!([outcome(false)]));
+        let checks = |n: usize| list(n, |i| json!({"plugin": "p", "id": format!("c{i}")}));
+        let pattern = |p: Value| json!({"field": "subject", "pattern": p});
+        let channel_rule = |teams: Value, t: Value| {
+            set(
+                channel.clone(),
+                "/trigger/channelPatterns",
+                json!([{"teams": teams, "match": "contains", "text": t}]),
+            )
+        };
+        let person =
+            |i: usize| json!({"name": format!("P{i}"), "address": format!("p{i}@example.org")});
+        let folders = |n: usize| list(n, |i| Value::from(format!("/connect-precheck/folder-{i}")));
+        let read_chats = |base: &Value, chats: usize, channels: usize| {
+            let mut v = set(base.clone(), "/read/chatsDays", json!(1));
+            if chats > 0 {
+                v = set(v, "/read/chats", words(chats, "19:chat-"));
+            }
+            if channels > 0 {
+                v = set(v, "/read/channels", words(channels, "team-core:19:ch-"));
+            }
+            v
+        };
+
+        let cases: Vec<(&str, Value, Option<&str>)> = vec![
+            ("name.max", set(schedule.clone(), "/name", text(80)), None),
+            (
+                "name.over",
+                set(schedule.clone(), "/name", text(81)),
+                Some("name"),
+            ),
+            (
+                "name.blank",
+                set(schedule.clone(), "/name", json!("   ")),
+                Some("name"),
+            ),
+            (
+                "prompt.max",
+                set(schedule.clone(), "/prompt", text(4000)),
+                None,
+            ),
+            (
+                "prompt.over",
+                set(schedule.clone(), "/prompt", text(4001)),
+                Some("prompt"),
+            ),
+            (
+                "prompt.blank",
+                set(schedule.clone(), "/prompt", json!("  ")),
+                Some("prompt"),
+            ),
+            (
+                "prompt.optionalWithTrack",
+                set(track.clone(), "/prompt", json!("")),
+                None,
+            ),
+            ("prompt.optionalInBriefing", briefing.clone(), None),
+            (
+                "prompt.requiredForBriefingChats",
+                set(
+                    briefing.clone(),
+                    "/briefing/sections/0/source",
+                    json!({"read": "chats"}),
+                ),
+                Some("prompt"),
+            ),
+            (
+                "days.edge",
+                set(schedule.clone(), "/trigger/days", json!([1, 7])),
+                None,
+            ),
+            (
+                "days.none",
+                set(schedule.clone(), "/trigger/days", json!([])),
+                Some("days"),
+            ),
+            (
+                "days.over",
+                set(schedule.clone(), "/trigger/days", json!([8])),
+                Some("days"),
+            ),
+            (
+                "time.edge",
+                set(schedule.clone(), "/trigger/time", json!("23:59")),
+                None,
+            ),
+            (
+                "time.over",
+                set(schedule.clone(), "/trigger/time", json!("24:00")),
+                Some("time"),
+            ),
+            (
+                "time.short",
+                set(schedule.clone(), "/trigger/time", json!("8:45")),
+                Some("time"),
+            ),
+            (
+                "time.empty",
+                set(schedule.clone(), "/trigger/time", json!("")),
+                Some("time"),
+            ),
+            (
+                "everyMins.min",
+                set(interval.clone(), "/trigger/everyMins", json!(15)),
+                None,
+            ),
+            (
+                "everyMins.below",
+                set(interval.clone(), "/trigger/everyMins", json!(14)),
+                Some("everyMins"),
+            ),
+            (
+                "everyMins.max",
+                set(interval.clone(), "/trigger/everyMins", json!(720)),
+                None,
+            ),
+            (
+                "everyMins.above",
+                set(interval.clone(), "/trigger/everyMins", json!(721)),
+                Some("everyMins"),
+            ),
+            (
+                "windowEnd.equal",
+                set(interval.clone(), "/trigger/windowEnd", json!("08:00")),
+                None,
+            ),
+            (
+                "windowEnd.before",
+                set(interval.clone(), "/trigger/windowEnd", json!("07:59")),
+                Some("windowEnd"),
+            ),
+            (
+                "windowEnd.bad",
+                set(interval.clone(), "/trigger/windowEnd", json!("25:00")),
+                Some("windowEnd"),
+            ),
+            (
+                "senders.mail.address",
+                set(mail.clone(), "/trigger/senders", json!(["ann@example.org"])),
+                None,
+            ),
+            (
+                "senders.mail.none",
+                set(mail.clone(), "/trigger/senders", json!([])),
+                Some("senders"),
+            ),
+            (
+                "senders.mail.bad",
+                set(mail.clone(), "/trigger/senders", json!(["ann"])),
+                Some("senders"),
+            ),
+            (
+                "senders.max",
+                set(
+                    mail.clone(),
+                    "/trigger/senders",
+                    list(50, |i| Value::from(format!("u{i}@example.org"))),
+                ),
+                None,
+            ),
+            (
+                "senders.over",
+                set(
+                    mail.clone(),
+                    "/trigger/senders",
+                    list(51, |i| Value::from(format!("u{i}@example.org"))),
+                ),
+                Some("senders"),
+            ),
+            (
+                "senders.chat.none",
+                set(chat.clone(), "/trigger/senders", json!([])),
+                Some("senders"),
+            ),
+            (
+                "senders.chat.address",
+                set(chat.clone(), "/trigger/senders", json!(["ann@example.org"])),
+                Some("senders"),
+            ),
+            (
+                "senders.chat.domain",
+                set(chat.clone(), "/trigger/senders", json!(["example.org"])),
+                Some("senders"),
+            ),
+            (
+                "senders.chat.nameMax",
+                set(chat.clone(), "/trigger/senders", json!([text(100)])),
+                None,
+            ),
+            (
+                "senders.chat.nameOver",
+                set(chat.clone(), "/trigger/senders", json!([text(101)])),
+                Some("senders"),
+            ),
+            (
+                "senders.channel.nameMax",
+                set(channel.clone(), "/trigger/senders", json!([text(100)])),
+                None,
+            ),
+            (
+                "senders.channel.nameOver",
+                set(channel.clone(), "/trigger/senders", json!([text(101)])),
+                Some("senders"),
+            ),
+            (
+                "channels.max",
+                set(
+                    channel.clone(),
+                    "/trigger/channels",
+                    words(50, "team-core:c"),
+                ),
+                None,
+            ),
+            (
+                "channels.over",
+                set(
+                    channel.clone(),
+                    "/trigger/channels",
+                    words(51, "team-core:c"),
+                ),
+                Some("channels"),
+            ),
+            (
+                "channels.entryMax",
+                set(channel.clone(), "/trigger/channels", json!([text(200)])),
+                None,
+            ),
+            (
+                "channels.entryOver",
+                set(channel.clone(), "/trigger/channels", json!([text(201)])),
+                Some("channels"),
+            ),
+            (
+                "channelPatterns.edge",
+                channel_rule(json!(["team-core"]), text(100)),
+                None,
+            ),
+            (
+                "channelPatterns.noTeams",
+                channel_rule(json!([]), json!("eng")),
+                Some("trigger.channelPatterns[0].teams"),
+            ),
+            (
+                "channelPatterns.textOver",
+                channel_rule(json!(["team-core"]), text(101)),
+                Some("trigger.channelPatterns[0].text"),
+            ),
+            (
+                "channelPatterns.textEmpty",
+                channel_rule(json!(["team-core"]), json!("")),
+                Some("trigger.channelPatterns[0].text"),
+            ),
+            (
+                "keywords.max",
+                set(mail.clone(), "/trigger/keywords", words(20, "k")),
+                None,
+            ),
+            (
+                "keywords.over",
+                set(mail.clone(), "/trigger/keywords", words(21, "k")),
+                Some("keywords"),
+            ),
+            (
+                "keywords.entryMax",
+                set(mail.clone(), "/trigger/keywords", json!([text(60)])),
+                None,
+            ),
+            (
+                "keywords.entryOver",
+                set(mail.clone(), "/trigger/keywords", json!([text(61)])),
+                Some("keywords"),
+            ),
+            (
+                "unansweredMins.min",
+                set(mail.clone(), "/trigger/unansweredMins", json!(5)),
+                None,
+            ),
+            (
+                "unansweredMins.below",
+                set(mail.clone(), "/trigger/unansweredMins", json!(4)),
+                Some("unansweredMins"),
+            ),
+            (
+                "unansweredMins.max",
+                set(mail.clone(), "/trigger/unansweredMins", json!(720)),
+                None,
+            ),
+            (
+                "unansweredMins.above",
+                set(mail.clone(), "/trigger/unansweredMins", json!(721)),
+                Some("unansweredMins"),
+            ),
+            (
+                "beforeMins.min",
+                set(meeting.clone(), "/trigger/beforeMins", json!(1)),
+                None,
+            ),
+            (
+                "beforeMins.below",
+                set(meeting.clone(), "/trigger/beforeMins", json!(0)),
+                Some("beforeMins"),
+            ),
+            (
+                "beforeMins.max",
+                set(meeting.clone(), "/trigger/beforeMins", json!(240)),
+                None,
+            ),
+            (
+                "beforeMins.above",
+                set(meeting.clone(), "/trigger/beforeMins", json!(241)),
+                Some("beforeMins"),
+            ),
+            (
+                "patterns.max",
+                set(
+                    mail.clone(),
+                    "/trigger/patterns",
+                    list(10, |i| pattern(format!("p{i}").into())),
+                ),
+                None,
+            ),
+            (
+                "patterns.over",
+                set(
+                    mail.clone(),
+                    "/trigger/patterns",
+                    list(11, |i| pattern(format!("p{i}").into())),
+                ),
+                Some("trigger.patterns"),
+            ),
+            (
+                "patterns.textMax",
+                set(
+                    mail.clone(),
+                    "/trigger/patterns",
+                    json!([pattern(text(200))]),
+                ),
+                None,
+            ),
+            (
+                "patterns.textOver",
+                set(
+                    mail.clone(),
+                    "/trigger/patterns",
+                    json!([pattern(text(201))]),
+                ),
+                Some("trigger.patterns[0].pattern"),
+            ),
+            (
+                "meaning.descriptionMax",
+                set(
+                    mail.clone(),
+                    "/meaning",
+                    json!({"description": text(500), "examples": []}),
+                ),
+                None,
+            ),
+            (
+                "meaning.descriptionOver",
+                set(
+                    mail.clone(),
+                    "/meaning",
+                    json!({"description": text(501), "examples": []}),
+                ),
+                Some("meaning.description"),
+            ),
+            (
+                "meaning.descriptionBlank",
+                set(
+                    mail.clone(),
+                    "/meaning",
+                    json!({"description": "  ", "examples": []}),
+                ),
+                Some("meaning.description"),
+            ),
+            (
+                "meaning.examplesMax",
+                set(
+                    mail.clone(),
+                    "/meaning",
+                    json!({"description": "Budget asks", "examples": list(5, |_| text(500))}),
+                ),
+                None,
+            ),
+            (
+                "meaning.examplesOver",
+                set(
+                    mail.clone(),
+                    "/meaning",
+                    json!({"description": "Budget asks", "examples": words(6, "e")}),
+                ),
+                Some("meaning.examples"),
+            ),
+            (
+                "meaning.exampleOver",
+                set(
+                    mail.clone(),
+                    "/meaning",
+                    json!({"description": "Budget asks", "examples": [text(501)]}),
+                ),
+                Some("meaning.examples"),
+            ),
+            (
+                "briefing.sectionsMax",
+                set(briefing.clone(), "/briefing/sections", list(10, section)),
+                None,
+            ),
+            (
+                "briefing.sectionsOver",
+                set(briefing.clone(), "/briefing/sections", list(11, section)),
+                Some("briefing.sections"),
+            ),
+            (
+                "briefing.sectionsNone",
+                set(briefing.clone(), "/briefing/sections", json!([])),
+                Some("briefing.sections"),
+            ),
+            (
+                "briefing.titleMax",
+                set(briefing.clone(), "/briefing/sections/0/title", text(60)),
+                None,
+            ),
+            (
+                "briefing.titleOver",
+                set(briefing.clone(), "/briefing/sections/0/title", text(61)),
+                Some("briefing.sections[0].title"),
+            ),
+            (
+                "briefing.titleBlank",
+                set(briefing.clone(), "/briefing/sections/0/title", json!("")),
+                Some("briefing.sections[0].title"),
+            ),
+            (
+                "briefing.sourceFlow",
+                set(
+                    briefing.clone(),
+                    "/briefing/sections/0/source",
+                    json!({"flow": "auto-budget"}),
+                ),
+                None,
+            ),
+            (
+                "briefing.sourceFlowEmpty",
+                set(
+                    briefing.clone(),
+                    "/briefing/sections/0/source",
+                    json!({"flow": ""}),
+                ),
+                Some("briefing.sections[0].source"),
+            ),
+            (
+                "outcomes.addTaskWithTrack",
+                set(track.clone(), "/outcomes", json!([outcome(true)])),
+                None,
+            ),
+            (
+                "outcomes.addTaskWithoutTrack",
+                set(mail.clone(), "/outcomes", json!([outcome(true)])),
+                Some("outcomes[0].addTask"),
+            ),
+            (
+                "checks.max",
+                set(with_outcome.clone(), "/checks", checks(3)),
+                None,
+            ),
+            (
+                "checks.over",
+                set(with_outcome.clone(), "/checks", checks(4)),
+                Some("checks"),
+            ),
+            (
+                "libraryChecks.set",
+                set(
+                    with_outcome.clone(),
+                    "/libraryChecks",
+                    json!([{"set": "set-1"}]),
+                ),
+                None,
+            ),
+            (
+                "libraryChecks.setEmpty",
+                set(with_outcome.clone(), "/libraryChecks", json!([{"set": ""}])),
+                Some("libraryChecks[0].set"),
+            ),
+            (
+                "read.senderDaysMax",
+                set(mail.clone(), "/read/mailFromSenderDays", json!(30)),
+                None,
+            ),
+            (
+                "read.senderDaysOver",
+                set(mail.clone(), "/read/mailFromSenderDays", json!(31)),
+                Some("read"),
+            ),
+            (
+                "read.completedDaysMax",
+                set(schedule.clone(), "/read/tasksCompletedDays", json!(90)),
+                None,
+            ),
+            (
+                "read.completedDaysOver",
+                set(schedule.clone(), "/read/tasksCompletedDays", json!(91)),
+                Some("read"),
+            ),
+            (
+                "read.foldersMax",
+                set(schedule.clone(), "/read/extraRefDirs", folders(20)),
+                None,
+            ),
+            (
+                "read.foldersOver",
+                set(schedule.clone(), "/read/extraRefDirs", folders(21)),
+                Some("read"),
+            ),
+            (
+                "read.knowledgeFoldersOver",
+                set(schedule.clone(), "/read/knowledgeFolders", folders(21)),
+                Some("read.knowledgeFolders"),
+            ),
+            ("read.chatsMax", read_chats(&schedule, 20, 0), None),
+            ("read.chatsOver", read_chats(&schedule, 21, 0), Some("read")),
+            (
+                "read.chatsAndChannelsMax",
+                read_chats(&schedule, 10, 10),
+                None,
+            ),
+            (
+                "read.chatsAndChannelsOver",
+                read_chats(&schedule, 11, 10),
+                Some("read.channels"),
+            ),
+            (
+                "capUsd.min",
+                set(schedule.clone(), "/capUsd", json!(0.01)),
+                None,
+            ),
+            (
+                "capUsd.below",
+                set(schedule.clone(), "/capUsd", json!(0.009)),
+                Some("capUsd"),
+            ),
+            (
+                "capUsd.max",
+                set(schedule.clone(), "/capUsd", json!(100.0)),
+                None,
+            ),
+            (
+                "capUsd.above",
+                set(schedule.clone(), "/capUsd", json!(100.01)),
+                Some("capUsd"),
+            ),
+            (
+                "track.stagesMin",
+                set(track.clone(), "/track/stages", stages(0)),
+                None,
+            ),
+            (
+                "track.stagesOne",
+                set(
+                    track.clone(),
+                    "/track/stages",
+                    json!([stage("n", "needs_us")]),
+                ),
+                Some("track.stages"),
+            ),
+            (
+                "track.stagesMax",
+                set(track.clone(), "/track/stages", stages(6)),
+                None,
+            ),
+            (
+                "track.stagesOver",
+                set(track.clone(), "/track/stages", stages(7)),
+                Some("track.stages"),
+            ),
+            (
+                "track.stagesNoDone",
+                set(
+                    track.clone(),
+                    "/track/stages",
+                    json!([stage("n", "needs_us"), stage("w", "waiting")]),
+                ),
+                Some("track.stages"),
+            ),
+            (
+                "track.stagesNoNeedsUs",
+                set(
+                    track.clone(),
+                    "/track/stages",
+                    json!([stage("w", "waiting"), stage("d", "done")]),
+                ),
+                Some("track.stages"),
+            ),
+            (
+                "track.labelMax",
+                set(track.clone(), "/track/stages/0/label", text(40)),
+                None,
+            ),
+            (
+                "track.labelOver",
+                set(track.clone(), "/track/stages/0/label", text(41)),
+                Some("track.stages"),
+            ),
+            (
+                "track.labelBlank",
+                set(track.clone(), "/track/stages/0/label", json!("  ")),
+                Some("track.stages"),
+            ),
+            (
+                "track.closingPhrasesMax",
+                set(track.clone(), "/track/closingPhrases", words(10, "done ")),
+                None,
+            ),
+            (
+                "track.closingPhrasesOver",
+                set(track.clone(), "/track/closingPhrases", words(11, "done ")),
+                Some("track.closingPhrases"),
+            ),
+            (
+                "track.closingPhraseMax",
+                set(track.clone(), "/track/closingPhrases", json!([text(100)])),
+                None,
+            ),
+            (
+                "track.closingPhraseOver",
+                set(track.clone(), "/track/closingPhrases", json!([text(101)])),
+                Some("track.closingPhrases"),
+            ),
+            (
+                "track.ourSideMax",
+                set(track.clone(), "/track/ourSide", list(20, person)),
+                None,
+            ),
+            (
+                "track.ourSideOver",
+                set(track.clone(), "/track/ourSide", list(21, person)),
+                Some("track.ourSide"),
+            ),
+            (
+                "track.limitMinsMin",
+                set(track.clone(), "/track/limitMins", json!(15)),
+                None,
+            ),
+            (
+                "track.limitMinsBelow",
+                set(track.clone(), "/track/limitMins", json!(14)),
+                Some("track.limitMins"),
+            ),
+            (
+                "track.limitMinsMax",
+                set(track.clone(), "/track/limitMins", json!(2400)),
+                None,
+            ),
+            (
+                "track.limitMinsAbove",
+                set(track.clone(), "/track/limitMins", json!(2401)),
+                Some("track.limitMins"),
+            ),
+        ];
+
+        let mut seen = HashSet::new();
+        let fixture: Vec<Value> = cases
+            .into_iter()
+            .map(|(rule, record, field)| {
+                assert!(seen.insert(rule), "{rule} is listed twice");
+                // The save path (`engine.rs` AutomationSave): deserialise, normalise, validate.
+                let mut a: Automation = serde_json::from_value(record.clone())
+                    .unwrap_or_else(|e| panic!("{rule}: the record does not deserialise: {e}"));
+                a.normalize();
+                match validate(&a) {
+                    Ok(()) => {
+                        assert_eq!(field, None, "{rule}: the core accepted it");
+                        json!({"rule": rule, "record": record, "accepted": true, "field": null})
+                    }
+                    Err(e) => {
+                        assert_eq!(e.field.as_deref(), field, "{rule}: {}", e.message);
+                        json!({
+                            "rule": rule, "record": record, "accepted": false,
+                            "field": field, "message": e.message,
+                        })
+                    }
+                }
+            })
+            .collect();
+        crate::plugins::testkit::contract_fixture(
+            "editor-precheck-cases.json",
+            &Value::from(fixture),
+        );
+    }
+
     #[test]
     fn move_to_unknown_stage_names_field() {
         let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
