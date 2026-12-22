@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "branch": "feat/inbox-attention-count",
-  "head": "52d195680a83dedfafb6103bdc45118654169dcd",
+  "head": "6552e28f22964abd51974c3a84f5c89db36e720a",
   "runner": "custom",
-  "started_at": "2026-12-21T20:55:03Z",
-  "completed_at": "2026-12-21T21:00:39Z",
+  "started_at": "2026-12-22T07:12:45Z",
+  "completed_at": "2026-12-22T07:24:00Z",
   "status": "BLOCKED",
   "drift_detected": false,
   "gates": [
@@ -30,16 +30,25 @@
       "id": "test",
       "source": "guide",
       "status": "FAIL",
-      "duration_ms": 82000,
+      "duration_ms": 91000,
       "command": "make test",
       "exit_code": 2,
-      "notes": "JS: 1597 tests, 1593 pass, 0 fail, 4 skipped (knowledge.css / CONNECT_ECHO_PLUGINS_DIR unset, guide Skip-if). Rust lib: 1882 passed, 11 failed, 20 ignored. 10 failures are in the caller's known origin/main set (ai::profiles 1, ai::discover 3, ai::runner 1, commands::runner 4, plugins::services::scripts 1); the 11th, updates::tests::a_panicking_round_ends_and_the_schedule_goes_on, is in the caller's load-flaky set and passed when re-run alone (1 passed). No failure outside those sets. Supplementary 'cargo test --tests --no-fail-fast' (exit 101, 53s): lib 1885 passed / 8 failed (all in known set; commands::runner capture_does_not_wait/stream_does_not_wait passed this time), main 0, bundle_resources 5 ok, codemie_plugins 1 ok, echo_plugins 16 ok 1 ignored, private_marketplace 1 ok; integration targets self-skip per guide Skip-if when CONNECT_* dirs are unset. Covers CI steps npm test and cargo test."
+      "notes": "JS: 1618 tests, 1614 pass, 0 fail, 4 skipped. Rust lib: 1882 passed, 11 failed, 20 ignored; make stopped at the lib target (Error 101). 10 failures are the caller's known origin/main set (ai::profiles 1, ai::discover 3, ai::runner 1, commands::runner 4, plugins::services::scripts 1); the 11th, updates::tests::a_panicking_round_ends_and_the_schedule_goes_on, is in the caller's load-flaky list and passed when re-run alone. No failure outside the known sets."
+    },
+    {
+      "id": "test-all-targets",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 53000,
+      "command": "cargo test --tests --no-fail-fast",
+      "exit_code": 101,
+      "notes": "Caller-requested so integration targets run. Lib: 1883 passed, 10 failed (exactly the known origin/main set: ai::profiles 1, ai::discover 3, ai::runner 1, commands::runner 4, plugins::services::scripts 1), 20 ignored. Integration targets all ok: bundle_resources 5, codemie_plugins 1, echo_plugins 16 (1 ignored), private_marketplace 1, main 0. No failure outside the known sets."
     },
     {
       "id": "build",
       "source": "guide",
       "status": "PASS",
-      "duration_ms": 150000,
+      "duration_ms": 155000,
       "command": "make build",
       "exit_code": 0,
       "notes": "Skip-if not applied: change includes UI/CSS and tray code and tests did not pass clean. Output 'Done. All assertions passed.' Covers CI stage-speech, tauri build and check-speech-bundle steps."
@@ -48,21 +57,21 @@
       "id": "ui",
       "source": "guide",
       "status": "SKIPPED",
-      "command": "",
-      "notes": "UI surface changed (ui/workspace/workspace.css) but no configured UI test gate in the guide (package.json test:ui points at another story's dynamic-tests); end-to-end proof belongs to feature-verification."
+      "command": "(none configured)",
+      "notes": "UI surface changed (ui/workspace/workspace.css) but no configured UI test script; end-to-end proof belongs to feature-verification."
     },
     {
       "id": "ci-secrets-detection",
       "source": "ci",
       "status": "SKIPPED",
-      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml (gitleaks with .gitleaks.toml)",
+      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml",
       "notes": "gitleaks not installed locally ('gitleaks not found'); install gitleaks and run 'gitleaks git --redact --config .gitleaks.toml' to check locally. Only CI settles this."
     },
     {
       "id": "ci-windows",
       "source": "ci",
       "status": "N/A",
-      "command": ".\\build-installer.ps1 (job Lint & Tests (Windows))",
+      "command": ".\\build-installer.ps1",
       "notes": "Needs a Windows runner; not reachable from macOS. Only CI settles this."
     },
     {
@@ -81,6 +90,7 @@
     }
   ],
   "failures": {
-    "test": "---- commands::runner::tests::capture_kills_the_process_group_at_the_limit stdout ----\n\nthread 'commands::runner::tests::capture_kills_the_process_group_at_the_limit' (26049761) panicked at src/commands/runner.rs:396:14:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\n\n---- commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last stdout ----\n\nthread 'commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last' (26050894) panicked at src/commands/runner.rs:445:9:\n[(\"CodeMie didn't answer within 1 minutes.\", \"stderr\")]\n\n---- commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe' (26049759) panicked at src/commands/runner.rs:478:9:\nwaited for the descendant\n\n---- commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe' (26050743) panicked at src/commands/runner.rs:508:9:\nwaited for the descendant\n\n---- plugins::services::scripts::tests::runtime_cli_dir_is_searched_so_newer_managed_codemie_wins stdout ----\n\nthread 'plugins::services::scripts::tests::runtime_cli_dir_is_searched_so_newer_managed_codemie_wins' (26065454) panicked at src/plugins/services/scripts.rs:1559:9:\nassertion `left == right` failed\n  left: Some(\"/opt/homebrew/bin/codemie\")\n right: Some(\"/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/T/.tmpJBJmeQ/home/Library/Application Support/CodeMie/runtime/cli/node_modules/.bin/codemie\")\n\n---- updates::tests::a_panicking_round_ends_and_the_schedule_goes_on stdout ----\n\nthread 'updates::tests::a_panicking_round_ends_and_the_schedule_goes_on' (26067259) panicked at src/updates/mod.rs:1495:18:\nthe waiter got an answer: Elapsed(())\n\n\nfailures:\n    ai::discover::tests::a_codemie_copy_without_a_readable_version_is_not_ranked\n    ai::discover::tests::a_newer_codemie_copy_wins_over_an_older_one_found_first\n    ai::discover::tests::the_first_codemie_copy_stays_unless_another_is_known_newer\n    ai::profiles::tests::detects_native_and_codemie_states_and_caches\n    ai::runner::tests::a_codemie_run_starts_the_newest_codemie_claude\n    commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::capture_kills_the_process_group_at_the_limit\n    commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last\n    plugins::services::scripts::tests::runtime_cli_dir_is_searched_so_newer_managed_codemie_wins\n    updates::tests::a_panicking_round_ends_and_the_schedule_goes_on\n\ntest result: FAILED. 1882 passed; 11 failed; 20 ignored; 0 measured; 0 filtered out; finished in 49.46s\n\nerror: test failed, to rerun pass `--lib`\nmake: *** [test-rust] Error 101\n"
+    "test": "---- commands::runner::tests::capture_kills_the_process_group_at_the_limit stdout ----\n\nthread 'commands::runner::tests::capture_kills_the_process_group_at_the_limit' (28242754) panicked at src/commands/runner.rs:396:14:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\n\n---- commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last stdout ----\n\nthread 'commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last' (28243805) panicked at src/commands/runner.rs:445:9:\n[(\"CodeMie didn't answer within 1 minutes.\", \"stderr\")]\n\n---- commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe' (28242739) panicked at src/commands/runner.rs:478:9:\nwaited for the descendant\n\n---- commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe' (28243741) panicked at src/commands/runner.rs:508:9:\nwaited for the descendant\n\n---- plugins::services::scripts::tests::runtime_cli_dir_is_searched_so_newer_managed_codemie_wins stdout ----\n\nthread 'plugins::services::scripts::tests::runtime_cli_dir_is_searched_so_newer_managed_codemie_wins' (28257550) panicked at src/plugins/services/scripts.rs:1559:9:\nassertion `left == right` failed\n  left: Some(\"/opt/homebrew/bin/codemie\")\n right: Some(\"/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/T/.tmpcvn4df/home/Library/Application Support/CodeMie/runtime/cli/node_modules/.bin/codemie\")\n\n---- updates::tests::a_panicking_round_ends_and_the_schedule_goes_on stdout ----\n\nthread 'updates::tests::a_panicking_round_ends_and_the_schedule_goes_on' (28259433) panicked at src/updates/mod.rs:1495:18:\nthe waiter got an answer: Elapsed(())\n\n\nfailures:\n    ai::discover::tests::a_codemie_copy_without_a_readable_version_is_not_ranked\n    ai::discover::tests::a_newer_codemie_copy_wins_over_an_older_one_found_first\n    ai::discover::tests::the_first_codemie_copy_stays_unless_another_is_known_newer\n    ai::profiles::tests::detects_native_and_codemie_states_and_caches\n    ai::runner::tests::a_codemie_run_starts_the_newest_codemie_claude\n    commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::capture_kills_the_process_group_at_the_limit\n    commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last\n    plugins::services::scripts::tests::runtime_cli_dir_is_searched_so_newer_managed_codemie_wins\n    updates::tests::a_panicking_round_ends_and_the_schedule_goes_on\n\ntest result: FAILED. 1882 passed; 11 failed; 20 ignored; 0 measured; 0 filtered out; finished in 50.45s\n\nerror: test failed, to rerun pass `--lib`\nmake: *** [test-rust] Error 101\n",
+    "test-all-targets": "     Running tests/bundle_resources.rs (target/debug/deps/bundle_resources-f904c105ea00bec4)\n\nrunning 5 tests\ntest info_plist_has_microphone_and_audio_capture_strings ... ok\ntest entitlements_allow_audio_input ... ok\ntest bundle_resources_ship_no_pkg_exe ... ok\ntest bundle_resources_resolve_one_to_one ... ok\ntest core_audio_is_weak_linked ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.82s\n\n     Running tests/codemie_plugins.rs (target/debug/deps/codemie_plugins-1fcc8848e0ab3ce9)\n\nrunning 1 test\ntest meeting_recorder_turns_recording_on ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running tests/echo_plugins.rs (target/debug/deps/echo_plugins-0895eb877a2c91b5)\n\nrunning 17 tests\ntest my_vault_reads_in_connect ... ignored\ntest knowledge_installs_with_an_honest_sheet ... ok\ntest knowledge_needs_the_echo_api_connect_provides ... ok\ntest published_plugins_install_from_their_local_marketplace ... ok\ntest published_manifests_parse_and_none_is_blocked ... ok\ntest all_four_load_without_unknown_capability_errors ... ok\ntest knowledge_writes_pages_with_git_history_and_takes_picked_files ... ok\ntest knowledge_full_flow_in_connect ... ok\ntest meetings_make_notes_and_rules_sync_teams_vtt_and_notes_into_twin_v2_vault ... ok\ntest knowledge_asks_claude_in_the_vault_and_in_a_copy_of_it ... ok\ntest scheduler_routine_runs_claude_tool_free_and_delivers_today ... ok\ntest obsidian_walks_fixture_vault_sets_inbox_and_survives_unsupported_agent_calls ... ok\ntest knowledge_saves_connects_meeting_minutes_into_a_vault ... ok\ntest knowledge_reads_a_web_page_from_the_address_typed_in_connects_box ... ok\ntest knowledge_reads_a_vault_home_pages_graph_health_and_find ... ok\ntest github_without_signin_shows_prompt_and_makes_no_requests ... ok\ntest telegram_fails_to_load_with_a_clear_unsupported_sessions_error ... ok\n\ntest result: ok. 16 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running tests/private_marketplace.rs (target/debug/deps/private_marketplace-835f8c07c5fc17a5)\n\nrunning 1 test\ntest private_marketplace_plugins_install_load_tick_and_check ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nerror: 1 target failed:\n    `--lib`\n"
   }
 }
