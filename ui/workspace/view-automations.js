@@ -1898,6 +1898,49 @@ function eventTrigger(d, event) {
   return t;
 }
 
+/** The draft's trigger family and event (null for a schedule or manual flow). */
+function familyOf(d) {
+  const family = FAMILIES.some(([f]) => f === d.family) ? d.family : 'schedule';
+  return { family, event: eventOf({ ...d, family }) };
+}
+
+/**
+ * The draft's write action and the post target it saves. Throws at `postTarget` when a thread
+ * reply and a post are both set, or a post names no target.
+ */
+export function writeOf(d) {
+  const { event } = familyOf(d);
+  // One write action and one mode, as native has them: a post takes the place of a thread reply.
+  const action = writeAction(d, !!event && MESSAGE_EVENTS.has(event));
+  const thread = action === 'draft' || action === 'reply';
+  const target = String(d.postTarget || '').trim();
+  if (thread && target) throw invalidAt('postTarget', 'Reply in the thread or post to a chat or channel, not both.');
+  if (action === 'post' && !target) throw invalidAt('postTarget', 'Name the chat or channel to post the result to.');
+  return { action, thread, postTarget: action === 'post' ? target : '' };
+}
+
+/** The cost cap the editor's text names, or null; throws at `capUsd` for one that is not a number. */
+export function capOf(d) {
+  if (!d.cap) return null;
+  const capUsd = Number(String(d.cap).replace(/^\$\s*/, '').replace(',', '.'));
+  if (!Number.isFinite(capUsd)) throw invalidAt('capUsd', 'Enter the cost cap in US dollars, for example 0.50.');
+  return capUsd;
+}
+
+/** The saved trigger; throws at its field for a number that is not one. */
+export function triggerOf(d) {
+  const { family, event } = familyOf(d);
+  return family === 'manual' ? { kind: 'manual' } : family === 'schedule' ? scheduleTrigger(d) : eventTrigger(d, event);
+}
+
+/** The Read item's chats and channels, each once; throws at `read` past `CHATS_MAX` together. */
+export function readChatsOf(d) {
+  const chats = [...new Set((d.chats || []).map(String).filter(Boolean))];
+  const channels = [...new Set((d.readChannels || []).map(String).filter(Boolean))];
+  if (chats.length + channels.length > CHATS_MAX) throw invalidAt('read', `Choose at most ${CHATS_MAX} Teams chats and channels to read.`);
+  return { chats, channels };
+}
+
 /**
  * What `automation_save` gets, exactly as native's `Automation` serialises it: only what the
  * trigger uses. A reply only for a message trigger, and then the triggering conversation is
@@ -1905,31 +1948,16 @@ function eventTrigger(d, event) {
  * one; everything else the backend checks.
  */
 export function toAutomation(d) {
-  const family = FAMILIES.some(([f]) => f === d.family) ? d.family : 'schedule';
-  const event = eventOf({ ...d, family });
+  const { family, event } = familyOf(d);
   const message = !!event && MESSAGE_EVENTS.has(event);
-  // One write action and one mode, as native has them: a post takes the place of a thread reply.
-  const action = writeAction(d, message);
-  const thread = action === 'draft' || action === 'reply';
-  const target = String(d.postTarget || '').trim();
-  if (thread && target) throw invalidAt('postTarget', 'Reply in the thread or post to a chat or channel, not both.');
-  if (action === 'post' && !target) throw invalidAt('postTarget', 'Name the chat or channel to post the result to.');
-  const postTarget = action === 'post' ? target : '';
+  const { action, thread, postTarget } = writeOf(d);
   const writeReplyMode = action === 'reply' || action === 'post' ? (d.replyMode === 'auto_confident' ? 'auto_confident' : 'ask_approval') : null;
-  let capUsd = null;
-  if (d.cap) {
-    capUsd = Number(String(d.cap).replace(/^\$\s*/, '').replace(',', '.'));
-    if (!Number.isFinite(capUsd)) throw invalidAt('capUsd', 'Enter the cost cap in US dollars, for example 0.50.');
-  }
-  const trigger = family === 'manual' ? { kind: 'manual' } : family === 'schedule' ? scheduleTrigger(d) : eventTrigger(d, event);
+  const capUsd = capOf(d);
+  const trigger = triggerOf(d);
   const r = d.read || {};
   const extraRefDirs = (d.extraRefDirs || []).filter(Boolean);
   const knowledgeFolders = [...new Set((d.knowledgeFolders || []).map(String).filter(Boolean))];
-  const chats = [...new Set((d.chats || []).map(String).filter(Boolean))];
-  const readChannels = [...new Set((d.readChannels || []).map(String).filter(Boolean))];
-  // The chats digest has nothing to summarize without a chat.
-  if (d.templateId === 'chats-digest' && !chats.length) throw invalidAt('read', 'Choose at least one Teams chat to summarize.');
-  if (chats.length + readChannels.length > CHATS_MAX) throw invalidAt('read', `Choose at most ${CHATS_MAX} Teams chats and channels to read.`);
+  const { chats, channels: readChannels } = readChatsOf(d);
   const read = {
     calendarToday: !!r.calendarToday, calendarWeek: !!r.calendarWeek, calendarPrep: !!r.calendarPrep,
     needsReply: !!r.needsReply, waiting: !!r.waiting, overnightMessages: !!r.overnightMessages,

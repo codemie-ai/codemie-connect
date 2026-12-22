@@ -1185,9 +1185,9 @@ test('Workflows: ten starter templates, the list, Read report and Inspect output
   assert.ok(tagWith(html, 'data-action="inspect-event"[^>]*data-id="run-2"'), 'Morning brief’s latest run');
   assert.equal(tagWith(html, 'data-action="open-report"[^>]*data-id="run-2"'), '', 'no report to read');
   // Each template is a workflow native would save, ready to round-trip through the editor.
-  // The chats digest asks for its chats first.
+  // The chats digest asks for its chats first, in the pre-check (`editorProblems`), not here.
   const digest = WORKFLOW_TEMPLATES.find(t => t.id === 'chats-digest');
-  assert.throws(() => toAutomation(draftFromAutomation(digest.automation)), err => err.field === 'read' && /Choose at least one Teams chat to summarize/.test(err.message));
+  assert.equal(toAutomation(draftFromAutomation(digest.automation)).read.chats, undefined);
   for (const t of WORKFLOW_TEMPLATES) {
     const picks = { 'chats-digest': { read: { chats: ['19:llm@thread.v2'], chatsDays: 1 } }, 'client-support': { trigger: { ...t.automation.trigger, channelPatterns: [{ teams: ['Acme'], match: 'ends_with', text: 'support' }] } }, 'relevant-only': { read: { channels: ['acme:general'] } }, 'morning-briefing': { briefing: { sections: (t.automation.briefing?.sections || []).map(x => (x.source.flow != null ? { ...x, source: { flow: 'flow-1' } } : x)) } } };
     const automation = { ...t.automation, ...(picks[t.id] || {}) };
