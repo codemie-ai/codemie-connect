@@ -1,4 +1,20 @@
 {
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "EPAM AI/Run CodeMie Connect",
+        "width": 1360,
+        "height": 900,
+        "minWidth": 1000,
+        "minHeight": 700,
+        "resizable": true,
+        "fullscreen": false,
+        "backgroundColor": "#1A1A1A",
+        "dragDropEnabled": false
+      }
+    ]
+  },
   "bundle": {
     "resources": {
       "../assets/windows/bin/codemie.cmd": "bin/codemie.cmd",

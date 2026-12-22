@@ -8,7 +8,7 @@ import { APPS, BUILTIN_AGENT, agentDisplay, providerShort } from './catalog.js';
 import { appState, attention, agentStatus, isConfigured, setupProgress } from './model.js';
 import { isNewer } from '../updates-model.js';
 import { banner, code, logBlock, markupRow, plural } from './view-common.js';
-import { THIS_COMPUTER, IS_WINDOWS } from '../platform.js';
+import { THIS_COMPUTER, IS_WINDOWS, homePath } from '../platform.js';
 
 const activeProfile = (cm) => cm.profiles.find((p) => p.name === cm.config.active) || null;
 const installed = (cm) => (cm.agents || []).filter((a) => a.installed && a.command !== BUILTIN_AGENT);
@@ -132,7 +132,7 @@ function cliCard(cm) {
     : cm.errors.cli ? { title: 'CodeMie was not updated', ...cm.errors.cli } : null;
   const error = problem ? `<div class="cm-problem" style="margin-top:4px"><strong>${icon('alert')}${e(problem.title)}</strong><p>${e(problem.message)}</p>${logBlock('Update CodeMie', problem.output, { always: true })}</div>` : '';
   const terminal = own
-    ? markupRow({ iconName: 'terminal', title: 'Terminal', html: `${code('codemie')} and agent commands like ${code('codemie-claude')} come from your npm copy. Agents Connect installs go to ${code('~/.codemie/agents')}.` })
+    ? markupRow({ iconName: 'terminal', title: 'Terminal', html: `${code('codemie')} and agent commands like ${code('codemie-claude')} come from your npm copy. Agents Connect installs go to ${code(homePath('.codemie/agents'))}.` })
     : markupRow({ iconName: 'terminal', title: 'Terminal can use CodeMie', html: `New Terminal windows have ${code('codemie')} and agent commands like ${code('codemie-claude')}.` });
   // data-menu: render() keeps it open once opened, so a click inside doesn't fold it.
   return `<details class="ws-advanced" data-menu="codemie-cli"${r.state !== 'ready' || latest ? ' open' : ''}><summary>${icon('chevron-right')}CodeMie CLI ${isReady && version ? `<span class="ws-muted" style="font-weight:400">· ${e(version)}</span>` : ''}${latest ? ` ${badge('Update ready', 'info')}` : ''}</summary>

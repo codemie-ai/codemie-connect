@@ -442,7 +442,7 @@ test('add a skill from meeting_skills or a SKILL.md path', async () => {
   const shown = [];
   const el = { textContent: '', hidden: true };
   const dialog2 = refused.calls.modals.at(-1);
-  assert.match(dialog2.body, /No Claude Code skills in ~\/\.claude\/skills yet/);
+  assert.match(dialog2.body, /No Claude Code skills in (~\/\.claude\/skills|%USERPROFILE%\\\.claude\\skills) yet/);
   const f2 = new FormData();
   f2.append('path', 'skills/x.md');
   const kept = await dialog2.onSubmit(f2, { querySelector: sel => { shown.push(sel); return el; } });

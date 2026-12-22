@@ -8,7 +8,7 @@ import { badge, button, toast, openModal, confirmModal, onModalClose, field, tex
 import { calendarWindow, calendarCoverage, calendarIds, calendarCatalog, calendarColors } from './calendar-model.js';
 import { active, decisions, connectionState, records, LANES, messageTitle, collapseChats, messageKey, conversation, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryJob, summaryFor } from './selectors.js';
 import { askCommitment, askCommitmentId } from './summary-state.js';
-import { dayKey, dateFromKey, zonedParts } from './format.js';
+import { dayKey, dateFromKey, lastFolder, zonedParts } from './format.js';
 import { today, drawnGrid, tileDefs } from './view-today.js';
 import { createTodayController, attachTodayDrag, newTodayView } from './today-controller.js';
 import { GRID, todayOf } from './today-grid.js';
@@ -69,7 +69,7 @@ import { modelProgress, progressText, setupSheet } from './view-recording-setup.
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
 import { pluginBoards, renderPluginBoard } from './view-plugin-board.js';
 import { createPluginBoardController } from './plugin-board-controller.js';
-import { MENU_BAR } from './platform.js';
+import { IS_WINDOWS, MENU_BAR, isBrowserKey } from './platform.js';
 
 const ROUTES = HASH_ROUTES;
 const root = document.getElementById('workspace-app');
@@ -705,6 +705,19 @@ document.addEventListener('keydown', ev => {
   ev.preventDefault();
   terminalDock.toggle();
 });
+
+// WebView2 is a browser underneath: its own keys would reload Connect or print the page, and a file
+// dropped where nothing takes it would open there.
+if (IS_WINDOWS) {
+  document.addEventListener('keydown', ev => { if (isBrowserKey(ev)) ev.preventDefault(); });
+  for (const name of ['dragover', 'drop']) {
+    window.addEventListener(name, ev => {
+      if (ev.defaultPrevented || !ev.dataTransfer?.types?.includes('Files')) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'none';
+    });
+  }
+}
 
 // A click anywhere outside an open CodeMie ⋯ menu closes it.
 document.addEventListener('click', ev => {
@@ -2062,7 +2075,7 @@ const meetingsSettingsUi = store && createMeetingsSettingsController({
  *  Connect has no such meeting. */
 function openMeetingFolder(folder) {
   const m = (snap().records || []).find(r => r.kind === 'meeting' && typeof r.data?.folder === 'string'
-    && r.data.folder.split('/').filter(Boolean).pop() === folder);
+    && lastFolder(r.data.folder) === folder);
   if (!m) return toast('Connect has no meeting saved in that folder.', 'error');
   return openMeeting(m.id).catch(fail);
 }

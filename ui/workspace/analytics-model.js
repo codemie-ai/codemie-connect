@@ -4,7 +4,7 @@
 // nothing here adds, divides or compares the CLI's numbers, it only formats them.
 // Units are the CLI's (view/types.ts): a `…Rate` or `…Pct` is a percent (0–100), a `share…` or
 // `…Share` a fraction (0–1); money in USD, times in epoch ms.
-import { dayKey, zonedParts } from './format.js';
+import { dayKey, lastFolder, zonedParts } from './format.js';
 
 export const PREFS_KEY = 'codemie.analytics';
 /** Opening the page refreshes on its own when the last fetch is older than this. */
@@ -292,7 +292,7 @@ export function startedInConnect(summary) {
 }
 
 /** The last folder of a project path. */
-export const projectName = path => String(path ?? '').split('/').filter(Boolean).pop() || String(path ?? '');
+export const projectName = path => lastFolder(path) || String(path ?? '');
 
 // ---------------------------------------------------------------- the sessions list
 

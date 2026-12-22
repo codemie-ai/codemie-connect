@@ -9,7 +9,7 @@ import {
 } from './terminal-model.js';
 import { icon } from './icons.js';
 import { escapeHtml as e } from './store.js';
-import { IS_WINDOWS, hasMod } from './platform.js';
+import { IS_WINDOWS, TERMINAL_KEY, hasMod } from './platform.js';
 
 const FONT = '"GeistMono", "SF Mono", Menlo, monospace';
 const HEIGHT_PREF = 'ws-terminal-height';
@@ -57,7 +57,7 @@ export function createTerminalDock({
         <div class="ws-term-actions">
           <button type="button" class="ws-term-btn" data-term="move" title="Go on with this session in the Terminal app">${icon('external')}<span>Open in Terminal</span></button>
           <button type="button" class="ws-term-icon" data-term="max" title="Maximize" aria-label="Maximize the terminal">${icon('maximize')}</button>
-          <button type="button" class="ws-term-icon" data-term="hide" title="Hide (⌃\`)" aria-label="Hide the terminal">${icon('minus')}</button>
+          <button type="button" class="ws-term-icon" data-term="hide" title="Hide (${TERMINAL_KEY})" aria-label="Hide the terminal">${icon('minus')}</button>
         </div>
       </header>
       <div class="ws-term-body"></div>`;

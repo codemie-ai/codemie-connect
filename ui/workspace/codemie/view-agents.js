@@ -4,6 +4,7 @@
 import { escapeHtml as e } from '../store.js';
 import { icon } from '../icons.js';
 import { badge, button, card, emptyState, spinner } from '../ui.js';
+import { homePath } from '../platform.js';
 import { BUILTIN_AGENT, agentDisplay, providerShort } from './catalog.js';
 import { agentStatus } from './model.js';
 import { code, menu, plural, problem } from './view-common.js';
@@ -44,7 +45,7 @@ export function agentsPanel(cm, ui = {}, runLog) {
     ${main.length ? `<div class="cm-section-label">More agents</div><div class="cm-agents">${main.map(card_).join('')}</div>` : ''}
     ${editors.length ? `<div class="cm-section-label">For code editors · Zed, JetBrains (ACP)</div><div class="cm-agents">${editors.map(card_).join('')}</div>` : ''}
     ${hidden > 0 ? `<div class="cm-agents-more">${button(`Show ${hidden} more`, { action: 'cm-agents-more', variant: 'ghost', iconRight: 'chevron-down' })}</div>` : ''}
-    <p class="ws-muted ws-hint" style="margin-top:16px">Agents install for your account only, into ${code('~/.codemie/agents')} — no administrator password.${provider ? ` Agents that don’t work with your active profile (${e(providerShort(provider))}) are marked.` : ''}</p>`;
+    <p class="ws-muted ws-hint" style="margin-top:16px">Agents install for your account only, into ${code(homePath('.codemie/agents'))} — no administrator password.${provider ? ` Agents that don’t work with your active profile (${e(providerShort(provider))}) are marked.` : ''}</p>`;
 }
 
 function builtinCard(row) {

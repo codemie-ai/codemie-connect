@@ -1239,7 +1239,7 @@ test('Critical and Needs reply tabs show the attention split, carry a counted ma
   assert.doesNotMatch(html, /data-lane="decisions"[^>]*ws-tab-counted/);
   // No explanatory paragraph under the tabs; the counted tabs explain themselves on hover.
   assert.doesNotMatch(html, /ws-lanes-legend|ws-counted-mark|Marked tabs/);
-  assert.match(html, /data-lane="critical"[^>]*title="Counted in the Inbox badge and the menu bar"/);
+  assert.match(html, /data-lane="critical"[^>]*title="Counted in the Inbox badge and the (menu bar|system tray)"/);
 });
 
 test('Show archived is the archive view: plain archived counts, no counted marks, an "not counted" legend', () => {

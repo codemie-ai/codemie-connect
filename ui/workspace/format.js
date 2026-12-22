@@ -196,3 +196,6 @@ export function colorFor(seed) {
   for (const ch of String(seed || '')) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
   return AVATAR_COLORS[hash % AVATAR_COLORS.length];
 }
+
+/** The last folder of a path from this computer: `/a/b` or `C:\a\b`. */
+export const lastFolder = path => String(path ?? '').split(/^(?:[a-z]:|\\\\)/i.test(path) ? /[\\/]/ : '/').filter(Boolean).pop() || '';

@@ -8,7 +8,7 @@ import { APPS, BUILTIN_AGENT, agentDisplay, providerShort } from './catalog.js';
 import { appState, setupProgress } from './model.js';
 import { DEFAULT_CODEMIE_URL } from './url.js';
 import { hostOf, logBlock, plural } from './view-common.js';
-import { THIS_COMPUTER } from '../platform.js';
+import { THIS_COMPUTER, homePath } from '../platform.js';
 
 const FLOW = {
   setup: [['signin', 'Sign in', 'Your work account'], ['project', 'Project & model', 'What CodeMie uses'], ['agents', 'Coding agents', 'Claude Code and others'], ['apps', 'Your apps', 'Optional']],
@@ -31,7 +31,7 @@ const PICK = {
   integration: ['AI gateway', 'Which AI gateway?', 'Your project has more than one. The default suits most people.'],
   model: ['Default model', 'Which model?', 'Agents can still pick another model when they start.'],
   bedrockAuth: ['AWS sign-in', 'How should CodeMie sign in to AWS?', `An AWS profile from ${THIS_COMPUTER} is the simplest.`],
-  awsProfile: ['AWS profile', 'Which AWS profile?', `The profiles in ~/.aws on ${THIS_COMPUTER}.`],
+  awsProfile: ['AWS profile', 'Which AWS profile?', `The profiles in ${homePath('.aws')} on ${THIS_COMPUTER}.`],
 };
 
 const activeProfile = (cm) => cm.profiles.find((p) => p.name === cm.config.active) || null;
@@ -205,7 +205,7 @@ const STEP_VIEWS = {
       text: pending ? e(text) : '',
       body,
       left: pending ? button('Cancel', { action: 'cm-signin-cancel', variant: 'ghost' }) : '',
-      note: last && sh.mode !== 'edit' ? `Saves profile “${d.name}” to ~/.codemie` : '',
+      note: last && sh.mode !== 'edit' ? `Saves profile “${d.name}” to ${homePath('.codemie')}` : '',
       right: pending ? button(last ? 'Save and continue' : 'Continue', { action: 'cm-pick-continue', variant: 'primary', iconRight: 'arrow' }) : '',
     };
   },

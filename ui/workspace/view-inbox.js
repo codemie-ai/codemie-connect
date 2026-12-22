@@ -16,7 +16,7 @@ import {
 
 import { summaryOffered, askDue, addedAsks, askCommitmentId } from './summary-state.js';
 import { PILL_MODES, autopilotArmed, conversationTarget, mailRecipientCount, replyAllDefault, ruleForConversation } from './twin-model.js';
-import { THIS_COMPUTER } from './platform.js';
+import { IS_WINDOWS, MENU_BAR, THIS_COMPUTER } from './platform.js';
 import { bubbleText, textKey } from './message-text.js';
 import { mailFrame } from './mail-frame.js';
 import { menu, dotsSummary } from './view-meeting-tabs.js';
@@ -198,7 +198,7 @@ export function inboxSections(s, ctx) {
 
 /** The tabs the Inbox badge and the menu bar count. */
 const COUNTED = ['critical', 'reply'];
-const COUNTED_TITLE = 'Counted in the Inbox badge and the menu bar';
+const COUNTED_TITLE = `Counted in the Inbox badge and the ${MENU_BAR}`;
 const ARCHIVED_LEGEND = 'Archived — not counted';
 
 /** The counted tabs' badges: the attention split of the list's messages, written "x of y" when a
@@ -569,7 +569,7 @@ function draftPopover(m, state) {
     <div class="ws-draft-pop-foot">
       <button type="button" class="ws-draft-more-toggle" data-action="ai-draft-more" aria-expanded="${!!pop.more}">${pop.more ? 'Fewer options' : 'More options'}${icon(pop.more ? 'chevron-up' : 'chevron-down')}</button>
       ${pop.more ? '' : `<span class="ws-draft-summary">${e(optionsSummary(o, m.data.channel))}</span>`}
-      <span class="ws-actions">${button('Cancel', { action: 'ai-draft-cancel', variant: 'ghost' })}${button('Draft', { action: 'ai-draft', variant: 'magic', iconName: 'spark', title: 'Draft (⌘↵ or Ctrl+Enter)' })}</span>
+      <span class="ws-actions">${button('Cancel', { action: 'ai-draft-cancel', variant: 'ghost' })}${button('Draft', { action: 'ai-draft', variant: 'magic', iconName: 'spark', title: IS_WINDOWS ? 'Draft (Ctrl+Enter)' : 'Draft (⌘↵ or Ctrl+Enter)' })}</span>
     </div>
     <span class="ws-draft-privacy" id="draft-privacy">${icon('lock')}Sent only to ${e(provider)} to write this draft.</span>
   </div>`;
@@ -662,7 +662,7 @@ function reviseBar(m, ai, ui, running, text) {
       <div class="ws-draft-revise-row">
         <span class="ws-draft-revise-icon" aria-hidden="true">${icon('spark')}</span>
         <input id="draft-revise" class="ws-input" type="text" maxlength="${MAX_INSTRUCTIONS}" value="${e(ui.reviseText || '')}" placeholder="What should change? e.g. shorter, mention Thursday" aria-label="What should change in the draft" ${running ? 'disabled' : ''}>
-        ${button(running ? 'Revising…' : 'Revise', { action: 'ai-draft-revise', variant: 'magic', iconName: running ? 'spark' : 'edit', disabled: running, className: running ? 'ws-busy' : '', title: 'Revise the draft in the box (⌘↵ or Ctrl+Enter)', attrs: id })}
+        ${button(running ? 'Revising…' : 'Revise', { action: 'ai-draft-revise', variant: 'magic', iconName: running ? 'spark' : 'edit', disabled: running, className: running ? 'ws-busy' : '', title: IS_WINDOWS ? 'Revise the draft in the box (Ctrl+Enter)' : 'Revise the draft in the box (⌘↵ or Ctrl+Enter)', attrs: id })}
       </div>
       ${changed && changed.some(p => p.op !== 'same') ? `<details class="ws-draft-changes" open><summary>What changed</summary><p class="ws-draft-diff">${changed.map(p => (p.op === 'same' ? e(p.text) : `<${p.op}>${e(p.text)}</${p.op}>`)).join('')}</p></details>` : ''}
     </div>`;

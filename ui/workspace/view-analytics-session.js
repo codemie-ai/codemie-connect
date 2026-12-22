@@ -43,7 +43,7 @@ export function tlDur(ms) {
 export const hms = (ms, zone) => `${hm(ms, zone)}:${pad(Math.floor((((ms % 60_000) + 60_000) % 60_000) / 1000))}.${pad(((ms % 1000) + 1000) % 1000, 3)}`;
 
 const shortId = id => (id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id);
-const homePath = p => p.replace(/^\/Users\/[^/]+/, '~');
+const homePath = p => p.replace(/^(?:\/Users\/[^/]+|[a-z]:\\Users\\[^\\]+)/i, '~');
 const midPath = (p, n = 54) => {
   const h = homePath(p);
   return h.length > n ? `${h.slice(0, 24)}…${h.slice(-(n - 25))}` : h;

@@ -12,7 +12,7 @@ test('plugin frames use one connect-plugin host per plugin on macOS', () => {
 test('plugin frames are refused off macOS', () => {
   // Windows: wry injects its init scripts into subframes, so a frame would get the invoke key.
   // Linux: WebKitGTK isolation isn't verified (R30).
-  assert.throws(() => pluginUrl('github', '__host/frame.html', { macos: false }), /only available on macOS/);
+  assert.throws(() => pluginUrl('github', '__host/frame.html', { macos: false }), /open only on macOS/);
 });
 
 test('a malformed plugin id never becomes a frame URL', () => {
