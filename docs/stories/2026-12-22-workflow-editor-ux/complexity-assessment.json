@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Redesign the Connect Workflows editor as a wide panel with a step rail, More options, a single sending setting, an all-problems editor pre-check never stricter than the core, Save and run, and layout/light-theme contrast fixes — UI only, no native flow model change.",
+  "generated": "2026-12-22T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 20,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Restructures the automation editor composition (automationEditor, stepCard, summaries, aiSection, outcomeActions, Track/Briefing rows, helpBlock, describe box, error helpers), the editor controller (openEditor, refreshEditor, submit/error jump, Run now wiring), editor styles and theme tokens, and possibly the app-wide openModal shell. New abstractions: step rail with selection state, per-step error dots, problem summary, form-only pre-check. Base L, bumped to XL for the large-view refactor." },
+    { "dimension": "requirements_clarity", "reason": "Story has acceptance criteria, but the technical analysis found several contradictions to resolve: listing every problem while native validation is serial and stays unchanged (partly resolved by the form-only pre-check framing), 'workflow' wording vs native 'automation' sentences matched by fieldForError and tests, a flow-level 'Ask me first' vs per-outcome sendMode with refusal rules, in-editor Run now needing a saved id and hidden for track-only flows, and 'ten templates' vs 14 WORKFLOW_TEMPLATES entries." },
+    { "dimension": "technical_risk", "reason": "No precedent for a rail/selected-step pane; the closest pattern is the Build 'unresolved' amber marker. Wholesale innerHTML re-render must preserve the selected step, rail scroll and focus. Jump-to-field must select a step hidden by navigation, which fieldShown handles differently from steps hidden by applicability. WKWebView rendering is untested. Base M, bumped to L because the AC requires the pre-check to be tested as never stricter than the core, and no parity or edge-case test suite exists for that." },
+    { "dimension": "file_change_estimate", "reason": "About 8-10 modified files (view-automations.js, automations-controller.js, workspace.css, codemie-tokens.css, possibly ui.js, automations.test.mjs, automations-controller.test.mjs, workspace-e2e.mjs, automations-v2-checks.mjs) plus 1-2 new files (pre-check and parity tests) across ui/workspace, ui/, ui/test and ui/test/browser. About 40 markup-coupled assertions will need rewriting." },
+    { "dimension": "affected_layers", "reason": "UI only (view, controller, styles). It reuses existing native commands (automation_save, automation_run_now) over the established mutate interface for Save and run, and the native rules.rs stays read-only." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: refactor of a large subsystem (the ~3000-line editor view and its re-render model)",
+    "Technical Risk bumped from M to L: the AC lists defensive validation cases (pre-check never stricter than the core, every form-only problem listed), and no existing parity or edge-case test template covers this"
+  ],
+  "split_recommendation": null
+}

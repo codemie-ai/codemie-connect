@@ -1,0 +1,203 @@
+{
+  "profile": "story",
+  "recommendation": "request-changes",
+  "confidence": "medium",
+  "roster": {"intent": "ran", "design": "n/a", "runtime": "n/a"},
+  "findings": [
+    {
+      "id": "AR-1",
+      "title": "Keeping the core unchanged makes the editor a second validator beside the core (a rule with two homes), with no stated rule set, no parity, and the core's own problems still arriving one per save in 'automation' wording",
+      "anchor": "Acceptance Criteria (AC7, AC9); Out of Scope (NG1); Decisions (D2)",
+      "weight": "medium",
+      "user_scenario": "A user saves a half-finished workflow and sees a list of problems, fixes them all, saves again, and is stopped by one more problem the editor did not check, worded 'automation' where the list said 'workflow'. If the editor's own check is stricter than the core's, the user cannot save a workflow the app would accept, and nothing lets them past.",
+      "traced_to": "\"The editor checks required fields itself before saving and lists all of them; the core keeps the final say\" (D2) and \"Any change to how workflows are stored, checked or run in the app's core, including its own messages\" out of scope (NG1) — user",
+      "consequence": "Root. The core's validate_tolerating returns the first failing rule only (rules.rs:1391-1408), and the prompt rule there is conditional (runs_claude, track, briefing_needs_claude). D2 adds a JS copy of part of those rules. Three findings follow from the same boundary: (PUR-3, intent) AC7 names only examples ('for example an empty From, an unnamed stage, a step with no source'), so the copy can cover three rules and every rule it does not mirror still comes back one per save, which is the Background complaint; (REU-2, intent) nothing keeps the copy in step with the core: stricter blocks valid saves with no override, looser falls back to the serial path, and each later core rule change needs a second edit; the UI already mirrors core conditions by hand (promptOptional from runsClaude, VA:3041-3042); (DEC-1, intent) core sentences say 'automation' (rules.rs:1396,1406) while AC7 promises 'workflow', and the new summary becomes one more consumer of those sentences and of the fieldForError regexes.",
+      "evidence": "rules.rs:1391-1408 (first failure returned; conditional prompt rule); view-automations.js:3041-3042 (hand mirror of runs_claude); story AC7 'for example ...', AC9, NG1, D2; technical-analysis Task Statements on 'automation' wording and fieldForError regexes.",
+      "sources": ["PUR-3", "REU-2", "DEC-1"],
+      "status": "on paper",
+      "cost_now": "document edit",
+      "minimal_change": "Ask the requester whether the core's list-every-problem and 'workflow' wording is a named follow-up or out of scope for good, and record the answer in NG1. In either case: in AC7 replace 'for example ...' with 'every rule the core checks that depends only on the form (empty, missing, out of range), listed in the spec'; add 'The editor never refuses a workflow the core would save: each pre-check is tested by running the same draft through the core's check and expecting the same field'; in AC9 add 'a problem only the core can find shows as one item in the summary'.",
+      "root": true,
+      "absorbed": [
+        "PUR-3 (intent): AC7 names examples, not the rule set, so 'listed at once' can be met with three rules",
+        "REU-2 (intent): the pre-check is a second validator with nothing keeping it in step with the core",
+        "DEC-1 (intent): core-only problems say 'automation' beside the editor's 'workflow' in the same summary"
+      ],
+      "plans": [
+        {
+          "plan": "Revisit NG1/D2: the core's check collects every problem instead of stopping at the first, in 'workflow' wording; the editor shows that list and needs no copy of the rules.",
+          "cost_now": "A core change: the validate path turned from first-return to collect, message rewording, the fieldForError regexes and the sentence assertions in automations.test.mjs, contract fixtures; the story stops being UI-only.",
+          "cost_after_merge": "If done after this story ships, the JS rule copy and its tests are built and then removed.",
+          "leaves": "One validator and one wording; nothing left to keep in step."
+        },
+        {
+          "plan": "Keep NG1/D2 and close its unstated half: a listed rule set in AC7, a parity criterion, AC9's single-item case, and the core change named as a follow-up in NG1.",
+          "cost_now": "Three criterion edits; in the build, a JS mirror of the form-only rules plus parity tests.",
+          "cost_after_merge": "Every change to a mirrored core rule touches two places (the parity tests catch drift); core-only rules still arrive one per save and say 'automation'.",
+          "leaves": "Two validators held together by tests; mixed wording until the follow-up."
+        }
+      ],
+      "recommended_plan": "The second plan for this story: the requester asked for a UI-only change and the first plan reaches the core's contract and its tests. It is acceptable only with the parity criterion and a named follow-up, because without them the cost of the copy grows with every core rule change and the 'one save at a time' complaint stays for core-only rules. Whether the follow-up is named, or the core change taken now, is the requester's call.",
+      "would_remain": "If the decision were changed, these would remain: the flow-level sending setting's mapping (AR-2), Build's unmarked steps (AR-3), Save and run's saved-but-not-run case (AR-4), and AC16's baseline (AR-5).",
+      "needs_requester": true,
+      "introduced": false,
+      "decided_by_requester": true
+    },
+    {
+      "id": "AR-2",
+      "title": "The one 'When sending replies' setting does not say how it treats outcomes that always wait, flows that cannot send automatically, or outcomes added later, so the motivating template reads 'Mixed' after the user's own choice",
+      "anchor": "Acceptance Criteria (AC6)",
+      "weight": "medium",
+      "user_scenario": "In Budget requests, the user sets 'When sending replies' to 'Send automatically' and saves. The Approve outcome still waits, as it must, and when the user reopens the workflow the setting reads 'Mixed: set per outcome' instead of what they chose. On a workflow that reads a Teams channel, the setting offers 'Send automatically', which then cannot be used.",
+      "traced_to": "\"One 'When sending replies' setting under the outcomes for every outcome that sends; 'Mixed: set per outcome' for older workflows\" (D3) — user. Plan to offer first: revisit D3 and keep the choice per outcome, fixing only the outcomes summary; this finding then goes away, but the review's complaint about choosing sending once per outcome stays.",
+      "consequence": "outcomeActions refuses 'Send automatically' on an outcome ticked 'approves a request' (view-automations.js:2882-2885) and for the whole flow through autoBlock when it is not mail, involves Teams channels, or reads the vault or folders (view-automations.js:3052-3054). Budget requests has an approves-request outcome (flow-templates.js:70) and a new outcome defaults to Ask (view-automations.js:1530). Read literally, AC6 either writes auto onto an outcome the rule forbids (the save is refused) or leaves it on Ask, and the flow-level value is then derived as Mixed. Adding an outcome to an all-auto flow also flips it to Mixed. The mockup's hint carried the exception ('except Approve ... always waits for you', mockup-options.html:433); AC6 dropped it.",
+      "evidence": "view-automations.js:2880-2891, 3051-3054; flow-templates.js:70; mockup-options.html:433 (per intent lens).",
+      "sources": ["PUR-1"],
+      "status": "on paper",
+      "cost_now": "document edit",
+      "minimal_change": "Add to AC6: 'An outcome ticked \"Approves a request\" always waits and does not count towards Mixed; the setting says so. When the flow rules out sending automatically, the setting is shown off with the reason. An outcome added later takes the setting's value.'",
+      "root": false,
+      "absorbed": [],
+      "plans": [],
+      "recommended_plan": "",
+      "would_remain": "",
+      "needs_requester": false,
+      "introduced": false,
+      "decided_by_requester": true
+    },
+    {
+      "id": "AR-3",
+      "title": "Showing one step at a time hides Build's 'couldn't fill this in' marks in steps the rail does not mark",
+      "anchor": "Acceptance Criteria (AC1, AC7); Out of Scope (NG5)",
+      "weight": "medium",
+      "user_scenario": "The user describes a flow and presses Build steps. The editor shows step 1, which looks complete. The fields Build could not fill sit in Outcomes or Track, and nothing in the rail points to them. The user finds out only when Save refuses, or never, for an optional field such as Mention.",
+      "traced_to": "\"Option A, a wide panel with a step rail on the left and the selected step's form on the right\" (D1) — user; and \"Describe / Build steps behaviour. Only its place moves\" (NG5)",
+      "consequence": "unresolvedAttrs/unresolvedText mark fields inside the step that owns them (view-automations.js:2857-2863, 2624-2635). Today every step is open, so the marks are on screen. AC7's rail dots cover only problems found on save. Correction to the lens: save does not tolerate unresolved slots. validate_tolerating is called with a skip list only from describe.rs:234, and save goes through validate with none (rules.rs:1385-1386). So a required field Build left empty is caught at save (and then by AC7/AC9), but an optional one saves empty unnoticed. What is lost is 'Build tells me what is left to finish', which works today and has no criterion.",
+      "evidence": "view-automations.js:2857-2863; rules.rs:1385-1391; describe.rs:234.",
+      "sources": ["PUR-2"],
+      "status": "on paper",
+      "cost_now": "document edit",
+      "minimal_change": "Add a criterion: 'After Build steps, a step with a field Build couldn't fill carries the unresolved mark in the rail until the field is filled.'",
+      "root": false,
+      "absorbed": [],
+      "plans": [],
+      "recommended_plan": "",
+      "would_remain": "",
+      "needs_requester": false,
+      "introduced": false,
+      "decided_by_requester": false
+    },
+    {
+      "id": "AR-4",
+      "title": "'Save and run' has no outcome for a save that succeeds and a run that does not start",
+      "anchor": "Acceptance Criteria (AC11)",
+      "weight": "medium",
+      "user_scenario": "The user presses Save and run, is asked which Claude to use, and cancels. The workflow is saved and the editor closes, but nothing runs and nothing says so. The user waits for a result that never comes.",
+      "traced_to": "\"A 'Save and run' footer button that saves with the same checks, then runs once; hidden for workflows that only track\" (D4) — user. Plan to offer first: revisit D4 and keep Run now on the list only; this finding then goes away, and the cost is one more step to try a new workflow.",
+      "consequence": "runNow returns false without running when claudeReadyFor is not met, which includes a cancelled ensureClaudeChoice (automations-controller.js:233-239). The core refuses run-now for track-only flows (engine.rs:3128, per lens), while the editor judges track-only on the draft as it is edited. A channel flow can be saved off (automations-controller.js:284). AC11 describes only the path where both calls succeed.",
+      "evidence": "automations-controller.js:228-243, 277-284.",
+      "sources": ["PUR-5"],
+      "status": "on paper",
+      "cost_now": "document edit",
+      "minimal_change": "Add to AC11: 'If the save succeeds but the run does not start (Claude not chosen or not ready, the workflow saved off, or the core refuses), the editor closes and says \"Saved. Not run: <reason>\".'",
+      "root": false,
+      "absorbed": [],
+      "plans": [],
+      "recommended_plan": "",
+      "would_remain": "",
+      "needs_requester": false,
+      "introduced": false,
+      "decided_by_requester": true
+    },
+    {
+      "id": "AR-5",
+      "title": "AC16 compares against a record the current editor itself does not keep",
+      "anchor": "Acceptance Criteria (AC16)",
+      "weight": "medium",
+      "user_scenario": "Nothing changes for the user if the line is reworded. Left as it is, a tester opens a reply-and-post workflow, saves it, and sees it stored as the post alone. Either the story fails, or someone 'fixes' the editor and removes the safeguard that saves a channel workflow off when Microsoft refused its channels. That workflow would then run on every channel once access returns.",
+      "traced_to": "AC16: \"the stored workflow is the same as before the redesign\"",
+      "consequence": "Today's editor rewrites some records on an unchanged save on purpose. A flow saved with a reply draft and a post 'opens as the post; saving keeps the post alone' (view-automations.js:3078). While channels are refused, a channel flow is saved with its channel picks dropped and turned off (automations-controller.js:275-284). AC16 conflicts with that behaviour.",
+      "evidence": "view-automations.js:3078; automations-controller.js:275-284.",
+      "sources": ["PUR-4"],
+      "status": "on paper",
+      "cost_now": "document edit",
+      "minimal_change": "In AC16 change 'the same as before the redesign' to 'the same as the current editor saves it'.",
+      "root": false,
+      "absorbed": [],
+      "plans": [],
+      "recommended_plan": "",
+      "would_remain": "",
+      "needs_requester": false,
+      "introduced": false,
+      "decided_by_requester": false
+    }
+  ],
+  "prior_findings": [],
+  "plan_notes": [
+    {
+      "title": "The selected step, open 'More options', rail scroll and focus must survive the whole-editor redraw",
+      "anchor": "Acceptance Criteria (AC2, AC3, AC8)",
+      "minimal_change": "refreshEditor (automations-controller.js:338-350) replaces #automation-editor wholesale and restores only the body scroll and focus. The plan says where the selection and the More options state live (editorState) and adds a test that a structural change keeps them.",
+      "sources": ["R1"]
+    },
+    {
+      "title": "Tell 'hidden because another step is selected' from 'hidden because it does not apply' in error targeting",
+      "anchor": "Acceptance Criteria (AC8, AC9)",
+      "minimal_change": "fieldShown (view-automations.js:2050) must treat a field in an unselected but applicable step as shown, and the jump selects that step first. Add a test that a core error in an unselected step lands at its field.",
+      "sources": ["R2"]
+    },
+    {
+      "title": "'Save and run' is two calls: a revision conflict between them, and a run on a workflow just saved off",
+      "anchor": "Acceptance Criteria (AC11)",
+      "minimal_change": "Run against the record the save returned, and decide 'only tracks' from that saved record, not from the draft. Add tests for a run refused after a successful save.",
+      "sources": ["PUR-5"]
+    },
+    {
+      "title": "The wide panel must not change the shared dialog every other screen uses",
+      "anchor": "Acceptance Criteria (AC1)",
+      "minimal_change": "Give the editor its own size class or shell, leaving openModal (ui.js:161) and the .ws-modal[open] browser selectors working for other dialogs.",
+      "sources": ["intent: passed on"]
+    },
+    {
+      "title": "Share the pre-check rules with toAutomation's existing invalidAt checks",
+      "anchor": "Acceptance Criteria (AC7)",
+      "minimal_change": "One place for the editor's rules: extend the invalidAt checks (view-automations.js:1861) to collect rather than throw, instead of adding a third rule set.",
+      "sources": ["REU-2"]
+    },
+    {
+      "title": "Check every template opens in the rail with the right steps",
+      "anchor": "Acceptance Criteria (AC1)",
+      "minimal_change": "Add a browser check across all 14 WORKFLOW_TEMPLATES entries; the end-to-end suite covers six today.",
+      "sources": ["intent: not verified"]
+    }
+  ],
+  "decisions": [
+    {"what": "NG1: no change to the core's checks or its messages", "who": "user", "reason": "UI-only change", "holds": "Partly: keeps the serial validator under the new summary and the 'automation' wording beside 'workflow' (AR-1)", "dearer_later": "Yes: the summary and the error mapping become more consumers of the core's sentences, and every core rule change also needs the editor's copy changed", "anchor": "Out of Scope", "bears_on_purpose": true, "dearer_by_named_change": false, "verdict": "Reconsider"},
+    {"what": "D2: the editor pre-checks required fields; the core keeps the final say", "who": "user", "reason": "list every problem without a core change", "holds": "Partly: the rule set and parity with the core are not stated (AR-1)", "dearer_later": "Yes: a JS copy of core rules that every core rule change must follow", "anchor": "Decisions", "bears_on_purpose": true, "dearer_by_named_change": false, "verdict": "Reconsider"},
+    {"what": "D3: one flow-level sending setting; records stay per outcome", "who": "user", "reason": "a simpler choice with no data change", "holds": "Partly: approves-request outcomes, flows that cannot send automatically, and new outcomes are not covered (AR-2)", "dearer_later": "Nothing beyond the AC6 edit", "anchor": "Decisions", "bears_on_purpose": false, "dearer_by_named_change": false, "verdict": "Acceptable, with a risk"},
+    {"what": "D4: 'Save and run' in the footer, hidden for track-only workflows", "who": "user", "reason": "Run now needs a saved workflow", "holds": "Partly: no case for saved but not run (AR-4)", "dearer_later": "Nothing", "anchor": "Decisions", "bears_on_purpose": false, "dearer_by_named_change": false, "verdict": "Acceptable, with a risk"},
+    {"what": "NG2: no change to the typeface or the look of other screens", "who": "PO", "reason": "scope", "holds": "Forces an editor-only hint colour while other screens keep 2.75:1 hints", "dearer_later": "A second hint colour to remove when the shared colour is fixed", "anchor": "Out of Scope", "bears_on_purpose": false, "dearer_by_named_change": false, "verdict": "Acceptable, with a risk"},
+    {"what": "NG5: Describe / Build behaviour unchanged, only moved", "who": "PO", "reason": "scope", "holds": "Partly: the one-step view hides Build's unresolved marks (AR-3)", "dearer_later": "Nothing", "anchor": "Out of Scope", "bears_on_purpose": false, "dearer_by_named_change": false, "verdict": "Acceptable, with a risk"},
+    {"what": "Recovered: the whole editor is redrawn from the form on every structural change", "who": "code (automations-controller.js:338), no reason recorded", "reason": "", "holds": "Yes, if the new selection and More options state survive it (plan note)", "dearer_later": "Every new piece of editor state has to survive the redraw", "anchor": "Acceptance Criteria", "bears_on_purpose": false, "dearer_by_named_change": false, "verdict": "Acceptable, with a risk"},
+    {"what": "Recovered: steps not shown stay in the form, hidden, so their values are kept", "who": "code (view-automations.js:2912-2919)", "reason": "one FormData for the whole draft", "holds": "Yes; error targeting must tell navigation-hidden from not-applicable (plan note)", "dearer_later": "Nothing", "anchor": "Acceptance Criteria", "bears_on_purpose": false, "dearer_by_named_change": false, "verdict": "Acceptable, with a risk"},
+    {"what": "D1: wide panel, step rail, one step's form at a time", "who": "user", "reason": "mockup Option A chosen", "holds": "Yes, with AR-3 and the workflow's name placed", "dearer_later": "Nothing", "anchor": "Decisions", "bears_on_purpose": false, "dearer_by_named_change": false, "verdict": "Sound"},
+    {"what": "D5: keep the CodeMie (monospace) look in the editor", "who": "user", "reason": "consistency with the app", "holds": "Yes for interface text; AC15's 'text boxes included' goes further than the rest of the app", "dearer_later": "Nothing", "anchor": "Decisions", "bears_on_purpose": false, "dearer_by_named_change": false, "verdict": "Sound"},
+    {"what": "D6: all 14 templates covered", "who": "PO", "reason": "14 entries in the template list", "holds": "Yes; the 14 include Custom, so the Context line counts Custom twice", "dearer_later": "Nothing", "anchor": "Decisions", "bears_on_purpose": false, "dearer_by_named_change": false, "verdict": "Sound"},
+    {"what": "NG3: no new step types, outcomes or templates", "who": "PO", "reason": "scope", "holds": "Yes", "dearer_later": "Nothing", "anchor": "Out of Scope", "bears_on_purpose": false, "dearer_by_named_change": false, "verdict": "Sound"},
+    {"what": "NG4: Run now on the workflow list unchanged", "who": "PO", "reason": "scope", "holds": "Yes", "dearer_later": "Nothing", "anchor": "Out of Scope", "bears_on_purpose": false, "dearer_by_named_change": false, "verdict": "Sound"}
+  ],
+  "open_questions": [
+    "Is the core's list-every-problem check, with 'workflow' wording, a named follow-up to this story, or out of scope for good? Record the answer in NG1 (AR-1).",
+    "Should the editor's text boxes (including the 4,000-character Instructions box) be monospace, when text boxes everywhere else in the app use the sans typeface? AC15's 'text boxes included' says yes; D5's 'the look the rest of the app uses' says no."
+  ],
+  "not_verified": [
+    "The design and runtime lenses were not part of this profile. How the rail and selection survive the redraw, the shared dialog, and the two-call Save and run were not reviewed by them; they are listed as plan notes.",
+    "Whether every one of the 14 template entries opens in the rail with the right steps (needs a per-template render check).",
+    "4.5:1 contrast for each hint colour pair in both themes. Only the light faint colour (2.75:1) and the muted colour (5.55:1) were measured.",
+    "Whether the step-circle clipping is a WKWebView-only problem (needs a run in the app's webview).",
+    "Whether any template besides Budget requests mixes approves-request and plain outcomes (only flow-templates.js was searched).",
+    "Whether the core's run-now starts a workflow that was just saved off (engine.rs not read in this review)."
+  ],
+  "over_ten": null,
+  "coverage_gaps": []
+}
