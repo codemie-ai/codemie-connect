@@ -2,6 +2,7 @@
 //! no shell. A call that runs past the timeout, or is still running when Connect quits, is killed
 //! with its whole process group.
 use crate::ai::profiles::DetectEnv;
+use crate::child::NoWindow;
 use chrono::NaiveDate;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -154,7 +155,8 @@ impl CodemieCli {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .kill_on_drop(true)
+            .no_window();
         #[cfg(unix)]
         cmd.process_group(0);
         let child = cmd.spawn().map_err(|e| match e.kind() {
@@ -172,7 +174,10 @@ impl CodemieCli {
                 None => kill_group(pid),
             }
         }
-        let waited = tokio::time::timeout(timeout, child.wait_with_output()).await;
+        // Held past the timeout: the child must still run when its tree is killed.
+        let running = child.wait_with_output();
+        tokio::pin!(running);
+        let waited = tokio::time::timeout(timeout, &mut running).await;
         if let Some(pid) = pid {
             if let Some(groups) = self.groups().as_mut() {
                 groups.retain(|p| *p != pid);
@@ -206,15 +211,15 @@ impl CodemieCli {
     }
 }
 
-/// Kills the process group `pid` leads: the CLI and what it started.
+/// Kills the CLI and what it started: the process group `pid` leads, or its tree on Windows.
 fn kill_group(pid: u32) {
     #[cfg(unix)]
     // SAFETY: killpg only signals the process group the child leads.
     unsafe {
         libc::killpg(pid as libc::pid_t, libc::SIGKILL)
     };
-    #[cfg(not(unix))]
-    let _ = pid;
+    #[cfg(windows)]
+    crate::child::kill_tree(pid);
 }
 
 /// The last lines of `stderr`, capped, without the trailing newline.
@@ -527,9 +532,8 @@ impl AnalyticsCli for FakeAnalyticsCli {
     }
 }
 
-// Every test here runs a fake `#!/bin/sh` CLI and checks process groups with signals. Windows has
-// no process group to kill yet (`kill_group` does nothing there); its twins come with the Windows
-// process-tree kill (Job Objects).
+// Every test here runs a fake `#!/bin/sh` CLI and checks process groups with signals. The Windows
+// kill has its own test in `windows_tests`.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -819,5 +823,32 @@ mod tests {
             bad.view(Path::new("x"), &[]).await,
             Err(CliError::Failed { .. })
         ));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_call_past_its_time_ends_with_what_it_started() {
+        let d = tempfile::tempdir().unwrap();
+        // As npm's shim does: `codemie.cmd` starts the program that does the work.
+        let shim = d.path().join("codemie.cmd");
+        std::fs::write(&shim, "@ping -n 60 127.0.0.1 > \"%~dp0held\"\r\n").unwrap();
+        let cli = CodemieCli::with_program(shim).with_timeout(Duration::from_secs(3));
+        assert!(matches!(cli.run(&[]).await, Err(CliError::Timeout)));
+        // The file is open as long as ping runs, and Windows doesn't delete an open one.
+        let held = d.path().join("held");
+        assert!(held.exists());
+        for _ in 0..50 {
+            if std::fs::OpenOptions::new().write(true).open(&held).is_ok()
+                && std::fs::remove_file(&held).is_ok()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("ping still runs");
     }
 }

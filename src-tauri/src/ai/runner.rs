@@ -147,21 +147,37 @@ mod windows_run {
     const SYSTEM_PROMPT_FILE: &str = "system-prompt.md";
 
     /// Removes the staging directory when dropped, on every path.
-    struct Staging(PathBuf);
+    pub(super) struct Staging(pub(super) PathBuf);
 
     impl Drop for Staging {
+        /// A process that was just ended holds what it had open a moment longer, which Windows then
+        /// won't remove: that is waited out for up to 5 s, on a thread of its own.
         fn drop(&mut self) {
-            if let Err(e) = std::fs::remove_dir_all(&self.0) {
-                if e.kind() != std::io::ErrorKind::NotFound {
+            let gone = |dir: &Path| match std::fs::remove_dir_all(dir) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+            if gone(&self.0).is_ok() {
+                return;
+            }
+            let dir = std::mem::take(&mut self.0);
+            std::thread::spawn(move || {
+                for _ in 0..20 {
+                    std::thread::sleep(Duration::from_millis(250));
+                    if gone(&dir).is_ok() {
+                        return;
+                    }
+                }
+                if let Err(e) = gone(&dir) {
                     log::warn!("ai: cannot remove staging dir: {e}");
                 }
-            }
+            });
         }
     }
 
     /// Creates only the staging folder itself, never its parents: the data folder it lives in
     /// may be a drive that went away, and must not be recreated empty (DESIGN 8).
-    fn create_staging(root: &Path) -> std::io::Result<Staging> {
+    pub(super) fn create_staging(root: &Path) -> std::io::Result<Staging> {
         match std::fs::create_dir(root) {
             Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}
@@ -809,6 +825,28 @@ process.stdin.on('end', () => {{
             0,
             "staging removed"
         );
+    }
+
+    #[test]
+    fn a_folder_still_in_use_is_removed_once_it_is_free() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let staging = windows_run::create_staging(root.path()).unwrap();
+        let dir = staging.0.clone();
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(dir.join("held"))
+            .unwrap();
+        drop(staging);
+        assert!(dir.exists(), "the open file holds its folder");
+        drop(held);
+        let end = std::time::Instant::now() + Duration::from_secs(4);
+        while dir.exists() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!dir.exists());
     }
 
     /// A run that hangs, with a child of its own, ended by its `timeout` or, with `cancel`, by a

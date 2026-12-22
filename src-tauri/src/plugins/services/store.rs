@@ -115,7 +115,9 @@ pub fn relative(rel: &str, allow_root: bool) -> Result<Vec<String>, HostError> {
     let mut parts = Vec::new();
     for c in Path::new(rel).components() {
         match c {
-            Component::Normal(name) => parts.push(name.to_string_lossy().into_owned()),
+            Component::Normal(name) if !odd_on_windows(&name.to_string_lossy()) => {
+                parts.push(name.to_string_lossy().into_owned())
+            }
             _ => return Err(refused()),
         }
     }
@@ -123,6 +125,28 @@ pub fn relative(rel: &str, allow_root: bool) -> Result<Vec<String>, HostError> {
         return Err(refused());
     }
     Ok(parts)
+}
+
+/// On Windows, a name that opens something other than a file of that name: a device (`NUL`,
+/// `com1.txt`), a stream of another file (`a.md:x`), or the name without its last dots and spaces.
+fn odd_on_windows(name: &str) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let numbered = |device: &str| {
+        stem.len() == 4
+            && stem.is_char_boundary(3)
+            && stem[..3].eq_ignore_ascii_case(device)
+            && matches!(stem.as_bytes()[3], b'1'..=b'9')
+    };
+    name.contains(['<', '>', ':', '"', '|', '?', '*'])
+        || name.ends_with(['.', ' '])
+        || ["CON", "PRN", "AUX", "NUL"]
+            .iter()
+            .any(|d| stem.eq_ignore_ascii_case(d))
+        || numbered("COM")
+        || numbered("LPT")
 }
 
 /// `rel` under `base`, refused when any part of the way is a link (or `base` itself is one).
@@ -221,6 +245,33 @@ mod tests {
     use crate::plugins::host::{ErrorCode, Grants, PluginHost};
     use serde_json::{json, Value};
     use std::sync::Arc;
+
+    #[cfg(windows)]
+    #[test]
+    fn names_windows_opens_as_something_else_are_refused() {
+        for name in [
+            "NUL",
+            "con",
+            "notes/aux.md",
+            "COM1",
+            "lpt9.txt",
+            "a.md:hidden",
+            "secret.",
+            "x/.git ",
+            "what?.md",
+        ] {
+            assert!(super::relative(name, false).is_err(), "{name}");
+        }
+        for name in [
+            "console.md",
+            "com10.txt",
+            "COM",
+            "Ünïcode/ведомость.md",
+            ".gitignore",
+        ] {
+            assert!(super::relative(name, false).is_ok(), "{name}");
+        }
+    }
 
     #[test]
     fn store_write_compares_and_creates_with_echos_words() {

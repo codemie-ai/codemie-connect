@@ -244,13 +244,9 @@ pub fn read_codemie_profiles() -> CodemieProfiles {
 
 /// The app is Finder-launched with cwd `/`, so a repository-local `.codemie/`
 /// never applies — the global file under $HOME is always the right one.
-/// On Windows, HOME is typically unset; fall back to USERPROFILE.
+/// On Windows that is USERPROFILE, as for the CLI: a HOME some tools set there isn't it.
 pub fn config_path() -> String {
-    config_path_with(
-        &std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .unwrap_or_default(),
-    )
+    config_path_with(&crate::ai::discover::home_dir().to_string_lossy())
 }
 
 fn config_path_with(home: &str) -> String {

@@ -6,3 +6,5 @@ mod folders;
 pub mod location;
 pub mod migrate;
 pub mod old_copy;
+
+pub(crate) use folders::rename_folder;

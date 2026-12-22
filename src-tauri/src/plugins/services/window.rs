@@ -55,7 +55,12 @@ pub fn reveal(
             format!("“{rel}” isn't there"),
         ));
     }
-    open(&target).map_err(|e| super::io_failed("show it in Finder", &e))?;
+    let show = if cfg!(windows) {
+        "show it in File Explorer"
+    } else {
+        "show it in Finder"
+    };
+    open(&target).map_err(|e| super::io_failed(show, &e))?;
     Ok(json!({"revealed": true}))
 }
 
@@ -143,13 +148,7 @@ pub fn session(
 pub fn open_in_finder(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        // Explorer wants `/select,<path>` as one argument and answers 1 even when it worked.
-        let mut arg = std::ffi::OsString::from("/select,");
-        arg.push(path);
-        std::process::Command::new("explorer.exe")
-            .arg(arg)
-            .status()?;
-        Ok(())
+        crate::child::explorer(path, true)
     }
     #[cfg(not(windows))]
     {

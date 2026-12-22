@@ -140,6 +140,23 @@ fn open_up(dir: &Path) {
 #[cfg(not(unix))]
 fn open_up(_dir: &Path) {}
 
+/// Renames a folder Connect has just written. On Windows a virus scanner may still hold its new
+/// files, and a folder with an open file can't move: that is waited out for up to 3 s.
+pub(crate) fn rename_folder(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    for wait in [200, 400, 600, 800, 1000] {
+        const ACCESS_DENIED: i32 = 5;
+        const SHARING_VIOLATION: i32 = 32;
+        match fs::rename(from, to) {
+            Err(e) if matches!(e.raw_os_error(), Some(ACCESS_DENIED | SHARING_VIOLATION)) => {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+            }
+            done => return done,
+        }
+    }
+    fs::rename(from, to)
+}
+
 /// Component-wise and case-insensitive (APFS usually is), after resolving symlinks.
 pub(super) fn inside(path: &Path, folder: &Path) -> bool {
     location::starts_with_ci(&location::canonical(path), &location::canonical(folder))
@@ -173,7 +190,11 @@ pub(super) fn in_use_elsewhere(root: &Path) -> bool {
 pub(super) fn in_use() -> WorkspaceError {
     WorkspaceError::new(
         "in_use",
-        "That data folder is in use by Connect on another Mac or another account.",
+        if cfg!(windows) {
+            "That data folder is in use by Connect on another PC or another account."
+        } else {
+            "That data folder is in use by Connect on another Mac or another account."
+        },
     )
 }
 

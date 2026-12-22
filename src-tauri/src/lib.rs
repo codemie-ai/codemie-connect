@@ -1,4 +1,5 @@
 mod ai;
+mod child;
 mod commands;
 mod error;
 mod navigation;
@@ -22,9 +23,31 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::Manager;
 
+/// A second launch brings the running Connect's window forward and ends.
+fn single_instance() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri_plugin_single_instance::init(|app, _, _| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    // Before the window is made on Windows, where a second launch would show one of its own for a
+    // moment. A smoke launch must not be handed to a running Connect.
+    let first = cfg!(windows)
+        && ["CODEMIE_PLUGIN_SMOKE", "CODEMIE_STATUS_SMOKE"]
+            .iter()
+            .all(|smoke| std::env::var_os(smoke).is_none());
+    let builder = if first {
+        tauri::Builder::default().plugin(single_instance())
+    } else {
+        tauri::Builder::default()
+    };
+    builder
         // Every webview stays on Connect's own pages; links open in the browser instead.
         .plugin(navigation::guard())
         // Plugin UIs, served to sandboxed frames only (DESIGN 7.3).
@@ -32,7 +55,7 @@ pub fn run() {
             plugins::protocol::SCHEME,
             plugins::protocol::handle,
         )
-        .setup(|app| {
+        .setup(move |app| {
             plugins::caller::trust_dev_server(app.config());
             // Before single-instance, which would hand a smoke launch to a running Connect.
             commands::smoke::start_plugin_smoke(
@@ -120,13 +143,9 @@ pub fn run() {
             // Connect's terminal dock: the Claude Code sessions it runs (commands::terminal).
             app.manage(commands::terminal::Terminals::default());
             // Register lifecycle plugins only after all process PATH mutations above.
-            app.handle().plugin(tauri_plugin_single_instance::init(|app, _, _| {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                }
-            }))?;
+            if !first {
+                app.handle().plugin(single_instance())?;
+            }
             app.handle().plugin(tauri_plugin_notification::init())?;
             app.handle().plugin(tauri_plugin_autostart::Builder::new().build())?;
             // The default folder holds the pointer, sign-in data and the locks; the data itself
@@ -429,7 +448,7 @@ pub fn run() {
                 if let Some(state)=app.try_state::<workspace::WorkspaceState>(){if let Some(core)=&state.core{
                     // `exit_allowed`: a CodeMie operation or a running update holds Connect open; an
                     // installed update lets it quit once nothing else runs.
-                    if !core.may_exit(){api.prevent_exit();core.emit("workspace:quit-request");if let Some(w)=app.get_webview_window("main"){let _=w.show();let _=w.set_focus();}}
+                    if !core.may_exit(){api.prevent_exit();core.emit("workspace:quit-request");workspace::show_main(app);}
                     else{core.stop_background();}
                 }}
             }

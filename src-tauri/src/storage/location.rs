@@ -225,8 +225,8 @@ pub trait VolumeInfo {
     fn free_bytes(&self, p: &Path) -> u64;
 }
 
-/// `statfs`-backed reader. Off macOS the fs type is "unknown" (treated as
-/// local but unverified: no volume issue is raised) and non-unix free space is 0.
+/// Reads `statfs`, or the volume's facts on Windows. An fs type it can't tell is "unknown": off
+/// macOS that counts as local but unverified, so no volume issue is raised.
 pub struct SystemVolume;
 
 #[cfg(unix)]
@@ -254,7 +254,11 @@ impl VolumeInfo for SystemVolume {
             })
             .unwrap_or_else(|| "unknown".into())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    fn fs_type(&self, p: &Path) -> String {
+        windows_volume::fs_type(p)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     fn fs_type(&self, _p: &Path) -> String {
         "unknown".into()
     }
@@ -266,9 +270,90 @@ impl VolumeInfo for SystemVolume {
             .map(|s| (s.f_bavail as u64).saturating_mul(s.f_bsize as u64))
             .unwrap_or(0)
     }
-    #[cfg(not(unix))]
-    fn free_bytes(&self, _p: &Path) -> u64 {
-        0
+    #[cfg(windows)]
+    fn free_bytes(&self, p: &Path) -> u64 {
+        windows_volume::free_bytes(p)
+    }
+}
+
+/// Facts about the volume a path is on. The path may not exist yet: they are read from its nearest
+/// existing ancestor.
+#[cfg(windows)]
+mod windows_volume {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Path, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW,
+    };
+    const DRIVE_REMOTE: u32 = 4;
+
+    fn wide(p: &Path) -> Vec<u16> {
+        p.as_os_str().encode_wide().chain([0]).collect()
+    }
+
+    /// Where the volume is mounted, such as `C:\`, ending in 0.
+    fn mount(p: &Path) -> Option<Vec<u16>> {
+        let existing = wide(p.ancestors().find(|a| a.exists())?);
+        let mut root = vec![0u16; existing.len() + 260];
+        let len = root.len() as u32;
+        // SAFETY: both buffers end in 0 or are as long as said.
+        let ok = unsafe { GetVolumePathNameW(existing.as_ptr(), root.as_mut_ptr(), len) };
+        (ok != 0).then_some(root)
+    }
+
+    /// The file system in lower case. A network drive is "smbfs", as macOS calls one, and the FAT
+    /// family "msdos".
+    pub fn fs_type(p: &Path) -> String {
+        let unc = matches!(p.components().next(), Some(Component::Prefix(x))
+            if matches!(x.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)));
+        if unc {
+            return "smbfs".into();
+        }
+        let Some(root) = mount(p) else {
+            return "unknown".into();
+        };
+        // SAFETY: `root` ends in 0; the parts not asked for are null, the name's length is passed.
+        let mut name = [0u16; 64];
+        let ok = unsafe {
+            if GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE {
+                return "smbfs".into();
+            }
+            GetVolumeInformationW(
+                root.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                name.as_mut_ptr(),
+                name.len() as u32,
+            )
+        };
+        if ok == 0 {
+            return "unknown".into();
+        }
+        let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+        match String::from_utf16_lossy(&name[..end]).to_lowercase() {
+            fat if fat.starts_with("fat") => "msdos".into(),
+            other => other,
+        }
+    }
+
+    pub fn free_bytes(p: &Path) -> u64 {
+        let Some(existing) = p.ancestors().find(|a| a.exists()) else {
+            return 0;
+        };
+        let mut free = 0u64;
+        // SAFETY: the path ends in 0; the totals aren't asked for.
+        unsafe {
+            GetDiskFreeSpaceExW(
+                wide(existing).as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+        }
+        free
     }
 }
 
@@ -348,12 +433,14 @@ impl TargetIssue {
                 format!("{provider} syncs that folder, and syncing can damage the workspace database.")
             }
             Self::NetworkVolume(t) => format!(
-                "That folder is on a network drive ({}). The workspace database needs a disk connected to this Mac.",
-                volume_name(t)
+                "That folder is on a network drive ({}). The workspace database needs a disk connected to this {}.",
+                volume_name(t),
+                if cfg!(windows) { "PC" } else { "Mac" }
             ),
             Self::UnsupportedVolume(t) => format!(
-                "That disk is formatted as {}. Connect needs APFS or Mac OS Extended.",
-                volume_name(t)
+                "That disk is formatted as {}. Connect needs {}.",
+                volume_name(t),
+                if cfg!(windows) { "NTFS" } else { "APFS or Mac OS Extended" }
             ),
             Self::NoUnixPermissions(t) => format!(
                 "This {} drive has no file permissions, so anyone with access to it can read your workspace.",
@@ -376,6 +463,7 @@ pub fn volume_name(fs_type: &str) -> String {
         "webdav" => "WebDAV",
         "ftp" => "FTP",
         "ntfs" => "NTFS",
+        "refs" => "ReFS",
         other => other,
     }
     .into()
@@ -451,6 +539,9 @@ fn cloud_provider(path: &Path, home: &Path) -> Option<String> {
         if name.starts_with("google drive") || name.starts_with("googledrive") {
             return Some("Google Drive".into());
         }
+        if cfg!(windows) && name == "iclouddrive" {
+            return Some("iCloud Drive".into());
+        }
     }
     // iCloud Desktop & Documents: those two folders are synced when this exists.
     let icloud = lib.join("Mobile Documents/com~apple~CloudDocs");
@@ -503,9 +594,11 @@ pub fn check_target(
     if let Some(p) = cloud_provider(&canon, &home) {
         issues.push(TargetIssue::CloudSynced(p));
     }
-    // Allowlist: only APFS/HFS+ pass; off macOS an unknown type is tolerated.
+    // Allowlist: only APFS/HFS+ pass, and Windows' own on Windows; off macOS an unknown type is
+    // tolerated.
     match fs_type.as_str() {
         "apfs" | "hfs" => {}
+        "ntfs" | "refs" if cfg!(windows) => {}
         "smbfs" | "afpfs" | "nfs" | "webdav" | "cifs" | "ftp" => {
             issues.push(TargetIssue::NetworkVolume(fs_type.clone()))
         }
@@ -833,11 +926,19 @@ mod tests {
     fn system_volume_reads_real_filesystem() {
         let d = tempfile::tempdir().unwrap();
         let v = SystemVolume;
-        #[cfg(unix)]
         assert!(v.free_bytes(&d.path().join("not-yet")) > 0);
         #[cfg(target_os = "macos")]
         assert_ne!(v.fs_type(d.path()), "unknown");
         let _ = v.fs_type(d.path());
+        #[cfg(windows)]
+        {
+            assert!(
+                ["ntfs", "refs"].contains(&v.fs_type(&d.path().join("not-yet")).as_str()),
+                "{}",
+                v.fs_type(d.path())
+            );
+            assert_eq!(v.fs_type(Path::new(r"\\server\share\x")), "smbfs");
+        }
     }
 
     #[test]
@@ -852,7 +953,7 @@ mod tests {
                 "{fs}"
             );
         }
-        for fs in ["ntfs", "macfuse", "osxfuse", "autofs", "ufs", "cifs", "ftp"] {
+        for fs in ["macfuse", "osxfuse", "autofs", "ufs", "cifs", "ftp"] {
             assert!(
                 !ct(d.path(), &root, d.path(), &FakeVol(fs))
                     .issues
@@ -866,10 +967,8 @@ mod tests {
             vec![TargetIssue::UnsupportedVolume("macfuse".into())]
         );
         let r = ct(d.path(), &root, d.path(), &FakeVol("ntfs"));
-        assert_eq!(
-            r.issues,
-            vec![TargetIssue::UnsupportedVolume("ntfs".into())]
-        );
+        let refused = vec![TargetIssue::UnsupportedVolume("ntfs".into())];
+        assert_eq!(r.issues, if cfg!(windows) { vec![] } else { refused });
         let r = ct(d.path(), &root, d.path(), &FakeVol("cifs"));
         assert_eq!(r.issues, vec![TargetIssue::NetworkVolume("cifs".into())]);
         let unknown = ct(d.path(), &root, d.path(), &FakeVol("unknown"));

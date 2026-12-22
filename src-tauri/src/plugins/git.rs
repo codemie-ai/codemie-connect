@@ -113,6 +113,8 @@ fn hardening() -> Vec<OsString> {
         "submodule.recurse=false",
     ]
     .iter()
+    // A marketplace's own folders under Connect's data folder can pass 260 characters.
+    .chain(cfg!(windows).then_some(&"core.longpaths=true"))
     .flat_map(|setting| [OsString::from("-c"), OsString::from(setting)])
     .collect()
 }
@@ -579,6 +581,8 @@ fn kill_group(child: &mut Child) {
     unsafe {
         libc::killpg(child.id() as i32, libc::SIGKILL);
     }
+    #[cfg(windows)]
+    crate::child::kill_tree(child.id());
     if let Err(e) = child.kill() {
         log::warn!("git: couldn't stop a fetch that ran too long: {e}");
     }
@@ -627,6 +631,10 @@ mod tests {
                 "core.fsmonitor=false",
                 "-c",
                 "submodule.recurse=false",
+                #[cfg(windows)]
+                "-c",
+                #[cfg(windows)]
+                "core.longpaths=true",
                 "clone",
                 "--depth",
                 "1",

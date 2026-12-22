@@ -85,14 +85,22 @@ pub fn find_codemie_program_in(
 
 /// The version of the `@codemieai/code` package `program` belongs to, from the package.json
 /// above its real file: npm links a global program to `<package>/bin/…`, and `npm link` points
-/// that package at a checkout. `None` for anything else, such as a shim.
+/// that package at a checkout. `None` for anything else, such as the bundled launcher.
 fn codemie_version(program: &Path) -> Option<(u64, u64, u64)> {
     let real = std::fs::canonicalize(program).ok()?;
+    // On Windows npm puts a `.cmd` beside the `node_modules` it starts the package from.
+    let beside = cfg!(windows).then(|| {
+        real.with_file_name("node_modules")
+            .join("@codemieai")
+            .join("code")
+            .join("package.json")
+    });
     let manifest = real
         .ancestors()
         .skip(1)
         .take(3)
         .map(|d| d.join("package.json"))
+        .chain(beside)
         .find(|p| p.is_file())?;
     let json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(manifest).ok()?).ok()?;
@@ -132,8 +140,11 @@ fn program_candidates(
         .iter()
         .map(|d| home.join(d)),
     );
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    dirs.push(PathBuf::from("/usr/local/bin"));
+    // On Windows these would be folders any account can make at the drive's root.
+    if !cfg!(windows) {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
     dirs.extend(nvm_bins(home));
     dirs.extend(extra.iter().cloned());
     if cfg!(windows) {
@@ -371,5 +382,45 @@ pub(super) mod tests {
             ),
             Some(known_bin.join("codemie"))
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// npm's global folder `dir` with `@codemieai/code` at `version`.
+    fn npm(dir: &Path, version: &str) -> PathBuf {
+        let package = dir.join("node_modules/@codemieai/code");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("package.json"),
+            format!(r#"{{"name":"@codemieai/code","version":"{version}"}}"#),
+        )
+        .unwrap();
+        let shim = dir.join("codemie-claude.cmd");
+        std::fs::write(&shim, "@echo off\r\n").unwrap();
+        shim
+    }
+
+    #[test]
+    fn the_newest_npm_copy_of_the_cli_runs() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let old = npm(&d.path().join("old"), "0.16.9");
+        let new = npm(&d.path().join("new"), "0.17.5");
+        let find = |dirs: &[&Path]| {
+            let path = std::env::join_paths(dirs).unwrap();
+            find_codemie_program_in("codemie-claude", path.to_str().unwrap(), &home, &[])
+        };
+        let (old_dir, new_dir) = (old.parent().unwrap(), new.parent().unwrap());
+        assert_eq!(find(&[old_dir, new_dir]), Some(new.clone()));
+        assert_eq!(find(&[new_dir, old_dir]), Some(new));
+        // Connect's own launcher first on the PATH has no version: it runs.
+        let bundled = d.path().join("bundled");
+        std::fs::create_dir_all(&bundled).unwrap();
+        let launcher = bundled.join("codemie-claude.cmd");
+        std::fs::write(&launcher, "@echo off\r\n").unwrap();
+        assert_eq!(find(&[&bundled, old_dir]), Some(launcher));
     }
 }

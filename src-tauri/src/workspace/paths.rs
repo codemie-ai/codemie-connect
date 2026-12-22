@@ -88,6 +88,9 @@ impl Lock {
     fn in_use(self) -> &'static str {
         match self {
             Self::Owner => "Another Connect process owns this workspace. Return to its window.",
+            Self::DataFolder if cfg!(windows) => {
+                "This data folder is in use by Connect on another PC or another account."
+            }
             Self::DataFolder => {
                 "This data folder is in use by Connect on another Mac or another account."
             }
@@ -374,9 +377,12 @@ pub(super) mod tests {
             acquire_lock(&data.join("connect.lock"), Lock::DataFolder, Duration::ZERO).unwrap();
         let err =
             acquire_lock(&data.join("connect.lock"), Lock::DataFolder, Duration::ZERO).unwrap_err();
+        let computer = if cfg!(windows) { "PC" } else { "Mac" };
         assert_eq!(
             err.message,
-            "This data folder is in use by Connect on another Mac or another account."
+            format!(
+                "This data folder is in use by Connect on another {computer} or another account."
+            )
         );
         assert_ne!(err.message, Lock::Owner.in_use());
     }

@@ -12,6 +12,7 @@
 //! `--` as literal pathspecs.
 use super::store::{inside, relative};
 use super::{at, bad, permission, unsupported};
+use crate::child::NoWindow;
 use crate::plugins::host::{ErrorCode, HostError};
 use serde_json::{json, Value};
 use std::ffi::OsStr;
@@ -21,8 +22,11 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const NOT_INSTALLED: &str =
-    "git isn't installed: install it (xcode-select --install) to use history";
+const NOT_INSTALLED: &str = if cfg!(windows) {
+    "git isn't installed: install Git for Windows (git-scm.com) to use history"
+} else {
+    "git isn't installed: install it (xcode-select --install) to use history"
+};
 /// The oldest git Connect runs.
 const MIN_VERSION: (u32, u32) = (2, 31);
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -315,7 +319,8 @@ impl Git {
             .current_dir(cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .no_window();
         let mut child = cmd.spawn().map_err(|e| {
             if !cwd.is_dir() {
                 HostError::new(ErrorCode::NotFound, "the folder isn't there any more")
@@ -341,6 +346,8 @@ impl Git {
             }
         })();
         let Some((status, out, err)) = done else {
+            #[cfg(windows)]
+            crate::child::kill_tree(child.id());
             let _ = child.kill();
             let _ = child.wait();
             return Err(timed_out());
@@ -1422,10 +1429,7 @@ mod tests {
         let empty = root.join("empty");
         std::fs::create_dir_all(&empty).unwrap();
         let e = locate(empty.as_os_str(), &root).unwrap_err();
-        assert_eq!(
-            e.message,
-            "git isn't installed: install it (xcode-select --install) to use history"
-        );
+        assert_eq!(e.message, NOT_INSTALLED);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

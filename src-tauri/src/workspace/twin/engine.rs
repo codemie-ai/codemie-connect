@@ -5,6 +5,7 @@
 use crate::ai::command::{RunSpec, NATIVE_ENV_REMOVE};
 use crate::ai::profiles::AiProfile;
 use crate::ai::stream::{AiError, ErrorClass, RunOutcome};
+use crate::child::NoWindow;
 use crate::workspace::actions::mark_thread_done;
 use crate::workspace::ai::wire_name;
 use crate::workspace::ai_jobs::{
@@ -880,7 +881,7 @@ async fn read_capped(
     Some((child.wait().await.ok()?, kept))
 }
 
-/// Kills the process group `pid` leads (kb.py and anything it started).
+/// Kills kb.py and anything it started: the process group `pid` leads, or its tree on Windows.
 fn kill_kb_group(pid: Option<u32>) {
     #[cfg(unix)]
     if let Some(pid) = pid {
@@ -890,8 +891,10 @@ fn kill_kb_group(pid: Option<u32>) {
             libc::killpg(pid as libc::pid_t, libc::SIGKILL);
         }
     }
-    #[cfg(not(unix))]
-    let _ = pid;
+    #[cfg(windows)]
+    if let Some(pid) = pid {
+        crate::child::kill_tree(pid);
+    }
 }
 
 async fn run_kb_presearch(
@@ -920,9 +923,13 @@ async fn run_kb_presearch(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true);
+        .kill_on_drop(true)
+        .no_window();
     #[cfg(unix)]
     cmd.process_group(0);
+    // Python writes the console's code page to a pipe there; Connect reads UTF-8.
+    #[cfg(windows)]
+    cmd.env("PYTHONUTF8", "1");
     for env_key in NATIVE_ENV_REMOVE {
         cmd.env_remove(env_key);
     }
