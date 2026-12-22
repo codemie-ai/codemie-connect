@@ -3682,7 +3682,9 @@ for (const theme of ['dark', 'light']) {
         await noOverflow(page, `${event} editor`);
         await shot(page, `${tag}-automation-editor-${name}`);
       }
+      // The kind and event changed, so Cancel asks first; discard the draft.
       await page.click('.ws-modal[open] .ws-auto-footer [data-modal-close]');
+      await page.click('.ws-modal[open]:not(.ws-auto-panel) [type="submit"]');
       await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
     });
 
