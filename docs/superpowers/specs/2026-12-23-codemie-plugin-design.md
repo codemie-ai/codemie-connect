@@ -109,7 +109,7 @@ The grant in a manifest, each part optional but at least one `true`: `"uses": {"
 | `chat.send` **S**, at times **D** | `{chat?, assistant, text?, files?: [token], model?, skills?: [id ≤10], sources?: [id], web?, code?, images?, ask?: true, turn?}` | `{chat, stream}`. No `chat`: a new one. `turn` (a `Turn.index`): answers that turn again as a new variant; without `text` the stored text and files are used. Without `turn`, `text` is needed. `ask: true`: this message waits before every tool; else the chat's setting holds. Rust adds the earlier turns itself (the last variant of each), since the server doesn't |
 | `chat.next` | `{stream, after, epoch, length}` | see below |
 | `chat.join` | `{chat}` | `{stream}` for an answer still running on the server |
-| `chat.running` **H** | | `[{chat, stream, state}]`: this plugin's streams, ended ones too for as long as they are kept |
+| `chat.running` **H** | | `[{chat, name, stream, state}]`: this plugin's streams, ended ones too for as long as they are kept; `name` is `null` for a chat the server hasn't named yet |
 | `chat.stop` | `{chat}` | `null` |
 | `chat.review` **S D** | `{chat}` | `{stream}`. The dialog lists every waiting call with the arguments from CodeMie; the user picks what may run, once or for the whole chat |
 | `chat.deny` **S** | `{chat}` | `{stream}`, all waiting calls refused |
@@ -162,6 +162,8 @@ At most 20 files and 100 MB each. Rust streams them from disk. The plugin never 
 | `skills.reveal` **S** | `{key}` | `null`, shows the folder |
 
 `Skill` = `{id, name, about, project, visibility, by, likes, usedBy, categories: [name], updated, favorite}`.
+`skills.installed`, `skills.remove` and `skills.reveal` work signed out and offline; `check` is then left undone. `skills.update` of a `missing` one is `not_found`, `skills.remove` of it forgets the record.
+
 `Installed` = `{key, kind: 'skill'|'assistant', id, name, agent: 'claude'|'copilot'|'both', scope: 'user'|'project', folder: name\|null, installed, state: 'ok'|'edited'|'update'|'missing'}`.
 
 Where it goes:
@@ -216,6 +218,7 @@ Where it goes:
 - While an answer arrives only its article is redrawn, at most once per frame. Finished answers are parsed once. Older turns load on request.
 - Settings: the assistant for a new chat, how much of the tool steps to show, tell me when an answer is ready or waits, tell me at 80 % of a budget.
 - Meetings: “Ask CodeMie” in a meeting's ⋯ menu opens a new chat with the notes as a file. Today: a widget with the last chats and the budget. ⌘K: New CodeMie chat, Assistants, Skills, Analytics.
+- Links to CodeMie's own pages are made from `origin`: `/assistants/<id>`, `/assistants/<id>/edit`, `/assistants/new`, `/skills/<id>`, `/skills/<id>/edit`, `/skills/new`, `/chats/<id>`, `/analytics`. They open through Connect's link dialog.
 - Plugin pages open only on macOS for now; that is Connect's existing rule. The host half runs on Windows too, so there the widget says that the pages open on a Mac only.
 - Dropped from the prototype: pinned assistants (favourites do the job) and sorting skills by name (the server can't).
 
