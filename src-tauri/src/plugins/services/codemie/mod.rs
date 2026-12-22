@@ -19,6 +19,10 @@
 //!
 //! To add one: a row in `OPS`, an arm in `run`, and for a dialog a `confirm::Then` with its arm in
 //! `answer` (and in `peek`, when the dialog asks for more).
+//!
+//! A call belongs to one load of its plugin, and its dialog to one load of Connect's window
+//! (`Caller`): when either ends first, the answer is dropped and the dialog closed. Another plugin
+//! that comes, goes or changes ends nothing.
 pub mod api;
 mod confirm;
 mod session;
@@ -27,16 +31,16 @@ pub(crate) mod testing;
 
 pub use api::{Call, Fail};
 
-use super::{Granted, Services};
+use super::{lock, Granted, Services};
 use crate::commands::codemie_server::{api_base, codemie_org_defaults, valid_origin};
-use crate::plugins::install;
 use crate::plugins::registry::PluginPaths;
-use confirm::Then;
+use confirm::{Place, Then};
 use reqwest::{Client, Method};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use session::{Account, Attempt};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::Semaphore;
@@ -135,6 +139,22 @@ pub struct Codemie {
     places: Semaphore,
     held: Mutex<session::Held>,
     asked: Mutex<Option<confirm::Ask>>,
+    ends: Mutex<Ends>,
+}
+
+/// What a call can outlive, counted: Connect's window and each plugin. (A plugin that stays loaded
+/// is registered anew whenever another one changes, so its `Granted` tells nothing.)
+#[derive(Default)]
+struct Ends {
+    windows: u64,
+    unloads: HashMap<String, u64>,
+}
+
+/// Who makes a call: the plugin, and the counts of `Ends` when it began.
+struct Caller {
+    p: Arc<Granted>,
+    windows: u64,
+    unloads: u64,
 }
 
 impl Codemie {
@@ -147,6 +167,7 @@ impl Codemie {
             places: Semaphore::new(PLACES),
             held: Mutex::default(),
             asked: Mutex::default(),
+            ends: Mutex::default(),
         }
     }
 
@@ -163,10 +184,15 @@ impl Codemie {
     /// The plugin was unloaded (turned off, updated or removed): its dialog goes. When no installed
     /// plugin has the grant any more, so does the account.
     pub fn forget(&self, id: &str) {
-        self.drop_dialog(id);
-        if self.session().is_ok() && !install::codemie_in_use(&self.paths) {
-            let _ = self.sign_out();
-        }
+        *lock(&self.ends).unloads.entry(id.into()).or_default() += 1;
+        self.close(|a| a.plugin == id);
+        self.sign_out_unused();
+    }
+
+    /// Connect's window was loaded (again): nobody sees the dialog of before any more.
+    pub fn window_started(&self) {
+        lock(&self.ends).windows += 1;
+        self.close(|_| true);
     }
 
     /// `account.get`. A server that can't be reached now leaves what it said last.
@@ -203,7 +229,7 @@ impl Codemie {
                         }
                         Ok(known)
                     }
-                    None if held.expired => Ok(ended(&session.account)),
+                    None if held.expired => Ok(by_name("expired", &session.account)),
                     None => Err(f),
                 },
             };
@@ -220,7 +246,7 @@ pub async fn request(
     args: Value,
     on_screen: bool,
 ) -> Result<Reply, Fail> {
-    let p = allowed(s, id, None)?;
+    let who = caller(s, id)?;
     let known = OPS.iter().find(|o| o.name == op).ok_or_else(|| {
         Fail::new(
             "bad",
@@ -231,11 +257,11 @@ pub async fn request(
     if known.on_screen && !on_screen {
         return Err(Fail::new(
             "permission",
-            format!("{} can do this only while its page is open", p.name),
+            format!("{} can do this only while its page is open", who.p.name),
         ));
     }
-    let reply = run(s, &p, known.name, args).await;
-    current(s, &p, reply)
+    let reply = run(s, &who.p, known.name, args).await;
+    current(s, &who, reply)
 }
 
 async fn run(s: &Arc<Services>, p: &Granted, op: &'static str, args: Value) -> Result<Reply, Fail> {
@@ -254,6 +280,8 @@ async fn run(s: &Arc<Services>, p: &Granted, op: &'static str, args: Value) -> R
         "account.signOut" => {
             let NoArgs {} = arguments(op, args)?;
             let Ok(session) = c.session() else {
+                // Again, in case an earlier sign-out couldn't delete the file.
+                c.sign_out()?;
                 return Ok(Reply::Value(signed_out()));
             };
             let facts = json!({
@@ -274,15 +302,17 @@ pub async fn answer(
     token: &str,
     choice: Value,
 ) -> Result<Reply, Fail> {
-    let p = allowed(s, id, None)?;
+    let who = caller(s, id)?;
     let c = &s.codemie;
-    let reply = match c.take(id, token)? {
+    // The place is kept until the next dialog has it, or this is done.
+    let (then, place) = c.take(id, token)?;
+    let reply = match then {
         Then::SignIn => {
             if choice.is_null() {
                 return Err(Fail::of("cancelled"));
             }
             let Address { address } = arguments("sign_in", choice)?;
-            browser(c, id, &origin_of(&address)?).await
+            browser(c, &place, &origin_of(&address)?).await
         }
         // The browser answers this one; the user can only end it.
         Then::Wait(attempt) => {
@@ -291,13 +321,20 @@ pub async fn answer(
         }
         // Not them: the browser may still bring the right one.
         Then::Identity { attempt, .. } if choice.is_null() && attempt.is_open() => {
-            wait(c, id, attempt)
+            wait(&place, attempt)
         }
         Then::Identity { attempt, found } => {
             attempt.end();
             said_yes(&choice)?;
+            let known = by_name("in", &found);
             c.save(*found)?;
-            Ok(Reply::Value(c.account().await?))
+            // The last plugin that may use it was removed while the dialog was open.
+            if c.sign_out_unused() {
+                return Err(Fail::of("cancelled"));
+            }
+            drop(place);
+            // The sign-in worked, whatever the server says now.
+            Ok(Reply::Value(c.account().await.unwrap_or(known)))
         }
         Then::SignOut => {
             said_yes(&choice)?;
@@ -305,12 +342,12 @@ pub async fn answer(
             Ok(Reply::Value(signed_out()))
         }
     };
-    current(s, &p, reply)
+    current(s, &who, reply)
 }
 
 /// More for the open dialog of `token` to show, or the dialog that follows it by itself.
 pub async fn peek(s: &Arc<Services>, id: &str, token: &str, ask: Value) -> Result<Reply, Fail> {
-    let p = allowed(s, id, None)?;
+    let who = caller(s, id)?;
     let c = &s.codemie;
     let attempt = c.look(id, token, |then| match then {
         Then::SignIn => Ok(None),
@@ -344,30 +381,43 @@ pub async fn peek(s: &Arc<Services>, id: &str, token: &str, ask: Value) -> Resul
         }
         Err(f) => {
             // Nobody comes any more, so there is nothing left to wait for.
-            let _ = c.take(id, token);
+            c.close(|a| a.token == token);
             Err(f)
         }
     };
-    current(s, &p, reply)
+    current(s, &who, reply)
 }
 
 /// Sends the user's browser to sign in at `origin`, and waits for it in a dialog.
-async fn browser(c: &Codemie, id: &str, origin: &str) -> Result<Reply, Fail> {
+async fn browser(c: &Codemie, place: &Place<'_>, origin: &str) -> Result<Reply, Fail> {
     let attempt = Arc::new(Attempt::start(c.client(origin)?, origin).await?);
     let url = format!("{}/v1/auth/login/{}", api_base(origin), attempt.port());
-    let reply = wait(c, id, attempt)?;
+    let reply = wait(place, attempt)?;
     let open = c.wire.open_browser.clone();
     let opened = tokio::task::spawn_blocking(move || open(&url)).await;
     if !matches!(opened, Ok(Ok(()))) {
-        c.drop_dialog(id);
+        c.close_asked(&reply);
         return Err(Fail::new("server", "Connect can't open your browser"));
     }
     Ok(reply)
 }
 
-fn wait(c: &Codemie, id: &str, attempt: Arc<Attempt>) -> Result<Reply, Fail> {
+fn wait(place: &Place, attempt: Arc<Attempt>) -> Result<Reply, Fail> {
     let facts = json!({"server": attempt.origin()});
-    c.ask(id, "sign_in_wait", facts, Then::Wait(attempt))
+    place.ask("sign_in_wait", facts, Then::Wait(attempt))
+}
+
+fn caller(s: &Services, id: &str) -> Result<Caller, Fail> {
+    // Counted first, so an unload right after this is noticed.
+    let (windows, unloads) = {
+        let ends = lock(&s.codemie.ends);
+        (ends.windows, ends.unloads.get(id).copied().unwrap_or(0))
+    };
+    Ok(Caller {
+        p: allowed(s, id, None)?,
+        windows,
+        unloads,
+    })
 }
 
 /// The plugin, when it is loaded and the user agreed to this `part` of its CodeMie line (`None`:
@@ -393,14 +443,20 @@ fn allowed(s: &Services, id: &str, part: Option<&str>) -> Result<Arc<Granted>, F
     Ok(p)
 }
 
-/// The reply, unless the plugin was unloaded or updated while it was made: a dialog it asked for
-/// is then closed again.
-fn current(s: &Services, p: &Arc<Granted>, reply: Result<Reply, Fail>) -> Result<Reply, Fail> {
-    if s.granted(&p.id).is_ok_and(|now| Arc::ptr_eq(&now, p)) {
+/// The reply, unless the plugin was unloaded while it was made (turned off, updated, given other
+/// grants), or it is a dialog for a window that was loaded again. Such a dialog is closed.
+fn current(s: &Services, who: &Caller, reply: Result<Reply, Fail>) -> Result<Reply, Fail> {
+    let (windows, unloads) = {
+        let ends = lock(&s.codemie.ends);
+        let unloads = ends.unloads.get(&who.p.id).copied().unwrap_or(0);
+        (ends.windows, unloads)
+    };
+    let asks = matches!(reply, Ok(Reply::Confirm { .. }));
+    if unloads == who.unloads && !(asks && windows != who.windows) {
         return reply;
     }
-    if matches!(reply, Ok(Reply::Confirm { .. })) {
-        s.codemie.drop_dialog(&p.id);
+    if let Ok(reply) = &reply {
+        s.codemie.close_asked(reply);
     }
     Err(Fail::of("cancelled"))
 }
@@ -522,10 +578,10 @@ fn signed_in(account: &Account, user: &Value, config: &Value) -> Result<Value, F
     }))
 }
 
-/// The session ended before the server said more about the account than its name.
-fn ended(account: &Account) -> Value {
+/// An account the server said no more about than its name.
+fn by_name(state: &str, account: &Account) -> Value {
     json!({
-        "state": "expired", "origin": account.origin,
+        "state": state, "origin": account.origin,
         "name": account.user.name, "username": account.user.username,
         "role": null, "projects": [], "features": {},
     })

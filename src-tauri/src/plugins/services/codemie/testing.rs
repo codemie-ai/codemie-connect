@@ -89,6 +89,7 @@ impl Answer {
 pub(crate) struct Server {
     pub origin: String,
     seen: Arc<Mutex<Vec<Seen>>>,
+    held: Arc<Mutex<Option<(String, Arc<Notify>)>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -104,15 +105,22 @@ impl Server {
         let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let heard = seen.clone();
+        let held: Arc<Mutex<Option<(String, Arc<Notify>)>>> = Arc::default();
+        let holds = held.clone();
         let answer = Arc::new(answer);
         let task = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let (answer, heard) = (answer.clone(), heard.clone());
+                let (answer, heard, holds) = (answer.clone(), heard.clone(), holds.clone());
                 tokio::spawn(async move {
                     let Some(request) = read_request(&mut stream).await else {
                         return;
                     };
-                    let a = answer(&request);
+                    let mut a = answer(&request);
+                    if let Some((path, go)) = &*lock(&holds) {
+                        if path == request.path() {
+                            a = a.after(go);
+                        }
+                    }
                     lock(&heard).push(request);
                     if let Some(go) = &a.after {
                         go.notified().await;
@@ -131,7 +139,12 @@ impl Server {
                 });
             }
         });
-        Server { origin, seen, task }
+        Server {
+            origin,
+            seen,
+            held,
+            task,
+        }
     }
 
     /// A CodeMie server where the sessions `mira` and `noor` are good, as a cookie or a token;
@@ -175,6 +188,24 @@ impl Server {
 
     pub fn seen(&self) -> Vec<Seen> {
         lock(&self.seen).clone()
+    }
+
+    /// From now on, each answer to `path` waits for a `notify_one` of its own.
+    pub fn hold(&self, path: &str) -> Arc<Notify> {
+        let go = Arc::new(Notify::new());
+        *lock(&self.held) = Some((path.into(), go.clone()));
+        go
+    }
+
+    /// Waits until the server heard one more request to `path` than `before`.
+    pub async fn hears(&self, path: &str, before: usize) {
+        while self.heard(path) <= before {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    pub fn heard(&self, path: &str) -> usize {
+        self.seen().iter().filter(|r| r.path() == path).count()
     }
 }
 

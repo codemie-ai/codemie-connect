@@ -2,6 +2,7 @@
 use super::testing::{all, asked, coming_back, say, signed_in, value, waiting, Answer, Server};
 use super::*;
 use crate::plugins::host::{ErrorCode, HostError};
+use crate::plugins::install;
 use crate::plugins::registry::Registry;
 use crate::plugins::services::testing::Env;
 use crate::plugins::testkit;
@@ -312,6 +313,181 @@ async fn a_plugin_turned_off_loses_its_tokens() {
     assert!(tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .is_err());
+}
+
+/// `Env::plugin` again is what a reload does for every plugin that stays loaded.
+#[tokio::test]
+async fn another_plugins_change_ends_nothing() {
+    let server = Server::codemie().await;
+    let env = Env::new();
+    let reload = || env.plugin("codemie", all(), json!([]));
+    reload();
+    let s = env.services.clone();
+    let get = || {
+        let s = s.clone();
+        tokio::spawn(async move { request(&s, "codemie", "account.get", json!({}), false).await })
+    };
+
+    // A dialog that waits.
+    let (token, port) = waiting(&env, &server).await;
+    let waiter = tokio::spawn({
+        let s = s.clone();
+        async move { peek(&s, "codemie", &token, json!({"wait": true})).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    reload();
+    say(port, &coming_back(port, "mira")).await;
+    let (token, _) = asked(waiter.await.unwrap(), "identity");
+
+    // A yes that is being carried out.
+    let go = server.hold("/v1/user");
+    let before = server.heard("/v1/user");
+    let yes = tokio::spawn({
+        let s = s.clone();
+        async move { answer(&s, "codemie", &token, json!(true)).await }
+    });
+    server.hears("/v1/user", before).await;
+    reload();
+    go.notify_one();
+    assert_eq!(value(yes.await.unwrap())["name"], "Mira Holt");
+
+    // A call.
+    let before = server.heard("/v1/user");
+    let call = get();
+    server.hears("/v1/user", before).await;
+    reload();
+    go.notify_one();
+    assert_eq!(value(call.await.unwrap())["state"], "in");
+
+    // Unloaded meanwhile, though loaded again: the answer is nobody's.
+    let before = server.heard("/v1/user");
+    let call = get();
+    server.hears("/v1/user", before).await;
+    s.forget("codemie");
+    reload();
+    go.notify_one();
+    assert_eq!(call.await.unwrap().unwrap_err().code, "cancelled");
+}
+
+/// The window was loaded again: nobody can answer the dialog it showed.
+#[tokio::test]
+async fn a_window_that_starts_again_closes_the_open_dialog() {
+    let server = Server::codemie().await;
+    let env = Env::new();
+    env.plugin("codemie", all(), json!([]));
+    env.plugin("other", all(), json!([]));
+    let s = env.services.clone();
+    let (token, port) = waiting(&env, &server).await;
+    let waiter = tokio::spawn({
+        let (s, token) = (s.clone(), token.clone());
+        async move { peek(&s, "codemie", &token, json!({"wait": true})).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    s.codemie.window_started();
+    assert_eq!(waiter.await.unwrap().unwrap_err().code, "cancelled");
+    let e = answer(&s, "codemie", &token, Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "not_found");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .is_err());
+
+    // A call of the old window that comes to its dialog only now: closed again.
+    let who = caller(&s, "codemie").unwrap();
+    s.codemie.window_started();
+    let late = s
+        .codemie
+        .ask("codemie", "sign_out", json!({}), Then::SignOut);
+    assert_eq!(current(&s, &who, late).unwrap_err().code, "cancelled");
+    // An answer without a dialog hurts nobody (the host half has no window at all).
+    let late = Ok(Reply::Value(json!(1)));
+    assert_eq!(value(current(&s, &who, late)), json!(1));
+    asked(
+        request(&s, "other", "account.signIn", json!({}), true).await,
+        "sign_in",
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sign_out_that_failed_can_be_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = Server::codemie().await;
+    let env = signed_in(&server, "mira");
+    let s = &env.services;
+    let file = s.paths.codemie_account();
+    let folder = file.parent().unwrap();
+    let mode = |mode| {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let ask = || async { request(s, "codemie", "account.signOut", json!({}), true).await };
+    let (token, _) = asked(ask().await, "sign_out");
+    mode(0o500);
+    let first = answer(s, "codemie", &token, json!(true)).await;
+    let again = ask().await;
+    mode(0o700);
+    assert_eq!(first.unwrap_err().code, "server");
+    assert!(file.exists());
+    // Out in memory, but the file would sign in again after a restart: that is said, not hidden.
+    assert_eq!(again.unwrap_err().code, "server");
+    assert_eq!(value(ask().await)["state"], "out");
+    assert!(!file.exists());
+}
+
+#[tokio::test]
+async fn a_sign_in_that_worked_is_not_said_to_have_failed() {
+    let server = Server::start(|r| match r.path() {
+        "/v1/user" => Answer::json(json!({
+            "user_id": "u-mira", "name": "Mira Holt", "username": "mira.h",
+        })),
+        _ => Answer::error(503, "no"),
+    })
+    .await;
+    let env = Env::new();
+    env.plugin("codemie", all(), json!([]));
+    let s = &env.services;
+    let (token, port) = waiting(&env, &server).await;
+    say(port, &coming_back(port, "mira")).await;
+    let wait = json!({"wait": true});
+    let (token, _) = asked(peek(s, "codemie", &token, wait).await, "identity");
+    assert_eq!(
+        value(answer(s, "codemie", &token, json!(true)).await),
+        json!({
+            "state": "in", "origin": server.origin, "name": "Mira Holt", "username": "mira.h",
+            "role": null, "projects": [], "features": {},
+        })
+    );
+    assert!(s.paths.codemie_account().exists());
+    // A page needs more than the name, so asking for the account still says what is wrong.
+    assert_eq!(
+        code(&env, "codemie", "account.get", json!({}), true).await,
+        "server"
+    );
+}
+
+#[tokio::test]
+async fn no_account_is_kept_for_a_plugin_that_is_gone() {
+    let server = Server::codemie().await;
+    let kit = testkit::env();
+    let mut m = testkit::manifest("codemie", "1.0.0");
+    m["uses"] = all();
+    testkit::local_market(&kit, &[m]);
+    testkit::install_agreed(&kit, "codemie");
+    let env = Env::at(kit.paths.clone());
+    env.plugin("codemie", all(), json!([]));
+    let s = &env.services;
+    let (token, port) = waiting(&env, &server).await;
+    say(port, &coming_back(port, "mira")).await;
+    let wait = json!({"wait": true});
+    let (token, _) = asked(peek(s, "codemie", &token, wait).await, "identity");
+    // Removed while the dialog is open, and not unloaded yet.
+    install::remove(&kit.paths, "codemie", false).unwrap();
+    let e = answer(s, "codemie", &token, json!(true)).await.unwrap_err();
+    assert_eq!(e.code, "cancelled");
+    assert!(!kit.paths.codemie_account().exists());
+    assert!(s.codemie.session().is_err());
 }
 
 #[tokio::test]

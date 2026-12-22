@@ -4,7 +4,8 @@
 //!
 //! What a yes will do is kept here with its checked arguments (`Then`), so a token is worth
 //! exactly that. It works once, for the plugin that asked, for ten minutes. One dialog is open at
-//! a time, whichever plugin asked.
+//! a time, whichever plugin asked, and its place stays taken while an answer is carried out
+//! (`Place`), so that the next step of a dialog can't lose it to another call.
 use super::session::{Account, Attempt};
 use super::{Codemie, Fail, Reply};
 use crate::plugins::services::lock;
@@ -42,10 +43,34 @@ impl Then {
 
 /// The dialog that is open.
 pub(super) struct Ask {
-    token: String,
-    plugin: String,
-    then: Then,
+    pub token: String,
+    pub plugin: String,
+    /// `None` while its answer is carried out.
+    then: Option<Then>,
     until: Instant,
+}
+
+/// The place of a dialog whose answer is carried out. The next dialog may take it (`ask`); else it
+/// is free again when this is dropped.
+pub(super) struct Place<'a> {
+    codemie: &'a Codemie,
+    plugin: String,
+    token: String,
+}
+
+impl Place<'_> {
+    /// Asks with the dialog that follows this one, unless the plugin was unloaded or the window
+    /// loaded again meanwhile.
+    pub(super) fn ask(&self, kind: &'static str, facts: Value, then: Then) -> Result<Reply, Fail> {
+        self.codemie
+            .ask_next(&self.plugin, &self.token, kind, facts, then)
+    }
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.codemie.close(|a| a.token == self.token);
+    }
 }
 
 fn gone() -> Fail {
@@ -87,13 +112,22 @@ impl Codemie {
         Ok(opened(&mut open, plugin, kind, facts, then))
     }
 
-    /// Uses a token up.
-    pub(super) fn take(&self, plugin: &str, token: &str) -> Result<Then, Fail> {
+    /// Uses a token up: what its dialog was about, and its place.
+    pub(super) fn take(&self, plugin: &str, token: &str) -> Result<(Then, Place<'_>), Fail> {
         let mut open = lock(&self.asked);
         if !is_open(open.as_ref(), plugin, token) {
             return Err(gone());
         }
-        open.take().map(|a| a.then).ok_or_else(gone)
+        let ask = open.as_mut().ok_or_else(gone)?;
+        let then = ask.then.take().ok_or_else(gone)?;
+        ask.token = fresh();
+        ask.until = Instant::now() + LIFE;
+        let place = Place {
+            codemie: self,
+            plugin: plugin.into(),
+            token: ask.token.clone(),
+        };
+        Ok((then, place))
     }
 
     /// Looks at an open dialog's business; its token stays good.
@@ -107,20 +141,38 @@ impl Codemie {
         if !is_open(open.as_ref(), plugin, token) {
             return Err(gone());
         }
-        open.as_ref().map(|a| see(&a.then)).ok_or_else(gone)
+        open.as_ref()
+            .and_then(|a| a.then.as_ref())
+            .map(see)
+            .ok_or_else(gone)
     }
 
-    /// The plugin was unloaded: its open dialog is worth nothing any more.
-    pub(super) fn drop_dialog(&self, plugin: &str) {
+    /// Closes the dialog this reply asks with, when nobody will show it.
+    pub(super) fn close_asked(&self, reply: &Reply) {
+        if let Reply::Confirm { token, .. } = reply {
+            self.close(|a| a.token == *token);
+        }
+    }
+
+    /// Closes the open dialog if it is this one: its token is worth nothing any more.
+    pub(super) fn close(&self, which: impl FnOnce(&Ask) -> bool) {
         let mut open = lock(&self.asked);
-        if let Some(ask) = open.take_if(|a| a.plugin == plugin) {
-            ask.then.end();
+        if open.as_ref().is_some_and(which) {
+            if let Some(then) = open.take().and_then(|a| a.then) {
+                then.end();
+            }
         }
     }
 }
 
 fn is_open(open: Option<&Ask>, plugin: &str, token: &str) -> bool {
     open.is_some_and(|a| a.plugin == plugin && a.token == token && a.until > Instant::now())
+}
+
+fn fresh() -> String {
+    let mut random = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut random);
+    random.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn opened(
@@ -130,13 +182,11 @@ fn opened(
     facts: Value,
     then: Then,
 ) -> Reply {
-    let mut random = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut random);
-    let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let token = fresh();
     *open = Some(Ask {
         token: token.clone(),
         plugin: plugin.into(),
-        then,
+        then: Some(then),
         until: Instant::now() + LIFE,
     });
     Reply::Confirm { token, kind, facts }
@@ -249,6 +299,32 @@ mod tests {
         }
         let _ = answer(&env.services, "codemie", &token, Value::Null).await;
         asked(sign_in(&env, "other").await, "sign_in");
+    }
+
+    #[tokio::test]
+    async fn the_place_is_kept_between_two_dialogs() {
+        let env = env();
+        let c = &env.services.codemie;
+        let (token, _) = asked(sign_in(&env, "codemie").await, "sign_in");
+        let (_, place) = c.take("codemie", &token).unwrap();
+        // While the answer is carried out nobody else gets in, and the token is used up.
+        assert_eq!(sign_in(&env, "other").await.unwrap_err().code, "busy");
+        assert!(c.take("codemie", &token).is_err());
+        assert!(c.look("codemie", &token, |_| ()).is_err());
+        let next = place.ask("sign_out", json!({}), Then::SignOut);
+        let (token, _) = asked(next, "sign_out");
+        drop(place);
+        // The next dialog has it now.
+        assert_eq!(sign_in(&env, "other").await.unwrap_err().code, "busy");
+        // Without a next one it is free again.
+        drop(c.take("codemie", &token).unwrap());
+        let (token, _) = asked(sign_in(&env, "other").await, "sign_in");
+        // Unloaded while its answer is carried out: there is no next dialog.
+        let (_, place) = c.take("other", &token).unwrap();
+        env.services.codemie.forget("other");
+        let next = place.ask("sign_out", json!({}), Then::SignOut);
+        assert_eq!(next.unwrap_err().code, "cancelled");
+        asked(sign_in(&env, "codemie").await, "sign_in");
     }
 
     #[tokio::test]

@@ -1135,6 +1135,7 @@ async function codemieLoaded({ codemie = async () => ({ value: 1 }), codemieDial
     codemieDialogs,
     invoke: async (cmd, { op, data }) => {
       if (!op?.startsWith('frame_codemie')) return { items: {} };
+      if (op === 'frame_codemie_start') return null;
       asked.push([op, data]);
       return codemie(op, data);
     },
@@ -1218,10 +1219,45 @@ test('a_codemie_dialog_and_its_token_never_reach_the_frame', async () => {
   port.onmessage = event => { heard.push(JSON.stringify(event.data)); listen(event); };
   await assert.rejects(w.shim.ctx.codemie.call('account.signOut'), { code: 'cancelled', message: 'Cancelled' });
   choice = true;
+  w.clock.now += 2000;
   assert.deepEqual(await w.shim.ctx.codemie.call('account.signOut'), { state: 'out' });
   assert.deepEqual(opened, [['sign_out', { name: 'Mira Holt' }], ['sign_out', { name: 'Mira Holt' }]]);
   assert.equal(heard.length, 2);
   assert.ok(!heard.some(m => m.includes('the-token') || m.includes('Mira Holt')));
+});
+
+test('a_codemie_dialog_closes_when_its_frame_goes_or_loads_again', async () => {
+  const signals = [];
+  const w = await codemieLoaded({
+    codemie: async (op, data) => {
+      if (op === 'frame_codemie') return { confirm: { token: 't', kind: 'sign_out', facts: {} } };
+      assert.equal(data.choice, null);
+      throw { code: 'not_found', message: 'gone' };
+    },
+    codemieDialogs: {
+      open: (kind, facts, { signal }) => new Promise(resolve => {
+        signals.push(signal);
+        signal.addEventListener('abort', () => resolve(null));
+      }),
+    },
+  });
+  const ask = async () => { w.shim.ctx.codemie.call('account.signOut').catch(() => {}); await settle(20); return signals.at(-1); };
+  // Another plugin comes: nothing happens to this one's dialog.
+  const first = await ask();
+  w.host.sync([HELLO_INSTALLED, { ...HELLO_INSTALLED, id: 'other' }]);
+  assert.equal(first.aborted, false);
+  // Its page loads again.
+  w.frames[0].load();
+  assert.equal(first.aborted, true);
+  await settle(60);
+  const second = await ask();
+  assert.notEqual(second, first);
+  assert.equal(second.aborted, false);
+  // Updated (or turned off, or removed).
+  w.host.sync([{ ...HELLO_INSTALLED, version: '1.0.1' }]);
+  assert.equal(second.aborted, true);
+  await settle(20);
+  assert.equal(w.asked.filter(([op]) => op === 'frame_codemie_answer').length, 2, 'both tokens went back');
 });
 
 test('without_dialogs_a_codemie_question_is_a_no', async () => {
@@ -1263,6 +1299,9 @@ test('the_schema_takes_a_codemie_call_of_its_size_and_shape_only', async () => {
 test('a_big_codemie_answer_arrives_and_a_call_too_big_fails_at_once', async () => {
   const w = await codemieLoaded({ codemie: async () => ({ value: 'x'.repeat(3 * 1024 * 1024) }) });
   assert.equal((await w.shim.ctx.codemie.call('chat.get', { chat: 'c' })).length, 3 * 1024 * 1024);
+  // Too long for the frame: said, not dropped.
+  const huge = await codemieLoaded({ codemie: async () => ({ value: 'x'.repeat(16 * 1024 * 1024) }) });
+  await assert.rejects(huge.shim.ctx.codemie.call('chat.get', { chat: 'c' }), { code: 'limit' });
   const before = w.asked.length;
   await assert.rejects(w.shim.ctx.codemie.call('chat.send', { text: 'x'.repeat(1024 * 1024) }), { code: 'limit' });
   await assert.rejects(w.shim.ctx.codemie.call('x'.repeat(41)), { code: 'bad' });

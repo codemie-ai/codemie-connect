@@ -12,47 +12,88 @@ import { icon } from '../workspace/icons.js';
 
 /** The most calls of one frame at once. */
 export const MAX_CALLS = 32;
+/** After the user's no, a frame's next question within this time is a no without a dialog, so a
+ *  page can't ask until they give in. */
+const AGAIN_MS = 2000;
 
 const failure = (code, message) => Object.assign(new Error(message), { code });
 
 /**
- * `send(op, data)` is Connect's `plugins_request`. `dialogs.open(kind, facts, {peek})` shows a
- * dialog and resolves to the user's choice, null when they closed it, or, for a dialog that goes
- * on by itself, to the `{confirm}` that follows it. `peek(ask)` asks Rust for more about the open
- * dialog: `{value}`, or that next `{confirm}`.
+ * `send(op, data)` is Connect's `plugins_request`. `dialogs.open(kind, facts, {peek, signal})`
+ * shows a dialog and resolves to the user's choice, null when they closed it, or, for a dialog
+ * that goes on by itself, to the `{confirm}` that follows it. `peek(ask)` asks Rust for more about
+ * the open dialog: `{value}`, or that next `{confirm}`. The dialog closes when `signal` aborts.
+ *
+ * Every `{confirm}` is answered, with a no when nobody can see its dialog: Rust shows one at a
+ * time, so one left open would block the others.
  */
-export function createCodemieBridge({ send, dialogs }) {
-  const running = new WeakMap();
+export function createCodemieBridge({ send, dialogs, now = () => Date.now() }) {
+  // This window shows no dialog yet, so one Rust still has open is the last window's. Said before
+  // any call, or it could be a dialog of this one.
+  const started = send('frame_codemie_start', {}).catch(() => {});
+  /** frame → {calls, cancelledAt, page}: `page` aborts when the page in the frame goes. */
+  const frames = new WeakMap();
+  const stateOf = rec => {
+    if (!frames.has(rec)) frames.set(rec, { calls: 0, cancelledAt: -Infinity, page: new AbortController() });
+    return frames.get(rec);
+  };
 
   /** Runs `op` for the frame `rec`; `onScreen` is what the window itself sees. */
   async function call(rec, op, args, onScreen) {
-    const calls = running.get(rec) || 0;
-    if (calls >= MAX_CALLS) throw failure('limit', 'Too many CodeMie calls at once.');
-    running.set(rec, calls + 1);
+    const frame = stateOf(rec);
+    if (frame.calls >= MAX_CALLS) throw failure('limit', 'Too many CodeMie calls at once.');
+    frame.calls++;
+    const { signal } = frame.page;
     try {
+      await started;
       let reply = await send('frame_codemie', { id: rec.id, op, args, onScreen });
-      while (reply?.confirm) reply = await confirm(rec.id, reply.confirm);
+      if (reply?.confirm && now() - frame.cancelledAt < AGAIN_MS) return await refuse(rec.id, reply);
+      while (reply?.confirm) reply = await (signal.aborted ? refuse(rec.id, reply) : confirm(rec.id, reply.confirm, frame, signal));
       return reply?.value ?? null;
     } finally {
-      running.set(rec, running.get(rec) - 1);
+      frame.calls--;
     }
   }
 
-  async function confirm(id, { token, kind, facts }) {
-    const answer = choice => send('frame_codemie_answer', { id, token, choice });
-    const peek = ask => send('frame_codemie_peek', { id, token, ask });
+  async function confirm(id, { token, kind, facts }, frame, signal) {
+    let open = true;
+    const peek = async ask => {
+      const reply = await send('frame_codemie_peek', { id, token, ask });
+      // The next dialog, but the user has closed this one meanwhile.
+      return reply?.confirm && !open ? refuse(id, reply) : reply;
+    };
     let choice;
     try {
-      choice = await dialogs.open(kind, facts, { peek });
+      choice = await dialogs.open(kind, facts, { peek, signal }).finally(() => { open = false; });
     } catch (e) {
-      // Nobody can answer this one any more: its token goes back, so the next call isn't `busy`.
-      await answer(null).catch(() => {});
+      await no(id, token).catch(() => {});
       throw e;
     }
-    return choice?.confirm ? choice : answer(choice ?? null);
+    if (choice?.confirm) return choice;
+    if (choice !== null && choice !== undefined) return send('frame_codemie_answer', { id, token, choice });
+    if (!signal.aborted) frame.cancelledAt = now();
+    return no(id, token);
   }
 
-  return { call };
+  /** Tells Rust no. It may have closed the dialog by itself: that is a no too. */
+  const no = (id, token) => send('frame_codemie_answer', { id, token, choice: null })
+    .catch(e => { throw e?.code === 'not_found' ? failure('cancelled', 'Cancelled') : e; });
+
+  /** Says no to a dialog nobody will see, and to those that follow it. */
+  async function refuse(id, reply) {
+    while (reply?.confirm) reply = await no(id, reply.confirm.token);
+    throw failure('cancelled', 'Cancelled');
+  }
+
+  /** The page in the frame `rec` went (unloaded, or loaded again): its dialog closes, and its
+   *  calls open no other. */
+  function end(rec) {
+    const frame = stateOf(rec);
+    frame.page.abort();
+    frame.page = new AbortController();
+  }
+
+  return { call, end };
 }
 
 /** Characters nobody sees, or that turn the text around: control, format (zero-width, direction,
@@ -99,21 +140,26 @@ const DIALOGS = {
 /** Connect's own dialogs for CodeMie. `openModal` is the window's; `canAsk()` is false while it
  *  can't show one, and the answer is then no. */
 export function createCodemieDialogs({ openModal, canAsk = () => true }) {
-  function open(kind, facts, { peek }) {
+  function open(kind, facts, { peek, signal }) {
     const make = Object.hasOwn(DIALOGS, kind) ? DIALOGS[kind] : null;
     if (!make) return Promise.reject(failure('server', 'This version of Connect can’t show what CodeMie asks.'));
     if (!canAsk()) return Promise.resolve(null);
     return new Promise((resolve, reject) => {
       const { choose = async () => true, next, ...says } = make(facts || {}, peek);
+      const close = () => dialog.close();
       const dialog = openModal({
         size: 'sm', cancel: 'Cancel', ...says,
         initialFocus: 'cancel', guard: true,
         // Settled first, so the close that follows is no cancel.
         onSubmit: async form => { resolve(await choose(form)); },
-        onClose: () => resolve(null),
+        onClose: () => {
+          signal?.removeEventListener('abort', close);
+          resolve(null);
+        },
       });
+      signal?.addEventListener('abort', close);
       // It goes on by itself, unless the user closed it before.
-      next?.().then(resolve, reject).finally(() => dialog.close());
+      next?.().then(resolve, reject).finally(close);
     });
   }
   return { open };

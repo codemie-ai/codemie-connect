@@ -33,6 +33,7 @@
 //! | `frame_codemie` | `{id, op, args, onScreen}` | `{value}`: its page's `ctx.codemie.call`; or `{confirm: {token, kind, facts}}`: the dialog to show first (`services::codemie`) |
 //! | `frame_codemie_answer` | `{id, token, choice}` | the same, after the user's choice in that dialog (`choice` null: cancelled) |
 //! | `frame_codemie_peek` | `{id, token, ask}` | the same: more for the open dialog to show, or the dialog that follows it |
+//! | `frame_codemie_start` | `{}` | `null`: Connect's window was loaded (again), so a CodeMie dialog it showed before is closed |
 //! | `address_answer` | `{ask, url}` | `{answered}`: what the user typed in Connect's box for a plugin's `http.askAddress` (`url` null: cancelled) |
 //! | `host_phrases` | `{id}` | `{phrases}`: the plugin's own phrases naming Echo (`renameTable`) |
 //! | `ask_widgets` | `{items}` | `[WidgetAnswer]`: parameterized widget evaluation for plugin dashboards |
@@ -58,7 +59,7 @@ use super::install::{self, Agreement, Offer, Outcome};
 use super::manager::PluginManager;
 use super::market;
 use super::registry::{Market, PluginPaths, Registry, Source};
-use super::services::{codemie, Services};
+use super::services::codemie;
 use crate::storage::commands::{blocking, main_window_only, not_restarting};
 use crate::workspace::models::{Result, WorkspaceError};
 use crate::workspace::WorkspaceState;
@@ -112,8 +113,8 @@ pub async fn plugins_request(
     }
     if let Some(step) = op.strip_prefix("frame_codemie") {
         drop(running);
-        let services = manager_of(&window)?.services().clone();
-        return codemie_request(&services, step, data.unwrap_or(Value::Null)).await;
+        let manager = manager_of(&window)?;
+        return codemie_request(&manager, step, data.unwrap_or(Value::Null)).await;
     }
     if let Some(action) = op.strip_prefix("frame_") {
         let services = manager_of(&window)?.services().clone();
@@ -404,13 +405,19 @@ struct CodemiePeekArg {
     ask: Value,
 }
 
-/// `frame_codemie<step>`: a page's CodeMie call, the user's choice in its dialog, or more for that
-/// dialog. `id` is the frame's, from Connect's window, never the plugin's own word.
-async fn codemie_request(services: &Arc<Services>, step: &str, data: Value) -> Result<Value> {
+/// `frame_codemie<step>`: a page's CodeMie call, the user's choice in its dialog, more for that
+/// dialog, or a window that starts. `id` is the frame's, from Connect's window, never the plugin's
+/// own word.
+async fn codemie_request(manager: &PluginManager, step: &str, data: Value) -> Result<Value> {
+    let services = manager.services();
     let reply = match step {
         "" => {
             let a: CodemieArg = arg(data)?;
-            codemie::request(services, &a.id, &a.op, a.args, a.on_screen).await
+            manager.codemie(&a.id, &a.op, a.args, a.on_screen).await
+        }
+        "_start" => {
+            services.codemie.window_started();
+            return Ok(Value::Null);
         }
         "_answer" => {
             let a: CodemieAnswerArg = arg(data)?;
@@ -991,9 +998,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_codemie_request_answers_a_value_or_a_dialog() {
-        let env = crate::plugins::services::testing::Env::new();
-        env.plugin("harbor", json!({"codemie": {"chat": true}}), json!([]));
-        let s = &env.services;
+        use crate::plugins::manager::tests::Setup;
+        let runner = Arc::new(crate::ai::fake::FakeRunner::new(vec![]));
+        let setup = Setup::new(runner, vec![]);
+        let uses = json!({"uses": {"codemie": {"chat": true}}});
+        setup.install("harbor", "1.0.0", uses, "export function apply() {}", true);
+        setup.manager.reload().await;
+        let s = &setup.manager;
         let ask = |op: &str, on_screen: bool| json!({"id": "harbor", "op": op, "args": {}, "onScreen": on_screen});
         let got = codemie_request(s, "", ask("account.get", false))
             .await
@@ -1024,6 +1035,15 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.code, "invalid");
+        // The window was loaded again: the dialog it showed doesn't block the next one.
+        for _ in 0..2 {
+            let started = codemie_request(s, "_start", json!({})).await.unwrap();
+            assert_eq!(started, Value::Null);
+            let got = codemie_request(s, "", ask("account.signIn", true))
+                .await
+                .unwrap();
+            assert_eq!(got["confirm"]["kind"], "sign_in");
+        }
         let e = codemie_request(s, "_else", json!({})).await.unwrap_err();
         assert_eq!(e.code, "validation");
     }

@@ -9,10 +9,11 @@ const REC = { id: 'harbor', name: 'Harbor' };
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 const failed = (code, message = code) => ({ code, message });
 
-/** Rust as a list of answers by op; what it was asked is in `sent`. */
+/** Rust as a list of answers by op; what it was asked is in `sent` (the bridge's start aside). */
 function rust(script) {
   const sent = [];
   const send = async (op, data) => {
+    if (op === 'frame_codemie_start') return null;
     sent.push([op, data]);
     const next = script[op]?.shift();
     if (next === undefined) throw failed('server', `unexpected ${op}`);
@@ -91,18 +92,21 @@ test('a_cancelled_dialog_is_told_to_rust_and_the_call_fails_as_cancelled', async
 
 test('a_33rd_call_at_once_is_over_the_limit', async () => {
   const waiting = [];
-  const send = () => new Promise(resolve => waiting.push(resolve));
+  const send = op => (op === 'frame_codemie_start' ? Promise.resolve() : new Promise(resolve => waiting.push(resolve)));
   const bridge = createCodemieBridge({ send, dialogs: { open: async () => null } });
   assert.equal(MAX_CALLS, 32);
   const calls = Array.from({ length: 32 }, () => bridge.call(REC, 'account.get', {}, true));
   await assert.rejects(bridge.call(REC, 'account.get', {}, true), { code: 'limit' });
+  await settle();
   assert.equal(waiting.length, 32, 'it never reached Rust');
   // Another frame has its own places.
   const other = bridge.call({ id: 'other', name: 'Other' }, 'account.get', {}, true);
+  await settle();
   waiting.splice(0).forEach(resolve => resolve({ value: 1 }));
   await Promise.all([...calls, other]);
   // Free again, after failures too.
   const again = bridge.call(REC, 'account.get', {}, true);
+  await settle();
   waiting.shift()({ value: 2 });
   assert.equal(await again, 2);
   const broken = createCodemieBridge({ send: async () => { throw failed('server'); }, dialogs: {} });
@@ -199,6 +203,123 @@ test('not_me_goes_back_to_waiting', async () => {
   assert.equal(m.last().opts.submit, '');
   m.last().close();
   await assert.rejects(call, { code: 'cancelled' });
+});
+
+test('the_bridge_says_that_the_window_started_before_any_call', async () => {
+  let started;
+  const sent = [];
+  const send = (op, data) => {
+    sent.push([op, data]);
+    return op === 'frame_codemie_start' ? new Promise((_, reject) => { started = reject; }) : Promise.resolve({ value: 1 });
+  };
+  const bridge = createCodemieBridge({ send, dialogs: {} });
+  assert.deepEqual(sent, [['frame_codemie_start', {}]]);
+  const call = bridge.call(REC, 'account.get', {}, true);
+  await settle();
+  assert.equal(sent.length, 1, 'a dialog of this window can’t be taken for one of the last');
+  // Rust can't: the calls say so themselves.
+  started(failed('storage_unavailable'));
+  assert.equal(await call, 1);
+});
+
+test('a_dialog_that_comes_after_cancel_is_answered_no', async () => {
+  // The browser came back just when the user closed the waiting dialog: Rust has the next one open.
+  let arrive;
+  const r = rust({
+    frame_codemie: [confirm('sign_in_wait', { server: 'https://codemie.example.com' })],
+    frame_codemie_peek: [() => new Promise(resolve => { arrive = resolve; })],
+    frame_codemie_answer: [
+      failed('not_found', 'This question isn’t open any more'),
+      confirm('sign_in_wait', { server: 'https://codemie.example.com' }, 't-again'),
+      failed('cancelled'),
+    ],
+  });
+  const m = modals();
+  const bridge = createCodemieBridge({ send: r.send, dialogs: createCodemieDialogs({ openModal: m.openModal }) });
+  const call = bridge.call(REC, 'account.signIn', {}, true);
+  await settle();
+  m.last().close();
+  await assert.rejects(call, { code: 'cancelled' });
+  arrive(confirm('identity', { name: 'Mira Holt', email: null, server: 'https://codemie.example.com', other: false }));
+  await settle();
+  assert.equal(m.all.length, 1, 'nobody is asked any more');
+  assert.deepEqual(r.sent.slice(2).map(([op, d]) => [op, d.token, d.choice]), [
+    ['frame_codemie_answer', 't-sign_in_wait', null],
+    ['frame_codemie_answer', 't-identity', null],
+    ['frame_codemie_answer', 't-again', null],
+  ]);
+});
+
+test('a_dialog_goes_with_the_page_that_asked', async () => {
+  let late;
+  const r = rust({
+    frame_codemie: [confirm('sign_out', { name: 'Mira Holt' }, 't-1'), () => new Promise(resolve => { late = resolve; }), confirm('sign_out', {}, 't-3')],
+    frame_codemie_answer: [failed('not_found'), failed('cancelled'), { value: 'out' }],
+  });
+  const m = modals();
+  const bridge = createCodemieBridge({ send: r.send, dialogs: createCodemieDialogs({ openModal: m.openModal }), now: () => 5000 });
+  const call = bridge.call(REC, 'account.signOut', {}, true);
+  await settle();
+  // Another frame's end leaves it alone.
+  bridge.end({ id: 'other' });
+  assert.equal(m.last().open, true);
+  bridge.end(REC);
+  assert.equal(m.last().open, false);
+  await assert.rejects(call, { code: 'cancelled' });
+  // Its call that comes to a dialog only after that: nobody is asked.
+  const second = bridge.call(REC, 'account.signOut', {}, true);
+  await settle();
+  bridge.end(REC);
+  late(confirm('sign_out', {}, 't-2'));
+  await assert.rejects(second, { code: 'cancelled' });
+  assert.equal(m.all.length, 1);
+  assert.deepEqual(r.sent.filter(([op]) => op === 'frame_codemie_answer').map(([, d]) => [d.token, d.choice]), [['t-1', null], ['t-2', null]]);
+  // The user cancelled nothing, so the page loaded in its place may ask at once.
+  const third = bridge.call(REC, 'account.signOut', {}, true);
+  await settle();
+  assert.equal(m.all.length, 2);
+  await m.submit(m.last());
+  assert.equal(await third, 'out');
+});
+
+test('right_after_a_cancel_the_next_question_is_a_no', async () => {
+  let time = 1_000_000;
+  const asks = { frame_codemie: [], frame_codemie_answer: [] };
+  const r = rust(asks);
+  const m = modals();
+  const bridge = createCodemieBridge({ send: r.send, dialogs: createCodemieDialogs({ openModal: m.openModal }), now: () => time });
+  const ask = async (rec = REC) => {
+    asks.frame_codemie.push(confirm('sign_out', { name: 'Mira Holt' }, `t-${r.sent.length}`));
+    asks.frame_codemie_answer.push(failed('cancelled'));
+    const call = bridge.call(rec, 'account.signOut', {}, true);
+    call.catch(() => {});
+    await settle();
+    return call;
+  };
+  const cancelled = async () => {
+    const call = ask();
+    await settle();
+    m.last().close();
+    await assert.rejects(call, { code: 'cancelled' });
+  };
+  await cancelled();
+  assert.equal(m.all.length, 1);
+  time += 1999;
+  await assert.rejects(ask(), { code: 'cancelled' });
+  assert.equal(m.all.length, 1, 'no dialog');
+  assert.equal(r.sent.at(-1)[1].choice, null, 'and Rust has its token back');
+  // A call that needs no dialog isn't held up, nor is another frame.
+  asks.frame_codemie.push({ value: 7 });
+  assert.equal(await bridge.call(REC, 'account.get', {}, true), 7);
+  const other = ask({ id: 'other', name: 'Other' });
+  await settle();
+  assert.equal(m.all.length, 2);
+  m.last().close();
+  await assert.rejects(other, { code: 'cancelled' });
+  // Two seconds after the user's own no, whatever was refused since.
+  time += 1;
+  await cancelled();
+  assert.equal(m.all.length, 3);
 });
 
 const KINDS = {

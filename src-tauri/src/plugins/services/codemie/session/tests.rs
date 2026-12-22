@@ -349,6 +349,42 @@ async fn the_account_file_is_private_and_atomic() {
     }
 }
 
+#[test]
+fn a_deleted_cookie_does_not_replace_a_good_one() {
+    let user = json!({"user_id": "u-mira"});
+    let origin = "https://codemie.example.com";
+    let account = Account::sample(origin, &[("_oauth2_proxy", "good")], None, &user);
+    let after = |line: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert(SET_COOKIE, HeaderValue::from_str(line).unwrap());
+        account
+            .renewed(&headers)
+            .map(|a| a.cookies["_oauth2_proxy"].0.clone())
+    };
+    for line in [
+        "_oauth2_proxy=; Path=/",
+        "_oauth2_proxy=\"\"; Path=/",
+        "_oauth2_proxy=\"\"; Max-Age=0",
+        "_oauth2_proxy=x; Path=/; Max-Age=0",
+        "_oauth2_proxy=x; max-age=-1",
+        "_oauth2_proxy=x; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/",
+        "_oauth2_proxy=x; expires=Thu, 01-Jan-1970 00:00:10 GMT",
+        "_oauth2_proxy=x; Expires=Fri, 01 Jan 2100 00:00:00 GMT; Max-Age=0",
+    ] {
+        assert_eq!(after(line), None, "{line}");
+    }
+    for line in [
+        "_oauth2_proxy=x",
+        "_oauth2_proxy=x; Max-Age=3600; HttpOnly",
+        "_oauth2_proxy=x; Expires=Fri, 01 Jan 2100 00:00:00 GMT",
+        // `Max-Age` wins, as in a browser.
+        "_oauth2_proxy=x; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=60",
+        "_oauth2_proxy=x; Expires=soon; Max-Age=later",
+    ] {
+        assert_eq!(after(line).as_deref(), Some("x"), "{line}");
+    }
+}
+
 #[tokio::test]
 async fn a_late_cookie_does_not_bring_back_an_account() {
     let go = Arc::new(Notify::new());

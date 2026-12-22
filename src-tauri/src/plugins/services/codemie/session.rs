@@ -57,9 +57,11 @@ impl std::fmt::Debug for Secret {
 }
 
 impl Secret {
-    /// Only what may stand in a header as one cookie's value: visible ASCII without `;`.
+    /// Only what may stand in a header as one cookie's value: visible ASCII without `;`, and not
+    /// empty (`""` is).
     fn checked(text: &str) -> Option<Secret> {
-        let fits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_graphic() && b != b';');
+        let fits = !text.trim_matches('"').is_empty()
+            && text.bytes().all(|b| b.is_ascii_graphic() && b != b';');
         fits.then(|| Secret(text.into()))
     }
 
@@ -134,15 +136,18 @@ impl Account {
     }
 
     /// This account with the cookies an answer renews: only those it already has by name.
-    /// `None` when there is nothing new.
+    /// `None` when there is nothing new. A cookie the answer deletes stays: it ends by itself.
     fn renewed(&self, headers: &HeaderMap) -> Option<Account> {
         let mut next = self.clone();
         for line in headers.get_all(SET_COOKIE) {
-            let pair = line.to_str().ok().and_then(|l| l.split(';').next());
-            let Some((name, value)) = pair.and_then(|p| p.split_once('=')) else {
+            let line = line.to_str().unwrap_or("");
+            let (pair, attributes) = line.split_once(';').unwrap_or((line, ""));
+            let Some((name, value)) = pair.split_once('=') else {
                 continue;
             };
-            // An empty value deletes the cookie in a browser; here the old one ends by itself.
+            if deletes(attributes) {
+                continue;
+            }
             if let (Some(old), Some(new)) = (
                 next.cookies.get_mut(name.trim()),
                 Secret::checked(value.trim()),
@@ -174,6 +179,28 @@ impl Account {
             token: token.map(Secret::new),
             user: User::of(user).unwrap(),
         }
+    }
+}
+
+/// Whether a `Set-Cookie` with these attributes deletes its cookie. `Max-Age` wins over `Expires`,
+/// and one that can't be read says nothing.
+fn deletes(attributes: &str) -> bool {
+    let (mut age, mut expires) = (None, None);
+    for attribute in attributes.split(';') {
+        let (name, value) = attribute.split_once('=').unwrap_or((attribute, ""));
+        let value = value.trim();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "max-age" => age = value.parse::<i64>().ok(),
+            // Older servers write `01-Jan-1970`.
+            "expires" => {
+                expires = chrono::DateTime::parse_from_rfc2822(&value.replace('-', " ")).ok()
+            }
+            _ => {}
+        }
+    }
+    match age {
+        Some(age) => age <= 0,
+        None => expires.is_some_and(|at| at <= chrono::Utc::now()),
     }
 }
 
@@ -338,6 +365,17 @@ impl Codemie {
             log::warn!("[codemie] {}", e.message);
             Fail::new("server", "Connect can't delete your CodeMie sign-in")
         })
+    }
+
+    /// Signs out when no installed plugin may use CodeMie any more, and says whether it did.
+    pub(super) fn sign_out_unused(&self) -> bool {
+        let there = self.session().is_ok()
+            || std::fs::symlink_metadata(self.paths.codemie_account()).is_ok();
+        let unused = there && !crate::plugins::install::codemie_in_use(&self.paths);
+        if unused {
+            let _ = self.sign_out();
+        }
+        unused
     }
 
     fn last_file(&self) -> std::path::PathBuf {

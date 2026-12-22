@@ -20,7 +20,7 @@
 //   HTML; a frame whose page isn't on screen comes over the window only while it shows a sheet.
 // - A frame's CodeMie calls go out with its id and with whether it is on screen, where a sheet it
 //   opened on its own doesn't count; the dialogs and tokens behind them stay here (codemie.js).
-import { V, checkFromFrame, errorOf } from './frame/messages.js';
+import { V, checkFromFrame, checkFromWindow, errorOf } from './frame/messages.js';
 import { createCodemieBridge } from './codemie.js';
 
 const SANDBOX = 'allow-scripts';
@@ -97,7 +97,7 @@ export function createPluginHost({
   onChange = () => {}, onGo = () => {}, onNotice = () => {}, onCopy = () => {}, onOpen = () => {}, now = () => Date.now(),
   confirmSkill = async () => false, codemieDialogs = { open: async () => null }, onSlots = () => {}, onCall = () => {},
 }) {
-  const codemie = createCodemieBridge({ send: (op, data) => invoke('plugins_request', { op, data }), dialogs: codemieDialogs });
+  const codemie = createCodemieBridge({ send: (op, data) => invoke('plugins_request', { op, data }), dialogs: codemieDialogs, now });
   /** plugin id → {id, name, version, client, key, el, port, contrib, calls, nextId, height, error, errors, ready, shown, paletteAt, sheet, sheetAsked} */
   const frames = new Map();
   let target = null;
@@ -169,6 +169,7 @@ export function createPluginHost({
   async function connect(rec) {
     const generation = ++rec.generation;
     closePort(rec);
+    codemie.end(rec);
     rec.contrib = EMPTY;
     rec.ready = false;
     rec.error = '';
@@ -211,6 +212,7 @@ export function createPluginHost({
     const rec = frames.get(id);
     if (!rec) return;
     send(rec, { kind: 'event', type: 'unload' });
+    codemie.end(rec);
     rec.generation++;
     frames.delete(id);
     const el = rec.el;
@@ -286,7 +288,12 @@ export function createPluginHost({
     } catch (e) {
       reply = { ok: false, error: errorOf(e) };
     }
-    if (rec.port === port) port.postMessage({ v: V, id: m.id, kind: 'reply', ...reply });
+    let sent = { v: V, id: m.id, kind: 'reply', ...reply };
+    // The frame drops an answer that is too long, and would wait for ever.
+    if (m.method === 'codemie' && !checkFromWindow(sent, () => true)) {
+      sent = { v: V, id: m.id, kind: 'reply', ok: false, error: { code: 'limit', message: 'CodeMie’s answer is too long for a plugin.' } };
+    }
+    if (rec.port === port) port.postMessage(sent);
   }
 
   /** The frame on screen: its page, or its sheet over the window. */

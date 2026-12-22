@@ -436,12 +436,7 @@ impl PluginManager {
                 .map(|f| handles.handle_of(id, f))
                 .collect::<Result<Vec<_>, _>>()?
         };
-        if !lock(&self.loaded).contains_key(id) {
-            // A frame made on install, update, turning on or at start can call before the reload
-            // that loads its host half is done (it detects Claude first): it waits for it.
-            let mut reloads = self.reloads.subscribe();
-            let _ = tokio::time::timeout(LOAD_WAIT, reloads.wait_for(|n| *n == 0)).await;
-        }
+        self.loading(id).await;
         if !lock(&self.loaded).contains_key(id) {
             return Err(HostError::new(
                 ErrorCode::NotFound,
@@ -453,6 +448,27 @@ impl PluginManager {
         } else {
             self.host.call_with_files(id, command, args, handed).await
         }
+    }
+
+    /// A frame made on install, update, turning on or at start can call before the reload that
+    /// loads its plugin is done (it detects Claude first): it waits for it.
+    async fn loading(&self, id: &str) {
+        if !lock(&self.loaded).contains_key(id) {
+            let mut reloads = self.reloads.subscribe();
+            let _ = tokio::time::timeout(LOAD_WAIT, reloads.wait_for(|n| *n == 0)).await;
+        }
+    }
+
+    /// A page's `ctx.codemie.call`.
+    pub async fn codemie(
+        &self,
+        id: &str,
+        op: &str,
+        args: Value,
+        on_screen: bool,
+    ) -> Result<codemie::Reply, codemie::Fail> {
+        self.loading(id).await;
+        codemie::request(&self.services, id, op, args, on_screen).await
     }
 
     /// Asks one reply-context source of `plugin` by `deadline` (`PluginCaller::ask_reply_source`).
@@ -1096,7 +1112,7 @@ impl FolderPicker for NativePicker {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ai::fake::FakeRunner;
     use crate::plugins::registry::Source;
@@ -1405,6 +1421,31 @@ mod tests {
         .await
         .expect("refused without waiting");
         assert_eq!(at_once.unwrap_err().code, ErrorCode::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_codemie_call_made_before_a_reload_loads_its_plugin_waits_for_it() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let uses = |part: &str| json!({"uses": {"codemie": {part: true}}});
+        s.install("harbor", "1.0.0", uses("chat"), PING, true);
+        s.install("plain", "1.0.0", json!({}), PING, true);
+        s.install("idle", "1.0.0", uses("chat"), PING, false);
+        let get = |id: &'static str| s.manager.codemie(id, "account.get", Value::Null, false);
+        let reload = s.manager.ask_reload();
+        let (harbor, plain, idle, ()) =
+            tokio::join!(get("harbor"), get("plain"), get("idle"), reload);
+        let codemie::Reply::Value(account) = harbor.unwrap() else {
+            panic!("asked instead of answering");
+        };
+        assert_eq!(account["state"], "out");
+        // The grant is checked once it is loaded.
+        assert_eq!(plain.unwrap_err().code, "permission");
+        assert_eq!(idle.unwrap_err().code, "not_found");
+        // With no reload under way, a plugin that isn't loaded is refused at once.
+        let at_once = tokio::time::timeout(Duration::from_millis(200), get("idle"))
+            .await
+            .expect("refused without waiting");
+        assert_eq!(at_once.unwrap_err().code, "not_found");
     }
 
     /// A synthetic plugin that uses most of `ctx` (store, settings, inbox, a widget, Claude,
