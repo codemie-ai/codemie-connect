@@ -1645,6 +1645,15 @@ export function withStageAdded(draft) {
   return { ...draft, track: { ...track, stages: [...track.stages, { id: `stage-${n}`, label: '', kind: 'waiting' }] } };
 }
 
+/** The draft with Track stage `index` swapped with the one `by` (-1 up, 1 down) away; unchanged at an end. */
+export function withStageMoved(draft, index, by) {
+  const stages = [...(draft.track?.stages || [])];
+  const to = index + by;
+  if (index < 0 || index >= stages.length || to < 0 || to >= stages.length) return draft;
+  [stages[index], stages[to]] = [stages[to], stages[index]];
+  return { ...draft, track: { ...draft.track, stages } };
+}
+
 /** The Track block's stages from the form (`auto-track-stage-<i>-*`), in order. */
 function trackFromForm(form) {
   const str = name => String(form.get(name) ?? '');
@@ -2895,7 +2904,7 @@ function trackHoursFields(h, error) {
     </div>`;
 }
 
-/** The Track step's body: stages, the stage each event moves an item to, and who is on our side. */
+/** The Track step's body: stages (with move and remove), the stage each event moves an item to, and who is on our side. */
 function trackStepBody(t, editor, error, mail = false, more = (key, inner) => inner) {
   const stageOptions = [['', 'First matching stage'], ...t.stages.map(s => [s.id, s.label.trim() || s.id])];
   const people = ourSideOptions(t, editor);
@@ -2906,6 +2915,8 @@ function trackStepBody(t, editor, error, mail = false, more = (key, inner) => in
         <input type="hidden" name="auto-track-stage-${i}-id" value="${e(s.id)}">
         ${textInput({ id: `auto-track-stage-${i}-label`, name: `auto-track-stage-${i}-label`, value: s.label, maxlength: 40, placeholder: 'Stage name', autocomplete: 'off', 'aria-label': `Stage ${i + 1} name`, ...invalid(`auto-track-stage-${i}-label`, error) })}
         ${select(STAGE_KINDS, s.kind, { name: `auto-track-stage-${i}-kind`, 'aria-label': `Stage ${i + 1} kind` })}
+        ${button('', { action: 'automation-stage-up', iconName: 'chevron-up', title: 'Move up', size: 'sm', disabled: i === 0, attrs: { 'data-index': i } })}
+        ${button('', { action: 'automation-stage-down', iconName: 'chevron-down', title: 'Move down', size: 'sm', disabled: i === t.stages.length - 1, attrs: { 'data-index': i } })}
         ${button('', { action: 'automation-remove-stage', iconName: 'trash', title: `Remove ${s.label.trim() ? `“${s.label.trim()}”` : 'this stage'}`, size: 'sm', attrs: { 'data-index': i } })}
       </div>${errorText(`auto-track-stage-${i}-label`, error)}`).join('')}</div>
       ${t.stages.length < TRACK_STAGES_MAX ? button('Add stage', { action: 'automation-add-stage', iconName: 'plus', size: 'sm' }) : ''}

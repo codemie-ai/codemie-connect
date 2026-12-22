@@ -1283,6 +1283,14 @@ test('track_step_actions_add_it_a_stage_and_take_it_away', async () => {
     'auto-track-stage-1-id': 'b', 'auto-track-stage-1-label': 'B', 'auto-track-stage-1-kind': 'done' });
   await h.ctl.handle('automation-add-stage', control({}, { closest: () => three }));
   assert.match(inputTag(three.body.innerHTML, 'auto-track-stage-2-id'), /value="stage-3"/);
+  // A stage moved down, then up: the ids travel with their rows (the fake form keeps A, B).
+  await h.ctl.handle('automation-stage-down', control({ index: '0' }, { closest: () => three }));
+  assert.match(inputTag(three.body.innerHTML, 'auto-track-stage-0-id'), /value="b"/);
+  assert.match(inputTag(three.body.innerHTML, 'auto-track-stage-1-id'), /value="a"/);
+  await h.ctl.handle('automation-stage-up', control({ index: '1' }, { closest: () => three }));
+  assert.match(inputTag(three.body.innerHTML, 'auto-track-stage-0-id'), /value="b"/);
+  await h.ctl.handle('automation-stage-up', control({ index: '0' }, { closest: () => three }));
+  assert.match(inputTag(three.body.innerHTML, 'auto-track-stage-0-id'), /value="a"/, 'the first stage stays first');
   await h.ctl.handle('automation-remove-stage', control({ index: '0' }, { closest: () => three }));
   assert.match(inputTag(three.body.innerHTML, 'auto-track-stage-0-id'), /value="b"/);
   assert.equal(inputTag(three.body.innerHTML, 'auto-track-stage-2-id'), '');

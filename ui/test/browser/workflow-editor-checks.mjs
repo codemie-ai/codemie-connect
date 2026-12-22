@@ -369,17 +369,43 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT, 
     return bad;
   }, panel);
 
-  await check('workflow-editor AC12: stage and section rows stay on one line', async () => {
-    const oneLine = async (id, step, rows) => {
-      await openIn(page, id);
-      await pick(step);
-      const tops = await page.$$eval(`${PANEL} #auto-step-${step} ${rows} .ws-auto-stage`, els => els.map(row => [...row.querySelectorAll('input:not([type=hidden]), select, button')].filter(c => c.offsetParent).map(c => { const r = c.getBoundingClientRect(); return Math.round(r.top + r.height / 2); })));
-      assert(tops.length >= 2, `${id}: rows found (${tops.length})`);
-      for (const row of tops) assert(row.length >= 3 && Math.max(...row) - Math.min(...row) <= 2, `${id} ${step}: a row wraps: ${row}`);
-      await closeIn(page);
-    };
-    await oneLine('budget-requests', 'track', '');
-    await oneLine('morning-briefing', 'briefing', '');
+  for (const theme of ['dark', 'light']) {
+    await check(`workflow-editor AC12 (${theme}): stage and section rows keep name, kind, move up, move down and delete on one line`, async () => {
+      const t = theme === 'dark' ? { page, errors } : await open({ theme, width: 1000, height: 560, hash: '#/automations' });
+      const p = t.page;
+      const oneLine = async (id, step) => {
+        await openIn(p, id);
+        await p.click(`${PANEL} .ws-auto-rail [role="option"][data-step="${step}"]`);
+        await p.waitForSelector(`${PANEL} #auto-step-${step}:not([hidden])`);
+        const tops = await p.$$eval(`${PANEL} #auto-step-${step} .ws-auto-stage`, els => els.map(row => [...row.querySelectorAll('input:not([type=hidden]), select, button')].filter(c => c.offsetParent).map(c => { const r = c.getBoundingClientRect(); return Math.round(r.top + r.height / 2); })));
+        assert(tops.length >= 2, `${id}: rows found (${tops.length})`);
+        for (const row of tops) assert(row.length >= 5 && Math.max(...row) - Math.min(...row) <= 2, `${id} ${step}: a row lacks a control or wraps: ${row}`);
+        await closeIn(p);
+      };
+      await oneLine('budget-requests', 'track');
+      await oneLine('morning-briefing', 'briefing');
+      assert(t.errors.length === 0, t.errors.join(' | '));
+      if (theme === 'light') await t.context.close().catch(() => {});
+    });
+  }
+
+  await check('workflow-editor AC12: a Track stage moves down and up through the draft', async () => {
+    await openIn(page, 'budget-requests');
+    await pick('track');
+    const names = () => page.$$eval(`${PANEL} #auto-step-track .ws-auto-stage input[name$="-label"]`, els => els.map(el => el.value));
+    const ids = () => page.$$eval(`${PANEL} #auto-step-track .ws-auto-stage input[name$="-id"]`, els => els.map(el => el.value));
+    const [n0, i0] = [await names(), await ids()];
+    assert(await page.locator(`${PANEL} #auto-step-track [data-action="automation-stage-up"][data-index="0"]`).isDisabled(), 'the first stage cannot move up');
+    assert(await page.locator(`${PANEL} #auto-step-track [data-action="automation-stage-down"][data-index="${n0.length - 1}"]`).isDisabled(), 'the last stage cannot move down');
+    await page.click(`${PANEL} #auto-step-track [data-action="automation-stage-down"][data-index="0"]`);
+    await page.waitForFunction(([sel, was]) => document.querySelector(`${sel} #auto-step-track input[name="auto-track-stage-0-label"]`)?.value !== was, [PANEL, n0[0]]);
+    assert(JSON.stringify(await names()) === JSON.stringify([n0[1], n0[0], ...n0.slice(2)]), `moved down: ${await names()}`);
+    assert(JSON.stringify(await ids()) === JSON.stringify([i0[1], i0[0], ...i0.slice(2)]), `ids move with the stage: ${await ids()}`);
+    assert(await selected() === 'track', 'Track stays selected');
+    await page.click(`${PANEL} #auto-step-track [data-action="automation-stage-up"][data-index="1"]`);
+    await page.waitForFunction(([sel, was]) => document.querySelector(`${sel} #auto-step-track input[name="auto-track-stage-0-label"]`)?.value === was, [PANEL, n0[0]]);
+    assert(JSON.stringify(await ids()) === JSON.stringify(i0), `moved back: ${await ids()}`);
+    await closeIn(page);
   });
 
   await check('workflow-editor AC18: the rail arrows, More options and the footer work from the keyboard with visible focus', async () => {

@@ -7,7 +7,7 @@ import {
   automations, automationEditor, draftFromAutomation, editorDraft, toAutomation, fieldForError, runLog, outputText,
   triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK,
   AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats, CHECKS_MAX,
-  newEditorState, templateDraft, withOutcomeAdded, withSectionAdded, withSectionMoved, runsClaude, summaryHtml, fieldShown, editorLayout, problemStep,
+  newEditorState, templateDraft, withOutcomeAdded, withSectionAdded, withSectionMoved, withStageMoved, runsClaude, summaryHtml, fieldShown, editorLayout, problemStep,
   stepTitle, selectedStep, automationEditorParts, placeProblems, coreProblem, editorFooterStatus, sendingSetting, fieldErrorHtml,
 } from '../workspace/view-automations.js';
 import { draftProblems } from '../workspace/automation-problems.js';
@@ -2532,6 +2532,32 @@ test('the sections editor adds, moves and removes sections, and the prompt is op
   assert.deepEqual(withSectionMoved(base, 0, -1).briefing.map(x => x.id), ['s0', 's1', 's3', 's4']);
   // A native error lands on the section's field.
   assert.equal(errorTarget({ code: 'validation', field: 'briefing.sections[1].title', message: 'x' }, base)?.field, 'auto-brief-1-title');
+});
+
+test('withStageMoved swaps a Track stage with its neighbour, and the rows offer move up and move down', () => {
+  const base = templateDraft([...WORKFLOW_TEMPLATES, ...TEMPLATES].find(t => t.id === 'budget-requests'));
+  const ids = base.track.stages.map(s => s.id);
+  assert.ok(ids.length >= 3);
+  const down = withStageMoved(base, 0, 1);
+  assert.deepEqual(down.track.stages.map(s => s.id), [ids[1], ids[0], ...ids.slice(2)]);
+  assert.deepEqual(withStageMoved(down, 1, -1).track.stages.map(s => s.id), ids);
+  // Out of range leaves the draft as it was.
+  assert.equal(withStageMoved(base, 0, -1), base);
+  assert.equal(withStageMoved(base, ids.length - 1, 1), base);
+  assert.equal(withStageMoved({ ...base, track: null }, 0, 1).track, null);
+  // The saved record changes only in stage order.
+  const before = toAutomation(base).track, after = toAutomation(down).track;
+  assert.deepEqual({ ...after, stages: null }, { ...before, stages: null });
+  assert.deepEqual(after.stages, [before.stages[1], before.stages[0], ...before.stages.slice(2)]);
+  // Each row: move up (off on the first), move down (off on the last), then delete.
+  const html = automationEditor(base, { zone: 'UTC', ai: {} });
+  const last = ids.length - 1;
+  assert.match(html, /<button [^>]*data-action="automation-stage-up"[^>]*disabled[^>]*data-index="0"|<button [^>]*data-action="automation-stage-up"[^>]*data-index="0"[^>]*disabled/);
+  assert.match(html, new RegExp(`<button [^>]*data-action="automation-stage-down"[^>]*data-index="${last}"[^>]*>`));
+  assert.equal((html.match(/data-action="automation-stage-up"/g) || []).length, ids.length);
+  assert.equal((html.match(/data-action="automation-stage-down"/g) || []).length, ids.length);
+  const row = html.slice(html.indexOf('name="auto-track-stage-1-id"'), html.indexOf('name="auto-track-stage-2-id"'));
+  assert.ok(row.indexOf('automation-stage-up') < row.indexOf('automation-stage-down') && row.indexOf('automation-stage-down') < row.indexOf('automation-remove-stage'), 'up, down, delete');
 });
 
 test('the four flow templates carry the spec blocks, from one JSON file', async () => {

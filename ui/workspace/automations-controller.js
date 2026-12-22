@@ -8,7 +8,7 @@
 import {
   draftFromAutomation, editorDraft, toAutomation, outputText, newAutomationDraft, duplicateDraft,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
-  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, withSectionAdded, withSectionMoved, automationList, triggerContext, PROMPT_MAX, channelRulePreviewAt,
+  conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, withStageMoved, withSectionAdded, withSectionMoved, automationList, triggerContext, PROMPT_MAX, channelRulePreviewAt,
   automationEditorParts, tracksOnly, editorLayout, selectedStep, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts, unresolvedId,
 } from './view-automations.js';
 import { draftProblems } from './automation-problems.js';
@@ -1565,10 +1565,14 @@ export function createAutomationsController({
         editorState.added.add(el.dataset.step);
         return refreshEditor(form);
       }
-      // The Track step: a stage added or removed, or the whole step taken away.
+      // The Track step: a stage added, moved or removed, or the whole step taken away.
       case 'automation-add-stage': {
         const form = el.closest('form');
         return form && refreshEditor(form, withStageAdded(editorDraft(formDataOf(form))));
+      }
+      case 'automation-stage-up': case 'automation-stage-down': {
+        const form = el.closest('form');
+        return form && refreshEditor(form, withStageMoved(editorDraft(formDataOf(form)), Number(el.dataset.index), action === 'automation-stage-up' ? -1 : 1));
       }
       case 'automation-remove-stage': {
         const form = el.closest('form');
