@@ -554,6 +554,19 @@ export function createAutomationsController({
         <span class="ws-spacer"></span>
         <button type="button" class="ws-btn ws-btn-secondary" data-modal-close>Cancel</button>
         <button type="submit" class="ws-btn ws-btn-primary" data-commit>${creating ? 'Create workflow' : 'Save workflow'}</button>`,
+      // Closing a changed draft, or one with Build or Help me write running, asks first. A save
+      // closes the panel itself, so it never asks.
+      beforeClose: () => {
+        const form = dialog.querySelector('form');
+        const current = form ? editorDraft(formDataOf(form)) : null;
+        if (!editorState.busy && (!current || JSON.stringify(current) === editorState.snapshot)) return true;
+        return new Promise(resolve => confirmModal({
+          title: 'Discard your changes?',
+          text: `Your changes to “${current?.name?.trim() || 'this workflow'}” aren’t saved.`,
+          confirm: 'Discard changes', variant: 'danger',
+          onConfirm: () => resolve(true), onClose: () => resolve(false),
+        }));
+      },
       onSubmit: async form => {
         // The pipeline is read-only, and a disabled fieldset submits nothing, while a Build or
         // Help run is in flight; refuse rather than save an empty form.
@@ -584,6 +597,8 @@ export function createAutomationsController({
         return undefined;
       },
     });
+    const form = dialog.querySelector('form');
+    if (form) editorState.snapshot = JSON.stringify(editorDraft(formDataOf(form)));
     // The SLA and draft-reply templates need their senders first.
     if (needsSenders(draft)) dialog.querySelector('#auto-senders')?.focus({ preventScroll: true });
     return dialog;

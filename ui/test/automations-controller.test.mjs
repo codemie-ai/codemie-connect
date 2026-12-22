@@ -1635,3 +1635,44 @@ test('a refused save selects the step that holds the field', async () => {
   assert.equal(await panel.onSubmit(fd), false);
   assert.equal(h.ctl.editor().selected, 'match');
 });
+
+// ---------------------------------------------------------------- the editor's discard guard (workflow-editor-ux task 6)
+
+/** Opens the editor over a panel whose form is `form`; returns the harness and the panel's options. */
+async function guardedEditor(form) {
+  const modal = { close: () => {}, querySelector: sel => (sel === 'form' ? form : null), classList: { add: () => {} } };
+  const h = hubHarness({ modal, request: async () => listChecksFixture() });
+  await h.ctl.handle('automation-new', control());
+  return { ...h, panel: h.calls.modals[0] };
+}
+
+test('discard_guard_closes_an_unchanged_editor_without_asking', async () => {
+  const form = editorForm({ 'auto-name': 'Budget requests' });
+  const { panel, calls } = await guardedEditor(form);
+  assert.equal(await panel.beforeClose(), true);
+  assert.equal(calls.confirms.length, 0);
+});
+
+test('discard_guard_asks_when_the_draft_changed_and_declining_keeps_the_editor', async () => {
+  const form = editorForm({ 'auto-name': 'Budget requests' });
+  const { panel, calls } = await guardedEditor(form);
+  form.set('auto-name', 'Budget requests, edited');
+  const closing = panel.beforeClose();
+  assert.equal(calls.confirms.length, 1, 'asks before closing');
+  assert.match(calls.confirms[0].text, /workflow|Budget requests, edited/);
+  calls.confirms[0].onClose();
+  assert.equal(await closing, false, 'declining keeps the editor open');
+  const again = panel.beforeClose();
+  await calls.confirms[1].onConfirm();
+  assert.equal(await again, true, 'confirming discards');
+});
+
+test('discard_guard_asks_while_build_or_help_is_running', async () => {
+  const form = editorForm({ 'auto-name': 'Budget requests' });
+  const { panel, calls, ctl } = await guardedEditor(form);
+  ctl.editor().busy = { kind: 'build', generation: 1 };
+  const closing = panel.beforeClose();
+  assert.equal(calls.confirms.length, 1);
+  calls.confirms[0].onClose();
+  assert.equal(await closing, false);
+});

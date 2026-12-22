@@ -15,9 +15,14 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT }
   const shot = name => page.screenshot({ path: join(OUT, `workflow-editor-${name}.png`) });
   const pause = () => page.waitForTimeout(150);
 
+  const ASK = '.ws-modal[open]:not(.ws-auto-panel)';
+
   /** Opens the editor on a Workflows template (`id`) or on a new workflow (no id). A click that
    *  lands while the hub redraws (its catch-up loading) is lost, so it is tried again. */
   const openEditor = async id => {
+    // The runner's Escape between checks only keeps a changed draft (it asks); discard what is left.
+    if (await page.locator(ASK).count()) await page.click(`${ASK} [type="submit"]`);
+    await page.waitForSelector(PANEL, { state: 'detached', timeout: 1000 }).catch(() => {});
     await page.waitForSelector('.ws-page-automations .ws-automations');
     await page.click('[data-action="dock-tab"][data-tab="auto-list"]');
     await page.waitForSelector('.ws-auto2-template');
@@ -33,8 +38,11 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT }
     }
     await pause();
   };
+  // A changed draft asks before Cancel closes it; these checks are done with the draft, so discard.
   const closeEditor = async () => {
     await page.click(`${PANEL} .ws-auto-footer [data-modal-close]`);
+    await page.waitForSelector(`${ASK}, :not(:has(${PANEL}))`, { timeout: 1000 }).catch(() => {});
+    if (await page.locator(ASK).count()) await page.click(`${ASK} [type="submit"]`);
     await page.waitForSelector(PANEL, { state: 'detached' });
   };
   const selected = () => page.getAttribute(`${PANEL} .ws-auto-rail [aria-selected="true"]`, 'data-step');
@@ -183,6 +191,30 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT }
     assert(await selected() === 'do', `Stop briefing selects the nearest step: ${await selected()}`);
     await closeEditor();
   });
+
+  /** S4: `way` closes an unchanged editor at once; with a changed draft it asks, Keep editing leaves
+   *  the editor open with its edit, and Discard changes closes it. */
+  const guardCheck = (name, way) => check(`workflow-editor S4: ${name} asks before closing a changed draft and closes an unchanged one at once`, async () => {
+    await openEditor();
+    await way();
+    await page.waitForSelector(PANEL, { state: 'detached' });
+    await openEditor();
+    await page.fill(`${PANEL} #auto-name`, 'Changed name');
+    await way();
+    await page.waitForSelector(`${ASK} [type="submit"]`);
+    assert(/Discard your changes\?/.test(await page.textContent(ASK)), 'the confirm words the question');
+    assert(await page.locator(PANEL).count() === 1, 'the editor stays under the question');
+    await page.click(`${ASK} [data-modal-close]`);
+    await page.waitForSelector(ASK, { state: 'detached' });
+    assert(await page.inputValue(`${PANEL} #auto-name`) === 'Changed name', 'Keep editing leaves the edit');
+    await way();
+    await page.click(`${ASK} [type="submit"]`);
+    await page.waitForSelector(PANEL, { state: 'detached' });
+  });
+  await guardCheck('Cancel', () => page.click(`${PANEL} .ws-auto-footer [data-modal-close]`));
+  await guardCheck('Close', () => page.click(`${PANEL} .ws-auto-head [data-modal-close]`));
+  await guardCheck('Escape', () => page.keyboard.press('Escape'));
+  await guardCheck('backdrop', () => page.mouse.click(2, 2));
 
   await check('workflow-editor: no page errors', async () => assert(errors.length === 0, errors.join(' | ')));
   await context.close().catch(() => {});
