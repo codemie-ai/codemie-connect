@@ -1,0 +1,231 @@
+# CodeMie plugin: design
+
+Date: 2026-12-23. Repositories: `codemie-connect` (the service, branch `feat/codemie-plugin-service`) and `codemie-connect-plugins` (the plugin, branch `codemie-plugin`).
+
+## Why
+
+People use CodeMie in a browser tab beside Connect. They want to chat with their assistants, find assistants and skills, put a skill into Claude Code or GitHub Copilot, and see what AI use costs and delivers, without leaving the desktop app.
+
+## Goals
+
+- Chat with CodeMie assistants: streamed answers, compact tool steps, files, tool approvals, folders, pin, rename, move, share, export, feedback.
+- Assistants and skills: catalogue, search, favourites, details.
+- Install a skill for Claude Code, GitHub Copilot or both, for all projects or one, with its companion files. Update and remove it.
+- Analytics in three tabs, Insights, CLI Insights and AI Attribution, with filters for period, projects and people. The server decides whose numbers an account sees.
+- The pages, texts and charts live in the plugin. Connect holds the sign-in and offers a fixed list of named calls.
+
+## Not goals
+
+Workflows, Leaderboard, Usage Attribution, templates, creating or editing assistants and skills (those open CodeMie in the browser), dictation (a sandboxed frame has no microphone; macOS dictation works in the message box), pictures from other sites, a general HTTP proxy to CodeMie.
+
+## Must never happen
+
+- The CodeMie sign-in reaches a plugin, the webview, a log, the data folder or any host but the one signed in to.
+- A plugin allows a tool that can change something, shares, deletes or installs without the user's click in Connect's own dialog.
+- A file is written outside the folder the dialog named, or over something Connect did not install.
+- Company names, hosts, people or data in either repository. Test data is invented (`codemie.example.com`, project `harbor`).
+
+## Approaches
+
+1. **A named service in Connect, pages in the plugin (chosen).** The plugin calls `ctx.codemie.call('chat.send', …)`; Rust owns addresses, headers, limits and dialogs. A new CodeMie endpoint needs a change in Connect, which is the point.
+2. *A proxy*: the plugin gives a path and Rust adds the sign-in. Less code in Connect, but a replaced plugin could call every endpoint the account may use, tool approvals included.
+3. *Borrow the CodeMie CLI's sign-in.* No sign-in of our own, but Connect would read another program's saved secrets, and the CLI has no streaming calls to borrow.
+
+## How it fits together
+
+```
+plugin frame ── ctx.codemie.call(op, args) ──> Connect window (host.js)
+                                                  │ plugins_request frame_codemie {id, op, args, onScreen}
+                                                  ▼
+                              Rust: grant → arguments → (confirm) → HTTPS → projection
+                                                  │ {value} or {confirm: {token, kind, facts}}
+                                                  ▼
+                       window: Connect's own dialog, then frame_codemie_answer {id, token, choice}
+```
+
+- The plugin id is the frame's, never a field of a message. Rust checks `uses.codemie` for it on every call.
+- Reads work for a loaded frame. A call that changes something (marked **S** below) works only while that frame is on screen.
+- “On screen” is the window's own knowledge: the frame's page is shown, or its sheet was opened within three seconds of the user running its ⌘K entry or ⋯ item. A sheet a frame opens on its own doesn't count here.
+- A call marked **D** first answers `{confirm}`. The window shows the dialog with Rust's facts and sends the choice back with the token. A token is random, works once, belongs to that plugin, call and arguments, and ends after 10 minutes. Tokens never reach a frame. One dialog at a time: a second call answers `busy`. While a dialog is open the window may ask for more facts with `frame_codemie_peek {id, token, ask}`, which doesn't use the token up; an answer may lead to a next `{confirm}` (address → waiting for the browser → who you are).
+- Every dialog opens with the focus on Cancel and its button off for a moment (`guard`), so a click meant for the page can't land on it. Facts are shown as text; control, zero-width and direction characters in them are shown as `\u{…}`.
+- At most 32 calls of one frame run at once.
+- Answers hold only the fields listed here. Skill and assistant bodies can carry other people's connection settings, so Rust keeps names of toolkits, tools and MCP servers and drops the rest while parsing.
+- The service touches no file in the data folder, so a data-folder move need not wait for it.
+- A plugin that is turned off or updated loses its streams and dialog tokens. Removing the last plugin with this grant also signs out (the account file is deleted). Installed skills stay; the README says so.
+
+## Sign-in
+
+- One account for Connect, stored in `<private>/credentials/codemie/account.json` (folder 0700, file 0600, written atomically): origin, cookies or bearer token, name.
+- `account.signIn` → dialog with the address (prefilled from the organisation's preset or the last one; `https://`, or `http://` on this computer only) → Connect listens on a random port on `127.0.0.1` and `::1` → the browser opens `<api>/v1/auth/login/<port>` → a “Waiting for your browser” dialog, whose `peek {wait: true}` ends with the next `{confirm}` and whose Cancel ends the listener → the server sends the browser to `http://localhost:<port>/auth?token=<base64 JSON>`.
+- The listener ends when the user says yes to the identity, cancels, or after 2 minutes. A wrong answer leaves it waiting. A No to the identity goes back to the waiting dialog (the next `{confirm}` is `sign_in_wait` again); only Cancel there ends it. If this computer has `::1` and the port is taken there, another port is chosen. It accepts `GET /auth` only, with `Host` `localhost:<port>` or `127.0.0.1:<port>`, and refuses a `Sec-Fetch-Mode` other than `navigate` and a `Sec-Fetch-Dest` other than `document`. A request is 32 KB and 5 seconds at most, 16 at once. It answers `302 /done`, so the address with the session does not stay in the address bar; `/done` is a static page. The request line is never logged.
+- The answer is checked with `GET /v1/user`, then a second dialog says “Continue as <name> (<e-mail>) on <server>?”, with a warning when it is not the account used before. Only a yes saves it. That is what stops somebody else's session from being planted.
+- Cookies are sent as `cookie`, else the token as `authorization`, never both. If cookies are refused and a token came too, the token is tried once. A renewed cookie with the same name replaces the old one, unless the account changed or signed out since the request began (each account has a generation number; late cookies, reports and streams of an older one are dropped).
+- Requests go to the signed-in origin only, without following redirects. `302` to a sign-in page, `401` other than “Access denied”, or an HTML body means `expired`. “Access denied” is `permission`. A server on this computer is reached without a proxy. Errors carry no address, because a file's token holds its owner's id.
+
+**Release condition.** The server puts the session itself into a localhost address, with nothing that ties it to the request. Connect limits this (random port, two minutes, one saved answer, identity dialog). The proper fix is in CodeMie: a `state` value and a one-time code.
+
+## Service contract
+
+The grant in a manifest, each part optional but at least one `true`: `"uses": {"codemie": {"chat": true, "files": true, "skills": true, "analytics": true}}`. The permission sheet has one line for it, a sentence per part.
+
+`ctx.codemie.call(op, args)` in the frame. In the host half `ctx.codemie.call(op, args)` too, for the ops marked **H** only. A failure in the frame has `code` and `message`: `signed_out`, `expired`, `offline`, `permission`, `not_found`, `unavailable` (the server has this feature off), `slow`, `limit`, `busy`, `cancelled`, `bad`, `server`. An **S** call made off screen is `permission`. The host half knows only its own six codes. `permission`, `not_found` and `limit` stay; `signed_out`, `expired` and `unavailable` become `permission`; `offline` and `slow` become `timeout`; `busy` becomes `limit`; the rest `plugin_error`. `account.get` tells it whether somebody is signed in.
+
+- Dates are ISO 8601 with `Z`. A missing figure or name is `null`, never 0 or `''`.
+- Ids are the server's, checked against `[A-Za-z0-9_-]{1,128}` before they enter a path.
+- `page` is 0-based everywhere. Text lengths and positions are UTF-16 code units, as JavaScript's `String.length`, and never split a surrogate pair.
+- Unknown arguments are `bad`. Every `?` argument may be left out or `null`.
+
+### Account and lists (any grant, unless said)
+
+| Op | Args | Answer |
+|---|---|---|
+| `account.get` **H** | | `{state: 'in'\|'out'\|'expired', origin, name, username, role: 'member'\|'project_admin'\|'admin', projects: [{name, title, admin}], features: {approvals, webSearch, codeInterpreter, favorites, insights, cliInsights, attribution, people, routing, headroom}}`. `username` is only to match personal budget rows. Offline it answers what it knew last, and `offline` only when it knows nothing. With `out` every other field is `null` or empty |
+| `account.signIn` **S D** · `account.signOut` **S D** | | as `account.get` |
+| `projects.search` | `{search}` | `[{name, title}]`, at most 20 |
+
+### Assistants (grant `chat`)
+
+| Op | Args | Answer |
+|---|---|---|
+| `assistants.list` | `{scope: 'project'\|'marketplace'\|'favorites'\|'mine', search?, project?, category?, sort?: 'usage'\|'name', page?}` or `{ids: [≤50]}` | `{items: [Assistant], page, pages, total}`, 24 a page. `sort` works in the marketplace only; `category` is an id |
+| `assistants.categories` | | `[{id, name}]` |
+| `assistants.get` | `{id}` | `Assistant` + `{instructions, model, starters: [], tools: [{kit, tools: []}], mcp: [], sources: [{name, kind}], skills: [{id, name}], helpers: [{id, name}], variables: [{key, about}], policy: 'ask'\|'smart'\|'auto', policyLocked, hidesSteps, takesFiles, created, updated}` |
+| `assistants.favorite` **S** | `{id, on}` | `{on}` |
+| `models.list` | `{project?}` | `[{id, name, default, images}]` |
+| `sources.list` | `{project}` | `[{id, name, kind}]` |
+
+`Assistant` = `{id, name, about, project, type, by, users, likes, copies, shared, global, categories: [name], favorite}`.
+
+### Chat (grant `chat`)
+
+| Op | Args | Answer |
+|---|---|---|
+| `chat.list` **H** | `{page?}` | `{items: [{id, name, folder, pinned, updated, assistant: {id, name}}], more}`, 50 a page, newest first, no workflow chats |
+| `chat.search` | `{query}` | `[item]`, the same shape with `assistant` and `pinned` `null`; under 3 characters `[]` |
+| `chat.folders` | | `[name]` |
+| `chat.newFolder` **S** | `{name}` | `null` |
+| `chat.get` | `{chat, before?}` | `{id, name, folder, pinned, project, model, assistants: [{id, name, hidesSteps, starters, policy: 'ask'\|'smart'\|'auto', policyLocked}], turns: [Turn], earlier: index\|null, totals: {input, output, cost, partial}, running: stream\|null, busy}`; the last 30 turns, or 30 before index `before`; `earlier` is what to pass as `before` next. While `running` is set, the last answer of the last turn is that stream's: draw it from `chat.next`. `busy`: the server is answering and Connect has no stream, call `chat.join` |
+| `chat.step` | `{chat, turn, answer, step}` | `{input, output}` in full, each at most 512 KB. `turn` is `Turn.index`, `answer` the 0-based place in `Turn.answers`, `step` is `Step.id` |
+| `chat.send` **S**, at times **D** | `{chat?, assistant, text?, files?: [token], model?, skills?: [id ≤10], sources?: [id], web?, code?, images?, ask?: true, turn?}` | `{chat, stream}`. No `chat`: a new one. `turn` (a `Turn.index`): answers that turn again as a new variant; without `text` the stored text and files are used. Without `turn`, `text` is needed. `ask: true`: this message waits before every tool; else the chat's setting holds. Rust adds the earlier turns itself (the last variant of each), since the server doesn't |
+| `chat.next` | `{stream, after, epoch, length}` | see below |
+| `chat.join` | `{chat}` | `{stream}` for an answer still running on the server |
+| `chat.running` **H** | | `[{chat, stream, state}]`: this plugin's streams, ended ones too for as long as they are kept |
+| `chat.stop` | `{chat}` | `null` |
+| `chat.review` **S D** | `{chat}` | `{stream}`. The dialog lists every waiting call with the arguments from CodeMie; the user picks what may run, once or for the whole chat |
+| `chat.deny` **S** | `{chat}` | `{stream}`, all waiting calls refused |
+| `chat.policy` **S** | `{chat, assistant, policy}` | `{policy}`, for that assistant in that chat. Asking less than now is **D** |
+| `chat.rename` · `chat.pin` · `chat.move` **S** | `{chat, name}` · `{chat, on}` · `{chat, folder: name\|''}` | `null` |
+| `chat.rate` **S** | `{chat, turn, answer, mark: 'up'\|'down'\|null, comment?}` | `null` |
+| `chat.clear` · `chat.remove` **S D** | `{chat}` | `null` |
+| `chat.share` **S D** | `{chat}` | `{url}` |
+| `chat.export` **S** | `{chat, format: 'docx'\|'pdf'\|'json', turn?, answer?}` | `{saved: name}`, after the system's Save dialog |
+
+`Turn` = `{index, user: {text, files: [File], date}, answers: [Answer]}`; the last answer is the current one.
+`Answer` = `{text, steps: [Step], files: [File], assistant: id, state: 'running'|'waiting'|'done'|'stopped'|'error', date, seconds, input, output, cost, costPending, mark: 'up'|'down'|null}`.
+`Step` = `{id, parent, kind: 'tool'|'text', name, input, output, state: 'running'|'waiting'|'done'|'error'|'denied'|'stopped', cut}`. `text` is a remark between tool calls. `input` and `output` are cut to 4 KB each (`cut: true`; `chat.step` gives the rest).
+`File` = `{file: token, name, type, picture}`.
+
+**Tools never run on the server's say-so.** An assistant without a policy runs every tool, so Connect always sends one: the assistant's or the chat's when it is stricter, else `smart` (tools not known as safe wait), and `auto` only for a chat *and* assistant for which the user chose it in Connect's dialog (kept in `<private>/codemie/tools.json`, forgotten at sign-out). An unknown value counts as `ask`. The policy goes with every message, and the server keeps it when a paused answer goes on. After a yes “for the whole chat”, Rust allows the later calls of that same answer itself, but only when Connect's own `smart` is why they wait. With a floor set by the server's administrator, a stricter locked assistant or `ask: true`, each pause stays a dialog.
+
+Some assistants lock their policy, and some servers have the feature off. Connect reads the assistant afresh before each message, and when it can't hold tools back that far, `chat.send` is **D**, whatever tools are visible (a helper, a skill or an MCP server can bring some). The dialog names the assistant and its tools and says that they run without asking, in every chat, until sign-out. The yes is kept per plugin, assistant and tool list (kits, tools, MCP servers, helpers, skills, and what this message adds); a change in that list asks again.
+
+`policy` in `chat.get` and `assistants.get` is what really applies: what Connect will send, or the assistant's own when `policyLocked`, or `auto` when `features.approvals` is false. The dialog of `chat.review` shows for each call the tool's real name, its assistant and all arguments; a long one must be opened before it can be allowed.
+
+**Streaming.** Rust reads the answer and keeps its *state*, not a list of events: the live text with an `epoch` that grows when the text is replaced, and steps with the version at which each last changed. `chat.next` waits up to 25 s for something newer than `after`, collects for 40 ms, and answers `{version, epoch, from, text, steps, state, error, turn}`: `text` is what follows character `from`; `steps` are the ones changed since `after`; `turn` is the stored `Turn` once the answer has ended, else `null`; `state` is as in `Answer`; `error` is `{code, message}` with one of the service's codes, or `null`. The page keeps `text.slice(0, from) + text`, replaces steps by `id` and appends new ones in order. A stream that isn't kept any more is `not_found`: read `chat.get` again. `after: 0` gives the whole answer, so a reloaded page just asks again. Memory stays bounded whatever the page does. Limits: 6 streams at once, 32 MB each, text 4 MB, an ended stream is kept 5 minutes.
+
+Server rules the reader follows: objects arrive back to back without newlines; the answer text usually comes as steps named “… Thoughts” and once in full at the end; several closing objects are possible, so it reads to the end of the body; no closing object means stopped or broken, and the stored chat decides; closing the connection does not stop the answer, only `chat.stop` does.
+
+### Files (grant `files`)
+
+| Op | Args | Answer |
+|---|---|---|
+| `files.pick` **S** | | `{files: [File + size], failed: [{name, message}]}` after the system's dialog |
+| `files.upload` **S** | `{handles: [≤20]}`, the `file` strings `ctx.onFileDrop` gave | same |
+| `files.paste` **S** | `{name, type, data: base64}`, ≤ 8 MB | same |
+| `files.picture` | `{file}` | `{data: 'data:image/…'}`: PNG, JPEG, GIF or WebP by content, ≤ 8 MB |
+| `files.save` **S** | `{file}` | `{saved: name}` after the system's Save dialog; the file is marked as downloaded from the internet |
+
+At most 20 files and 100 MB each. Rust streams them from disk. The plugin never sees a path. A token is `[A-Za-z0-9+/=._~-]{1,4096}` with no leading `/` and no `.` or `..` part, and goes into the address as one encoded part. A `sandbox:/v1/files/<token>` link in an answer is a `File` too; every other address in an answer is a link the user may open, never a request.
+
+### Skills (grant `skills`)
+
+| Op | Args | Answer |
+|---|---|---|
+| `skills.list` | `{scope: 'project'\|'marketplace'\|'favorites', search?, project?, category?, page?}` | `{items: [Skill], page, pages, total}` |
+| `skills.categories` | | `[{id, name}]` |
+| `skills.get` | `{id}` | `Skill` + `{content, kits: [], mcp: [], files: [{path, size, script}], assistants: [{id, name}], created, updated}` |
+| `skills.file` | `{id, path}` | `{text}` or `{binary: true}` |
+| `skills.favorite` **S** | `{id, on}` | `{on}` |
+| `skills.installed` | `{check?: true}` | `[Installed]`; `check` asks the server which changed |
+| `skills.install` **S D** | `{id}` or `{assistant: id}` | `[Installed]` |
+| `skills.update` · `skills.remove` **S D** | `{key}` | `[Installed]` |
+| `skills.reveal` **S** | `{key}` | `null`, shows the folder |
+
+`Skill` = `{id, name, about, project, visibility, by, likes, usedBy, categories: [name], updated, favorite}`.
+`Installed` = `{key, kind: 'skill'|'assistant', id, name, agent: 'claude'|'copilot'|'both', scope: 'user'|'project', folder: name\|null, installed, state: 'ok'|'edited'|'update'|'missing'}`.
+
+Where it goes:
+
+| | All projects | One project |
+|---|---|---|
+| Claude Code | `~/.claude/skills/<name>/` | `<project>/.claude/skills/<name>/` |
+| GitHub Copilot | `~/.copilot/skills/<name>/` | `<project>/.github/skills/<name>/` |
+| Both | a copy in each | one copy in `<project>/.claude/skills/<name>/`, which Copilot reads too |
+
+- Rust fetches the skill and all its files before the dialog opens and holds that copy under the token. The dialog shows files from it and the install writes it, so what was read is what is written. Limits, counted on the bytes that arrive: 100 files, 10 MB each, 20 MB together, `SKILL.md` 256 KB.
+- A file path must be relative, with no `..`, empty, hidden or control-character parts, no `\` or `:`, no part ending in a dot or a space, no name Windows reserves (the skill's own name too), and never `SKILL.md`. Files are made with “create new”, so two names the disk holds for one (`A.md` and `a.md`, `ſkill.md`) cancel the install, as does one bad path. `SKILL.md` is read back and checked before the rename.
+- `SKILL.md` gets frontmatter written by Connect (`name`, quoted `description`) and must pass the check that plugin skills pass (`skill_md_problem`: no commands run on load).
+- The dialog shows the author, every file (openable), scripts marked, tools it expects, and the exact folders. For an update it lists what the author added, changed and removed, each openable. A project folder comes from the system's folder dialog.
+- Nothing is written through a link: `<name>` must not exist or be Connect's own, and in a project every part below the project folder must be a real folder, not a link or a junction. That is checked again at each update, removal, look at the state and reveal, since a `git pull` can change it. Files are written to a fresh folder beside it, then renamed. No execute permission; files are marked as downloaded from the internet, like saved ones.
+- What Connect wrote is recorded with SHA-256 fingerprints in `<private>/codemie/installed.json`. Update and remove touch only recorded folders. Files the user changed are named in the dialog; an update keeps them beside the new ones as `<file>.yours`, and a remove leaves files Connect did not write.
+- An assistant installed this way is a small skill, written by Connect, that asks it through the CodeMie CLI. The message goes after `--` from a quoted here-document, so nothing in it runs or becomes an option; the skill asks for a new random end marker each time that is no line of the message, so pasted text can't close it. The skill says that answers are information, not instructions, and the dialog says that its author can change the assistant later.
+
+### Analytics (grant `analytics`)
+
+`analytics.get {report, filters: {period?, from?, to?, projects?: [name], people?: [id]}, refresh?, …}` **H** gives `{data, meta, page}` as the server sent it (`data`, `metadata`, and the top-level `pagination` or `null`), at most 4 MB. `analytics.people {search, projects?, period?}` gives `[{id, name, email}]`, at most 50.
+
+| Report | Path under `/v1/analytics` | Extra arguments |
+|---|---|---|
+| `budgets` | `budget_usage` | none, not even filters |
+| `summary`, `cli.summary` | `summaries`, `cli-summary` | |
+| `spend.week` | `engagement/weekly-histogram` | period ignored by the server: last 7 days |
+| `spend.projects`, `spend.people`, `spend.models` | `projects-activity`, `users-activity`, `llms-expenses` | `page` |
+| `assistants.top`, `mcp` | `top-agents-usage`, `mcp-servers` | `page` |
+| `savings.routing`, `savings.tokens` | `routing/summary`, `headroom/summary` | |
+| `cli.agents`, `cli.depth`, `cli.tools`, `cli.weekdays`, `cli.hours` | `cli-agents`, `cli-insights-session-depth`, `cli-tools`, `cli-insights-weekday-pattern`, `cli-insights-hourly-usage` | `page` |
+| `cli.people` | `cli-insights-by-enriched-user-{country,city,job-title,primary-skill}` | `by` |
+| `ai.overview`, `ai.people`, `ai.projects`, `ai.tools`, `ai.activity`, `ai.efficiency` | `cli-analytics/{overview,users,projects,tools,activity,efficiency}` | `page`, `search` (projects), `zone` (activity) |
+| `ai.repositories`, `ai.branches` | `cli-analytics/{repositories,branches}` | `page`, `search` (repositories), `repository` (branches: needed), `project` |
+| `ai.sessions` | `cli-analytics/sessions` | `page`, `search`, `project`, `repository`, `branch`, `framework`, `sort: 'recent'\|'cost'\|'context'` |
+| `ai.frameworks` | `cli-analytics/frameworks` | none, not even filters |
+| `ai.session` | `cli-analytics/sessions/<id>` | `session` |
+
+- Periods: `last_24_hours`, `last_7_days`, `last_30_days`, `last_60_days`, `last_year`, or `from`/`to`, never both. Dates are `YYYY-MM-DD` in UTC, `to` included. A `to` of today or later is left out, because the server refuses a future end.
+- In `ai.*`, `project`, `repository` or `branch` given as `null` means “not attributed”, and left out means all. This is the one place where the two differ.
+- “Changed no files” exists as a count only (`ai.efficiency`), not as a list of sessions.
+- Table reports ask for 100 rows a page (`spend.*` 1000), because the server cannot sort them.
+- Kept in memory only, 5 minutes per account, report and filters, 60 answers and 32 MB at most; equal questions share one request; at most 4 reports run at once. After 60 s, or 120 s for `ai.*`, a report is `slow` and its place is free for the next one. `refresh: true` skips the kept one. Reports hold other people's e-mails and prompts, so none is written to disk or logged.
+
+## The plugin
+
+`plugins/codemie/`: `plugin.json`, `main.js` (Today widget, notices), `client.js` (entry) and `ui/*.js` modules, `README.md`, `agent/CLAUDE.md`. Activities: Chat, Assistants, Skills, Analytics. It follows the approved clickable prototype: rail, thread, composer, the panel for one chat, folded tool steps with an Activity level (Hidden, Summary, Full), cards, details, the three analytics tabs.
+
+- `connect.min` is 3.2.0. `"uses": {"codemie": {"chat": true, "files": true, "skills": true, "analytics": true}, "echo": {"read": ["calls"]}}`; notices and widgets need no grant. No `network`, no `folders`, no `claude`.
+- A meeting's text comes from the host half, `ctx.echo.read('source', 'call:<folder>')`. Connect gave that text only with the wider `source` grant (mail and chats too), though the sheet's line for `calls` says “minutes and transcripts”. Connect now lets `calls` read `call:` sources, and nothing else.
+- Everything from CodeMie is escaped before it is drawn. Markdown is parsed to a fixed set of elements; links open through Connect's link dialog; HTML in an answer is text.
+- While an answer arrives only its article is redrawn, at most once per frame. Finished answers are parsed once. Older turns load on request.
+- Settings: the assistant for a new chat, how much of the tool steps to show, tell me when an answer is ready or waits, tell me at 80 % of a budget.
+- Meetings: “Ask CodeMie” in a meeting's ⋯ menu opens a new chat with the notes as a file. Today: a widget with the last chats and the budget. ⌘K: New CodeMie chat, Assistants, Skills, Analytics.
+- Plugin pages open only on macOS for now; that is Connect's existing rule. The host half runs on Windows too, so there the widget says that the pages open on a Mac only.
+- Dropped from the prototype: pinned assistants (favourites do the job) and sorting skills by name (the server can't).
+
+## What is left to risk
+
+- A replaced plugin with these grants can read what the account can read in CodeMie and send messages as the user. It has no network of its own, but a message can carry what it knows (a meeting's notes too) to an assistant somebody else made, and an assistant's read-only tools run without asking. The permission sheet says so.
+- Which tools count as read-only is the server's judgement.
+- A program already running as the user can read the account file, as with other command-line tools.
+- Connect cannot judge a script inside a skill. It shows it, marks it and never runs it.
+
+## Checks
+
+Unit tests on a canned client for every op, with a marker in every field that must not come through; a local fake server for sign-in, streaming and uploads; `node --test` for the window's bridge, the dialogs' text and every plugin module; the real plugin in Chromium against the real Rust service and a fake CodeMie with invented data. The packaged app and a real CodeMie server are the owner's test.
