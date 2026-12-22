@@ -1830,10 +1830,13 @@ function patternsFromForm(form) {
   const out = [];
   for (let i = 0; form.has(`auto-pattern-${i}-field`); i++) {
     const field = String(form.get(`auto-pattern-${i}-field`));
-    out.push({
+    const row = {
       field: PATTERN_FIELDS.some(([v]) => v === field) ? field : 'subject',
       pattern: String(form.get(`auto-pattern-${i}-text`) ?? ''), negate: form.has(`auto-pattern-${i}-negate`),
-    });
+    };
+    // The blank row the form offers for the next filter is no filter: kept, every redraw would add
+    // one more and an untouched draft would read as changed.
+    if (row.pattern || row.negate || row.field !== 'subject') out.push(row);
   }
   return out;
 }
@@ -2368,7 +2371,8 @@ const invalid = (id, errorAt) => (marksAt(id, errorAt).length ? { 'aria-invalid'
 export function fieldErrorHtml(id, marks) {
   if (!marks.length) return '';
   const required = marks.some(m => m.source !== 'core') ? ' <span class="ws-field-required">Required</span>' : '';
-  return `<p class="ws-field-error" id="${id}-error" data-error-for="${id}" role="alert">${marks.map(m => e(m.message)).join(' ')}${required}</p>`;
+  // No alert of its own: the field names it (aria-describedby), and the footer's count is the live region.
+  return `<p class="ws-field-error" id="${id}-error" data-error-for="${id}">${marks.map(m => e(m.message)).join(' ')}${required}</p>`;
 }
 const errorText = (id, errorAt) => fieldErrorHtml(id, marksAt(id, errorAt));
 function errorField(label, control, hint, id, errorAt) {
@@ -2842,7 +2846,7 @@ const ADDABLE_STEPS = [
 ];
 
 /** The editor id an `unresolved` item from Build points at: a field, an outcome's part or a step card. */
-function unresolvedId(u) {
+export function unresolvedId(u) {
   if (u?.field === 'outcomes') return u.index == null ? 'auto-step-outcomes' : `auto-outcome-${u.index}${u.part ? `-${u.part}` : ''}`;
   if (u?.field === 'read') return 'auto-step-read';
   return FIELD_IDS[u?.field] || `auto-${u?.field}`;
@@ -3042,8 +3046,8 @@ const WHEN_TITLES = {
   critical: 'a critical item arrives', meeting_soon: 'a meeting is about to start', meeting_ended: 'a meeting ends',
   meeting_transcript_ready: 'a meeting’s transcript is ready', message_flagged: 'a message is flagged', task_overdue: 'a task becomes overdue',
 };
-/** A summary as the middle of a sentence: "Weekdays at 09:00" → "weekdays at 09:00" (not "Outlook", "IBAN" or a name). */
-const midWord = text => (/^[A-Z][a-z ]/.test(text) && !/^(Outlook|Teams|Claude|Knowledge)\b/.test(text) ? text[0].toLowerCase() + text.slice(1) : text);
+/** A summary as the middle of a sentence: "Weekdays at 09:00" → "weekdays at 09:00" (not "Outlook", "IBAN", a weekday or a name). */
+const midWord = text => (/^[A-Z][a-z ]/.test(text) && !/^(Outlook|Teams|Claude|Knowledge)\b|^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/.test(text) ? text[0].toLowerCase() + text.slice(1) : text);
 /** A " · " summary as the middle of a sentence, each part lower-cased the same way. */
 const midSentence = text => text.split(' · ').map(midWord).join(' · ');
 /** A list with its unnamed items as a trailing placeholder: `{text, placeholder}`. */
@@ -3424,20 +3428,21 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
   const selected = selectedStep(editor, layout);
   const titleCtx = { checks, checkSets, track };
   const titles = Object.fromEntries(layout.map(({ key }) => [key, stepTitleHtml(key, draft, titleCtx)]));
-  // A step with a field Build couldn't fill carries the amber mark in the rail (AC19).
-  const unresolvedSteps = new Set((editor?.unresolved || []).map(u => {
-    const id = unresolvedId(u);
-    return id.startsWith('auto-step-') ? id.slice(10) : problemStep({ target: id, field: u?.field }, layout);
-  }));
+  const unresolvedSteps = unresolvedStepsOf(editor, layout);
   const marks = marksOf(error);
+  // One Tab stop (the selected option); Up and Down move between the rest.
   const option = (key, num, title) => `<button ${attrsOf({
     type: 'button', class: 'ws-auto-rail-item', role: 'option', id: `auto-rail-${key}`, 'aria-selected': String(key === selected),
-    'data-action': 'automation-select-step', 'data-step': key, 'data-unresolved': unresolvedSteps.has(key) ? 'true' : undefined,
+    'data-action': 'automation-select-step', 'data-step': key, 'data-unresolved': unresolvedSteps.has(key) ? 'true' : undefined, tabindex: key === selected ? '0' : '-1',
   })}>${railInner(num, title, marks.filter(m => m.step === key))}</button>`;
-  const rail = `<div class="ws-auto-rail" role="listbox" aria-label="Steps">
-      ${option('describe', icon('spark'), '<b>Describe the flow</b><small>Optional · Build steps fills the steps</small>')}
-      <span class="ws-auto-rail-sec" aria-hidden="true">Steps</span>
-      ${shown.map((key, i) => option(key, i + 1, titles[key])).join('\n      ')}
+  // Only options sit in the listbox: the Steps label names their group, Add step follows the list.
+  const rail = `<div class="ws-auto-rail">
+      <div class="ws-auto-rail-list" role="listbox" aria-label="Steps">
+        ${option('describe', icon('spark'), '<b>Describe the flow</b><small>Optional · Build steps fills the steps</small>')}
+        <div class="ws-auto-rail-list" role="group" aria-labelledby="auto-rail-sec"><span class="ws-auto-rail-sec" id="auto-rail-sec" role="presentation">Steps</span>
+        ${shown.map((key, i) => option(key, i + 1, titles[key])).join('\n        ')}
+        </div>
+      </div>
       ${addStep}
     </div>`;
   const at = shown.indexOf(selected);
@@ -3465,13 +3470,24 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
   return { name, body };
 }
 
-/** The shown rail options' insides (`[{key, inner}]`), as the redraw draws them: what typing patches. */
+/** The steps holding a field Build couldn't fill: they carry the amber mark in the rail (AC19). */
+function unresolvedStepsOf(editor, layout) {
+  return new Set((editor?.unresolved || []).map(u => {
+    const id = unresolvedId(u);
+    return id.startsWith('auto-step-') ? id.slice(10) : problemStep({ target: id, field: u?.field }, layout);
+  }));
+}
+
+/** The shown rail options' insides and amber marks (`[{key, inner, unresolved}]`), as the redraw draws them: what typing patches. */
 export function railParts(draft, { ai = {}, editor = null, error = null, checks = null, checkSets = null } = {}) {
   const layout = editorLayout(draft, { ai, editor, error });
   const added = editor?.added instanceof Set ? editor.added : new Set();
   const track = draft.track || (canTrack(draft) && added.has('track') ? defaultTrack() : null);
   const marks = marksOf(error);
-  return layout.filter(s => s.shown).map((s, i) => ({ key: s.key, inner: railInner(i + 1, stepTitleHtml(s.key, draft, { checks, checkSets, track }), marks.filter(m => m.step === s.key)) }));
+  const unresolved = unresolvedStepsOf(editor, layout);
+  return layout.filter(s => s.shown).map((s, i) => ({
+    key: s.key, inner: railInner(i + 1, stepTitleHtml(s.key, draft, { checks, checkSets, track }), marks.filter(m => m.step === s.key)), unresolved: unresolved.has(s.key),
+  }));
 }
 
 /** The whole editor form as one string (the name, then the rail and the pane): what a browser would send back. */

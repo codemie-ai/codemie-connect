@@ -230,7 +230,9 @@ const replyInFlight = new Set();
 // in the background. Action id → {sourceId, onSent, note}, until its record says how it went.
 const sending = new Map();
 const asksSaving = new Set();
-const KEEP_FOCUS = new Set(['ai-draft-pick', 'ai-draft-context', 'ai-draft-original', 'summary-toggle', 'automation-kind', 'run-toggle', 'automation-rule-filter', 'automation-pick-playbook', 'select-report', 'dock-tab', 'sidebar-toggle', 'sidebar-fold', 'settings-group', 'settings-groups-all', 'settings-menu-toggle', 'layout-handles', 'analytics-step', 'analytics-step-toggle', 'analytics-session-tab']);
+const KEEP_FOCUS = new Set(['ai-draft-pick', 'ai-draft-context', 'ai-draft-original', 'summary-toggle', 'automation-kind', 'run-toggle', 'automation-rule-filter', 'automation-pick-playbook', 'select-report', 'dock-tab', 'sidebar-toggle', 'sidebar-fold', 'settings-group', 'settings-groups-all', 'settings-menu-toggle', 'layout-handles', 'analytics-step', 'analytics-step-toggle', 'analytics-session-tab',
+  // The editor's step moves: the rail option Up/Down just focused stays focused (AC18).
+  'automation-select-step', 'automation-step-prev', 'automation-step-next', 'automation-next-problem']);
 let lastDraftSignature = '';
 // Updates that arrived while held (the draft options popover open, a card or widget dragged, the
 // mouse button down); shown once that ends.

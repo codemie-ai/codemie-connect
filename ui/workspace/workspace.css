@@ -1680,6 +1680,7 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-auto-name .ws-input{height:36px;font-size:16px;font-weight:600}
 .ws-auto-panel .ws-auto-editor{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:clamp(232px,24%,300px) minmax(0,1fr);gap:0;padding:0}
 .ws-auto-rail{display:flex;flex-direction:column;gap:2px;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:14px 12px;border-right:1px solid var(--ws-border);background:var(--ws-card-2)}
+.ws-auto-rail-list{display:flex;flex-direction:column;gap:2px}
 .ws-auto-rail-sec{padding:10px 10px 2px;font-size:11px;line-height:16px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:var(--ws-muted)}
 .ws-auto-rail-item{display:grid;grid-template-columns:24px minmax(0,1fr);gap:10px;align-items:start;width:100%;padding:8px 10px;border:1px solid transparent;border-radius:8px;background:none;color:var(--ws-muted);text-align:left;font-size:12.5px;line-height:18px}
 .ws-auto-rail-item:hover{background:var(--ws-hover);color:var(--ws-text)}
@@ -1711,8 +1712,8 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-auto-more-summary .ws-icon{width:14px;height:14px;transition:transform .15s}
 .ws-auto-more[open]>.ws-auto-more-summary .ws-icon{transform:rotate(90deg)}
 .ws-auto-more-body{display:grid;gap:12px;min-width:0;padding-top:10px}
-/* type and layout: labels, help and titles keep the UI face, text boxes the sans face; stage and section rows stay on one line */
-.ws-auto-panel :is(.ws-input,.ws-textarea,.ws-select){font-family:var(--font-sans)}
+/* type and layout: labels, help, titles, inputs and selects keep the UI face as on every other screen, text areas the sans face; stage and section rows stay on one line */
+.ws-auto-panel .ws-textarea{font-family:var(--font-sans)}
 .ws-auto-panel .ws-auto-stage{display:flex;align-items:flex-start;gap:8px}
 .ws-auto-panel .ws-auto-stage>:not(button,input,small,.ws-auto-flow-off){flex:1 1 0;min-width:0}
 .ws-auto-panel .ws-auto-stage>button,.ws-auto-panel .ws-auto-stage>.ws-auto-flow-off{flex:none}

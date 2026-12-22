@@ -150,11 +150,12 @@ export const COMMIT_GUARD_MS = 400;
 
 /**
  * Wires a dialog built by `openModal` or a sibling: close buttons, Escape, backdrop, `beforeClose`
- * (sync or async; `false` vetoes), close cleanup and submit. While a submit is pending every
- * `commitSelector` button is disabled and further submits are ignored. `validate: false` skips
- * `checkValidity`. `dialog.beforeClose` set later is honoured too.
+ * (sync or async; `false` vetoes), close cleanup and submit. While a submit is pending its
+ * submitter is disabled; with `hold` (the editor panel) every `commitSelector` button is, and
+ * further submits are ignored. `validate: false` skips `checkValidity`. `dialog.beforeClose` set
+ * later is honoured too.
  */
-export function wireDialog(dialog, { onSubmit, onClose, beforeClose, validate = true, guard = false, commitSelector = '[type=submit]' }) {
+export function wireDialog(dialog, { onSubmit, onClose, beforeClose, validate = true, guard = false, hold = false, commitSelector = '[type=submit]' }) {
   const requestClose = async () => {
     const veto = beforeClose || dialog.beforeClose;
     if (!veto || (await veto()) !== false) dialog.close();
@@ -193,12 +194,13 @@ export function wireDialog(dialog, { onSubmit, onClose, beforeClose, validate = 
       invalid.focus();
       return;
     }
-    const buttons = [...form.querySelectorAll(commitSelector)];
-    pending = true;
+    const submitter = ev.submitter || form.querySelector('[type=submit]');
+    const buttons = hold ? [...form.querySelectorAll(commitSelector)] : [submitter].filter(Boolean);
+    pending = hold;
     buttons.forEach(b => { b.disabled = true; });
     error.textContent = '';
     try {
-      const result = await onSubmit(new FormData(form), dialog, { submitter: ev.submitter || null });
+      const result = await onSubmit(new FormData(form), dialog);
       if (result !== false && dialog.open) dialog.close();
     } catch (err) {
       error.textContent = err?.message || String(err);
@@ -259,7 +261,7 @@ export function openPanel({ title = '', name = '', body = '', footer = '', works
     <div class="ws-modal-error" role="alert"></div>
     <footer class="ws-auto-footer">${footer}</footer>
   </form>`;
-  wireDialog(dialog, { onSubmit, beforeClose, onClose: () => { restore?.focus?.({ preventScroll: true }); onClose?.(); }, validate: false, commitSelector: '[data-commit]' });
+  wireDialog(dialog, { onSubmit, beforeClose, onClose: () => { restore?.focus?.({ preventScroll: true }); onClose?.(); }, validate: false, hold: true, commitSelector: '[data-commit]' });
   dialog.addEventListener('keydown', ev => {
     if ((ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') || ev.altKey || ev.metaKey || ev.ctrlKey) return;
     const option = ev.target.closest?.('.ws-auto-rail [role=option]');

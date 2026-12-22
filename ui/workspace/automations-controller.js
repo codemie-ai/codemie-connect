@@ -6,10 +6,10 @@
 // Microsoft consent, the folder picker), so node:test drives it without a browser; only the
 // dialogs' own forms are DOM.
 import {
-  draftFromAutomation, editorDraft, toAutomation, outputText, newAutomationDraft, duplicateDraft, needsSenders,
+  draftFromAutomation, editorDraft, toAutomation, outputText, newAutomationDraft, duplicateDraft,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
   conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, withSectionAdded, withSectionMoved, automationList, triggerContext, PROMPT_MAX, channelRulePreviewAt,
-  automationEditorParts, tracksOnly, editorLayout, selectedStep, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts,
+  automationEditorParts, tracksOnly, editorLayout, selectedStep, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts, unresolvedId,
 } from './view-automations.js';
 import { draftProblems } from './automation-problems.js';
 import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
@@ -286,15 +286,17 @@ export function createAutomationsController({
    * (`coreProblem`); anything else is thrown for the dialog.
    */
   async function save(draft) {
-    const problems = draftProblems(draft);
+    // Microsoft's refusal is read as it is now, not as it was when the editor opened: while it
+    // stands the channel picks, name rules and the Read item's channels are dropped, and the
+    // pre-check reads the draft as it will be saved.
+    const refused = channelsRefused(snap());
+    const kept = refused ? { ...draft, channels: [], channelPatterns: [], readChannels: [] } : draft;
+    const problems = draftProblems(kept);
     if (problems.length) return { problems };
     let data;
-    // Microsoft's refusal is read as it is now, not as it was when the editor opened: while it
-    // stands the channel picks, name rules and the Read item's channels are dropped.
-    const refused = channelsRefused(snap());
     try {
       const chosen = refused ? toAutomation(draft).trigger : null;
-      if (refused) draft = { ...draft, channels: [], channelPatterns: [], readChannels: [] };
+      draft = kept;
       data = toAutomation(draft);
       // A channel trigger left with no picks or rules would fire on every channel once access
       // returns, so a flow whose channels all went is saved off.
@@ -368,10 +370,11 @@ export function createAutomationsController({
   /** The footer's problem count, Go to next problem and lines, and the "Fix <n> problems to save" note. */
   function patchFooter(form) {
     const { status, note } = editorFooterStatus(editorState.problems, { attempted: editorState.saveAttempted });
+    // Written only when they change, so a screen reader does not hear them again on every keystroke.
     const slot = form.querySelector('[data-footer-status]');
-    if (slot) slot.innerHTML = status;
+    if (slot && slot.innerHTML !== status) slot.innerHTML = status;
     const noteSlot = form.querySelector('[data-save-note]');
-    if (noteSlot) noteSlot.innerHTML = note;
+    if (noteSlot && noteSlot.innerHTML !== note) noteSlot.innerHTML = note;
     const run = form.querySelector('[data-save-run]');
     if (run) run.hidden = !canRun(editorDraft(formDataOf(form)));
   }
@@ -481,15 +484,47 @@ export function createAutomationsController({
     const touches = at => !!target && (target.id === at || target.name === at || !!form.querySelector(`#${at}`)?.contains?.(target));
     const edited = es.problems.filter(p => p.source === 'core' && p.at && touches(p.at));
     if (edited.length) es.core = es.core.filter(p => !edited.some(x => sameProblem(x, p)));
-    const draft = editorDraft(formDataOf(form));
+    const data = formDataOf(form);
+    const draft = editorDraft(data);
+    pruneUnresolved(form, data);
     es.problems = problemsOf(draft);
-    for (const { key, inner } of railParts(draft, editorCtx())) {
+    const parts = railParts(draft, editorCtx());
+    // A change that shows or hides a step (a Read item unticked) renumbers the rail: redraw it.
+    const rendered = form.querySelectorAll ? [...form.querySelectorAll('.ws-auto-rail [role=option][data-step]')].map(o => o.dataset.step).filter(k => k !== 'describe') : null;
+    if (rendered && rendered.join() !== parts.map(p => p.key).join()) return !!refreshEditor(form);
+    for (const { key, inner, unresolved } of parts) {
       const option = form.querySelector(`#auto-rail-${key}`);
-      if (option && option.innerHTML !== inner) option.innerHTML = inner;
+      if (!option) continue;
+      if (option.innerHTML !== inner) option.innerHTML = inner;
+      if (unresolved) option.setAttribute?.('data-unresolved', 'true');
+      else option.removeAttribute?.('data-unresolved');
     }
     patchFooter(form);
     patchFieldErrors(form);
     return true;
+  }
+
+  /**
+   * Build's marks on the fields now filled (AC19): dropped from `editorState.unresolved`, with the
+   * field's highlight and its hint. A field the form sends no value for (a step card, a picker)
+   * keeps its mark until the next Build.
+   */
+  function pruneUnresolved(form, data) {
+    const es = editorState;
+    if (!es.unresolved?.length) return;
+    const filled = u => {
+      const id = unresolvedId(u);
+      return data.has(id) && data.getAll(id).some(v => String(v).trim());
+    };
+    const done = es.unresolved.filter(filled);
+    if (!done.length) return;
+    es.unresolved = es.unresolved.filter(u => !filled(u));
+    for (const id of done.map(unresolvedId)) {
+      const el = form.querySelector(`#${id}`);
+      el?.removeAttribute?.('data-unresolved');
+      if (el?.getAttribute?.('aria-describedby') === `${id}-unresolved`) el.removeAttribute('aria-describedby');
+      form.querySelector(`#${id}-unresolved`)?.remove?.();
+    }
   }
 
   /** The field sentences (`.ws-field-error[data-error-for]`) and outlines (`aria-invalid`) the problems now call for. */
@@ -526,16 +561,18 @@ export function createAutomationsController({
       if (present.has(id)) continue;
       const fresh = node(fieldErrorHtml(id, marks));
       const step = el.matches('.ws-auto-step') ? el.querySelector('.ws-auto-step-body') : null;
-      const wrap = step || (el.matches('.ws-auto-outcome') ? el : el.closest('.ws-field-wrap'));
+      // A stage's name: after its row, as the render puts it (its wrap is the whole Stages block).
+      const stage = !step && el.closest('.ws-auto-stage');
+      const wrap = step || (el.matches('.ws-auto-outcome') ? el : !stage && el.closest('.ws-field-wrap'));
       if (wrap) wrap.append(fresh);
-      else (el.closest('.ws-auto-stage') || el).after(fresh);
+      else (stage || el).after(fresh);
     }
   }
 
   /** Previous / Next: the shown step before or after the selected one; nothing past either end. */
   function stepBy(form, delta) {
     if (!form) return null;
-    const layout = editorLayout(editorDraft(formDataOf(form)), { ai: state.ai, editor: editorState });
+    const layout = editorLayout(editorDraft(formDataOf(form)), { ai: state.ai, editor: editorState, error: editorState.problems });
     const shown = layout.filter(x => x.shown).map(x => x.key);
     const at = shown.indexOf(selectedStep(editorState, layout));
     const to = at < 0 ? undefined : shown[at + delta];
@@ -685,9 +722,8 @@ export function createAutomationsController({
     editorState = newEditorState();
     editorChannels = { loading: false, error: null };
     const creating = !draft.id;
-    // A workflow opens on its first step; one that needs its senders first opens on Match.
-    const layout = editorLayout(draft, { ai: state.ai, editor: editorState });
-    editorState.selected = needsSenders(draft) && layout.some(x => x.key === 'match' && x.shown) ? 'match' : selectedStep(editorState, layout);
+    // Every workflow opens on its first step (AC1).
+    editorState.selected = selectedStep(editorState, editorLayout(draft, { ai: state.ai, editor: editorState }));
     const parts = automationEditorParts(draft, editorCtx());
     const dialog = openPanel({
       title: title || (creating ? 'New workflow / report' : `Edit “${draft.name}”`),
@@ -700,8 +736,9 @@ export function createAutomationsController({
         <button type="button" class="ws-btn ws-btn-secondary" data-commit data-save-run data-action="automation-save-run"${canRun(draft) ? '' : ' hidden'}>Save and run</button>
         <button type="submit" class="ws-btn ws-btn-primary" data-commit>${creating ? 'Create workflow' : 'Save workflow'}</button>`,
       // Closing a changed draft, or one with Build or Help me write running, asks first. A save
-      // closes the panel itself, so it never asks.
+      // closes the panel itself, so it never asks; while one is on its way the panel stays.
       beforeClose: () => {
+        if (editorState.saving) return false;
         const form = dialog.querySelector('form');
         const current = form ? editorDraft(formDataOf(form)) : null;
         if (!editorState.busy && (!current || JSON.stringify(current) === editorState.snapshot)) return true;
@@ -724,7 +761,14 @@ export function createAutomationsController({
         editorState.core = [];
         // Save and run: the problems come first (save lists them), then the Claude gate, then the save.
         const gate = run && !draftProblems(current).length ? await runGate(toAutomation(current)) : null;
-        const result = await save(current);
+        const es = editorState;
+        es.saving = true;
+        let result;
+        try {
+          result = await save(current);
+        } finally {
+          es.saving = false;
+        }
         if (result.problems || result.error) {
           // Nothing saved: every problem shows, and the editor goes to the first (the core's refusal when there is one).
           if (result.error) editorState.core = [result.error];
@@ -733,19 +777,26 @@ export function createAutomationsController({
           return false;
         }
         const name = result.data.name.trim();
-        editorState = newEditorState();
+        // What is saved is no change to discard, so closing while the run starts asks nothing.
+        es.snapshot = JSON.stringify(current);
+        const runId = result.record?.id || result.data.id;
         const runIt = run && gate?.ok && !tracksOnly(result.data);
-        if (!runIt && run && gate && !gate.ok) toast(`Saved. Not run: ${gate.reason}.`, 'success');
+        // A new workflow's toast says it is off and where its results show, also when it is not run.
+        const created = creating ? `${result.data.enabled ? '' : ' It stays off until you turn it on.'}${result.todayCard ? ' Its results appear in Automation results on Today.' : ''}` : '';
+        if (!runIt && run && gate && !gate.ok) toast(`Saved. Not run: ${gate.reason}.${created}`, 'success');
+        else if (runIt && !runId) toast(`Saved. Not run: the saved workflow came back without its id.${created}`, 'success');
         else toast(creating
           ? `“${name}” is ready${result.data.enabled ? '' : '. It stays off until you turn it on'}.${result.todayCard ? ' Its results appear in Automation results on Today.' : ''}`
           : 'Workflow saved.', 'success');
-        if (runIt) {
+        if (runIt && runId) {
           try {
-            await startRun({ id: result.record?.id || result.data.id, data: result.data });
+            await startRun({ id: runId, data: result.data });
           } catch (err) {
             toast(`Saved. Not run: ${messageOf(err)}`, 'error');
           }
         }
+        // A later editor's state is its own: only this editor's is reset.
+        if (editorState === es) editorState = newEditorState();
         if (creating && result.record?.id) {
           dialog.close();
           await showCreated(result.record.id);
@@ -756,8 +807,6 @@ export function createAutomationsController({
     });
     const form = dialog.querySelector('form');
     if (form) editorState.snapshot = JSON.stringify(editorDraft(formDataOf(form)));
-    // The SLA and draft-reply templates need their senders first.
-    if (needsSenders(draft)) dialog.querySelector('#auto-senders')?.focus({ preventScroll: true });
     return dialog;
   }
 

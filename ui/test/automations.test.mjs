@@ -8,7 +8,7 @@ import {
   triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK,
   AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats, CHECKS_MAX,
   newEditorState, templateDraft, withOutcomeAdded, withSectionAdded, withSectionMoved, runsClaude, summaryHtml, fieldShown, editorLayout, problemStep,
-  stepTitle, selectedStep, automationEditorParts, placeProblems, coreProblem, editorFooterStatus, sendingSetting,
+  stepTitle, selectedStep, automationEditorParts, placeProblems, coreProblem, editorFooterStatus, sendingSetting, fieldErrorHtml,
 } from '../workspace/view-automations.js';
 import { draftProblems } from '../workspace/automation-problems.js';
 import { escapeHtml as e } from '../workspace/store.js';
@@ -2676,7 +2676,13 @@ test('AC1: the rail lists Describe the flow, then the numbered steps with senten
   assert.doesNotMatch(body, /id="auto-name"/);
   assert.equal(automationEditor(draft, { zone: 'UTC', ai: AI, editor: newEditorState() }), name + body);
   const rail = body.slice(body.indexOf('class="ws-auto-rail"'), body.indexOf('class="ws-auto-pane"'));
-  assert.match(body, /<div class="ws-auto-rail" role="listbox" aria-label="Steps">/);
+  // Only options sit in the listbox: the Steps label names their group, and Add step follows the list.
+  assert.match(body, /<div class="ws-auto-rail">\s*<div class="ws-auto-rail-list" role="listbox" aria-label="Steps">/);
+  const listbox = rail.slice(rail.indexOf('role="listbox"'), rail.indexOf('ws-auto-add-step'));
+  assert.doesNotMatch(listbox, /role="menuitem"/);
+  assert.match(listbox, /role="group" aria-labelledby="auto-rail-sec"><span class="ws-auto-rail-sec" id="auto-rail-sec" role="presentation">Steps<\/span>/);
+  // One Tab stop: the selected option; the arrows move between the rest.
+  assert.equal((rail.match(/role="option"[^>]*tabindex="0"/g) || []).length, 1);
   const options = [...rail.matchAll(/<button\b[^>]*role="option"[^>]*data-step="([a-z]+)"/g)].map(m => m[1]);
   const layout = editorLayout(draft, { ai: AI, editor: newEditorState() }).filter(s => s.shown).map(s => s.key);
   assert.deepEqual(options, ['describe', ...layout], 'Describe the flow, then one option per shown step');
@@ -2690,6 +2696,8 @@ test('AC1: the rail lists Describe the flow, then the numbered steps with senten
   // The first step is selected: only its form shows, in the rail too.
   assert.deepEqual(visibleSteps(body), ['when']);
   assert.match(railOption(body, 'when'), /aria-selected="true"/);
+  assert.match(railOption(body, 'when'), /tabindex="0"/);
+  assert.match(railOption(body, 'track'), /tabindex="-1"/);
   assert.match(railOption(body, 'describe'), /aria-selected="false"/);
   for (const key of layout.slice(1)) assert.match(railOption(body, key), /aria-selected="false"/, key);
   // Previous / Next under the form: none before step 1, Next names the step after.
@@ -3003,4 +3011,52 @@ test('the rail subtitle of a stage-name problem is one short sentence, a core pr
   const html = automationEditor(draft, { zone: 'UTC', ai: AI, editor: newEditorState(), error: placeProblems([...problems, { field: 'senders', message: 'The automation refuses this sender.', source: 'core' }], draft, { ai: AI }) });
   assert.match(railItem(html, 'track'), /<small class="ws-auto-rail-problem">Name stage 3 \(Needs us\)<\/small>/);
   assert.match(html, /Give this Done stage a name\./, 'the field keeps the long sentence');
+});
+
+// ---------------------------------------------------------------- review fixes (workflow-editor-ux code review)
+
+test('draftProblems turns an unexpected failure into one problem rather than throwing', () => {
+  const problems = draftProblems({ ...newAutomationDraft(), name: 'Mine', prompt: 'Do it.', extraRefDirs: 5 });
+  assert.equal(problems.length, 1);
+  assert.equal(problems[0].source, 'editor');
+  assert.equal(problems[0].field, null);
+  assert.ok(problems[0].message);
+});
+
+test('a field sentence is no alert of its own: the field it describes carries it', () => {
+  const html = fieldErrorHtml('auto-name', [{ message: 'Give the workflow a name.', source: 'editor' }]);
+  assert.match(html, /id="auto-name-error"/);
+  assert.doesNotMatch(html, /role="alert"/);
+});
+
+test('every field the core names is one some editor layout shows, so its refusal shows at the field', () => {
+  const daily = templateDraft(templateOf('daily-9am'));
+  const mail = templateDraft(templateOf('budget-requests'));
+  const drafts = [
+    ...[...WORKFLOW_TEMPLATES, ...TEMPLATES].map(t => templateDraft(t)),
+    { ...daily, cadence: 'interval' }, { ...mail, unanswered: true }, { ...daily, family: 'flag' }, { ...daily, reply: 'post' },
+    { ...daily, checks: [{ plugin: 'p', id: 'c' }] },
+  ];
+  const fields = ['name', 'prompt', 'days', 'time', 'everyMins', 'windowEnd', 'senders', 'channels', 'keywords', 'unansweredMins', 'beforeMins', 'scope',
+    'mentionOrName', 'category', 'deliver', 'read', 'capUsd', 'postTarget', 'checks', 'outcomes', 'track', 'track.limitMins',
+    'track.workingHours.days', 'track.workingHours.start', 'track.workingHours.end', 'track.mentionsAtOnce'];
+  for (const field of fields) assert.ok(drafts.some(d => errorTarget({ code: 'validation', field, message: 'x' }, d, {})), field);
+});
+
+test('a step title keeps the capital of a weekday', () => {
+  assert.equal(stepTitle('when', { ...newAutomationDraft(), days: [1] }).text, 'Mondays at 09:00');
+  assert.equal(stepTitle('when', { ...newAutomationDraft(), days: [1, 3] }).text, 'Mon and Wed at 09:00');
+  assert.equal(stepTitle('when', { ...newAutomationDraft(), days: [1, 2, 3, 4, 5] }).text, 'weekdays at 09:00');
+});
+
+test('a redraw adds no pattern row: the blank row for the next filter is not part of the draft', () => {
+  const form = new FormData();
+  for (const [k, v] of [['auto-family', 'message'], ['auto-event-message', 'mail_from'], ['auto-pattern-0-field', 'subject'], ['auto-pattern-0-text', 'invoice'],
+    ['auto-pattern-1-field', 'subject'], ['auto-pattern-1-text', ''], ['auto-pattern-2-field', 'body'], ['auto-pattern-2-text', '']]) form.append(k, v);
+  const draft = editorDraft(form);
+  assert.deepEqual(draft.patterns.map(p => [p.field, p.pattern]), [['subject', 'invoice'], ['body', '']], 'the blank default row goes; a row with a choice made stays');
+  const blank = new FormData();
+  blank.append('auto-pattern-0-field', 'subject');
+  blank.append('auto-pattern-0-text', '');
+  assert.deepEqual(editorDraft(blank).patterns, []);
 });

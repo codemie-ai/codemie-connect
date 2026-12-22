@@ -268,23 +268,20 @@ function hubHarness({ snapshot = twinSnap(), answers = {}, onMutate, onRender, v
   return { ctl, state, calls, snapshot };
 }
 
-// The 7b hub shows no template that opens on mail or Teams senders with none named (only v1's
-// `draft-replies`, kept for old links, does), so no browser check reaches this: the editor puts
-// the cursor in From when the trigger needs senders and has none.
-test('an editor that opens on mail or Teams senders with none named puts the cursor in From', async () => {
+// AC1: every workflow opens on its first step, also a template whose trigger still needs its
+// senders (the SLA and draft-reply templates): Match is not selected and From gets no cursor.
+test('AC1: an editor whose trigger needs senders still opens on its first step', async () => {
   const focused = [];
   const field = { focus: options => focused.push(options) };
   const modal = { close: () => {}, classList: { add: () => {} }, querySelector: selector => (selector === '#auto-senders' ? field : null) };
   const { ctl, calls } = hubHarness({ modal });
-  await ctl.handle('automation-template', control({ id: 'draft-replies' }));
-  assert.equal(calls.modals.length, 1);
+  for (const id of ['draft-replies', 'daily-9am']) {
+    await ctl.handle('automation-template', control({ id }));
+    assert.equal(ctl.editor().selected, 'when', id);
+  }
+  assert.equal(calls.modals.length, 2);
   assert.match(calls.modals[0].body, /id="auto-senders"/);
-  assert.deepEqual(focused, [{ preventScroll: true }], 'From has the cursor');
-  // A Workflows template whose trigger is complete, and a new workflow: the cursor is left alone.
-  for (const id of ['daily-9am', 'chats-digest', 'pre-meeting-dossier']) await ctl.handle('automation-template', control({ id }));
-  await ctl.handle('automation-new', control());
-  assert.equal(calls.modals.length, 5);
-  assert.equal(focused.length, 1);
+  assert.equal(focused.length, 0, 'From, in a step not shown, gets no cursor');
 });
 
 test('opening the editor reads `list_checks` through the injected `request` (not a direct invoke) and offers them to the Checks section', async () => {
@@ -1550,7 +1547,7 @@ test('AC1: the editor opens as the panel, with the name in its header and the fi
   assert.match(panel.name, /id="automation-editor-name"[^]*id="auto-name"/, 'the name field in the header');
   assert.doesNotMatch(panel.body, /id="auto-name"/);
   assert.match(panel.body, /id="automation-editor"/);
-  assert.match(panel.body, /class="ws-auto-rail" role="listbox" aria-label="Steps"/);
+  assert.match(panel.body, /<div class="ws-auto-rail">\s*<div class="ws-auto-rail-list" role="listbox" aria-label="Steps">/);
   assert.match(panel.footer, /type="submit"[^>]*data-commit/);
   assert.equal(h.ctl.editor().selected, 'when');
   assert.deepEqual(visibleSteps(panel.body), ['when']);
@@ -1698,7 +1695,7 @@ function problemForm(fields = {}) {
   let html = '';
   let bodyWrites = 0;
   Object.defineProperty(fd.body, 'innerHTML', { get: () => html, set: v => { html = v; bodyWrites++; } });
-  const option = key => (rail[key] ||= { innerHTML: '', key });
+  const option = key => (rail[key] ||= { innerHTML: '', key, attrs: {}, setAttribute(n, v) { this.attrs[n] = String(v); }, removeAttribute(n) { delete this.attrs[n]; } });
   const control = id => (controls[id] ||= { id, focused: 0, focus() { this.focused++; }, matches: () => true, scrollIntoView: () => {}, closest: () => null });
   fd.querySelector = sel => {
     if (sel === '#automation-editor') return fd.body;
@@ -1918,6 +1915,12 @@ test('Save and run: a cancelled choice of Claude saves, runs nothing and says so
   assert.deepEqual(h.calls.toasts.map(t => t[0]).filter(m => /Not run/.test(m)), ['Saved. Not run: you cancelled the choice of Claude.']);
 });
 
+test('Save and run: a new workflow not run still says where its results appear', async () => {
+  const h = await saveRunEditor(DONE_MAIL, { unchosen: true, ensure: () => null, onMutate: (_op, data) => ({ record: { id: 'auto-new', data }, todayCard: true }) });
+  await h.ctl.handle('automation-save-run', at(h.form));
+  assert.deepEqual(h.calls.toasts.map(t => t[0]), ['Saved. Not run: you cancelled the choice of Claude. Its results appear in Automation results on Today.']);
+});
+
 test('Save and run: a refusal of the run says why and keeps the save', async () => {
   const h = await saveRunEditor(DONE_MAIL, { onMutate: (op, data) => { if (op === 'automation_run_now') throw failure('validation', 'Claude is not signed in.'); return { record: { id: 'auto-new', data } }; } });
   await h.ctl.handle('automation-save-run', at(h.form));
@@ -1927,17 +1930,22 @@ test('Save and run: a refusal of the run says why and keeps the save', async () 
 
 test('Save and run: a failed save keeps the editor open and runs nothing', async () => {
   const h = await saveRunEditor(DONE_MAIL, { onMutate: () => { throw failure('validation', 'Use up to 50 senders for this automation.', 'senders'); } });
-  assert.equal(await h.panel.onSubmit(h.form, null, { run: true }), false);
+  assert.equal(await h.panel.onSubmit(h.form), false);
   await h.ctl.handle('automation-save-run', at(h.form));
   assert.deepEqual(h.log, ['automation_save', 'automation_save']);
   assert.equal(h.ctl.editor().core.length, 1);
 });
 
 test('Save and run: the flag of a click never leaks into the next plain Save', async () => {
-  const h = await saveRunEditor(DONE_MAIL, { onMutate: () => { throw failure('validation', 'Use up to 50 senders for this automation.', 'senders'); } });
+  // Only the Save and run click is refused, so the plain Save after it gets as far as a run would.
+  let refuse = true;
+  const h = await saveRunEditor(DONE_MAIL, { onMutate: (op, data) => {
+    if (op === 'automation_save' && refuse) { refuse = false; throw failure('validation', 'Use up to 50 senders for this automation.', 'senders'); }
+    return { record: { id: 'auto-new', data } };
+  } });
   await h.ctl.handle('automation-save-run', at(h.form));
   await h.panel.onSubmit(h.form);
-  assert.ok(!h.log.includes('automation_run_now'));
+  assert.deepEqual(h.log, ['automation_save', 'automation_save'], 'the plain Save saves and runs nothing');
 });
 
 test('Save and run: a workflow that only tracks has no button and is never run', async () => {
@@ -1954,4 +1962,109 @@ test('Save and run: a workflow that only tracks has no button and is never run',
   h.form.set('auto-prompt', 'Do it.');
   await h.ctl.handle('automation-form', at(h.form));
   assert.equal(h.button.hidden, false);
+});
+
+// ---------------------------------------------------------------- review fixes (workflow-editor-ux code review)
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+test('CR-006: while channels are refused, the pre-check reads the draft as it will be saved', async () => {
+  const event = {
+    ...draftFromAutomation(automationContract().automation.event.data),
+    family: 'message', events: { message: 'channel_message' }, channels: [], channelPatterns: [{ teams: [], match: 'contains', text: 'rel' }], readChannels: [], chats: [],
+  };
+  const h = hubHarness({ onMutate: (_op, data) => ({ record: { id: 'auto-7', data } }) });
+  h.snapshot.connection = { ...h.snapshot.connection, refused: ['channels'] };
+  const result = await h.ctl.save(event);
+  assert.equal(result.problems, undefined, 'the dropped name rule is no problem');
+  assert.ok(result.record);
+  assert.equal(h.calls.mutate.at(-1)[0], 'automation_save');
+});
+
+test('AC19: the unresolved mark leaves the rail once its field is filled', async () => {
+  const form = problemForm({ ...DONE_MAIL, 'auto-senders': '' });
+  const { ctl } = await problemEditor(form);
+  ctl.editor().unresolved = [{ field: 'senders' }];
+  await ctl.handle('automation-select-step', at(form, { step: 'match' }));
+  assert.match(form.body.innerHTML, /id="auto-rail-match"[^>]*data-unresolved="true"/);
+  ctl.onEditorInput(form, { id: 'auto-senders', name: 'auto-senders' });
+  assert.equal(ctl.editor().unresolved.length, 1, 'still empty: the mark stays');
+  assert.equal(form.rail.match.attrs['data-unresolved'], 'true');
+  form.set('auto-senders', '@example.test');
+  ctl.onEditorInput(form, { id: 'auto-senders', name: 'auto-senders' });
+  assert.deepEqual(ctl.editor().unresolved, [], 'filled: Build’s mark goes');
+  assert.equal('data-unresolved' in form.rail.match.attrs, false, 'and leaves the rail option');
+});
+
+test('typing that changes no problem leaves the footer slots as they are', async () => {
+  const form = problemForm(UNFINISHED);
+  const { panel, ctl } = await problemEditor(form);
+  await panel.onSubmit(form);
+  let writes = 0;
+  for (const slot of [form.footer, form.note]) {
+    let html = slot.innerHTML;
+    Object.defineProperty(slot, 'innerHTML', { get: () => html, set: v => { html = v; writes++; } });
+  }
+  form.set('auto-describe', 'Something');
+  ctl.onEditorInput(form, { id: 'auto-describe', name: 'auto-describe' });
+  assert.equal(writes, 0, 'no live region rewritten');
+});
+
+test('a change that shows or hides a step redraws the rail rather than patching it', async () => {
+  const form = problemForm({ ...DONE_MAIL, 'auto-read': 'needsReply' });
+  const { ctl } = await problemEditor(form);
+  form.querySelectorAll = sel => (sel === '.ws-auto-rail [role=option][data-step]'
+    ? [...form.body.innerHTML.matchAll(/role="option" id="auto-rail-([a-z]+)"/g)].map(m => ({ dataset: { step: m[1] } }))
+    : []);
+  await ctl.handle('automation-select-step', at(form, { step: 'when' }));
+  assert.match(form.body.innerHTML, /id="auto-rail-read"/);
+  const writes = form.writes();
+  form.delete('auto-read');
+  ctl.onEditorInput(form, { name: 'auto-read' });
+  assert.equal(form.writes(), writes + 1, 'redrawn once');
+  assert.doesNotMatch(form.body.innerHTML, /id="auto-rail-read"/);
+});
+
+test('Previous and Next reach a step shown only by its problem', async () => {
+  const form = problemForm(DONE_MAIL);
+  const { ctl } = await problemEditor(form);
+  ctl.editor().core = [{ field: 'read', message: "Read the sender's mail from the last 1 to 30 days.", source: 'core' }];
+  await ctl.handle('automation-select-step', at(form, { step: 'match' }));
+  assert.match(form.body.innerHTML, /id="auto-rail-read"/, 'its problem shows Read');
+  await ctl.handle('automation-step-next', at(form));
+  assert.equal(ctl.editor().selected, 'read');
+});
+
+test('the editor does not close while its save is on its way', async () => {
+  let finish = null;
+  const h = await saveRunEditor(DONE_MAIL, { onMutate: (op, data) => (op === 'automation_save' ? new Promise(resolve => { finish = () => resolve({ record: { id: 'auto-new', data } }); }) : { record: { id: 'auto-new', data } }) });
+  const saving = h.panel.onSubmit(h.form);
+  await tick();
+  assert.ok(finish, 'the save is on its way');
+  const closing = h.panel.beforeClose();
+  assert.equal(h.calls.confirms.length, 0, 'nothing asked');
+  assert.equal(await closing, false, 'closing waits for the save');
+  finish();
+  await saving;
+});
+
+test('closing while Save and run starts the run does not ask about the saved workflow', async () => {
+  let start = null;
+  const h = await saveRunEditor(DONE_MAIL, { onMutate: (op, data) => (op === 'automation_run_now' ? new Promise(resolve => { start = resolve; }) : { record: { id: 'auto-new', data } }) });
+  h.form.set('auto-name', 'Mail, edited');
+  const going = h.ctl.handle('automation-save-run', at(h.form));
+  for (let i = 0; i < 20 && !start; i++) await tick();
+  assert.ok(start, 'the run is starting');
+  const closing = h.panel.beforeClose();
+  assert.equal(h.calls.confirms.length, 0, 'the saved draft is no change to discard');
+  assert.equal(await closing, true);
+  start({});
+  await going;
+});
+
+test('Save and run with no saved id runs nothing and says so', async () => {
+  const h = await saveRunEditor(DONE_MAIL, { onMutate: () => ({}) });
+  await h.ctl.handle('automation-save-run', at(h.form));
+  assert.deepEqual(h.log, ['automation_save']);
+  assert.ok(h.calls.toasts.some(([m]) => /^Saved\. Not run: /.test(m)), 'it says why');
 });

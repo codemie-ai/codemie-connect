@@ -23,11 +23,11 @@ function fakeDialog({ controls = [] } = {}) {
 }
 const tick = () => new Promise(r => setImmediate(r));
 
-test('a second submit while the first is pending is ignored and commit buttons are disabled', async () => {
+test('the editor panel (`hold`): a second submit while the first is pending is ignored and commit buttons are disabled', async () => {
   const { dialog, form, commit } = fakeDialog();
   let calls = 0;
   let release;
-  wireDialog(dialog, { onSubmit: () => { calls++; return new Promise(r => { release = r; }); }, onClose() {} });
+  wireDialog(dialog, { onSubmit: () => { calls++; return new Promise(r => { release = r; }); }, onClose() {}, hold: true, commitSelector: '[data-commit]' });
   const first = form.onsubmit({ preventDefault() {} });
   const second = form.onsubmit({ preventDefault() {} });
   await second;
@@ -65,4 +65,18 @@ test('validate:false submits with an invalid control present', async () => {
   wireDialog(dialog, { onSubmit: () => { calls++; return false; }, onClose() {}, validate: false });
   await form.onsubmit({ preventDefault() {} });
   assert.equal(calls, 1);
+});
+
+test('an openModal dialog keeps its behaviour: only the submitter is held off and a second submit is not ignored', async () => {
+  const { dialog, form, commit } = fakeDialog();
+  let calls = 0;
+  const releases = [];
+  wireDialog(dialog, { onSubmit: () => { calls++; return new Promise(r => { releases.push(r); }); }, onClose() {} });
+  const first = form.onsubmit({ preventDefault() {}, submitter: commit[1] });
+  assert.deepEqual(commit.map(b => b.disabled), [false, true], 'the submitter alone');
+  const second = form.onsubmit({ preventDefault() {}, submitter: commit[0] });
+  assert.equal(calls, 2, 'no pending guard');
+  releases.forEach(r => r(false));
+  await Promise.all([first, second]);
+  assert.deepEqual(commit.map(b => b.disabled), [false, false]);
 });

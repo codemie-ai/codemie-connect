@@ -163,9 +163,17 @@ export function conversionProblems(draft) {
   return problems;
 }
 
-/** The editor draft's problems: the conversion ones alone while there is no record, else the record's. */
+/**
+ * The editor draft's problems: the conversion ones alone while there is no record, else the
+ * record's. A draft that fails in an unexpected way is one problem with no field (the footer
+ * lists it), so the editor's redraw and typing never stop halfway.
+ */
 export function draftProblems(draft) {
-  const conversion = conversionProblems(draft);
-  if (conversion.length) return conversion;
-  return editorProblems(toAutomation(draft), { conversion: [], templateId: draft.templateId });
+  try {
+    const conversion = conversionProblems(draft);
+    if (conversion.length) return conversion;
+    return editorProblems(toAutomation(draft), { conversion: [], templateId: draft.templateId });
+  } catch (err) {
+    return [{ field: null, message: err?.message || String(err), source: 'editor' }];
+  }
 }

@@ -10,12 +10,14 @@ import { join } from 'node:path';
 
 const PANEL = '.ws-modal[open].ws-auto-panel';
 
-export async function workflowEditorChecks({ open, check, assert, settled, OUT }) {
+export async function workflowEditorChecks({ open, check, assert, settled, OUT, calls }) {
   const { page, context, errors } = await open({ theme: 'dark', width: 1000, height: 560, hash: '#/automations' });
   const shot = name => page.screenshot({ path: join(OUT, `workflow-editor-${name}.png`) });
   const pause = () => page.waitForTimeout(150);
 
   const ASK = '.ws-modal[open]:not(.ws-auto-panel)';
+  /** After a close is asked for: the discard confirm is open or the panel is gone. */
+  const askedOrClosed = p => p.waitForFunction(([ask, panel]) => !!document.querySelector(ask) || !document.querySelector(panel), [ASK, PANEL], { timeout: 1000 }).catch(() => {});
 
   /** Opens the editor on a Workflows template (`id`) or on a new workflow (no id). A click that
    *  lands while the hub redraws (its catch-up loading) is lost, so it is tried again. */
@@ -41,7 +43,7 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT }
   // A changed draft asks before Cancel closes it; these checks are done with the draft, so discard.
   const closeEditor = async () => {
     await page.click(`${PANEL} .ws-auto-footer [data-modal-close]`);
-    await page.waitForSelector(`${ASK}, :not(:has(${PANEL}))`, { timeout: 1000 }).catch(() => {});
+    await askedOrClosed(page);
     if (await page.locator(ASK).count()) await page.click(`${ASK} [type="submit"]`);
     await page.waitForSelector(PANEL, { state: 'detached' });
   };
@@ -66,17 +68,19 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT }
   await check('workflow-editor: the panel opens with the name in its header and the rail; Up and Down move between steps', async () => {
     await openEditor('budget-requests');
     assert(await page.locator(`${PANEL} .ws-auto-head #auto-name`).count() === 1, 'the name in the header');
-    assert(await page.locator(`${PANEL} .ws-auto-rail[role="listbox"]`).count() === 1, 'the rail');
-    // Budget requests has no sender yet: it opens on Match with the cursor in From.
-    assert(await selected() === 'match', `selected ${await selected()}`);
-    assert(await page.evaluate(() => document.activeElement?.id) === 'auto-senders', 'the cursor in From');
+    assert(await page.locator(`${PANEL} .ws-auto-rail [role="listbox"]`).count() === 1, 'the rail');
+    // AC1: every workflow opens on its first step, Budget requests (no sender yet) too.
+    assert(await selected() === 'when', `selected ${await selected()}`);
+    assert(await page.evaluate(() => document.activeElement?.id) !== 'auto-senders', 'no cursor in a step not shown');
     assert(await page.locator(`${PANEL} .ws-auto-step:not([hidden])`).count() === 1, 'one step shows');
     const box = await page.locator(PANEL).boundingBox();
     assert(box.width > 900, `the panel fills the window: ${box.width}px`);
-    await page.focus(`${PANEL} .ws-auto-rail [role="option"][data-step="match"]`);
+    await page.focus(`${PANEL} .ws-auto-rail [role="option"][data-step="when"]`);
+    await page.keyboard.press('ArrowDown');
+    await page.waitForSelector(`${PANEL} #auto-step-match:not([hidden])`);
+    assert(await page.evaluate(() => document.activeElement?.dataset.step) === 'match', 'focus moved with the selection');
     await page.keyboard.press('ArrowUp');
     await page.waitForSelector(`${PANEL} #auto-step-when:not([hidden])`);
-    assert(await page.evaluate(() => document.activeElement?.dataset.step) === 'when', 'focus moved with the selection');
     await page.keyboard.press('ArrowDown');
     await page.waitForSelector(`${PANEL} #auto-step-match:not([hidden])`);
     await page.click(`${PANEL} [data-action="automation-step-next"]`);
@@ -216,6 +220,33 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT }
   await guardCheck('Escape', () => page.keyboard.press('Escape'));
   await guardCheck('backdrop', () => page.mouse.click(2, 2));
 
+  /** S4: `way` asks while Help me write runs, the draft unchanged; Keep editing leaves the editor
+   *  open, and once the run is done the unchanged editor closes at once. */
+  const busyCheck = (name, way) => check(`workflow-editor S4: ${name} asks while Help me write runs, the draft unchanged`, async () => {
+    await openEditor();
+    await pick('do');
+    await page.evaluate(() => { window.__helpDelay = 1500; });
+    await page.click(`${PANEL} #auto-step-do [data-action="automation-help"][data-kind="prompt"]`);
+    await page.waitForSelector(`${PANEL} #auto-pipeline[aria-busy="true"]`);
+    await way();
+    await page.waitForSelector(`${ASK} [type="submit"]`);
+    assert(/Discard your changes\?/.test(await page.textContent(ASK)), 'the confirm words the question');
+    await page.click(`${ASK} [data-modal-close]`);
+    await page.waitForSelector(ASK, { state: 'detached' });
+    assert(await page.locator(PANEL).count() === 1, 'Keep editing leaves the editor open');
+    await page.evaluate(() => { window.__helpDelay = 0; });
+    await page.waitForSelector(`${PANEL} [data-action="automation-help-keep"]`, { timeout: 5000 });
+    await page.click(`${PANEL} [data-action="automation-help-keep"]`);
+    await pause();
+    // Done and still unchanged (a redraw adds no blank pattern row): the same way closes at once.
+    await way();
+    await page.waitForSelector(PANEL, { state: 'detached' });
+  });
+  await busyCheck('Cancel', () => page.click(`${PANEL} .ws-auto-footer [data-modal-close]`));
+  await busyCheck('Close', () => page.click(`${PANEL} .ws-auto-head [data-modal-close]`));
+  await busyCheck('Escape', () => page.keyboard.press('Escape'));
+  await busyCheck('backdrop', () => page.mouse.click(2, 2));
+
   // AC7–AC10: a failed Save shows every problem at once; typing a fix patches the counts, the
   // sentences and the outlines, and the field typed in keeps its node and its caret.
   await check('workflow-editor AC7-AC10: a failed Save lists every problem; typing a fix keeps the caret and updates the counts', async () => {
@@ -252,6 +283,7 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT }
 
   await check('workflow-editor AC4 AC6: More options stays open on a click inside it; When sending replies sets every outcome that sends', async () => {
     await openEditor('budget-requests');
+    await pick('match');
     const more = `${PANEL} #auto-step-match details.ws-auto-more[data-more="match"]`;
     const isOpen = () => page.$eval(more, d => d.open);
     assert(!(await isOpen()), 'More options is closed when the step opens');
@@ -271,6 +303,27 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT }
     assert(JSON.stringify(modes) === JSON.stringify(['ask_approval', 'auto_confident', 'auto_confident']), `every outcome that sends, the approval waits: ${modes}`);
     assert(await page.inputValue(`${PANEL} #auto-sending`) === 'auto_confident', 'the setting reads what was picked');
     await closeEditor();
+  });
+
+  // AC11: the real click path (the delegated click, requestSubmit, the dialog's submit, the commit buttons held off and back).
+  await check('workflow-editor AC11: Save and run saves then runs; a refused one leaves both commit buttons on', async () => {
+    const ops = () => page.evaluate(() => window.__bridgeCalls.map(([op]) => op));
+    const runsBefore = (await calls(page, 'automation_run_now')).length;
+    await openEditor();
+    const saveRun = `${PANEL} [data-action="automation-save-run"]`;
+    await page.click(saveRun);
+    await page.waitForSelector(`${PANEL} .ws-auto-foot-count`);
+    assert(await page.locator(`${PANEL} .ws-auto-footer [data-commit]`).count() === 2, 'Save and run and Save');
+    assert(await page.locator(`${PANEL} .ws-auto-footer [data-commit]:disabled`).count() === 0, 'a refused Save and run leaves both commit buttons on');
+    assert((await calls(page, 'automation_run_now')).length === runsBefore, 'nothing run');
+    await page.fill(`${PANEL} #auto-name`, 'Save and run check');
+    await pick('do');
+    await page.fill(`${PANEL} #auto-prompt`, 'Summarize my morning.');
+    const before = (await ops()).length;
+    await page.click(saveRun);
+    await page.waitForSelector(PANEL, { state: 'detached', timeout: 5000 });
+    const after = (await ops()).slice(before).filter(op => op === 'automation_save' || op === 'automation_run_now');
+    assert(JSON.stringify(after) === JSON.stringify(['automation_save', 'automation_run_now']), `saved then run: ${after}`);
   });
 
   // S1 / AC12 / AC18 (Task 10): layout, type and focus at the narrowest supported width (1000 px).
@@ -303,7 +356,7 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT }
   };
   const closeIn = async p => {
     await p.click(`${PANEL} .ws-auto-footer [data-modal-close]`);
-    await p.waitForSelector(`${ASK}, :not(:has(${PANEL}))`, { timeout: 1000 }).catch(() => {});
+    await askedOrClosed(p);
     if (await p.locator(ASK).count()) await p.click(`${ASK} [type="submit"]`);
     await p.waitForSelector(PANEL, { state: 'detached' });
   };
