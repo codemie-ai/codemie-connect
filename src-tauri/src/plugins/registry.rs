@@ -47,6 +47,8 @@ pub struct PluginPaths {
     pub root: PathBuf,
     /// `<private root>/credentials/plugins`.
     pub secrets: PathBuf,
+    /// `<private root>`.
+    private: PathBuf,
 }
 
 impl PluginPaths {
@@ -54,6 +56,7 @@ impl PluginPaths {
         Self {
             root: data_root.join("plugins"),
             secrets: private_root.join("credentials").join("plugins"),
+            private: private_root.to_path_buf(),
         }
     }
     pub fn registry(&self) -> PathBuf {
@@ -78,6 +81,17 @@ impl PluginPaths {
     /// A plugin's secrets. `id` must be a valid plugin id.
     pub fn secrets_of(&self, id: &str) -> PathBuf {
         self.secrets.join(id)
+    }
+    /// The CodeMie account Connect is signed in to, for every plugin that may use it.
+    pub fn codemie_account(&self) -> PathBuf {
+        self.private
+            .join("credentials")
+            .join("codemie")
+            .join("account.json")
+    }
+    /// What Connect notes for its CodeMie service, none of it a secret.
+    pub fn codemie_state(&self) -> PathBuf {
+        self.private.join("codemie")
     }
 
     /// Creates the `plugins` folder inside an existing data root, never the data root itself: a

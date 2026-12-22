@@ -18,7 +18,10 @@
 // - `go` reaches internal routes only (`internalRoute`), and only from the frame on screen.
 // - A meeting's page draws what a plugin's `call.*` slots say as text only (`callSlots`), never its
 //   HTML; a frame whose page isn't on screen comes over the window only while it shows a sheet.
+// - A frame's CodeMie calls go out with its id and with whether it is on screen, where a sheet it
+//   opened on its own doesn't count; the dialogs and tokens behind them stay here (codemie.js).
 import { V, checkFromFrame, errorOf } from './frame/messages.js';
+import { createCodemieBridge } from './codemie.js';
 
 const SANDBOX = 'allow-scripts';
 const DRAW_TIMEOUT_MS = 5000;
@@ -92,9 +95,10 @@ export function createPluginHost({
   invoke, frameUrl, doc = document, win = window, about = () => ({ name: 'CodeMie Connect', version: '', engine: '1.0' }),
   theme = () => 'light', whereNow = () => ({ view: 'today', section: '', route: '' }),
   onChange = () => {}, onGo = () => {}, onNotice = () => {}, onCopy = () => {}, onOpen = () => {}, now = () => Date.now(),
-  confirmSkill = async () => false, onSlots = () => {}, onCall = () => {},
+  confirmSkill = async () => false, codemieDialogs = { open: async () => null }, onSlots = () => {}, onCall = () => {},
 }) {
-  /** plugin id → {id, name, version, client, key, el, port, contrib, calls, nextId, height, error, errors, ready, shown, paletteAt} */
+  const codemie = createCodemieBridge({ send: (op, data) => invoke('plugins_request', { op, data }), dialogs: codemieDialogs });
+  /** plugin id → {id, name, version, client, key, el, port, contrib, calls, nextId, height, error, errors, ready, shown, paletteAt, sheet, sheetAsked} */
   const frames = new Map();
   let target = null;
   let layer = null;
@@ -134,7 +138,7 @@ export function createPluginHost({
     const rec = {
       id: p.id, name: String(p.name || p.id), version: String(p.version || ''), client: String(p.client), key: keyOf(p),
       el: null, port: null, contrib: EMPTY, calls: new Map(), nextId: 1, height: 0, error: '', errors: [], ready: false, shown: false,
-      paletteAt: 0, generation: 0, slots: null, sheet: false,
+      paletteAt: 0, generation: 0, slots: null, sheet: false, sheetAsked: false,
       storage: Promise.resolve(invoke('plugins_request', { op: 'client_storage', data: { id: p.id } }))
         .then(r => (r && r.items && typeof r.items === 'object' ? r.items : {}), () => ({})),
       // Its own phrases that name Echo, which its frame says in Connect's words.
@@ -170,6 +174,7 @@ export function createPluginHost({
     rec.error = '';
     rec.slots = null;
     rec.sheet = false;
+    rec.sheetAsked = false;
     const storage = await rec.storage;
     const phrases = await rec.phrases;
     if (generation !== rec.generation || frames.get(rec.id) !== rec || !rec.el?.contentWindow) return;
@@ -252,6 +257,7 @@ export function createPluginHost({
   function ask(rec, m) {
     if (m.method === 'command') return invoke('plugin_call', { id: rec.id, command: m.command, args: m.args ?? null, ...(m.files ? { files: m.files } : {}) });
     if (m.method === 'storage') return invoke('plugins_request', { op: 'client_storage', data: { id: rec.id, items: m.items } }).then(() => null);
+    if (m.method === 'codemie') return codemie.call(rec, m.op, m.args, rec.shown || rec.sheetAsked);
     if (!onScreen(rec)) return Promise.reject(Object.assign(new Error('Only the page on screen can do that.'), { code: 'permission' }));
     if (m.method === 'skill') return skill(rec, m);
     if (m.method === 'session') {
@@ -327,6 +333,8 @@ export function createPluginHost({
         return;
       }
       case 'sheet':
+        // The user asked for it when it opens just after its palette entry or ⋯ item ran.
+        rec.sheetAsked = m.open && (rec.sheetAsked || now() - rec.paletteAt < PALETTE_GRACE_MS);
         rec.sheet = m.open;
         place();
         // Keys go to the sheet over the window (Esc closes it there).

@@ -1,8 +1,9 @@
 //! Synthetic plugins and marketplaces for the plugin tests: temp folders only, never the network.
 use super::git::{Git, GitAuth};
+use super::install;
 use super::manifest::MANIFEST_FILE;
 use super::market::{self, CATALOG_FILE};
-use super::registry::{Market, PluginPaths};
+use super::registry::{Market, PluginPaths, Registry};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -130,6 +131,20 @@ pub fn local_market(env: &Env, manifests: &[Value]) -> Market {
         .collect();
     write_catalog(&env.market, "local", &entries);
     market::add(&env.paths, &NoGit, env.market.to_str().unwrap()).unwrap()
+}
+
+/// Installs `id` from `env`'s local marketplace, agreeing to the whole sheet it shows.
+pub fn install_agreed(env: &Env, id: &str) {
+    let reg = Registry::load(&env.paths).unwrap();
+    let sheet = install::offer(&env.paths, reg.market("local").unwrap(), id)
+        .unwrap()
+        .sheet;
+    let keys: Vec<String> = sheet.iter().map(|l| l.key.clone()).collect();
+    let agreement = install::Agreement {
+        keys: &keys,
+        sheet_hash: &install::sheet_hash(&sheet),
+    };
+    install::install(&env.paths, "local", id, agreement).unwrap();
 }
 
 /// How many entries a folder has (0 when it isn't there).

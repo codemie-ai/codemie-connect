@@ -1,0 +1,730 @@
+//! The CodeMie account Connect is signed in to, and the sign-in itself.
+//!
+//! One account for all plugins, in `<private>/credentials/codemie/account.json` (0600 in a 0700
+//! folder, replaced atomically, never through a link). Each sign-in and sign-out raises the
+//! *generation*: a request that began under an older one changes nothing any more.
+//!
+//! A sign-in (`Attempt`) listens on a random port of this computer for two minutes while the
+//! user's browser signs in. The server then sends the browser to
+//! `http://localhost:<port>/auth?token=<base64 JSON>` with the session itself, and with nothing
+//! that ties it to our request, so any page or program here could send one too. Hence: only a
+//! browser's own navigation to that address counts, a wrong one leaves the listener waiting, the
+//! server is asked whose session it is, and only the user's yes to that name saves it. The request
+//! line is a credential and is never logged.
+use super::api::{self, Call, Fail, Sent};
+use super::Codemie;
+use crate::commands::codemie_server::valid_origin;
+use crate::plugins::services::cas::sha_hex;
+use crate::plugins::services::lock;
+use crate::plugins::services::settings::write_private;
+use base64::Engine;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, COOKIE, SET_COOKIE};
+use reqwest::{Client, Method};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, VecDeque};
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Notify, Semaphore};
+use tokio::task::{JoinHandle, JoinSet};
+
+/// How long the listener waits for the browser.
+pub(super) const LIFE: Duration = Duration::from_secs(120);
+/// A request to the listener: at most this long, and read (or answered) within this time.
+const HEAD_LIMIT: usize = 32 * 1024;
+const HEAD_TIME: Duration = Duration::from_secs(5);
+/// Requests to the listener at once; more wait for a place.
+const PLACES: usize = 16;
+/// Good answers that wait while the user looks at an earlier one.
+const WAITING: usize = 4;
+const USER_TIME: Duration = Duration::from_secs(15);
+const FILE_LIMIT: u64 = 256 * 1024;
+
+/// A cookie's value or a token. Its `Debug` doesn't show it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Secret(String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret")
+    }
+}
+
+impl Secret {
+    /// Only what may stand in a header as one cookie's value: visible ASCII without `;`.
+    fn checked(text: &str) -> Option<Secret> {
+        let fits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_graphic() && b != b';');
+        fits.then(|| Secret(text.into()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn new(text: &str) -> Secret {
+        Secret(text.into())
+    }
+}
+
+/// Whose session it is, as the server says it.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct User {
+    id: String,
+    pub name: Option<String>,
+    pub username: Option<String>,
+    pub email: Option<String>,
+}
+
+impl User {
+    /// From `/v1/user`; `None` when it names nobody.
+    fn of(v: &Value) -> Option<User> {
+        Some(User {
+            id: super::text(&v["user_id"])?,
+            name: super::text(&v["name"]),
+            username: super::text(&v["username"]),
+            email: super::text(&v["email"]),
+        })
+    }
+
+    /// What to call them.
+    pub(super) fn shown(&self) -> &str {
+        [&self.name, &self.username, &self.email]
+            .into_iter()
+            .flatten()
+            .next()
+            .unwrap_or(&self.id)
+    }
+}
+
+/// A signed-in account. Its `Debug` shows none of it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Account {
+    pub origin: String,
+    #[serde(default)]
+    pub cookies: BTreeMap<String, Secret>,
+    #[serde(default)]
+    pub token: Option<Secret>,
+    #[serde(default)]
+    pub user: User,
+}
+
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Account")
+    }
+}
+
+impl Account {
+    /// The header that signs a request in: all cookies, or the token.
+    pub(super) fn credential(&self, by_token: bool) -> Result<(HeaderName, HeaderValue), Fail> {
+        let (name, text) = match &self.token {
+            Some(token) if by_token => (AUTHORIZATION, format!("Bearer {}", token.0)),
+            _ => {
+                let pairs = self.cookies.iter().map(|(k, v)| format!("{k}={}", v.0));
+                (COOKIE, pairs.collect::<Vec<_>>().join("; "))
+            }
+        };
+        let mut value = HeaderValue::from_str(&text).map_err(|_| Fail::of("expired"))?;
+        value.set_sensitive(true);
+        Ok((name, value))
+    }
+
+    /// This account with the cookies an answer renews: only those it already has by name.
+    /// `None` when there is nothing new.
+    fn renewed(&self, headers: &HeaderMap) -> Option<Account> {
+        let mut next = self.clone();
+        for line in headers.get_all(SET_COOKIE) {
+            let pair = line.to_str().ok().and_then(|l| l.split(';').next());
+            let Some((name, value)) = pair.and_then(|p| p.split_once('=')) else {
+                continue;
+            };
+            // An empty value deletes the cookie in a browser; here the old one ends by itself.
+            if let (Some(old), Some(new)) = (
+                next.cookies.get_mut(name.trim()),
+                Secret::checked(value.trim()),
+            ) {
+                *old = new;
+            }
+        }
+        (next != *self).then_some(next)
+    }
+
+    /// What tells this account from another one later, naming neither.
+    fn mark(&self) -> String {
+        sha_hex(format!("{}\n{}", self.origin, self.user.id).as_bytes())
+    }
+
+    #[cfg(test)]
+    pub(super) fn sample(
+        origin: &str,
+        cookies: &[(&str, &str)],
+        token: Option<&str>,
+        user: &Value,
+    ) -> Account {
+        Account {
+            origin: origin.into(),
+            cookies: cookies
+                .iter()
+                .map(|(k, v)| (k.to_string(), Secret::new(v)))
+                .collect(),
+            token: token.map(Secret::new),
+            user: User::of(user).unwrap(),
+        }
+    }
+}
+
+/// Reads a small file of Connect's private folder, never through a link.
+fn private_file(file: &Path) -> Option<Value> {
+    let m = std::fs::symlink_metadata(file).ok()?;
+    if !m.is_file() || m.len() > FILE_LIMIT {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+}
+
+/// The account a file holds, when it is one Connect could have saved.
+pub(super) fn stored(file: &Path) -> Option<Account> {
+    let account: Account = serde_json::from_value(private_file(file)?).ok()?;
+    let good = valid_origin(&account.origin).as_ref() == Some(&account.origin)
+        && !(account.cookies.is_empty() && account.token.is_none())
+        && !account.user.id.is_empty();
+    good.then_some(account)
+}
+
+// ------------------------------------------------------------------ the account in use
+
+/// The account in use and what is known under it.
+#[derive(Default)]
+pub(super) struct Held {
+    /// The file was read (at the first call, not at the start of Connect).
+    loaded: bool,
+    pub generation: u64,
+    account: Option<Arc<Account>>,
+    /// The server refuses the cookies and takes the token.
+    by_token: bool,
+    /// The last answer said that the session has ended.
+    pub expired: bool,
+    /// The last answer of `account.get`.
+    pub known: Option<Value>,
+}
+
+impl Held {
+    /// Another account, or none. Everything kept for the old one goes; what a later feature keeps
+    /// for an account (streams, reports, allowed tools) must go here too.
+    fn change(&mut self, account: Option<Account>) {
+        *self = Held {
+            loaded: true,
+            generation: self.generation + 1,
+            account: account.map(Arc::new),
+            ..Held::default()
+        };
+    }
+}
+
+/// The account a request began with.
+pub(super) struct Session {
+    pub generation: u64,
+    pub account: Arc<Account>,
+    pub by_token: bool,
+}
+
+impl Codemie {
+    /// The account state, read from its file the first time.
+    pub(super) fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        let mut held = lock(&self.held);
+        if !held.loaded {
+            held.loaded = true;
+            held.account = stored(&self.paths.codemie_account()).map(Arc::new);
+        }
+        held
+    }
+
+    pub(super) fn session(&self) -> Result<Session, Fail> {
+        let held = self.held();
+        let account = held.account.clone().ok_or_else(|| Fail::of("signed_out"))?;
+        Ok(Session {
+            generation: held.generation,
+            account,
+            by_token: held.by_token,
+        })
+    }
+
+    /// Grows with each sign-in and sign-out: what belongs to an older number is stale.
+    pub fn generation(&self) -> u64 {
+        self.held().generation
+    }
+
+    /// Fails when `session`'s account isn't the one in use any more.
+    pub(super) fn still(&self, session: &Session) -> Result<(), Fail> {
+        let held = self.held();
+        if held.generation == session.generation {
+            return Ok(());
+        }
+        Err(Fail::of(if held.account.is_some() {
+            "cancelled"
+        } else {
+            "signed_out"
+        }))
+    }
+
+    /// Whether the session still holds, as an answer to it (`fail`: `None` for a good one) shows.
+    pub(super) fn heard(&self, session: &Session, fail: Option<&Fail>) {
+        let mut held = self.held();
+        if held.generation == session.generation {
+            match fail.map(|f| f.code) {
+                None => held.expired = false,
+                Some("expired") => held.expired = true,
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Keeps what a good answer says about the session: cookies it renewed, and that the token
+    /// was needed. Nothing of it brings back an account that was changed or removed meanwhile.
+    pub(super) fn renewed(&self, session: &Session, sent: &Sent) {
+        let mut held = self.held();
+        let Some(account) = held.account.clone() else {
+            return;
+        };
+        if held.generation != session.generation {
+            return;
+        }
+        held.by_token |= sent.by_token;
+        if !self.paths.codemie_account().is_file() {
+            // Removed with the last plugin that used it.
+            held.change(None);
+        } else if let Some(next) = account.renewed(sent.response.headers()) {
+            match self.write(&next) {
+                Ok(()) => held.account = Some(Arc::new(next)),
+                Err(e) => log::warn!("[codemie] a renewed sign-in wasn't kept: {}", e.message),
+            }
+        }
+    }
+
+    fn write(&self, account: &Account) -> Result<(), Fail> {
+        let file = self.paths.codemie_account();
+        let failed = |why: String| {
+            log::warn!("[codemie] the account file wasn't written: {why}");
+            Fail::new("server", "Connect can't save your CodeMie sign-in")
+        };
+        if std::fs::symlink_metadata(&file).is_ok_and(|m| !m.is_file()) {
+            return Err(failed("something else is in its place".into()));
+        }
+        let value = serde_json::to_value(account).map_err(|e| failed(e.to_string()))?;
+        write_private(&file, &value).map_err(|e| failed(e.message))
+    }
+
+    /// Signs in as this account, in place of the one before.
+    pub(super) fn save(&self, account: Account) -> Result<(), Fail> {
+        let mut held = self.held();
+        self.write(&account)?;
+        let last = json!({"origin": account.origin, "account": account.mark()});
+        if let Err(e) = write_private(&self.last_file(), &last) {
+            log::warn!("[codemie] the last account wasn't noted: {}", e.message);
+        }
+        held.change(Some(account));
+        Ok(())
+    }
+
+    /// Forgets the account, in memory first.
+    pub(super) fn sign_out(&self) -> Result<(), Fail> {
+        let mut held = self.held();
+        held.change(None);
+        crate::plugins::install::forget_codemie_account(&self.paths).map_err(|e| {
+            log::warn!("[codemie] {}", e.message);
+            Fail::new("server", "Connect can't delete your CodeMie sign-in")
+        })
+    }
+
+    fn last_file(&self) -> std::path::PathBuf {
+        self.paths.codemie_state().join("last.json")
+    }
+
+    /// The server signed in to last.
+    pub(super) fn last_origin(&self) -> Option<String> {
+        valid_origin(private_file(&self.last_file())?["origin"].as_str()?)
+    }
+
+    /// Whether another account than this one was used before it.
+    pub(super) fn is_another(&self, account: &Account) -> bool {
+        private_file(&self.last_file())
+            .and_then(|v| v["account"].as_str().map(|last| last != account.mark()))
+            .unwrap_or(false)
+    }
+}
+
+// ------------------------------------------------------------------ the sign-in
+
+/// What the server put into the browser's address.
+struct Login {
+    cookies: BTreeMap<String, Secret>,
+    token: Option<Secret>,
+}
+
+impl Login {
+    /// Reads `token=<base64 of JSON>`. The server writes `+`, `/` and `=` as they are, so this
+    /// reads the raw text: a form parser would make spaces of the `+`. A cookie value that can't
+    /// be one spoils the whole answer.
+    fn read(query: &str) -> Option<Login> {
+        let raw = query.split('&').find_map(|p| p.strip_prefix("token="))?;
+        let text = percent_decoded(raw)?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .ok()?;
+        let v: Value = serde_json::from_slice(&bytes).ok()?;
+        let mut cookies = BTreeMap::new();
+        for (name, value) in v["cookies"].as_object().into_iter().flatten() {
+            let named = name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            if name.starts_with("_oauth2_proxy") {
+                if !named {
+                    return None;
+                }
+            } else if name != "codemie_access_token" {
+                continue;
+            }
+            cookies.insert(name.clone(), Secret::checked(value.as_str()?)?);
+        }
+        // `Bearer <token>`, or the token alone; nothing of any other scheme.
+        let authorization = v["authorization"].as_str().unwrap_or("");
+        let words: Vec<&str> = authorization.split_ascii_whitespace().collect();
+        let token = match words[..] {
+            [scheme, token] if scheme.eq_ignore_ascii_case("bearer") => Secret::checked(token),
+            [token] if !token.eq_ignore_ascii_case("bearer") => Secret::checked(token),
+            _ => None,
+        };
+        (!cookies.is_empty() || token.is_some()).then_some(Login { cookies, token })
+    }
+}
+
+/// `%2B` as `+`, in case a server or a browser encodes the answer after all.
+fn percent_decoded(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&b, tail)) = rest.split_first() {
+        if b == b'%' {
+            let hex = std::str::from_utf8(tail.get(..2)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            rest = &tail[2..];
+        } else {
+            out.push(b);
+            rest = tail;
+        }
+    }
+    Some(out)
+}
+
+/// A sign-in under way. It ends with `end`, when dropped, or after two minutes.
+pub(super) struct Attempt {
+    door: Arc<Door>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+impl Attempt {
+    /// Starts to listen for a browser that signs in at `origin`.
+    pub(super) async fn start(client: Client, origin: &str) -> Result<Attempt, Fail> {
+        let (v4, v6) = bind().await.map_err(|e| {
+            log::warn!("[codemie] no port for a sign-in: {e}");
+            Fail::new(
+                "server",
+                "Connect can't wait for your browser on this computer",
+            )
+        })?;
+        let port = v4.local_addr().map_err(|_| Fail::of("server"))?.port();
+        let door = Arc::new(Door {
+            origin: origin.into(),
+            port,
+            client,
+            came: Mutex::default(),
+            changed: Notify::new(),
+        });
+        let task = tokio::spawn({
+            let door = door.clone();
+            async move {
+                let _ = tokio::time::timeout(LIFE, listen(v4, v6, &door)).await;
+                door.shut("slow");
+            }
+        });
+        Ok(Attempt { door, task })
+    }
+
+    pub(super) fn port(&self) -> u16 {
+        self.door.port
+    }
+
+    pub(super) fn origin(&self) -> &str {
+        &self.door.origin
+    }
+
+    /// Whether a browser may still come.
+    pub(super) fn is_open(&self) -> bool {
+        lock(&self.door.came).over.is_none()
+    }
+
+    pub(super) fn end(&self) {
+        self.door.shut("cancelled");
+        self.task.abort();
+    }
+
+    /// The next session a browser brings, with its name from the server.
+    pub(super) async fn next(&self) -> Result<Account, Fail> {
+        loop {
+            let changed = self.door.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let mut came = lock(&self.door.came);
+                match came.over {
+                    Some("cancelled") => return Err(Fail::of("cancelled")),
+                    over => {
+                        if let Some(account) = came.accounts.pop_front() {
+                            return Ok(account);
+                        }
+                        if over.is_some() {
+                            return Err(Fail::new(
+                                "slow",
+                                "Your browser didn't finish the sign-in in two minutes. Try again",
+                            ));
+                        }
+                    }
+                }
+            }
+            changed.await;
+        }
+    }
+}
+
+#[derive(Default)]
+struct Came {
+    accounts: VecDeque<Account>,
+    /// Why nobody can come any more.
+    over: Option<&'static str>,
+}
+
+/// Where the browser comes back to.
+struct Door {
+    origin: String,
+    port: u16,
+    client: Client,
+    came: Mutex<Came>,
+    changed: Notify,
+}
+
+impl Door {
+    fn shut(&self, why: &'static str) {
+        lock(&self.came).over.get_or_insert(why);
+        self.changed.notify_waiters();
+    }
+
+    /// Whether this session is good: the server says whose it is, and it is kept for the user to
+    /// look at.
+    async fn enter(&self, login: Login) -> bool {
+        let account = Account {
+            origin: self.origin.clone(),
+            cookies: login.cookies,
+            token: login.token,
+            user: User::default(),
+        };
+        let known = tokio::time::timeout(USER_TIME, named(&self.client, account)).await;
+        let Ok(Ok(account)) = known else {
+            return false;
+        };
+        let mut came = lock(&self.came);
+        if came.over.is_some() || came.accounts.len() >= WAITING {
+            return false;
+        }
+        came.accounts.push_back(account);
+        self.changed.notify_waiters();
+        true
+    }
+}
+
+/// The account with its user, asked from the server.
+async fn named(client: &Client, account: Account) -> Result<Account, Fail> {
+    let call = Call::new(Method::GET, &["v1", "user"]);
+    let sent = api::send(client, &account, false, &call).await?;
+    let account = account.renewed(sent.response.headers()).unwrap_or(account);
+    let user = api::parsed(&api::read(sent.response, call.limit).await?)?;
+    let user = User::of(&user).ok_or_else(|| Fail::of("server"))?;
+    Ok(Account { user, ..account })
+}
+
+/// A free port, at `127.0.0.1` and at `::1` where this computer has it: a browser may try either
+/// for `localhost`, so a port somebody else has at `::1` won't do.
+async fn bind() -> std::io::Result<(TcpListener, Option<TcpListener>)> {
+    for _ in 0..50 {
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        if let Some(both) = pair(v4).await {
+            return Ok(both);
+        }
+    }
+    Err(ErrorKind::AddrInUse.into())
+}
+
+async fn pair(v4: TcpListener) -> Option<(TcpListener, Option<TcpListener>)> {
+    let port = v4.local_addr().ok()?.port();
+    match TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await {
+        Ok(v6) => Some((v4, Some(v6))),
+        Err(e) if matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied) => None,
+        // This computer has no ::1.
+        Err(_) => Some((v4, None)),
+    }
+}
+
+/// Serves the port until it is dropped, and its connections with it.
+async fn listen(v4: TcpListener, v6: Option<TcpListener>, door: &Arc<Door>) {
+    let places = Arc::new(Semaphore::new(PLACES));
+    let mut talks = JoinSet::new();
+    loop {
+        let Ok(place) = places.clone().acquire_owned().await else {
+            return;
+        };
+        let accepted = tokio::select! {
+            a = v4.accept() => a,
+            a = async {
+                match &v6 {
+                    Some(v6) => v6.accept().await,
+                    None => std::future::pending().await,
+                }
+            } => a,
+        };
+        while talks.try_join_next().is_some() {}
+        match accepted {
+            Ok((stream, _)) => {
+                let door = door.clone();
+                talks.spawn(async move {
+                    talk(stream, &door).await;
+                    drop(place);
+                });
+            }
+            // Too many open files, say: it passes.
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+}
+
+/// One request and its answer.
+async fn talk(mut stream: TcpStream, door: &Door) {
+    let Ok(Some(head)) = tokio::time::timeout(HEAD_TIME, head(&mut stream)).await else {
+        return;
+    };
+    let answer = match asked(&head, door.port) {
+        Asked::SignIn(login) => {
+            if door.enter(login).await {
+                MOVED.to_string()
+            } else {
+                no_sign_in()
+            }
+        }
+        Asked::Unreadable => no_sign_in(),
+        Asked::Done => page(
+            "200 OK",
+            "Go back to CodeMie Connect",
+            "It asks you there who you are. You can close this page.",
+        ),
+        Asked::Nothing => page("404 Not Found", "Nothing here", "You can close this page."),
+    };
+    let _ = tokio::time::timeout(HEAD_TIME, async {
+        stream.write_all(answer.as_bytes()).await?;
+        stream.shutdown().await
+    })
+    .await;
+}
+
+/// A request without its body; `None` when it is too long, isn't text or breaks off.
+async fn head(stream: &mut TcpStream) -> Option<String> {
+    let mut head = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = stream.read(&mut chunk).await.ok().filter(|n| *n > 0)?;
+        let from = head.len().saturating_sub(3);
+        head.extend_from_slice(&chunk[..n]);
+        if head.len() > HEAD_LIMIT {
+            return None;
+        }
+        if let Some(end) = head[from..].windows(4).position(|w| w == b"\r\n\r\n") {
+            head.truncate(from + end);
+            return String::from_utf8(head).ok();
+        }
+    }
+}
+
+enum Asked {
+    SignIn(Login),
+    /// `/auth` with something that is no session.
+    Unreadable,
+    Done,
+    Nothing,
+}
+
+/// What a request asks for. Only a page the browser itself opens at this very address counts: not
+/// what a script, a picture or a frame of another page sends, nor another name for this computer.
+fn asked(head: &str, port: u16) -> Asked {
+    let mut lines = head.split("\r\n");
+    let first: Vec<&str> = lines.next().unwrap_or("").split(' ').collect();
+    let ["GET", target, "HTTP/1.1" | "HTTP/1.0"] = first[..] else {
+        return Asked::Nothing;
+    };
+    let mut hosts = 0;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            return Asked::Nothing;
+        };
+        let (name, value) = (name.to_ascii_lowercase(), value.trim().to_ascii_lowercase());
+        let good = match name.as_str() {
+            "host" => {
+                hosts += 1;
+                value == format!("localhost:{port}") || value == format!("127.0.0.1:{port}")
+            }
+            "sec-fetch-mode" => value == "navigate",
+            "sec-fetch-dest" => value == "document",
+            _ => true,
+        };
+        if !good {
+            return Asked::Nothing;
+        }
+    }
+    if hosts != 1 {
+        return Asked::Nothing;
+    }
+    match target.split_once('?') {
+        Some(("/auth", query)) => Login::read(query).map_or(Asked::Unreadable, Asked::SignIn),
+        None if target == "/auth" => Asked::Unreadable,
+        None if target == "/done" => Asked::Done,
+        _ => Asked::Nothing,
+    }
+}
+
+/// Takes the browser off the address that holds the session.
+const MOVED: &str = "HTTP/1.1 302 Found\r\nLocation: /done\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+
+fn no_sign_in() -> String {
+    page(
+        "400 Bad Request",
+        "This sign-in didn’t work",
+        "Go back to CodeMie Connect and try again.",
+    )
+}
+
+/// A static page that loads nothing.
+fn page(status: &str, title: &str, text: &str) -> String {
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>CodeMie Connect</title><style>:root{{color-scheme:light dark}}body{{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:20vh auto;padding:0 1.5rem;text-align:center}}h1{{font-size:1.4rem}}</style><h1>{title}</h1><p>{text}</p></html>"
+    );
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+#[cfg(test)]
+mod tests;

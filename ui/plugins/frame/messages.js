@@ -13,6 +13,9 @@
 //                 {method: 'skill', op, name, md}              ctx.claude.installSkill / removeSkill, on the
 //                                       user's click; the window asks the user first
 //                                       (the window answers only for the frame on screen)
+//                 {method: 'codemie', op, args}                ctx.codemie.call: Rust checks the plugin's
+//                                       grant; the window says whether the frame is on screen, and
+//                                       shows the dialogs some calls need
 //   event         {type: 'go', hash, replace} {type: 'notice', text} {type: 'copy', text}
 //                 {type: 'open', url}   a link the user clicked (or window.open): the window asks
 //                                       the user, and opens https: and obsidian: addresses only
@@ -48,6 +51,10 @@ const HASH = 600;
 const NAME = 80;
 /** A command's arguments and a draw's data, as JSON. */
 const MAX_JSON = 1024 * 1024;
+/** `ctx.codemie`: an op's name, the arguments of the one that carries a pasted file, an answer. */
+const CODEMIE_OP = 40;
+const MAX_PASTE = 12 * 1024 * 1024;
+const MAX_CODEMIE = 16 * 1024 * 1024;
 /** Each list in a contribution. */
 const MAX_ITEMS = 40;
 /** A folder's path or a path in it. */
@@ -82,8 +89,8 @@ function envelope(m) {
   return isObject(m) && m.v === V && Number.isInteger(m.id) && m.id >= 0 && m.id < 2 ** 31 && typeof m.kind === 'string';
 }
 
-function reply(m) {
-  if (m.ok === true) return exactly(m, ['v', 'id', 'kind', 'ok', 'value']) && jsonSize(m.value) <= MAX_JSON;
+function reply(m, max = MAX_JSON) {
+  if (m.ok === true) return exactly(m, ['v', 'id', 'kind', 'ok', 'value']) && jsonSize(m.value) <= max;
   return m.ok === false && exactly(m, ['v', 'id', 'kind', 'ok', 'error']) && isObject(m.error)
     && exactly(m.error, ['code', 'message']) && text(m.error.code, NAME) && text(m.error.message, TEXT);
 }
@@ -112,6 +119,10 @@ export function checkFromFrame(m) {
       if (m.method === 'skill') {
         return exactly(m, ['v', 'id', 'kind', 'method', 'op', 'name', 'md']) && ['install', 'remove'].includes(m.op)
           && text(m.name, 64) && /^[a-z0-9-]{1,64}$/.test(m.name) && text(m.md, SKILL_MAX) ? m : null;
+      }
+      if (m.method === 'codemie') {
+        return exactly(m, ['v', 'id', 'kind', 'method', 'op', 'args']) && text(m.op, CODEMIE_OP) && m.op !== ''
+          && isObject(m.args) && jsonSize(m.args) <= (m.op === 'files.paste' ? MAX_PASTE : MAX_JSON) ? m : null;
       }
       if (m.method === 'reveal') {
         return exactly(m, ['v', 'id', 'kind', 'method', 'root', 'path']) && text(m.root, PATH) && m.root !== '' && text(m.path, PATH) ? m : null;
@@ -175,8 +186,9 @@ function call(c) {
     && Array.isArray(c.threads) && c.threads.length <= MAX_ITEMS && c.threads.every(t => text(t, NAME)) && orNull(c.client, NAME);
 }
 
-/** A message from Connect's window, or null. */
-export function checkFromWindow(m) {
+/** A message from Connect's window, or null. `isCodemie(id)` tells whether the frame's own call
+ *  `id` went to CodeMie, whose answers may be longer. */
+export function checkFromWindow(m, isCodemie = () => false) {
   if (!envelope(m)) return null;
   switch (m.kind) {
     case 'event':
@@ -202,7 +214,7 @@ export function checkFromWindow(m) {
       return m.method === 'draw' && exactly(m, ['v', 'id', 'kind', 'method', 'widget', 'data', 'size', 'theme'])
         && text(m.widget, 64) && text(m.size, 2) && THEMES.includes(m.theme) ? m : null;
     case 'reply':
-      return reply(m) ? m : null;
+      return reply(m, isCodemie(m.id) ? MAX_CODEMIE : MAX_JSON) ? m : null;
     default:
       return null;
   }

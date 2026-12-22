@@ -10,7 +10,7 @@
 // which a plugin reads as it does in Echo. The hash is changed with `history.replaceState`, never
 // by navigating: WebKit tells the window a frame loaded again after each fragment navigation.
 // `openEchoPanel` is left out (the spec's rule 3).
-import { V, checkFromWindow, errorOf, SETTING_KEY } from './messages.js';
+import { V, checkFromFrame, checkFromWindow, errorOf, SETTING_KEY } from './messages.js';
 import { esc, setRow, setCard, sw, ICON, relDay, ago, patch as domPatch } from './kit.js';
 import { hostWords, renameTable, renameHost } from './host-words.js';
 
@@ -241,9 +241,21 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     if (!s.port || s.unloaded) return Promise.reject(new Error('This plugin is off.'));
     const id = s.nextId++;
     return new Promise((resolve, reject) => {
-      s.calls.set(id, { resolve, reject });
+      s.calls.set(id, { resolve, reject, method: body.method });
       s.port.postMessage({ v: V, id, kind: 'call', ...body });
     });
+  }
+
+  /** `ctx.codemie.call(op, args)`: one of Connect's named CodeMie calls. The window drops a call
+   *  it can't take, so that is said here, at once. */
+  function codemie(op, args) {
+    const body = { method: 'codemie', op: String(op), args: args ?? {} };
+    if (checkFromFrame({ v: V, id: 0, kind: 'call', ...body })) return request(body);
+    const plain = checkFromFrame({ v: V, id: 0, kind: 'call', ...body, args: {} }) && typeof body.args === 'object' && !Array.isArray(body.args);
+    return Promise.reject(Object.assign(
+      new Error(plain ? 'These arguments are too long for one CodeMie call.' : 'A CodeMie call needs a name and an object of arguments.'),
+      { code: plain ? 'limit' : 'bad' },
+    ));
   }
 
   // ------------------------------------------------------------ the window's messages
@@ -291,7 +303,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
   }
 
   function onPortMessage(event) {
-    const m = checkFromWindow(event.data);
+    const m = checkFromWindow(event.data, id => s.calls.get(id)?.method === 'codemie');
     if (!m || s.unloaded) return;
     if (m.kind === 'reply') {
       const call = s.calls.get(m.id);
@@ -386,6 +398,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
         const files = Array.isArray(opts?.files) ? opts.files.map(f => String(typeof f === 'string' ? f : f?.file ?? '')).filter(Boolean) : [];
         return request({ method: 'command', command: String(command), args: args === undefined ? null : args, ...(files.length ? { files } : {}) });
       },
+      codemie: { call: codemie },
       render: () => { if (!s.drawing) renderSoon(); },
       listen: (type, fn, opts) => { doc.addEventListener(type, fn, opts); own.listeners.push([type, fn, opts]); },
       listenWindow: (type, fn, opts) => { win.addEventListener(type, fn, opts); own.windowListeners.push([type, fn, opts]); },

@@ -13,9 +13,11 @@
 //!
 //! The services: `store` (with `package`), `settings`, `fs` (with `system`), `http`, `notify`
 //! (with `log`), `markdown`; `claude` (with `profiles`), `deliver`, `today` (inbox, widgets,
-//! work rows), `echo_read`, `events` (shared values), `signin` and `tasks` (task providers).
+//! work rows), `echo_read`, `events` (shared values), `signin`, `tasks` (task providers) and
+//! `codemie` (the user's CodeMie account: `codemie::session` says where it is kept).
 pub mod cas;
 pub mod claude;
+pub mod codemie;
 #[cfg(test)]
 mod contract_tests;
 pub mod deliver;
@@ -271,6 +273,7 @@ pub struct Outside {
     pub picker: Arc<dyn FolderPicker>,
     pub signin: Arc<dyn signin::SignInSource>,
     pub http: http::Client,
+    pub codemie: codemie::Wire,
 }
 
 /// Connect's services for every loaded plugin.
@@ -304,10 +307,13 @@ pub struct Services {
     pub scripts: scripts::ScriptRuns,
     /// The addresses the user typed for plugins (`http.askAddress`), each good for one read.
     pub(crate) asked: Mutex<web::Asked>,
+    /// The user's CodeMie account and the calls plugins make with it (`ctx.codemie`).
+    pub codemie: codemie::Codemie,
 }
 
 impl Services {
     pub fn new(paths: PluginPaths, core: Option<Arc<Core>>, outside: Outside) -> Arc<Services> {
+        let codemie = codemie::Codemie::new(paths.clone(), outside.codemie.clone());
         Arc::new_cyclic(|me| Services {
             me: me.clone(),
             paths,
@@ -325,6 +331,7 @@ impl Services {
             runs: Mutex::default(),
             scripts: scripts::ScriptRuns::default(),
             asked: Mutex::default(),
+            codemie,
         })
     }
 
@@ -379,8 +386,8 @@ impl Services {
             .insert(granted.id.clone(), Arc::new(granted));
     }
 
-    /// Ends the plugin's services (it was unloaded): its delivery ways, providers and script runs
-    /// go too.
+    /// Ends the plugin's services (it was unloaded): its delivery ways, providers, script runs and
+    /// open CodeMie dialog go too.
     pub fn forget(&self, id: &str) {
         self.scripts.kill_plugin(id);
         self.plugins
@@ -391,6 +398,7 @@ impl Services {
         lock(&self.today).forget(id);
         lock(&self.reply_context).remove(id);
         lock(&self.tasks).remove(id);
+        self.codemie.forget(id);
     }
 
     /// The grants of a loaded plugin.
@@ -615,7 +623,7 @@ pub(crate) mod testing {
     //! A plugin's grants and Connect's services over a temp data root, for the services' tests.
     use super::*;
     use crate::plugins::host::HostServices;
-    pub use crate::testing::{FakeGh, Picked};
+    pub use crate::testing::{FakeGh, Opened, Picked};
     use serde_json::json;
 
     pub struct Env {
@@ -623,6 +631,8 @@ pub(crate) mod testing {
         pub services: Arc<Services>,
         pub picker: Arc<Picked>,
         pub gh: Arc<FakeGh>,
+        /// What the CodeMie sign-in opened in the browser.
+        pub opened: Arc<Opened>,
     }
 
     impl Env {
@@ -631,6 +641,15 @@ pub(crate) mod testing {
         }
 
         pub fn with(core: Option<Arc<Core>>, http: http::Client) -> Env {
+            Env::over(None, core, http)
+        }
+
+        /// Over plugins installed elsewhere (`testkit`).
+        pub fn at(paths: PluginPaths) -> Env {
+            Env::over(Some(paths), None, http::Client::new())
+        }
+
+        fn over(paths: Option<PluginPaths>, core: Option<Arc<Core>>, http: http::Client) -> Env {
             // Not a hidden folder (`.tmpXXXX`): folders given to plugins never are.
             let dir = tempfile::Builder::new()
                 .prefix("connect-")
@@ -638,13 +657,16 @@ pub(crate) mod testing {
                 .unwrap();
             let data = dir.path().join("data");
             std::fs::create_dir_all(&data).unwrap();
-            let paths = PluginPaths::new(&data, &dir.path().join("private"));
+            let paths =
+                paths.unwrap_or_else(|| PluginPaths::new(&data, &dir.path().join("private")));
             let picker = Arc::new(Picked::default());
             let gh = Arc::new(FakeGh::default());
+            let opened = Arc::new(Opened::default());
             let outside = Outside {
                 picker: picker.clone(),
                 signin: gh.clone(),
                 http,
+                codemie: opened.wire(&dir.path().join("home")),
             };
             let services = Services::new(paths, core, outside);
             Env {
@@ -652,6 +674,7 @@ pub(crate) mod testing {
                 services,
                 picker,
                 gh,
+                opened,
             }
         }
 

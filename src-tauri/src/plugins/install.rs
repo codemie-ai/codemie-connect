@@ -764,7 +764,8 @@ pub fn set_grant(
 
 /// Removes a plugin: its registry entry and `installed/<id>/`. With `delete_data`, also
 /// `<data root>/plugins/data/<id>/` and `<private root>/credentials/plugins/<id>/`, and nothing
-/// else; that works for a plugin removed earlier whose data was kept, too.
+/// else; that works for a plugin removed earlier whose data was kept, too. The last plugin that may
+/// use CodeMie takes Connect's CodeMie sign-in with it.
 pub fn remove(paths: &PluginPaths, id: &str, delete_data: bool) -> Result<()> {
     checked_id(id)?;
     let mut locked = Locked::take(paths)?;
@@ -773,6 +774,12 @@ pub fn remove(paths: &PluginPaths, id: &str, delete_data: bool) -> Result<()> {
         locked.save()?;
         if let Err(e) = delete_path(&paths.installed().join(id)) {
             log::warn!("plugin {id}: its files stay after removal: {e}");
+        }
+        if !may_use_codemie(&locked.reg) {
+            // Tried again when the plugin is unloaded (`Codemie::forget`).
+            if let Err(e) = forget_codemie_account(paths) {
+                log::warn!("plugin {id}: {}", e.message);
+            }
         }
     } else if !(delete_data && data.iter().any(|d| fs::symlink_metadata(d).is_ok())) {
         return Err(not_installed(id));
@@ -784,6 +791,26 @@ pub fn remove(paths: &PluginPaths, id: &str, delete_data: bool) -> Result<()> {
         super::services::threads::purge_plugin_data(paths, id)?;
     }
     Ok(())
+}
+
+/// Whether the user agreed to CodeMie for any installed plugin, turned on or off.
+fn may_use_codemie(reg: &Registry) -> bool {
+    reg.installed
+        .values()
+        .any(|p| p.agreed.iter().any(|key| key == "codemie"))
+}
+
+/// `may_use_codemie` of the saved list; a list that can't be read now, or is away with the data
+/// folder, counts as a yes.
+pub(crate) fn codemie_in_use(paths: &PluginPaths) -> bool {
+    !paths.registry().is_file() || Registry::load(paths).map_or(true, |reg| may_use_codemie(&reg))
+}
+
+/// Deletes Connect's CodeMie sign-in, if there is one.
+pub(crate) fn forget_codemie_account(paths: &PluginPaths) -> Result<()> {
+    let file = paths.codemie_account();
+    delete_path(file.parent().unwrap_or(&file))
+        .map_err(|e| io_error("delete the CodeMie sign-in", &e))
 }
 
 /// The manifest of an installed plugin's files.

@@ -1,0 +1,318 @@
+//! For the CodeMie tests: a small server on this computer that knows two invented people, the
+//! browser's side of a sign-in, and an account that is already signed in. Nothing here reaches
+//! the network.
+use super::session::Account;
+use super::*;
+use crate::plugins::services::lock;
+use crate::plugins::services::testing::Env;
+use base64::Engine;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
+
+/// A request the server heard.
+#[derive(Clone, Debug)]
+pub(crate) struct Seen {
+    pub method: String,
+    /// The path with its query, as it arrived.
+    pub target: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Seen {
+    pub fn path(&self) -> &str {
+        self.target.split('?').next().unwrap_or("")
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// What the server answers.
+#[derive(Clone)]
+pub(crate) struct Answer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    sized: bool,
+    after: Option<Arc<Notify>>,
+}
+
+impl Answer {
+    pub fn raw(status: u16, body: impl Into<Vec<u8>>) -> Answer {
+        Answer {
+            status,
+            headers: Vec::new(),
+            body: body.into(),
+            sized: true,
+            after: None,
+        }
+    }
+
+    pub fn json(value: Value) -> Answer {
+        Answer::refused(200, value)
+    }
+
+    pub fn refused(status: u16, value: Value) -> Answer {
+        Answer::raw(status, value.to_string()).with("content-type", "application/json")
+    }
+
+    /// The backend's way of saying no.
+    pub fn error(status: u16, message: &str) -> Answer {
+        Answer::refused(status, json!({"error": {"message": message}}))
+    }
+
+    pub fn with(mut self, name: &str, value: &str) -> Answer {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    /// Its length isn't said: the body ends when the connection closes.
+    pub fn unsized_body(mut self) -> Answer {
+        self.sized = false;
+        self
+    }
+
+    /// Answers only once `go` is told.
+    pub fn after(mut self, go: &Arc<Notify>) -> Answer {
+        self.after = Some(go.clone());
+        self
+    }
+}
+
+/// A server on this computer, one request per connection.
+pub(crate) struct Server {
+    pub origin: String,
+    seen: Arc<Mutex<Vec<Seen>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Server {
+    pub async fn start(answer: impl Fn(&Seen) -> Answer + Send + Sync + 'static) -> Server {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let heard = seen.clone();
+        let answer = Arc::new(answer);
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (answer, heard) = (answer.clone(), heard.clone());
+                tokio::spawn(async move {
+                    let Some(request) = read_request(&mut stream).await else {
+                        return;
+                    };
+                    let a = answer(&request);
+                    lock(&heard).push(request);
+                    if let Some(go) = &a.after {
+                        go.notified().await;
+                    }
+                    let mut head = format!("HTTP/1.1 {} Said\r\nconnection: close\r\n", a.status);
+                    for (name, value) in &a.headers {
+                        head.push_str(&format!("{name}: {value}\r\n"));
+                    }
+                    if a.sized {
+                        head.push_str(&format!("content-length: {}\r\n", a.body.len()));
+                    }
+                    head.push_str("\r\n");
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&a.body).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        Server { origin, seen, task }
+    }
+
+    /// A CodeMie server where the sessions `mira` and `noor` are good, as a cookie or a token;
+    /// `more` answers what isn't `/v1/user` or `/v1/config`.
+    pub async fn codemie_with(more: impl Fn(&Seen) -> Answer + Send + Sync + 'static) -> Server {
+        Server::start(move |r| {
+            if r.path() == "/v1/config" {
+                return Answer::json(json!([
+                    {"id": "features:tool_permissions", "settings": {"enabled": true}},
+                    {"id": "features:favorites", "settings": {"enabled": true}},
+                    {"id": "features:headroom", "settings": {"enabled": false}},
+                    {"id": "idpProvider", "settings": {"enabled": true, "value": "local"}},
+                ]));
+            }
+            let who = r
+                .header("cookie")
+                .and_then(|c| c.strip_prefix("_oauth2_proxy="))
+                .or_else(|| {
+                    r.header("authorization")
+                        .and_then(|a| a.strip_prefix("Bearer "))
+                })
+                .unwrap_or("");
+            match (person(who), r.path()) {
+                (None, _) => Answer::error(401, "Authentication failed"),
+                (Some(user), "/v1/user") => Answer::json(user),
+                (Some(_), _) => more(r),
+            }
+        })
+        .await
+    }
+
+    pub async fn codemie() -> Server {
+        Server::codemie_with(|_| Answer::error(404, "Not found")).await
+    }
+
+    /// The address of a server nobody runs any more.
+    pub async fn gone() -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())
+    }
+
+    pub fn seen(&self) -> Vec<Seen> {
+        lock(&self.seen).clone()
+    }
+}
+
+async fn read_request(stream: &mut TcpStream) -> Option<Seen> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let end = loop {
+        let n = stream.read(&mut chunk).await.ok().filter(|n| *n > 0)?;
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break end;
+        }
+    };
+    let head = String::from_utf8(buf[..end].to_vec()).ok()?;
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next()?.split(' ');
+    let (method, target) = (first.next()?.to_string(), first.next()?.to_string());
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.to_string(), v.trim().to_string()))
+        .collect();
+    let mut seen = Seen {
+        method,
+        target,
+        headers,
+        body: buf[end + 4..].to_vec(),
+    };
+    let length: usize = seen
+        .header("content-length")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    while seen.body.len() < length {
+        let n = stream.read(&mut chunk).await.ok().filter(|n| *n > 0)?;
+        seen.body.extend_from_slice(&chunk[..n]);
+    }
+    Some(seen)
+}
+
+/// `/v1/user` of the invented people.
+fn person(session: &str) -> Option<Value> {
+    let (id, name) = match session {
+        "mira" => ("u-mira", "Mira Holt"),
+        "noor" => ("u-noor", "Noor Vale"),
+        _ => return None,
+    };
+    Some(json!({
+        "user_id": id, "name": name, "username": format!("{session}.h"),
+        "email": format!("{session}@example.com"), "picture": "",
+        "projects": [
+            {"name": "harbor", "display_name": "Harbor", "is_project_admin": session == "noor", "is_default": true},
+            {"name": "lighthouse", "display_name": null, "is_project_admin": false},
+        ],
+        "is_admin": false, "is_maintainer": false,
+    }))
+}
+
+/// What the server puts into the browser's address for these cookies and this `authorization`.
+pub(crate) fn login(cookies: Value, authorization: &str) -> String {
+    let answer = json!({"provider": "oidc", "cookies": cookies, "authorization": authorization});
+    base64::engine::general_purpose::STANDARD.encode(answer.to_string())
+}
+
+/// The browser coming back with `session`, as its request looks on the wire.
+pub(crate) fn coming_back(port: u16, session: &str) -> String {
+    let token = login(json!({"_oauth2_proxy": session}), "");
+    navigation(port, &format!("/auth?token={token}"), "")
+}
+
+/// A page a browser opens at this port; `more` is further header lines, each with its `\r\n`.
+pub(crate) fn navigation(port: u16, target: &str, more: &str) -> String {
+    format!(
+        "GET {target} HTTP/1.1\r\nHost: localhost:{port}\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n{more}\r\n"
+    )
+}
+
+/// Sends these bytes to a port of this computer and reads the whole answer (empty when the
+/// connection just ends).
+pub(crate) async fn say(port: u16, text: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let _ = stream.write_all(text.as_bytes()).await;
+    let mut out = Vec::new();
+    let _ = stream.read_to_end(&mut out).await;
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// An account of this server that signed in with the cookie `session`.
+pub(super) fn account(server: &Server, session: &str) -> Account {
+    let user = person(session).unwrap_or(json!({"user_id": session, "name": session}));
+    Account::sample(&server.origin, &[("_oauth2_proxy", session)], None, &user)
+}
+
+/// Every part of the grant.
+pub(crate) fn all() -> Value {
+    json!({"codemie": {"chat": true, "files": true, "skills": true, "analytics": true}})
+}
+
+/// A services environment with the plugin `codemie` loaded and `session` signed in at `server`.
+pub(crate) fn signed_in(server: &Server, session: &str) -> Env {
+    let env = Env::new();
+    env.plugin("codemie", all(), json!([]));
+    env.services.codemie.save(account(server, session)).unwrap();
+    env
+}
+
+/// The value of a reply; anything else fails the test.
+pub(crate) fn value(reply: Result<Reply, Fail>) -> Value {
+    match reply.unwrap() {
+        Reply::Value(v) => v,
+        Reply::Confirm { kind, .. } => panic!("asked {kind} instead of answering"),
+    }
+}
+
+/// The token and facts of a reply that asks `kind`.
+pub(crate) fn asked(reply: Result<Reply, Fail>, kind: &str) -> (String, Value) {
+    match reply.unwrap() {
+        Reply::Confirm {
+            token,
+            kind: k,
+            facts,
+        } => {
+            assert_eq!(k, kind);
+            (token, facts)
+        }
+        Reply::Value(v) => panic!("answered {v} instead of asking {kind}"),
+    }
+}
+
+/// Takes a sign-in of plugin `codemie` to its waiting dialog: that dialog's token, and the port
+/// the browser was sent to come back to.
+pub(crate) async fn waiting(env: &Env, server: &Server) -> (String, u16) {
+    let s = &env.services;
+    let (token, _) = asked(
+        request(s, "codemie", "account.signIn", json!({}), true).await,
+        "sign_in",
+    );
+    let (token, _) = asked(
+        answer(s, "codemie", &token, json!({"address": server.origin})).await,
+        "sign_in_wait",
+    );
+    (token, env.opened.port())
+}

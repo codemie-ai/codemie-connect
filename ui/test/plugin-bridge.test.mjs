@@ -104,7 +104,7 @@ function shimOf(fw, extra = {}) {
 }
 
 /** The window's bridge over a stand-in document whose iframes hand their messages to a shim. */
-function wired({ invoke, confirmSkill } = {}) {
+function wired({ invoke, confirmSkill, codemieDialogs } = {}) {
   const calls = [];
   const fw = frameWindow();
   let shim = null;
@@ -132,6 +132,8 @@ function wired({ invoke, confirmSkill } = {}) {
     querySelector: () => null,
     addEventListener() {},
   };
+  // Told by the test, so three seconds pass at once.
+  const clock = { now: 1_000_000 };
   const events = { go: [], goOpts: [], notices: [], copies: [], opens: [], changes: 0, slots: 0, calls: [] };
   const host = createPluginHost({
     invoke: invoke || (async (cmd, args) => {
@@ -155,9 +157,11 @@ function wired({ invoke, confirmSkill } = {}) {
     onCall: (folder, id) => events.calls.push([folder, id]),
     whereNow: () => ({ view: 'calls', section: '', route: '' }),
     ...(confirmSkill ? { confirmSkill } : {}),
+    ...(codemieDialogs ? { codemieDialogs } : {}),
+    now: () => clock.now,
   });
   host.mount({ appendChild() {} });
-  return { host, calls, fw, frames, events, get shim() { return shim; } };
+  return { host, calls, fw, frames, events, clock, get shim() { return shim; } };
 }
 
 const HELLO_INSTALLED = { id: 'hello', name: 'Hello', version: '1.0.0', hash: 'abc', enabled: true, client: 'client.js', problem: null };
@@ -1122,4 +1126,146 @@ test('thread_profile_scope_switch_keys_slot_wrapper_by_scope_and_re_reports_same
   await settle(40);
   const heightsAfterRename = t.got.filter(m => m.kind === 'event' && m.type === 'height').length;
   assert.ok(heightsAfterRename > heightsAfterTwo, 'same height must be re-reported after scope rename');
+});
+
+/** The `hello` frame over a Rust that answers `ctx.codemie` with `codemie(op, data)`. */
+async function codemieLoaded({ codemie = async () => ({ value: 1 }), codemieDialogs } = {}) {
+  const asked = [];
+  const w = wired({
+    codemieDialogs,
+    invoke: async (cmd, { op, data }) => {
+      if (!op?.startsWith('frame_codemie')) return { items: {} };
+      asked.push([op, data]);
+      return codemie(op, data);
+    },
+  });
+  w.host.sync([HELLO_INSTALLED]);
+  w.frames[0].load();
+  await settle(60);
+  return Object.assign(w, { asked });
+}
+
+test('a_codemie_call_goes_out_with_the_frames_id_and_whether_it_is_on_screen', async () => {
+  const w = await codemieLoaded({ codemie: async (op, data) => ({ value: data.onScreen }) });
+  assert.equal(await w.shim.ctx.codemie.call('account.get', { id: 'other' }), false);
+  assert.deepEqual(w.asked, [['frame_codemie', { id: 'hello', op: 'account.get', args: { id: 'other' }, onScreen: false }]]);
+  w.host.show({ id: 'hello', view: 'activity', activity: 'hello' });
+  assert.equal(await w.shim.ctx.codemie.call('account.get'), true);
+  assert.deepEqual(w.asked[1][1].args, {});
+  w.host.show(null);
+  assert.equal(await w.shim.ctx.codemie.call('account.get'), false);
+});
+
+test('a_sheet_counts_for_codemie_only_when_the_user_asked_for_it', async () => {
+  const w = await codemieLoaded({ codemie: async (op, data) => ({ value: data.onScreen }) });
+  const onScreen = () => w.shim.ctx.codemie.call('account.get');
+  const sheet = async () => { w.shim.ctx.ui.sheet('<p>x</p>', { label: 'X' }); await settle(20); };
+  const close = async () => { w.shim.ctx.ui.closeSheet(); await settle(20); };
+  // On its own: over the window, but not asked for.
+  await sheet();
+  assert.equal(w.frames[0].className, 'ws-plugin-frame ws-plugin-sheet');
+  assert.equal(await onScreen(), false);
+  await close();
+  // From its ⌘K entry, and for as long as that sheet is open.
+  w.host.runPalette('hello', 0);
+  assert.equal(await onScreen(), false, 'the entry alone shows nothing');
+  w.clock.now += 2900;
+  await sheet();
+  assert.equal(await onScreen(), true);
+  w.clock.now += 60_000;
+  assert.equal(await onScreen(), true);
+  await sheet();
+  assert.equal(await onScreen(), true, 'drawn again while open');
+  await close();
+  assert.equal(await onScreen(), false);
+  await sheet();
+  assert.equal(await onScreen(), false, 'another one, on its own');
+  await close();
+  // Too late after the entry.
+  w.host.runPalette('hello', 0);
+  w.clock.now += 3000;
+  await sheet();
+  assert.equal(await onScreen(), false);
+  await close();
+  // From a ⋯ item.
+  w.shim.ctx.slots.add('call.menu', { label: 'Ask', run: () => {} });
+  w.host.setCall(CALL);
+  await settle(30);
+  w.host.runSlot('hello', 0);
+  await sheet();
+  assert.equal(await onScreen(), true);
+  // A page loaded afresh starts without it.
+  w.frames[0].load();
+  await settle(60);
+  assert.equal(await onScreen(), false);
+});
+
+test('a_codemie_dialog_and_its_token_never_reach_the_frame', async () => {
+  const opened = [];
+  let choice = null;
+  const w = await codemieLoaded({
+    codemie: async (op, data) => {
+      if (op === 'frame_codemie') return { confirm: { token: 'the-token', kind: 'sign_out', facts: { name: 'Mira Holt' } } };
+      if (data.choice === null) throw { code: 'cancelled', message: 'Cancelled' };
+      return { value: { state: 'out' } };
+    },
+    codemieDialogs: { open: async (kind, facts) => { opened.push([kind, facts]); return choice; } },
+  });
+  // Everything the window posts to this frame from now on.
+  const heard = [];
+  const port = w.shim.state.port;
+  const listen = port.onmessage;
+  port.onmessage = event => { heard.push(JSON.stringify(event.data)); listen(event); };
+  await assert.rejects(w.shim.ctx.codemie.call('account.signOut'), { code: 'cancelled', message: 'Cancelled' });
+  choice = true;
+  assert.deepEqual(await w.shim.ctx.codemie.call('account.signOut'), { state: 'out' });
+  assert.deepEqual(opened, [['sign_out', { name: 'Mira Holt' }], ['sign_out', { name: 'Mira Holt' }]]);
+  assert.equal(heard.length, 2);
+  assert.ok(!heard.some(m => m.includes('the-token') || m.includes('Mira Holt')));
+});
+
+test('without_dialogs_a_codemie_question_is_a_no', async () => {
+  const w = await codemieLoaded({
+    codemie: async (op, data) => {
+      if (op === 'frame_codemie') return { confirm: { token: 't', kind: 'sign_in', facts: {} } };
+      assert.equal(data.choice, null);
+      throw { code: 'cancelled', message: 'Cancelled' };
+    },
+  });
+  await assert.rejects(w.shim.ctx.codemie.call('account.signIn'), { code: 'cancelled' });
+});
+
+test('the_schema_takes_a_codemie_call_of_its_size_and_shape_only', async () => {
+  const from = m => checkFromFrame({ v: V, id: 1, kind: 'call', method: 'codemie', ...m });
+  const MB = 1024 * 1024;
+  assert.ok(from({ op: 'account.get', args: {} }));
+  assert.ok(from({ op: 'x'.repeat(40), args: {} }));
+  assert.equal(from({ op: 'x'.repeat(41), args: {} }), null);
+  assert.equal(from({ op: '', args: {} }), null);
+  assert.equal(from({ op: 'account.get' }), null);
+  for (const args of [null, 'x', [1], 5]) assert.equal(from({ op: 'account.get', args }), null);
+  assert.equal(from({ op: 'account.get', args: {}, plugin: 'other' }), null, 'a frame names no plugin');
+  assert.equal(from({ op: 'account.get', args: {}, onScreen: true }), null, 'nor says that it is on screen');
+  assert.ok(from({ op: 'chat.send', args: { text: 'x'.repeat(MB - 100) } }));
+  assert.equal(from({ op: 'chat.send', args: { text: 'x'.repeat(MB) } }), null);
+  assert.ok(from({ op: 'files.paste', args: { data: 'x'.repeat(11 * MB) } }));
+  assert.equal(from({ op: 'files.paste', args: { data: 'x'.repeat(12 * MB) } }), null);
+  // Answers over 1 MB pass for the frame's own CodeMie calls only.
+  const reply = (id, size) => ({ v: V, id, kind: 'reply', ok: true, value: 'x'.repeat(size) });
+  const big = id => id === 7;
+  assert.equal(checkFromWindow(reply(7, 2 * MB)), null);
+  assert.ok(checkFromWindow(reply(7, 2 * MB), big));
+  assert.ok(checkFromWindow(reply(7, 16 * MB - 2), big));
+  assert.equal(checkFromWindow(reply(7, 16 * MB), big), null);
+  assert.equal(checkFromWindow(reply(8, 2 * MB), big), null);
+});
+
+test('a_big_codemie_answer_arrives_and_a_call_too_big_fails_at_once', async () => {
+  const w = await codemieLoaded({ codemie: async () => ({ value: 'x'.repeat(3 * 1024 * 1024) }) });
+  assert.equal((await w.shim.ctx.codemie.call('chat.get', { chat: 'c' })).length, 3 * 1024 * 1024);
+  const before = w.asked.length;
+  await assert.rejects(w.shim.ctx.codemie.call('chat.send', { text: 'x'.repeat(1024 * 1024) }), { code: 'limit' });
+  await assert.rejects(w.shim.ctx.codemie.call('x'.repeat(41)), { code: 'bad' });
+  await assert.rejects(w.shim.ctx.codemie.call('chat.send', 'text'), { code: 'bad' });
+  assert.equal(w.asked.length, before);
 });

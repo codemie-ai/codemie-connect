@@ -30,6 +30,9 @@
 //! | `frame_skill_check` | `{id, name, md}` | `{name, description, path, replaces}`: what its page's `ctx.claude.installSkill` would add, for Connect's confirmation |
 //! | `frame_skill_install` | `{id, name, md}` | `{installed, path}`: after the user said yes in Connect's window |
 //! | `frame_skill_remove` | `{id, name}` | `{removed: true}`: its page's `ctx.claude.removeSkill`, after the user said yes |
+//! | `frame_codemie` | `{id, op, args, onScreen}` | `{value}`: its page's `ctx.codemie.call`; or `{confirm: {token, kind, facts}}`: the dialog to show first (`services::codemie`) |
+//! | `frame_codemie_answer` | `{id, token, choice}` | the same, after the user's choice in that dialog (`choice` null: cancelled) |
+//! | `frame_codemie_peek` | `{id, token, ask}` | the same: more for the open dialog to show, or the dialog that follows it |
 //! | `address_answer` | `{ask, url}` | `{answered}`: what the user typed in Connect's box for a plugin's `http.askAddress` (`url` null: cancelled) |
 //! | `host_phrases` | `{id}` | `{phrases}`: the plugin's own phrases naming Echo (`renameTable`) |
 //! | `ask_widgets` | `{items}` | `[WidgetAnswer]`: parameterized widget evaluation for plugin dashboards |
@@ -44,7 +47,8 @@
 //! `plugin_call(id, command, args)` runs a loaded plugin's command.
 //!
 //! Requests are counted while they run, so a data-folder move waits for them (`Core::quiesce`);
-//! one that arrives during a move is refused with the move's own message.
+//! one that arrives during a move is refused with the move's own message. The CodeMie requests touch
+//! nothing in the data folder and may wait for the user, so a move doesn't wait for them.
 use super::caller::require_main_frame;
 use super::capabilities::SheetLine;
 use super::extras::{self, Extras};
@@ -54,6 +58,7 @@ use super::install::{self, Agreement, Offer, Outcome};
 use super::manager::PluginManager;
 use super::market;
 use super::registry::{Market, PluginPaths, Registry, Source};
+use super::services::{codemie, Services};
 use crate::storage::commands::{blocking, main_window_only, not_restarting};
 use crate::workspace::models::{Result, WorkspaceError};
 use crate::workspace::WorkspaceState;
@@ -104,6 +109,11 @@ pub async fn plugins_request(
         let a: AnswerArg = arg(data.unwrap_or(Value::Null))?;
         let answered = super::manager::answer_address(a.ask, a.url);
         return Ok(json!({"answered": answered}));
+    }
+    if let Some(step) = op.strip_prefix("frame_codemie") {
+        drop(running);
+        let services = manager_of(&window)?.services().clone();
+        return codemie_request(&services, step, data.unwrap_or(Value::Null)).await;
     }
     if let Some(action) = op.strip_prefix("frame_") {
         let services = manager_of(&window)?.services().clone();
@@ -368,6 +378,56 @@ struct RemoveArg {
 struct LinkArg {
     id: String,
     url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodemieArg {
+    id: String,
+    op: String,
+    #[serde(default)]
+    args: Value,
+    on_screen: bool,
+}
+#[derive(Deserialize)]
+struct CodemieAnswerArg {
+    id: String,
+    token: String,
+    #[serde(default)]
+    choice: Value,
+}
+#[derive(Deserialize)]
+struct CodemiePeekArg {
+    id: String,
+    token: String,
+    #[serde(default)]
+    ask: Value,
+}
+
+/// `frame_codemie<step>`: a page's CodeMie call, the user's choice in its dialog, or more for that
+/// dialog. `id` is the frame's, from Connect's window, never the plugin's own word.
+async fn codemie_request(services: &Arc<Services>, step: &str, data: Value) -> Result<Value> {
+    let reply = match step {
+        "" => {
+            let a: CodemieArg = arg(data)?;
+            codemie::request(services, &a.id, &a.op, a.args, a.on_screen).await
+        }
+        "_answer" => {
+            let a: CodemieAnswerArg = arg(data)?;
+            codemie::answer(services, &a.id, &a.token, a.choice).await
+        }
+        "_peek" => {
+            let a: CodemiePeekArg = arg(data)?;
+            codemie::peek(services, &a.id, &a.token, a.ask).await
+        }
+        _ => {
+            return Err(WorkspaceError::new(
+                "validation",
+                "Unknown CodeMie request.",
+            ))
+        }
+    };
+    Ok(reply?.json())
 }
 
 /// The longest address a plugin's link may have.
@@ -928,6 +988,45 @@ mod tests {
     use crate::plugins::testkit::{self, manifest, FakeGit};
 
     const PINNED_TIME: &str = "2026-11-17T09:30:00Z";
+
+    #[tokio::test]
+    async fn a_codemie_request_answers_a_value_or_a_dialog() {
+        let env = crate::plugins::services::testing::Env::new();
+        env.plugin("harbor", json!({"codemie": {"chat": true}}), json!([]));
+        let s = &env.services;
+        let ask = |op: &str, on_screen: bool| json!({"id": "harbor", "op": op, "args": {}, "onScreen": on_screen});
+        let got = codemie_request(s, "", ask("account.get", false))
+            .await
+            .unwrap();
+        assert_eq!(got["value"]["state"], "out");
+        let e = codemie_request(s, "", ask("account.signIn", false))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "permission");
+        let got = codemie_request(s, "", ask("account.signIn", true))
+            .await
+            .unwrap();
+        assert_eq!(got["confirm"]["kind"], "sign_in");
+        assert!(got.get("value").is_none());
+        let token = got["confirm"]["token"].as_str().unwrap();
+        let look =
+            json!({"id": "harbor", "token": token, "ask": {"address": "codemie.example.com"}});
+        let got = codemie_request(s, "_peek", look).await.unwrap();
+        assert_eq!(
+            got,
+            json!({"value": {"address": "https://codemie.example.com"}})
+        );
+        let no = json!({"id": "harbor", "token": token, "choice": null});
+        let e = codemie_request(s, "_answer", no).await.unwrap_err();
+        assert_eq!(e.code, "cancelled");
+        // Whether the page is on screen is never left out silently.
+        let e = codemie_request(s, "", json!({"id": "harbor", "op": "account.get"}))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "invalid");
+        let e = codemie_request(s, "_else", json!({})).await.unwrap_err();
+        assert_eq!(e.code, "validation");
+    }
 
     #[test]
     fn open_link_opens_only_https_and_obsidian_addresses() {

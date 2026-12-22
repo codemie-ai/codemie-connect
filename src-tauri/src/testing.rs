@@ -6,6 +6,7 @@
 use crate::ai::command::{build_command, RunSpec};
 use crate::ai::profiles::{AccountInfo, AiProfile, ModelChoice, ProfileKind, ProfileState};
 use crate::ai::stream::{AiError, RunOutcome, Usage};
+use crate::plugins::services::codemie::Wire;
 use crate::plugins::services::signin::SignInSource;
 use crate::plugins::services::FolderPicker;
 use crate::workspace::models::Connection;
@@ -165,6 +166,36 @@ impl SignInSource for FakeGh {
     }
     fn installed(&self, program: &str) -> bool {
         program == "gh"
+    }
+}
+
+/// A browser that only writes down what the CodeMie sign-in asked it to open.
+#[derive(Default)]
+pub struct Opened(Mutex<Vec<String>>);
+
+impl Opened {
+    /// CodeMie's stand-ins: this browser, `home` as the user's folder, no preset address.
+    pub fn wire(self: &Arc<Self>, home: &Path) -> Wire {
+        let opened = self.clone();
+        Wire {
+            home: home.to_path_buf(),
+            open_browser: Arc::new(move |url| {
+                opened.0.lock().unwrap().push(url.to_string());
+                Ok(())
+            }),
+            preset: || None,
+        }
+    }
+
+    /// The addresses, in order.
+    pub fn all(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// The port the last sign-in told the server to come back to.
+    pub fn port(&self) -> u16 {
+        let last = self.all().pop().expect("a sign-in opened the browser");
+        last.rsplit('/').next().unwrap().parse().unwrap()
     }
 }
 

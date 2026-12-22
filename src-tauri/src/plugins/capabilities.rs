@@ -38,7 +38,7 @@ pub struct SheetLine {
     pub support: Support,
 }
 
-/// Every key Echo defines for `uses`, with Connect's status for it.
+/// Every key Echo defines for `uses`, with Connect's status for it, and Connect's own `codemie`.
 pub const CATALOG: &[(&str, Support)] = &[
     ("knowledge", Support::Blocking("Needs Connect's Knowledge engine (coming later)")),
     (
@@ -80,6 +80,7 @@ pub const CATALOG: &[(&str, Support)] = &[
     ("skills", Support::Supported),
     ("m365", Support::Supported),
     ("replyContext", Support::Supported),
+    ("codemie", Support::Supported),
 ];
 
 pub fn support_of(key: &str) -> Option<Support> {
@@ -417,6 +418,14 @@ const NEVER: &[&str] = &["thread_synced", "threads_changed"];
 /** What `m365.read` names mean. */
 const M365_READS: &[(&str, &str)] = &[("mail", "your Outlook mail"), ("chats", "Teams chats")];
 
+/** The parts of `uses.codemie`, in the sheet's words. */
+const CODEMIE_PARTS: &[(&str, &str)] = &[
+    ("chat", "Your CodeMie assistants and chats: read them, and send messages as you, with what this plugin knows. Tools that only read run without asking"),
+    ("files", "Files you choose: send them to CodeMie, and save files from answers where you say"),
+    ("skills", "CodeMie skills: read them, and ask to install them. Connect shows every file first"),
+    ("analytics", "CodeMie analytics: read the usage your account can see. For an admin that includes other people’s"),
+];
+
 /** What `replyContext.text` and `replyContext.sent` mean, in the sheet's words. */
 const REPLY_CONTEXT_READS: &[(&str, &str)] = &[
     ("text", "Reads the message you're replying to."),
@@ -660,6 +669,22 @@ fn describe(key: &str, v: &Value) -> Result<String, String> {
             ))
         }
         "work" => Ok("Add its items to your Today page's My work".into()),
+        "codemie" => {
+            let known = |part: &String| CODEMIE_PARTS.iter().any(|(p, _)| p == part);
+            if v.as_object().is_some_and(|o| !o.keys().all(known)) {
+                return Err("it asks for a part Connect doesn't know (chat, files, skills, analytics)".into());
+            }
+            let mut said = vec![];
+            for (part, text) in CODEMIE_PARTS {
+                if flag(v, part)? {
+                    said.push(*text);
+                }
+            }
+            if said.is_empty() {
+                return Err("it asks for nothing (chat, files, skills, analytics)".into());
+            }
+            Ok(said.join(". "))
+        }
         "skills" => {
             Ok("Add a skill to your own Claude Code, only when you click and confirm".into())
         }
@@ -874,6 +899,7 @@ mod tests {
             "signin": {"hosts": ["github.com"], "keep": true},
             "scripts": [{"skill": "reader", "script": "scripts/read.mjs"}], "ai": {"wrapper": {"name": "A", "command": "acme"}},
             "skills": true, "m365": {"read": ["mail"]}, "replyContext": {},
+            "codemie": {"chat": true},
         });
         assert_eq!(samples.as_object().unwrap().len(), CATALOG.len());
         let lines = sheet(&manifest_with(samples)).unwrap();
@@ -889,6 +915,79 @@ mod tests {
             text("folders"),
             "Read files in the Obsidian vaults you choose"
         );
+    }
+
+    #[test]
+    fn codemie_is_said_in_words() {
+        let line = |v: Value| {
+            let mut lines = sheet(&manifest_with(json!({"codemie": v})))?;
+            assert_eq!(lines.len(), 1);
+            Ok::<_, ManifestError>(lines.remove(0))
+        };
+        const CHAT: &str = "Your CodeMie assistants and chats: read them, and send messages as you, with what this plugin knows. Tools that only read run without asking";
+        const FILES: &str =
+            "Files you choose: send them to CodeMie, and save files from answers where you say";
+        const SKILLS: &str =
+            "CodeMie skills: read them, and ask to install them. Connect shows every file first";
+        const ANALYTICS: &str = "CodeMie analytics: read the usage your account can see. For an admin that includes other people’s";
+        for (value, says) in [
+            (json!({"chat": true}), CHAT.to_string()),
+            (json!({"analytics": true, "chat": false}), ANALYTICS.into()),
+            (
+                json!({"analytics": true, "skills": true, "files": true, "chat": true}),
+                [CHAT, FILES, SKILLS, ANALYTICS].join(". "),
+            ),
+        ] {
+            let l = line(value).unwrap();
+            assert_eq!((l.key.as_str(), l.text), ("codemie", says));
+            assert_eq!(l.support, Support::Supported);
+        }
+        for bad in [
+            json!({}),
+            json!({"chat": false}),
+            json!({"chat": null}),
+            json!({"chat": true, "admin": true}),
+            json!({"chat": true, "admin": false}),
+            json!({"chat": "yes"}),
+            json!(true),
+            json!(["chat"]),
+            json!("chat"),
+            json!(null),
+        ] {
+            assert!(
+                matches!(line(bad.clone()), Err(ManifestError::BadValue { .. })),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_agreed_codemie_line_grants_its_parts() {
+        use crate::plugins::registry::Registry;
+        use crate::plugins::services::Granted;
+        use crate::plugins::testkit;
+        let env = testkit::env();
+        let mut m = testkit::manifest("harbor", "1.0.0");
+        m["uses"] = json!({"codemie": {"chat": true, "files": false, "skills": true}});
+        testkit::local_market(&env, &[m]);
+        testkit::install_agreed(&env, "harbor");
+        let granted = || {
+            let reg = Registry::load(&env.paths).unwrap();
+            Granted::of(&env.paths, "harbor", &reg.installed["harbor"]).unwrap()
+        };
+        let g = granted();
+        let parts = ["chat", "files", "skills", "analytics"];
+        assert_eq!(
+            parts.map(|p| g.flag("codemie", p)),
+            [true, false, true, false]
+        );
+        // A line the user hasn't agreed to grants nothing.
+        Registry::update(&env.paths, |r| {
+            r.installed.get_mut("harbor").unwrap().agreed.clear();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(parts.map(|p| granted().flag("codemie", p)), [false; 4]);
     }
 
     #[test]

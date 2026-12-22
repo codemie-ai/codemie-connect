@@ -10,7 +10,7 @@ use super::registry::{Installed, PluginPaths, Registry};
 use super::services::events::HostEvents;
 use super::services::signin::{self, GhCli};
 use super::services::today::{validate_widget_data, widget_record, work_record};
-use super::services::{http, lock, FolderPicker, Granted, Outside, Services};
+use super::services::{codemie, http, lock, FolderPicker, Granted, Outside, Services};
 use crate::workspace::plugin_data::{AskError, ReplySourceInfo};
 use crate::workspace::reply_context::validate::{validate_playbooks, PlaybookItem};
 use crate::workspace::Core;
@@ -253,6 +253,7 @@ impl PluginManager {
             picker: Arc::new(NativePicker(app.clone())),
             signin: Arc::new(GhCli),
             http: http::Client::new(),
+            codemie: codemie::Wire::default(),
         };
         let manager = PluginManager::new(core.clone(), outside, Limits::default());
         let running = manager.clone();
@@ -1099,7 +1100,7 @@ mod tests {
     use super::*;
     use crate::ai::fake::FakeRunner;
     use crate::plugins::registry::Source;
-    use crate::plugins::services::testing::{FakeGh, Picked};
+    use crate::plugins::services::testing::{FakeGh, Opened, Picked};
     use crate::workspace::test_core;
 
     pub struct Setup {
@@ -1119,6 +1120,7 @@ mod tests {
                 picker: Arc::new(Picked::default()),
                 signin: Arc::new(FakeGh::default()),
                 http: http::Client::new(),
+                codemie: Arc::new(Opened::default()).wire(&core.paths.private),
             };
             let manager = PluginManager::new(core.clone(), outside, Limits::default());
             Setup {
@@ -1612,6 +1614,7 @@ mod tests {
             picker: Arc::new(Picked::default()),
             signin: Arc::new(FakeGh::default()),
             http: http::Client::new(),
+            codemie: Arc::new(Opened::default()).wire(&core.paths.private),
         };
         let manager = PluginManager::new(core.clone(), outside, Limits::default());
         let s = Setup {

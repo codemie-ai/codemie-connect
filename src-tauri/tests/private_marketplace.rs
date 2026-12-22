@@ -17,7 +17,7 @@ use app_lib::plugins::market;
 use app_lib::plugins::registry::{PluginPaths, Registry};
 use app_lib::plugins::scripts;
 use app_lib::plugins::services::{self, Outside};
-use app_lib::testing::{self, FakeGh, FakeRunner, HttpClient, Picked};
+use app_lib::testing::{self, FakeGh, FakeRunner, HttpClient, Opened, Picked};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -193,6 +193,7 @@ async fn private_marketplace_plugins_install_load_tick_and_check() {
         picker: Arc::new(Picked::default()),
         signin: Arc::new(FakeGh::default()),
         http,
+        codemie: Arc::new(Opened::default()).wire(&core.paths.private),
     };
     let manager = PluginManager::new(core.clone(), outside, Limits::default());
     manager.reload().await;
