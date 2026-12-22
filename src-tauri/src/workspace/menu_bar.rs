@@ -259,9 +259,23 @@ pub fn due_today_or_overdue(tasks: &[Value], today: &str) -> u32 {
     tasks
         .iter()
         .filter(|t| {
-            crate::workspace::tasks::is_open(t) && t["due"].as_str().is_some_and(|d| d <= today)
+            crate::workspace::tasks::is_open(t)
+                && t["due"].as_str().is_some_and(|d| is_day(d) && d <= today)
         })
         .count() as u32
+}
+
+/// A "YYYY-MM-DD" day, as the Tasks Due filter's `DATE` accepts it.
+fn is_day(d: &str) -> bool {
+    let b = d.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
 }
 
 impl Core {
@@ -347,18 +361,24 @@ impl Core {
         self.render_menu_bar()
     }
 
-    /// The task provider's open tasks due today or overdue (workspace zone), while its list is
-    /// chosen and read (whichever workspace is active) and the count and the Tasks source are on.
-    /// Unknown otherwise.
+    /// Open tasks due today or overdue (workspace zone) on the list Tasks shows: the task
+    /// provider's once it is chosen and read (whichever workspace is active), else Connect's own
+    /// tasks of the personal workspace. Unknown while the count or the Tasks source is off.
     fn menu_bar_tasks_count(&self) -> Result<Count> {
         let r = self.repo()?;
         let s = r.settings()?;
         if !s.menu_bar.show || !s.menu_bar.is_on(TASKS) {
             return Ok(Count::Unknown);
         }
-        // As Today shows it: a task completed or moved in Connect counts as it is now.
-        let Some(tasks) = self.provider_tasks_shown(&r) else {
-            return Ok(Count::Unknown);
+        // As Tasks shows it: the provider's list once read (a task completed or moved in Connect
+        // counts as it is now), else Connect's own tasks.
+        let tasks = match self.provider_tasks_shown(&r) {
+            Some(tasks) => tasks,
+            None => r
+                .local_records("personal", crate::workspace::tasks::KIND)?
+                .into_iter()
+                .map(|t| t.data)
+                .collect(),
         };
         drop(r);
         let zone: chrono_tz::Tz = s.time_zone.parse().unwrap_or(chrono_tz::UTC);
@@ -1169,8 +1189,105 @@ mod tests {
         );
     }
 
+    /// Connect's own tasks (the task list is not the provider): due yesterday, today, tomorrow,
+    /// never, an empty due, and one done yesterday.
+    fn local_tasks(core: &crate::workspace::Core) {
+        let zone: chrono_tz::Tz = core
+            .repo()
+            .unwrap()
+            .settings()
+            .unwrap()
+            .time_zone
+            .parse()
+            .unwrap_or(chrono_tz::UTC);
+        let today = chrono::Utc::now().with_timezone(&zone).date_naive();
+        let day = |d: i64| {
+            (today + chrono::Duration::days(d))
+                .format("%Y-%m-%d")
+                .to_string()
+        };
+        let mut r = core.repo().unwrap();
+        for (id, body) in [
+            (
+                "a",
+                json!({"text": "Yesterday", "status": "todo", "due": day(-1)}),
+            ),
+            (
+                "b",
+                json!({"text": "Today", "status": "doing", "due": day(0)}),
+            ),
+            (
+                "c",
+                json!({"text": "Tomorrow", "status": "todo", "due": day(1)}),
+            ),
+            ("d", json!({"text": "Undated", "status": "todo"})),
+            (
+                "e",
+                json!({"text": "Empty due", "status": "todo", "due": ""}),
+            ),
+            (
+                "f",
+                json!({"text": "Paid", "status": "done", "due": day(-1)}),
+            ),
+        ] {
+            r.put_record(&Record {
+                id: id.into(),
+                kind: crate::workspace::tasks::KIND.into(),
+                connection_id: Some(String::new()),
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: "1".into(),
+                updated_at: 1,
+                data: body,
+            })
+            .unwrap();
+        }
+    }
+
     #[test]
-    fn tasks_source_unknown_without_provider() {
+    fn tasks_source_counts_connect_tasks_when_no_provider_is_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        local_tasks(&core);
+        core.recount_menu_bar().unwrap();
+        assert_eq!(
+            tasks_count(&core),
+            Count::Known(2),
+            "future, undated, empty-due and done tasks are left out"
+        );
+    }
+
+    #[test]
+    fn due_today_or_overdue_needs_a_date() {
+        let tasks = [
+            json!({"status": "todo", "due": ""}),
+            json!({"status": "todo", "due": "soon"}),
+            json!({"status": "todo", "due": "2026-12-01"}),
+        ];
+        assert_eq!(due_today_or_overdue(&tasks, "2026-12-22"), 1);
+    }
+
+    #[test]
+    fn tasks_source_counts_connect_tasks_while_the_chosen_provider_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        local_tasks(&core);
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.meetings.task_list = "provider".into();
+            r.settings_update(&s).unwrap();
+        }
+        core.recount_menu_bar().unwrap();
+        assert_eq!(
+            tasks_count(&core),
+            Count::Known(2),
+            "Tasks shows Connect's own tasks until the provider is read"
+        );
+    }
+
+    #[test]
+    fn tasks_source_without_tasks_counts_none() {
         let dir = tempfile::tempdir().unwrap();
         let core = core(dir.path());
         connect(&core, &["mail"]);
@@ -1182,7 +1299,7 @@ mod tests {
             json!({"channel": "mail"}),
         );
         core.recount_menu_bar().unwrap();
-        assert_eq!(tasks_count(&core), Count::Unknown);
+        assert_eq!(tasks_count(&core), Count::Known(0));
         assert_eq!(inbox_count(&core), Count::Known(1));
         let title = core.menu_bar_display().unwrap().title;
         assert_eq!(title.as_deref(), Some("1"), "the Inbox's alone");
