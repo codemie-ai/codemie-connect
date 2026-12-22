@@ -6,15 +6,27 @@
 // answers as the contract fixtures native writes. Also the page's hash, `#/meetings/<id>/<tab>`.
 import { can } from './selectors.js';
 import { dayKey } from './format.js';
+import { tasksOf } from './tasks-model.js';
 
 export const TABS = ['notes', 'transcript', 'tasks', 'files'];
 
-/** A meeting's tabs: all four once it has a transcript (saved, being saved, or found in Teams),
- *  none before (its explainer card says why and what to do). Who was there is the header's popover. */
+/** A meeting's tabs: all four once it has a transcript (saved, being saved, found in Teams, or
+ *  recorded on this computer while recording is on) or, while recording is on, a recording part
+ *  in any state (`recWait`: its live lines, progress or failure show in them); none before (its
+ *  explainer card says why and what to do). Who was there is the header's popover. */
 export function tabsOf(m) {
   if (!m) return [];
   const saving = m.run?.kind === 'transcript_download' || m.run?.kind === 'meeting_notes';
-  return saving || ['available', 'downloaded', 'ready', 'failed'].includes(m.state) ? TABS : [];
+  return saving || m.recorded || m.recWait || ['available', 'downloaded', 'ready', 'failed'].includes(m.state) ? TABS : [];
+}
+
+/** While recording is on, a meeting's parts with none transcribed yet: `recording` while one
+ *  records, else `transcribing` while one waits for or runs its final pass, else `failed`; null
+ *  with no parts or a part ready. */
+export function recWaitOf(parts) {
+  if (!parts.length || parts.some(x => x.state === 'ready')) return null;
+  if (parts.some(x => x.state === 'recording')) return 'recording';
+  return parts.some(x => x.state === 'transcribing') ? 'transcribing' : 'failed';
 }
 
 /** Every state a meeting shows, with the label and tone of its status text. `downloading` and
@@ -77,15 +89,28 @@ export function isHidden(m, hidden) {
 }
 
 /** The Meetings page's view state (only view state lives in the window: meetings are native's). */
-export const newMeetingsView = ({ hidden = null } = {}) => ({
+export const newMeetingsView = ({ hidden = null, gapSeen = 0, batchVault = '', recNotesClosed = [] } = {}) => ({
   filter: 'all', q: '', selected: null, tab: 'notes', showNone: false, compare: false, focusLine: null,
   // Hidden meetings (a preference) and whether they show greyed; the search field; folded days
   // (day key → true) and the folded Needs you card, for the session; the row's right-click menu.
   hidden: readHidden(hidden), showHidden: false, searchOpen: false, folded: {}, needsFolded: false, rowMenu: null,
+  // The newest caught-up gap the person closed the catch-up line for (`codemie.meetings.gapSeen`,
+  // a preference, unix seconds).
+  gapSeen: Number(gapSeen) || 0,
+  // The vault the "Make notes for…" picker last sent notes to (`codemie.meetings.batchVault`, a
+  // preference): '' each meeting's own, a vault id, or 'off'.
+  batchVault: typeof batchVault === 'string' ? batchVault : '',
+  // The recording problem notes the person closed, as `stamp:track` keys
+  // (`codemie.meetings.recNotesClosed`, a preference; the newest 200).
+  recNotesClosed: Array.isArray(recNotesClosed) ? recNotesClosed.filter(k => typeof k === 'string').slice(-200) : [],
   // The document editor ({meetingId, docId, version, rev, draft, conflict, mine}), the document
   // shown per meeting, the second one in Side by side, an earlier version being read, the
   // transcript's search and speaker filter, and the meeting whose whole guest list is shown.
   editing: null, docView: {}, compareWith: {}, version: {}, tq: '', speaker: '', peopleAll: null,
+  // A recorded meeting's transcript source: 'best' (Best of both), 'teams' or 'recording'.
+  trSource: '',
+  // The meeting whose long transcript is drawn whole ("Show every line"), else ''.
+  trWhole: '',
   // The Notes tab's Make notes form by meeting id ({templateId, wishes, findTasks, remember}, each
   // only once changed), so a background render shows what was chosen and typed.
   makeForm: {},
@@ -121,6 +146,14 @@ export const isOnline = d => hasLink(d) || d?.isOnlineMeeting === true;
 
 /** Native stops waiting for a transcript two hours after the meeting ended (transcripts.rs `STOP_AFTER`). */
 export const STOP_AFTER_MS = 2 * 3_600_000;
+/** Errors that pass by themselves: native's round asks Teams again (round.rs `RETRYABLE`). */
+export const RETRYABLE = ['throttled', 'offline', 'provider', 'needs_login'];
+/** How long native retries a caught-up check that didn't get through (round.rs `RETRY_FOR`). */
+const RETRY_FOR_MS = 24 * 3_600_000;
+
+/** A caught-up check that didn't get through and that native still asks Teams again about. */
+const missedRetrying = (r, now) => !!r?.missed && r.state === 'none' && RETRYABLE.includes(r.error?.code)
+  && now - Number(r.missed.at) * 1000 < RETRY_FOR_MS;
 
 /**
  * Where a meeting's transcript stands. A record says (`event`, `record`: records or their data);
@@ -134,9 +167,14 @@ export function meetingState(event, record, now = Date.now(), transcriptsOn = tr
   const d = dataOf(event) || r || {};
   const end = timeOf(d.end ?? r?.end);
   const ended = Number.isFinite(end) && end <= now;
+  // A caught-up check that didn't get through is still being asked about, for a day.
+  if (missedRetrying(r, now)) return 'pending';
   // A stored `pending` past the day of waiting is `none`, as the round makes it when it runs.
   if (r?.state === 'pending' && ended && now - end >= STOP_AFTER_MS) return 'none';
-  if (r?.state && STATES[r.state] && !(r.state === 'upcoming' && ended)) return r.state;
+  // Native stores an in-person meeting as `offline` from its record's start (recording it makes
+  // one): until its end it is upcoming, as one without a record is.
+  const early = r?.state === 'offline' && !ended;
+  if (r?.state && STATES[r.state] && !(r.state === 'upcoming' && ended) && !early) return r.state;
   if (!ended) return 'upcoming';
   if (!isOnline(d)) return 'offline';
   if (lower(d.response) === 'declined' || d.cancelled === true || d.allDay === true || !hasLink(d) || !transcriptsOn) return 'none';
@@ -175,7 +213,7 @@ export function attendeesOf(d) {
   return out;
 }
 
-/** "Philips" for jeroen@philips.com: a guest's company, from the part of the domain before its
+/** "Parnell" for jeroen@parnell.com: a guest's company, from the part of the domain before its
  *  ending; nothing for people at `myDomain`. */
 export function companyOf(address, myDomain = '') {
   const domain = lower(String(address || '').split('@')[1]);
@@ -260,6 +298,8 @@ export const previewMeetingSet = (snapshot, data) => withMeeting(snapshot, data?
     if (data[key] === null || data[key] === '') delete d[key];
     else d[key] = data[key];
   }
+  // "Not now" on the late Teams transcript's banner (a recorded meeting).
+  if (data.teamsAfterNotes === false) delete d.teamsAfterNotes;
   return d;
 });
 
@@ -311,6 +351,7 @@ export function failedNotesJob(s, meetingId) {
  *  event left the calendar too), each `{id, ev, rec, title, start, end, ended, online, state, run}`. */
 export function meetingItems(s, now = Date.now()) {
   const on = transcriptsAllowed(s);
+  const recOn = !!s.features?.includes('recording');
   const waiting = s.connection && s.connection.status !== 'connected' ? 'signin' : 'off';
   const runs = runsOf(s);
   const records = new Map();
@@ -325,16 +366,39 @@ export function meetingItems(s, now = Date.now()) {
     const start = timeOf(d.start ?? r.start);
     const end = timeOf(d.end ?? r.end);
     const id = ev?.id || rec.id;
-    const state = meetingState(ev, rec, now, on);
+    // Transcribed from a recording on this computer (only while the recording feature is on): it
+    // has a transcript, so without notes it waits for them as a saved one does.
+    const parts = recOn && Array.isArray(r.recordings) ? r.recordings.filter(Boolean) : [];
+    const recorded = parts.some(x => x.state === 'ready');
+    const recWait = recWaitOf(parts);
+    // An ad-hoc call never waits for Teams, which keeps no transcript of it.
+    const stored = recOn && r.adhoc && meetingState(ev, rec, now, on) === 'pending' ? 'none' : meetingState(ev, rec, now, on);
+    // An in-person meeting recorded in the room too (`offline`: no Teams transcript to wait for).
+    const state = recorded && ['pending', 'none', 'offline'].includes(stored) && !(Array.isArray(r.docs) && r.docs.length) ? 'downloaded' : stored;
     const run = runs.get(id) || null;
+    const recording = recOn && s.recorder?.state === 'recording' && s.recorder.meetingId === id;
     return {
       id, ev, rec, title: d.title || r.title || 'Untitled meeting', start, end, ended: Number.isFinite(end) && end <= now,
       // A Teams meeting on now by its calendar times: Check now may find it ended early.
       live: start <= now && !(end <= now) && hasLink(d),
+      // On now: by its calendar times while it is still upcoming (not once its transcript is found,
+      // a call that ended early; an all-day, cancelled or declined one isn't), or being recorded
+      // on this computer, a call past its end included. The list shows these first.
+      onNow: recording || (state === 'upcoming' && start <= now && now < end && d.allDay !== true && d.cancelled !== true && lower(d.response) !== 'declined'),
+      ...(recording ? { recording: true } : {}),
       online: ev ? isOnline(d) : r.state !== 'offline', state, run,
       // Found or waiting for Teams, but nothing can get it now: why (`signin` while Microsoft
       // needs the person to sign in again, `off` while reading transcripts is off), else null.
       paused: !on && !run && (state === 'available' || state === 'pending') ? waiting : null,
+      // Ended without a transcript because Connect never asked Teams: Check now may find one.
+      unchecked: on && neverChecked(d, rec ? r : null, state, end, now),
+      // The gap it was caught up from (`{from, to, at}`, unix seconds), or null.
+      missed: r.missed || null,
+      ...(recorded ? { recorded: true } : {}),
+      ...(recWait ? { recWait } : {}),
+      // Record now's call in any app (native `Adhoc.any_call`): no Teams meeting, so nothing
+      // names Teams for it.
+      ...(!ev && r.adhoc?.anyCall === true ? { call: true } : {}),
     };
   };
   const out = [];
@@ -347,13 +411,24 @@ export function meetingItems(s, now = Date.now()) {
   return out.filter(m => Number.isFinite(m.start));
 }
 
+/** A Teams meeting that ended as `none` with no check that settled it: no record, a last check
+ *  before its end, or a last check that never got Teams' answer (offline, throttled). */
+function neverChecked(d, r, state, end, now) {
+  if (state !== 'none' || !(end <= now) || !hasLink(d)) return false;
+  if (lower(d.response) === 'declined' || d.cancelled === true || d.allDay === true) return false;
+  if (!r) return true;
+  if (RETRYABLE.includes(r.error?.code)) return true;
+  return !Number.isFinite(r.checkedAt) || r.checkedAt * 1000 < end;
+}
+
 const IN_LANE = {
   // By state, not by `online`: an in-person meeting whose transcript was imported has one too.
   // A meeting still waiting for Teams has no transcript yet: it shows with the switch, as `none`.
-  all: (m, showNone) => m.ended && (showNone || !['none', 'offline', 'upcoming', 'pending'].includes(m.state)),
+  // One with a recording part shows: its transcript is being made, or failed.
+  all: (m, showNone) => m.ended && (showNone || !!m.recWait || !['none', 'offline', 'upcoming', 'pending'].includes(m.state)),
   process: m => (m.state === 'available' || m.state === 'downloaded') && !m.paused,
   ready: m => m.state === 'ready',
-  attention: m => m.state === 'failed' || m.state === 'blocked' || !!m.paused,
+  attention: m => m.state === 'failed' || m.state === 'blocked' || !!m.paused || m.recWait === 'failed',
   upcoming: m => m.state === 'upcoming',
 };
 // Needs you: a transcript without notes, or something only the person can sort out.
@@ -391,7 +466,8 @@ export function meetingCounts(s, now = Date.now(), items = meetingItems(s, now),
 }
 
 /**
- * The list as it shows: in All, the Needs you card (hidden meetings left out, newest first),
+ * The list as it shows: in All, the meetings on now (`now`: by the calendar or being recorded,
+ * soonest first; not those in the card), the Needs you card (hidden meetings left out, newest first),
  * then today's meetings still to come in their own group (key `coming`), soonest first, then the
  * rest of the lane by day (`dayKey` in `zone`), newest first; Coming up runs soonest first. Hidden meetings show only
  * when `v.showHidden`, a search or the selection asks for them. `hiddenCount` counts the hidden
@@ -408,10 +484,13 @@ export function listModel(s, v, { now = Date.now(), zone = s.settings?.timeZone 
   const needs = lane === 'all' ? items.filter(m => IN_LANE.needs(m) && !isHidden(m, hidden) && matches(m, q)).sort(newest) : [];
   const inCard = new Set(needs.map(m => m.id));
   const today = dayKey(now, zone);
-  // In this lane: its meetings, and in All today's meetings still to come.
+  // In this lane: its meetings, and in All the meetings on now and today's still to come.
+  const onNow = m => lane === 'all' && m.onNow;
   const coming = m => lane === 'all' && m.state === 'upcoming' && dayKey(m.start, zone) === today;
-  const inView = m => inLane(m, lane, v.showNone) || coming(m);
-  const shown = items.filter(m => !inCard.has(m.id) && visible(m) && inView(m));
+  const inView = m => inLane(m, lane, v.showNone) || onNow(m) || coming(m);
+  const live = items.filter(m => !inCard.has(m.id) && visible(m) && onNow(m)).sort(soonest);
+  const inNow = new Set(live.map(m => m.id));
+  const shown = items.filter(m => !inCard.has(m.id) && !inNow.has(m.id) && visible(m) && inView(m));
   const next = shown.filter(coming).sort(soonest);
   const rest = shown.filter(m => !coming(m)).sort(lane === 'upcoming' ? soonest : newest);
   const days = next.length ? [{ key: 'coming', label: 'Coming up', start: next[0].start, items: next }] : [];
@@ -422,15 +501,24 @@ export function listModel(s, v, { now = Date.now(), zone = s.settings?.timeZone 
     d.items.push(m);
   }
   // Hidden meetings this lane (and the search) would show: what "Show" brings back.
-  return { needs, days, hiddenCount: items.filter(m => isHidden(m, hidden) && matches(m, q) && inView(m)).length };
+  return { now: live, needs, days, hiddenCount: items.filter(m => isHidden(m, hidden) && matches(m, q) && inView(m)).length };
 }
 
-/** The meetings' ids in the order the list shows them: the card unless folded, then each day
- *  that isn't folded. ↑/↓, the first selection and hiding the open meeting go by it. */
+/** The meetings' ids in the order the list shows them: those on now, the card unless folded, then
+ *  each day that isn't folded. ↑/↓ and hiding the open meeting go by it. */
 export const listOrder = (model, v) => [
+  ...(model.now || []),
   ...(v.needsFolded ? [] : model.needs),
   ...model.days.filter(d => !v.folded?.[d.key]).flatMap(d => d.items),
 ].map(m => m.id);
+
+/** The meeting shown when none is picked, as before the Now group: the card's first, then the
+ *  meeting on now, then the days' first; null when the list is empty. */
+export const firstPick = (model, v) => [
+  ...(v.needsFolded ? [] : model.needs),
+  ...(model.now || []),
+  ...model.days.filter(d => !v.folded?.[d.key]).flatMap(d => d.items),
+][0]?.id ?? null;
 
 /** The lane that shows a meeting, keeping `current` when it already does. */
 export function laneFor(m, current = 'all', showNone = false) {
@@ -440,13 +528,13 @@ export function laneFor(m, current = 'all', showNone = false) {
 }
 
 /** A meeting's tasks (not the dismissed ones). */
-export const meetingTasks = (s, id) => (s.records || []).filter(r => r.kind === 'commitment' && r.data?.meetingId === id && r.data?.status !== 'dismissed');
+export const meetingTasks = (s, id) => tasksOf(s).filter(r => r.data?.meetingId === id && r.data?.status !== 'dismissed');
 
 /** Every meeting's tasks (not the dismissed ones), by meeting id. */
 export function tasksByMeeting(s) {
   const out = new Map();
-  for (const r of s.records || []) {
-    const id = r.kind === 'commitment' && r.data?.status !== 'dismissed' ? r.data?.meetingId : null;
+  for (const r of tasksOf(s)) {
+    const id = r.data?.status !== 'dismissed' ? r.data?.meetingId : null;
     if (id) out.set(id, [...(out.get(id) || []), r]);
   }
   return out;
@@ -670,6 +758,37 @@ export function lineAt(segments, ref) {
   return lastAtOrBefore(segments, parts[0] * 3600 + parts[1] * 60 + parts[2]);
 }
 
+/** The lines transcript view `src` (`teams`, `recording` or `best`) shows of a transcript read
+ *  (`meeting_read {part: transcript}`), in its order; with one source, that one's whatever `src`
+ *  asks. A recording's and Best of both's `start` is in seconds from their first line, as the
+ *  notes job numbered the transcript it was given (sources.rs `to_segments`); Teams' already is. */
+export function viewLines(t, src) {
+  const teams = Array.isArray(t?.segments) ? t.segments : [];
+  const rec = (Array.isArray(t?.recording) ? t.recording : []).flatMap(x => x.segments || []);
+  const view = !rec.length ? 'teams' : !teams.length ? 'recording' : src;
+  if (view !== 'recording' && view !== 'best') return teams;
+  const lines = view === 'best' && Array.isArray(t.combined) ? t.combined.map(x => ({ ...x, start: x.at })) : rec;
+  const base = Number(lines[0]?.start) || 0;
+  return lines.map(x => ({ ...x, start: (Number(x.start) - base) / 1000 }));
+}
+
+/** The line of `lines` a task's `quote` is on now: its saved `line` while that line still says
+ *  it, else the line that does (the `speaker`'s first, then the nearest to `line`); -1 when none
+ *  does. Deleting a recorded part numbers the lines after it again, so a saved line alone can
+ *  point at another remark. */
+export function quoteLine(lines, line, quote, speaker = '') {
+  const q = String(quote ?? '').trim();
+  const says = i => String(lines[i]?.text ?? '').trim() === q;
+  if (says(line)) return line;
+  let best = -1;
+  let score = Infinity;
+  lines.forEach((x, i) => {
+    const s = (x.name === speaker ? 0 : lines.length) + Math.abs(i - line);
+    if (says(i) && s < score) [best, score] = [i, s];
+  });
+  return best;
+}
+
 // ---------------------------------------------------------------- hash (R6)
 
 /** The app's routes, as hashes name them. */
@@ -693,3 +812,51 @@ export function parseHash(hash) {
 }
 
 export const meetingHash = (id, tab) => (id ? `#/meetings/${encodeURIComponent(id)}/${TABS.includes(tab) ? tab : 'notes'}` : '#/meetings');
+
+/** Meetings with a transcript and no notes, newest first (what Make notes… can run). */
+const withoutNotes = m => (m.state === 'available' || m.state === 'downloaded') && !m.run && !m.paused;
+
+/**
+ * The Meetings page's catch-up line: the gaps native caught up (`meetingsWatch.gaps`) that the
+ * person hasn't closed (`at` after `gapSeen`), as one span (`from`, `to` in ms), the newest
+ * gap's `at`, how many meetings they queued (`total`), how many Connect found a transcript for
+ * (`found`) and how many it couldn't read (`unread`: Teams refused, or the check never got
+ * through), the ids with a transcript and no notes, newest first, hidden ones left out as the
+ * Needs you card leaves them (`toDo`), and whether checks or saves for them still run or a gap
+ * waits (`busy`; never while reading transcripts is off, as native doesn't catch up then).
+ * Null when every gap was closed.
+ */
+export function catchUpLine(s, gapSeen, items, now = Date.now(), hidden = null) {
+  const w = s?.meetingsWatch;
+  const seen = Number(gapSeen) || 0;
+  const gaps = (w?.gaps || []).filter(g => Number(g.at) > seen);
+  if (!gaps.length) return null;
+  // Only the meetings of the gaps still kept: an older gap's would outnumber `total`.
+  const kept = new Set(gaps.map(g => Number(g.at)));
+  const mine = items.filter(m => m.missed && kept.has(Number(m.missed.at)));
+  const ids = new Set(mine.map(m => m.id));
+  const running = (s.jobs || []).some(j => ['transcript_check', 'transcript_download'].includes(j.kind)
+    && ['queued', 'running'].includes(j.state)
+    && (Number(j.payload?.missed?.at) > seen || ids.has(j.payload?.meetingId)));
+  const line = {
+    from: Math.min(...gaps.map(g => g.from)) * 1000,
+    to: Math.max(...gaps.map(g => g.to)) * 1000,
+    at: Math.max(...gaps.map(g => g.at)),
+    total: gaps.reduce((n, g) => n + (Number(g.count) || 0), 0),
+    found: mine.filter(m => ['available', 'downloaded', 'ready', 'failed'].includes(m.state)).length,
+    unread: mine.filter(m => m.state === 'blocked' || (m.state === 'none' && !!m.rec?.data?.error)).length,
+    toDo: mine.filter(m => withoutNotes(m) && !isHidden(m, hidden)).sort((a, b) => b.start - a.start || String(a.id).localeCompare(String(b.id))).map(m => m.id),
+    busy: transcriptsAllowed(s) && (!!w.waiting || running || mine.some(m => m.state === 'pending')),
+  };
+  // A night or a lunch break that found and missed nothing isn't worth a line to close every morning.
+  if (!line.busy && !line.found && !line.unread && line.to - line.from < 24 * 3_600_000) return null;
+  return line;
+}
+
+/** The picker's two groups from the Needs you card: the catch-up line's meetings (`missed`),
+ *  then every other transcript without notes (`earlier`), each newest first. */
+export function pickerGroups(model, line) {
+  const todo = (model?.needs || []).filter(withoutNotes);
+  const ids = new Set(line?.toDo || []);
+  return { missed: todo.filter(m => ids.has(m.id)), earlier: todo.filter(m => !ids.has(m.id)) };
+}

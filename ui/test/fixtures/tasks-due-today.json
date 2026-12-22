@@ -1,0 +1,12 @@
+{
+  "_comment": "Tasks the menu bar's \"Tasks due today or overdue\" count (menu_bar::due_today_or_overdue, src-tauri) and the Tasks Due filter 'today' (isDueTodayOrOverdue, ui/workspace/tasks-model.js) must agree on: open and due on or before today.",
+  "today": "2026-12-21",
+  "tasks": [
+    { "id": "due-yesterday", "text": "Yesterday", "due": "2026-12-20" },
+    { "id": "due-today", "text": "Today", "due": "2026-12-21" },
+    { "id": "due-tomorrow", "text": "Tomorrow", "due": "2026-12-22" },
+    { "id": "no-due-date", "text": "Undated" },
+    { "id": "done-yesterday", "text": "Paid", "due": "2026-12-20", "done": true }
+  ],
+  "expectedIds": ["due-yesterday", "due-today"]
+}

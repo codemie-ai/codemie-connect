@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore, escapeHtml, REBASE_SAFE, refreshDelay } from '../workspace/store.js';
 import { runReadOnlyProbe } from '../workspace/safe-probe.js';
+import { markDone } from '../workspace/inbox-done.js';
 import {
   calendarDays, calendarWindow, calendarCoverage, calendarIds, calendarColor, eventSpan, eventsOnDay,
   layoutColumns, freeSlots, groupCalendarEvents,
@@ -9,8 +10,9 @@ import {
 import {
   dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate,
 } from '../workspace/format.js';
-import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable } from '../workspace/selectors.js';
-import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK } from '../workspace/view-inbox.js';
+import { attentionMessages, attentionSplit, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable, visibleMessages } from '../workspace/selectors.js';
+const visibleMessagesOf = s => visibleMessages(s).map(m => m.id);
+import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, MARK_ALL_LANES, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm, recipientLine, visibleLanes } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
 import { PRESETS } from '../workspace/today-grid.js';
 import { calendar, periodTitle, eventDetails, eventActions, CALENDAR_DOCK } from '../workspace/view-calendar.js';
@@ -18,10 +20,12 @@ import { normalizeDock, resizePair, swapPanes } from '../workspace/dock-model.js
 import { attachDock } from '../workspace/dock-controller.js';
 import { settings, jobLabel } from '../workspace/view-settings.js';
 import { renderShell, NAV } from '../workspace/shell.js';
-import { bootWorkspace, notificationWorkspaceToSelect } from '../workspace/boot.js';
+import { applyOpenTarget, bootWorkspace, notificationWorkspaceToSelect } from '../workspace/boot.js';
 import { controlSelector, soleMatch } from '../workspace/ui.js';
 import { tasksPage } from '../workspace/view-tasks.js';
-import { dueInfo, newTasksView, quickDates } from '../workspace/tasks-model.js';
+import { saveTask, providerUndo } from '../workspace/tasks-controller.js';
+import { dueInfo, newTasksView, quickDates, tasksOf } from '../workspace/tasks-model.js';
+import { tasksTab as meetingTasksTab } from '../workspace/view-meeting-tabs.js';
 import { meetings, makeNotesBody, shownCall } from '../workspace/view-meetings.js';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
 import { callOfMeeting, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
@@ -728,7 +732,74 @@ test('inbox filters by channel and search without changing lanes', () => {
   const s = buildSnapshot(Date.now(), { photo: false });
   const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
   assert.equal(filteredMessages(s, { ...base, channel: 'chat' }).every(m => m.data.channel === 'chat'), true);
-  assert.deepEqual(filteredMessages(s, { ...base, search: 'roadmap' }).map(m => m.id).sort(), ['m-reply-1', 'm-thread-mine']);
+  assert.deepEqual(filteredMessages(s, { ...base, search: 'roadmap' }).map(m => m.id), ['m-reply-1'], 'your own message is no row');
+});
+
+/** A snapshot whose messages are `list` (`[id, data]`), projected as native sends them. */
+function threadSnapshot(list) {
+  const s = buildSnapshot(Date.parse('2026-11-16T12:00:00Z'), { photo: false });
+  const chat = id => String(id).startsWith('c');
+  s.records = s.records.filter(r => r.kind !== 'message').concat(list.map(([id, data]) => ({
+    id, kind: 'message', source: chat(id) ? 'chat:chat-g' : 'mail:inbox', connectionId: 'x', workspaceId: null, revision: id,
+    data: { channel: chat(id) ? 'chat' : 'mail', conversationId: chat(id) ? 'chat:chat-g' : 'conv-1', title: 'Q3 budget', text: 'Hello', from: 'Ann Lee', lifecycle: 'open', isMine: false, threadAnswered: false, ...data },
+  })));
+  return s;
+}
+
+test('your own messages are never Inbox rows, in any lane or tab, but stay in the conversation', () => {
+  const s = threadSnapshot([
+    ['m1', { lane: 'reply', at: 100 }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true }],
+    ['m3', { lane: 'reply', at: 50, isMine: true, lifecycle: 'archived' }],
+    ['c1', { lane: 'reply', at: 90 }],
+    ['c2', { lane: 'reply', at: 300, isMine: true }],
+  ]);
+  const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
+  assert.deepEqual(filteredMessages(s, base).map(m => m.id), ['m1', 'c1']);
+  assert.deepEqual(filteredMessages(s, { ...base, showArchived: true }).map(m => m.id), [], 'nor in Done');
+  assert.deepEqual(collapseChats(filteredMessages(s, base)).items.map(m => m.id), ['m1', 'c1'], 'the chat row is its newest message from someone else');
+  assert.deepEqual(conversation(s, s.records.find(r => r.id === 'm1')).map(m => m.id), ['m3', 'm1', 'm2']);
+});
+
+test('a thread you answered last leaves every lane, the counts and Today until someone writes again', () => {
+  const answered = threadSnapshot([
+    ['m1', { lane: 'reply', at: 100, threadAnswered: true }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true, threadAnswered: true }],
+    ['c1', { lane: 'critical', at: 90, threadAnswered: true }],
+    ['c2', { lane: 'reply', at: 95, threadAnswered: true }],
+    ['c3', { lane: 'reply', at: 96, isMine: true, threadAnswered: true }],
+  ]);
+  const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
+  assert.deepEqual(filteredMessages(answered, base), []);
+  assert.deepEqual(attentionMessages(answered), []);
+  assert.equal(todayModel(answered, new Set()).attention.length, 0);
+  const html = inboxSections(answered, ctx({ lane: 'reply', selectedMessage: null }))['inbox-list'];
+  assert.doesNotMatch(html, /class="ws-count"/, 'no lane counts');
+  // Ann wrote again: native projects the thread as not answered, and it comes back.
+  const back = threadSnapshot([
+    ['m1', { lane: 'reply', at: 100 }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true }],
+    ['m4', { lane: 'reply', at: 300 }],
+  ]);
+  assert.deepEqual(filteredMessages(back, base).map(m => m.id), ['m4', 'm1']);
+  assert.deepEqual(attentionMessages(back).map(m => m.id), ['m4', 'm1']);
+});
+
+test('a thread you track as Waiting stays in the Waiting tab after your reply, and only there', () => {
+  const s = threadSnapshot([
+    ['m1', { lane: 'waiting', at: 100, threadAnswered: true }],
+    ['m2', { lane: 'fyi', at: 200, isMine: true, threadAnswered: true }],
+    ['c1', { lane: 'reply', at: 90, threadAnswered: true }],
+  ]);
+  const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
+  assert.deepEqual(filteredMessages(s, base).map(m => m.id), ['m1'], 'your reply is what Waiting waits on');
+  const html = inboxSections(s, ctx({ lane: 'waiting', selectedMessage: 'm1' }));
+  assert.match(html['inbox-list'], /data-lane="waiting"[^>]*>Waiting<span class="ws-count">1<\/span>/);
+  assert.match(html['inbox-reader'], /data-message-id="m1"/);
+  // Nowhere else: no attention, Today or other lane.
+  assert.deepEqual(attentionMessages(s), []);
+  assert.equal(todayModel(s, new Set()).attention.length, 0);
+  assert.deepEqual(visibleMessagesOf(s), [], 'the shared list (Today, menu bar) still hides it');
 });
 
 // ---------------------------------------------------------------- views
@@ -889,6 +960,29 @@ test('Needs your reply shows the number of messages its options ask for', () => 
   assert.ok(chats.every(id => s.records.find(r => r.id === id).data.channel === 'chat'), 'Teams only');
 });
 
+test('Today titles the attention card and stat "Needs you", shows the total and opens Critical first', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const split = attentionSplit(s);
+  assert.ok(split.critical > 0 && split.reply > 0, 'the fixture has both');
+  const html = today(s, ctx());
+  const card = tileOf(html, 'inbox');
+  assert.match(card, /<\/span>Needs you<\/h2>/);
+  assert.match(card, /Critical and needs reply/);
+  assert.match(card, new RegExp(`data-action="route"[^>]*data-route="inbox" data-lane="critical"[^>]*>[^]*?Inbox · ${split.total}`));
+  assert.match(tileOf(html, 'focus'), new RegExp(`data-route="inbox" data-lane="critical"><span class="ws-stat-icon">[^]*?<strong>${split.total}</strong><span>Needs you</span>`));
+  assert.match(tileOf(html, 'focus'), /class="ws-stat" title="Critical and needs reply" data-route="inbox"/, 'the stat says what it counts');
+  // Nothing critical left: both lead to Needs reply.
+  for (const r of s.records) if (r.kind === 'message' && r.data.lane === 'critical') r.data.acknowledgedAt = 1;
+  const calm = today(s, ctx());
+  assert.match(tileOf(calm, 'inbox'), /data-route="inbox" data-lane="reply"/);
+  assert.match(tileOf(calm, 'focus'), /data-route="inbox" data-lane="reply"><span class="ws-stat-icon">[^]*?<span>Needs you<\/span>/);
+  // The widget picker, the stat option and the Inbox pin use the same label.
+  assert.equal(WIDGETS.inbox.title, 'Needs you');
+  assert.equal(WIDGETS.inbox.description, 'Critical and needs reply');
+  assert.ok(WIDGETS.focus.options.find(o => o.key === 'stats').choices.some(([k, label]) => k === 'reply' && label === 'Needs you'));
+  assert.equal(INBOX_DOCK.tabs['inbox-list'].pinTitle, 'Needs you');
+});
+
 test('Tasks no longer draws Notes; Notes keeps the textarea id today-note', () => {
   const s = buildSnapshot(Date.now(), { photo: false });
   const html = today(s, ctx());
@@ -909,6 +1003,10 @@ test('widgets honour their options', t => {
   const items = [...PRESETS.Default, { id: 'timer', x: 0, y: 22, w: 4, h: 3 }];
   const before = today(s, ctx());
   assert.match(tileOf(before, 'brief'), /class="ws-next"[^]*?class="ws-people"|class="ws-people"[^]*?class="ws-next"/);
+  // Up next counts everyone invited but rooms, past the 50 attendees the calendar keeps.
+  const crowd = structuredClone(s);
+  for (const r of crowd.records) if (r.kind === 'event') r.data.peopleCount = 117;
+  assert.match(tileOf(today(crowd, ctx()), 'brief'), /class="ws-people"[^]*?117 attendees/);
   assert.match(tileOf(before, 'calendar'), /ws-tl-free/);
   assert.match(tileOf(before, 'commitments'), /data-form="commitment-add"/);
   assert.match(tileOf(before, 'focus'), /class="ws-focus"/);
@@ -979,6 +1077,89 @@ test('Inbox reader escapes untrusted mail and offers provider actions', () => {
   assert.match(html, /Snooze/);
 });
 
+test('The reader has one action row in a fixed order, with Move to and ••• and no Acknowledge', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const m = s.records.find(r => r.kind === 'message' && r.data.lane === 'critical' && r.data.channel === 'mail' && r.data.url);
+  assert.ok(m, 'fixture has a critical Outlook message with a link');
+  const html = inboxSections(s, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, selectedMessage: m.id, ai: {} }, auth: {}, banners: '' })['inbox-reader'];
+  const row = html.slice(html.indexOf('class="ws-read-actions"'), html.indexOf('</details>\n  </div>', html.indexOf('class="ws-read-actions"')));
+  const order = [...row.matchAll(/<(?:button|summary)[^>]*?(?:data-action="([^"]+)"|title="([^"]+)")/g)].map(x => x[1] || x[2]).filter(a => !/^(message-snooze|message-lane|commitment-menu)$/.test(a));
+  const first = a => order.indexOf(a);
+  assert.ok(first('message-archive') === 0, `Done leads: ${order}`);
+  assert.ok(first('Snooze') > 0 && first('Move to another lane') > first('Snooze'), `Snooze then Move to: ${order}`);
+  assert.ok(first('source') > first('Move to another lane'), 'Open in Outlook comes after the triage actions');
+  assert.match(row, /data-action="message-archive"[^>]*>|class="ws-btn ws-btn-primary"[^>]*data-action="message-archive"/, 'Done is the primary');
+  assert.match(row, /class="ws-btn ws-btn-ghost"[^>]*data-action="source"/, 'Open in Outlook is quiet');
+  assert.doesNotMatch(html, /data-action="message-ack"|Acknowledge/, 'no Acknowledge button');
+  // Opening a message is what acknowledges it now, so the list doesn't repeat it on every row.
+  const seen = structuredClone(s);
+  seen.records.find(r => r.id === m.id).data.acknowledgedAt = 1;
+  const listHtml = inboxSections(seen, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, ai: {} }, auth: {}, banners: '' })['inbox-list'];
+  assert.doesNotMatch(listHtml, /Acknowledged/, 'no Acknowledged label on list rows');
+  assert.doesNotMatch(row, /<select/, 'the lane is a Move to menu, not a select');
+  assert.match(row, /data-action="message-lane"[^>]*data-lane="critical"[^>]*aria-checked="true"/, 'the current lane is checked');
+  for (const extra of ['commitment', 'message-copy-link']) {
+    assert.equal((row.match(new RegExp(`data-action="${extra}"`, 'g')) || []).length, 2, `${extra} is in the row and in •••, one shown at a time`);
+  }
+  assert.match(html, /class="ws-badge ws-badge-error"[^]*?<\/span><(?:span|button type="button") class="ws-read-reason[^"]*"[^>]*title="Why it's here: [^"]+/, "the reason sits beside the lane badge, not on a red line");
+  // A rule's match is a link to the rules; any other reason is plain text.
+  const ruled = structuredClone(s);
+  const rm = ruled.records.find(r => r.id === m.id);
+  rm.data.criticalRule = 'rule-1';
+  rm.data.reason = 'Critical rule: \u201cbudget\u201d in the subject or text';
+  const ruledHtml = inboxSections(ruled, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, selectedMessage: m.id, ai: {} }, auth: {}, banners: '' })['inbox-reader'];
+  assert.match(ruledHtml, /<button type="button" class="ws-read-reason ws-read-reason-link" data-action="settings-tab" data-tab="queues"[^>]*>Critical rule: “budget” in the subject or text<\/button>/);
+  assert.doesNotMatch(ruledHtml, / · seen/, 'no vague "seen" marker');
+  assert.doesNotMatch(html, /ws-read-why/, "no separate reason row");
+  assert.match(html, /class="ws-msg-glyph"/, 'the channel is the avatar glyph');
+  assert.doesNotMatch(html.slice(0, html.indexOf('<h2>')), />Outlook</, 'no Outlook badge');
+});
+
+test('Inbox lanes follow the saved order and hide hidden ones; the dialog saves both', () => {
+  // Defaults: every lane, in the built-in order.
+  assert.deepEqual(laneLayout(null).map(x => [x.key, x.shown]), [['reply', true], ['critical', true], ['waiting', true], ['fyi', true], ['low', true], ['decisions', true]]);
+  // Saved order wins; unknown keys drop; lanes the save doesn't know are appended, shown.
+  const saved = [{ key: 'critical', shown: true }, { key: 'reply', shown: true }, { key: 'low', shown: false }, { key: 'gone', shown: true }];
+  assert.deepEqual(laneLayout(saved).map(x => [x.key, x.shown]), [['critical', true], ['reply', true], ['low', false], ['waiting', true], ['fyi', true], ['decisions', true]]);
+  // Nothing shown is not allowed: the defaults come back.
+  assert.ok(laneLayout(laneLayout(null).map(x => ({ key: x.key, shown: false }))).every(x => x.shown));
+  // A hidden current lane falls back to the first shown one.
+  assert.equal(effectiveLane(saved, 'low'), 'critical');
+  assert.equal(effectiveLane(saved, 'fyi'), 'fyi');
+  // The Inbox opens on the first tab in the user's order.
+  assert.equal(effectiveLane(saved), 'critical');
+  assert.equal(effectiveLane(null), 'reply');
+  // The tab strip draws only shown lanes, in order.
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const list = inboxSections(s, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, lanePrefs: saved, ai: {} }, auth: {}, banners: '' })['inbox-list'];
+  const tabs = [...list.matchAll(/data-action="lane" data-lane="([a-z]+)"/g)].map(m => m[1]);
+  assert.deepEqual(tabs, ['critical', 'reply', 'waiting', 'fyi', 'decisions']);
+  assert.match(list, /data-action="inbox-lanes"/, 'View offers Lanes…');
+  // A menu stays open through the render every click triggers only when it has an id.
+  assert.doesNotMatch(list, /<details class="ws-menu(?![^>]*data-menu=)/, 'every Inbox menu has a data-menu id');
+  // The dialog lists every lane with its tick, and saving keeps the DOM order.
+  const body = lanesDialogBody(saved);
+  assert.deepEqual([...body.matchAll(/name="order" value="([a-z]+)"/g)].map(m => m[1]), ['critical', 'reply', 'low', 'waiting', 'fyi', 'decisions']);
+  assert.match(body, /name="shown" value="low">/, 'a hidden lane is unticked');
+  assert.match(body, /data-action="lanes-move"[^>]*title="Move Critical up"[^>]*disabled/, 'the first row cannot move up');
+  assert.deepEqual(lanesFromForm(['fyi', 'reply'], ['reply'], ['fyi']), [{ key: 'fyi', shown: false, hideEmpty: true }, { key: 'reply', shown: true, hideEmpty: false }]);
+  // Hide when empty: an empty lane set so has no tab, unless it is the one open.
+  const auto = [{ key: 'reply', shown: true, hideEmpty: true }, { key: 'waiting', shown: true, hideEmpty: true }];
+  const keys = (counts, current) => visibleLanes(auto, counts, current).map(x => x.key);
+  assert.deepEqual(keys({ reply: 3, waiting: 0 }, 'critical'), ['reply', 'critical', 'fyi', 'low', 'decisions']);
+  assert.deepEqual(keys({ reply: 0, waiting: 2 }, 'reply'), ['reply', 'waiting', 'critical', 'fyi', 'low', 'decisions'], 'the open lane stays when it empties');
+  assert.match(lanesDialogBody(auto), /name="hideEmpty" value="reply" checked/);
+});
+
+test('The reader names recipients compactly: you first, three names and +N, everyone on hover', () => {
+  const r = (name, address) => ({ emailAddress: { name, address } });
+  assert.equal(recipientLine([], 'me@x.test'), null);
+  assert.deepEqual(recipientLine([r('Ann', 'ann@x.test'), r('Me', 'ME@x.test')], 'me@x.test'), { text: 'you, Ann', all: 'you, Ann' });
+  assert.deepEqual(recipientLine([r('A', 'a@x'), r('B', 'b@x'), r('C', 'c@x'), r('D', 'd@x')], ''), { text: 'A, B, C, D', all: 'A, B, C, D' });
+  assert.deepEqual(recipientLine([r('A', 'a@x'), r('B', 'b@x'), r('C', 'c@x'), r('D', 'd@x'), r('E', 'e@x')], ''), { text: 'A, B, C +2', all: 'A, B, C, D, E' });
+  assert.equal(recipientLine([r('', 'only@x')], '').text, 'only@x', 'an address stands in for a missing name');
+});
+
 test('Inbox draws its two sections in the saved order', () => {
   // The spec's ids, minimum and default widths, and the pin to Today.
   assert.deepEqual(INBOX_DOCK.initial, [['inbox-list'], ['inbox-reader']]);
@@ -1001,6 +1182,229 @@ test('Inbox draws its two sections in the saved order', () => {
   assert.ok(html.indexOf('class="ws-reader"') < html.indexOf('class="ws-inbox-items"'));
   assert.match(html, /ws-dock-grip/);
   assert.doesNotMatch(inbox(s, { ...ctx(), dock: { layouts: { inbox: swapped }, locked: true } }), /ws-dock-grip/, 'locked: no grips');
+});
+
+// ---------------------------------------------------------------- Inbox › Mark all as done
+
+/** A snapshot whose messages are only these: three mail rows and a three-message chat in Needs
+ *  reply, one snoozed and one archived reply, and one message in each other lane. */
+function markAllSnapshot() {
+  const now = Date.now() / 1000;
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const msg = (id, lane, at, extra = {}) => ({
+    id, kind: 'message', source: extra.channel === 'chat' ? `chat:${extra.conversationId}` : 'mail:inbox', connectionId: 'x', workspaceId: null,
+    data: { channel: 'mail', title: `Subject ${id}`, text: 'Hello', from: 'Ann Lee', at: now - 1000 + at, lane, lifecycle: 'open', conversationId: `conv-${id}`, ...extra },
+  });
+  const chat = { channel: 'chat', conversationId: 'chat:g' };
+  s.records = s.records.filter(r => r.kind !== 'message').concat([
+    msg('r1', 'reply', 100), msg('r2', 'reply', 90, { title: 'Budget review' }), msg('r3', 'reply', 85),
+    msg('c1', 'reply', 80, chat), msg('c2', 'reply', 70, chat), msg('c3', 'reply', 60, chat),
+    msg('r-snoozed', 'reply', 50, { snoozedUntil: now + 3600 }), msg('r-archived', 'reply', 40, { lifecycle: 'archived' }),
+    msg('w1', 'waiting', 30), msg('f1', 'fyi', 20), msg('l1', 'low', 10), msg('k1', 'critical', 5),
+  ]);
+  return s;
+}
+const listOf = (s, state) => inboxSections(s, ctx(state))['inbox-list'];
+const badgeOf = (html, lane) => Number(html.match(new RegExp(`data-lane="${lane}"[^>]*>[^<]*<span class="ws-count">(\\d+)<`))?.[1] || 0);
+
+test('Mark all as done shows the tab badge count on Needs reply, Waiting, FYI and Low', () => {
+  const s = markAllSnapshot();
+  for (const [lane, n] of [['reply', 4], ['waiting', 1], ['fyi', 1], ['low', 1]]) {
+    const html = listOf(s, { lane });
+    assert.equal(badgeOf(html, lane), n, `${lane} badge`);
+    assert.match(html, new RegExp(`class="ws-inbox-bulk"[^]*?<strong>${n}</strong> conversations?<`), `${lane} bar count`);
+    assert.match(html, /class="ws-inbox-bulk"[^]*?data-action="inbox-mark-all"[^>]*>[^]*?Mark all as done</, lane);
+  }
+  // "Show archived" is the archive view: N follows the archived rows, and the tab shows their
+  // plain count.
+  const archived = listOf(s, { lane: 'reply', showArchived: true });
+  assert.match(archived, /data-lane="reply"[^>]*>Needs reply<span class="ws-count">1<\/span>/);
+  assert.match(archived, /<strong>1<\/strong> conversation</);
+});
+
+/** A tab's label and count as drawn: `[class, text]`. */
+const tabOf = (html, lane) => {
+  const m = html.match(new RegExp(`<button type="button" role="tab" data-action="lane" data-lane="${lane}"[^>]*class="([^"]*)"[^>]*>[^<]*(?:<span class="ws-count">([^<]*)</span>)?</button>`));
+  return m ? [m[1], m[2] || ''] : null;
+};
+
+test('Critical and Needs reply tabs show the attention split, carry a counted mark and a legend', () => {
+  const s = markAllSnapshot();
+  const html = listOf(s, { lane: 'reply' });
+  const split = attentionSplit(s);
+  assert.deepEqual([split.critical, split.reply], [1, 4]);
+  assert.deepEqual(tabOf(html, 'critical'), ['ws-lane ws-lane-critical ws-tab-counted', '1']);
+  assert.deepEqual(tabOf(html, 'reply'), ['ws-lane ws-lane-reply ws-tab-counted', '4']);
+  for (const lane of ['waiting', 'fyi', 'low']) assert.doesNotMatch(tabOf(html, lane)[0], /ws-tab-counted/, lane);
+  assert.doesNotMatch(html, /data-lane="decisions"[^>]*ws-tab-counted/);
+  // No explanatory paragraph under the tabs; the counted tabs explain themselves on hover.
+  assert.doesNotMatch(html, /ws-lanes-legend|ws-counted-mark|Marked tabs/);
+  assert.match(html, /data-lane="critical"[^>]*title="Counted in the Inbox badge and the menu bar"/);
+});
+
+test('Show archived is the archive view: plain archived counts, no counted marks, an "not counted" legend', () => {
+  const s = markAllSnapshot();
+  for (const extra of [{}, { channel: 'mail' }, { showSnoozed: true }]) {
+    const html = listOf(s, { lane: 'fyi', showArchived: true, ...extra });
+    const label = JSON.stringify(extra);
+    assert.deepEqual(tabOf(html, 'reply'), ['ws-lane ws-lane-reply', '1'], label);
+    assert.deepEqual(tabOf(html, 'critical'), ['ws-lane ws-lane-critical', ''], label);
+    assert.doesNotMatch(html, /ws-tab-counted|ws-counted-mark| of \d/, label);
+    assert.match(html, /<p class="ws-lanes-legend">Archived — not counted<\/p>/, label);
+  }
+  // Off again: the counted tabs come back, with no legend paragraph.
+  const live = listOf(s, { lane: 'fyi', channel: 'mail' });
+  assert.deepEqual(tabOf(live, 'reply'), ['ws-lane ws-lane-reply ws-tab-counted', '3 of 4']);
+  assert.doesNotMatch(live, /ws-lanes-legend/);
+});
+
+test('under a filter the counted tabs read "x of y", filtered of unfiltered', () => {
+  const s = markAllSnapshot();
+  const tabs = state => ['critical', 'reply'].map(lane => tabOf(listOf(s, { lane: 'fyi', ...state }), lane)[1]);
+  assert.deepEqual(tabs({ channel: 'mail' }), ['1 of 1', '3 of 4'], 'Outlook');
+  assert.deepEqual(tabs({ channel: 'chat' }), ['0 of 1', '1 of 4'], 'Teams');
+  assert.deepEqual(tabs({ search: 'budget' }), ['0 of 1', '1 of 4'], 'search');
+  // Include snoozed counts on both sides (y follows the same visibility as x), so
+  // only the source filter and search narrow x: x is never above y.
+  assert.deepEqual(tabs({ showSnoozed: true }), ['1 of 1', '5 of 5'], 'Include snoozed');
+  assert.deepEqual(tabs({ showSnoozed: true, channel: 'chat' }), ['0 of 1', '1 of 5'], 'Include snoozed, Teams');
+  for (const state of [{ channel: 'mail' }, { channel: 'chat' }, { search: 'budget' }, { showSnoozed: true }, { showArchived: true }, { showSnoozed: true, channel: 'chat' }]) {
+    for (const t of tabs(state)) {
+      const [x, y] = String(t).split(' of ').map(Number);
+      assert.ok(y === undefined || Number.isNaN(y) || x <= y, `${JSON.stringify(state)}: ${t}`);
+    }
+  }
+  assert.deepEqual(tabs({}), ['1', '4'], 'no filter: one number');
+  // The uncounted tabs keep their row counts.
+  assert.equal(tabOf(listOf(s, { lane: 'fyi', channel: 'mail' }), 'fyi')[1], '1');
+});
+
+test('The bulk bar puts primary actions on the bar and every action in its ⋯ menu, by group', () => {
+  const s = markAllSnapshot();
+  const bar = html => html.slice(html.indexOf('class="ws-inbox-bulk"'), html.indexOf('</details>', html.indexOf('class="ws-inbox-bulk"')));
+  const menu = html => bar(html).slice(bar(html).indexOf('ws-menu-panel'));
+  let html = listOf(s, { lane: 'reply' });
+  assert.equal((bar(html).match(/data-action="inbox-mark-all"/g) || []).length, 2, 'on the bar and in the menu');
+  assert.match(menu(html), /All 4 in Needs reply · in Connect/);
+  assert.doesNotMatch(menu(html), /Also changes Outlook/, 'no Microsoft 365 group without such an action');
+  BULK_ACTIONS.push({ action: 'inbox-test-read', label: 'Mark all as read', iconName: 'mail', primary: false, m365: true, lanes: ['reply'] });
+  try {
+    html = listOf(s, { lane: 'reply' });
+    assert.match(menu(html), /Also changes Outlook \/ Teams<\/p>[^]*?data-action="inbox-test-read"/, 'a new entry lands in its group');
+    assert.doesNotMatch(bar(html).slice(0, bar(html).indexOf('<details')), /inbox-test-read/, 'not primary, so not on the bar');
+    assert.doesNotMatch(listOf(s, { lane: 'waiting' }), /inbox-test-read/, 'an action shows only on the lanes it lists');
+  } finally { BULK_ACTIONS.pop(); }
+});
+
+test('Mark all as done shows on Critical and is absent on Decisions and an empty tab', () => {
+  const s = markAllSnapshot();
+  assert.ok(MARK_ALL_LANES.includes('critical'));
+  assert.match(listOf(s, { lane: 'critical' }), /class="ws-inbox-bulk"[^]*?data-action="inbox-mark-all"/, 'critical');
+  assert.doesNotMatch(listOf(s, { lane: 'decisions' }), /inbox-mark-all|Mark all as done/, 'decisions');
+  s.records = s.records.filter(r => r.id !== 'k1');
+  assert.doesNotMatch(listOf(s, { lane: 'critical' }), /inbox-mark-all/, 'an empty Critical has no control');
+  s.records = s.records.filter(r => r.id !== 'l1');
+  assert.doesNotMatch(listOf(s, { lane: 'low' }), /inbox-mark-all|Mark all as done/, 'no rows, no control');
+  assert.doesNotMatch(listOf(s, { lane: 'reply', search: 'nothing matches this' }), /inbox-mark-all/, 'search leaves nothing');
+});
+
+test('markAllIds covers every shown message of the tab, not just the drawn rows', () => {
+  const s = markAllSnapshot();
+  const ids = state => markAllIds(s, ctx(state).state).sort();
+  assert.deepEqual(ids({ lane: 'reply' }), ['c1', 'c2', 'c3', 'r1', 'r2', 'r3'], 'every message behind the collapsed chat row');
+  assert.deepEqual(ids({ lane: 'reply', inboxLimit: 1 }), ['c1', 'c2', 'c3', 'r1', 'r2', 'r3'], 'beyond Show more');
+  assert.deepEqual(ids({ lane: 'reply', search: 'budget' }), ['r2'], 'search filter');
+  assert.deepEqual(ids({ lane: 'reply', channel: 'chat' }), ['c1', 'c2', 'c3'], 'channel filter');
+  assert.deepEqual(ids({ lane: 'reply', channel: 'mail' }), ['r1', 'r2', 'r3']);
+  assert.deepEqual(ids({ lane: 'reply', showSnoozed: true }), ['c1', 'c2', 'c3', 'r-snoozed', 'r1', 'r2', 'r3'], 'snoozed only when shown');
+  assert.deepEqual(ids({ lane: 'reply', showArchived: true }), [], 'archived rows are left alone');
+  assert.deepEqual(ids({ lane: 'waiting' }), ['w1']);
+  assert.deepEqual(ids({ lane: 'critical' }), ['k1']);
+  assert.deepEqual(ids({ lane: 'decisions' }), []);
+});
+
+test('Mark all as done on Critical under the Outlook filter leaves Teams Critical alone', () => {
+  const s = markAllSnapshot();
+  const k1 = s.records.find(r => r.id === 'k1');
+  s.records.push({ ...k1, id: 'k-teams', source: 'chat:chat:k', data: { ...k1.data, channel: 'chat', conversationId: 'chat:k' } });
+  assert.deepEqual(markAllIds(s, ctx({ lane: 'critical', channel: 'mail' }).state), ['k1']);
+  assert.deepEqual(markAllIds(s, ctx({ lane: 'critical' }).state).sort(), ['k-teams', 'k1']);
+});
+
+test('every message row has a Done button beside its row, Decisions cards none', () => {
+  const s = markAllSnapshot();
+  for (const [lane, id] of [['critical', 'k1'], ['reply', 'r1'], ['waiting', 'w1'], ['fyi', 'f1'], ['low', 'l1']]) {
+    const html = listOf(s, { lane });
+    const row = html.match(new RegExp(`<div class="ws-inbox-row-wrap" role="presentation"><button type="button" role="option"[^>]*data-action="select-message" data-id="${id}">[^]*?</button><button type="button" class="ws-btn[^"]*ws-inbox-done"[^>]*data-action="message-done" data-id="${id}"`));
+    assert.ok(row, `${lane}: Done is the row's sibling`);
+    assert.doesNotMatch(row[0].slice(0, row[0].lastIndexOf('<button')), /message-done/, `${lane}: not inside the row`);
+  }
+  assert.doesNotMatch(listOf(s, { lane: 'decisions' }), /message-done/);
+  // An archived row (Show archived) keeps Restore in the reader, and has no Done of its own.
+  const archived = listOf(s, { lane: 'reply', showArchived: true });
+  assert.match(archived, /data-action="select-message" data-id="r-archived"/);
+  assert.doesNotMatch(archived, /data-action="message-done" data-id="r-archived"/);
+});
+
+test('a seen Critical row stays listed with a Seen mark and is not counted', () => {
+  const s = markAllSnapshot();
+  const k2 = s.records.find(r => r.id === 'k1');
+  s.records.push({ ...k2, id: 'k2', data: { ...k2.data, conversationId: 'conv-k2', acknowledgedAt: 1 } });
+  const html = listOf(s, { lane: 'critical' });
+  const row = id => html.match(new RegExp(`<button type="button" role="option"[^>]*data-id="${id}">[^]*?</button>`))?.[0] || '';
+  assert.match(row('k2'), /class="ws-inbox-row[^"]*ws-seen/);
+  assert.match(row('k2'), /<span class="ws-flag-seen"[^>]*>[^]*?Seen<\/span>/);
+  assert.doesNotMatch(row('k1'), /ws-seen|Seen</, 'unseen Critical has no mark');
+  assert.equal(badgeOf(html, 'critical'), 1, 'the seen one is not counted');
+  assert.doesNotMatch(listOf(s, { lane: 'reply' }), /ws-flag-seen/, 'only Critical rows are marked');
+});
+
+test('markDone: each Done has its own Undo that restores only what it changed', async () => {
+  const calls = [];
+  const toasts = [];
+  const mutate = async (op, data) => {
+    calls.push([op, data]);
+    return op === 'inbox_bulk_decision' ? { changed: data.action === 'archive' ? data.ids.filter(i => !i.startsWith('gone')) : data.ids, skipped: [] } : { saved: true };
+  };
+  const toast = (message, tone, action) => toasts.push({ message, tone, action });
+  await markDone({ mutate, toast }, ['a']);
+  await markDone({ mutate, toast }, ['b']);
+  assert.deepEqual(calls, [['inbox_decision', { id: 'a', action: 'archive' }], ['inbox_decision', { id: 'b', action: 'archive' }]]);
+  assert.equal(toasts.length, 2, 'the toasts stack');
+  assert.ok(toasts.every(t => t.action?.label === 'Undo'));
+  await toasts[0].action.run();
+  assert.deepEqual(calls.at(-1), ['inbox_decision', { id: 'a', action: 'restore' }], 'the first Undo restores the first thread only');
+  assert.equal(calls.length, 3);
+  // Many: one bulk write, and Undo restores exactly what changed.
+  await markDone({ mutate, toast }, ['c', 'gone', 'd']);
+  assert.deepEqual(calls.at(-1), ['inbox_bulk_decision', { ids: ['c', 'gone', 'd'], action: 'archive' }]);
+  assert.equal(toasts.at(-1).message, 'Marked 2 done.');
+  await toasts.at(-1).action.run();
+  assert.deepEqual(calls.at(-1), ['inbox_bulk_decision', { ids: ['c', 'd'], action: 'restore' }]);
+  // Nothing changed: no Undo.
+  await markDone({ mutate, toast }, ['gone', 'gone-too']);
+  assert.equal(toasts.at(-1).message, 'Nothing to mark done.');
+  assert.equal(toasts.at(-1).action, undefined);
+});
+
+test('the reader shows the newest twelve messages newest first, under the reply box', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const now = Date.now() / 1000;
+  const n = i => String(i).padStart(2, '0');
+  const thread = Array.from({ length: 14 }, (_, k) => ({
+    id: `t${n(k + 1)}`, kind: 'message', source: 'mail:inbox', connectionId: 'x', workspaceId: null,
+    data: { channel: 'mail', title: 'Long thread', text: `body-${n(k + 1)}`, from: 'Ann Lee', at: now - 1000 + k, lane: 'reply', lifecycle: 'open', conversationId: 'conv-long' },
+  }));
+  s.records = s.records.filter(r => r.kind !== 'message').concat(thread);
+  const html = inboxSections(s, ctx({ lane: 'reply', selectedMessage: 't14' }))['inbox-reader'];
+  const bodies = [...html.matchAll(/class="ws-bubble-body">body-(\d+)</g)].map(m => m[1]);
+  assert.equal(bodies.length, 12);
+  assert.equal(bodies[0], '14', 'newest first');
+  assert.equal(bodies[11], '03', 'the 12th is the third oldest');
+  assert.ok(!bodies.includes('01') && !bodies.includes('02'), 'the oldest two stay out');
+  assert.ok(html.indexOf('data-form="reply"') > 0 && html.indexOf('data-form="reply"') < html.indexOf('class="ws-thread"'), 'reply box above the thread');
+  // The conversation itself keeps its oldest-first order.
+  assert.deepEqual(conversation(s, thread[13]).map(m => m.id).slice(0, 2), ['t01', 't02']);
 });
 
 test("Calendar's sidebar toggle collapses the Calendars section", async () => {
@@ -1186,6 +1590,38 @@ test('boot_does_nothing_when_personal_is_active', async () => {
   assert.deepEqual(calls, []);
 });
 
+test('a tray row opens its Inbox lane or the Tasks Due filter', () => {
+  const st = () => ({ lane: 'fyi', selectedMessage: 'm-1', tasks: newTasksView() });
+  let state = st();
+  assert.equal(applyOpenTarget(state, { route: 'inbox', lane: 'reply' }), 'inbox');
+  assert.equal(state.lane, 'reply');
+  state = st();
+  assert.equal(applyOpenTarget(state, { route: 'inbox', lane: 'critical' }), 'inbox');
+  assert.equal(state.lane, 'critical');
+  // Without a lane (the count is Unknown) or with one it doesn't know: the Inbox as it was.
+  for (const payload of [{ route: 'inbox' }, { route: 'inbox', lane: 'fyi' }]) {
+    state = st();
+    assert.equal(applyOpenTarget(state, payload), 'inbox');
+    assert.equal(state.lane, 'fyi', JSON.stringify(payload));
+  }
+  state = st();
+  assert.equal(applyOpenTarget(state, { route: 'tasks', due: 'today' }), 'tasks');
+  assert.equal(state.tasks.filters.due, 'today');
+  state = st();
+  assert.equal(applyOpenTarget(state, { route: 'tasks' }), 'tasks', "the daily reminder's tasks");
+  assert.equal(state.tasks.filters.due, 'any');
+  assert.equal(applyOpenTarget(st(), { itemId: 'm-1' }), null);
+  // A count row opens the set it counted: no Inbox filter, no Tasks filter but Due, no Archive.
+  const filtered = () => ({ ...st(), channel: 'mail', search: 'budget', showArchived: true, showSnoozed: true, tasks: { ...newTasksView(), archive: true, filters: { who: 'others', person: 'p', meeting: 'm', due: 'week', q: 'x' } } });
+  state = filtered();
+  applyOpenTarget(state, { route: 'inbox', lane: 'critical' });
+  assert.deepEqual([state.lane, state.channel, state.search, state.showArchived, state.showSnoozed], ['critical', 'all', '', false, false]);
+  state = filtered();
+  applyOpenTarget(state, { route: 'tasks', due: 'today' });
+  assert.deepEqual(state.tasks.filters, { who: 'all', person: '', meeting: '', due: 'today', q: '' });
+  assert.equal(state.tasks.archive, false);
+});
+
 test('notifications never navigate into a hidden workspace', () => {
   assert.equal(notificationWorkspaceToSelect({ workspaceId: 'atlas' }, 'personal'), null);
   assert.equal(notificationWorkspaceToSelect({ workspaceId: 'atlas' }, 'atlas'), null);
@@ -1236,6 +1672,13 @@ const tasksCtx = (view = {}) => ({ state: { tasks: { ...newTasksView(), ...view 
 /** The markup of one card, from its article to the next one. */
 const cardOf = (html, id) => html.match(new RegExp(`<article[^>]*data-task="${id}"[^]*?</article>`))?.[0] || '';
 
+test('the Tasks Due filter offers "Due today or overdue"', () => {
+  const s = withTasks(buildSnapshot(Date.now(), { photo: false }));
+  const html = tasksPage(s, tasksCtx());
+  assert.match(html, /data-filter="due"[^]*?<option value="today"[^>]*>Due today or overdue<\/option>/);
+  assert.match(tasksPage(s, tasksCtx({ filters: { who: 'all', person: '', meeting: '', due: 'today', q: '' } })), /<option value="today" selected>Due today or overdue<\/option>/);
+});
+
 test('tasks board renders five columns, review cards with Accept/Dismiss, overdue in red', () => {
   const s = tasksSnapshot();
   s.records.push({ ...s.records.find(r => r.id === 'task-tenant'), id: 'task-xss', data: { ...s.records.find(r => r.id === 'task-tenant').data, text: '<img src=x onerror=alert(1)> escaped task', order: 20 } });
@@ -1263,8 +1706,9 @@ test('tasks board renders five columns, review cards with Accept/Dismiss, overdu
   // Owners by name with initials; mine says You; nobody's says Nobody.
   assert.match(cardOf(html, 'task-demo'), /<span class="ws-avatar[^"]*"[^>]*>TM<\/span><span>You<\/span>/);
   assert.match(cardOf(html, 'task-tenant'), /Nobody/);
-  // Every card can be dragged and has a Move to menu for the keyboard.
-  assert.match(legal, /draggable="true"/);
+  // Every card is dragged by pointer (board-drag.test.mjs), never as an HTML5 drag the macOS
+  // window would swallow, and has a Move to menu for the keyboard.
+  assert.doesNotMatch(legal, /draggable=/);
   assert.match(legal, /Move to[^]*?data-action="task-move" data-id="task-legal" data-col="doing"/);
   // Its title is the one task-open control on the card, so focus finds it again after a render.
   assert.equal([...legal.matchAll(/data-action="task-open"/g)].length, 1);
@@ -1292,7 +1736,7 @@ test('tasks board renders five columns, review cards with Accept/Dismiss, overdu
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt; escaped task/);
   // Filters: lanes with counts, person, meeting and due selects, search.
   assert.match(html, /data-action="tasks-who" data-who="others" aria-selected="false">Owed to me<span class="ws-count">5<\/span>/);
-  assert.match(html, /data-filter="meeting"[^]*?<option value="ev-sync">Philips CodeMie conversations syncup/);
+  assert.match(html, /data-filter="meeting"[^]*?<option value="ev-sync">Parnell CodeMie conversations syncup/);
   assert.match(html, /<option value="overdue">Overdue \(1\)<\/option>/);
   assert.match(html, /id="tasks-search"/);
   // Renamed columns come from Settings › Meetings.
@@ -1325,7 +1769,7 @@ test('task drawer shows the meeting quote with a link to the transcript line', (
   const drawer = html.match(/<aside class="ws-task-drawer"[^]*?<\/aside>/)?.[0] || '';
   assert.match(drawer, /role="dialog"/);
   assert.match(drawer, /<textarea class="ws-task-drawer-title"[^>]*data-change="task-title"[^>]*>Send Legal the written legal-hold requirement<\/textarea>/);
-  assert.match(drawer, /Philips CodeMie conversations syncup/);
+  assert.match(drawer, /Parnell CodeMie conversations syncup/);
   assert.match(drawer, /“I’ll send Legal the written requirement\.”/);
   assert.match(drawer, /Sam Okafor ·/);
   assert.match(drawer, /<a class="ws-link" href="#\/meetings\/ev-sync\/transcript" data-action="task-quote" data-id="task-legal">10:55 into the meeting — show in transcript<\/a>/);
@@ -1499,7 +1943,7 @@ const notesJob = (meetingId, extra = {}) => ({ ...meetingContract().job, id: `jo
 
 test('meetings list: one header row with search, filter and more; no segmented filter, no bulk banner, no footer switch', () => {
   const s = meetingsSnapshot();
-  const html = meetings(s, meetingsCtx({ selected: 'mtg-philips' }));
+  const html = meetings(s, meetingsCtx({ selected: 'mtg-parnell' }));
   const head = html.match(/<header class="ws-mtg-list-head"[^]*?<\/header>/)?.[0] || '';
   assert.match(head, /<h1>Meetings<\/h1>/);
   assert.match(head, /data-action="meeting-search-open"/);
@@ -1519,31 +1963,31 @@ test('meetings list: one header row with search, filter and more; no segmented f
   assert.match(meetings(s, meetingsCtx({ q: 'zzz' })), /Nothing matches “zzz”/);
 });
 
-test('meetings list: Needs you card with Make notes for N, rows without buttons', () => {
+test('meetings list: Needs you card with Make notes…, rows without buttons', () => {
   const s = meetingsSnapshot();
   s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-roadmap').data.title = 'Roadmap <b>review</b>';
   s.records.find(r => r.kind === 'event' && r.id === 'mtg-roadmap').data.title = 'Roadmap <b>review</b>';
-  let html = meetings(s, meetingsCtx({ selected: 'mtg-philips' }));
+  let html = meetings(s, meetingsCtx({ selected: 'mtg-parnell' }));
   const card = html.match(/<section class="ws-mtg-needs"[^]*?<\/section>/)?.[0] || '';
   assert.match(card, /Needs you/);
   const inCard = [...card.matchAll(/class="ws-mtg-row[^"]*"[^>]*data-id="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual([...inCard].sort(), ['mtg-critique', 'mtg-northwind', 'mtg-release', 'mtg-roadmap', 'mtg-vendor']);
-  assert.match(card, /data-action="meeting-make-all"[^>]*>(<span>)?Make notes for 3/);
+  assert.match(card, /data-action="meeting-make-all"[^>]*>(<span>)?Make notes…/);
   assert.match(card, /data-action="meeting-needs-fold"/);
   // Each row is one button holding no other control.
-  for (const id of ['mtg-philips', ...inCard]) {
+  for (const id of ['mtg-parnell', ...inCard]) {
     const row = rowOf(html, id);
     assert.ok(row, id);
     assert.equal((row.match(/<button/g) || []).length, 1, `${id} holds no button`);
     assert.equal((row.match(/data-action=/g) || []).length, 1, `${id} holds no other control`);
   }
   // Colour only for what needs the person; a ready meeting says its documents in grey.
-  const philips = rowOf(html, 'mtg-philips');
-  assert.match(philips, /class="ws-mtg-row ws-mtg-on" role="option" aria-selected="true"/);
-  assert.ok(philips.includes(formatTime(Date.UTC(2026, 10, 16, 13), 'UTC')), philips);
-  assert.match(philips, /<strong>Philips CodeMie conversations syncup<\/strong>/);
-  assert.doesNotMatch(philips, /ws-tone-|Notes ready/);
-  assert.match(philips, /2 documents<i>·<\/i><span class="ws-mtg-accent">2 to review<\/span>/);
+  const parnell = rowOf(html, 'mtg-parnell');
+  assert.match(parnell, /class="ws-mtg-row ws-mtg-on" role="option" aria-selected="true"/);
+  assert.ok(parnell.includes(formatTime(Date.UTC(2026, 10, 16, 13), 'UTC')), parnell);
+  assert.match(parnell, /<strong>Parnell CodeMie conversations syncup<\/strong>/);
+  assert.doesNotMatch(parnell, /ws-tone-|Notes ready/);
+  assert.match(parnell, /2 documents<i>·<\/i><span class="ws-mtg-accent">2 to review<\/span>/);
   for (const [id, tone, label] of [
     ['mtg-roadmap', 'info', 'No notes yet'], ['mtg-vendor', 'error', 'Couldn’t get the transcript'],
     ['mtg-northwind', 'warning', 'Teams blocked access'], ['mtg-critique', 'error', 'Notes failed'],
@@ -1551,19 +1995,19 @@ test('meetings list: Needs you card with Make notes for N, rows without buttons'
   // In the card each row says its day.
   assert.match(rowOf(html, 'mtg-roadmap'), /Yesterday/);
   assert.match(rowOf(html, 'mtg-roadmap'), /<strong>Roadmap &lt;b&gt;review&lt;\/b&gt;<\/strong>/, 'titles are escaped');
-  for (const id of ['mtg-philips', 'mtg-roadmap', 'mtg-critique']) assert.doesNotMatch(rowOf(html, id), /<svg/, `${id} has no status icon`);
+  for (const id of ['mtg-parnell', 'mtg-roadmap', 'mtg-critique']) assert.doesNotMatch(rowOf(html, id), /<svg/, `${id} has no status icon`);
   assert.doesNotMatch(html, /ws-mtg-row-spin/, 'nothing runs: no spinner');
   // Waiting for Teams is no transcript yet: only with Meetings without a transcript.
   assert.equal(rowOf(html, 'mtg-sprint'), '', 'a meeting waiting for Teams stays out of All');
-  const withNone = meetings(s, meetingsCtx({ selected: 'mtg-philips', showNone: true }));
+  const withNone = meetings(s, meetingsCtx({ selected: 'mtg-parnell', showNone: true }));
   assert.match(rowOf(withNone, 'mtg-sprint'), /Waiting for Teams/);
-  // A run: the row shows its step in purple and the one spinner; Make notes for all counts the rest.
+  // A run: the row shows its step in purple and the one spinner; Make notes… stays for the rest.
   s.jobs.push(notesJob('mtg-roadmap'));
-  html = meetings(s, meetingsCtx({ selected: 'mtg-philips' }));
+  html = meetings(s, meetingsCtx({ selected: 'mtg-parnell' }));
   assert.match(rowOf(html, 'mtg-roadmap'), /<em class="ws-tone-purple">Writing notes with Meeting notes…<\/em>/);
   assert.match(rowOf(html, 'mtg-roadmap'), /<span class="ws-spinner ws-mtg-row-spin" role="status" aria-label="In progress"><\/span>/);
   assert.equal((html.match(/ws-mtg-row-spin/g) || []).length, 1);
-  assert.match(html, /data-action="meeting-make-all"[^>]*>(<span>)?Make notes for 2/);
+  assert.match(html, /data-action="meeting-make-all"[^>]*>(<span>)?Make notes…/);
   // Today's meetings still to come: their own group on top of the days, greyed.
   assert.match(html, /aria-label="Coming up, [^"]*" data-day="coming"><div class="ws-mtg-day"><button type="button" class="ws-mtg-fold" data-action="meeting-day-fold" data-day="coming"[^>]*>[^]*?<strong>Coming up<\/strong><span>Today<\/span>/);
   assert.ok(html.indexOf('data-day="coming"') < html.indexOf('data-day="2026-'), 'Coming up comes before the days');
@@ -1575,14 +2019,14 @@ test('meetings list: a folded day shows its count and a dot for what needs you',
   const html = meetings(s, meetingsCtx({ selected: 'mtg-roadmap', folded: { '2026-11-16': true } }));
   const day = html.match(/<div class="ws-mtg-group"[^>]*data-day="2026-11-16"[^]*?<\/div>\s*<\/div>/)?.[0] || '';
   assert.match(day, /data-action="meeting-day-fold" data-day="2026-11-16" aria-expanded="false"/);
-  assert.equal(rowOf(html, 'mtg-philips'), '', 'a folded day shows no rows');
+  assert.equal(rowOf(html, 'mtg-parnell'), '', 'a folded day shows no rows');
   assert.match(day, /1 meeting/);
-  assert.match(day, /class="ws-mtg-day-dot"[^>]*>● 1</, 'the Philips sync has tasks to review');
+  assert.match(day, /class="ws-mtg-day-dot"[^>]*>● 1</, 'the Parnell sync has tasks to review');
   const open = meetings(s, meetingsCtx({ selected: 'mtg-roadmap' }));
   assert.match(open, /data-action="meeting-day-fold" data-day="2026-11-16" aria-expanded="true"/);
   assert.doesNotMatch(open, /ws-mtg-day-dot/);
   // The folded card keeps its header and count.
-  const folded = meetings(s, meetingsCtx({ selected: 'mtg-philips', needsFolded: true }));
+  const folded = meetings(s, meetingsCtx({ selected: 'mtg-parnell', needsFolded: true }));
   const card = folded.match(/<section class="ws-mtg-needs"[^]*?<\/section>/)?.[0] || '';
   assert.match(card, /aria-expanded="false"/);
   assert.equal(rowOf(card, 'mtg-roadmap'), '');
@@ -1591,11 +2035,11 @@ test('meetings list: a folded day shows its count and a dot for what needs you',
 
 test('meetings list: hidden meetings leave the list and come back greyed', () => {
   const s = meetingsSnapshot();
-  s.records.find(r => r.kind === 'event' && r.id === 'mtg-philips').data.seriesId = 'series-philips';
-  const hidden = { ids: ['mtg-critique'], series: ['series-philips'] };
+  s.records.find(r => r.kind === 'event' && r.id === 'mtg-parnell').data.seriesId = 'series-parnell';
+  const hidden = { ids: ['mtg-critique'], series: ['series-parnell'] };
   let html = meetings(s, meetingsCtx({ selected: 'mtg-roadmap', hidden }));
   assert.equal(rowOf(html, 'mtg-critique'), '');
-  assert.equal(rowOf(html, 'mtg-philips'), '', 'hidden by its series');
+  assert.equal(rowOf(html, 'mtg-parnell'), '', 'hidden by its series');
   assert.match(html, /data-action="meeting-show-hidden"[^>]*>[^]*?2 hidden meetings · <u>Show<\/u>/);
   assert.match(html, /Hidden meetings \(2\)/);
   html = meetings(s, meetingsCtx({ selected: 'mtg-roadmap', hidden, showHidden: true }));
@@ -1614,8 +2058,8 @@ test('meetings list: hidden meetings leave the list and come back greyed', () =>
   s.records.find(r => r.kind === 'event' && r.id === 'mtg-roadmap').data.seriesId = 'series-roadmap';
   html = meetings(s, meetingsCtx({ selected: 'mtg-roadmap', rowMenu: { id: 'mtg-roadmap', x: 40, y: 120 } }));
   assert.match(html, /data-action="meeting-hide-series" data-id="mtg-roadmap"[^>]*>[^]*?Hide every “Roadmap review”/);
-  html = meetings(s, meetingsCtx({ selected: 'mtg-roadmap', hidden, showHidden: true, rowMenu: { id: 'mtg-philips', x: 0, y: 0 } }));
-  assert.match(html, /data-action="meeting-unhide" data-id="mtg-philips"[^>]*>[^]*?Show every “Philips CodeMie conversations syncup” again/);
+  html = meetings(s, meetingsCtx({ selected: 'mtg-roadmap', hidden, showHidden: true, rowMenu: { id: 'mtg-parnell', x: 0, y: 0 } }));
+  assert.match(html, /data-action="meeting-unhide" data-id="mtg-parnell"[^>]*>[^]*?Show every “Parnell CodeMie conversations syncup” again/);
 });
 
 test('sidebar count and Today card leave hidden meetings out', () => {
@@ -1631,20 +2075,20 @@ test('sidebar count and Today card leave hidden meetings out', () => {
 
 test('meeting detail: the title once, one meta line with faces, no strip, four tabs', () => {
   const s = meetingsSnapshot();
-  const html = meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'notes' }));
+  const html = meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'notes' }));
   const detail = detailOf(html);
   const head = headOf(detail);
-  assert.match(head, /<h2>Philips CodeMie conversations syncup<\/h2>/);
-  assert.equal((head.match(/Philips CodeMie conversations syncup/g) || []).length, 1, 'the title once');
+  assert.match(head, /<h2>Parnell CodeMie conversations syncup<\/h2>/);
+  assert.equal((head.match(/Parnell CodeMie conversations syncup/g) || []).length, 1, 'the title once');
   const when = `${formatDate(Date.UTC(2026, 10, 16, 12), 'UTC', { weekday: 'short', month: 'short', day: 'numeric' })} · ${formatTime(Date.UTC(2026, 10, 16, 13), 'UTC')}–${formatTime(Date.UTC(2026, 10, 16, 14), 'UTC')} · Teams`;
   assert.ok(head.includes(when), `${when} in ${head}`);
   // People as faces: the stack says how many; its popover lists them with who they are.
   const stack = head.match(/<details class="ws-menu[^"]*ws-mtg-stack[^"]*"[^]*?<\/details>/)?.[0] || '';
   assert.match(stack, /<summary[^>]*>[^]*?6 people[^]*?<\/summary>/);
   assert.equal((stack.match(/<summary[^]*?<\/summary>/)[0].match(/class="ws-avatar/g) || []).length, 4, 'four faces');
-  assert.match(stack, /<strong>Jeroen de Vries<\/strong><small>organizer · Philips<\/small>/);
+  assert.match(stack, /<strong>Jeroen de Vries<\/strong><small>organizer · Parnell<\/small>/);
   assert.match(stack, /<strong>Taylor Morgan<\/strong><small>you<\/small>/);
-  assert.match(stack, /<strong>Anouk Bakker<\/strong><small>Philips<\/small>/);
+  assert.match(stack, /<strong>Anouk Bakker<\/strong><small>Parnell<\/small>/);
   assert.match(stack, /class="ws-mtg-person ws-mtg-quiet"[^>]*>[^]*?Jordan Lee[^]*?didn’t speak/);
   assert.doesNotMatch(stack, /class="ws-mtg-person ws-mtg-quiet"[^>]*>[^]*?Priya Natarajan<\/strong>/);
   assert.match(stack, /% talking/);
@@ -1660,14 +2104,40 @@ test('meeting detail: the title once, one meta line with faces, no strip, four t
   assert.match(detail, /<article class="ws-md">[^]*?<h3>TL;DR<\/h3>/);
   assert.match(detail, /data-action="meeting-goto-line" data-t="00:01"/);
   // Transcript: speaker filter, a line with its task, the unnamed guest to match, glossary underline.
-  const transcript = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'transcript' }, { glossary: { pairs: [['code me', 'CodeMie']] } })));
+  const transcript = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'transcript' }, { glossary: { pairs: [['code me', 'CodeMie']] } })));
   assert.match(transcript, /1 speaker without a name/);
-  assert.match(transcript, /<select class="ws-select" data-action="meeting-speaker" data-id="mtg-philips" data-voice="@1" data-name="Speaker 1"/);
+  assert.match(transcript, /<select class="ws-select" data-action="meeting-speaker" data-id="mtg-parnell" data-voice="@1" data-name="Speaker 1"/);
   assert.match(transcript, /<mark class="ws-mtg-fix" title="Written as “CodeMie” in notes \(your glossary\)">Code me<\/mark>/);
   assert.match(transcript, /data-action="task-open-today" data-id="task-endpoint"[^>]*>[^]*?Task for You: Add the by-id endpoint/);
   assert.match(transcript, /id="meeting-line-3"/);
   // An old link to the People tab opens Notes.
-  assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'people' }))), /data-tab="mtg-notes" aria-selected="true"/);
+  assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'people' }))), /data-tab="mtg-notes" aria-selected="true"/);
+});
+
+test('A transcript with many speakers keeps one row: the four who talked most, the rest behind +N', () => {
+  const s = meetingsSnapshot();
+  // Nine people; person i says (i + 1) × 10 characters, so p8 talked most.
+  const segments = Array.from({ length: 9 }, (_, i) => ({ address: `p${i}@example.test`, name: `Person${i} Test`, voice: `Person${i} Test`, speaker: 'remote', start: i * 10, end: i * 10 + 8, text: 'x'.repeat((i + 1) * 10) }));
+  const view = (extra = {}) => detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'transcript', ...extra }, { reads: reads({ 'mtg-parnell': { transcript: { segments } } }) })));
+  const speakers = html => html.match(/<div class="ws-mtg-speakers"[^]*?<\/details><\/div>/)?.[0] || '';
+  const rowKeys = html => [...speakers(html).replace(/<details[^]*$/, '').matchAll(/data-action="meeting-speaker-filter" data-key="([^"]*)"/g)].map(m => m[1]);
+  const listKeys = html => [...(speakers(html).match(/<div class="ws-menu-panel ws-mtg-spk-pop">[^]*$/)?.[0] || '').matchAll(/data-key="([^"]*)"/g)].map(m => m[1]);
+  const key = i => `a:p${i}@example.test`;
+  const all = view();
+  assert.deepEqual(rowKeys(all), ['', key(8), key(7), key(6), key(5)]);
+  // The other five sit behind one chip with their faces; its list goes biggest talker first, full names.
+  assert.match(speakers(all), /<details class="ws-menu ws-mtg-spk-more" data-menu="speakers-mtg-parnell"><summary class="ws-mtg-spk" aria-label="5 more speakers" title="5 more speakers"><span class="ws-mtg-faces">(?:<span class="ws-avatar[^]*?){3}<\/span><span>\+5<\/span><\/summary>/);
+  assert.deepEqual(listKeys(all), [key(4), key(3), key(2), key(1), key(0)]);
+  assert.match(speakers(all), /data-key="a:p4@example.test"[^>]*>[^]*?<span>Person4 Test<\/span>[^]*?<small>11%<\/small>/);
+  // A speaker picked from the list joins the row, marked; the list keeps the others.
+  const picked = view({ speaker: key(1) });
+  assert.deepEqual(rowKeys(picked), ['', key(8), key(7), key(6), key(5), key(1)]);
+  assert.match(speakers(picked), /class="ws-mtg-spk ws-mtg-on" data-action="meeting-speaker-filter" data-key="a:p1@example.test"/);
+  assert.deepEqual(listKeys(picked), [key(4), key(3), key(2), key(0)]);
+  // Five speakers or fewer: all in the row, no +1 chip.
+  const few = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'transcript' }, { reads: reads({ 'mtg-parnell': { transcript: { segments: segments.slice(4) } } }) })));
+  assert.doesNotMatch(few, /ws-mtg-spk-more/);
+  assert.equal((few.match(/data-action="meeting-speaker-filter"/g) || []).length, 6);
 });
 
 test('an upcoming, blocked, pending or untranscribed meeting shows its explainer instead of its tabs', () => {
@@ -1693,23 +2163,40 @@ test('a Teams meeting on now by the calendar says so and offers Check now, as it
   assert.equal(m.state, 'upcoming');
   assert.equal(m.live, true);
   const html = meetings(s, meetingsCtx({ selected: 'ev-next' }));
-  assert.match(rowOf(html, 'ev-next'), /On now/);
+  // Its row is in the Now group on top of the list: "● Now · ends in 20 min · 15:10–15:40", not greyed.
+  const row = rowOf(html, 'ev-next');
+  assert.match(row, /class="ws-mtg-row ws-mtg-on ws-mtg-now"/);
+  assert.match(row, /<span class="ws-mtg-now-tag"><span class="ws-mtg-now-dot" aria-hidden="true"><\/span>Now<\/span><i>·<\/i><span>ends in 20 min<\/span><i>·<\/i><span class="ws-mtg-row-time">03:10 PM–03:40 PM<\/span>/);
+  assert.match(row, /<span class="ws-mtg-now-bar" aria-hidden="true"><span style="width:33%"><\/span><\/span>/, 'a third of it has gone');
+  const group = html.match(/<section class="ws-mtg-now-group" role="group" aria-label="On now">[^]*?<\/section>/)?.[0] || '';
+  assert.ok(group.includes('data-id="ev-next"') && group.includes('data-id="ev-current"'), 'both meetings on now');
+  assert.ok(html.indexOf('ws-mtg-now-group') < html.indexOf('class="ws-mtg-needs"'), 'above Needs you');
+  assert.doesNotMatch(html.match(/data-day="coming"[^]*?<\/div>\s*<\/div>/)?.[0] || '', /data-id="ev-(next|current)"/, 'not again in Coming up');
   const d = detailOf(html);
   assert.match(d, /This meeting is still going[^]*?looks every 5 minutes, so it finds one that ends early too/);
   assert.match(d, /data-action="meeting-check" data-id="ev-next"|data-id="ev-next"[^>]*data-action="meeting-check"/);
+  // The header: Today's "Now · ends in 20 min" chip and Join.
+  assert.match(d, /<span class="ws-live-chip" role="status"><svg[^]*?<\/svg><span>Now · ends in 20 min<\/span><\/span>/);
+  assert.match(d, /data-action="join"[^>]*data-id="ev-next"|data-id="ev-next"[^>]*data-action="join"/);
+  // Its last five minutes are amber, row and chip.
+  const ending = meetings(s, meetingsCtx({ selected: 'ev-next' }, { now: MEET_NOW + 16 * 60_000 }));
+  assert.match(rowOf(ending, 'ev-next'), /class="ws-mtg-row ws-mtg-on ws-mtg-now ws-ending"/);
+  assert.match(detailOf(ending), /<span class="ws-live-chip ws-ending" role="status">/);
   // One still to come is neither.
   const later = meetingItems(meetingsSnapshot(), MEET_NOW).find(x => x.id === 'ev-next');
   assert.equal(later.live, false);
-  assert.doesNotMatch(detailOf(meetings(meetingsSnapshot(), meetingsCtx({ selected: 'ev-next' }))), /meeting-check|On now/);
+  const laterHtml = meetings(meetingsSnapshot(), meetingsCtx({ selected: 'ev-next' }));
+  assert.doesNotMatch(detailOf(laterHtml), /meeting-check|On now|ws-live-chip|data-action="join"/);
+  assert.match(rowOf(laterHtml, 'ev-next'), /class="ws-mtg-row ws-mtg-on ws-mtg-future"/, 'still greyed in Coming up');
 });
 
 test("the meeting's ⋯ menu offers Hide from the list, and a hidden meeting says so", () => {
   const s = meetingsSnapshot();
-  let d = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' })));
-  assert.match(d, /data-action="meeting-hide" data-id="mtg-philips"/);
+  let d = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell' })));
+  assert.match(d, /data-action="meeting-hide" data-id="mtg-parnell"/);
   assert.doesNotMatch(d, /Hidden from the list/);
-  d = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', hidden: { ids: ['mtg-philips'], series: [] } })));
-  assert.match(headOf(d), /Hidden from the list[^]*?data-action="meeting-unhide" data-id="mtg-philips"[^>]*>Show again/);
+  d = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', hidden: { ids: ['mtg-parnell'], series: [] } })));
+  assert.match(headOf(d), /Hidden from the list[^]*?data-action="meeting-unhide" data-id="mtg-parnell"[^>]*>Show again/);
 });
 
 test('make notes for all queues one meeting_notes per to-do meeting with its own template', async () => {
@@ -1718,6 +2205,11 @@ test('make notes for all queues one meeting_notes per to-do meeting with its own
   s.jobs.push(notesJob('mtg-vendor', { notesKey: 'mtg-vendor:meeting-notes' }));
   const { ctl, calls } = meetingsHarness(s);
   await ctl.handle('meeting-make-all', { dataset: {}, closest: () => null });
+  // The picker opens with every transcript without notes ticked: Make notes as it shows.
+  const picker = calls.modals.at(-1);
+  const f = new FormData();
+  for (const [, id] of picker.body.matchAll(/name="pick" value="([^"]+)" checked/g)) f.append('pick', id);
+  await picker.onSubmit(f);
   const queued = calls.mutate.filter(([op]) => op === 'meeting_notes').map(([, d]) => [d.meetingId, d.templateId]).sort();
   assert.deepEqual(queued, [['mtg-release', 'short-summary'], ['mtg-roadmap', 'meeting-notes']], 'a running one is left alone');
   assert.ok(calls.mutate.every(([, d]) => d.findTasks === true && d.wishes === '' && d.batch === true), 'marked as a batch: a draft asked for meanwhile goes first');
@@ -1727,7 +2219,7 @@ test('make notes for all queues one meeting_notes per to-do meeting with its own
 test('the meeting asks only where something waits: Review in the header, the rest in its tab or card', () => {
   const s = meetingsSnapshot();
   const detail = id => detailOf(meetings(s, meetingsCtx({ selected: id, showNone: true })));
-  for (const id of ['mtg-philips', 'mtg-roadmap', 'mtg-sprint', 'mtg-critique', 'mtg-northwind', 'mtg-vendor', 'mtg-release']) {
+  for (const id of ['mtg-parnell', 'mtg-roadmap', 'mtg-sprint', 'mtg-critique', 'mtg-northwind', 'mtg-vendor', 'mtg-release']) {
     assert.doesNotMatch(outsideMenus(headOf(detail(id))), /data-action="meeting-(make-notes|retry|import|check|download)"/, `${id}: no step in the header`);
   }
   assert.match(detail('mtg-roadmap'), /data-form="meeting-notes" data-id="mtg-roadmap"/, 'Make notes: the Notes tab form');
@@ -1737,8 +2229,8 @@ test('the meeting asks only where something waits: Review in the header, the res
   assert.match(detail('mtg-vendor'), /ws-mtg-run-failed[^]*?data-action="meeting-download"/, 'Try again: the failed save banner');
   assert.doesNotMatch(outsideMenus(headOf(detail('mtg-roadmap'))), /Review/);
   // Every task reviewed: no Review button.
-  for (const t of s.records.filter(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-philips')) t.data.status = 'todo';
-  assert.doesNotMatch(headOf(detail('mtg-philips')), /Review \d task/);
+  for (const t of s.records.filter(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-parnell')) t.data.status = 'todo';
+  assert.doesNotMatch(headOf(detail('mtg-parnell')), /Review \d task/);
   // A run: one slim line under the header with its progress and Cancel.
   s.jobs.push(notesJob('mtg-roadmap', { step: 'Finding tasks' }));
   const run = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-roadmap' })));
@@ -1795,10 +2287,10 @@ test('the Notes tab’s Make notes form renders what the view state keeps, so a 
 test('save and notes errors show apart: a failed Download again on saved notes, the notes banner only for a notes run', () => {
   const s = meetingsSnapshot();
   // Ready, and Download again failed: a save banner whose Try again downloads; no notes banner.
-  meetingData(s, 'mtg-philips').saveError = { code: 'provider', message: 'Teams didn’t answer in time.' };
-  const philips = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' })));
-  assert.match(philips, /Download again didn’t work[^]*?Teams didn’t answer in time\.[^]*?Your transcript and notes are as they were\.[^]*?data-action="meeting-download" data-id="mtg-philips"/);
-  assert.doesNotMatch(philips, /notes run didn’t finish|notes weren’t written|data-action="meeting-retry"/);
+  meetingData(s, 'mtg-parnell').saveError = { code: 'provider', message: 'Teams didn’t answer in time.' };
+  const parnell = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell' })));
+  assert.match(parnell, /Download again didn’t work[^]*?Teams didn’t answer in time\.[^]*?Your transcript and notes are as they were\.[^]*?data-action="meeting-download" data-id="mtg-parnell"/);
+  assert.doesNotMatch(parnell, /notes run didn’t finish|notes weren’t written|data-action="meeting-retry"/);
   // Downloaded, the same: visible on the meeting.
   meetingData(s, 'mtg-roadmap').saveError = { code: 'provider', message: 'Teams didn’t answer in time.' };
   assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-roadmap' }))), /Download again didn’t work[^]*?data-action="meeting-download" data-id="mtg-roadmap"/);
@@ -1859,8 +2351,9 @@ test('stored available and pending meetings show as waiting, with why, while tra
   const detail = detailOf(html);
   assert.doesNotMatch(detail, /ws-spin|ws-mtg-runline/);
   assert.match(detail, /Reading Teams transcripts is off[^]*?data-action="meeting-transcripts-on"/);
-  // Not "Make notes for all" (it can't save them now), and one meeting left needs no batch.
-  assert.doesNotMatch(html, /data-action="meeting-make-all"/);
+  // Make notes… stays for the saved transcript left; the waiting ones can't be saved now, so the
+  // picker leaves them out (pickerGroups, tested in meetings-model.test.mjs).
+  assert.match(html, /data-action="meeting-make-all"/);
 });
 
 test('a meeting waiting for Teams offers "Make notes as soon as it arrives", which sends meeting_set {auto:true}', async () => {
@@ -1900,7 +2393,7 @@ test('calendar badge appears on online meetings only and the event card offers S
   const state = { calendarMode: 'week', calendarDate: new Date(MEET_NOW), meetings: newMeetingsView() };
   const html = calendar(s, { state, auth: {}, hidden: new Set(), banners: '', now: MEET_NOW });
   const block = id => html.match(new RegExp(`<button type="button" class="ws-ev[^"]*" data-action="event" data-id="${id}"[^]*?</button>`))?.[0] || '';
-  assert.match(block('mtg-philips'), /<span class="ws-tb ws-tb-ready" title="Notes ready · Meeting notes">/);
+  assert.match(block('mtg-parnell'), /<span class="ws-tb ws-tb-ready" title="Notes ready · Meeting notes">/);
   assert.match(block('mtg-roadmap'), /ws-tb ws-tb-process/);
   assert.match(block('mtg-sprint'), /ws-tb ws-tb-busy/);
   assert.match(block('mtg-critique'), /ws-tb ws-tb-attention/);
@@ -1922,7 +2415,7 @@ test('calendar badge appears on online meetings only and the event card offers S
   // Only meetings with transcripts: the others are dimmed in the week.
   const only = calendar(s, { state: { ...state, calendarTranscripts: true }, auth: {}, hidden: new Set(), banners: '' });
   assert.match(only, /class="ws-ev[^"]*ws-mtg-dim[^"]*" data-action="event" data-id="mtg-lunch"/);
-  assert.doesNotMatch(only, /class="ws-ev[^"]*ws-mtg-dim[^"]*" data-action="event" data-id="mtg-philips"/);
+  assert.doesNotMatch(only, /class="ws-ev[^"]*ws-mtg-dim[^"]*" data-action="event" data-id="mtg-parnell"/);
 });
 
 test('today meetings card lists needs-you before to-do and links to the meeting', () => {
@@ -1996,12 +2489,12 @@ test('meeting operations survive a background sync: they rebase once on a stale 
 
 test('a meeting is Echo\'s call for plugins, and their call slots show as text on its page', () => {
   const s = meetingsSnapshot();
-  const rec = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');
+  const rec = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-parnell');
   const name = rec.data.folder.split('/').pop();
-  const call = shownCall(s, meetingsCtx({ selected: 'mtg-philips' }));
+  const call = shownCall(s, meetingsCtx({ selected: 'mtg-parnell' }));
   assert.deepEqual(Object.keys(call), ['name', 'stamp', 'title', 'started_at', 'notes', 'profile', 'memo', 'threads', 'client']);
   assert.equal(call.name, name);
-  assert.equal(call.title, 'Philips CodeMie conversations syncup');
+  assert.equal(call.title, 'Parnell CodeMie conversations syncup');
   assert.equal(call.notes, true, 'it has notes');
   assert.match(call.started_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
   assert.equal(callOfMeeting({ rec: { data: { folder: '/m/2026-11-04_160426-sync/' } }, title: 'Sync', start: NaN }).stamp, '2026-11-04_160426');
@@ -2013,49 +2506,49 @@ test('a meeting is Echo\'s call for plugins, and their call slots show as text o
     { plugin: 'obsidian', pluginName: 'Knowledge', call: name, header: ['Minutes → Work <b>'], menu: ['Save to Knowledge…', 'Open in Work'], minutes: ['Then saved to Work, with a row in the index.'] },
     { plugin: 'other', pluginName: 'Other', call: 'another-folder', header: ['Not this one'], menu: ['Nope'], minutes: [] },
   ];
-  const html = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }, { callSlots })));
+  const html = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell' }, { callSlots })));
   assert.match(html, /<span class="ws-mtg-plugin-chip" title="Knowledge: Minutes → Work &lt;b&gt;">.*<span>Minutes → Work &lt;b&gt;<\/span><\/span>/, 'text, escaped');
   assert.match(html, /data-action="plugin-call-menu" data-plugin-id="obsidian" data-index="0"[^>]*>.*<span>Save to Knowledge…<\/span>/);
   assert.match(html, /data-action="plugin-call-menu" data-plugin-id="obsidian" data-index="1"[^>]*>.*<span>Open in Work<\/span>/);
   assert.doesNotMatch(html, /Not this one|Nope/, 'another meeting\'s slots');
   assert.doesNotMatch(html, /ws-mtg-plugin-line/, 'the line shows only while notes are made');
-  s.jobs.push(notesJob('mtg-philips', { step: 'Finding tasks' }));
-  const running = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }, { callSlots })));
+  s.jobs.push(notesJob('mtg-parnell', { step: 'Finding tasks' }));
+  const running = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell' }, { callSlots })));
   assert.match(running, /<p class="ws-mtg-plugin-line" title="Knowledge">.*<span>Then saved to Work, with a row in the index\.<\/span><\/p>/);
   // No slots: the page as before.
-  const plain = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' })));
+  const plain = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell' })));
   assert.doesNotMatch(plain, /ws-mtg-plugin|plugin-call-menu/);
 });
 
 test('an unnamed speaker\'s line asks "Who is this?" without leaving the transcript', () => {
   const s = meetingsSnapshot();
-  const transcript = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'transcript' })));
+  const transcript = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'transcript' })));
   assert.match(transcript, /data-action="meeting-name-speaker" data-voice="@1"[^>]*>Who is this\?/);
   assert.doesNotMatch(transcript, /data-tab="people"/);
 });
 
 test('notes: one toolbar, no document chips, no One/Side by side switch', () => {
   const s = meetingsSnapshot();
-  const detail = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'notes' })));
+  const detail = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'notes' })));
   const tools = detail.match(/<div class="ws-mtg-doctools">[^]*?<\/div>(?=\s*<div class="ws-mtg-docpage")/)?.[0] || '';
   assert.ok(tools, 'the toolbar');
   const picker = tools.match(/<details class="ws-menu[^"]*ws-mtg-doc-picker[^"]*"[^]*?<\/details>/)?.[0] || '';
   assert.match(picker, /<summary[^>]*>[^]*?Meeting notes[^]*?<small>1 of 2<\/small>/);
-  assert.match(picker, /data-action="doc-view" data-id="mtg-philips" data-doc="meeting-notes"[^>]*aria-checked="true"[^>]*>[^]*?Meeting notes \(main\)/);
-  assert.match(picker, /data-action="doc-view" data-id="mtg-philips" data-doc="short-summary"[^>]*aria-checked="false"/);
+  assert.match(picker, /data-action="doc-view" data-id="mtg-parnell" data-doc="meeting-notes"[^>]*aria-checked="true"[^>]*>[^]*?Meeting notes \(main\)/);
+  assert.match(picker, /data-action="doc-view" data-id="mtg-parnell" data-doc="short-summary"[^>]*aria-checked="false"/);
   assert.match(picker, /data-action="meeting-compare" data-v="1"[^>]*>[^]*?Compare side by side/);
-  assert.match(tools, /data-action="meeting-make-notes"[^>]*data-id="mtg-philips"[^>]*>[^]*?New summary/);
+  assert.match(tools, /data-action="meeting-make-notes"[^>]*data-id="mtg-parnell"[^>]*>[^]*?New summary/);
   assert.match(tools, /data-action="meeting-compare"[^>]*data-v="1"[^>]*aria-pressed="false"/, 'the side-by-side toggle');
   for (const action of ['doc-copy', 'doc-save', 'doc-edit']) assert.match(tools, new RegExp(`data-action="${action}"`), action);
   assert.match(tools, /data-action="doc-delete"/, 'the document’s ⋯ menu');
   assert.doesNotMatch(detail, /ws-mtg-doctab|aria-label="Documents"|aria-label="Layout"|Another summary/);
   // Side by side: two columns, each with its own document select.
-  const compare = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'notes', compare: true })));
+  const compare = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'notes', compare: true })));
   assert.equal((compare.match(/data-action="doc-compare-pick"/g) || []).length, 2);
   assert.match(compare, /data-action="meeting-compare"[^>]*data-v="0"[^>]*aria-pressed="true"/);
   // A run making another document: said once, by the line under the header; the notes stay.
-  s.jobs.push(notesJob('mtg-philips', { templateId: 'short-summary' }));
-  const busy = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'notes' })));
+  s.jobs.push(notesJob('mtg-parnell', { templateId: 'short-summary' }));
+  const busy = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'notes' })));
   assert.equal((busy.match(/Making Short summary/g) || []).length, 1);
   assert.match(busy, /class="ws-mtg-runline"[^]*?Making Short summary/);
   assert.match(busy, /<div class="ws-mtg-docpage"/);
@@ -2063,12 +2556,12 @@ test('notes: one toolbar, no document chips, no One/Side by side switch', () => 
 
 test('notes: the document reads as a page', () => {
   const s = meetingsSnapshot();
-  const detail = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'notes' })));
+  const detail = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'notes' })));
   const page = detail.match(/<div class="ws-mtg-docpage"[^]*$/)?.[0] || '';
   assert.ok(page, 'the page');
   assert.doesNotMatch(page, /ws-md-front|<dl/, 'no properties table');
-  assert.match(page, /<p class="ws-md-tags"><span class="ws-md-tag">meeting<\/span><span class="ws-md-tag">philips<\/span><span class="ws-md-tag">pilot<\/span><\/p>/);
-  assert.doesNotMatch(page, /<h2>Philips CodeMie conversations syncup<\/h2>/, 'the title isn’t repeated');
+  assert.match(page, /<p class="ws-md-tags"><span class="ws-md-tag">meeting<\/span><span class="ws-md-tag">parnell<\/span><span class="ws-md-tag">pilot<\/span><\/p>/);
+  assert.doesNotMatch(page, /<h2>Parnell CodeMie conversations syncup<\/h2>/, 'the title isn’t repeated');
   assert.match(page, /<h3>TL;DR<\/h3>/);
   const foot = page.match(/<p class="ws-mtg-docfoot">[^]*?<\/p>/)?.[0] || '';
   assert.match(foot, /Built-in template · made [^·]+ automatically/);
@@ -2076,26 +2569,26 @@ test('notes: the document reads as a page', () => {
   assert.match(foot, /\d+ words · notes\.md/);
   assert.doesNotMatch(detail, /ws-mtg-doc-meta|ws-mtg-wishes/, 'no provenance line or banner above the notes');
   // The other document: its own words, and a way to make it the main notes.
-  const other = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'notes', docView: { 'mtg-philips': 'short-summary' } })));
-  assert.match(other.match(/<p class="ws-mtg-docfoot">[^]*?<\/p>/)?.[0] || '', /data-action="doc-main" data-id="mtg-philips" data-doc="short-summary"[^>]*>make it the main notes/);
+  const other = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'notes', docView: { 'mtg-parnell': 'short-summary' } })));
+  assert.match(other.match(/<p class="ws-mtg-docfoot">[^]*?<\/p>/)?.[0] || '', /data-action="doc-main" data-id="mtg-parnell" data-doc="short-summary"[^>]*>make it the main notes/);
 });
 
 test('tasks: "2 to review · 1 on the board", Accept only on tasks to review', () => {
   const s = meetingsSnapshot();
-  const tab = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'tasks' })));
+  const tab = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'tasks' })));
   assert.match(tab, /<h3>2 to review<\/h3><small>· 1 on the board<\/small>/);
   assert.match(tab, /data-action="meeting-tasks-accept"[^>]*>[^]*?Accept all 2/);
   assert.match(tab, /data-action="meeting-board"[^>]*>[^]*?Open board/);
   assert.equal((tab.match(/data-action="task-accept"/g) || []).length, 2);
   assert.doesNotMatch(tab, /Tasks from this meeting/);
   // Nothing to review: just how many.
-  for (const t of s.records.filter(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-philips')) t.data.status = 'todo';
-  assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'tasks' }))), /<h3>3 tasks<\/h3>/);
+  for (const t of s.records.filter(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-parnell')) t.data.status = 'todo';
+  assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'tasks' }))), /<h3>3 tasks<\/h3>/);
 });
 
 test('tasks: two lines — owner and date chips, a date menu, no bare date field', () => {
   const s = meetingsSnapshot();
-  const tab = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'tasks' })));
+  const tab = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-parnell', tab: 'tasks' })));
   const rows = tab.split(/<div class="ws-mtg-trow(?=[" ])/).slice(1);
   assert.equal(rows.length, 3);
   const rowFor = id => rows.find(r => r.includes(`data-id="${id}"`)) || '';
@@ -2136,7 +2629,7 @@ test('a meeting without a transcript keeps its tasks and the add form under its 
     assert.doesNotMatch(d, /Tasks come from the notes/, `${id}: no empty state under the card`);
   }
   // A task already linked to it shows there.
-  const t = s.records.find(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-philips');
+  const t = s.records.find(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-parnell');
   t.data.meetingId = 'mtg-northwind';
   const d = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-northwind' })));
   assert.match(d, new RegExp(`data-action="task-open-today" data-id="${t.id}"`));
@@ -2241,4 +2734,209 @@ test('Teams sticker, GIF and picture-only messages read [image] in Inbox list, r
   assert.match(sections['inbox-list'], /<span class="ws-msg-preview">\[image\]<\/span>/);
   assert.match(sections['inbox-reader'], /<div class="ws-bubble-body">\[image\]<\/div>/);
   assert.ok(filteredMessages(s, { ...state, search: '[image]' }).some(m => m.id === chatMsg.id));
+});
+
+test('the Critical lane counts only unacknowledged alerts, like the Inbox badge and the menu bar', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const alert = s.records.find(r => r.kind === 'message' && r.data.lane === 'critical');
+  const acknowledged = { ...alert, id: `${alert.id}-ack`, data: { ...alert.data, acknowledgedAt: Math.floor(Date.now() / 1000) } };
+  s.records.push(acknowledged);
+  const list = inboxSections(s, ctx({ lane: 'critical' }))['inbox-list'];
+  const chip = list.match(/data-lane="critical"[^>]*>Critical(?:<span class="ws-count">(\d+)<\/span>)?/);
+  assert.equal(Number(chip?.[1] || 0), attentionMessages(s).filter(m => m.data.lane === 'critical').length);
+  assert.equal(Number(chip?.[1] || 0), 1, 'the acknowledged alert is not counted');
+  assert.match(list, new RegExp(`data-id="${acknowledged.id}"`), 'it still shows in the list');
+});
+
+test('a Critical tab set to hide when empty stays while it lists acknowledged alerts', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const at = Math.floor(Date.now() / 1000);
+  s.records = s.records.map(r => r.kind === 'message' && r.data.lane === 'critical' ? { ...r, data: { ...r.data, acknowledgedAt: at } } : r);
+  const lanePrefs = [{ key: 'critical', shown: true, hideEmpty: true }, { key: 'reply', shown: true, hideEmpty: false }];
+  const list = inboxSections(s, ctx({ lane: 'reply', lanePrefs }))['inbox-list'];
+  assert.match(list, /data-lane="critical"[^>]*>Critical<\/button>/, 'the tab stays, with no count');
+});
+
+test('a meeting on now that needs you keeps its status in the card; a cancelled one gets no Join', () => {
+  const s = { ...meetingsSnapshot(), features: ['recording'] };
+  const onNow = { start: new Date(MEET_NOW - 10 * 60_000).toISOString(), end: new Date(MEET_NOW + 20 * 60_000).toISOString() };
+  // Still on, but the part recorded so far failed to transcribe: it needs the person.
+  const next = s.records.find(r => r.kind === 'event' && r.id === 'ev-next');
+  next.data = { ...next.data, ...onNow };
+  s.records.push({ id: 'ev-next', kind: 'meeting', connectionId: next.connectionId, workspaceId: 'personal', source: 'graph', revision: 'r', data: { eventId: 'ev-next', title: next.data.title, ...onNow, state: 'upcoming', recordings: [{ stamp: '2026-11-18_151000', start: 1, end: 2, state: 'failed', error: { code: 'speech_failed', message: 'No.' } }] } });
+  const item = meetingItems(s, MEET_NOW).find(m => m.id === 'ev-next');
+  assert.deepEqual([item.state, item.recWait, item.onNow], ['upcoming', 'failed', true]);
+  const html = meetings(s, meetingsCtx({ selected: 'mtg-parnell' }));
+  const card = html.match(/<section class="ws-mtg-needs"[^]*?<\/section>/)?.[0] || '';
+  const row = rowOf(card, 'ev-next');
+  assert.ok(row, 'in Needs you');
+  assert.doesNotMatch(row, /ws-mtg-now|ws-mtg-now-tag/, 'not drawn as a Now row there');
+  assert.match(row, /failed/i, 'its reason stays');
+  assert.doesNotMatch(html.match(/<section class="ws-mtg-now-group"[^]*?<\/section>/)?.[0] || '', /data-id="ev-next"/, 'and only there');
+  s.records.pop();
+  // A cancelled Teams meeting in its slot that has a record (so it is listed): not on now, no Join.
+  next.data = { ...next.data, ...onNow, cancelled: true };
+  s.records.push({ id: 'ev-next', kind: 'meeting', connectionId: next.connectionId, workspaceId: 'personal', source: 'graph', revision: 'r', data: { eventId: 'ev-next', title: next.data.title, ...onNow, state: 'upcoming' } });
+  const cancelled = meetingItems(s, MEET_NOW).find(m => m.id === 'ev-next');
+  assert.deepEqual([cancelled.live, cancelled.onNow], [true, false]);
+  const d = detailOf(meetings(s, meetingsCtx({ selected: 'ev-next' })));
+  assert.match(d, /data-meeting="ev-next"/);
+  assert.doesNotMatch(d, /data-action="join"|ws-live-chip/);
+});
+
+// ---------------------------------------------------------------- task provider (read-only)
+
+const PROV_NOW = Date.UTC(2026, 11, 17, 12);
+const providerSnapshot = (connected = true) => {
+  const s = buildSnapshot(PROV_NOW, { photo: false, zone: 'UTC', connected });
+  const task = (id, text, due) => ({ id, text, due, owner: 'You', ownerName: 'You', status: 'todo', url: `https://todoist.test/${id}`, updatedAt: 5 });
+  s.taskProvider = {
+    plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true,
+    tasks: [task('p-today', 'Pay the invoice', '2026-12-17'), task('p-late', 'Renew the licence', '2026-12-16'), task('p-next', 'Plan the offsite', '2026-12-18'), task('p-none', 'Someday idea', null)],
+  };
+  return s;
+};
+
+test('today_provider_card_shows_due_today_and_overdue_only', () => {
+  const html = today(providerSnapshot(false), { ...ctx(), now: PROV_NOW });
+  assert.match(html, /Pay the invoice/);
+  assert.match(html, /Renew the licence/);
+  assert.doesNotMatch(html, /Plan the offsite/);
+  assert.doesNotMatch(html, /Someday idea/);
+  assert.match(html, /<strong>4<\/strong><span>Open tasks<\/span>/, 'Open tasks counts all four');
+});
+
+test('tasks_board_lists_every_provider_task_once_in_todo', () => {
+  const html = tasksPage(providerSnapshot(), { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
+  for (const id of ['p-today', 'p-late', 'p-next', 'p-none']) assert.equal(html.split(`data-task="${id}"`).length - 1, 1, id);
+  assert.match(html, /data-col="todo"/);
+});
+
+test('a_done_provider_task_shows_in_done_without_moves', () => {
+  const s = providerSnapshot();
+  s.taskProvider.tasks.push({ id: 'p-paid', text: 'Paid the bill', due: '2026-12-10', owner: 'You', ownerName: 'You', status: 'done', doneAt: Math.floor(PROV_NOW / 1000) - 3600, url: 'https://todoist.test/p-paid', updatedAt: 6 });
+  const html = tasksPage(s, { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
+  const done = html.slice(html.indexOf('data-drop="done"'));
+  assert.match(done, /data-task="p-paid"/, 'in the Done column');
+  const card = html.slice(html.indexOf('data-task="p-paid"'), html.indexOf('</article>', html.indexOf('data-task="p-paid"')));
+  assert.doesNotMatch(card, /data-action="task-move"/, 'no Move to: it is reopened in Todoist');
+  assert.doesNotMatch(card, /data-action="task-edit"/);
+  assert.doesNotMatch(card, /data-action="task-dismiss"/, 'already done: nothing to dismiss');
+  // Today lists open tasks only.
+  assert.doesNotMatch(today(s, { ...ctx(), now: PROV_NOW }), /Paid the bill/);
+});
+
+test('tasks_page_lists_the_contract_task_provider', () => {
+  const s = buildSnapshot(PROV_NOW, { photo: false, zone: 'UTC', connected: true });
+  s.taskProvider = JSON.parse(readFileSync(new URL('./fixtures/contract/task-provider.json', import.meta.url), 'utf8'));
+  const html = tasksPage(s, { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
+  assert.match(html, new RegExp(`Your open tasks from ${s.taskProvider.name}`));
+  for (const id of ['p1', 'p2']) assert.equal(html.split(`data-task="${id}"`).length - 1, 1, id);
+});
+
+test('meeting_tasks_tab_shows_provider_tasks_read_only', () => {
+  const s = providerSnapshot();
+  const tasks = tasksOf(s).slice(0, 2);
+  const html = meetingTasksTab({ s, now: PROV_NOW, zone: 'UTC' }, { m: { id: 'mt1', state: 'ready' }, tasks, review: [], people: [], rec: null, segments: null });
+  assert.match(html, /Pay the invoice/);
+  assert.match(html, /Renew the licence/);
+  for (const a of ['task-done', 'task-status', 'task-owner', 'task-due-pick', 'task-dismiss', 'task-accept', 'meeting-tasks-accept']) assert.doesNotMatch(html, new RegExp(`data-action="${a}"`), a);
+  assert.doesNotMatch(html, /data-commit="task-due"/);
+  assert.doesNotMatch(html, /data-form="meeting-task"/);
+  assert.match(html, /Changes to these tasks come with sync\./);
+});
+
+test('provider_mode_lets_today_tick_and_add_and_hides_connect_only_controls', () => {
+  const s = providerSnapshot();
+  const t = today(s, { ...ctx(), now: PROV_NOW });
+  // Ticking a provider task and adding one go to the provider with the next sync.
+  assert.match(t, /data-action="commitment-toggle" data-id="p-today"/);
+  assert.match(t, /data-action="task-open-today" data-id="p-late"/);
+  assert.match(t, /data-form="commitment-add"/);
+  // A task added here is due today, so it stays on Today's due-today list.
+  assert.match(t, /name="due" type="date" aria-label="Due date" value="2026-12-17"/);
+  assert.doesNotMatch(t, /data-action="task-delete"/);
+  assert.doesNotMatch(t, /Changes to these tasks come with sync\./);
+  const b = tasksPage(s, { state: { tasks: { ...newTasksView(), drawer: 'p-today' } }, now: PROV_NOW, banners: '' });
+  // Owner, notes and archive are Connect's own; status, due date, delete and new tasks go to the provider.
+  for (const a of ['task-owner', 'task-notes', 'task-archive']) assert.doesNotMatch(b, new RegExp(`data-(action|change)="${a}"`), a);
+  for (const a of ['task-done', 'task-move', 'task-delete', 'task-due-pick', 'task-dismiss', 'task-quick', 'task-new']) assert.match(b, new RegExp(`data-action="${a}"`), a);
+});
+
+test('saveTask routes provider tasks to provider_task', async () => {
+  const calls = [];
+  const snapshot = { taskProvider: { pendingIds: ['e1'] } };
+  const store = { mutate: async (op, data) => { calls.push([op, data]); return { entryId: 'e1' }; }, snap: () => snapshot };
+  const answer = await saveTask(store, { id: 'p1', provider: true }, { status: 'done' });
+  await saveTask(store, { id: 'c1' }, { status: 'done' });
+  await saveTask(store, { id: 'p1', provider: true }, { remove: true });
+  await saveTask(store, { id: 'c1' }, { remove: true });
+  assert.deepEqual(calls, [
+    ['provider_task', { id: 'p1', status: 'done' }],
+    ['task_save', { id: 'c1', status: 'done' }],
+    ['provider_task', { id: 'p1', remove: true }],
+    ['task_delete', { id: 'c1' }],
+  ]);
+  const undo = providerUndo(store, { id: 'p1', provider: true }, answer);
+  assert.equal(undo.label, 'Undo');
+  await undo.run();
+  assert.deepEqual(calls.at(-1), ['provider_task', { id: 'p1', withdraw: 'e1' }]);
+  // Offered while waiting, clicked after it was sent: nothing is asked, no error.
+  const late = providerUndo(store, { id: 'p1', provider: true }, answer);
+  snapshot.taskProvider.pendingIds = [];
+  const before = calls.length;
+  await late.run();
+  assert.equal(calls.length, before, 'a sent change is not withdrawn');
+  assert.equal(providerUndo(store, { id: 'p1', provider: true }, answer), null);
+  assert.equal(providerUndo(store, { id: 'c1' }, answer), null);
+});
+
+test('a_done_provider_task_is_read_only_in_the_list_and_drawer_and_never_archived', () => {
+  const s = providerSnapshot();
+  const old = Math.floor(PROV_NOW / 1000) - 40 * 86_400;
+  s.taskProvider.tasks.push({ id: 'p-paid', text: 'Paid the bill', due: '2026-12-10', status: 'done', doneAt: Math.floor(PROV_NOW / 1000) - 3600, updatedAt: 6 });
+  // Done long ago: past the Done column's days, still the provider's, not Connect's Archive.
+  s.taskProvider.tasks.push({ id: 'p-old', text: 'Filed taxes', status: 'done', doneAt: old, updatedAt: 7 });
+  const list = tasksPage(s, { state: { tasks: newTasksView('list') }, now: PROV_NOW, banners: '' });
+  const row = list.slice(list.indexOf('data-id="p-paid"') - 200, list.indexOf('</div>', list.indexOf('data-action="task-status" data-id="p-paid"')));
+  assert.match(row, /data-action="task-done" data-id="p-paid" checked disabled/);
+  assert.match(row, /data-action="task-status" data-id="p-paid" disabled/);
+  assert.match(row, /Reopen it there/);
+  const view = { ...newTasksView(), drawer: 'p-paid' };
+  const drawer = tasksPage(s, { state: { tasks: view }, now: PROV_NOW, banners: '' });
+  const aside = drawer.slice(drawer.indexOf('<aside class="ws-task-drawer"'));
+  assert.match(aside, /aria-label="Task" readonly/);
+  assert.match(aside, /data-commit="task-due"[^>]*disabled/);
+  assert.doesNotMatch(aside, /data-action="task-due-pick"/);
+  assert.match(aside, /Reopen it there to move or edit it/);
+  assert.doesNotMatch(list, /Filed taxes/, 'not in the Archive Connect can empty');
+});
+
+test('done_foot_counts_connects_own_done_tasks_and_a_synced_task_opens_by_its_key', () => {
+  const s = providerSnapshot();
+  s.taskProvider.tasks.push({ id: 'p-paid', text: 'Paid the bill', status: 'done', doneAt: Math.floor(PROV_NOW / 1000) - 3600, updatedAt: 6 });
+  const html = tasksPage(s, { state: { tasks: newTasksView() }, now: PROV_NOW, banners: '' });
+  assert.doesNotMatch(html, /data-action="task-archive-all"/, 'only the provider’s done tasks: nothing Connect can archive');
+  assert.match(html, /stay in /);
+  assert.match(html, /data-task="p-paid" data-provider/);
+  // A drawer opened on Connect's record finds the synced row by its key.
+  s.taskProvider.tasks.push({ id: 'p-new', text: 'Synced', status: 'todo', key: 'rec-1', updatedAt: 7 });
+  const drawer = tasksPage(s, { state: { tasks: { ...newTasksView(), drawer: 'rec-1' } }, now: PROV_NOW, banners: '' });
+  assert.match(drawer, /<aside class="ws-task-drawer"[\s\S]*>Synced<\/textarea>/);
+});
+
+test('a Teams meeting whose transcript is saved before its calendar end is not on now: no Now row, chip or Join', () => {
+  const s = meetingsSnapshot();
+  const onNow = { start: new Date(MEET_NOW - 10 * 60_000).toISOString(), end: new Date(MEET_NOW + 20 * 60_000).toISOString() };
+  const next = s.records.find(r => r.kind === 'event' && r.id === 'ev-next');
+  next.data = { ...next.data, ...onNow };
+  assert.equal(meetingItems(s, MEET_NOW).find(m => m.id === 'ev-next').onNow, true, 'on now while upcoming');
+  // The call ended early and Connect saved its transcript.
+  s.records.push({ id: 'ev-next', kind: 'meeting', connectionId: next.connectionId, workspaceId: 'personal', source: 'graph', revision: 'r', data: { eventId: 'ev-next', title: next.data.title, ...onNow, state: 'available' } });
+  const m = meetingItems(s, MEET_NOW).find(x => x.id === 'ev-next');
+  assert.deepEqual([m.state, m.onNow], ['available', false]);
+  const html = meetings(s, meetingsCtx({ selected: 'ev-next' }));
+  assert.doesNotMatch(html.match(/<section class="ws-mtg-now-group"[^]*?<\/section>/)?.[0] || '', /data-id="ev-next"/);
+  assert.doesNotMatch(rowOf(html, 'ev-next'), /ws-mtg-now/);
+  assert.doesNotMatch(detailOf(html), /data-action="join"|ws-live-chip/);
 });

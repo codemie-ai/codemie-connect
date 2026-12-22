@@ -2,12 +2,13 @@
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { avatar, button } from './ui.js';
-import { active, attentionMessages, decisions, syncShown } from './selectors.js';
+import { active, attentionSplit, decisions, syncShown } from './selectors.js';
 import { agoLabel } from './format.js';
-import { taskStatus } from './tasks-model.js';
+import { taskStatus, tasksOf } from './tasks-model.js';
 import { meetingCounts } from './meetings-model.js';
 import { pendingApprovalsCount } from './twin-model.js';
 import { MOD } from './platform.js';
+import { micMenu, recorderControl } from './view-recorder.js';
 
 export const NAV = [['today', 'Today'], ['inbox', 'Inbox'], ['calendar', 'Calendar'], ['meetings', 'Meetings'], ['tasks', 'Tasks'], ['automations', 'Automations'], ['analytics', 'Analytics']];
 /** The main menu's groups under Today (spec docs/superpowers/specs/2026-11-20-grouped-menu-design.md);
@@ -79,13 +80,16 @@ function navGroup({ id, label, icon: glyph }, rows, { folded, rail, cls = '' }) 
  *  with one page: its row is that page. With several: the row is the plugin (it opens the first
  *  page), and its pages are listed under it while one is open. Labels and badges are the plugin's
  *  text; a badge is a dot on the rail. */
-function pluginRows(activities = [], current = null, rail = false) {
+function pluginRows(items = [], current = null, rail = false) {
   const cls = rail ? 'ws-count ws-count-dot' : 'ws-count';
   const badge = text => (text ? `<small class="${cls}">${e(text)}</small>` : '');
   const byPlugin = new Map();
-  for (const a of activities) byPlugin.set(a.plugin, [...(byPlugin.get(a.plugin) || []), a]);
-  const isOpen = a => !!current && current.plugin === a.plugin && current.id === a.id;
-  const page = (a, glyph) => `<button type="button" data-action="plugin-page" data-plugin-id="${e(a.plugin)}" data-activity="${e(a.id)}" title="${e(a.label)}" data-tip="${e(a.label)}" ${isOpen(a) ? 'aria-current="page"' : ''}>${glyph}<span>${e(a.label)}</span>${badge(a.badge)}</button>`;
+  for (const a of items) byPlugin.set(a.plugin, [...(byPlugin.get(a.plugin) || []), a]);
+  const isOpen = a => !!current && current.plugin === a.plugin && current.id === a.id && (!current.kind || !a.kind || current.kind === a.kind);
+  const actionAttrs = a => (a.kind === 'board'
+    ? `data-action="plugin-board" data-plugin-id="${e(a.plugin)}" data-dashboard="${e(a.id)}"`
+    : `data-action="plugin-page" data-plugin-id="${e(a.plugin)}" data-activity="${e(a.id)}"`);
+  const page = (a, glyph) => `<button type="button" ${actionAttrs(a)} title="${e(a.label)}" data-tip="${e(a.label)}" ${isOpen(a) ? 'aria-current="page"' : ''}>${glyph}<span>${e(a.label)}</span>${badge(a.badge)}</button>`;
   return [...byPlugin.values()].map(pages => {
     const [first] = pages;
     const here = !!current && current.plugin === first.plugin;
@@ -93,15 +97,16 @@ function pluginRows(activities = [], current = null, rail = false) {
     const total = rollUp(pages.map(a => a.badge));
     if (pages.length === 1) return row(`plugin:${first.plugin}`, first.label, page(first, mark), { current: here, badge: total, mark });
     const name = first.pluginName || first.label;
-    const head = `<button type="button" data-nav="plugin" data-action="plugin-page" data-plugin-id="${e(first.plugin)}" data-activity="${e(first.id)}" title="${e(name)}" data-tip="${e(name)}"${here ? ' class="ws-nav-in"' : ''}>${mark}<span>${e(name)}</span>${here ? '' : badge(total)}</button>`;
+    const head = `<button type="button" data-nav="plugin" ${actionAttrs(first)} title="${e(name)}" data-tip="${e(name)}"${here ? ' class="ws-nav-in"' : ''}>${mark}<span>${e(name)}</span>${here ? '' : badge(total)}</button>`;
     const subs = here ? `<div class="ws-nav-subs">${pages.map(a => page(a, '')).join('')}</div>` : '';
     return row(`plugin:${first.plugin}`, name, head + subs, { current: here, badge: total, mark });
   });
 }
 
-/** The menu's Plugins group ('' while no enabled plugin adds a page). */
-export function pluginNav(activities = [], current = null, { rail = false, folded = {} } = {}) {
-  const rows = pluginRows(activities, current, rail);
+/** The menu's Plugins group ('' while no enabled plugin adds a page or dashboard). */
+export function pluginNav(activities = [], current = null, { rail = false, folded = {}, boards = [] } = {}) {
+  const combined = [...activities, ...boards];
+  const rows = pluginRows(combined, current, rail);
   if (!rows.length) return '';
   return navGroup(PLUGINS_GROUP, rows, { folded: groupFolded('plugins', folded, rows.length), rail, cls: ' ws-plugin-nav' });
 }
@@ -110,19 +115,19 @@ export function pluginNav(activities = [], current = null, { rail = false, folde
 // updates: the update items the bell counts with the decisions (updates-model.js `decisionCount`);
 // sidebarCollapsed: the menu is the 64 px rail of icons (a count becomes a dot); sidebarFolded: the
 // groups folded by hand ({work, ai, plugins}).
-export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, settingsDot = false, updates = 0, sidebarCollapsed = false, sidebarFolded = {}, terminals = null, now = Date.now(), meetingsHidden = null }) {
+export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, settingsDot = false, updates = 0, sidebarCollapsed = false, sidebarFolded = {}, terminals = null, now = Date.now(), meetingsHidden = null, recorder = null }) {
   const w = active(s);
   const c = s.connection;
-  const replies = attentionMessages(s).length;
+  const split = attentionSplit(s);
   const pendingDecisions = decisions(s).length + updates;
-  const toReview = s.records.filter(r => r.kind === 'commitment' && taskStatus(r) === 'review').length;
+  const toReview = tasksOf(s).filter(r => taskStatus(r) === 'review').length;
   // Meetings: transcripts to make notes from, and meetings that need the person.
   const meetingsWaiting = (({ process, attention }) => process + attention)(meetingCounts(s, now, undefined, meetingsHidden));
   const cls = sidebarCollapsed ? 'ws-count ws-count-dot' : 'ws-count';
   // Automations: replies your Twin holds for your approval.
   const held = pendingApprovalsCount(s);
-  const counted = { inbox: replies, tasks: toReview, meetings: meetingsWaiting, automations: held };
-  const countTitle = { tasks: ' title="Tasks to review"', meetings: ' title="Transcripts waiting for you"', automations: ` title="${held} ${held === 1 ? 'reply' : 'replies'} held for your approval"` };
+  const counted = { inbox: split.total, tasks: toReview, meetings: meetingsWaiting, automations: held };
+  const countTitle = { inbox: ` title="${split.critical} critical + ${split.reply} needs reply"`, tasks: ' title="Tasks to review"', meetings: ' title="Transcripts waiting for you"', automations: ` title="${held} ${held === 1 ? 'reply' : 'replies'} held for your approval"` };
   const count = id => (counted[id] ? `<small class="${cls}"${countTitle[id] || ''}>${counted[id]}</small>` : '');
   const pageRow = id => row(id, NAV_LABEL[id], `<button type="button" data-action="route" data-tip="${NAV_LABEL[id]}" data-route="${id}" ${id === route ? 'aria-current="page"' : ''}>${icon(id)}<span>${NAV_LABEL[id]}</span>${count(id)}</button>`, { current: id === route, badge: counted[id] || '' });
   const groups = NAV_GROUPS.map(g => navGroup(g, g.pages.map(pageRow), { folded: groupFolded(g.id, sidebarFolded), rail: sidebarCollapsed })).join('');
@@ -132,7 +137,7 @@ export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, se
   const connected = c && c.status !== 'disconnected';
   return `<aside class="ws-sidebar${sidebarCollapsed ? ' ws-sidebar-rail' : ''}">
       <div class="ws-brand"><span class="ws-brand-logo" role="img" aria-label="EPAM AI/Run CodeMie Connect"><img class="ws-logo-dark" src="workspace/assets/logo-full-dark.svg" alt=""><img class="ws-logo-light" src="workspace/assets/logo-full-light.svg" alt=""></span><button type="button" class="ws-brand-toggle" data-action="sidebar-toggle" aria-expanded="${!sidebarCollapsed}" aria-label="${toggleTitle}" title="${toggleTitle} (${shortcut})" data-tip="${toggleTitle}">${icon(sidebarCollapsed ? 'chevron-right' : 'chevron-left')}</button></div>
-      <nav class="ws-nav ws-main-nav" aria-label="Main navigation"><div class="ws-nav-group ws-nav-home">${pageRow('today').html}</div>${groups}${pluginNav(plugins.activities, plugins.current, { rail: sidebarCollapsed, folded: sidebarFolded })}</nav>
+      <nav class="ws-nav ws-main-nav" aria-label="Main navigation"><div class="ws-nav-group ws-nav-home">${pageRow('today').html}</div>${groups}${pluginNav(plugins.activities, plugins.current, { rail: sidebarCollapsed, folded: sidebarFolded, boards: plugins.boards })}</nav>
       <div class="ws-sidebar-bottom">
         <button type="button" class="ws-user" data-action="settings-tab" data-tab="microsoft" title="${connected ? 'Microsoft 365 account' : 'Connect Microsoft 365'}" data-tip="${e(connected ? c.displayName : 'Connect Microsoft 365')}">
           ${avatar({ name: c?.displayName || w.name, photo: c?.photo, size: 28 })}
@@ -144,15 +149,17 @@ export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, se
     </aside>
     <header class="ws-topbar">
       ${button('', { action: 'sidebar-toggle', iconName: sidebarCollapsed ? 'sidebar-open' : 'sidebar-close', variant: 'ghost', title: `${toggleTitle} (${shortcut})`, attrs: { 'aria-expanded': String(!sidebarCollapsed) } })}
+      ${recorder ? recorderControl(recorder) : ''}
       <div class="ws-topbar-right">
         ${syncStatus(s)}
+        ${recorder ? micMenu(recorder) : ''}
         ${terminals?.count ? terminalButton(terminals) : ''}
         ${button('', { action: 'sync', iconName: 'refresh', variant: 'ghost', title: 'Sync now', disabled: !c || c.status !== 'connected' })}
         ${button('', { action: 'theme-toggle', iconName: resolvedDark ? 'sun' : 'moon', variant: 'ghost', title: resolvedDark ? 'Switch to light theme' : 'Switch to dark theme' })}
         ${bell(pendingDecisions, held)}
       </div>
     </header>
-    <main class="ws-main" id="workspace-main"><div class="ws-page" id="workspace-page"></div></main>`;
+    <main class="ws-main" id="workspace-main"${route === 'boards' ? ' data-plugin-clip' : ''}><div class="ws-page" id="workspace-page"></div></main>`;
 }
 
 /** The topbar bell: decisions and failed work, and the replies the Twin holds for approval. With

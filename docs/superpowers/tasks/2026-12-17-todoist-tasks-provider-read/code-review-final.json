@@ -1,0 +1,831 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "Targeted verifier: CR-001..CR-006 resolved (CR-001 per stand-in decision (b)); fixup_critical_hits: none."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "Full profile, roster complete (blind, edge-case, acceptance, verification-gap, standards). 21 findings, 6 blocking; triage confidence low."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "Targeted verifier: CR-001..CR-006 resolved (CR-001 per stand-in decision (b)); fixup_critical_hits: none."
+    }
+  ],
+  "reviewed_head": "9629e981da3d8e12c4a602755c95e1c1e2a42a52",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the 6 blocking findings in the fix set: all 6 resolved on kind-appropriate proof (CR-001 by a mapped decision from a product-owner stand-in, CR-002 to CR-006 by current source at HEAD plus added tests); no advisory ids were in the fix set. Confidence is medium because the CR-001 decision was recorded by a stand-in rather than the product owner, and tests were not executed here (Stage 7 owns execution).",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "data-contract",
+    "high-blast-radius",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 5,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/menu_bar.rs",
+      "line": 209,
+      "title": "Menu-bar Tasks count unknown outside personal workspace",
+      "problem": "menu_bar_tasks_count reads provider_tasks(), which is None unless ProviderList::in_use, and in_use requires the active workspace to be personal (task_provider.rs:67). With another workspace active, the Tasks source reports Unknown even though a provider is chosen and read. Same root cause as CR-005.",
+      "impact": "Story AC1 and spec B8 say the menu-bar count includes provider tasks, while spec B1 says provider tasks show only in the personal workspace; users who keep a work workspace active never see the count. Reachable: personal is refreshed from settings.active_workspace every round (task_provider.rs:227).",
+      "recommendation": "Product owner decides whether the menu-bar Tasks count follows the active workspace (keep Unknown outside personal and say so in Settings) or always counts the personal provider list (gate on provider registered, taskList provider and state Read, not on the active workspace); then implement and test that choice with a non-personal active workspace.",
+      "status": "decided",
+      "check_notes": "Decision mapped in fix_evidence: outcome (b), always count the personal provider list once chosen and read; non-empty rationale (product-owner stand-in).",
+      "fix": {
+        "change": "menu_bar_tasks_count reads provider_tasks_read() (chosen and read, any active workspace); provider_tasks() is now test-only; spec Decisions records the stand-in answer",
+        "test": "menu_bar::tests::tasks_source_counts_provider_tasks_with_another_workspace_active"
+      },
+      "decision": {
+        "outcome": "(b) The menu-bar Tasks due or overdue count always counts the personal provider list once it is chosen and read, whichever workspace is active (provider_tasks_read()); Unknown stays for no provider, taskList connect, not yet read or failed read, or source switched off.",
+        "rationale": "Story AC1 is unconditional, and the CR-005 reminder already follows the personal provider list; stand-in (product owner)."
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 230,
+      "title": "Read after a backoff waits for the next 60-tick",
+      "problem": "provider_round sets l.active = active even when no read starts (a read in flight, or now < not_before), so the activation read is consumed; after a rate_limited:<n> or OVERSIZE_WAIT backoff ends, the next read waits for ticks % 60 == 0. Spec B2 says reads happen when a provider becomes active.",
+      "impact": "A provider that becomes active during a backoff, or a backoff not ending on a 60-tick boundary (e.g. rate_limited:301), gets its read up to 59 s late (1 s ticks, mod.rs:1047); Connect's list or a stale provider list shows meanwhile. Tests only use backoffs on 60 multiples, so this is not caught.",
+      "recommendation": "Do not consume the activation when no read starts: set l.active only when a read actually starts (or keep a pending-read flag) so the first read runs on the first tick with no read in flight and now >= not_before; add tests with rate_limited:301 and with activation during a backoff.",
+      "status": "resolved",
+      "check_notes": "task_provider.rs provider_round adds an owed flag (owed = due && !start) so a read that could not start runs on the first round that can; tests read_starts_when_an_odd_backoff_ends and activation_during_backoff_reads_when_it_ends.",
+      "fix": {
+        "change": "ProviderList gains an owed flag: a due read blocked by an in-flight read or a backoff starts on the first round that can, so activation and odd backoffs are not lost to the 60-tick cadence",
+        "test": "task_provider::tests::read_starts_when_an_odd_backoff_ends, activation_during_backoff_reads_when_it_ends"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 311,
+      "title": "Non-null taskProvider shape untested by contract",
+      "problem": "The contract fixture changes-since.json carries only taskProvider: null; no Rust test asserts plugin, name or readAt after a good read (only readAt's absence after a failure), and UI tests build taskProvider literals by hand. Gap shape: regression-gap.",
+      "impact": "Dropping readAt, changing its unit, or renaming plugin/name passes every test while Settings › Tasks loses the Read at HH:MM line (view-settings-meetings.js:367-381) and tasksOf builds a wrong source (tasks-model.js:28-31). AGENTS.md requires contract fixtures for snapshot shape changes.",
+      "recommendation": "Assert provider_view()[\"plugin\"], [\"name\"] and [\"readAt\"] == now after a good read, and add a contract fixture holding a read, non-null taskProvider that the settings-meetings, tasks-model and workspace UI tests load instead of hand-built literals.",
+      "status": "resolved",
+      "check_notes": "Test contract_fixtures_match_a_read_task_provider asserts plugin, name, readAt, state, inUse and writes ui/test/fixtures/contract/task-provider.json; settings-meetings, tasks-model and workspace tests load it.",
+      "fix": {
+        "change": "Rust test asserts plugin, name, readAt == now after a good read and writes contract fixture task-provider.json; settings-meetings, tasks-model and workspace UI tests load it",
+        "test": "task_provider::tests::contract_fixtures_match_a_read_task_provider; read_provider_fixture_names_plugin_and_read_time; tasksOf_reads_the_contract_task_provider; tasks_page_lists_the_contract_task_provider"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 319,
+      "title": "Settings says unreadable when Connect's list chosen",
+      "problem": "provider_view reports state unreadable whenever state is not Read, including Pending. With taskList connect no read ever runs (task_provider.rs:229), so state stays Pending and providerSection (view-settings-meetings.js:377) shows \"Connect couldn't read your provider's tasks\"; the same text shows at every launch before the first read lands.",
+      "impact": "Spec B9 asks the section to show whether the tasks were read or could not be read; here it reports a failure that never happened, on realistic paths: a user who picked Connect's own list sees it permanently, every user sees it after start.",
+      "recommendation": "Distinguish not-read-yet / not-chosen from a failed read: send a separate state (e.g. pending) or have providerSection omit the failure sentence when taskList is connect or no read has completed; keep \"could not be read\" for a real failure, and add settings-meetings tests for both cases.",
+      "status": "resolved",
+      "check_notes": "provider_view maps Pending to pending; providerSection shows no status with taskList connect, a not-read-yet line for pending, failure text only for unreadable; two settings tests added.",
+      "fix": {
+        "change": "provider_view sends state pending before the first answer; providerSection shows a not-read-yet line for pending and no status line when Connect's own list is chosen; could-not-be-read only for a real failure",
+        "test": "task_provider::tests::pending_until_first_answer; pending_provider_does_not_say_it_could_not_be_read; connect_list_chosen_does_not_say_it_could_not_be_read"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/tasks.rs",
+      "line": 666,
+      "title": "Reminder ignores provider list outside personal workspace",
+      "problem": "due_today_reminders takes core.provider_tasks(), which is None unless the active workspace is personal (task_provider.rs:67), while its fallback always reads PERSONAL records (tasks.rs:669) and provider_awaiting_first_read ignores personal. With another workspace active, the personal 09:00 reminder waits until noon, then decides the day on Connect's own list. Same root cause as CR-001.",
+      "impact": "Story AC1 and spec B7 (the due-today reminder includes provider tasks) are only partly met: users with a work workspace active get a reminder that leaves out all their provider tasks. Reachable: personal is refreshed from settings.active_workspace every round (task_provider.rs:227).",
+      "recommendation": "Give the reminder a provider reader that does not depend on the active workspace (provider registered, taskList provider, state Read), since the reminder belongs to the personal workspace; keep provider_tasks() for the snapshot, and add a reminder test with a non-personal active workspace.",
+      "status": "resolved",
+      "check_notes": "due_today_reminders uses provider_tasks_read (plugin, chosen, Read; no personal gate); provider_tasks is now test-only; test reminder_counts_provider_tasks_with_another_workspace_active.",
+      "fix": {
+        "change": "due_today_reminders reads the new provider_tasks_read() (provider registered, taskList provider, state Read) instead of the active-workspace-gated provider_tasks()",
+        "test": "tasks::tests::reminder_counts_provider_tasks_with_another_workspace_active"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/workspace/view-meeting-tabs.js",
+      "line": 669,
+      "title": "Meeting Tasks tab shows edit controls on provider tasks",
+      "problem": "meetingTasks/tasksByMeeting now return provider tasks by meetingId, but the meeting row renderer (view-meeting-tabs.js:668-672) still renders task-done, task-status, task-dismiss/task-accept, owner and due-pick controls for them, with no sync line; tasks-controller.js:323 silently drops those actions for provider ids.",
+      "impact": "Spec B6 requires these controls hidden or disabled while the provider list is in use; on meeting pages the checkbox ticks and the status/owner/due menus open, then nothing happens and nothing explains why.",
+      "recommendation": "In the meeting Tasks row renderer, render provider tasks (t.provider) as read-only rows (title, owner and due as text, no task-* edit controls) and show the \"changes come with sync\" line on the meeting Tasks tab while the provider list is in use.",
+      "status": "resolved",
+      "check_notes": "view-meeting-tabs.js tasksTab renders t.provider rows read-only (title, owner, due text), hides the add-task form and shows the sync line while providerInUse; test meeting_tasks_tab_shows_provider_tasks_read_only.",
+      "fix": {
+        "change": "Meeting Tasks tab renders provider tasks as read-only rows (title, owner and due as text), shows the sync line and hides the add-task form while the provider list is in use",
+        "test": "workspace.test.mjs meeting_tasks_tab_shows_provider_tasks_read_only"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/manager.rs",
+      "line": 138,
+      "title": "First registered provider without list hides others",
+      "problem": "ManagerCaller::task_provider takes the first registered task provider (services/tasks.rs:66 .next()) and only then filters for a list op, so a list-capable provider registered after one without list is ignored.",
+      "impact": "Narrow trigger: two task-provider plugins registered with the first in map order lacking list; only Todoist ships. Connect's list then shows instead of the list provider's.",
+      "recommendation": "Pick the first registered provider whose ops contain list, rather than filtering the first provider.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/manager.rs",
+      "line": 1229,
+      "title": "nolist test never checks nolist registered",
+      "problem": "ask_tasks_reaches_the_list_provider installs nolist, disables todo and asserts task_provider() is None, but never asserts nolist actually loaded and registered as a provider.",
+      "impact": "Test gap only, no behaviour today: if nolist fails to load the test still passes without exercising the list filter, so a regression in that filter can slip through.",
+      "recommendation": "Assert the services' task provider is nolist (registered without list) before asserting the caller's task_provider() is None.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/menu_bar.rs",
+      "line": 171,
+      "title": "Tasks count error aborts the Inbox recount",
+      "problem": "recount_menu_bar now calls self.menu_bar_tasks_count()? before reporting INBOX; a repo or settings read error there returns early.",
+      "impact": "Narrow trigger: only on a settings or repo read failure, when the Inbox load likely fails too; reachability unconfirmed. The Inbox count stays stale for that recount.",
+      "recommendation": "Map a menu_bar_tasks_count error to Count::Unknown instead of propagating it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/mod.rs",
+      "title": "Other commitment writers not confirmed guarded",
+      "problem": "refuse_provider_id guards task_op and the LocalSave/LocalDelete commitment branches; triage did not confirm that meeting-notes extraction, AI accept paths and commitment-toggle all reach commitment records only through those paths.",
+      "impact": "Reachability unconfirmed and no trigger built: those writers create fresh ids, so a provider id would have to coincide. Kept so the guard's coverage is checked once.",
+      "recommendation": "Confirm every commitment writer goes through task_op or LocalSave/LocalDelete, or call refuse_provider_id in any that do not.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 126,
+      "title": "Floating due time without seconds becomes null",
+      "problem": "due_day accepts a 10-char date, RFC 3339, or %Y-%m-%dT%H:%M:%S%.f; a floating time without seconds (2026-12-17T23:30) fails all three and maps to due null.",
+      "impact": "Narrow trigger: depends on the plugin sending minute-precision floating times (Todoist sends seconds). Such a task drops out of Today, the reminder and the menu-bar count.",
+      "recommendation": "Also try %Y-%m-%dT%H:%M, or take the first 10 characters when they parse as a date.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 145,
+      "title": "Blank-text provider items kept",
+      "problem": "map_item's doc says items with no id or text are dropped, but text is only item[\"text\"].as_str()?, not trimmed or checked for empty.",
+      "impact": "Narrow trigger: a provider item with empty or whitespace text (Todoist requires content). It renders as a blank card on Today/Tasks and a blank name in the reminder.",
+      "recommendation": "Use trimmed(&item[\"text\"])? as for id.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 152,
+      "title": "Untrusted item fields pass through unbounded",
+      "problem": "checked limits only item count and text/notes length; labels (count and length), url, meetingId pass unbounded, and updatedAt, kind and source are copied as arbitrary JSON values, nested objects included.",
+      "impact": "Narrow trigger: a misbehaving admitted plugin. Payload inflates every snapshot and delta within the 5,000-item cap; no wrong behaviour from Todoist's shape.",
+      "recommendation": "Bound labels and string fields, and keep updatedAt/providerKind/providerSource only when they are strings or numbers.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 217,
+      "title": "New provider inherits the old backoff",
+      "problem": "When the registered provider changes, provider_round rebuilds ProviderList but carries not_before over, so a different provider inherits the previous plugin's rate-limit or oversize backoff.",
+      "impact": "Narrow trigger: switching to a different provider plugin during a backoff (up to 900 s); only Todoist ships. Carrying it across an unload/reload of the same plugin looks deliberate.",
+      "recommendation": "Carry not_before only when the new provider id equals the last non-None provider id.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 226,
+      "title": "Stale list served after switching back",
+      "problem": "Switching taskList to connect leaves tasks and state Read in memory; switching back makes in_use true at once, so the old list is shown and refuse_provider_id enforces its ids until the activation read lands.",
+      "impact": "Narrow window: normally the seconds until the activation read answers, longer if CR-002's backoff applies. The list can be days old.",
+      "recommendation": "Clear tasks and set state to Pending when chosen turns false (or when it turns true again).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 282,
+      "title": "Unbounded rate_limited backoff can overflow",
+      "problem": "rate_limited parses any digit run into i64 and provider_answer computes now + n unchecked; near i64::MAX this panics in debug builds and wraps in release, and any large n stops reads until restart.",
+      "impact": "Narrow trigger: a provider answering an unreasonable rate_limited value. Connect's list shows meanwhile; in release a wrap removes the backoff instead.",
+      "recommendation": "Use now.saturating_add(n.clamp(0, 3600)) or a similar cap.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/task_provider.rs",
+      "line": 318,
+      "title": "Provider name is the plugin id",
+      "problem": "provider_view sets name to the plugin id, so Settings › Tasks and the Tasks heading show e.g. todoist rather than a display name; UI tests assume Todoist.",
+      "impact": "Cosmetic on a realistic path: the provider radio and Tasks description show the raw plugin id. No behaviour change.",
+      "recommendation": "Fill name from the plugin's manifest display name, falling back to the id.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/tasks.rs",
+      "line": 717,
+      "title": "Provider ids share the local id namespace",
+      "problem": "Provider task ids are not namespaced and share a namespace with local commitment ids, so refuse_provider_id blocks save/delete of a genuine local task whose id equals a provider id.",
+      "impact": "Narrow trigger, reachability unconfirmed: a local commitment id must coincide with a provider id; while the provider list is in use local tasks are hidden anyway.",
+      "recommendation": "Prefix provider task ids (e.g. provider:<plugin>:<id>) in map_item, or compare against local records before refusing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/app.js",
+      "line": 2338,
+      "title": "Opening provider task sets a hidden drawer",
+      "problem": "task-open-today (meeting Tasks tab title) routes to Tasks and calls tasksUi.openDrawer(id), which finds provider tasks via tasksOf and sets drawer state; the provider branch of the Tasks page renders no drawer, and the guard at tasks-controller.js:323 drops the id-less task-close.",
+      "impact": "Narrow trigger: clicking a provider task title on a meeting page. The user lands on Tasks with an invisible drawer state that the next Escape clears.",
+      "recommendation": "In the task-open-today handler (or openDrawer), skip the drawer for provider tasks while the provider list is in use and just route to Tasks.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/twin-model.js",
+      "line": 395,
+      "title": "reportTasks provider path untested",
+      "problem": "reportTasks now builds its in-Tasks set from tasksOf(s), but the only reportTasks test (twin-model.test.mjs:270-289) sets no taskProvider, so reverting to records(s, 'commitment') passes every test. Gap shape: regression-gap.",
+      "impact": "Test gap on a low-impact reader: the automation report card's suggested-tasks inTasks marks could silently regress to hidden local commitments.",
+      "recommendation": "Add a twin-model test with taskProvider inUse whose task matches a suggested task, asserting inTasks true, and that a matching local commitment is not counted.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-inbox.js",
+      "line": 364,
+      "title": "Inbox summary provider path untested",
+      "problem": "summarySection now passes tasksOf(s) to addedAsks, but no Inbox render test sets taskProvider and ai-summary.test.mjs:123 calls addedAsks with a records filter, so reverting passes every test. Gap shape: regression-gap.",
+      "impact": "Test gap on a low-impact reader: the Inbox summary's added state for asks could silently regress to hidden local commitments.",
+      "recommendation": "Add a workspace.test.mjs Inbox case with taskProvider inUse whose task matches an ask id (renders as added) and one where only a hidden local commitment matches (renders as not added).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "B1: settings.meetings.taskList, default provider; Connect choice remembered",
+      "status": "pass",
+      "notes": "meetings/model.rs default and one_of validation; test task_list_defaults_to_provider_and_accepts_connect"
+    },
+    {
+      "kind": "spec",
+      "item": "B1: no provider registered -> Connect's list in use",
+      "status": "pass",
+      "notes": "ProviderList::in_use requires plugin; provider_round resets list"
+    },
+    {
+      "kind": "spec",
+      "item": "B1: provider tasks belong to personal; taskProvider sent only while personal active",
+      "status": "pass",
+      "notes": "provider_view Null unless personal; test non_personal_has_no_provider"
+    },
+    {
+      "kind": "spec",
+      "item": "B2: PluginCaller task_provider() and ask_tasks via ask_by tasks:<op>, with defaults",
+      "status": "pass",
+      "notes": "plugin_data.rs defaults; manager.rs ask_tasks; test ask_tasks_reaches_the_list_provider"
+    },
+    {
+      "kind": "spec",
+      "item": "B2: provider without list counts as not registered",
+      "status": "pass",
+      "notes": "manager.rs filters ops for list"
+    },
+    {
+      "kind": "spec",
+      "item": "B2: reads on activation and every 60 ticks",
+      "status": "partial",
+      "notes": "activation consumed when a backoff or in-flight read blocks the start; next read waits for the next 60-tick (CR-002)"
+    },
+    {
+      "kind": "spec",
+      "item": "B2: spawned read, 10 s deadline, single-flight, latest answer applied",
+      "status": "pass",
+      "notes": "maybe_read_provider timeout; in_flight and seq checks; tests single_flight, stale_answer_dropped"
+    },
+    {
+      "kind": "spec",
+      "item": "B2: >5,000 items or text >2,000 / notes >20,000 chars is a failed read",
+      "status": "pass",
+      "notes": "checked(); tests over_5000_items_is_unreadable, long_text_or_notes_is_unreadable"
+    },
+    {
+      "kind": "spec",
+      "item": "B2 mapping: due is date part in workspace zone or null",
+      "status": "pass",
+      "notes": "due_day(); tests due_with_z_uses_workspace_zone, due_invalid_or_before_2000_is_null"
+    },
+    {
+      "kind": "spec",
+      "item": "B2 mapping: owner You when empty",
+      "status": "pass",
+      "notes": "map_item; test empty_owner_is_you"
+    },
+    {
+      "kind": "spec",
+      "item": "B2 mapping: status todo",
+      "status": "pass",
+      "notes": "map_item sets status todo"
+    },
+    {
+      "kind": "spec",
+      "item": "B2 mapping: kind and source kept as providerKind and providerSource",
+      "status": "pass",
+      "notes": "map_item; test kind_and_source_renamed"
+    },
+    {
+      "kind": "spec",
+      "item": "B2 mapping: done items dropped",
+      "status": "pass",
+      "notes": "map_item; test done_items_dropped"
+    },
+    {
+      "kind": "spec",
+      "item": "B2: list in memory, never written to the repository",
+      "status": "pass",
+      "notes": "Mutex<ProviderList>; snapshot test asserts no provider rows in records"
+    },
+    {
+      "kind": "spec",
+      "item": "B3: failure clears the list, Connect's list shows until next good read",
+      "status": "pass",
+      "notes": "provider_answer Err branch; test failed_read_clears_list"
+    },
+    {
+      "kind": "spec",
+      "item": "B4: Today Tasks card shows provider tasks due today or overdue",
+      "status": "pass",
+      "notes": "view-today.js filter; test today_provider_card_shows_due_today_and_overdue_only"
+    },
+    {
+      "kind": "spec",
+      "item": "B4: Open tasks counts open provider tasks",
+      "status": "pass",
+      "notes": "todayModel uses tasksOf"
+    },
+    {
+      "kind": "spec",
+      "item": "B5: every open provider task listed once, in To do",
+      "status": "pass",
+      "notes": "view-tasks.js provider branch; test tasks_board_lists_every_provider_task_once_in_todo"
+    },
+    {
+      "kind": "spec",
+      "item": "B6: task controls hidden or disabled while provider list in use, with sync line",
+      "status": "partial",
+      "notes": "Today and Tasks hide them; meeting Tasks tab still renders done/status/owner/due controls for provider tasks (CR-006)"
+    },
+    {
+      "kind": "spec",
+      "item": "B6: native task operations refuse provider ids, incl. task_save of unknown id",
+      "status": "pass",
+      "notes": "refuse_provider_id in task_op and LocalSave/LocalDelete; test save_with_provider_id_and_text_refused"
+    },
+    {
+      "kind": "spec",
+      "item": "B7: due_today_reminders counts provider tasks when provider list in use",
+      "status": "partial",
+      "notes": "in_use requires the personal workspace to be active; otherwise the personal reminder uses Connect's list (CR-005)"
+    },
+    {
+      "kind": "spec",
+      "item": "B7: reminder waits for first good read until 12:00",
+      "status": "pass",
+      "notes": "REMIND_WAIT_UNTIL + provider_awaiting_first_read; tests reminder_waits_for_first_read_before_noon"
+    },
+    {
+      "kind": "spec",
+      "item": "B8: Tasks due or overdue source always registered, Unknown with Connect's list",
+      "status": "pass",
+      "notes": "menu_bar::TASKS registered; test tasks_source_unknown_without_provider"
+    },
+    {
+      "kind": "spec",
+      "item": "B8: recount counts provider tasks due today or overdue; 30-tick recount",
+      "status": "partial",
+      "notes": "count is Unknown while a non-personal workspace is active (CR-001)"
+    },
+    {
+      "kind": "spec",
+      "item": "B8: a read that changes the list marks the menu bar dirty",
+      "status": "pass",
+      "notes": "emit sets menu_bar_dirty; test change_emits_once"
+    },
+    {
+      "kind": "spec",
+      "item": "B8: Settings › General › Menu bar gains one switch row",
+      "status": "pass",
+      "notes": "view-settings.js menuBarRows tasks row; settings-menu.test.mjs"
+    },
+    {
+      "kind": "spec",
+      "item": "B8: tooltip keeps N need you; local-only users see no change",
+      "status": "pass",
+      "notes": "Unknown adds nothing to the total"
+    },
+    {
+      "kind": "spec",
+      "item": "B9: provider section at the top of the existing Tasks tab",
+      "status": "pass",
+      "notes": "tasksPanel returns providerSection first"
+    },
+    {
+      "kind": "spec",
+      "item": "B9: section names the active provider and offers Connect's own list",
+      "status": "pass",
+      "notes": "providerSection radios; name is the plugin id"
+    },
+    {
+      "kind": "spec",
+      "item": "B9: shows read with last read time or could not be read; never no tasks or raw error",
+      "status": "pass",
+      "notes": "providerSection status text; settings-meetings tests"
+    },
+    {
+      "kind": "spec",
+      "item": "B10: tasksOf(s) is the only reader of the task list",
+      "status": "pass",
+      "notes": "listed readers switched to tasksOf"
+    },
+    {
+      "kind": "spec",
+      "item": "B10: meeting pages show provider tasks by meetingId",
+      "status": "pass",
+      "notes": "meetingTasks/tasksByMeeting via tasksOf; test meetingTasks_uses_provider_meetingId"
+    },
+    {
+      "kind": "spec",
+      "item": "B10: to review badge counts the list in use, 0 with a provider",
+      "status": "pass",
+      "notes": "shell.js toReview via tasksOf; test review_badge_is_zero_with_provider"
+    },
+    {
+      "kind": "spec",
+      "item": "Shapes: taskProvider in Snapshot and changes_since tail",
+      "status": "pass",
+      "notes": "mod.rs snapshot, changes.rs delta, changes.js WHOLE; test snapshot_and_delta_carry_task_provider"
+    },
+    {
+      "kind": "spec",
+      "item": "Shapes: workspace:changed only when the list or state changes",
+      "status": "pass",
+      "notes": "provider_round/provider_answer; test change_emits_once"
+    },
+    {
+      "kind": "spec",
+      "item": "Shapes: provider tasks never rows in records",
+      "status": "pass",
+      "notes": "snapshot test"
+    },
+    {
+      "kind": "spec",
+      "item": "Shapes: taskProvider and taskList shapes",
+      "status": "pass",
+      "notes": "provider_view fields match; mapped task adds ownerName"
+    },
+    {
+      "kind": "spec",
+      "item": "Settings and snapshot/delta contract fixtures regenerated",
+      "status": "pass",
+      "notes": "changes-since.json and meeting-rules-cases.json updated"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: Today shows due-today/overdue provider tasks; Open tasks, menu-bar count, reminder include them",
+      "status": "partial",
+      "notes": "met while personal is active; menu-bar count and reminder fall back otherwise (CR-001, CR-005)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: every open provider task listed on Tasks",
+      "status": "pass",
+      "notes": "view-tasks.js provider branch"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: only the provider's list shows, each task once; Connect's list returns unchanged",
+      "status": "pass",
+      "notes": "tasksOf; records untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: provider error -> Connect's tasks; Settings says could not be read",
+      "status": "pass",
+      "notes": "failed_read_clears_list; providerSection unreadable text"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: no control on Today or Tasks changes a provider task; sync line shown",
+      "status": "pass",
+      "notes": "workspace.test.mjs and tasks-controller.test.mjs provider tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: no provider in use -> behaves as on main",
+      "status": "pass",
+      "notes": "tasksOf fallback; reminder_unchanged_without_provider"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: read change, failure or list switch updates Today and Tasks without reload",
+      "status": "pass",
+      "notes": "workspace:changed emitted; taskProvider carried whole in delta"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: native task operation naming a provider id refused, nothing written",
+      "status": "pass",
+      "notes": "save_with_provider_id_and_text_refused"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: first good read after the 09:00 round decides that day's reminder",
+      "status": "pass",
+      "notes": "reminder_waits_for_first_read_before_noon"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no caching of last good list across failed read or restart",
+      "status": "pass",
+      "notes": "failure clears tasks; in-memory only"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no repo write of provider tasks; no changes sent to provider",
+      "status": "pass",
+      "notes": "only tasks:list asked"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: Today shows provider tasks due today/overdue; Open tasks, menu-bar count and reminders include them",
+      "status": "partial",
+      "notes": "met in personal; menu-bar count and reminder ignore provider tasks while a non-personal workspace is active (CR-001, CR-005)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: every open provider task listed on Tasks",
+      "status": "pass",
+      "notes": "view-tasks.js provider branch"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: provider's list is the one task list; turning it off restores Connect's list",
+      "status": "pass",
+      "notes": "tasksOf; records never written"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: provider error -> Connect's tasks; Settings says could not be read, not no tasks or raw error",
+      "status": "pass",
+      "notes": "provider_answer failure path; providerSection text"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 10 subjects in 3085cc16..HEAD match git-workflow.md Commit Message Format R1: type feat from type-enum, scopes workspace/plugins, every subject under 100 characters; R2 lets working-branch commits omit the Jira key"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "no .ai-run/guides/standards/code-quality.md in the repo and no ref passed; absent standard, not adjudicated"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in the repo and no ref passed; spot-checked the new task_provider.rs logging (one log::warn with no payload) and the new provider-name/task-text HTML in view-settings-meetings.js, view-tasks.js and view-today.js (escaped via escapeHtml or the radio/button helpers); no concrete security issue found"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran (code-quality and security guides absent, not a gap); 6 blocking findings: the reminder (story AC1) and meeting Tasks tab read-only controls (spec B6) are critical, plus read-after-backoff timing, a misleading Settings status, an untested taskProvider shape, and 1 decision_needed on whether the menu-bar Tasks count follows the active workspace. 21 findings total incl. 15 advisory, 0 deferred, 13 dismissed (see code-review-dismissed.local.md); every candidate was verified against source within budget.",
+    "confidence": "low",
+    "risk_flags": [
+      "data-contract",
+      "high-blast-radius",
+      "public-api"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Workspace core: snapshot, delta, settings, background round, reminder, menu bar, task operations",
+        "level": "critical",
+        "why": "New shapes in the snapshot and settings (settings.tasks, taskProvider, provider task records), a provider read on every background round, the due-today reminder and a menu-bar source; the data contract every window reader and stored settings depend on.",
+        "files": 8
+      },
+      {
+        "name": "Plugin manager: the caller that asks the task provider",
+        "level": "critical",
+        "why": "Connect's core calls the provider's list op through the plugin caller; the plugin's answer crosses a trust boundary into the core and the snapshot.",
+        "files": 1
+      },
+      {
+        "name": "Workspace UI: Today, Tasks, Settings › Tasks and the task-list readers",
+        "level": "medium",
+        "why": "Today and Tasks show the provider's list read-only, Settings gains a Tasks section; behaviour is extended, no access or stored data is changed.",
+        "files": 13
+      },
+      {
+        "name": "Contract fixtures for settings and task records",
+        "level": "medium",
+        "why": "Contract fixtures for the settings and task records are regenerated.",
+        "files": 2
+      }
+    ],
+    "critical_hits": [
+      "Plugin manager: the caller that asks the task provider",
+      "Workspace core: snapshot, delta, settings, background round, reminder, menu bar, task operations"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src-tauri/src/workspace/meetings/model.rs",
+      "ui/test/changes.test.mjs",
+      "ui/test/meetings-model.test.mjs",
+      "ui/test/settings-meetings.test.mjs",
+      "ui/test/settings-menu.test.mjs",
+      "ui/test/shell-nav.test.mjs",
+      "ui/test/status-smoke.test.mjs",
+      "ui/test/tasks-controller.test.mjs",
+      "ui/test/tasks-model.test.mjs",
+      "ui/test/workspace.test.mjs"
+    ],
+    "outside_plan": [
+      "ui/test/settings-menu.test.mjs",
+      "ui/workspace/view-meeting-tabs.js"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Plugin manager: the caller that asks the task provider, Workspace core: snapshot, delta, settings, background round, reminder, menu bar, task operations touched"
+  }
+}

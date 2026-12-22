@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 /// A regular file with an execute bit.
 #[cfg(unix)]
-fn is_executable(p: &Path) -> bool {
+pub(crate) fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p)
         .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -14,7 +14,7 @@ fn is_executable(p: &Path) -> bool {
 
 /// Windows has no execute bit: an existing `.exe` or `.cmd` file counts.
 #[cfg(not(unix))]
-fn is_executable(p: &Path) -> bool {
+pub(crate) fn is_executable(p: &Path) -> bool {
     p.is_file()
         && p.extension()
             .and_then(|e| e.to_str())
@@ -29,7 +29,7 @@ fn nvm_version_key(name: &str) -> Option<(u64, u64, u64)> {
 }
 
 /// `~/.nvm/versions/node/*/bin`, newest version first.
-fn nvm_bins(home: &Path) -> Vec<PathBuf> {
+pub(crate) fn nvm_bins(home: &Path) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(home.join(".nvm/versions/node")) else {
         return Vec::new();
     };

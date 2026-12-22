@@ -23,6 +23,13 @@ pub enum Support {
     Blocking(&'static str),
 }
 
+/// The sheet key of the `tasks` role (`provides: ["tasks"]`): the role is granted only once
+/// it is agreed to.
+pub const TASKS_KEY: &str = "provides_tasks";
+/// Its words, as Todoist 1.1.0's users agreed to them.
+pub const TASKS_TEXT: &str =
+    "Hold your tasks: what you add and change in Connect goes to it, and Connect shows the tasks it lists.";
+
 /// One line of the permission sheet.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SheetLine {
@@ -63,10 +70,16 @@ pub const CATALOG: &[(&str, Support)] = &[
     ("files", Support::Unsupported),
     ("work", Support::Supported),
     ("signin", Support::Partial(Cow::Borrowed("Only GitHub sign-in is available"))),
-    ("scripts", Support::Unsupported),
-    ("ai", Support::Unsupported),
+    ("scripts", Support::Supported),
+    (
+        "ai",
+        Support::Partial(Cow::Borrowed(
+            "Connect already runs Claude through your CodeMie profile (Settings → Claude); it adds no other profile",
+        )),
+    ),
     ("skills", Support::Supported),
     ("m365", Support::Supported),
+    ("replyContext", Support::Supported),
 ];
 
 pub fn support_of(key: &str) -> Option<Support> {
@@ -83,6 +96,11 @@ fn support_for(key: &str, v: &Value) -> Option<Support> {
         "events" => Some(events_support(v)),
         "echo" => Some(echo_support(v)),
         "network" => Some(network_support(v)),
+        "scripts" => Some(if v.is_object() {
+            Support::Unsupported
+        } else {
+            Support::Supported
+        }),
         _ => support_of(key),
     }
 }
@@ -180,8 +198,9 @@ fn or_words(w: &[String]) -> String {
     }
 }
 
-/// The sheet for a manifest, one line per `uses` key: Blocking, Unsupported, Partial, then
-/// Supported, each alphabetical. An unknown key, or a value that can't be read, refuses it all.
+/// The sheet for a manifest: a line per Connect feature it turns on (`features`), then one per
+/// `uses` key: Blocking, Unsupported, Partial, then Supported, each alphabetical. An unknown
+/// key, or a value that can't be read, refuses it all.
 pub fn sheet(m: &Manifest) -> Result<Vec<SheetLine>, ManifestError> {
     let mut lines = m
         .uses
@@ -193,9 +212,10 @@ pub fn sheet(m: &Manifest) -> Result<Vec<SheetLine>, ManifestError> {
                 key: key.clone(),
                 why,
             };
-            // `skills` is a plain `true` in Echo's manifests; every other key is an object.
+            // `skills` is a plain `true` in Echo's manifests; `scripts` is a list; every other key
+            // is an object.
             let plain_true = key == "skills" && value == &Value::Bool(true);
-            if !(value.is_object() || plain_true) {
+            if key != "scripts" && !(value.is_object() || plain_true) {
                 return Err(bad("it must be an object".into()));
             }
             let text = describe(key, value).map_err(bad)?;
@@ -206,6 +226,30 @@ pub fn sheet(m: &Manifest) -> Result<Vec<SheetLine>, ManifestError> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // `replyContext` also states which of its two reads it asks for, one line each.
+    if let Some(v) = m.uses.get("replyContext") {
+        for (sub, text) in REPLY_CONTEXT_READS {
+            let on = flag(v, sub).map_err(|why| ManifestError::BadValue {
+                key: "replyContext".into(),
+                why,
+            })?;
+            if on {
+                lines.push(SheetLine {
+                    key: format!("replyContext.{sub}"),
+                    text: (*text).into(),
+                    support: Support::Supported,
+                });
+            }
+        }
+    }
+    // Holding the user's tasks replaces Connect's own list, so it is agreed to like any `uses`.
+    if m.provides.iter().any(|r| r == "tasks") {
+        lines.push(SheetLine {
+            key: TASKS_KEY.into(),
+            text: TASKS_TEXT.into(),
+            support: Support::Supported,
+        });
+    }
     // What stops an install first, then what won't work, what works with limits, what works.
     let rank = |s: &Support| match s {
         Support::Blocking(_) => 0,
@@ -214,7 +258,17 @@ pub fn sheet(m: &Manifest) -> Result<Vec<SheetLine>, ManifestError> {
         Support::Supported => 3,
     };
     lines.sort_by(|a, b| (rank(&a.support), &a.key).cmp(&(rank(&b.support), &b.key)));
-    Ok(lines)
+    // Before them, the "Turns on" block: each Connect feature it turns on, in Connect's words.
+    let mut out: Vec<SheetLine> = super::features::turns_on(m)
+        .into_iter()
+        .map(|f| SheetLine {
+            key: super::features::sheet_key(f.id),
+            text: format!("{}: {}", f.label, f.sheet.join(" ")),
+            support: Support::Supported,
+        })
+        .collect();
+    out.extend(lines);
+    Ok(out)
 }
 
 /// A list of plain words from the manifest: at most `max` of them, each `ok` and not longer than
@@ -338,29 +392,41 @@ const EVENTS: &[(&str, &str)] = &[
     ("threads_changed", "a thread is renamed, merged or deleted"),
     ("shared_changed", "a value its plugins share changes"),
 ];
-/** The events Connect sends. */
+/** The events Connect sends (the call and recording ones while meeting recording is on). */
 const SENT: &[&str] = &[
     "meeting_soon",
+    "call_started",
+    "call_ended",
+    "recording_started",
+    "recording_stopped",
     "transcribed",
     "minutes_written",
     "sources_changed",
     "shared_changed",
 ];
-/** Events Echo defines for things Connect doesn't have: it records no calls and keeps no
- *  threads, so these never happen there. (`call_started`, `call_ended`: calls happen, but Connect
- *  doesn't watch them, so those are missed.) */
-const NEVER: &[&str] = &[
+/** The events Connect sends only while meeting recording is on. */
+const WHILE_RECORDING: &[&str] = &[
+    "call_started",
+    "call_ended",
     "recording_started",
     "recording_stopped",
-    "thread_synced",
-    "threads_changed",
 ];
+/** Events Echo defines for things Connect doesn't have: it keeps no threads, so these never
+ *  happen there. */
+const NEVER: &[&str] = &["thread_synced", "threads_changed"];
 /** What `m365.read` names mean. */
 const M365_READS: &[(&str, &str)] = &[("mail", "your Outlook mail"), ("chats", "Teams chats")];
+
+/** What `replyContext.text` and `replyContext.sent` mean, in the sheet's words. */
+const REPLY_CONTEXT_READS: &[(&str, &str)] = &[
+    ("text", "Reads the message you're replying to."),
+    ("sent", "Reads messages you sent."),
+];
 
 fn describe(key: &str, v: &Value) -> Result<String, String> {
     match key {
         "knowledge" => Ok("Read and edit your Knowledge vaults".into()),
+        "replyContext" => Ok("Helps write your replies: adds style, playbooks, rules and facts to drafts; sees who you're replying to and the subject".into()),
         "claude" => Ok("Ask Claude questions on your behalf".into()),
         "schedule" => Ok("Work on its own on a schedule while Connect is open".into()),
         "deliver" => {
@@ -566,9 +632,12 @@ fn describe(key: &str, v: &Value) -> Result<String, String> {
             if !known.is_empty() {
                 lines.push(format!("Know when {}", join_words(&known)));
             }
+            if on.iter().any(|o| WHILE_RECORDING.contains(&o.as_str())) {
+                lines.push("Calls and recordings are told while meeting recording is on".into());
+            }
             if !never.is_empty() {
                 lines.push(format!(
-                    "Never happen in Connect, which records no calls and keeps no threads: {}",
+                    "Never happen in Connect, which keeps no threads: {}",
                     never.join(", ")
                 ));
             }
@@ -635,7 +704,34 @@ fn describe(key: &str, v: &Value) -> Result<String, String> {
             }
             Ok(text)
         }
-        "scripts" => Ok("Run programs from its package on this computer with your rights".into()),
+        "scripts" => {
+            if v.is_object() {
+                let _ = words(v, "run", 20, is_path)?;
+                return Ok(
+                    "Run programs from its package on this computer with your rights".into(),
+                );
+            }
+            let list = super::scripts::declared(v)?;
+            let named: Vec<String> = list
+                .iter()
+                .map(|s| {
+                    if s.timeout > 300 {
+                        let limit = if s.timeout % 60 == 0 {
+                            format!("{} min", s.timeout / 60)
+                        } else {
+                            format!("{} s", s.timeout)
+                        };
+                        format!("{}/{} (up to {limit})", s.skill, s.script)
+                    } else {
+                        format!("{}/{}", s.skill, s.script)
+                    }
+                })
+                .collect();
+            Ok(format!(
+                "Run programs from its package on this computer with your rights; they can reach the network: {}",
+                named.join(", ")
+            ))
+        }
         "ai" => {
             let command = v
                 .pointer("/wrapper/command")
@@ -661,6 +757,58 @@ mod tests {
         let j = json!({"id": "hello", "name": "Hello", "version": "1.0.0", "uses": uses});
         std::fs::write(d.path().join(MANIFEST_FILE), j.to_string()).unwrap();
         parse_manifest(d.path()).unwrap()
+    }
+
+    #[test]
+    fn a_task_provider_asks_to_hold_your_tasks() {
+        let d = tempfile::tempdir().unwrap();
+        let j = json!({"id": "todo", "name": "Todo", "version": "1.0.0",
+            "requires": ["tasks_provider"], "provides": ["tasks"],
+            "uses": {"network": {"hosts": ["api.todoist.com"]}}});
+        std::fs::write(d.path().join(MANIFEST_FILE), j.to_string()).unwrap();
+        let lines = sheet(&parse_manifest(d.path()).unwrap()).unwrap();
+        let got: Vec<(&str, &str)> = lines
+            .iter()
+            .map(|l| (l.key.as_str(), l.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("network", "Connect to api.todoist.com"),
+                (TASKS_KEY, TASKS_TEXT),
+            ]
+        );
+        assert!(lines.iter().all(|l| l.support == Support::Supported));
+        let plain = manifest_with(json!({"network": {"hosts": ["api.todoist.com"]}}));
+        assert!(sheet(&plain).unwrap().iter().all(|l| l.key != TASKS_KEY));
+    }
+
+    #[test]
+    fn reply_context_sheet_has_three_lines() {
+        let m = manifest_with(json!({"replyContext": {"text": true, "sent": true}}));
+        let lines = sheet(&m).unwrap();
+        let got: Vec<(&str, &str)> = lines
+            .iter()
+            .map(|l| (l.key.as_str(), l.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("replyContext", "Helps write your replies: adds style, playbooks, rules and facts to drafts; sees who you're replying to and the subject"),
+                ("replyContext.sent", "Reads messages you sent."),
+                ("replyContext.text", "Reads the message you're replying to."),
+            ]
+        );
+        assert!(lines.iter().all(|l| l.support == Support::Supported));
+        // Sub-lines appear only when their flag is truthy.
+        let only = sheet(&manifest_with(
+            json!({"replyContext": {"text": true, "sent": false}}),
+        ))
+        .unwrap();
+        let keys: Vec<&str> = only.iter().map(|l| l.key.as_str()).collect();
+        assert_eq!(keys, vec!["replyContext", "replyContext.text"]);
+        let bare = sheet(&manifest_with(json!({"replyContext": {}}))).unwrap();
+        assert_eq!(bare.len(), 1);
     }
 
     #[test]
@@ -724,8 +872,8 @@ mod tests {
             "events": {"on": ["meeting_soon", "from_the_future"]},
             "files": {"read": ["~/Library/x.json"]}, "work": {},
             "signin": {"hosts": ["github.com"], "keep": true},
-            "scripts": {"run": []}, "ai": {"wrapper": {"name": "A", "command": "acme"}},
-            "skills": true, "m365": {"read": ["mail"]},
+            "scripts": [{"skill": "reader", "script": "scripts/read.mjs"}], "ai": {"wrapper": {"name": "A", "command": "acme"}},
+            "skills": true, "m365": {"read": ["mail"]}, "replyContext": {},
         });
         assert_eq!(samples.as_object().unwrap().len(), CATALOG.len());
         let lines = sheet(&manifest_with(samples)).unwrap();
@@ -874,13 +1022,12 @@ mod tests {
             "{echo}"
         );
         assert!(!echo.contains("doesn't have"), "{echo}");
-        // Everything Knowledge hears that can happen in Connect is sent: recordings and threads
-        // never happen there, so they are named but cost nothing.
+        // Everything Knowledge hears is sent, recordings too.
         assert_eq!(
             by("events").text,
-            "Know when a call's transcript is ready, a call's minutes are written and your mail, \
-             chat or calendar change. Never happen in Connect, which records no calls and keeps no \
-             threads: recording_started, recording_stopped"
+            "Know when a recording starts, a recording stops, a call's transcript is ready, a \
+             call's minutes are written and your mail, chat or calendar change. Calls and \
+             recordings are told while meeting recording is on"
         );
         assert_eq!(by("events").support, Support::Supported);
         // Its reads are there, but Connect has no clients or threads: those read as empty.
@@ -956,25 +1103,20 @@ mod tests {
         );
         assert_eq!(sent.support, Support::Supported);
         assert!(!sent.text.contains("Never happen"), "{}", sent.text);
-        // Calls happen, but Connect doesn't watch them: partial, named.
+        // Calls and recordings: sent while meeting recording is on.
         let calls = line(
             json!({"events": {"on": ["minutes_written", "call_started", "call_ended"]}}),
             "events",
         );
+        assert_eq!(calls.support, Support::Supported);
         assert_eq!(
-            calls.support,
-            Support::Partial("Connect doesn't send call_started, call_ended".into())
-        );
-        assert!(
-            calls.text.ends_with(
-                "Ask to hear about things Connect doesn't send: call_started, call_ended"
-            ),
-            "{}",
-            calls.text
+            calls.text,
+            "Know when a call starts, a call ends and a call's minutes are written. Calls and \
+             recordings are told while meeting recording is on"
         );
         // Only things that never happen in Connect: nothing will ever come.
         let never = line(
-            json!({"events": {"on": ["recording_started", "threads_changed"]}}),
+            json!({"events": {"on": ["thread_synced", "threads_changed"]}}),
             "events",
         );
         assert_eq!(
@@ -1004,6 +1146,89 @@ mod tests {
         assert_eq!(
             more.support,
             Support::Partial("Connect doesn't provide calendar or background jobs".into())
+        );
+    }
+
+    #[test]
+    fn scripts_list_is_read_and_each_script_named() {
+        let lines = sheet(&manifest_with(json!({
+            "scripts": [
+                {"skill": "reader", "script": "scripts/read.mjs", "readonly": true, "timeout": 1800},
+                {"skill": "reader", "script": "scripts/signin.mjs", "timeout": 600},
+            ]
+        })))
+        .unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].key, "scripts");
+        assert_eq!(lines[0].support, Support::Supported);
+        assert_eq!(
+            lines[0].text,
+            "Run programs from its package on this computer with your rights; they can reach the network: reader/scripts/read.mjs (up to 30 min), reader/scripts/signin.mjs (up to 10 min)"
+        );
+
+        let quick = sheet(&manifest_with(json!({
+            "scripts": [
+                {"skill": "reader", "script": "scripts/ask.mjs", "timeout": 120},
+                {"skill": "reader", "script": "scripts/default.mjs"},
+            ]
+        })))
+        .unwrap();
+        assert_eq!(
+            quick[0].text,
+            "Run programs from its package on this computer with your rights; they can reach the network: reader/scripts/ask.mjs, reader/scripts/default.mjs"
+        );
+    }
+
+    #[test]
+    fn scripts_refused_when_unreadable() {
+        let many: Vec<Value> = (0..21)
+            .map(|i| json!({"skill": "reader", "script": format!("s{i}.mjs")}))
+            .collect();
+        let legacy = sheet(&manifest_with(json!({ "scripts": { "run": [] } }))).unwrap();
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].support, Support::Unsupported);
+        assert_eq!(
+            legacy[0].text,
+            "Run programs from its package on this computer with your rights"
+        );
+
+        let cases = [
+            json!([]),
+            Value::Array(many),
+            json!([
+                {"skill": "reader", "script": "a.mjs"},
+                {"skill": "reader", "script": "a.mjs"}
+            ]),
+            json!([{"skill": "reader", "script": "../x.mjs"}]),
+            json!([{"skill": "reader", "script": "scripts/.hidden.mjs"}]),
+            json!([{"skill": "reader", "script": "a.mjs", "timeout": 0}]),
+            json!([{"skill": "reader", "script": "a.mjs", "timeout": 3601}]),
+            json!([{"skill": "Bad Skill", "script": "a.mjs"}]),
+            json!({"run": "not-a-list"}),
+            json!("not-an-array"),
+        ];
+        for bad in cases {
+            let err = sheet(&manifest_with(json!({ "scripts": bad }))).unwrap_err();
+            assert!(
+                matches!(err, ManifestError::BadValue { ref key, .. } if key == "scripts"),
+                "expected BadValue(scripts) for {bad}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ai_wrapper_line_says_connect_already_runs_claude_through_codemie() {
+        let lines = sheet(&manifest_with(json!({
+            "ai": {"wrapper": {"name": "Claude through CodeMie", "command": "codemie-claude"}}
+        })))
+        .unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].support,
+            Support::Partial(
+                "Connect already runs Claude through your CodeMie profile (Settings → Claude); it adds no other profile"
+                    .into()
+            )
         );
     }
 }

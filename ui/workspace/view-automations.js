@@ -8,7 +8,7 @@
 // `summaryMarkdown` is never parsed here (only copied).
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
-import { badge, button, card, checkbox, emptyState, field, segmented, select, textArea, textInput, toggle } from './ui.js';
+import { attrsOf, badge, button, card, checkbox, emptyState, field, segmented, select, textArea, textInput, toggle } from './ui.js';
 import { records } from './selectors.js';
 import { agoLabel, dateFromKey, dayKey, formatDateTime, zonedParts } from './format.js';
 import { draftError, modelLabel, profileName, providerLabel } from './draft-state.js';
@@ -817,10 +817,20 @@ export function ruleToSave(rule) {
 
 /** The newest Twin event a rule produced. */
 const latestActivity = (s, ruleId) => records(s, 'twin_activity').filter(r => r.data?.ruleId === ruleId).sort((a, b) => eventAt(b) - eventAt(a))[0] || null;
-const playbookChoices = (pack, current) => {
-  const list = [['auto', 'Auto (best match)'], ...(pack?.playbooks || []).map(p => [p.slug, p.name || p.slug])];
-  if (current && !list.some(([v]) => v === current)) list.push([current, current]);
-  return list;
+/**
+ * The playbook picker: `auto`, the pack playbooks, then one group per plugin (its picks stored as
+ * `<plugin>:<slug>`). A stored pick the listing no longer holds stays, selected and labelled unavailable.
+ */
+const playbookSelect = (pack, groups, current, attrs = {}) => {
+  const value = current || 'auto';
+  const own = pack?.playbooks || [];
+  const known = new Set(['auto', ...own.map(p => p.slug), ...(groups || []).flatMap(g => (g.entries || []).map(x => `${g.plugin}:${x.slug}`))]);
+  const opt = (v, label) => `<option value="${e(v)}" ${v === value ? 'selected' : ''}>${e(label)}</option>`;
+  // Only a loaded listing can say a pick is gone.
+  const loaded = value.includes(':') ? !!groups : !!pack;
+  const missing = !known.has(value) ? opt(value, loaded ? `${value} (unavailable)` : value) : '';
+  const plugins = (groups || []).filter(g => g.entries?.length).map(g => `<optgroup label="${e(g.plugin)}">${g.entries.map(x => opt(`${g.plugin}:${x.slug}`, x.name || x.slug)).join('')}</optgroup>`).join('');
+  return `<span class="ws-select-wrap"><select ${attrsOf({ class: 'ws-select', ...attrs })}>${opt('auto', 'Auto (best match)')}${own.map(p => opt(p.slug, p.name || p.slug)).join('')}${plugins}${missing}</select>${icon('chevron-down', 'ws-select-caret')}</span>`;
 };
 
 function rulesPanel(s, ui) {
@@ -837,11 +847,12 @@ function rulesPanel(s, ui) {
   }
   const zone = s.settings?.timeZone;
   const pack = ui.pack?.data;
+  const groups = ui.playbooks?.data;
   return `<div class="ws-auto-toolbar">${segmented(RULE_FILTERS.map(([v, label]) => [v, label]), filter, 'automation-rule-filter', 'value', 'Show rules for')}<span class="ws-spacer"></span>${armed ? '' : `<span class="ws-muted ws-hint">${icon('info')} Auto-replies are paused: every rule drafts.</span>`}</div>
-    ${shown.length ? `<div class="ws-auto2-rules">${shown.map(r => ruleRow(s, r, { ui, zone, pack, armed })).join('')}</div>` : `<div class="ws-card ws-auto2-quiet">${emptyState({ iconName: 'sliders', title: 'No rules of this kind', text: 'Add one with Add chat / channel rule.' })}</div>`}`;
+    ${shown.length ? `<div class="ws-auto2-rules">${shown.map(r => ruleRow(s, r, { ui, zone, pack, groups, armed })).join('')}</div>` : `<div class="ws-card ws-auto2-quiet">${emptyState({ iconName: 'sliders', title: 'No rules of this kind', text: 'Add one with Add chat / channel rule.' })}</div>`}`;
 }
 
-function ruleRow(s, r, { ui, zone, pack, armed }) {
+function ruleRow(s, r, { ui, zone, pack, groups, armed }) {
   const act = latestActivity(s, r.id);
   const name = r.label || r.targetRef || KIND_LABEL[r.targetKind];
   const attrs = (field, label) => ({ 'data-id': r.id, 'data-field': field, 'aria-label': `${name}: ${label}` });
@@ -862,7 +873,7 @@ function ruleRow(s, r, { ui, zone, pack, armed }) {
     <div class="ws-auto2-rule-fields">
       ${field('Mode', select(RULE_MODES, r.mode, { 'data-action': 'rule-field', ...attrs('mode', 'mode') }))}
       ${field('Reply when', select(RELEVANCE, r.relevance || 'direct', { 'data-action': 'rule-field', ...attrs('relevance', 'reply when') }))}
-      ${field('Playbook', select(playbookChoices(pack, r.playbook), r.playbook || 'auto', { 'data-action': 'rule-field', ...attrs('playbook', 'playbook') }))}
+      ${field('Playbook', playbookSelect(pack, groups, r.playbook, { 'data-action': 'rule-field', ...attrs('playbook', 'playbook') }))}
       ${field('Delivery', select(SHAPES, r.deliveryShape || 'playbook_default', { 'data-action': 'rule-field', ...attrs('deliveryShape', 'delivery') }))}
       ${field('Settle (s)', textInput({ type: 'number', min: 15, max: 300, step: 5, value: r.settleSecs ?? 60, ...change('settleSecs', 'settle seconds') }))}
       ${field('Confidence', textInput({ type: 'number', min: 0.5, max: 1, step: 0.01, value: Number.isFinite(r.confidenceThreshold) ? (Math.round(r.confidenceThreshold * 100) / 100).toFixed(2) : '0.85', ...change('confidenceThreshold', 'confidence threshold') }))}
@@ -929,9 +940,9 @@ function channelChoices(s) {
 /**
  * The new rule dialog's body for `draft` (`targetKind`, `targetRef`, `label`, `mode`, `relevance`,
  * `playbook`, `topics`; `channelError` and `channelsLoading` while the channel list loads).
- * `ctx.s` is the snapshot (chats and channels), `ctx.pack` the skill pack (playbooks).
+ * `ctx.s` is the snapshot (chats and channels), `ctx.pack` the skill pack (playbooks), `ctx.playbooks` the plugin playbook groups.
  */
-export function ruleForm(draft = {}, { s, pack } = {}) {
+export function ruleForm(draft = {}, { s, pack, playbooks } = {}) {
   const kind = TARGET_KINDS.includes(draft.targetKind) ? draft.targetKind : 'dm';
   const kinds = [['dm', '1:1 chat'], ['group', 'Group chat'], ['channel', 'Team channel'], ['mail', 'Outlook sender or domain'], ['fallback_dm', 'Every other 1:1 chat']];
   let target;
@@ -965,7 +976,7 @@ export function ruleForm(draft = {}, { s, pack } = {}) {
       ${field('Reply when', select(RELEVANCE, relevance, { name: 'rule-relevance', 'data-action': 'automation-rule-form' }))}
     </div>
     ${relevance === 'smart_topic' ? field('My topics', textInput({ name: 'rule-topics', value: (draft.topics || []).join(', '), placeholder: 'release, cutover, budget', autocomplete: 'off' }), 'Separated by commas. Claude checks a question against them before it answers.') : ''}
-    ${field('Playbook', select(playbookChoices(pack, draft.playbook), draft.playbook || 'auto', { name: 'rule-playbook' }))}
+    ${field('Playbook', playbookSelect(pack, playbooks, draft.playbook, { name: 'rule-playbook' }))}
   </div>`;
 }
 
@@ -1732,6 +1743,11 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
   const interval = draft.cadence === 'interval';
   const action = writeAction(draft, message);
   const replying = action === 'draft' || action === 'reply';
+  // A reply or post (not a report) is written in your voice from the reply layers and reads no
+  // folders, so the vault and the extra reference folders show only where they are read: as
+  // native's writes_reply_or_post decides, a post counts only with a target.
+  const posts = action === 'post' && !!String(draft.postTarget || '').trim();
+  const readsFolders = !!draft.deliver?.report || !(posts || replying);
   const provider = providerLabel(effectiveProfile(draft, ai), ai?.profiles || []);
   const readBox = (key, shown = true, label = READS[key]) => {
     const [text, hint] = label;
@@ -1815,9 +1831,9 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
         ${readBox('tasksDue')}
         ${readBox('tasksCompleted', true, completedLabel)}
         ${readBox('twinActivity')}
-        ${readBox('knowledgeVault')}
+        ${readBox('knowledgeVault', readsFolders)}
       </div>
-      ${(draft.extraRefDirs || []).length ? `<p class="ws-muted ws-hint">${icon('folder')}<span>Also reads ${draft.extraRefDirs.length} reference folder${draft.extraRefDirs.length === 1 ? '' : 's'}.</span></p>` : ''}
+      ${readsFolders && (draft.extraRefDirs || []).length ? `<p class="ws-muted ws-hint">${icon('folder')}<span>Also reads ${draft.extraRefDirs.length} reference folder${draft.extraRefDirs.length === 1 ? '' : 's'}.</span></p>` : ''}
       ${chatPicker(draft, chats)}
       ${errorText('auto-read', error)}
     </fieldset>

@@ -30,7 +30,7 @@ const kpiValue = (html, label) => {
   return html.slice(v + 20, html.indexOf('</div>', v));
 };
 /** The drawer's HTML on the page. */
-const drawerOf = html => html.slice(Math.max(0, html.indexOf('class="ws-an-drawer"')));
+const drawerOf = html => html.slice(Math.max(0, html.indexOf('class="ws-an-drawer')));
 /** The dispatch a trace entry stands for (the fixture's ids are unique). */
 const dispatchOf = key => s.dispatches.find(d => String(d.id) === key);
 const parent = detail.trace.find(t => t.childKeys.length > 0);
@@ -341,8 +341,8 @@ test('the drawer\'s actions: tabs, steps, collapse, copy, the CLI report and clo
   await ctl.open();
   const id = s.sessionId;
   await ctl.handle('analytics-open-session', control(id));
-  assert.deepEqual(state.analytics.drawer, { tab: 'trace', selected: 'session', collapsed: new Set() });
-  assert.ok(html().includes('class="ws-an-drawer"'));
+  assert.deepEqual(state.analytics.drawer, { tab: 'trace', selected: 'session', collapsed: new Set(), enter: true });
+  assert.ok(html().includes('class="ws-an-drawer'));
   assert.ok(html().includes(`>${e(s.title)}</h2>`));
   assert.ok(calls.focus.flat().some(sel => sel.includes('ws-an-close')), 'focus moves into the drawer');
   // The drawer's chart is drawn with the page's.
@@ -406,7 +406,7 @@ test('the drawer while the session loads, when it fails, and Started in Connect 
   await slow.ctl.open();
   const opening = slow.ctl.handle('analytics-open-session', control(s.sessionId));
   await Promise.resolve();
-  assert.ok(slow.html().includes('class="ws-an-drawer"'));
+  assert.ok(slow.html().includes('class="ws-an-drawer'));
   assert.ok(slow.html().includes('Reading the session'));
   release();
   await opening;
@@ -427,4 +427,15 @@ test('the drawer while the session loads, when it fails, and Started in Connect 
   await plain.ctl.open();
   await plain.ctl.handle('analytics-open-session', control(s.sessionId));
   assert.ok(!drawerOf(plain.html()).includes('Started in Connect'));
+});
+
+test('the drawer carries the slide-in class only when told it was just opened', () => {
+  const asideOf = html => html.match(/<aside class="([^"]*)"/)[1].split(' ');
+  assert.ok(asideOf(sessionDrawer(detail, ui({ enter: true }))).includes('ws-an-drawer-in'));
+  assert.ok(!asideOf(sessionDrawer(detail, ui())).includes('ws-an-drawer-in'));
+  assert.ok(asideOf(sessionDrawer(null, ui({ enter: true }))).includes('ws-an-drawer-in'), 'the loading shell slides in too');
+  assert.ok(!asideOf(sessionDrawer(null, ui())).includes('ws-an-drawer-in'));
+  assert.ok(asideOf(sessionDrawer(null, ui({ error: 'no', enter: true }))).includes('ws-an-drawer-in'), 'and the error shell');
+  assert.ok(!asideOf(sessionDrawer(null, ui({ error: 'no' }))).includes('ws-an-drawer-in'));
+  assert.ok(asideOf(sessionDrawer(detail, ui())).includes('ws-an-drawer'));
 });

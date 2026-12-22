@@ -1,0 +1,382 @@
+{
+  "_comment": "Records that the Inbox needs-you count must agree on: attentionMessages (ui/workspace/selectors.js) and inbox::attention_count (src-tauri). Counted: critical-open, reply-mail, reply-snooze-ended, chat-a, chat-b (its critical), chat:empty-e, chat:empty-f. Not counted: your own messages (isMine) and threads you answered last (threadAnswered). split gives the same count as {critical, reply}; a conversation in both counts once, under critical. cases are further record sets with their own split.",
+  "records": [
+    {
+      "id": "critical-open",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:critical-open",
+      "revision": "rev-critical-open",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "critical",
+        "at": 100,
+        "text": "Hello"
+      }
+    },
+    {
+      "id": "critical-acknowledged",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:critical-acknowledged",
+      "revision": "rev-critical-acknowledged",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "critical",
+        "at": 101,
+        "text": "Hello",
+        "acknowledgedAt": 1700000100
+      }
+    },
+    {
+      "id": "reply-mail",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:reply-mail",
+      "revision": "rev-reply-mail",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "reply",
+        "at": 102,
+        "text": "Hello"
+      }
+    },
+    {
+      "id": "reply-still-snoozed",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:reply-still-snoozed",
+      "revision": "rev-reply-still-snoozed",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "reply",
+        "at": 103,
+        "text": "Hello",
+        "snoozedUntil": 4102444800
+      }
+    },
+    {
+      "id": "reply-snooze-ended",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:reply-snooze-ended",
+      "revision": "rev-reply-snooze-ended",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "reply",
+        "at": 104,
+        "text": "Hello",
+        "snoozedUntil": 1
+      }
+    },
+    {
+      "id": "reply-archived",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:reply-archived",
+      "revision": "rev-reply-archived",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "reply",
+        "at": 105,
+        "text": "Hello",
+        "lifecycle": "archived"
+      }
+    },
+    {
+      "id": "reply-deleted",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:reply-deleted",
+      "revision": "rev-reply-deleted",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "reply",
+        "at": 106,
+        "text": "Hello",
+        "deleted": true
+      }
+    },
+    {
+      "id": "chat-a-1",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "chat:a:1",
+      "revision": "rev-chat-a-1",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "chat",
+        "lane": "reply",
+        "at": 107,
+        "conversationId": "chat-a",
+        "text": "Hi"
+      }
+    },
+    {
+      "id": "chat-a-2",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "chat:a:2",
+      "revision": "rev-chat-a-2",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "chat",
+        "lane": "reply",
+        "at": 108,
+        "conversationId": "chat-a",
+        "text": "Hi"
+      }
+    },
+    {
+      "id": "chat-a-3",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "chat:a:3",
+      "revision": "rev-chat-a-3",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "chat",
+        "lane": "reply",
+        "at": 109,
+        "conversationId": "chat-a",
+        "text": "Hi"
+      }
+    },
+    {
+      "id": "chat-b-critical",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "chat:b:1",
+      "revision": "rev-chat-b-critical",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "chat",
+        "lane": "critical",
+        "at": 110,
+        "conversationId": "chat-b",
+        "text": "Hi"
+      }
+    },
+    {
+      "id": "chat-b-reply",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "chat:b:2",
+      "revision": "rev-chat-b-reply",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "chat",
+        "lane": "reply",
+        "at": 111,
+        "conversationId": "chat-b",
+        "text": "Hi"
+      }
+    },
+    {
+      "id": "chat-empty-1",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "chat:empty-e",
+      "revision": "rev-chat-empty-1",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "chat",
+        "lane": "reply",
+        "at": 112,
+        "conversationId": "",
+        "text": "Hi"
+      }
+    },
+    {
+      "id": "chat-empty-2",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "chat:empty-e",
+      "revision": "rev-chat-empty-2",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "chat",
+        "lane": "reply",
+        "at": 113,
+        "conversationId": "",
+        "text": "Hi"
+      }
+    },
+    {
+      "id": "chat-empty-other",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "chat:empty-f",
+      "revision": "rev-chat-empty-other",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "chat",
+        "lane": "reply",
+        "at": 114,
+        "conversationId": "",
+        "text": "Hi"
+      }
+    },
+    {
+      "id": "fyi-mail",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:fyi-mail",
+      "revision": "rev-fyi-mail",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "fyi",
+        "at": 115,
+        "text": "Hello"
+      }
+    },
+    {
+      "id": "waiting-mail",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:waiting-mail",
+      "revision": "rev-waiting-mail",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "waiting",
+        "at": 116,
+        "text": "Hello"
+      }
+    },
+    {
+      "id": "reply-mine",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:reply-mine",
+      "revision": "rev-reply-mine",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "reply",
+        "at": 117,
+        "text": "Hello",
+        "isMine": true
+      }
+    },
+    {
+      "id": "reply-answered",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:reply-answered",
+      "revision": "rev-reply-answered",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "reply",
+        "at": 118,
+        "text": "Hello",
+        "threadAnswered": true
+      }
+    },
+    {
+      "id": "critical-answered",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:critical-answered",
+      "revision": "rev-critical-answered",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "critical",
+        "at": 119,
+        "text": "Hello",
+        "threadAnswered": true
+      }
+    },
+    {
+      "id": "task-in-reply-lane",
+      "kind": "commitment",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "task:1",
+      "revision": "rev-task-in-reply-lane",
+      "updatedAt": 1700000000,
+      "data": {
+        "lane": "reply",
+        "title": "Not a message"
+      }
+    }
+  ],
+  "expected": 7,
+  "split": {
+    "critical": 2,
+    "reply": 5
+  },
+  "cases": [
+    {
+      "name": "a chat with an unacknowledged critical message and a reply counts once, under critical",
+      "records": [
+        {
+          "id": "overlap-reply",
+          "kind": "message",
+          "connectionId": "conn-1",
+          "workspaceId": "personal",
+          "source": "chat:overlap",
+          "revision": "rev-overlap-reply",
+          "updatedAt": 1700000000,
+          "data": {
+            "channel": "chat",
+            "lane": "reply",
+            "at": 201,
+            "text": "Hello",
+            "conversationId": "chat-overlap"
+          }
+        },
+        {
+          "id": "overlap-critical",
+          "kind": "message",
+          "connectionId": "conn-1",
+          "workspaceId": "personal",
+          "source": "chat:overlap",
+          "revision": "rev-overlap-critical",
+          "updatedAt": 1700000000,
+          "data": {
+            "channel": "chat",
+            "lane": "critical",
+            "at": 200,
+            "text": "Hello",
+            "conversationId": "chat-overlap"
+          }
+        }
+      ],
+      "split": {
+        "critical": 1,
+        "reply": 0
+      }
+    }
+  ]
+}

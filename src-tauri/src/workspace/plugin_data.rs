@@ -8,6 +8,7 @@
 //! `plugin_item` (inbox items, deliveries, held messages) and `plugin_widget` (widget data, work
 //! rows). Each one's id starts with `<plugin>:` and its data names the `plugin`.
 use super::ai::{resolve_route, unready_error, wire_name};
+use super::reply_context::validate::PlaybookItem;
 use super::{graph, models::*, Core};
 use crate::ai::command::{FolderRun, RunSpec};
 use crate::ai::stream::{AiError, ErrorClass};
@@ -25,6 +26,18 @@ pub trait EventSink: Send + Sync {
     }
 }
 
+/// One reply-context source as the plugin host lists it now. Carries no token or secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplySourceInfo {
+    pub plugin: String,
+    pub source: String,
+    pub name: String,
+    /// `None` when the host can't tell (counts as private).
+    pub private: Option<bool>,
+    /// The registry's install identity: install time and version.
+    pub install: String,
+}
+
 /// Async command hook into `PluginManager::call` (registered via a `Weak<PluginManager>` so `Core`
 /// and `PluginManager` never form an `Arc` cycle).
 pub trait PluginCaller: Send + Sync {
@@ -34,6 +47,83 @@ pub trait PluginCaller: Send + Sync {
         command: &str,
         args: Value,
     ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, String>>;
+
+    /// Stops all active plugin script subprocesses (for `quiesce` and `stop_background`).
+    fn stop_scripts(&self) {}
+
+    /// Number of in-flight plugin script runs (including pipe drain).
+    fn active_scripts(&self) -> usize {
+        0
+    }
+
+    /// Asks one reply-context source of `plugin` by `deadline`. `ask.text` is sent only while
+    /// the plugin's current installed record grants it. A plugin that isn't loaded, or while a
+    /// reload is pending, answers `NotLoaded` at once; a call still queued at the deadline never
+    /// starts, and one already started is left to the host's own limit.
+    fn ask_reply_source(
+        &self,
+        _plugin: &str,
+        _source_id: &str,
+        _ask: Value,
+        _deadline: Instant,
+    ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, AskError>> {
+        Box::pin(async { Err(AskError::NotLoaded) })
+    }
+
+    /// The reply-context sources of the loaded plugins, now (never cached).
+    fn reply_sources(&self) -> Vec<ReplySourceInfo> {
+        Vec::new()
+    }
+
+    /// The plugin's `playbooks()` listing, validated, asked by `deadline` under the same rules.
+    /// The host never caches it; the picker's read (`voice::playbooks`) does. A plugin without
+    /// `playbooks` lists none.
+    fn list_playbooks(
+        &self,
+        _plugin: &str,
+        _deadline: Instant,
+    ) -> futures_util::future::BoxFuture<'static, std::result::Result<Vec<PlaybookItem>, AskError>>
+    {
+        Box::pin(async { Err(AskError::NotLoaded) })
+    }
+
+    /// The active task provider's plugin id and the operations it registered, now (never cached).
+    fn task_provider(&self) -> Option<(String, Vec<String>)> {
+        None
+    }
+
+    /// The plugin's name as its manifest gives it, for the window.
+    fn plugin_name(&self, _plugin: &str) -> Option<String> {
+        None
+    }
+
+    /// Asks `plugin`'s task provider for `tasks:{op}` by `deadline`. A plugin that isn't loaded,
+    /// or while a reload is pending, answers `NotLoaded` at once.
+    fn ask_tasks(
+        &self,
+        _plugin: &str,
+        _op: &str,
+        _args: Value,
+        _deadline: Instant,
+    ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, AskError>> {
+        Box::pin(async { Err(AskError::NotLoaded) })
+    }
+
+    /// The Connect features plugins turn on (`plugins::features`).
+    fn features(&self) -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::new()
+    }
+}
+
+/// Why a reply-context ask got no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskError {
+    /// Not answered by its deadline.
+    Timeout,
+    /// The plugin failed or refused: why.
+    Error(String),
+    /// The plugin isn't loaded, or a reload is pending.
+    NotLoaded,
 }
 
 /// A meeting is told this long before it starts.

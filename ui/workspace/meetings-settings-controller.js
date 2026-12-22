@@ -683,6 +683,11 @@ export function createMeetingsSettingsController({
     const ed = editing();
     el.closest?.('details')?.removeAttribute('open');
     switch (action) {
+      // Settings › Notifications › Meeting popup: when it shows, and a sample of it.
+      case 'meetings-settings-popup-lead': return mutate('settings_update', { meetingPopupMin: Number(el.value) });
+      case 'meetings-settings-popup-preview':
+        await store.query('meeting_alert_preview');
+        return toast('A sample meeting popup is in the top-right corner of your screen.');
       case 'meetings-settings-set': {
         const key = el.dataset.key;
         if (el.type === 'radio' && !el.checked) return undefined;

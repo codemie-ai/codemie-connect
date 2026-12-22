@@ -15,10 +15,13 @@ import { GRID, todayOf } from './today-grid.js';
 import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './dock-model.js';
 import { attachDock } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
-import { inbox, filteredMessages, snoozeUntil, draftChecks, INBOX_DOCK } from './view-inbox.js';
+import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread } from './view-inbox.js';
+import { markDone } from './inbox-done.js';
+import { createMessageTexts, frameHtml, textKey } from './message-text.js';
+import { fillMailFrames, refitMailFrames } from './mail-frame.js';
 import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
-  replySkillReady, withSkillOption,
+  anyVoiceLayerOn, withSkillOption, claudeText,
 } from './draft-state.js';
 import { settings, settingsTabFor, SETTINGS_GROUPS, SETTINGS_MENU } from './view-settings.js';
 import { renderMarkdown } from './markdown.js';
@@ -34,8 +37,8 @@ import { analyticsView, analyticsCharts } from './view-analytics.js';
 import { createAnalyticsController, attachAnalyticsTips } from './analytics-controller.js';
 import { SESSIONS_PAGE } from './analytics-model.js';
 import { tasksPage } from './view-tasks.js';
-import { createTasksController, attachBoardDrag } from './tasks-controller.js';
-import { newTasksView, previewTaskDelete, previewTaskSave } from './tasks-model.js';
+import { createTasksController, attachBoardDrag, saveTask } from './tasks-controller.js';
+import { newTasksView, previewTaskDelete, previewTaskSave, tasksOf } from './tasks-model.js';
 import { meetings, shownCall, MEETINGS_DOCK } from './view-meetings.js';
 import { createMeetingsController } from './meetings-controller.js';
 import { createMeetingsSettingsController, newMeetingsSettingsView } from './meetings-settings-controller.js';
@@ -46,15 +49,26 @@ import { Terminal } from '../vendor/xterm.mjs';
 import { FitAddon } from '../vendor/addon-fit.mjs';
 import { nextAiSettings, withCodemieSignIn, LOGIN_STEPS } from './settings-ai.js';
 import { chooserBody, CHOOSER_TITLE } from './ai-chooser.js';
-import { bootWorkspace, notificationWorkspaceToSelect } from './boot.js';
+import { applyOpenTarget, bootWorkspace, notificationWorkspaceToSelect } from './boot.js';
 import { recoveryPage, firstReport, USE_DEFAULT_WARNING } from './recovery.js';
 import { formatBytes, removeOldBody, useDefaultBody } from './settings-storage.js';
+import { createVoiceController, newVoiceState, voiceBanner } from './settings-voice.js';
 import { createDataLocationFlow } from './data-location-flow.js';
 import { withAppOrigin } from './app-invoke.js';
 import { pluginUrl } from '../plugins/frame-url.js';
-import { createPluginHost, internalRoute } from '../plugins/host.js';
+import { createPluginHost, internalRoute, openableUrl } from '../plugins/host.js';
 import { createPluginsController } from './settings-plugins.js';
+import { createRecordingController } from './recording-settings-controller.js';
+import { clockOf, recorderView } from './recorder-model.js';
+import { popLines, chooseBody, CHOOSE_TITLE } from './view-recorder.js';
+import { holdAt, liveScroll } from './live-scroll.js';
+import { transcriptWindows } from './transcript-window.js';
+import { morphChildren } from './morph.js';
+import { liveRows } from './view-meeting-sources.js';
+import { modelProgress, progressText, setupSheet } from './view-recording-setup.js';
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
+import { pluginBoards, renderPluginBoard } from './view-plugin-board.js';
+import { createPluginBoardController } from './plugin-board-controller.js';
 import { MENU_BAR } from './platform.js';
 
 const ROUTES = HASH_ROUTES;
@@ -89,7 +103,7 @@ const store = invoke ? createStore(watched, { optimistic: OPTIMISTIC, deltas: tr
 const state = {
   route: 'today', settingsTab: 'general', settingsQuery: '',
   calendarMode: localPref('codemie.calendar.mode', 'week'), calendarDate: new Date(),
-  lane: 'reply', channel: 'all', search: '', showArchived: false, showSnoozed: false, inboxLimit: 200, selectedMessage: null, selectedKey: null,
+  lanePrefs: localJson('codemie.inbox.lanes', null), lane: effectiveLane(localJson('codemie.inbox.lanes', null)), channel: 'all', search: '', showArchived: false, showSnoozed: false, inboxLimit: 200, selectedMessage: null, selectedKey: null,
   // The composer's Reply all choice ({id, all}) for the message open, when the person made one.
   replyAllChoice: null,
   appVersion: '', updateStatus: '', updateBusy: false,
@@ -102,24 +116,30 @@ const state = {
   // Reply drafts: this session's reply-box decisions per draft key (see `replyBox`), the open
   // options popover, and failed drafts the user dismissed.
   drafts: {}, summaryUi: {}, draftPopover: null, draftDismissed: localJson('codemie.draft.dismissed', []),
+  // The full text of the Outlook messages the reader showed, by message and revision
+  // (message-text.js): read once per session from what native keeps.
+  messageTexts: {},
   // Automations: the open tab, the Audit Log pages read with `automation_runs` (null until read),
   // the catch-up, the reply skill, the open Thread Inspector and text typed into the hub.
   automations: newAutomationsState(),
+  // Settings → Replies → Your voice: the layers native listed (null until read).
+  voice: newVoiceState(),
   // Tasks: board or list, filters, the open drawer and quick add (view state only; tasks are native's).
   tasks: newTasksView(localPref('codemie.tasks.view', 'board')),
   // Meetings: the list's filter and search, the selected meeting and tab, the hidden list, the
   // document editor (view state only; meetings are native's). The calendar's "Only meetings with
   // transcripts" and the legend groups turned off.
-  meetings: newMeetingsView({ hidden: localJson('codemie.meetings.hidden', null) }),
+  meetings: newMeetingsView({ hidden: localJson('codemie.meetings.hidden', null), gapSeen: localJson('codemie.meetings.gapSeen', 0), batchVault: localJson('codemie.meetings.batchVault', ''), recNotesClosed: localJson('codemie.meetings.recNotesClosed', []) }),
   calendarTranscripts: localPref('codemie.calendar.transcripts', 'false') === 'true', calendarLegend: {},
   // Settings › Meetings: the template being edited, refusals by field, the glossary and tags as
   // typed, the rule tester (view state only; settings, templates and rules are native's).
   meetingsSettings: newMeetingsSettingsView(),
   // Today: Customize mode, undo and redo, the open options panel, the gallery search, renaming.
   today: newTodayView(),
-  // Plugins: the page open under #/p/<id>/<activity>/<route>, the Settings → Plugins path
-  // ({id, section}), what is installed, and the text of page widgets their frames drew.
-  pluginPage: null, pluginPath: null, installedPlugins: [], pluginsKnown: false, widgetText: {},
+  // Plugins: the page open under #/p/<id>/<activity>/<route>, the dashboard open under
+  // #/boards/<id>/<dashboard>, the Settings → Plugins path ({id, section}), what is installed,
+  // and the text of page widgets their frames drew.
+  pluginPage: null, pluginBoard: null, pluginPath: null, installedPlugins: [], pluginsKnown: false, widgetText: {}, todayWidgetUi: {},
 };
 let pluginHost = null;
 // Connect's terminal dock (terminal-dock.js), made with the plugin host.
@@ -127,6 +147,7 @@ let terminalDock = null;
 /** The meeting the Meetings page shows, as plugins' call slots get it (Echo's call), or null. */
 let pluginCall = null;
 let lastPluginTheme = '';
+let lastMailTheme = '';
 const drawnWidgets = new Map();
 // Settings → CodeMie: the CLI state behind it, "What CodeMie ran", the guided-setup session
 // (`codemie setup` in a headless PTY) and the controller that owns actions, sheet and banners.
@@ -158,6 +179,8 @@ const codemie = createCodemieController({
   canRender: () => ready && !recovering && !modalOpen(),
   editing: () => editing() && !!document.activeElement?.closest('.ws-settings-content,#cm-sheet-host'),
   claudeReady: () => claudeProfileReady(),
+  // Health lists meeting recording's missing permissions while a plugin turns recording on.
+  recordingHealth: () => (snap()?.features?.includes('recording') ? state.recording?.status : null),
   // A CodeMie change that alone moves the update items (an agent update found, the CLI version)
   // redraws the bell, Decisions and the Settings dot on any page.
   updatesMoved: () => drawnUpdates !== null && updatesSignature(updatesNow()) !== drawnUpdates,
@@ -207,7 +230,7 @@ const replyInFlight = new Set();
 // in the background. Action id → {sourceId, onSent, note}, until its record says how it went.
 const sending = new Map();
 const asksSaving = new Set();
-const KEEP_FOCUS = new Set(['ai-draft-pick', 'ai-draft-context', 'summary-toggle', 'automation-kind', 'run-toggle', 'automation-rule-filter', 'automation-pick-playbook', 'select-report', 'dock-tab', 'sidebar-toggle', 'sidebar-fold', 'settings-group', 'settings-groups-all', 'settings-menu-toggle', 'layout-handles', 'analytics-step', 'analytics-step-toggle', 'analytics-session-tab']);
+const KEEP_FOCUS = new Set(['ai-draft-pick', 'ai-draft-context', 'ai-draft-original', 'summary-toggle', 'automation-kind', 'run-toggle', 'automation-rule-filter', 'automation-pick-playbook', 'select-report', 'dock-tab', 'sidebar-toggle', 'sidebar-fold', 'settings-group', 'settings-groups-all', 'settings-menu-toggle', 'layout-handles', 'analytics-step', 'analytics-step-toggle', 'analytics-session-tab']);
 let lastDraftSignature = '';
 // Updates that arrived while held (the draft options popover open, a card or widget dragged, the
 // mouse button down); shown once that ends.
@@ -272,6 +295,11 @@ function applyTheme(theme) {
   }
   const legacyToggle = document.getElementById('theme-toggle-input');
   if (legacyToggle) legacyToggle.checked = resolved === 'dark';
+  // Messages' frames take the new theme's colours.
+  if (resolved !== lastMailTheme) {
+    lastMailTheme = resolved;
+    drawMailFrames();
+  }
 }
 
 // ---------------------------------------------------------------- shell
@@ -280,26 +308,39 @@ const shellMarkup = () => {
   const updates = updatesNow();
   // Every render draws the shell: what it drew of the update items, for `updatesMoved`.
   drawnUpdates = updatesSignature(updates);
+  const currentPluginNav = state.route === 'plugin' && state.pluginPage
+    ? { kind: 'activity', plugin: state.pluginPage.id, id: state.pluginPage.activity }
+    : state.route === 'boards' && state.pluginBoard
+      ? { kind: 'board', plugin: state.pluginBoard.id, id: state.pluginBoard.dashboard }
+      : null;
   return renderShell({
     snapshot: snap(), route: state.route, resolvedDark: document.documentElement.classList.contains('dark'),
     terminals: terminalDock?.state(),
-    plugins: { activities: pluginHost?.activities() || [], current: state.route === 'plugin' && state.pluginPage ? { plugin: state.pluginPage.id, id: state.pluginPage.activity } : null },
+    plugins: {
+      activities: pluginHost?.activities() || [],
+      boards: pluginBoards(state.installedPlugins),
+      current: currentPluginNav,
+    },
     settingsDot: codemie.settingsDot() || decisionCount(updates) > 0, updates: decisionCount(updates),
     sidebarCollapsed: sidebarCollapsed(), sidebarFolded: sidebarFolded(),
     meetingsHidden: state.meetings.hidden,
+    // Meeting recording, only while a plugin turns it on: the centre control and the mic menu.
+    recorder: recordingShown(),
   });
 };
+
+/** The top bar's recorder, or null with recording off (the top bar as before); `hint` while the
+ *  Record button's one-time hint is still wanted. */
+function recordingShown() {
+  const v = recorderView({ snapshot: snap(), recording: state.recording });
+  return v.kind === 'hidden' ? null : { ...v, hint: !!recordingUi?.hint() };
+}
 
 /** The update items (Inbox → Decisions, the bell, the Settings dot), from the update schedule and
  *  the CodeMie state. */
 const updatesNow = () => updateItems(state.updates, codemieService.state, Date.now());
 // The update items the last render drew (`updatesSignature`); null before the first.
 let drawnUpdates = null;
-
-function shell() {
-  root.dataset.route = state.route;
-  root.innerHTML = shellMarkup();
-}
 
 function banners(s) {
   const out = [];
@@ -313,13 +354,20 @@ function banners(s) {
   // CodeMie: what needs the person (signed out, an agent too old, the gateway stopped). A newer
   // version is an Inbox → Decisions item and a Settings dot instead.
   out.push(codemie.banners(state.route));
+  if (!(state.route === 'settings' && state.settingsTab === 'replies')) out.push(voiceBanner(state.voice));
   return out.join('');
 }
 
 // ---------------------------------------------------------------- render
 
+// The live lines of a recording meeting stay at their newest line unless the person scrolled up.
+const liveBoxes = liveScroll();
+const transcripts = transcriptWindows();
+
 function captureScroll() {
   const q = sel => root.querySelector(sel);
+  liveBoxes.capture(root);
+  transcripts.capture(root);
   return {
     main: q('.ws-main')?.scrollTop || 0,
     grid: q('.ws-tg-scroll')?.scrollTop,
@@ -332,6 +380,7 @@ function captureScroll() {
     panels: q('.ws-settings-panels')?.scrollTop || 0,
     tab: q('.ws-settings-nav [aria-current=page]')?.dataset.tab,
     board: q('.ws-task-board')?.scrollLeft || 0,
+    lanes: q('.ws-inbox-head .ws-lanes')?.scrollLeft || 0,
     drawer: q('.ws-task-drawer-body')?.scrollTop || 0,
     drawerId: state.tasks.drawer,
     // The Analytics session drawer and its side panel keep their place while the same session shows.
@@ -358,12 +407,14 @@ function restoreScroll(saved) {
   if (q('.ws-main')) q('.ws-main').scrollTop = saved.main;
   if (q('.ws-main-nav')) q('.ws-main-nav').scrollTop = saved.menu;
   if (q('.ws-task-board')) q('.ws-task-board').scrollLeft = saved.board;
-  if (q('.ws-task-drawer-body') && saved.drawerId === state.tasks.drawer) q('.ws-task-drawer-body').scrollTop = saved.drawer;
+  if (q('.ws-inbox-head .ws-lanes')) q('.ws-inbox-head .ws-lanes').scrollLeft = saved.lanes || 0;
+  // These boxes stay on the page when another task, session, message or tab opens in them (render
+  // keeps what didn't change): the same one keeps its place, another one starts at the top.
+  if (q('.ws-task-drawer-body')) q('.ws-task-drawer-body').scrollTop = saved.drawerId === state.tasks.drawer ? saved.drawer : 0;
   if (saved.inspectorId && q('.ws-drawer[data-event]')?.dataset.event === saved.inspectorId) q('.ws-drawer-body').scrollTop = saved.inspector;
-  if (saved.anSession && saved.anSession === analyticsUi?.data.session?.id) {
-    if (q('.ws-an-db')) q('.ws-an-db').scrollTop = saved.anDrawer;
-    if (q('.ws-an-side')) q('.ws-an-side').scrollTop = saved.anSide;
-  }
+  const sameSession = !!saved.anSession && saved.anSession === analyticsUi?.data.session?.id;
+  if (q('.ws-an-db')) q('.ws-an-db').scrollTop = sameSession ? saved.anDrawer : 0;
+  if (q('.ws-an-side')) q('.ws-an-side').scrollTop = sameSession ? saved.anSide : 0;
   const grid = q('.ws-tg-scroll');
   if (grid) {
     const key = `${state.calendarMode}|${dayKey(state.calendarDate, undefined)}`;
@@ -382,10 +433,11 @@ function restoreScroll(saved) {
   }
   if (q('.ws-inbox-items')) q('.ws-inbox-items').scrollTop = saved.list;
   const reader = q('.ws-reader');
-  if (reader && saved.readerId && q('.ws-read')?.dataset.messageId === saved.readerId) reader.scrollTop = saved.reader;
+  if (reader) reader.scrollTop = saved.readerId && q('.ws-read')?.dataset.messageId === saved.readerId ? saved.reader : 0;
   if (q('.ws-settings-sidebar')) q('.ws-settings-sidebar').scrollTop = saved.nav;
   // Meetings: the list keeps its place; a meeting tab keeps its place unless another meeting opened.
   if (q('.ws-mtg-list-body')) q('.ws-mtg-list-body').scrollTop = saved.meetingList;
+  liveBoxes.restore(root);
   for (const el of root.querySelectorAll('.ws-mtg-detail[data-panel]')) {
     const top = saved.meetingTabs[`${el.dataset.meeting}|${el.dataset.panel}`];
     if (top) el.scrollTop = top;
@@ -398,7 +450,9 @@ function restoreScroll(saved) {
     const top = saved.sections[body.getAttribute('aria-labelledby')];
     if (top) body.scrollTop = top;
   }
-  if (q('.ws-settings-panels') && saved.tab === state.settingsTab) q('.ws-settings-panels').scrollTop = saved.panels;
+  if (q('.ws-settings-panels')) q('.ws-settings-panels').scrollTop = saved.tab === state.settingsTab ? saved.panels : 0;
+  // A long transcript: its chunks near the view drawn, the line that was at the top back there.
+  transcripts.settle(root);
 }
 
 // Layout preferences of this Mac: locked layouts hide the grips and handles; the handles show on
@@ -472,9 +526,13 @@ async function render() {
     updates: { items: updatesNow(), cm: codemieService.state, installing: state.updateBusy ? state.updateStatus : '' },
     menu: { ...settingsMenu(), folded: foldedGroups(), query: state.settingsQuery },
     layout: layoutContext(),
+    voice: state.voice,
     codemieCard: codemie.todayCard(),
     knowledgeVaults: meetingsSettingsUi?.knowledgeVaults() || [],
+    recordingPlugin: (state.installedPlugins || []).find(p => (p.turnsOn || []).some(f => f.id === 'recording')),
   };
+  // Settings › Recording and Health read the setup status once they are shown.
+  if (recordingUi?.on() && state.route === 'settings' && ['meetings-recording', 'cm-health'].includes(state.settingsTab)) refreshRecording();
   if (state.route === 'inbox') ensureSelection(s);
   // A Reply all choice belongs to the message it was made for.
   if (state.replyAllChoice && state.replyAllChoice.id !== state.selectedMessage) state.replyAllChoice = null;
@@ -494,22 +552,18 @@ async function render() {
         : state.route === 'automations' ? automations(s, ctx)
           : state.route === 'analytics' ? analyticsView(state.analytics, { ...analyticsUi.viewData(), banners: ctx.banners, profileNames: state.ai.profiles })
           : state.route === 'tasks' ? tasksPage(s, ctx)
-          : state.route === 'meetings' ? meetings(s, { ...ctx, reads: meetingsUi.data, glossary: meetingsUi.glossary(), knowledge: meetingsUi.knowledge(), callSlots: pluginHost?.callSlots() || [] })
+          : state.route === 'meetings' ? meetings(s, { ...ctx, reads: meetingsUi.data, glossary: meetingsUi.glossary(), knowledge: meetingsUi.knowledge(), callSlots: pluginHost?.callSlots() || [], liveFrom: id => liveBoxes.fromOf(id) })
           : state.route === 'plugin' ? pluginPageHtml()
-            : settings(s, ctx);
-  const next = keepReply && state.route === 'inbox' ? document.createElement('div') : null;
-  if (next) {
-    next.innerHTML = shellMarkup();
-    Object.assign(next.querySelector('#workspace-page'), { className: pageClass, innerHTML: html });
-  }
-  if (next && renderAround(root, next, keepReply)) {
-    root.dataset.route = state.route;
-  } else {
-    shell();
-    const page = document.getElementById('workspace-page');
-    page.className = pageClass;
-    page.innerHTML = html;
-  }
+            : state.route === 'boards' ? pluginBoardHtml(s)
+              : settings(s, ctx);
+  // The new shell and page are parsed off the page, then drawn over it: a reply box the person is
+  // in is kept with everything else around it drawn anew; otherwise only what changed is replaced,
+  // so a background redraw doesn't make the menu or the page blink under the pointer.
+  const next = document.createElement('div');
+  next.innerHTML = shellMarkup();
+  Object.assign(next.querySelector('#workspace-page'), { className: pageClass, innerHTML: html });
+  root.dataset.route = state.route;
+  if (!(keepReply && state.route === 'inbox' && renderAround(root, next, keepReply))) morphChildren(root, next);
   if (unsavedNote?.workspaceId === current().id) {
     const fresh = document.getElementById('today-note');
     if (fresh) fresh.value = unsavedNote.text;
@@ -517,6 +571,9 @@ async function render() {
   const freshReply = document.getElementById('reply-body');
   if (freshReply !== keepReply && unsavedReply && freshReply?.closest('form')?.dataset.key === unsavedReply.key) freshReply.value = unsavedReply.text;
   syncReplyBox(freshReply);
+  // Messages' own HTML is written into its frames now that they are in the page, before the
+  // scroll is put back, so each frame has its height first.
+  if (state.route === 'inbox' && drawMailFrames()) queueMicrotask(() => render().catch(fail));
   for (const menu of openMenus) root.querySelector(`details[data-menu="${CSS.escape(menu)}"]`)?.setAttribute('open', '');
   if (state.route === 'inbox') rememberDraftBaseline(s);
   restoreScroll(saved);
@@ -531,6 +588,7 @@ async function render() {
     }
   }
   placeDraftPopover();
+  syncLaneEdges(true);
   // Plugins' call slots follow the meeting the Meetings page shows (Echo's call page), told when
   // it changes.
   const call = state.route === 'meetings' ? shownCall(s, ctx) : null;
@@ -540,15 +598,22 @@ async function render() {
   }
   showPluginView();
   if (state.route === 'today') drawPageWidgets(s);
+  if (state.route === 'boards') boardUi.drawPageWidgets();
   if (state.route === 'analytics') drawAnalyticsCharts();
   if (state.route === 'meetings') {
     showFocusLine();
     meetingsUi.load().catch(fail);
   }
   if (state.route === 'settings' && state.settingsTab.startsWith('meetings-')) meetingsSettingsUi.load().catch(fail);
+  // The reader's Outlook messages come with their preview; their full text follows. The tab's
+  // first rows read ahead, so a message opened from them shows whole at once.
+  const reading = inboxMessage(s);
+  if (reading && store) messageTexts.want(readerThread(s, reading), { first: true });
+  if (state.route === 'inbox' && store) messageTexts.want(filteredMessages(s, state).filter(m => m.data.lane === state.lane).slice(0, READ_AHEAD));
   lastDraftSignature = draftSignature(s);
   renderSheet();
-  hideTip();
+  // A rail tooltip stays while the icon it names is still on the page.
+  if (!tipFor?.isConnected) hideTip();
 }
 
 /** A transcript line a task quote or a note's time opened: scrolled to and highlighted a moment. */
@@ -556,13 +621,15 @@ let focusLineTimer = null;
 function showFocusLine() {
   const line = state.meetings.focusLine;
   if (line === null || line === undefined || state.meetings.tab !== 'transcript') return;
+  // In a long transcript the line may wait in a chunk not drawn yet.
+  transcripts.reveal(root, `meeting-line-${line}`);
   const el = document.getElementById(`meeting-line-${line}`);
   if (!el) return;
   el.scrollIntoView({ block: 'center' });
   clearTimeout(focusLineTimer);
   focusLineTimer = setTimeout(() => {
     if (state.meetings.focusLine === line) state.meetings.focusLine = null;
-    document.getElementById(`meeting-line-${line}`)?.classList.remove('ws-mtg-focus');
+    transcripts.unmark(root, `meeting-line-${line}`, 'ws-mtg-focus');
   }, 2600);
 }
 
@@ -571,7 +638,7 @@ function showFocusLine() {
 // content is replaced while it stays open, and it is removed when it closes.
 function renderSheet() {
   let host = document.getElementById('cm-sheet-host');
-  const html = codemie.sheet();
+  const html = codemie.sheet() || recordingSheet();
   // Plugin frames lie in their own layer over the page: the sheet keeps them out of reach too.
   const pluginLayer = document.querySelector('.ws-plugin-layer');
   if (!html) {
@@ -608,6 +675,28 @@ function renderSheet() {
 }
 
 const sheetOpen = () => !!document.querySelector('#cm-sheet-host .cm-sheet');
+
+/** Set up recording, drawn in the CodeMie sheet's frame while it is open. */
+function recordingSheet() {
+  const sh = state.recording?.setup;
+  return sh?.open && snap()?.features?.includes('recording') ? setupSheet(sh, state.recording.status, snap(), state.recording.error) : '';
+}
+
+/** Reads the recording setup status again (at most every 5 s) and redraws when it was read. */
+function refreshRecording() {
+  recordingUi?.refresh().then(read => { if (read && ready && !modalOpen()) render().catch(fail); }).catch(() => {});
+}
+
+/** A download's bytes, in place: the Settings row and the setup sheet's. */
+function patchRecordingProgress(models) {
+  for (const m of models) {
+    const p = modelProgress(m);
+    for (const el of document.querySelectorAll(`[data-model-bar="${CSS.escape(m.id)}"]`)) el.style.width = `${p.pct}%`;
+    for (const el of document.querySelectorAll(`[data-model-pct="${CSS.escape(m.id)}"]`)) el.textContent = `${p.pct}%`;
+    for (const el of document.querySelectorAll(`[data-model-bytes="${CSS.escape(m.id)}"]`)) el.textContent = progressText(m);
+  }
+  return true;
+}
 
 // ⌃` shows or hides the terminal (VS Code's key), from anywhere in the window.
 document.addEventListener('keydown', ev => {
@@ -682,6 +771,7 @@ async function route(name, tab, pluginPath = null) {
   const onPluginsTab = state.route === 'settings' && state.settingsTab === 'plugins';
   state.pluginPath = onPluginsTab ? pluginPath : null;
   state.pluginPage = null;
+  state.pluginBoard = null;
   if (onPluginsTab && !pluginPath) pluginsUi.ui.offer = null;
   if (state.pluginPath) {
     const { id, section } = state.pluginPath;
@@ -700,6 +790,7 @@ async function route(name, tab, pluginPath = null) {
   heading?.focus({ preventScroll: true });
   if (state.route === 'calendar') await ensureCalendarWindow();
   if (state.route === 'settings' && state.settingsTab === 'ai') loadAi().catch(fail);
+  if (repliesTabOpen()) voiceUi.open().catch(fail);
   if (generalTabOpen()) loadStorage().catch(fail);
   if (runLogOpen()) automationsUi.loadRuns().catch(fail);
   if (onPluginsTab) pluginsUi.load().catch(fail);
@@ -716,6 +807,7 @@ function routeHash() {
 
 const PLUGIN_ID = /^[a-z][a-z0-9-]{1,40}$/;
 const PLUGIN_ITEM = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
+const ECHO_SETTINGS_SECTION = /^([a-z][a-z0-9-]{0,40}):([a-z0-9][a-z0-9_.-]{0,63})$/;
 
 /** Opens a plugin's page: `#/p/<id>/<activity>[/<route>]`. */
 async function routePlugin(id, activity, rest = '') {
@@ -723,22 +815,40 @@ async function routePlugin(id, activity, rest = '') {
   await savePendingNote();
   state.route = 'plugin';
   state.pluginPage = { id, activity, route: rest };
+  state.pluginBoard = null;
   state.pluginPath = null;
   history.replaceState(null, '', `#/p/${id}/${activity}${rest ? `/${rest}` : ''}`);
   await render();
 }
 
-/** Opens a Connect hash: one of the app's routes, Settings → Plugins or a plugin's section, or a
- *  plugin's page. Anything else opens Today. */
+/** Opens a plugin's dashboard: `#/boards/<id>/<dashboard>`. */
+async function routeBoard(id, dashboardId) {
+  if (!PLUGIN_ID.test(id) || !PLUGIN_ITEM.test(dashboardId)) return route('today');
+  await savePendingNote();
+  state.route = 'boards';
+  state.pluginBoard = { id, dashboard: dashboardId };
+  state.pluginPage = null;
+  state.pluginPath = null;
+  history.replaceState(null, '', `#/boards/${id}/${dashboardId}`);
+  await boardUi.open(id, dashboardId);
+}
+
+/** Opens a Connect hash: one of the app's routes, Settings → Plugins or a plugin's section, a
+ *  plugin's dashboard, or a plugin's page. Anything else opens Today. */
 function goHash(hash) {
   const [head, a, b, ...rest] = String(hash || '').replace(/^#\/?/, '').split('/');
   if (head === 'p') return routePlugin(a || '', b || '', rest.join('/'));
+  if (head === 'boards') return routeBoard(a || '', b || '');
   if (head === 'settings' && a === 'plugins') {
     const id = b && PLUGIN_ID.test(decodeURIComponent(b)) ? decodeURIComponent(b) : null;
     const section = id && rest[0] && PLUGIN_ITEM.test(decodeURIComponent(rest[0])) ? decodeURIComponent(rest[0]) : null;
     return route('settings', 'plugins', id ? { id, section } : null);
   }
-  if (head === 'settings') return route('settings', a);
+  if (head === 'settings') {
+    const m = ECHO_SETTINGS_SECTION.exec(a || '');
+    if (m) return route('settings', 'plugins', { id: m[1], section: m[2] });
+    return route('settings', a);
+  }
   if (head === 'meetings') {
     const target = parseHash(`#/${[head, a, b].filter(x => x !== undefined).join('/')}`);
     if (target.meetingId) return meetingsUi.open(target.meetingId, target.tab);
@@ -757,10 +867,60 @@ const pluginsUi = createPluginsController({
     pluginHost?.sync(list);
     meetingsUi?.forgetKnowledge();
     meetingsSettingsUi?.forgetKnowledge();
+    if (state.route === 'boards' && state.pluginBoard) {
+      boardUi.open(state.pluginBoard.id, state.pluginBoard.dashboard).catch(fail);
+    }
   },
   navigate: path => route('settings', 'plugins', path),
   settingSaved: (id, key) => pluginHost?.settingSaved(id, key),
+  setUpFeature: feature => { if (feature === 'recording') recordingUi?.setUp().catch(fail); },
+  // Meeting Recorder removed: the next install sets recording up again, and the speech models
+  // go when the person ticked it.
+  featureRemoved: async (feature, { removeModels }) => {
+    if (feature === 'recording') await recordingUi?.featureRemoved({ removeModels });
+  },
+  speechModelsSize: () => recordingUi?.modelsSize() || '',
 });
+
+const boardUi = createPluginBoardController({
+  getInstalled: () => state.installedPlugins,
+  getThreadProfiles: () => pluginHost?.threadProfiles() || [],
+  request: (op, data) => invoke('plugins_request', data === undefined ? { op } : { op, data }),
+  callPlugin: (id, command, args) => invoke('plugin_call', { id, command, args }),
+  drawWidget: async (id, widget, data, size) => {
+    if (!pluginHost) return undefined;
+    const html = await pluginHost.draw(id, widget, data, size || 'M');
+    return textOfHtml(html, text => new DOMParser().parseFromString(text, 'text/html'));
+  },
+  canDrawWidget: (id, widget) => !!pluginHost?.status(id)?.widgets?.includes(widget),
+  render: () => { if (ready && !modalOpen()) return render(); return undefined; },
+  openModal,
+  toast,
+});
+
+/** Renders the currently open `#/boards/<id>/<dashboard>` page. */
+function pluginBoardHtml(s) {
+  const b = state.pluginBoard || { id: '', dashboard: '' };
+  return renderPluginBoard({
+    installed: state.installedPlugins,
+    pluginsKnown: state.pluginsKnown,
+    pluginId: b.id,
+    dashboardId: b.dashboard,
+    scopes: boardUi.state.scopes,
+    activeScope: boardUi.state.activeScope,
+    answers: boardUi.state.answers,
+    loading: boardUi.state.loading,
+    refreshing: boardUi.state.refreshing,
+    error: boardUi.state.error,
+    paramOverrides: boardUi.state.paramOverrides,
+    widgetUi: boardUi.state.widgetUi,
+    scopePanelOpen: boardUi.state.scopePanelOpen,
+    profilePluginId: boardUi.state.profilePluginId,
+    threadProfiles: pluginHost?.threadProfiles() || [],
+    drawn: { ...state.widgetText, ...boardUi.state.drawn },
+    zone: s?.settings?.timeZone,
+  });
+}
 
 /** What the views need of the plugins: Settings' tab state and Today's widget catalog. */
 function pluginContext() {
@@ -771,6 +931,7 @@ function pluginContext() {
     sections: pluginHost?.sections() || [],
     catalog: pluginWidgetCatalog(state.installedPlugins),
     drawn: state.widgetText,
+    widgetUi: state.todayWidgetUi,
     routeOf: internalRoute,
   };
 }
@@ -787,13 +948,15 @@ function pluginPageHtml() {
   return `<div class="ws-plugin-missing"><div class="ws-empty"><span class="ws-empty-icon">${icon('puzzle')}</span><strong>This page isn’t available</strong><p>${e(why)}</p><div class="ws-actions">${button('Settings → Plugins', { action: 'settings-tab', variant: 'primary', attrs: { 'data-tab': 'plugins' } })}</div></div></div>`;
 }
 
-/** Shows the plugin frame the current route needs (a page, a section, a card), or none. */
+/** Shows the plugin frame the current route needs (a page, a section, a card, a scope profile), or none. */
 function showPluginView() {
   if (!pluginHost) return;
   const path = state.pluginPath;
   const p = state.pluginPage;
   const onPluginsTab = state.route === 'settings' && state.settingsTab === 'plugins';
+  const profileTarget = state.route === 'boards' ? boardUi.activeThreadProfileTarget(pluginHost.threadProfiles()) : null;
   if (state.route === 'plugin' && p) pluginHost.show({ id: p.id, view: 'activity', activity: p.activity, route: p.route });
+  else if (profileTarget) pluginHost.show(profileTarget);
   else if (onPluginsTab && path?.section) pluginHost.show({ id: path.id, view: 'section', section: path.section });
   else if (onPluginsTab && path?.id && pluginHost.status(path.id)?.card) pluginHost.show({ id: path.id, view: 'card' });
   else pluginHost.show(null);
@@ -924,6 +1087,17 @@ async function pluginAction(action, el) {
   const id = el.dataset.pluginId;
   switch (action) {
     case 'plugin-page': return routePlugin(id, el.dataset.activity);
+    case 'plugin-board': return routeBoard(id, el.dataset.dashboard);
+    case 'plugin-open-link': {
+      const url = openableUrl(el.dataset.url || '');
+      if (!url) {
+        toast('Connect opens only https:// and obsidian:// links.', 'warning');
+        return undefined;
+      }
+      const name = (state.installedPlugins || []).find(p => p.id === id)?.name || id || 'Plugin';
+      confirmPluginLink(url, name, id);
+      return undefined;
+    }
     case 'plugin-go': return goHash(el.dataset.go);
     case 'plugin-palette': return pluginHost?.runPalette(id, Number(el.dataset.index));
     case 'plugin-call-menu':
@@ -941,6 +1115,7 @@ async function pluginAction(action, el) {
       try { args = JSON.parse(el.dataset.args || 'null'); } catch { /* none */ }
       await invoke('plugin_call', { id, command: el.dataset.command, args });
       toast('Done.', 'success');
+      if (state.route === 'boards') await boardUi.reload();
       return store.refresh();
     }
     default:
@@ -952,6 +1127,13 @@ async function pluginAction(action, el) {
 // ---------------------------------------------------------------- Claude (AI)
 
 let aiLoads = 0;
+const repliesTabOpen = () => state.route === 'settings' && state.settingsTab === 'replies';
+const voiceUi = store && createVoiceController({
+  state: state.voice,
+  query: (op, data) => store.query(op, data),
+  mutate: (op, data) => store.mutate(op, data),
+  render: async () => { if (!modalOpen()) await render(); },
+});
 const aiTabOpen = () => state.route === 'settings' && state.settingsTab === 'ai';
 
 /** Detects the Claude profiles and reads this month's usage; the page shows a spinner on first load. */
@@ -1107,10 +1289,32 @@ function renderAround(container, next, keep) {
 // ---------------------------------------------------------------- reply drafts (DESIGN 6.4)
 
 const draftUi = key => (state.drafts[key] ||= {});
+const claudeTextOf = key => claudeText(latestDraft(snap(), key), state.drafts[key]);
 const rememberedOptions = channel => readOptions(localPref(optionsKey(channel), null), channel);
+const syncDraftOptions = () => { state.draftOptions = { mail: rememberedOptions('mail'), chat: rememberedOptions('chat') }; };
+syncDraftOptions();
 
 /** Whether a draft would use the Reply skill (spec 5.2); null when the status could not be read. */
-const replySkillStatus = () => store.query('skill_pack_status', {}).then(replySkillReady, () => null);
+const replySkillStatus = async () => {
+  if (!state.voice.layers) await store.query('voice_layers', {}).then(a => { if (Array.isArray(a?.layers)) state.voice.layers = a.layers; }, () => {});
+  return anyVoiceLayerOn(state.voice.layers);
+};
+/** Writes the reader's message frames (mail-frame.js). A frame that could not be written shows
+ *  its message's text from then on; true when one could not, so the page is drawn again. */
+function drawMailFrames() {
+  const failed = fillMailFrames(root, key => frameHtml(state.messageTexts, key));
+  for (const key of failed) if (state.messageTexts[key]) state.messageTexts[key].htmlFailed = true;
+  return failed.length > 0;
+}
+/** How many of the Inbox tab's first rows have their full text read before they are opened. */
+const READ_AHEAD = 15;
+/** Draws again for an answer the reader shows; one read ahead for the list waits until opened. */
+const showsText = key => {
+  const s = snap();
+  const reading = s && inboxMessage(s);
+  return !!reading && readerThread(s, reading).some(m => textKey(m) === key);
+};
+const messageTexts = createMessageTexts({ texts: state.messageTexts, query: (op, data) => store.query(op, data), render: key => { if (showsText(key)) render().catch(fail); } });
 const inboxMessage = s => (state.route === 'inbox' && state.selectedMessage ? s.records.find(r => r.kind === 'message' && r.id === state.selectedMessage) : null);
 
 /** What re-renders the open reply box even while the user types in it: its draft job and draft. */
@@ -1157,10 +1361,12 @@ function rememberDraftBaseline(s) {
 }
 
 /** Queues a draft; the first draft without a chosen Claude opens the chooser, then retries once. */
-async function startDraft(m, options, instructions = '') {
+async function startDraft(m, options, instructions = '', revise = null) {
   if (!m) throw new Error('This conversation is no longer available. Refresh and try again.');
+  // A fresh draft is not a revision: its result offers no Undo revision.
+  if (!revise) draftUi(draftKeyOf(m)).revising = null;
   try {
-    await withClaudeChoice(() => mutate('ai_draft', draftRequest(m, options, instructions)));
+    await withClaudeChoice(() => mutate('ai_draft', draftRequest(m, options, instructions, revise)));
   } catch (err) {
     // Closing the chooser is an answer, not an error.
     if (err?.code === 'needs_choice' || err?.class === 'needs_choice') return;
@@ -1203,7 +1409,7 @@ function syncReplyBox(field) {
   const form = field.closest('form');
   const checks = form?.querySelector('[data-draft-checks]');
   if (!checks || !store?.get()) return;
-  checks.innerHTML = draftChecks(field.value, latestDraft(snap(), form.dataset.key)?.data.text);
+  checks.innerHTML = draftChecks(field.value, claudeTextOf(form.dataset.key));
   checks.closest('.ws-draft-todo').hidden = !checks.innerHTML.trim() && !form.querySelector('.ws-draft-questions');
 }
 
@@ -1215,13 +1421,17 @@ function placeDraftPopover() {
   const t = trigger.getBoundingClientRect();
   const margin = 12;
   const gap = 6;
-  const height = pop.offsetHeight;
+  // Its full height even while a cap from an earlier placement makes it scroll.
+  const height = Math.max(pop.offsetHeight, pop.scrollHeight + 2);
   const below = innerHeight - t.bottom - gap - margin;
   const above = t.top - gap - margin;
-  const top = below >= height || below >= above ? t.bottom + gap : t.top - gap - Math.min(height, above);
-  pop.style.top = `${Math.max(margin, Math.min(top, innerHeight - margin - Math.min(height, innerHeight - 2 * margin)))}px`;
+  // Where neither side fits it, the popover takes the roomier side and scrolls inside.
+  const under = below >= height || below >= above;
+  const room = Math.max(0, under ? below : above);
+  const top = under ? t.bottom + gap : t.top - gap - Math.min(height, room);
+  pop.style.top = `${Math.max(margin, top)}px`;
   pop.style.left = `${Math.max(margin, Math.min(t.right - pop.offsetWidth, innerWidth - margin - pop.offsetWidth))}px`;
-  pop.style.maxHeight = `${innerHeight - 2 * margin}px`;
+  pop.style.maxHeight = `${room}px`;
 }
 
 async function openDraftPopover(m) {
@@ -1366,7 +1576,7 @@ if (analyticsUi) attachAnalyticsTips(document);
 
 /** The Analytics page's charts, drawn at the width their boxes got. */
 function drawAnalyticsCharts() {
-  const charts = analyticsCharts(state.analytics, analyticsUi.viewData());
+  const charts = analyticsCharts(state.analytics, analyticsUi.viewData({ consume: false }));
   for (const box of root.querySelectorAll('.ws-an-chart[data-chart]')) {
     const draw = charts[box.dataset.chart];
     if (draw) box.innerHTML = draw(box.clientWidth);
@@ -1397,7 +1607,7 @@ function focusFirst(selectors, { scroll = false } = {}) {
 
 const tasksUi = store && createTasksController({
   state, snap, mutate, render, openModal, confirmModal, toast,
-  openMeeting: (id, tab, line) => openMeeting(id, tab, line),
+  openMeeting: (id, tab, line, src) => openMeeting(id, tab, line, src),
   openMessage: id => handle('open-message', { dataset: { id } }),
   focus: focusFirst,
   setPref: setLocalPref,
@@ -1544,7 +1754,10 @@ async function foldSidebarGroup(id) {
   const label = SIDEBAR_GROUPS.find(([g]) => g === id)?.[1];
   if (!label) return;
   const saved = sidebarFolded();
-  const plugins = new Set((pluginHost?.activities() || []).map(a => a.plugin)).size;
+  const plugins = new Set([
+    ...(pluginHost?.activities() || []).map(a => a.plugin),
+    ...pluginBoards(state.installedPlugins).map(b => b.plugin),
+  ]).size;
   const fold = !groupFolded(id, saved, plugins);
   setLocalPref(SIDEBAR_FOLDED_KEY, JSON.stringify({ ...saved, [id]: fold }));
   announce(`${label} ${fold ? 'folded' : 'unfolded'}`);
@@ -1687,9 +1900,12 @@ document.addEventListener('keydown', ev => {
 
 // A rail has no labels: a tooltip names the icon under the pointer (or the one focused by key).
 let tipEl = null;
+// The control the tooltip names.
+let tipFor = null;
 function hideTip() {
   tipEl?.remove();
   tipEl = null;
+  tipFor = null;
 }
 function showTip(target) {
   const inRail = target.closest('.ws-sidebar-rail, .ws-settings-rail') || (target.closest('.ws-sidebar') && matchMedia('(max-width:1050px)').matches);
@@ -1702,6 +1918,7 @@ function showTip(target) {
   tipEl.textContent = target.dataset.tip;
   tipEl.style.left = `${Math.round(box.right + 8)}px`;
   tipEl.style.top = `${Math.round(box.top + box.height / 2)}px`;
+  tipFor = target;
   document.body.append(tipEl);
 }
 document.addEventListener('pointerover', ev => {
@@ -1752,8 +1969,63 @@ const meetingsUi = store && createMeetingsController({
   canRender: () => ready && !modalOpen() && !editing() && !taskDrag,
   pluginCall: (command, args) => invoke('plugin_call', { id: 'obsidian', command, args }),
   openPlugin: (activity, rest = '') => routePlugin('obsidian', activity, rest),
+  // The live lines read for the meeting being recorded start the top bar's popover too.
+  onLive: payload => recordingUi?.live(payload),
   dock: dockFor('meetings'),
 });
+
+// ---------------------------------------------------------------- meeting recording
+
+const recordingPrefs = { get: key => localPref(key, ''), set: setLocalPref };
+/** Record's chooser: one at a time, the newest choice in it. */
+function askWhatToRecord(choose) {
+  document.querySelector('.rec-choose-modal')?.close();
+  const dialog = openModal({ title: CHOOSE_TITLE, body: chooseBody(choose, snap()?.settings?.timeZone), submit: null, size: 'sm' });
+  dialog.classList.add('rec-choose-modal');
+}
+const recordingUi = store && createRecordingController({
+  state, snap, mutate, query: (op, data) => store.query(op, data), render, toast, route,
+  openSettings: () => route('settings', 'meetings-recording'),
+  openMeeting: id => meetingsUi.open(id),
+  prefs: recordingPrefs,
+  patch: patchRecordingProgress,
+  ask: askWhatToRecord,
+});
+/** New live lines (`recording:live`): the popover's last three and the meeting's Transcript tab
+ *  change in place, without drawing the page again. */
+function liveHeard(payload) {
+  const lastThree = recordingUi?.live(payload);
+  const lines = meetingsUi?.liveHeard(payload);
+  const set = (el, html) => {
+    const stick = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    el.innerHTML = html;
+    if (stick) el.scrollTop = el.scrollHeight;
+  };
+  const view = recorderView({ snapshot: snap(), recording: state.recording });
+  if (lastThree && (view.kind === 'recording' || view.kind === 'problem')) {
+    const html = popLines(view);
+    for (const el of document.querySelectorAll('.rec-pop-lines')) set(el, html);
+  }
+  const rec = snap()?.recorder;
+  if (lines && rec?.state === 'recording' && rec.meetingId === payload.meetingId) {
+    // At the newest line it follows them; read up, the person's line stays where it is.
+    for (const el of document.querySelectorAll(`[data-live-lines="${CSS.escape(payload.meetingId)}"]`)) {
+      const at = liveBoxes.note(el);
+      el.innerHTML = liveRows(lines, rec.since, snap().settings?.timeZone, at === 'end' ? null : at.from);
+      holdAt(el, at);
+    }
+  }
+}
+// Back in the window (after allowing a permission in System Settings, say): read the status again.
+// (The recovery page and a restart have no snapshot: nothing to read.)
+window.addEventListener('focus', () => { if (store?.get() && recordingUi?.on()) refreshRecording(); });
+// The recording clock moves each second without redrawing the page.
+setInterval(() => {
+  const rec = store?.get()?.snapshot?.recorder;
+  if (rec?.state !== 'recording') return;
+  const text = clockOf(Date.now() / 1000 - rec.since);
+  for (const el of document.querySelectorAll('[data-rec-clock]')) if (el.textContent !== text) el.textContent = text;
+}, 1000);
 
 // ---------------------------------------------------------------- Settings › Meetings
 
@@ -1795,9 +2067,10 @@ function openMeetingFolder(folder) {
   return openMeeting(m.id).catch(fail);
 }
 
-/** Opens a meeting on the Meetings page (`#/meetings/<id>/<tab>`; `line`: a transcript line). */
-function openMeeting(id, tab = 'notes', line = null) {
-  return meetingsUi.open(id, tab, line);
+/** Opens a meeting on the Meetings page (`#/meetings/<id>/<tab>`; `line`: a transcript line in
+ *  transcript `src`: teams, recording or best). */
+function openMeeting(id, tab = 'notes', line = null, src = null) {
+  return meetingsUi.open(id, tab, line, src);
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -1812,7 +2085,7 @@ function commitmentDialog(source) {
       ${source?.data.text ? `<blockquote class="ws-quote">${e(source.data.text.slice(0, 400))}</blockquote>` : ''}`,
     submit: 'Add task',
     onSubmit: async f => {
-      await mutate('task_save', { text: f.get('text'), owner: f.get('owner'), due: f.get('due') || null, status: 'todo', sourceId: source?.id || null, sourceRevision: source?.revision || null, quote: source?.data.text ? String(source.data.text).slice(0, 2000) : null });
+      await saveTask({ mutate }, null, { text: f.get('text'), owner: f.get('owner'), due: f.get('due') || null, status: 'todo', sourceId: source?.id || null, sourceRevision: source?.revision || null, quote: source?.data.text ? String(source.data.text).slice(0, 2000) : null });
       toast('Task added to To do.', 'success', { label: 'Open', run: () => route('tasks') });
     },
   });
@@ -1960,6 +2233,25 @@ function scheduleDialog() {
   });
 }
 
+/** View → Lanes…: show, hide and order the Inbox lanes, saved on this computer. */
+function lanesDialog() {
+  openModal({
+    title: 'Inbox lanes',
+    subtitle: 'Choose which lanes show as tabs, and their order.',
+    body: lanesDialogBody(state.lanePrefs),
+    submit: 'Save',
+    footerExtra: button('Reset to default', { action: 'lanes-reset', variant: 'ghost' }),
+    onSubmit: async f => {
+      const shown = f.getAll('shown');
+      if (!shown.length) throw new Error('Keep at least one lane shown.');
+      state.lanePrefs = lanesFromForm(f.getAll('order'), shown, f.getAll('hideEmpty'));
+      setLocalPref('codemie.inbox.lanes', JSON.stringify(state.lanePrefs));
+      state.lane = effectiveLane(state.lanePrefs, state.lane);
+      return render();
+    },
+  });
+}
+
 function ruleDialog() {
   openModal({
     title: 'Add a critical rule',
@@ -2035,6 +2327,11 @@ function selectMessage(id) {
   const m = getRecord('message', id);
   state.selectedKey = m ? messageKey(m) : null;
   state.selectedMessage = id;
+  // Opening a Critical message (a click or the arrow keys, never the automatic first row) is the
+  // sign it was seen: it acknowledges the incident and cancels its repeat reminder.
+  for (const x of m ? rowMessages(id) : []) {
+    if (x.data.lane === 'critical' && !x.data.acknowledgedAt) store.mutate('inbox_decision', { id: x.id, action: 'acknowledge' }).catch(fail);
+  }
   return render().then(() => root.querySelector('.ws-inbox-row.ws-selected')?.scrollIntoView({ block: 'nearest' }));
 }
 
@@ -2052,6 +2349,11 @@ async function handle(action, el, ev) {
     return tasksUi.openDrawer(el.dataset.id);
   }
   if (action.startsWith('meetings-settings-')) return meetingsSettingsUi.handle(action, el);
+  if (action.startsWith('rec-')) {
+    // A menu's button closes its menu; the popover's mute switch leaves it open.
+    if (el.tagName === 'BUTTON') el.closest?.('details[open]')?.removeAttribute('open');
+    return recordingUi?.handle(action, el);
+  }
   if (action.startsWith('meeting-') || action.startsWith('doc-')) {
     // From the calendar's event card, a step that opens a dialog or the page closes the card first.
     const card = el.closest?.('.ws-event-modal');
@@ -2062,6 +2364,19 @@ async function handle(action, el, ev) {
     return undefined;
   }
   if (action.startsWith('task')) return tasksUi.handle(action, el);
+  if (action.startsWith('board-')) return boardUi.handle(action, el);
+  if (action === 'pw-row-toggle' || action === 'pw-more') {
+    const wk = el.dataset.widgetKey || '';
+    if (wk.startsWith('board:')) return boardUi.handle(action, el);
+    if (!state.todayWidgetUi[wk]) state.todayWidgetUi[wk] = { expandedRows: new Set(), showAll: false };
+    if (action === 'pw-more') state.todayWidgetUi[wk].showAll = !state.todayWidgetUi[wk].showAll;
+    else if (el.dataset.rowId) {
+      const set = state.todayWidgetUi[wk].expandedRows;
+      if (set.has(el.dataset.rowId)) set.delete(el.dataset.rowId);
+      else set.add(el.dataset.rowId);
+    }
+    return render();
+  }
   if (action.startsWith('plugin') || action.startsWith('market-')) return pluginAction(action, el);
   if (action.startsWith('cm-') && await codemie.handle(action, el)) return undefined;
   const id = el.dataset.id;
@@ -2090,6 +2405,8 @@ async function handle(action, el, ev) {
       meetingsSettingsUi?.leaveEditor(el.dataset.tab);
       return route('settings', el.dataset.tab);
     case 'setup-tools': return route('settings', 'cm-overview');
+    case 'voice-toggle': return voiceUi.toggle(Number(el.dataset.index), el.checked);
+    case 'voice-use-for': return voiceUi.useFor(Number(el.dataset.index), el.value);
     case 'ai-refresh': return loadAi();
     case 'ai-test': return testAiProfile(el.dataset.profile);
     case 'ai-test-model': state.ai.testModels[el.dataset.profile] = el.value; return;
@@ -2143,6 +2460,11 @@ async function handle(action, el, ev) {
       }
       return mutate('settings_update', { capabilities: c.enabled.filter(x => x !== cap) });
     }
+    case 'send-enable': {
+      const cap = el.dataset.cap;
+      const what = cap === 'chat_send' ? 'Reply in Teams' : 'Reply in Outlook';
+      return confirmModal({ title: `Turn on ${what}?`, text: 'Microsoft will open in your browser and ask you to approve sending once. Connect still shows every reply for review before it is sent. You can turn it off in Settings → Microsoft 365.', confirm: 'Continue to Microsoft', onConfirm: () => connectMicrosoft(cap) });
+    }
     case 'sync': await mutate('sync_request'); return;
     case 'sync-days': return mutate('settings_update', { syncDays: Number(el.value) });
     case 'sync-every': return mutate('settings_update', { syncEveryMin: Number(el.value) });
@@ -2152,6 +2474,13 @@ async function handle(action, el, ev) {
     case 'theme-toggle': return mutate('settings_update', { theme: document.documentElement.classList.contains('dark') ? 'light' : 'dark' });
     case 'terminal-toggle': return terminalDock?.toggle();
     case 'setting-toggle': return mutate('settings_update', { [el.dataset.key]: el.checked }).catch(err => { el.checked = !el.checked; throw err; });
+    case 'menu-bar-toggle': {
+      if (el.dataset.key === 'show') return mutate('settings_update', { menuBar: { show: el.checked } }).catch(err => { el.checked = !el.checked; throw err; });
+      const id = el.dataset.source;
+      const off = (snap()?.settings?.menuBar?.off || []).filter(x => x !== id);
+      if (!el.checked) off.push(id);
+      return mutate('settings_update', { menuBar: { off } }).catch(err => { el.checked = !el.checked; throw err; });
+    }
     case 'zone-detect': await mutate('settings_update', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' }); return toast('Time zone updated.', 'success');
     case 'focus': {
       const minutes = Number(el.dataset.minutes || 0);
@@ -2200,8 +2529,31 @@ async function handle(action, el, ev) {
 
     // Inbox
     case 'lane': state.lane = el.dataset.lane; state.selectedMessage = null; return render();
+    case 'lanes-reset': {
+      const list = el.closest('form').querySelector('.ws-lanes-edit');
+      list.outerHTML = lanesDialogBody(null).replace(/^[^]*?(?=<ol)/, '');
+      return undefined;
+    }
+    case 'inbox-lanes': el.closest('details')?.removeAttribute('open'); return lanesDialog();
+    // In the Lanes dialog: move a row up or down, then keep the ends' arrows disabled.
+    case 'lanes-move': {
+      const li = el.closest('li');
+      const to = Number(el.dataset.dir) < 0 ? li.previousElementSibling : li.nextElementSibling?.nextElementSibling;
+      li.parentElement.insertBefore(li, to || null);
+      const rows = [...li.parentElement.children];
+      rows.forEach((row, i) => {
+        row.querySelector('[data-dir="-1"]').disabled = i === 0;
+        row.querySelector('[data-dir="1"]').disabled = i === rows.length - 1;
+      });
+      el.focus();
+      return undefined;
+    }
+    // Instant, not smooth: every click re-renders right after, keeping the strip where it is then.
+    case 'lanes-scroll': { const strip = el.parentElement.querySelector('.ws-lanes'); strip.scrollLeft += Number(el.dataset.dir) * strip.clientWidth * 0.7; syncLaneEdges(); return undefined; }
     case 'channel': state.channel = el.dataset.channel; state.selectedMessage = null; return render();
     case 'select-message': return selectMessage(id);
+    // A row's Done: that row's thread only, without selecting, opening or acknowledging another.
+    case 'message-done': return markDone({ mutate, toast }, [id]);
     case 'open-message': {
       const m = getRecord('message', id);
       if (m) {
@@ -2218,9 +2570,19 @@ async function handle(action, el, ev) {
     case 'show-snoozed': state.showSnoozed = el.checked; return render();
     case 'message-archive': {
       const m = getRecord('message', id);
-      const restore = m?.data.lifecycle === 'archived';
-      await decideRow(id, { action: restore ? 'restore' : 'archive' });
-      return toast(restore ? 'Moved back to the Inbox.' : 'Marked done.', 'success');
+      // Native marks the message's whole thread done (or back), so one request covers the row.
+      if (m?.data.lifecycle !== 'archived') return markDone({ mutate, toast }, [id]);
+      try {
+        await store.mutate('inbox_decision', { id, action: 'restore' });
+      } finally {
+        if (!modalOpen()) await render();
+      }
+      return toast('Moved back to the Inbox.', 'success');
+    }
+    // Every message the tab shows, archived in one write; Undo restores exactly what changed.
+    case 'inbox-mark-all': {
+      el.closest('details')?.removeAttribute('open');
+      return markDone({ mutate, toast }, markAllIds(snap(), state));
     }
     case 'message-snooze': {
       const until = snoozeUntil(el.dataset.preset);
@@ -2237,16 +2599,21 @@ async function handle(action, el, ev) {
     case 'inbox-reply-all':
       state.replyAllChoice = { id, all: el.value === 'all' };
       return undefined;
+    // The reader's Move to ▾ menu. Moving a Critical message out is itself the sign it was seen,
+    // so it acknowledges the incident (stops its pending reminder) with no extra step.
     case 'message-lane': {
-      const m = getRecord('message', id);
-      const lane = el.value;
-      const run = () => decideRow(id, { action: 'lane', lane }, x => (x.data.lane === 'critical' && lane !== 'critical' ? { acknowledge: true } : {}));
-      if (m?.data.lane === 'critical' && lane !== 'critical') {
-        el.value = m.data.lane;
-        return confirmModal({ title: 'Acknowledge and move?', text: 'Acknowledging stops this incident’s pending reminders. The move applies to Connect.', confirm: 'Acknowledge and move', onConfirm: run });
-      }
-      await run();
+      el.closest('details')?.removeAttribute('open');
+      const lane = el.dataset.lane || el.value;
+      if (getRecord('message', id)?.data.lane === lane) return undefined;
+      await decideRow(id, { action: 'lane', lane }, x => (x.data.lane === 'critical' && lane !== 'critical' ? { acknowledge: true } : {}));
       return toast(`Moved to ${LANES.find(([k]) => k === lane)?.[1] || lane}.`, 'success');
+    }
+    case 'message-copy-link': {
+      el.closest('details')?.removeAttribute('open');
+      const url = getRecord('message', id)?.data.url;
+      if (!url) return toast('This message has no link to copy.', 'info');
+      await navigator.clipboard.writeText(url);
+      return toast('Link copied.', 'success');
     }
     case 'message-ack': await decideRow(id, { action: 'acknowledge' }); return;
     case 'commitment': return commitmentDialog(id ? getRecord('message', id) : null);
@@ -2283,14 +2650,47 @@ async function handle(action, el, ev) {
       return;
     }
     case 'ai-draft-free-times': if (state.draftPopover) state.draftPopover.options = { ...state.draftPopover.options, includeFreeTimes: el.checked }; return;
-    case 'ai-draft-skill': if (state.draftPopover) state.draftPopover.options = { ...state.draftPopover.options, useSkill: el.checked }; return;
+    case 'ai-draft-voice': if (state.draftPopover) state.draftPopover.options = { ...state.draftPopover.options, useVoice: el.checked }; return;
     case 'ai-draft-cancel': return closeDraftPopover();
+    // The main half of Draft with AI: draft now with the remembered options.
+    case 'ai-draft-now': {
+      const m = getRecord('message', id);
+      if (state.draftPopover) await closeDraftPopover(false);
+      await startDraft(m, withSkillOption(rememberedOptions(m?.data.channel), await replySkillStatus()));
+      document.getElementById('reply-body')?.focus({ preventScroll: true });
+      return;
+    }
+    case 'ai-draft-more': {
+      if (!state.draftPopover) return;
+      state.draftPopover.more = !state.draftPopover.more;
+      return render();
+    }
+    // Revise the draft in the box: what the field (or a quick chip) says should change.
+    case 'ai-draft-revise': {
+      const m = getRecord('message', id);
+      const key = draftKeyOf(m);
+      const field = document.getElementById('reply-body');
+      const input = document.getElementById('draft-revise');
+      const change = (el.dataset.change || input?.value || '').trim();
+      if (!change) { input?.focus(); return; }
+      const text = field?.value ?? '';
+      if (!text.trim()) return toast('There is no draft to revise yet.', 'info');
+      const ui = draftUi(key);
+      // The box as it is now is where the revision starts; its result replaces it and offers Undo.
+      ui.revising = text;
+      ui.baseline = text;
+      if (!el.dataset.change) ui.reviseText = '';
+      if (text !== savedReply(s, m)?.data.text) await saveReply(m, text);
+      const options = latestDraft(s, key)?.data.options || rememberedOptions(m.data.channel);
+      return startDraft(m, options, '', { text, change });
+    }
     case 'ai-draft': {
       const pop = state.draftPopover;
       if (!pop) return;
       const m = getRecord('message', pop.id);
       // A skill choice made earlier is kept while the box is not shown.
       setLocalPref(optionsKey(m?.data.channel), JSON.stringify({ ...rememberedOptions(m?.data.channel), ...pop.options }));
+      syncDraftOptions();
       closeDraftPopover(false);
       await startDraft(m, pop.options, pop.instructions);
       document.getElementById('reply-body')?.focus({ preventScroll: true });
@@ -2304,11 +2704,6 @@ async function handle(action, el, ev) {
         if (err?.code !== 'conflict') throw err;
       }
       return;
-    case 'ai-draft-regenerate': {
-      const m = getRecord('message', id);
-      const options = latestDraft(s, draftKeyOf(m))?.data.options || rememberedOptions(m.data.channel);
-      return startDraft(m, options, options.instructions);
-    }
     case 'ai-draft-retry': case 'ai-draft-choose': {
       const request = s.jobs.find(j => j.id === id)?.payload?.request || {};
       if (action === 'ai-draft-choose' && !(await ensureClaudeChoice())) return;
@@ -2323,12 +2718,11 @@ async function handle(action, el, ev) {
       dismissDraftError(id);
       return startSummary(getRecord('message', job?.payload?.request?.sourceId) || getRecord('message', state.selectedMessage));
     }
+    // The reader's Summary ▴/▾ button shows or hides the summary panel under the row.
     case 'summary-toggle': {
       const ui = (state.summaryUi[el.dataset.key] ||= {});
       ui.collapsed = !ui.collapsed;
-      el.setAttribute('aria-expanded', String(!ui.collapsed));
-      document.getElementById('summary-body')?.toggleAttribute('hidden', ui.collapsed);
-      return;
+      return render();
     }
     case 'summary-ask-commit': {
       const key = el.dataset.key;
@@ -2339,7 +2733,7 @@ async function handle(action, el, ev) {
       if (getRecord('commitment', id) || asksSaving.has(id)) return;
       asksSaving.add(id);
       try {
-        await mutate('task_save', askCommitment(key, ask));
+        await saveTask({ mutate }, null, askCommitment(key, ask));
       } finally {
         asksSaving.delete(id);
       }
@@ -2364,13 +2758,22 @@ async function handle(action, el, ev) {
       ui.contextOpen = !ui.contextOpen;
       el.setAttribute('aria-expanded', String(ui.contextOpen));
       document.getElementById('draft-context')?.toggleAttribute('hidden', !ui.contextOpen);
+      document.getElementById('draft-voice-context')?.toggleAttribute('hidden', !ui.contextOpen);
+      return;
+    }
+    case 'ai-draft-original': {
+      const ui = draftUi(el.dataset.key);
+      ui.showOriginal = !ui.showOriginal;
+      el.setAttribute('aria-expanded', String(ui.showOriginal));
+      el.querySelector('span')?.replaceChildren(ui.showOriginal ? 'Hide original' : 'Show original');
+      document.getElementById('draft-original')?.toggleAttribute('hidden', !ui.showOriginal);
       return;
     }
     case 'ai-draft-choice': case 'ai-draft-gap': {
       const field = document.getElementById('reply-body');
       if (!field) return;
       const index = Number(el.dataset.index);
-      const aiText = latestDraft(s, field.closest('form').dataset.key)?.data.text;
+      const aiText = claudeTextOf(field.closest('form').dataset.key);
       if (action === 'ai-draft-gap') {
         const gap = draftGaps(field.value, aiText)[index];
         field.focus();
@@ -2389,7 +2792,7 @@ async function handle(action, el, ev) {
       const m = getRecord('message', id);
       const text = document.getElementById('reply-body')?.value || '';
       if (!text.trim()) throw new Error('Write a reply first.');
-      const open = unfinishedParts(text, latestDraft(s, draftKeyOf(m))?.data.text);
+      const open = unfinishedParts(text, claudeTextOf(draftKeyOf(m)));
       if (open.length) return confirmUnfinished(open, { submit: 'Copy anyway', then: () => copyReply(m, text) });
       return copyReply(m, text);
     }
@@ -2401,7 +2804,7 @@ async function handle(action, el, ev) {
 
     // Commitments & notes
     // Today's checkbox: done, or back to To do.
-    case 'commitment-toggle': return mutate('task_save', { id, status: el.checked ? 'done' : 'todo' });
+    case 'commitment-toggle': return saveTask({ mutate }, tasksOf(snap()).find(r => r.id === id), { id, status: el.checked ? 'done' : 'todo' });
     case 'local-delete': return mutate('local_delete', { kind: el.dataset.kind, id });
 
     // Rules, schedules, jobs, notifications, data
@@ -2433,7 +2836,7 @@ async function submitForm(form) {
     case 'commitment-add': {
       const text = String(f.get('text') || '').trim();
       if (!text) return form.querySelector('[name=text]').focus();
-      await mutate('task_save', { text, owner: 'You', due: f.get('due') || null, status: 'todo' });
+      await saveTask({ mutate }, null, { text, owner: 'You', due: f.get('due') || null, status: 'todo' });
       root.querySelector('[data-form=commitment-add] [name=text]')?.focus();
       return;
     }
@@ -2445,6 +2848,7 @@ async function submitForm(form) {
     case 'plugin-addresses': case 'plugin-setting': return pluginsUi.submit(form, f);
     case 'time-zone': await mutate('settings_update', { timeZone: String(f.get('timeZone')).trim() }); return toast('Time zone saved.', 'success');
     case 'quiet-hours': await mutate('settings_update', { quietStart: f.get('quietStart'), quietEnd: f.get('quietEnd') }); return toast('Quiet hours saved.', 'success');
+    case 'mail-signature': await mutate('settings_update', { mailSignature: String(f.get('mailSignature') || '') }); return toast('Signature saved.', 'success');
     case 'registration':
       return confirmModal({ title: 'Change application registration?', text: 'You will need to sign in to Microsoft again.', confirm: 'Save and sign out', onConfirm: () => mutate('settings_update', { clientId: String(f.get('clientId')).trim(), tenant: String(f.get('tenant')).trim() }) });
     case 'reply': {
@@ -2454,7 +2858,7 @@ async function submitForm(form) {
       if (replyInFlight.has(key)) return undefined;
       if ([...sending.values()].some(w => w.sourceId === id)) return toast('Your reply is on its way.', 'info');
       const body = String(f.get('body') || '');
-      const open = unfinishedParts(body, latestDraft(snap(), key)?.data.text);
+      const open = unfinishedParts(body, claudeTextOf(key));
       if (open.length) return confirmUnfinished(open, { submit: 'Review anyway', then: () => prepareReply(id, body) });
       replyInFlight.add(key);
       try {
@@ -2536,7 +2940,7 @@ document.addEventListener('change', async ev => {
   const inApp = !!el.closest?.('#workspace-app');
   try {
     if (el.closest?.('#workspace-app,.ws-modal,#cm-sheet-host') && await codemie.change(el)) return;
-    if (el.matches('[data-action]') && (el.type === 'checkbox' || el.tagName === 'SELECT') && el.closest('#workspace-app,.ws-modal')) {
+    if (el.matches('[data-action]') && (el.type === 'checkbox' || el.tagName === 'SELECT') && (el.closest('#workspace-app,.ws-modal') || (el.dataset.action.startsWith('rec-') && el.closest('#cm-sheet-host')))) {
       await handle(el.dataset.action, el);
     } else if (el.dataset?.change && inApp) {
       // Fields that save when they change (the task drawer's title, due date and notes).
@@ -2549,6 +2953,31 @@ document.addEventListener('change', async ev => {
     await render();
   }
 });
+
+// Settings → Replies: drag a voice row to reorder it (the bottom rows stay put).
+{
+  let from = null;
+  const rowOf = ev => ev.target.closest?.('.ws-voice-row');
+  document.addEventListener('dragstart', ev => {
+    const row = rowOf(ev);
+    if (!row?.draggable) return;
+    from = Number(row.dataset.index);
+    ev.dataTransfer.effectAllowed = 'move';
+    ev.dataTransfer.setData('text/plain', String(from));
+  });
+  document.addEventListener('dragover', ev => {
+    if (from !== null && rowOf(ev)) ev.preventDefault();
+  });
+  document.addEventListener('drop', ev => {
+    const row = rowOf(ev);
+    if (from === null || !row) return;
+    ev.preventDefault();
+    const [a, b] = [from, Number(row.dataset.index)];
+    from = null;
+    voiceUi.move(a, b).catch(fail);
+  });
+  document.addEventListener('dragend', () => { from = null; });
+}
 
 document.addEventListener('submit', async ev => {
   const form = ev.target.closest('form[data-form]');
@@ -2649,6 +3078,10 @@ document.addEventListener('input', ev => {
     const count = ev.target.closest('form')?.querySelector('[data-auto-count]');
     if (count) count.textContent = `${ev.target.value.length.toLocaleString('en-US')} / 4,000`;
   }
+  if (ev.target.id === 'draft-revise') {
+    const key = ev.target.closest('form')?.dataset.key;
+    if (key) draftUi(key).reviseText = ev.target.value;
+  }
   if (ev.target.id === 'draft-instructions' && state.draftPopover) {
     state.draftPopover.instructions = ev.target.value;
     const count = document.querySelector('[data-draft-count]');
@@ -2706,7 +3139,55 @@ window.addEventListener('blur', released);
 document.addEventListener('dragstart', released, true);
 window.addEventListener('resize', placeDraftPopover);
 window.addEventListener('resize', measureToday);
+window.addEventListener('resize', () => refitMailFrames(root));
 document.addEventListener('scroll', placeDraftPopover, true);
+// A long transcript draws the chunks the person scrolls to, once a frame.
+let transcriptFrame = 0;
+const followTranscripts = () => {
+  if (transcriptFrame || !root.querySelector('.ws-mtg-lines-win')) return;
+  transcriptFrame = requestAnimationFrame(() => {
+    transcriptFrame = 0;
+    transcripts.scrolled(root);
+  });
+};
+document.addEventListener('scroll', followTranscripts, true);
+window.addEventListener('resize', followTranscripts);
+// Tab into a long transcript's last drawn button: the next chunk is drawn, so Tab goes on there.
+document.addEventListener('focusin', ev => transcripts.focused(ev.target));
+// Enter in "What should change?" revises the draft, as its Revise button does.
+document.addEventListener('keydown', ev => {
+  if (ev.key !== 'Enter' || ev.isComposing || ev.target?.id !== 'draft-revise') return;
+  ev.preventDefault();
+  ev.target.closest('.ws-draft-revise')?.querySelector('.ws-draft-revise-row [data-action="ai-draft-revise"]')?.click();
+});
+
+/** The Inbox lane strip: marks which side has hidden lanes (for the fade and the ‹ › buttons) and,
+ *  after a render that changed the lane, brings the selected lane into view. */
+let revealedLane = null;
+function syncLaneEdges(reveal = false) {
+  const strip = root.querySelector('.ws-lanes-strip');
+  const lanes = strip?.querySelector('.ws-lanes');
+  if (!lanes) return;
+  // Only when the lane changed (or the strip first shows): the user's own scrolling is left alone.
+  if (reveal && revealedLane !== state.lane) {
+    revealedLane = state.lane;
+    const on = lanes.querySelector('[aria-selected=true]');
+    if (on && (on.offsetLeft < lanes.scrollLeft || on.offsetLeft + on.offsetWidth > lanes.scrollLeft + lanes.clientWidth)) {
+      lanes.scrollLeft = on.offsetLeft - (lanes.clientWidth - on.offsetWidth) / 2;
+    }
+  }
+  strip.classList.toggle('ws-more-left', lanes.scrollLeft > 2);
+  strip.classList.toggle('ws-more-right', lanes.scrollLeft + lanes.clientWidth < lanes.scrollWidth - 2);
+}
+document.addEventListener('scroll', ev => { if (ev.target?.matches?.('.ws-inbox-head .ws-lanes')) syncLaneEdges(); }, true);
+window.addEventListener('resize', () => syncLaneEdges());
+// A mouse wheel turns vertically: over the lane strip it scrolls the strip sideways instead.
+document.addEventListener('wheel', ev => {
+  const lanes = ev.target.closest?.('.ws-inbox-head .ws-lanes');
+  if (!lanes || lanes.scrollWidth <= lanes.clientWidth || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+  ev.preventDefault();
+  lanes.scrollLeft += ev.deltaY;
+}, { passive: false });
 
 // ⋯ and the other ws-menu menus: one open at a time; a click anywhere else closes it, and so
 // does Escape, which puts focus back on its button.
@@ -2714,6 +3195,8 @@ document.addEventListener('toggle', ev => {
   const menu = ev.target;
   if (!menu.matches?.('details.ws-menu') || !menu.open) return;
   for (const other of document.querySelectorAll('details.ws-menu[open]')) if (other !== menu) other.removeAttribute('open');
+  // The Record menu opened: its one-time hint goes, now and for good.
+  if (menu.dataset.menu === 'rec-mic' && recordingUi?.menuOpened()) for (const el of document.querySelectorAll('.rec-hint')) el.remove();
 }, true);
 document.addEventListener('click', ev => {
   for (const menu of document.querySelectorAll('details.ws-menu[open]')) if (!menu.contains(ev.target)) menu.removeAttribute('open');
@@ -2877,8 +3360,9 @@ async function openNotification(payload) {
   }
   // Notes made by themselves (and anything else about a meeting): the meeting.
   if (payload.meetingId) return meetingsUi.open(payload.meetingId, 'notes');
-  // Tasks due today.
-  if (payload.route === 'tasks') return route('tasks');
+  // Tasks due today, and the menu bar's count rows: an Inbox lane or the Tasks Due filter.
+  const target = applyOpenTarget(state, payload);
+  if (target) return route(target);
   // A new version of Connect or the CLI: Inbox → Decisions.
   if (payload.route === 'decisions') {
     Object.assign(state, { lane: 'decisions', selectedMessage: null });
@@ -3155,10 +3639,13 @@ async function boot() {
     await legacyModule.initLegacyTools();
     return;
   }
-  const hash = location.hash.split('/');
+  const hash = ['', ...location.hash.replace(/^#\/?/, '').split('/')];
   if (hash[1] === 'p' && PLUGIN_ID.test(hash[2] || '') && PLUGIN_ITEM.test(hash[3] || '')) {
     state.route = 'plugin';
     state.pluginPage = { id: hash[2], activity: hash[3], route: hash.slice(4).join('/') };
+  } else if (hash[1] === 'boards' && PLUGIN_ID.test(hash[2] || '') && PLUGIN_ITEM.test(hash[3] || '')) {
+    state.route = 'boards';
+    state.pluginBoard = { id: hash[2], dashboard: hash[3] };
   } else {
     const target = parseHash(location.hash);
     if (target.route) state.route = target.route;
@@ -3170,7 +3657,11 @@ async function boot() {
         showDockTab('meetings', `mtg-${target.tab}`);
       }
     } else if (hash[2] && state.route === 'automations') showAutomationsTab(hash[2]);
-    else if (hash[2]) state.settingsTab = settingsTabFor(hash[2]);
+    else if (state.route === 'settings' && ECHO_SETTINGS_SECTION.test(hash[2] || '')) {
+      const m = ECHO_SETTINGS_SECTION.exec(hash[2]);
+      state.settingsTab = 'plugins';
+      state.pluginPath = { id: m[1], section: m[2] };
+    } else if (hash[2]) state.settingsTab = settingsTabFor(hash[2]);
     if (state.route === 'settings' && hash[2] === 'plugins' && PLUGIN_ID.test(decodeURIComponent(hash[3] || ''))) {
       const section = decodeURIComponent(hash[4] || '');
       state.pluginPath = { id: decodeURIComponent(hash[3]), section: PLUGIN_ITEM.test(section) ? section : null };
@@ -3243,10 +3734,30 @@ async function boot() {
     if (!editing()) render().catch(fail);
     flushNotification();
   });
+  let lastPluginWidgetSig = '';
+  const pluginWidgetSig = s => (s?.records || [])
+    .filter(r => r.kind === 'plugin_widget')
+    .map(r => `${r.id}:${r.revision}`)
+    .sort()
+    .join('|');
+  lastPluginWidgetSig = pluginWidgetSig(snap());
   store.subscribe(result => {
     applyTheme(result.snapshot.settings.theme);
+    // Another workspace is active: its own layer list is read before a toggle can save one.
+    if (voiceUi?.follow(result.snapshot.settings.activeWorkspace) && ready && repliesTabOpen()) voiceUi.load().catch(fail);
     if (!ready) return;
+    const nextWidgetSig = pluginWidgetSig(result.snapshot);
+    if (nextWidgetSig !== lastPluginWidgetSig) {
+      lastPluginWidgetSig = nextWidgetSig;
+      if (state.route === 'boards' && !boardUi.state.refreshing) {
+        boardUi.reload().catch(() => {});
+      }
+    }
     settleSends(result.snapshot);
+    // Meeting Recorder turned recording on for the first time: Set up recording opens, once.
+    recordingUi?.maybeSetUp(result.snapshot, recordingPrefs);
+    // A recording started: its permissions say whether Teams' audio is heard (the amber problem).
+    if (result.snapshot.recorder?.state === 'recording' && !state.recording.status) refreshRecording();
     // A run started, ended or was stored: the Run log reads its newest page again.
     automationsUi.snapshotChanged(result.snapshot)?.catch(() => {});
     // A draft that arrived for the open reply box is applied first, whatever is on screen.
@@ -3264,6 +3775,7 @@ async function boot() {
   });
   state.calendarDate = todayDate();
   ready = true;
+  recordingUi?.maybeSetUp(snap(), recordingPrefs);
   // CodeMie reads the CLI in the background; the workspace does not wait for it. The marketplace
   // smoke runs on its own data root and tests plugins only: it runs no CodeMie CLI command.
   // The status smoke says whether the first-launch sheet would open: the prefs before boot decide.
@@ -3273,6 +3785,8 @@ async function boot() {
   const codemieBooted = marketSmoke ? null : codemie.boot().catch(fail).finally(() => { bootMs = Date.now() - bootStarted; });
   await render();
   if (aiTabOpen()) loadAi().catch(fail);
+  if (repliesTabOpen()) voiceUi.open().catch(fail);
+  else voiceUi?.load().catch(fail);
   if (generalTabOpen()) loadStorage().catch(fail);
   if (runLogOpen()) automationsUi.loadRuns().catch(fail);
   if (state.route === 'settings' && state.settingsTab === 'plugins') pluginsUi.load().catch(fail);
@@ -3293,9 +3807,20 @@ async function boot() {
     }, refreshDelay(Date.now() - lastRefresh));
   };
   for (const name of ['workspace:changed', 'connection:changed']) await listen(name, scheduleRefresh);
+  await listen('recording:live', event => liveHeard(event.payload || {}));
+  // The tray's Record couldn't tell which call this is: the window asks.
+  await listen('recording:choose', event => recordingUi?.choose(event.payload));
   // The plugin manager finished a reload: what loaded and what didn't (and why) is read again, so
   // frames, sidebar pages and "Didn’t load" follow without reopening Settings.
-  await listen('plugins:reloaded', () => { if (!recovering) pluginsUi.loadInstalled().catch(() => {}); });
+  // The snapshot is read again too, so its `features` follow a plugin turned on or off.
+  await listen('plugins:reloaded', () => {
+    if (recovering) return;
+    pluginsUi.loadInstalled().catch(() => {});
+    scheduleRefresh();
+    // The reply sources may have changed: the layer list is read again.
+    voiceUi?.forget();
+    if (repliesTabOpen()) voiceUi.load().catch(fail);
+  });
   await listen('workspace:quit-request', async () => {
     if (state.updateBusy) return toast('The update is in progress. Keep Connect open until it finishes.');
     if (legacyModule) await legacyModule.leaveLegacyTools();
@@ -3338,6 +3863,7 @@ async function boot() {
     }
   });
   window.addEventListener('cm-theme-change', event => mutate('settings_update', { theme: event.detail }).catch(fail));
+  window.addEventListener('hashchange', () => { if (ready) goHash(location.hash).catch(fail); });
   const authTimer = setInterval(() => { if (store.get()?.authPending) store.refresh().catch(() => {}); }, 1500);
   setInterval(tick, 30_000);
   setInterval(draftTick, 1000);

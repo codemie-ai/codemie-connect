@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "branch": "feat/reply-context-plugins",
+  "head": "d62815af97640a11deb3ffb90d997eb5fc097173",
+  "runner": "custom",
+  "started_at": "2026-12-15T14:52:56Z",
+  "completed_at": "2026-12-15T15:01:22Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2348,
+      "command": "make fmt-check",
+      "exit_code": 0,
+      "notes": "cargo not on the subagent shell PATH; ran with $HOME/.cargo/bin prepended (command itself unchanged)"
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7929,
+      "command": "make lint",
+      "exit_code": 0,
+      "notes": "cargo not on the subagent shell PATH; ran with $HOME/.cargo/bin prepended (command itself unchanged). Covers CI clippy step."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 144527,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "JS half passed (1403 tests, 1399 pass, 0 fail, 4 skipped). cargo test --lib: 1363 passed, 16 failed, 10 ignored; all failures in commands::runner/terminal/pathman, plugins::host and updates (process-group, pty, login-shell and timer tests), none in files this diff touches; same set as the previous run at 3e06fb52 minus one. cargo stopped after --lib, so src-tauri/tests/ integration targets did not run. No Auto-fix field. CI runs the same cargo test."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 260149,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Skip if (logic-only change already verified by tests) did not hold: Cargo.toml changed and tests failed. Ended 'Done. All assertions passed.'; '⊘ Skipped:' lines are CLI migration output, not a gate self-skip. Covers CI 'tauri build --bundles app dmg --no-sign' step."
+    },
+    {
+      "id": "ui",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "",
+      "notes": "UI surface changed but no configured UI test script; end-to-end proof belongs to feature-verification, which runs for every behaviour change. (package.json test:ui points at another task's dynamic-tests folder and is not a guide gate.)"
+    },
+    {
+      "id": "secrets",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml (gitleaks with .gitleaks.toml)",
+      "notes": "CI Security job not covered by any guide gate; gitleaks not installed locally. Enable with 'brew install gitleaks' then 'gitleaks detect --config .gitleaks.toml'. Only CI can settle this."
+    },
+    {
+      "id": "pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": "shared commit-lint workflow on PR title",
+      "notes": "Lints the PR title; no PR exists yet."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CodeQL over GitHub Actions workflows",
+      "notes": "Runs in GitHub only; diff does not touch .github/workflows."
+    },
+    {
+      "id": "windows-ci",
+      "source": "ci",
+      "status": "N/A",
+      "command": "Lint & Tests (Windows): clippy, npm test, cargo test, build-installer.ps1",
+      "notes": "Needs a Windows runner; guide does not list it as a gate though CI enforces it on every PR."
+    }
+  ],
+  "failures": {
+    "test": "1.032694875s\n\n---- plugins::host::tests::infinite_loop_is_interrupted_and_runtime_survives stdout ----\n\nthread 'plugins::host::tests::infinite_loop_is_interrupted_and_runtime_survives' (77116854) panicked at src/plugins/host/mod.rs:946:9:\ntimeout: “spin” didn't answer within 1 s\n\n---- commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe' (77105437) panicked at src/commands/runner.rs:478:9:\nwaited for the descendant\n\n---- commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe' (77105860) panicked at src/commands/runner.rs:508:9:\nwaited for the descendant\n\n---- plugins::host::tests::a_faulted_plugin_starts_again_on_its_own_and_its_timers_resume stdout ----\n\nthread 'plugins::host::tests::a_faulted_plugin_starts_again_on_its_own_and_its_timers_resume' (77116601) panicked at src/plugins/host/mod.rs:1327:17:\nthe timer didn't resume\n\n---- updates::tests::a_panicking_round_ends_and_the_schedule_goes_on stdout ----\n\nthread 'updates::tests::a_panicking_round_ends_and_the_schedule_goes_on' (77122214) panicked at src/updates/mod.rs:1495:18:\nthe waiter got an answer: Elapsed(())\n\n\nfailures:\n    commands::pathman::tests::resolve_shell_path_captures_real_login_shell_path\n    commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::capture_kills_the_process_group_at_the_limit\n    commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last\n    commands::terminal::tests::a_program_that_is_not_there_ends_with_127\n    commands::terminal::tests::a_session_runs_in_its_folder_and_keeps_what_it_printed\n    commands::terminal::tests::a_session_starts_quietly_with_the_login_environment_and_no_parent_session\n    commands::terminal::tests::closing_a_running_session_ends_its_program\n    commands::terminal::tests::starting_again_goes_on_with_the_resume_words_in_a_fresh_output\n    commands::terminal::tests::typing_reaches_the_program_and_its_answer_comes_back\n    plugins::host::tests::a_faulted_plugin_starts_again_on_its_own_and_its_timers_resume\n    plugins::host::tests::a_job_flood_faults_only_its_plugin\n    plugins::host::tests::errors_are_read_within_the_plugins_time\n    plugins::host::tests::infinite_loop_is_interrupted_and_runtime_survives\n    updates::tests::a_panicking_round_ends_and_the_schedule_goes_on\n\ntest result: FAILED. 1363 passed; 16 failed; 10 ignored; 0 measured; 0 filtered out; finished in 126.31s\n\nerror: test failed, to rerun pass `--lib`\nmake: *** [test-rust] Error 101\n"
+  }
+}

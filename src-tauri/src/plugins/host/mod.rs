@@ -1,14 +1,15 @@
 //! Plugin host halves (PLUGIN-ENGINE.md §4, DESIGN 7.2): each plugin's `main.js` runs in its own
 //! QuickJS runtime and context on its own thread (`worker`), under `Limits`: 64 MB, a 5 s slice
-//! of JavaScript per turn (and twice that of wall time), 30 s a call. The plugin gets `ctx`
-//! (`prelude.js`) from `apply(ctx)`; `ctx` reaches Connect only through `HostServices`, which
-//! always hears the plugin's id from the runtime, never from the plugin's arguments. `bridge` is
-//! one plugin's runtime and the text-only bridge into it.
+//! of JavaScript CPU time per turn (and twice that in all, host services included, 20 s at most
+//! by the clock), 30 s a call. The plugin gets `ctx` (`prelude.js`) from `apply(ctx)`; `ctx` reaches Connect only
+//! through `HostServices`, which always hears the plugin's id from the runtime, never from the
+//! plugin's arguments. `bridge` is one plugin's runtime and the text-only bridge into it.
 //!
-//! A plugin that runs past its turn, or keeps a caller past the call limit, is stopped: its
-//! callers hear `timeout`, and it starts again from its package on its next use.
+//! A plugin that runs past its turn, or keeps a caller past the call limit with a call it had
+//! started, is stopped: its callers hear `timeout`, and it starts again from its package on its
+//! next use.
 //!
-//! Not in Connect (PLUGIN-ENGINE.md §10): `sessions`, `channel`, `agent`, `scripts`, `slots`,
+//! Not in Connect (PLUGIN-ENGINE.md §10): `sessions`, `channel`, `agent`, `slots`,
 //! `threads`, `view`, `knowledge` and `claude.hasPlugin/installPlugin` are `undefined`, and
 //! `terminal` is `false`. A plugin that calls one of them unguarded fails as it would anywhere,
 //! and the failure says so (`unsupported`: the Echo-only API, and that the plugin needs a
@@ -22,7 +23,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
@@ -90,9 +91,9 @@ impl HostError {
 /// `http.fetch`, `widgets.provide`, …), with the plugin's arguments as one JSON array.
 pub trait HostServices: Send + Sync {
     /// Answers now. It runs on the plugin's own thread while its JavaScript waits (that wait
-    /// counts against the turn's wall time, not its JavaScript slice), so it should be quick;
-    /// it can't call back into the `PluginHost` (refused). Its first `unsupported` answer to
-    /// each service is logged.
+    /// counts in the turn's budget in all, by the clock, not in its JavaScript slice), so it
+    /// should be quick; it can't call back into the `PluginHost` (refused). Its first
+    /// `unsupported` answer to each service is logged.
     fn sync(&self, plugin: &str, name: &str, args: Value) -> Result<Value, HostError>;
     /// Answers later: the plugin gets a promise, settled on its thread when this future is
     /// done. Dropped unfinished when the plugin stops.
@@ -112,15 +113,20 @@ pub struct Limits {
     /// JavaScript stack of one plugin.
     pub stack: usize,
     /// JavaScript time of one turn: a message from the host (a call, an event, the due timers,
-    /// an async answer) and the promise jobs after it. A turn also ends after twice this of wall
-    /// time, host services included. A plugin that runs past it is stopped.
+    /// an async answer) and the promise jobs after it. Counted in the CPU time the plugin's
+    /// thread got, so time spent waiting for a busy machine's CPU isn't the plugin's. A turn
+    /// also ends after twice this in all: that JavaScript time plus the clock time of the host
+    /// services it called; and after `turn_max` by the clock. A plugin that runs past it is
+    /// stopped.
     pub slice: Duration,
     /// A command or provider answers its caller within this, or the caller is told `timeout`
     /// and the plugin is stopped. Time it spends waiting for its async host calls (a Claude run,
-    /// a fetch) doesn't count: those are bounded by their own timeouts, and by `host_wait`.
+    /// a fetch) doesn't count: those are bounded by their own timeouts, and by `host_wait`. A
+    /// call that is still waiting for the plugin's thread is dropped instead, and the plugin goes
+    /// on, unless that thread finished nothing all that time.
     pub call: Duration,
     /// How much longer than `call` a caller waits in all, while the plugin waits for its host
-    /// calls (a Claude run takes up to 20 min).
+    /// calls (a declared package script takes up to 60 min).
     pub host_wait: Duration,
     /// A plugin stopped for a fault starts again on its own after this (its timers resume),
     /// doubling while it keeps faulting, up to `restart_max`.
@@ -139,7 +145,7 @@ impl Default for Limits {
             stack: 1024 * 1024,
             slice: Duration::from_secs(5),
             call: Duration::from_secs(30),
-            host_wait: Duration::from_secs(21 * 60),
+            host_wait: Duration::from_secs(61 * 60),
             restart: Duration::from_secs(30),
             restart_max: Duration::from_secs(10 * 60),
             min_every: Duration::from_secs(10),
@@ -154,6 +160,12 @@ impl Limits {
     /// came long after the last restart).
     pub fn next_restart(&self, last: Option<Duration>) -> Duration {
         last.map_or(self.restart, |d| (d * 2).min(self.restart_max))
+    }
+
+    /// The longest a turn runs by the clock, whatever its CPU time: room for a busy machine, and
+    /// an end for a turn whose CPU clock stopped. Only a service holds a thread longer.
+    pub fn turn_max(&self) -> Duration {
+        4 * self.slice
     }
 }
 
@@ -199,6 +211,21 @@ struct Entry {
     /// before that.
     revive_at: Option<Instant>,
     pause: Option<Duration>,
+}
+
+/// A call queued on a plugin's thread, waiting for its answer.
+struct Sent {
+    id: String,
+    name: String,
+    answer: oneshot::Receiver<Result<Value, HostError>>,
+    /// Set by whoever takes the call first: the plugin's thread to run it, or a caller that
+    /// gave up waiting.
+    claimed: Arc<AtomicBool>,
+    serial: u64,
+    waiting: Arc<AtomicUsize>,
+    progress: Arc<AtomicU64>,
+    sent_at: u64,
+    sent: Instant,
 }
 
 /// The plugins' host halves: one QuickJS runtime per plugin, each on its own thread, driven by
@@ -306,6 +333,45 @@ impl PluginHost {
         self.request(id, Kind::Provider, provider, args).await
     }
 
+    /// Asks one of the plugin's providers by `deadline`. A call still queued when the deadline
+    /// passes is claimed, so it never starts; one already started is left to finish under the
+    /// host's own limit (a caller is still waiting for it, out of sight, and stops the plugin
+    /// only as `request` would), and the plugin is not stopped for the deadline. A deadline
+    /// already past asks nothing.
+    pub async fn ask_by(
+        self: &Arc<Self>,
+        id: &str,
+        provider: &str,
+        args: Value,
+        deadline: Instant,
+    ) -> Result<Value, HostError> {
+        refuse_reentry()?;
+        let late = || {
+            HostError::new(
+                ErrorCode::Timeout,
+                format!("“{provider}” didn't answer by its deadline"),
+            )
+        };
+        if Instant::now() >= deadline {
+            return Err(late());
+        }
+        let sent = self.send(id, Kind::Provider, provider, args)?;
+        let claimed = sent.claimed.clone();
+        let host = Arc::clone(self);
+        let mut waiting = tokio::spawn(async move { host.wait(sent).await });
+        tokio::select! {
+            biased;
+            done = &mut waiting => done.unwrap_or_else(|_| Err(stopped(id))),
+            () = tokio::time::sleep_until(deadline.into()) => {
+                if !claimed.swap(true, Ordering::SeqCst) {
+                    // Still queued: claimed here, so it never starts.
+                    waiting.abort();
+                }
+                Err(late())
+            }
+        }
+    }
+
     async fn request(
         &self,
         id: &str,
@@ -314,27 +380,60 @@ impl PluginHost {
         args: Value,
     ) -> Result<Value, HostError> {
         refuse_reentry()?;
+        let sent = self.send(id, kind, name, args)?;
+        self.wait(sent).await
+    }
+
+    /// Queues a call on the plugin's thread.
+    fn send(&self, id: &str, kind: Kind, name: &str, args: Value) -> Result<Sent, HostError> {
         let (reply, answer) = oneshot::channel();
-        let (serial, waiting) = {
-            let mut plugins = self.plugins();
-            let Some(entry) = plugins.get_mut(id) else {
-                return Err(HostError::new(
-                    ErrorCode::NotFound,
-                    format!("no plugin “{id}” is loaded"),
-                ));
-            };
-            let worker = self.worker(entry)?;
-            worker.send(Msg::Call {
-                kind,
-                name: name.to_string(),
-                args,
-                reply,
-            });
-            (worker.serial, worker.waiting.clone())
+        let claimed = Arc::new(AtomicBool::new(false));
+        let mut plugins = self.plugins();
+        let Some(entry) = plugins.get_mut(id) else {
+            return Err(HostError::new(
+                ErrorCode::NotFound,
+                format!("no plugin “{id}” is loaded"),
+            ));
         };
+        let worker = self.worker(entry)?;
+        worker.send(Msg::Call {
+            kind,
+            name: name.to_string(),
+            args,
+            reply,
+            claimed: claimed.clone(),
+        });
+        let progress = worker.progress.clone();
+        let sent_at = progress.load(Ordering::SeqCst);
+        Ok(Sent {
+            id: id.to_string(),
+            name: name.to_string(),
+            answer,
+            claimed,
+            serial: worker.serial,
+            waiting: worker.waiting.clone(),
+            progress,
+            sent_at,
+            sent: Instant::now(),
+        })
+    }
+
+    /// Waits for a queued call's answer under the call limit.
+    async fn wait(&self, sent: Sent) -> Result<Value, HostError> {
+        let Sent {
+            id,
+            name,
+            answer,
+            claimed,
+            serial,
+            waiting,
+            progress,
+            sent_at,
+            sent,
+        } = sent;
         match self.answer_of(answer, &waiting).await {
             Some(Ok(outcome)) => outcome,
-            Some(Err(_)) => Err(stopped(id)),
+            Some(Err(_)) => Err(stopped(&id)),
             None => {
                 let e = HostError::new(
                     ErrorCode::Timeout,
@@ -343,7 +442,15 @@ impl PluginHost {
                         self.limits.call.as_secs_f64()
                     ),
                 );
-                self.stop_late(id, serial, &e);
+                // A call still in the queue is dropped and the plugin goes on with the turn it is
+                // in, unless its thread finished nothing for longer than a turn runs: stuck in a
+                // service.
+                let started = claimed.swap(true, Ordering::SeqCst);
+                let stuck = progress.load(Ordering::SeqCst) == sent_at
+                    && sent.elapsed() >= self.limits.turn_max();
+                if started || stuck {
+                    self.stop_late(&id, serial, &e);
+                }
                 Err(e)
             }
         }
@@ -574,7 +681,7 @@ fn refuse_reentry() -> Result<(), HostError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::plugins) mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::HashMap;
@@ -621,6 +728,27 @@ mod tests {
                     .cloned()
                     .unwrap_or(Value::Null)),
                 "log" | "widgets.provide" | "deliver.provide" => Ok(Value::Null),
+                // Answers the operations it was given, as the real one does for known ones;
+                // refuses a call that names `reject`, as the real one refuses an unknown one.
+                "tasks.provide" => {
+                    if args[0]
+                        .as_array()
+                        .is_some_and(|l| l.contains(&json!("reject")))
+                    {
+                        return Err(HostError::new(ErrorCode::PluginError, "refused"));
+                    }
+                    Ok(args[0].clone())
+                }
+                // Accepts a call unless its first source is `reject`; answers the source ids, as the real one.
+                "replyContext.provide" => {
+                    if args[0]["sources"][0]["id"] == "reject" {
+                        return Err(HostError::new(ErrorCode::PluginError, "refused"));
+                    }
+                    Ok(args[0]["sources"]
+                        .as_array()
+                        .map(|l| l.iter().map(|s| s["id"].clone()).collect())
+                        .unwrap_or_else(|| json!([plugin])))
+                }
                 // A slow service, or one stuck far past the call limit.
                 "system.which" => {
                     let ms = if args[0] == "stuck" { 6000 } else { 50 };
@@ -719,10 +847,12 @@ mod tests {
         assert_eq!(l.memory, 64 * 1024 * 1024);
         assert_eq!(l.slice, Duration::from_secs(5));
         assert_eq!(l.call, Duration::from_secs(30));
-        assert_eq!(l.host_wait, Duration::from_secs(21 * 60));
+        assert_eq!(l.host_wait, Duration::from_secs(61 * 60));
         assert_eq!(l.restart, Duration::from_secs(30));
         assert_eq!(l.restart_max, Duration::from_secs(600));
         assert_eq!(l.min_every, Duration::from_secs(10));
+        // A thread that finished nothing while a call waited its limit is stuck in a service.
+        assert!(l.turn_max() < l.call);
     }
 
     #[tokio::test]
@@ -924,9 +1054,13 @@ mod tests {
             r#"
             export function apply(ctx) {
               ctx.command('absent', () =>
-                ['slots', 'threads', 'view', 'knowledge', 'sessions', 'channel', 'agent', 'scripts']
+                ['slots', 'view', 'knowledge', 'sessions', 'channel', 'agent']
                   .map((k) => typeof ctx[k])
-                  .concat([typeof ctx.claude.hasPlugin, typeof ctx.claude.installPlugin]))
+                  .concat([
+                    typeof ctx.threads.setStage,
+                    typeof ctx.claude.hasPlugin,
+                    typeof ctx.claude.installPlugin,
+                  ]))
               ctx.command('terminal', () => ctx.terminal)
             }
             "#,
@@ -934,7 +1068,7 @@ mod tests {
         .await;
         assert_eq!(
             s.call("compat", "absent", Value::Null).await,
-            Ok(json!(vec!["undefined"; 10]))
+            Ok(json!(vec!["undefined"; 9]))
         );
         assert_eq!(
             s.call("compat", "terminal", Value::Null).await,
@@ -1236,6 +1370,90 @@ mod tests {
         }
     }
 
+    /// A task provider registers again when its worker starts again, and its operations answer.
+    #[tokio::test]
+    async fn a_task_provider_answers_and_is_still_registered_after_a_restart() {
+        let s = Setup::new(Limits {
+            restart: Duration::from_millis(300),
+            restart_max: Duration::from_secs(5),
+            ..quick()
+        });
+        s.load(
+            "todo",
+            r#"
+            export function apply(ctx) {
+              ctx.tasks.provide({ list() { return [1] } })
+              ctx.command('spin', () => { for (;;) {} })
+            }
+            "#,
+        )
+        .await;
+        assert_eq!(s.services.heard("tasks.provide").len(), 1);
+        assert_eq!(
+            s.host.ask("todo", "tasks:list", json!({})).await,
+            Ok(json!([1]))
+        );
+        let e = bounded(s.call("todo", "spin", Value::Null))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Timeout, "{e}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while s.services.heard("tasks.provide").len() < 2 {
+            assert!(Instant::now() < deadline, "it didn't start again");
+            s.host.revive_due();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(s.services.heard("tasks.provide").len(), 2);
+        assert_eq!(
+            s.host.ask("todo", "tasks:list", json!({})).await,
+            Ok(json!([1]))
+        );
+    }
+
+    #[tokio::test]
+    async fn task_functions_are_replaced_only_after_the_host_accepts() {
+        let s = Setup::new(quick());
+        s.load(
+            "todo",
+            r#"
+            export function apply(ctx) {
+              ctx.command('first', () => ctx.tasks.provide({ list: () => [1] }))
+              ctx.command('refused', () =>
+                ctx.tasks.provide({ reject: () => 'r', list: () => ['new'] }))
+              ctx.command('nofn', () => ctx.tasks.provide({ list: 1 }))
+              ctx.command('second', () => ctx.tasks.provide({ create: () => 'made' }))
+            }
+            "#,
+        )
+        .await;
+        s.call("todo", "first", Value::Null).await.unwrap();
+        assert_eq!(
+            s.host.ask("todo", "tasks:list", json!({})).await,
+            Ok(json!([1]))
+        );
+        // A refused call, or one without a function, changes nothing.
+        assert!(s.call("todo", "refused", Value::Null).await.is_err());
+        assert!(s.call("todo", "nofn", Value::Null).await.is_err());
+        assert_eq!(
+            s.host.ask("todo", "tasks:list", json!({})).await,
+            Ok(json!([1]))
+        );
+        // An accepted call replaces them all: the operation it no longer lists is gone.
+        s.call("todo", "second", Value::Null).await.unwrap();
+        assert_eq!(
+            s.host
+                .ask("todo", "tasks:list", json!({}))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            s.host.ask("todo", "tasks:create", json!({})).await,
+            Ok(json!("made"))
+        );
+    }
+
     #[test]
     fn restart_pauses_double_up_to_the_most() {
         let l = Limits::default();
@@ -1290,6 +1508,82 @@ mod tests {
                 .unwrap()
                 .starts_with("permission|permission: "),
             "{deaf}"
+        );
+    }
+
+    #[tokio::test]
+    async fn reply_context_functions_are_replaced_only_after_the_host_accepts() {
+        let s = Setup::new(quick());
+        s.load(
+            "styler",
+            r#"
+            export function apply(ctx) {
+              const def = (extra) => ({
+                sources: [{ id: 'style', name: 'Style' }],
+                contribute: (ask, id) => `${id}:${ask.to}`,
+                ...extra,
+              })
+              ctx.command('first', () => ctx.replyContext.provide(def({ playbooks: () => [{ slug: 'p' }] })))
+              ctx.command('bare', () => ctx.replyContext.provide(def({})))
+              ctx.command('refused', () =>
+                ctx.replyContext.provide(def({ sources: [{ id: 'reject' }], contribute: () => 'new' })))
+              ctx.command('nofn', () => ctx.replyContext.provide({ sources: [] }))
+              ctx.command('self', () => ctx.replyContext.provide({ contribute: () => 'x' }))
+            }
+            "#,
+        )
+        .await;
+        s.call("styler", "first", Value::Null).await.unwrap();
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.source:style", json!({"to": "a"}))
+                .await,
+            Ok(json!("style:a"))
+        );
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.playbooks", Value::Null)
+                .await,
+            Ok(json!([{"slug": "p"}]))
+        );
+        // A refused call, or one without a function, changes nothing.
+        assert!(s.call("styler", "refused", Value::Null).await.is_err());
+        assert!(s.call("styler", "nofn", Value::Null).await.is_err());
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.source:style", json!({"to": "b"}))
+                .await,
+            Ok(json!("style:b"))
+        );
+        assert!(s
+            .host
+            .ask("styler", "replyContext.playbooks", Value::Null)
+            .await
+            .is_ok());
+        // An accepted call without `playbooks` clears the old one.
+        s.call("styler", "bare", Value::Null).await.unwrap();
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.playbooks", Value::Null)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+        // Omitted `sources`: the source is the plugin's own id.
+        s.call("styler", "self", Value::Null).await.unwrap();
+        assert!(s
+            .host
+            .ask("styler", "replyContext.source:styler", json!({}))
+            .await
+            .is_ok());
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.source:style", json!({}))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
         );
     }
 
@@ -1401,7 +1695,7 @@ mod tests {
         fn flush(&self) {}
     }
 
-    fn capture_logs() {
+    pub(in crate::plugins) fn capture_logs() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             let _ = log::set_logger(&Capture);
@@ -1409,7 +1703,7 @@ mod tests {
         });
     }
 
-    fn logged(prefix: &str) -> Vec<String> {
+    pub(in crate::plugins) fn logged(prefix: &str) -> Vec<String> {
         let lines = LOGGED.lock().unwrap();
         lines
             .iter()
@@ -1688,6 +1982,92 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(again.code, ErrorCode::Timeout);
+        assert_eq!(
+            bounded(s.call("stuck", "ping", Value::Null)).await,
+            Ok(json!("pong"))
+        );
+    }
+
+    fn hears_sources() -> Grants {
+        Grants::from_uses(
+            json!({"events": {"on": ["sources_changed"]}})
+                .as_object()
+                .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_call_queued_behind_a_busy_turn_times_out_without_stopping_it() {
+        // An event's turn well within its budget (with room for a slow, busy CI machine), longer
+        // than a caller waits.
+        let s = Setup::new(Limits {
+            slice: Duration::from_secs(10),
+            call: Duration::from_millis(200),
+            ..Limits::default()
+        });
+        let main = r#"
+            export function apply(ctx) {
+              let pings = 0, finished = 0
+              ctx.on('sources_changed', () => {
+                for (let i = 0; i < 10; i++) ctx.system.which('git')
+                finished++
+              })
+              ctx.command('ping', () => ++pings)
+              ctx.command('finished', () => finished)
+            }
+        "#;
+        s.load_with("busy", main, hears_sources()).await;
+        let serial = |s: &Setup| s.host.plugins()["busy"].worker.as_ref().map(|w| w.serial);
+        let before = serial(&s);
+        s.host.emit("sources_changed", json!({}));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let queued = bounded(s.call("busy", "ping", Value::Null))
+            .await
+            .unwrap_err();
+        assert_eq!(queued.code, ErrorCode::Timeout, "{queued}");
+        // The event's turn finishes on the same thread: asked until it has (a call made while
+        // the turn still runs times out too), not after a fixed wait a slow machine overruns.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let finished = loop {
+            match bounded(s.call("busy", "finished", Value::Null)).await {
+                Err(e)
+                    if e.code == ErrorCode::Timeout && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                answer => break answer,
+            }
+        };
+        assert_eq!(finished, Ok(json!(1)));
+        // The call that gave up never ran.
+        assert_eq!(
+            bounded(s.call("busy", "ping", Value::Null)).await,
+            Ok(json!(1))
+        );
+        assert_eq!(serial(&s), before);
+    }
+
+    #[tokio::test]
+    async fn a_call_queued_behind_a_stuck_service_still_restarts_the_plugin() {
+        // Turns end sooner than a caller waits, as by default.
+        let s = Setup::new(Limits {
+            slice: Duration::from_millis(200),
+            ..quick()
+        });
+        let main = r#"
+            export function apply(ctx) {
+              ctx.on('sources_changed', () => ctx.system.which('stuck'))
+              ctx.command('ping', () => 'pong')
+            }
+        "#;
+        s.load_with("stuck", main, hears_sources()).await;
+        s.host.emit("sources_changed", json!({}));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let queued = bounded(s.call("stuck", "ping", Value::Null))
+            .await
+            .unwrap_err();
+        assert_eq!(queued.code, ErrorCode::Timeout, "{queued}");
+        // Its thread is still inside the service: the plugin starts again on another.
         assert_eq!(
             bounded(s.call("stuck", "ping", Value::Null)).await,
             Ok(json!("pong"))

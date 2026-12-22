@@ -47,6 +47,7 @@
   --ws-amber:#F5A534;--ws-amber-bg:#3A2A0E;
   --ws-blue:#2297F6;--ws-blue-bg:#0D2338;
   --ws-purple:#C084FC;--ws-purple-bg:#2D1B3D;
+  --ws-chart-1:#A855F7;--ws-chart-2:#EC4899;--ws-chart-3:#3B82F6;--ws-chart-4:#F59E0B;--ws-chart-5:#10B981;--ws-chart-6:#64748B;
   --ws-now:#FE3B4C;
   --ws-event-text:#FFFFFF;
   --ws-event-mix:24%;
@@ -60,8 +61,10 @@
   --ws-settings-w:272px;
   --ws-radius:8px;
   --ws-radius-lg:12px;
+  color-scheme:dark;
 }
 :root.light{
+  color-scheme:light;
   --ws-card:#FFFFFF;
   --ws-card-2:#FBFBFB;
   --ws-raised:#F4F6FA;
@@ -103,6 +106,7 @@
   --ws-amber:#9A5B00;--ws-amber-bg:#FAF2E7;
   --ws-blue:#007AFF;--ws-blue-bg:#E6F1FF;
   --ws-purple:#7C3AED;--ws-purple-bg:#F3E8FF;
+  --ws-chart-1:#8B5CF6;--ws-chart-2:#DB2777;--ws-chart-3:#2563EB;--ws-chart-4:#D97706;--ws-chart-5:#059669;--ws-chart-6:#475569;
   --ws-now:#E5293A;
   --ws-event-text:#1F2328;
   --ws-event-mix:18%;
@@ -306,6 +310,9 @@ button.ws-sync-pill:hover{border-color:var(--ws-border);color:var(--ws-text)}
 .ws-check-text small{font-size:12px;color:var(--ws-muted);line-height:16px}
 .ws-radio .ws-check-box{border-radius:50%}
 .ws-radio input:checked+.ws-check-box{background:transparent;border-color:var(--ws-accent);box-shadow:inset 0 0 0 3px var(--ws-card),inset 0 0 0 8px var(--ws-accent)}
+/* Settings › Tasks: the task list choice, one option per line, its status under it. */
+.ws-task-list-choice{display:flex;flex-direction:column;align-items:flex-start;gap:10px}
+.ws-task-list-hint{display:block;margin-top:8px}
 
 /* switch: 32×16 track, 12px thumb */
 .ws-switch{position:relative;display:inline-flex;align-items:center;gap:10px;cursor:pointer;flex-shrink:0}
@@ -997,9 +1004,11 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 /* ------------------------------------------------------------------ Inbox */
 .ws-inbox-pane{display:flex;flex-direction:column;flex:1;min-height:0}
 .ws-inbox-pane>.ws-banner{margin:10px 12px 0}
-.ws-inbox-head{display:grid;gap:12px;padding:18px 16px 12px;border-bottom:1px solid var(--ws-border)}
-.ws-inbox-title{display:flex;align-items:center;justify-content:space-between}
-.ws-inbox-title h1{font-size:20px;line-height:28px}
+.ws-inbox-head{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:10px 12px 0;border-bottom:1px solid var(--ws-border)}
+.ws-inbox-title{display:flex;align-items:center;gap:8px}
+.ws-inbox-title .ws-search{flex:1;min-width:0}
+.ws-inbox-title .ws-search input{height:28px}
+.ws-inbox-title h1{font-size:15px;line-height:28px}
 .ws-search{position:relative;display:block}
 .ws-search .ws-icon{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--ws-faint)}
 .ws-search input{width:100%;box-sizing:border-box;height:32px;padding:0 12px 0 34px;border:1px solid var(--ws-input-border);border-radius:8px;background:var(--ws-input);color:var(--ws-text);font-size:13px}
@@ -1011,6 +1020,38 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-lane .ws-count{margin-left:0}
 .ws-lane-critical .ws-count{background:var(--ws-red);color:#fff}
 .ws-inbox-filters{display:flex;align-items:center;justify-content:space-between;gap:8px}
+/* Inbox lanes: thin underlined tabs on one line (Tasks keeps the pills). When they don't fit, the
+   strip scrolls sideways with the wheel or a trackpad, the hidden side fades, and a ‹ or › button
+   appears on that side (app.js `syncLaneEdges`); the selected lane is always brought into view. */
+.ws-lanes-strip{position:relative;min-width:0;margin:0 -12px}
+.ws-inbox-head .ws-lanes{flex-wrap:nowrap;gap:16px;overflow-x:auto;scrollbar-width:none;padding:0 12px;overscroll-behavior-x:contain}
+.ws-inbox-head .ws-lanes::-webkit-scrollbar{display:none}
+.ws-lanes-strip.ws-more-left .ws-lanes{mask-image:linear-gradient(90deg,transparent 0,#000 44px)}
+.ws-lanes-strip.ws-more-right .ws-lanes{mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent)}
+.ws-lanes-strip.ws-more-left.ws-more-right .ws-lanes{mask-image:linear-gradient(90deg,transparent 0,#000 44px,#000 calc(100% - 44px),transparent)}
+.ws-lanes-edge{position:absolute;top:3px;z-index:1;display:none;place-items:center;width:24px;height:24px;padding:0;border:1px solid var(--ws-border);border-radius:12px;background:var(--ws-card);color:var(--ws-text);cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.25)}
+.ws-lanes-edge:hover{border-color:var(--ws-border-strong);background:var(--ws-hover)}
+.ws-lanes-prev{left:6px}.ws-lanes-next{right:6px}
+.ws-lanes-strip.ws-more-left .ws-lanes-prev,.ws-lanes-strip.ws-more-right .ws-lanes-next{display:grid}
+.ws-inbox-head .ws-lane{height:30px;flex:none;padding:0;gap:5px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;font-size:12px}
+.ws-inbox-head .ws-lane:hover{border-color:transparent;border-bottom-color:var(--ws-border-strong)}
+.ws-inbox-head .ws-lane[aria-selected=true]{color:var(--ws-text);background:none;border-bottom-color:var(--ws-accent)}
+.ws-inbox-head .ws-lane .ws-count{min-width:0;height:auto;padding:0;background:none;color:var(--ws-faint);font-weight:500}
+.ws-inbox-head .ws-lane-critical .ws-count{background:none;color:var(--ws-red)}
+.ws-tab-counted::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ws-muted);margin-right:6px;vertical-align:middle}
+.ws-lanes-legend{margin:6px 0 0;font-size:12px;line-height:16px;color:var(--ws-muted)}
+/* The bulk-actions bar above the list: the count it acts on, primary actions, then the ⋯ menu. */
+.ws-inbox-bulk{display:flex;align-items:center;gap:4px;min-height:36px;padding:0 8px 0 16px;border-bottom:1px solid var(--ws-border);background:color-mix(in srgb,var(--ws-text) 2%,transparent)}
+.ws-inbox-bulk-count{flex:1;min-width:0;color:var(--ws-muted);font-size:11px;white-space:nowrap}
+.ws-inbox-bulk-count strong{color:var(--ws-text);font-weight:600}
+.ws-inbox-bulk .ws-menu-panel{min-width:240px}
+.ws-inbox-bulk .ws-menu-label{margin:0}
+/* View → Lanes…: one row per lane, tick to show, arrows to reorder. */
+.ws-lanes-note{margin:0 0 10px;font-size:12px}
+.ws-lanes-edit{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.ws-lanes-edit li{display:flex;align-items:center;gap:4px;padding:4px 6px;border-radius:8px}
+.ws-lanes-edit li:hover{background:var(--ws-hover)}
+.ws-lanes-empty .ws-check-text{color:var(--ws-muted);font-size:12px}
 .ws-inbox-items{flex:1;min-height:0;overflow:auto;padding:6px}
 .ws-inbox-empty{flex:1;display:grid;place-items:center;padding:24px}
 .ws-inbox-row{position:relative;display:flex;gap:12px;align-items:flex-start;width:100%;padding:11px 12px;border:1px solid transparent;border-radius:10px;background:none;text-align:left;color:var(--ws-text);min-width:0}
@@ -1018,6 +1059,10 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-inbox-row.ws-selected{background:var(--ws-selected);border-color:color-mix(in srgb,var(--ws-accent) 40%,transparent)}
 .ws-inbox-row.ws-unread .ws-msg-top strong,.ws-inbox-row.ws-unread .ws-msg-title{font-weight:700;color:var(--ws-text)}
 .ws-inbox-row .ws-msg-preview{-webkit-line-clamp:2}
+.ws-inbox-row-wrap{position:relative}
+.ws-inbox-row-wrap .ws-inbox-row{padding-right:44px}
+.ws-inbox-done{position:absolute;right:8px;bottom:8px;opacity:0;transition:opacity .12s}
+.ws-inbox-row-wrap:hover .ws-inbox-done,.ws-inbox-done:focus-visible{opacity:1}
 .ws-unread-dot{position:absolute;left:3px;top:50%;width:6px;height:6px;margin-top:-3px;border-radius:50%;background:var(--ws-accent)}
 .ws-imp{color:var(--ws-red);font-weight:800}
 .ws-msg-flags{display:flex;flex-wrap:wrap;gap:12px;margin-top:4px;font-size:11px;color:var(--ws-muted)}
@@ -1048,20 +1093,54 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-twin-menu-pad{width:16px;flex-shrink:0}
 .ws-read-head h2{font-size:20px;line-height:28px;letter-spacing:-.4px;overflow-wrap:anywhere}
 .ws-read-from{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center}
-.ws-read-from>div{display:grid;line-height:18px;min-width:0}
-.ws-read-from strong{font-size:14px}
-.ws-read-from span{font-size:12px;color:var(--ws-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Sender block: name and address on one line, "to …" under it, the time on the right. */
+.ws-read-who{display:grid;gap:2px;line-height:18px;min-width:0}
+.ws-read-sender{display:flex;align-items:baseline;gap:8px;min-width:0}
+.ws-read-sender strong{font-size:14px;flex:none}
+.ws-read-addr,.ws-read-to{font-size:12px;color:var(--ws-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .ws-read-from time{font-size:12px;color:var(--ws-muted);white-space:nowrap}
-.ws-read-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 0;border-top:1px solid var(--ws-border);border-bottom:1px solid var(--ws-border)}
-.ws-read-lane{display:inline-flex;align-items:center;gap:8px;flex-wrap:nowrap}
-.ws-read-lane .ws-select{height:28px;font-size:12px;font-weight:600;width:150px}
+/* The reader's action row: one line in a fixed order (view-inbox.js `readerActions`). It is a size
+   container: the extras (Add a task, Copy link) show in the row from these widths and their •••
+   copies hide, so each action is in one place; below 660px the secondary buttons drop to icons. */
+.ws-read-head{grid-template-columns:minmax(0,1fr)}
+.ws-read-head:has(.ws-read-actions){container:read-actions/inline-size}
+.ws-read-actions{display:flex;gap:8px;flex-wrap:nowrap;align-items:center;min-width:0;padding:10px 0;border-top:1px solid var(--ws-border);border-bottom:1px solid var(--ws-border)}
+.ws-read-actions>.ws-btn,.ws-read-actions>.ws-menu{flex:none}
+.ws-read-actions [data-extra]{display:none}
+.ws-read-actions .ws-menu-panel [data-extra]{display:flex}
+@container read-actions (min-width:760px){.ws-read-actions>.ws-btn[data-extra="1"]{display:inline-flex}.ws-read-actions .ws-menu-panel [data-extra="1"]{display:none}}
+@container read-actions (min-width:880px){.ws-read-actions>.ws-btn[data-extra="2"]{display:inline-flex}.ws-read-actions .ws-menu-panel [data-extra="2"]{display:none}}
+@container read-actions (max-width:660px){
+  .ws-read-actions>.ws-btn:not(.ws-btn-primary)>span,.ws-read-actions>.ws-menu>summary>span,.ws-read-actions>.ws-menu>summary>span+.ws-icon{display:none}
+  .ws-read-actions>.ws-btn:not(.ws-btn-primary):not(.ws-btn-icon),.ws-read-actions>.ws-menu>summary:not(.ws-btn-icon){padding:0 8px}
+}
+/* ••• has nothing left to show once every extra is in the row. */
+@container read-actions (min-width:880px){.ws-read-actions>.ws-menu:last-child:not(:has(.ws-menu-panel>:not([data-extra]))){display:none}}
+.ws-read-actions .ws-menu-item[aria-checked=true]{font-weight:600}
+.ws-busy .ws-icon{animation:ws-busy-pulse 1.2s ease-in-out infinite}
+@keyframes ws-busy-pulse{50%{opacity:.35;transform:scale(.85)}}
+@media (prefers-reduced-motion:reduce){.ws-busy .ws-icon{animation:none}}
+.ws-read-from .ws-msg-avatar{position:relative;display:inline-flex}
+/* Why a message is in its lane: muted text after the lane badge, cut to one line (full text on hover). */
+.ws-read-badges{align-items:center}
+.ws-read-reason{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ws-muted);font-size:12px;margin-right:4px}
+.ws-read-reason-link{border:0;background:none;padding:0;font:inherit;font-size:12px;cursor:pointer;text-align:left}
+.ws-read-reason-link:hover{color:var(--ws-text);text-decoration:underline;text-underline-offset:3px}
 .ws-thread{display:grid;gap:10px}
 .ws-bubble{padding:12px 14px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card)}
 .ws-bubble.ws-current{border-color:color-mix(in srgb,var(--ws-accent) 55%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--ws-accent) 25%,transparent)}
 .ws-bubble.ws-mine{background:var(--ws-card-2)}
 .ws-bubble-head{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:12px}
 .ws-bubble-head time{margin-left:auto;color:var(--ws-faint);font-size:11px}
-.ws-bubble-body{font-family:var(--font-sans);font-size:14px;line-height:22px;color:var(--ws-text-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.ws-bubble-body{font-family:var(--font-sans);font-size:13px;line-height:20px;color:var(--ws-text-2);white-space:pre-wrap;overflow-wrap:anywhere}
+/* An Outlook message's own HTML (mail-frame.js): a borderless frame its document sizes. Its
+   color-scheme is the page's, so the frame stays transparent over the bubble. */
+.ws-bubble-html{white-space:normal}
+.ws-mail-frame{display:block;width:100%;min-height:20px;border:0;background:transparent}
+.dark .ws-mail-frame{color-scheme:dark}
+.light .ws-mail-frame{color-scheme:light}
+.ws-bubble-note{display:flex;align-items:center;gap:6px;margin:6px 0 0;font-size:12px;line-height:16px;color:var(--ws-muted)}
+.ws-bubble-note .ws-icon{width:14px;height:14px}
 .ws-reply{display:grid;gap:8px;padding:14px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card)}
 .ws-reply-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .ws-msg-flags .ws-flag-ai{color:var(--ws-purple);font-weight:600}
@@ -1117,7 +1196,7 @@ ul.ws-draft-context{list-style:none;margin:0;padding:8px 10px;display:grid;gap:6
 ul.ws-draft-context[hidden]{display:none}
 .ws-draft-context li{display:flex;align-items:center;gap:8px;min-width:0}
 .ws-draft-context li .ws-icon{width:14px;height:14px}
-.ws-draft-context li strong{font-weight:600;color:var(--ws-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ws-draft-context li strong{flex:none;max-width:45%;font-weight:600;color:var(--ws-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-draft-context li time{margin-left:auto;padding-left:12px;color:var(--ws-muted);white-space:nowrap}
 .ws-draft-partial{display:inline-flex;align-items:center;gap:4px;height:20px;margin-top:2px;padding:0 8px;border-radius:10px;background:var(--ws-amber-bg);color:var(--ws-amber);font-size:11px;font-weight:600;white-space:nowrap}
 .ws-draft-partial .ws-icon{width:12px;height:12px}
@@ -1143,9 +1222,27 @@ ul.ws-draft-cites{margin:0;padding:0;list-style:none;min-width:0}
 .ws-draft-open-list{margin:0;padding:0;list-style:none;display:grid;gap:8px}
 .ws-draft-open-list code{height:auto;min-height:22px;white-space:pre-wrap;overflow-wrap:anywhere}
 /* The options popover, placed next to Draft with AI by the controller. */
-.ws-draft-pop{position:fixed;z-index:60;top:0;left:0;width:min(420px,calc(100vw - 24px));box-sizing:border-box;overflow:auto;display:grid;gap:12px;padding:14px 14px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card);box-shadow:var(--ws-shadow);font-size:13px;line-height:20px;animation:ws-pop-in .12s ease}
+.ws-draft-pop{position:fixed;z-index:60;top:0;left:0;width:min(420px,calc(100vw - 24px));box-sizing:border-box;overflow:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:14px 14px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card);box-shadow:var(--ws-shadow);font-size:13px;line-height:20px;animation:ws-pop-in .12s ease}
 @keyframes ws-pop-in{from{opacity:0;transform:translateY(-4px)}}
 .ws-draft-pop-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+/* Draft with AI: one click drafts; ▾ opens the panel. The two halves read as one button. */
+.ws-split{display:inline-flex}
+.ws-split>.ws-btn:first-child{border-top-right-radius:0;border-bottom-right-radius:0}
+.ws-split>.ws-btn:last-child{border-top-left-radius:0;border-bottom-left-radius:0;border-left:1px solid rgba(255,255,255,.28);padding:0 6px}
+.ws-draft-more{display:grid;gap:12px;padding-top:12px;border-top:1px solid var(--ws-border)}
+.ws-draft-more-toggle{display:inline-flex;flex:none;align-items:center;gap:4px;white-space:nowrap;border:0;background:none;padding:0;color:var(--ws-link,var(--ws-accent));font:inherit;font-size:12px;cursor:pointer}
+.ws-draft-more-toggle .ws-icon{width:12px;height:12px}
+.ws-draft-summary{flex:1 1 0;color:var(--ws-muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+/* Revise a draft in place: what should change, quick changes, and what the last revision changed. */
+.ws-draft-revise{display:grid;gap:8px;padding:10px;border:1px solid color-mix(in srgb,var(--ws-purple) 35%,var(--ws-border));border-radius:10px;background:color-mix(in srgb,var(--ws-purple) 6%,transparent)}
+.ws-draft-revise-row{display:flex;gap:8px;align-items:center}
+.ws-draft-revise-row .ws-input{flex:1;min-width:0}
+.ws-draft-revise-icon{display:grid;color:var(--ws-purple)}
+.ws-draft-revise-icon .ws-icon{width:15px;height:15px}
+.ws-draft-changes summary{cursor:pointer;color:var(--ws-muted);font-size:12px}
+.ws-draft-diff{margin:6px 0 0;white-space:pre-wrap;font-size:13px;line-height:21px;overflow-wrap:anywhere}
+.ws-draft-diff ins{text-decoration:none;background:color-mix(in srgb,var(--ws-green) 20%,transparent);border-radius:3px}
+.ws-draft-diff del{color:var(--ws-muted);background:color-mix(in srgb,var(--ws-red) 14%,transparent);border-radius:3px}
 .ws-draft-pop-head strong{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:600}
 .ws-draft-pop-head strong .ws-icon{color:var(--ws-purple)}
 .ws-draft-pop-head span{font-size:11px;color:var(--ws-muted)}
@@ -1161,9 +1258,10 @@ ul.ws-draft-cites{margin:0;padding:0;list-style:none;min-width:0}
 .ws-draft-count{font-size:11px;color:var(--ws-faint);font-variant-numeric:tabular-nums}
 .ws-draft-pop .ws-textarea{min-height:56px;padding:8px 10px;font-size:13px;line-height:19px;resize:none}
 .ws-draft-pop-foot{display:flex;align-items:center;gap:10px;padding-top:12px;border-top:1px solid var(--ws-border)}
-.ws-draft-privacy{display:flex;align-items:flex-start;gap:6px;flex:1;min-width:0;font-size:11px;line-height:15px;color:var(--ws-muted)}
+.ws-draft-privacy{display:flex;align-items:flex-start;gap:6px;min-width:0;font-size:11px;line-height:15px;color:var(--ws-muted)}
 .ws-draft-privacy .ws-icon{width:12px;height:12px;margin-top:1px;flex-shrink:0}
 .ws-draft-pop-foot .ws-actions{flex-wrap:nowrap}
+.ws-draft-pop-foot .ws-actions{flex:none;margin-left:auto}
 @media (max-width:1180px){.ws-draft-running-hint{display:none}}
 
 /* ------------------------------------------------------------------ Settings */
@@ -1306,14 +1404,11 @@ ul.ws-draft-cites{margin:0;padding:0;list-style:none;min-width:0}
 
 /* ------------------------------------------------------------------ Thread summary card */
 .ws-summary{display:grid;gap:10px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--ws-purple) 30%,var(--ws-border));border-radius:10px;background:color-mix(in srgb,var(--ws-purple) 5%,var(--ws-card))}
+.ws-summary[hidden]{display:none}
 .ws-summary-pending{padding:0;border:0;background:none}
 .ws-summary-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .ws-summary-head h3{display:flex;align-items:center;gap:7px;margin:0;font-size:13px;line-height:20px;font-weight:600;color:var(--ws-text)}
 .ws-summary-head h3 .ws-icon{width:15px;height:15px;color:var(--ws-purple)}
-.ws-summary-toggle{display:grid;place-items:center;width:26px;height:26px;border:0;border-radius:6px;background:transparent;color:var(--ws-muted);cursor:pointer}
-.ws-summary-toggle:hover{background:var(--ws-hover);color:var(--ws-text)}
-.ws-summary-toggle .ws-icon{width:15px;height:15px;transition:transform .15s ease}
-.ws-summary-toggle[aria-expanded="false"] .ws-icon{transform:rotate(-90deg)}
 .ws-summary-body{display:grid;gap:10px;min-width:0}
 .ws-summary-body[hidden]{display:none}
 .ws-summary-text{margin:0;font-size:14px;line-height:22px;color:var(--ws-text);overflow-wrap:anywhere}
@@ -1801,6 +1896,8 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-plugin-icon-lg{width:44px;height:44px;border-radius:10px}
 .ws-plugin-icon-lg .ws-icon{width:24px;height:24px}
 .ws-plugin-row .ws-actions{flex-shrink:0;align-items:center;gap:12px}
+.ws-plugin-row{flex-wrap:wrap}
+.ws-plugin-turns-on{flex-basis:100%;margin:-4px 0 0 44px;font-size:12px;color:var(--ws-muted)}
 .ws-plugin-open{border:0;background:none;padding:0;text-align:left;color:inherit;cursor:pointer;font:inherit}
 .ws-plugin-open strong{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .ws-plugin-open:hover strong{color:var(--ws-link)}
@@ -1846,6 +1943,7 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-sheet-blocking{background:color-mix(in srgb,var(--ws-red) 8%,var(--ws-card))}
 .ws-sheet-copy{flex:1;min-width:0;display:grid;gap:2px;font-size:13px;line-height:19px;overflow-wrap:anywhere}
 .ws-sheet-copy small{font-size:12px;line-height:17px;color:var(--ws-muted)}
+.ws-sheet-copy .ws-sheet-kicker{font-weight:600;text-transform:uppercase;letter-spacing:.6px}
 .ws-sheet-marks{display:flex;gap:6px;flex-shrink:0}
 .ws-sheet-tick{margin-top:1px}
 .ws-modal #plugin-consent{margin-top:12px}
@@ -1894,12 +1992,137 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-pw-table td{padding:7px 8px;border-bottom:1px solid var(--ws-border);color:var(--ws-text)}
 .ws-pw-table tr:last-child td{border-bottom:0}
 .ws-pw-num{text-align:right;font-variant-numeric:tabular-nums}
-.ws-pw-bars{display:grid;gap:6px}
-.ws-pw-bar-row{display:grid;grid-template-columns:minmax(60px,30%) 1fr auto;align-items:center;gap:8px;font-size:12px}
-.ws-pw-bar-row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ws-muted)}
-.ws-pw-bar{height:6px;border-radius:3px;background:var(--ws-raised);overflow:hidden}
-.ws-pw-bar span{display:block;height:100%;background:var(--ws-accent);border-radius:3px}
+.ws-pw-bars{display:grid;gap:8px}
+.ws-pw-bar-row{display:grid;grid-template-columns:minmax(72px,28%) 1fr auto;align-items:center;gap:10px;font-size:12px}
+.ws-pw-bar-row span.ws-pw-bar-label,.ws-pw-bar-row>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ws-text-2);font-weight:500}
+.ws-pw-bar-val{font-variant-numeric:tabular-nums;color:var(--ws-muted);font-size:12px;text-align:right;min-width:24px}
+.ws-pw-bar{height:8px;border-radius:4px;background:var(--ws-raised);overflow:hidden}
+.ws-pw-bar>span{display:block;height:100%;background:var(--ws-accent);border-radius:4px}
+.ws-pw-bar-stacked{display:flex;gap:1px}
+.ws-pw-bar-stacked .ws-pw-seg{display:block;height:100%;border-radius:2px}
+.ws-pw-bar-group{display:grid;gap:3px}
+.ws-pw-bar-thin{height:5px}
+.ws-pw-headline{display:grid;gap:2px;margin-bottom:10px}
+.ws-pw-headline-main{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.ws-pw-headline-main strong{font-size:22px;line-height:28px;font-weight:600}
+.ws-pw-headline-sub{font-size:12px;color:var(--ws-muted)}
+.ws-pw-delta{font-size:12px;font-weight:500;color:var(--ws-muted);font-variant-numeric:tabular-nums}
+.ws-pw-tone-good{color:var(--ws-green)}
+.ws-pw-tone-warn{color:var(--ws-amber)}
+.ws-pw-tone-bad{color:var(--ws-red)}
+.ws-pw-than{color:var(--ws-faint);font-size:11px}
+.ws-pw-legend{display:flex;flex-wrap:wrap;gap:12px;margin-top:10px;font-size:11px;color:var(--ws-muted)}
+.ws-pw-legend-item{display:inline-flex;align-items:center;gap:5px}
+.ws-pw-legend-item i{width:8px;height:8px;border-radius:2px;display:inline-block;flex-shrink:0}
+.ws-pw-note{margin:8px 0 0;font-size:11px}
+.ws-pw-donut-wrap{display:grid;grid-template-columns:120px minmax(0,1fr);align-items:center;gap:18px}
+@media (max-width:520px){.ws-pw-donut-wrap{grid-template-columns:1fr;justify-items:center}}
+.ws-pw-donut-ring{position:relative;width:120px;height:120px;flex-shrink:0}
+.ws-pw-donut-svg{display:block;width:120px;height:120px}
+.ws-pw-donut-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;pointer-events:none;padding:18px}
+.ws-pw-donut-center strong{font-size:22px;line-height:26px;font-weight:600;color:var(--ws-text);font-variant-numeric:tabular-nums}
+.ws-pw-donut-center span{font-size:11px;line-height:14px;color:var(--ws-muted);max-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-pw-donut-legend{display:grid;gap:8px;width:100%;min-width:0}
+.ws-pw-slice-row{display:grid;grid-template-columns:minmax(90px,46%) 1fr auto;align-items:center;gap:10px;font-size:12px}
+.ws-pw-slice-name{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ws-muted)}
+.ws-pw-slice-name i{width:8px;height:8px;border-radius:2px;flex-shrink:0}
+.ws-pw-slice-val{font-size:12px;font-weight:600;color:var(--ws-text);font-variant-numeric:tabular-nums;text-align:right}
+.ws-pw-vbars{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(14px,1fr);gap:6px;height:132px;align-items:end;padding-top:6px}
+.ws-pw-vcol{display:grid;grid-template-rows:1fr auto;height:100%;gap:4px;min-width:0}
+.ws-pw-vtrack{position:relative;width:100%;height:100%;background:color-mix(in srgb,var(--ws-raised) 55%,transparent);border-radius:4px;overflow:hidden}
+.ws-pw-vbar{position:absolute;left:15%;width:70%;border-radius:3px}
+.ws-pw-vstack{display:flex;flex-direction:column-reverse;justify-content:flex-start}
+.ws-pw-vgroup{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;height:100%}
+.ws-pw-vseg{display:block;width:100%}
+.ws-pw-vcol small{font-size:10px;color:var(--ws-muted);text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-pw-line-wrap{position:relative;display:grid;gap:4px}
+.ws-pw-line-svg{width:100%;height:132px;display:block;overflow:visible}
+.ws-pw-line-range{display:flex;justify-content:space-between;font-size:10px;color:var(--ws-faint);font-variant-numeric:tabular-nums}
+.ws-pw-funnel{display:grid;gap:6px}
+.ws-pw-funnel-row{display:grid;grid-template-columns:minmax(80px,28%) 1fr auto;align-items:center;gap:10px;font-size:12px}
+.ws-pw-funnel-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ws-muted)}
+.ws-pw-funnel-track{height:18px;display:flex;justify-content:center;align-items:center;background:color-mix(in srgb,var(--ws-raised) 50%,transparent);border-radius:4px;overflow:hidden}
+.ws-pw-funnel-bar{height:100%;border-radius:4px}
+.ws-pw-funnel-val{display:inline-flex;align-items:baseline;gap:5px;font-variant-numeric:tabular-nums}
+.ws-pw-funnel-val small{font-size:11px;color:var(--ws-faint)}
+.ws-pw-spark-svg{display:block;overflow:visible;flex-shrink:0}
+.ws-pw-spark-cell{display:inline-flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
+.ws-pw-col-groups th{font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--ws-faint);border-bottom:0;padding-bottom:2px}
+.ws-pw-col-band{text-align:center!important;border-bottom:1px solid var(--ws-border)!important}
+.ws-pw-col-disc,.ws-pw-disc-cell{width:22px;padding-left:2px!important;padding-right:2px!important;text-align:center}
+.ws-pw-disc-btn{background:none;border:0;padding:2px 4px;color:var(--ws-muted);font-size:12px;line-height:1;border-radius:4px}
+.ws-pw-disc-btn:hover{background:var(--ws-hover);color:var(--ws-text)}
+.ws-pw-group-row td{padding:10px 8px 5px;background:color-mix(in srgb,var(--ws-card-2) 60%,transparent);font-size:11px;letter-spacing:.03em;color:var(--ws-text-2);border-bottom:1px solid var(--ws-border)}
+.ws-pw-group-count{margin-left:8px;color:var(--ws-faint);font-weight:500;font-variant-numeric:tabular-nums}
+.ws-pw-detail-row td{padding:0 8px 10px 28px;background:color-mix(in srgb,var(--ws-card-2) 45%,transparent)}
+.ws-pw-detail-box{display:grid;gap:4px;padding:8px 10px;border-left:2px solid var(--ws-border-strong);font-size:12px}
+.ws-pw-detail-line{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
+.ws-pw-detail-line small{color:var(--ws-muted);font-size:11px}
+.ws-pw-pill{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;line-height:16px;font-weight:600;white-space:nowrap;border:1px solid transparent}
+.ws-pw-pill-bad{color:var(--ws-red);background:var(--ws-red-bg);border-color:color-mix(in srgb,var(--ws-red) 45%,transparent)}
+.ws-pw-pill-warn{color:var(--ws-amber);background:var(--ws-amber-bg);border-color:color-mix(in srgb,var(--ws-amber) 45%,transparent)}
+.ws-pw-pill-good{color:var(--ws-green);background:var(--ws-green-bg);border-color:color-mix(in srgb,var(--ws-green) 45%,transparent)}
+.ws-pw-pill-muted{color:var(--ws-muted);background:var(--ws-raised);border-color:var(--ws-border)}
+.ws-pw-heat{font-weight:500;border-radius:3px}
+.ws-pw-mix{display:inline-flex;align-items:center;gap:8px;min-width:96px}
+.ws-pw-mix-bar{display:flex;width:64px;height:7px;border-radius:4px;overflow:hidden;background:var(--ws-raised);gap:1px;flex-shrink:0}
+.ws-pw-mix-bar i{display:block;height:100%}
+.ws-pw-mix small{font-size:11px;color:var(--ws-muted);font-variant-numeric:tabular-nums}
+.ws-pw-total-row td{border-top:1px solid var(--ws-border-strong);background:var(--ws-card-2);font-weight:600}
+.ws-pw-link{background:none;border:0;padding:0;color:var(--ws-link);text-decoration:underline;text-underline-offset:2px;text-align:left;font:inherit}
+.ws-pw-link:hover{opacity:.88}
+.ws-pw-stat-link{font-size:12px}
+.ws-pw-more-btn{margin-top:8px;background:none;border:0;padding:4px 0;color:var(--ws-link);font-size:12px;font-weight:500}
+.ws-pw-more-btn:hover{text-decoration:underline}
+.ws-pw-params{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ws-pw-param-seg button{height:22px;padding:0 8px;font-size:11px;font-weight:500}
+.ws-pw-param-select{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--ws-muted)}
+.ws-pw-param-select>span{display:none}
+.ws-pw-param-select select{height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--ws-border);background:var(--ws-card-2);color:var(--ws-text);font-size:11px}
+.ws-pw-param-bool{height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--ws-border);background:var(--ws-card-2);color:var(--ws-muted);font-size:11px}
+.ws-pw-param-bool.is-on{border-color:var(--ws-accent);color:var(--ws-text);background:var(--ws-selected)}
 .ws-pw-page{margin:0;font-size:13px;color:var(--ws-text-2)}
+
+/* Plugin Dashboards (#/boards/<plugin>/<dashboard>) */
+.ws-page-boards{max-width:1440px}
+.ws-board-page{display:grid;gap:16px;min-width:0}
+.ws-board-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.ws-board-title-group{min-width:0;flex:1}
+.ws-board-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ws-board-toolbar .is-busy .ws-icon{animation:ws-spin .9s linear infinite}
+.ws-board-scopes{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 14px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card)}
+.ws-scope-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.ws-scope-label{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ws-faint);margin-right:4px}
+.ws-scope-pill{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 10px;border-radius:999px;border:1px solid var(--ws-border);background:var(--ws-card-2);color:var(--ws-muted);font-size:12px;font-weight:500;transition:background .12s ease,border-color .12s ease,color .12s ease}
+.ws-scope-pill:hover{background:var(--ws-hover);color:var(--ws-text);border-color:var(--ws-border-strong)}
+.ws-scope-pill.is-active{background:var(--ws-selected);border-color:var(--ws-accent);color:var(--ws-text);font-weight:600}
+.ws-scope-add{border-style:dashed;color:var(--ws-muted)}
+.ws-scope-add .ws-icon{width:13px;height:13px}
+.ws-scope-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ws-scope-hint{font-size:12px;margin-left:4px}
+.ws-board-profile-card{padding:14px 16px;display:grid;gap:12px}
+.ws-board-profile-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--ws-border)}
+.ws-board-profile-head strong{display:block;font-size:13px}
+.ws-board-profile-head span{font-size:12px}
+.ws-board-profile-tabs{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ws-board-profile-slot{margin:0;min-height:44px}
+.ws-board-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:14px;align-items:stretch;min-width:0}
+.ws-board-row-break{grid-column:1 / -1;height:0;margin:-7px 0}
+.ws-board-tile{min-width:0;display:flex;flex-direction:column}
+.ws-board-tile .ws-card-body{flex:1;min-width:0}
+.ws-board-tile .ws-card-head{gap:10px;flex-wrap:wrap}
+.ws-board-tile .ws-card-title{font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--ws-muted)}
+.ws-board-tile-s{grid-column:span 4}
+.ws-board-tile-m{grid-column:span 6}
+.ws-board-tile-l{grid-column:span 12}
+.ws-board-tile-h2{min-height:320px}
+@media (max-width:960px){
+  .ws-board-tile-s,.ws-board-tile-m{grid-column:span 12}
+}
+.ws-board-asof{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--ws-faint);white-space:nowrap}
+.ws-board-asof .ws-icon{width:12px;height:12px}
+.ws-board-skeleton{display:flex;align-items:center;gap:8px;padding:18px 0;color:var(--ws-muted);font-size:12px}
+.ws-board-empty-tile{padding:12px 0}
 .ws-pi-list{display:grid}
 .ws-pi-row{display:flex;align-items:flex-start;gap:12px;padding:12px 0;border-bottom:1px solid var(--ws-border)}
 .ws-pi-row:first-child{padding-top:0}
@@ -2488,6 +2711,25 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 .ws-mtg-needs{margin:4px 0 6px;padding:6px 4px 4px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card)}
 .ws-mtg-needs-head{display:flex;align-items:center;gap:6px;padding:0 4px 4px 4px;min-height:28px}
 .ws-mtg-needs-head .ws-btn{color:var(--ws-accent);font-weight:600;padding:0 6px}
+/* Catch-up line: what Connect checked of the meetings it missed while it was off. */
+.ws-mtg-catchup{display:flex;align-items:center;gap:8px;margin:4px 0 6px;padding:4px 4px 4px 10px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card);font-size:12px;line-height:16px;color:var(--ws-text-2)}
+.ws-mtg-catchup>.ws-icon{flex:none;width:14px;height:14px;color:var(--ws-muted)}
+.ws-mtg-catchup-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.ws-mtg-catchup>.ws-btn{flex:none}
+.ws-mtg-catchup .ws-btn-sm:not(.ws-btn-icon){color:var(--ws-accent);font-weight:600;padding:0 6px;white-space:nowrap}
+/* Make notes for…: the picker's groups, rows and vault. */
+.ws-mtg-picker{display:grid;gap:14px}
+.ws-mtg-pick-list{display:grid;gap:12px;max-height:min(52vh,460px);overflow:auto;padding-right:2px}
+.ws-mtg-pick-group{margin:0;padding:0;border:0;display:grid;gap:2px;min-width:0}
+.ws-mtg-pick-group>legend{display:flex;align-items:center;gap:4px;width:100%;padding:0 0 4px;font-size:12px;font-weight:600;color:var(--ws-muted)}
+.ws-mtg-pick-row{display:grid;grid-template-columns:auto 1fr;column-gap:8px;align-items:baseline;padding:5px 6px;border-radius:6px;cursor:pointer}
+.ws-mtg-pick-row:hover{background:var(--ws-hover)}
+.ws-mtg-pick-row>input{grid-row:span 2;align-self:center}
+.ws-mtg-pick-title{min-width:0;font-size:13px;color:var(--ws-text);overflow-wrap:anywhere}
+.ws-mtg-pick-meta{font-size:11.5px;color:var(--ws-muted)}
+.ws-mtg-pick-vault{padding-top:12px;border-top:1px solid var(--ws-border)}
+.ws-mtg-pick-vault .ws-select-wrap{width:min(320px,100%)}
+.ws-mtg-picker [data-vault-hint]:empty{display:none}
 .ws-mtg-count{font-size:11px;color:var(--ws-faint);white-space:nowrap}
 .ws-mtg-fold{display:inline-flex;align-items:center;gap:6px;min-width:0;padding:2px 6px 2px 2px;border:0;border-radius:6px;background:none;color:var(--ws-text);font:inherit;font-size:12px;cursor:pointer}
 .ws-mtg-fold:hover{background:var(--ws-hover)}
@@ -2512,6 +2754,25 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 /* Still to come, or hidden: greyed. */
 .ws-mtg-row.ws-mtg-future strong,.ws-mtg-row.ws-mtg-hid strong{color:var(--ws-muted);font-weight:400}
 .ws-mtg-row.ws-mtg-hid small{opacity:.8}
+/* A meeting on now (the Now group on top of the list): not greyed like the meetings to come, a soft wash
+   and a bar on its left edge in Today's "Happening now" colours (the accent, amber in its last five
+   minutes, the recorder's red while recorded), and a line along its foot that fills as it goes. */
+.ws-mtg-now-group{margin:2px 0 6px}
+.ws-mtg-day.ws-mtg-day-now{position:static;padding:8px 6px 4px;background:none}
+.ws-mtg-day-now strong{font-size:12px;font-weight:700;color:var(--ws-accent)}
+.ws-mtg-row.ws-mtg-now{--now:var(--ws-accent);position:relative;overflow:hidden;background:color-mix(in srgb,var(--now) 7%,var(--ws-card));border-color:color-mix(in srgb,var(--now) 26%,var(--ws-border))}
+.ws-mtg-row.ws-mtg-now.ws-ending{--now:var(--ws-amber)}
+.ws-mtg-row.ws-mtg-now.ws-mtg-rec{--now:var(--ws-red)}
+.ws-mtg-row.ws-mtg-now:hover{background:color-mix(in srgb,var(--now) 11%,var(--ws-card))}
+.ws-mtg-row.ws-mtg-now.ws-mtg-on{border-color:color-mix(in srgb,var(--now) 45%,var(--ws-border-strong))}
+.ws-mtg-row.ws-mtg-now .ws-mtg-row-main strong{color:var(--ws-text);font-weight:600}
+.ws-mtg-row.ws-mtg-now::before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:3px;border-radius:0 3px 3px 0;background:var(--now)}
+.ws-mtg-now-tag{display:inline-flex;align-items:center;gap:5px;color:var(--now);font-weight:600}
+.ws-mtg-now-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;animation:ws-mtg-now-pulse 1.6s ease-out infinite}
+@keyframes ws-mtg-now-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,currentColor 55%,transparent)}100%{box-shadow:0 0 0 6px transparent}}
+.ws-mtg-now-bar{position:absolute;left:12px;right:12px;bottom:3px;height:2px;border-radius:1px;background:color-mix(in srgb,var(--now) 16%,transparent)}
+.ws-mtg-now-bar>span{display:block;height:100%;border-radius:inherit;background:color-mix(in srgb,var(--now) 65%,transparent)}
+@media (prefers-reduced-motion:reduce){.ws-mtg-now-dot{animation:none}}
 .ws-mtg-hid-tag{color:var(--ws-faint)}
 .ws-mtg-hid-foot{display:flex;align-items:center;gap:6px;margin:18px 6px 4px;padding:4px;border:0;background:none;font:inherit;font-size:11px;color:var(--ws-faint);cursor:pointer}
 .ws-mtg-hid-foot:hover{color:var(--ws-text)}
@@ -2742,16 +3003,36 @@ button.ws-task-src:hover span{color:var(--ws-link)}
    beside the text with its controls spilling past the card. */
 .ws-mtg-speakers-banner>div.ws-mtg-speaker-map{flex:1 1 180px;max-width:100%}
 .ws-mtg-speaker-map label{display:grid;gap:4px;font-size:11px;color:var(--ws-muted);min-width:min(180px,100%)}
-.ws-mtg-tr-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.ws-mtg-tr-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;container:ws-mtg-tr/inline-size}
+/* A narrow transcript keeps its speakers on one line: the chips drop the % (the bar under each
+   still shows it, and so does the tooltip). */
+@container ws-mtg-tr (max-width:679px){.ws-mtg-speakers>.ws-mtg-spk small{display:none}}
 .ws-mtg-tr-toolbar .ws-search{width:240px;max-width:100%}
 .ws-mtg-speakers{display:flex;gap:6px;flex-wrap:wrap;min-width:0}
 .ws-mtg-spk{position:relative;display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px 0 6px;border:1px solid var(--ws-border);border-radius:15px;background:var(--ws-card-2);color:var(--ws-muted);font-size:12px;overflow:hidden}
 .ws-mtg-spk:first-child{padding-left:10px}
 .ws-mtg-spk i{position:absolute;left:0;bottom:0;height:2px;width:var(--w);background:var(--ws-accent);opacity:.7}
 .ws-mtg-spk small{font-size:10px;color:var(--ws-faint)}
+/* "+N" more speakers: a chip with a few faces; the list hangs from the row's right edge. */
+.ws-mtg-speakers{position:relative}
+.ws-mtg-spk-more{position:static;flex:none}
+.ws-mtg-spk-more>summary{cursor:pointer;padding:0 10px 0 6px}
+.ws-mtg-spk-more>summary:hover,.ws-mtg-spk-more[open]>summary{color:var(--ws-text);border-color:var(--ws-input-hover)}
+.ws-mtg-spk-more .ws-mtg-faces .ws-avatar{box-shadow:0 0 0 2px var(--ws-card-2);font-size:8px}
+.ws-mtg-spk-pop{left:auto;right:0;width:min(300px,80vw);max-height:min(360px,50vh);overflow:auto;padding:6px}
+.ws-mtg-spk-item{display:grid;grid-template-columns:20px minmax(0,1fr) 48px 32px;gap:8px;width:100%;height:32px;padding:0 8px}
+.ws-mtg-spk-item i{height:3px;border-radius:2px;background:linear-gradient(90deg,var(--ws-accent) var(--w),var(--ws-border) var(--w))}
+.ws-mtg-spk-item small{font-size:11px;color:var(--ws-faint);text-align:right}
+.ws-mtg-spk-item .ws-mtg-unknown{width:20px;height:20px}
+.ws-mtg-spk-item .ws-mtg-unknown .ws-icon{width:11px;height:11px}
 .ws-mtg-spk.ws-mtg-on{color:var(--ws-text);border-color:var(--ws-accent);background:color-mix(in srgb,var(--ws-accent) 12%,var(--ws-card))}
 .ws-mtg-tr-info{font-size:12px;padding:0 4px}
+.ws-mtg-tr-win{font-size:12px;padding:0 4px;margin:0}
+.ws-mtg-tr-win .ws-link{font-size:12px}
+.ws-mtg-tr-win .ws-link[aria-pressed="true"]{font-weight:600}
 .ws-mtg-lines{padding:6px 0}
+/* A long transcript's chunk (transcript-window.js): its rows, or a box of their height while they wait in its template. */
+.ws-mtg-chunk{display:flex;flex-direction:column;flex:none;min-width:0}
 .ws-mtg-line{display:grid;grid-template-columns:64px 36px minmax(0,1fr);gap:4px 10px;padding:6px 18px 6px 10px;border-left:3px solid transparent;transition:background .3s ease;scroll-margin:120px}
 .ws-mtg-line:not(.ws-mtg-cont){padding-top:12px}
 .ws-mtg-line:hover{background:var(--ws-hover)}
@@ -3492,7 +3773,8 @@ mark.ws-mtg-hit{background:color-mix(in srgb,var(--ws-amber) 40%,transparent);co
 @media (max-width:980px){.ws-an-g2,.ws-an-g3{grid-template-columns:minmax(0,1fr)}.ws-an-g3>.ws-an-card:first-child{grid-column:auto}.ws-an-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.ws-an-kpi:nth-child(3){border-left:0}.ws-an-kpi:nth-child(n+3){border-top:1px solid var(--ws-border)}.ws-an-sh,.ws-an-srow{grid-template-columns:minmax(0,1fr) 72px 72px}.ws-an-hide-n{display:none}.ws-an-search{flex:1;width:auto}}
 /* the session drawer (view-analytics-session.js), from the prototype's drawer and trace */
 .ws-an-scrim{position:fixed;inset:0;z-index:40;background:color-mix(in srgb,#000 22%,transparent)}
-.ws-an-drawer{position:fixed;z-index:41;top:0;right:0;bottom:var(--ws-term-h);width:min(1000px,94vw);display:flex;flex-direction:column;border-left:1px solid var(--ws-border);background:var(--ws-card);box-shadow:var(--ws-shadow);color:var(--ws-text);animation:ws-task-drawer-in .18s ease}
+.ws-an-drawer{position:fixed;z-index:41;top:0;right:0;bottom:var(--ws-term-h);width:min(1000px,94vw);display:flex;flex-direction:column;border-left:1px solid var(--ws-border);background:var(--ws-card);box-shadow:var(--ws-shadow);color:var(--ws-text)}
+.ws-an-drawer-in{animation:ws-task-drawer-in .18s ease}
 .ws-an-scrim{bottom:var(--ws-term-h)}
 .ws-an-dh{display:flex;align-items:flex-start;gap:8px;padding:18px 16px 12px 24px;border-bottom:1px solid var(--ws-border)}
 .ws-an-dh-t{flex:1;min-width:0}
@@ -3511,7 +3793,11 @@ mark.ws-mtg-hit{background:color-mix(in srgb,var(--ws-amber) 40%,transparent);co
 .ws-an-dstats .ws-an-kpi:first-child{border-left:0}
 .ws-an-dstats .ws-an-kpi-v{margin-top:4px;font-size:19px}
 .ws-an-dtabs{margin:18px 0 0}
-.ws-an-dtabs button{font-size:13px;padding:8px 8px 10px}
+.ws-an-dtabs button{position:relative;border:0;background:none;color:var(--ws-muted);font-size:13px;padding:8px 8px 10px;cursor:pointer}
+.ws-an-dtabs button:hover{color:var(--ws-text)}
+.ws-an-dtabs button:focus-visible{outline:2px solid var(--ws-focus);outline-offset:-2px}
+.ws-an-dtabs button[aria-selected=true]{color:var(--ws-text)}
+.ws-an-dtabs button[aria-selected=true]::after{content:"";position:absolute;left:8px;right:8px;bottom:0;height:2px;border-radius:2px;background:var(--ws-accent)}
 .ws-an-dbody .ws-an-none{padding:36px 8px}
 /* the trace: an axis, the model and cost lanes, the step rows and the side panel */
 .ws-an-tl-sum{display:flex;align-items:center;gap:10px;margin:14px 0 8px;font-size:12px;color:var(--ws-muted)}
@@ -3625,7 +3911,7 @@ mark.ws-mtg-hit{background:color-mix(in srgb,var(--ws-amber) 40%,transparent);co
 .ws-an-ok{color:var(--ws-green)}
 .ws-an-amber{color:var(--ws-amber)}
 .ws-an-muted{color:var(--ws-muted)}
-@media (prefers-reduced-motion:reduce){.ws-an-drawer{animation:none}.ws-an-chev .ws-icon{transition:none}}
+@media (prefers-reduced-motion:reduce){.ws-an-drawer-in{animation:none}.ws-an-chev .ws-icon{transition:none}}
 @media (max-width:900px){.ws-an-trace-grid{grid-template-columns:minmax(0,1fr)}.ws-an-side{position:static;max-height:none}.ws-an-kpis.ws-an-dstats{grid-template-columns:repeat(3,minmax(0,1fr))}.ws-an-dstats .ws-an-kpi:nth-child(4){border-left:0}.ws-an-dstats .ws-an-kpi:nth-child(n+4){border-top:1px solid var(--ws-border)}.ws-an-dgrid3{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:760px){.ws-an-tl-axis,.ws-an-tl-row,.ws-an-tl-lane{grid-template-columns:120px minmax(0,1fr) 54px}}
 
@@ -3774,3 +4060,303 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 .ws-tl-md>:last-child{margin-bottom:0}
 .ws-tl-md h2,.ws-tl-md h3,.ws-tl-md h4,.ws-tl-md h5,.ws-tl-md h6{font-size:13px;line-height:19px;margin:10px 0 2px;padding:0;border:0;letter-spacing:0}
 .ws-tl-items{display:grid;gap:6px;margin-top:12px}
+
+/* Settings → Replies → Your voice */
+.ws-voice-list{list-style:none;margin:12px 0 0;padding:0}
+.ws-voice-row{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--ws-border)}
+.ws-voice-row[draggable=true]{cursor:grab}
+.ws-voice-grip{display:inline-flex;color:var(--ws-muted,inherit)}
+.ws-voice-rank{min-width:1.5em;text-align:right;opacity:.6}
+.ws-voice-copy{flex:1;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ws-voice-copy small{flex-basis:100%}
+.ws-voice-private{display:flex;flex-direction:column;gap:4px}
+
+/* ---------------------------------------------------------------- Meeting recording (prototypes/meeting-recording) */
+/* The live dot breathes slowly; red is kept for it (and the danger button), the controls around
+   it stay neutral, on a faint red tint while a meeting records. */
+@keyframes rec-breathe{0%,100%{opacity:1}50%{opacity:.45}}
+@keyframes rec-in{from{opacity:0;transform:translateY(4px);background:color-mix(in srgb,var(--ws-green) 10%,transparent)}}
+@keyframes rec-flash{0%,40%{background:color-mix(in srgb,var(--ws-amber) 16%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--ws-amber) 50%,transparent)}100%{background:transparent;box-shadow:0 0 0 1px transparent}}
+@keyframes rec-level{from{height:3px}to{height:20px}}
+/* ---------------------------------------------------------------- the recorder in the top bar */
+.ws-topbar{position:relative}
+.rec-ctl,.rec-ctl-wrap{position:absolute;z-index:40;left:50%;top:50%;transform:translate(-50%,-50%);max-width:calc(100% - 700px);min-width:0}
+.rec-ctl-wrap{display:flex;align-items:center;gap:8px}
+.rec-ctl{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 4px 0 12px;border:1px solid var(--ws-border);border-radius:16px;background:var(--ws-card);color:var(--ws-text-2);font-size:12px;white-space:nowrap}
+.rec-ctl .ws-product{width:15px;height:15px}
+.rec-ctl-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rec-ctl-text b{color:var(--ws-text);font-weight:600;font-variant-numeric:tabular-nums}
+.rec-ctl .ws-btn-sm{border-radius:12px;padding:0 10px}
+.rec-record-btn .ws-icon{color:var(--ws-red)}
+.rec-ctl-armed{padding-left:14px}
+.rec-ctl-busy{padding:0 14px;cursor:pointer;font:inherit;font-size:12px}
+.rec-ctl-busy:hover{border-color:var(--ws-border-strong);background:var(--ws-hover)}
+.rec-ctl-busy .rec-wave{color:var(--ws-purple)}
+.rec-ctl-bar{flex:0 0 72px}
+
+.rec-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ws-faint);flex:none}
+.rec-dot-live{background:var(--ws-red);animation:rec-breathe 2.4s ease-in-out infinite}
+.rec-dot-armed,.rec-dot-green{background:var(--ws-green)}
+.rec-amber{color:var(--ws-amber)}
+
+/* The red pill: the time and title open the popover; Stop is its own button. */
+.rec-pill{display:inline-flex;align-items:stretch;height:32px;min-width:0;border:1px solid var(--ws-border-strong);border-radius:16px;background:color-mix(in srgb,var(--ws-red) 6%,var(--ws-card));color:var(--ws-text)}
+.rec-pop{display:flex;min-width:0}
+.rec-pill-main{display:inline-flex;align-items:center;gap:8px;min-width:0;padding:0 8px 0 12px;border-radius:16px 0 0 16px;font-size:12px;font-weight:600;white-space:nowrap;list-style:none;cursor:pointer}
+.rec-pill-main::-webkit-details-marker{display:none}
+.rec-pill-main:hover,.rec-pop[open]>.rec-pill-main{background:color-mix(in srgb,var(--ws-red) 8%,transparent)}
+.rec-pill-main time{font-family:var(--font-mono);font-variant-numeric:tabular-nums;color:var(--ws-text)}
+.rec-pill-title{min-width:0;max-width:240px;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.rec-pill-caret{width:12px!important;height:12px!important;color:var(--ws-muted)}
+.rec-pill-stop{display:inline-flex;align-items:center;gap:6px;padding:0 13px 0 10px;border:0;border-left:1px solid var(--ws-border-strong);border-radius:0 16px 16px 0;background:none;font-size:12px;font-weight:600;color:var(--ws-text)}
+.rec-pill-stop:hover{background:color-mix(in srgb,var(--ws-red) 8%,transparent)}
+.rec-pill-stop .ws-icon{width:12px;height:12px;color:var(--ws-text-2)}
+.rec-pill-compact .rec-pill-main{padding-right:6px}
+
+/* The popover under the pill. */
+.rec-pop .rec-pop-panel{left:50%;right:auto;transform:translateX(-50%);top:calc(100% + 8px);width:360px;padding:12px;gap:8px;cursor:default}
+.rec-pop-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.rec-pop-head strong{font-size:13px;font-weight:600}
+.rec-pop-head small{font-size:11px;color:var(--ws-muted)}
+.rec-pop-status{display:flex;align-items:center;gap:8px;font-size:12px;line-height:17px;color:var(--ws-text-2)}
+.rec-pop-status .ws-icon{width:14px;height:14px;color:var(--ws-muted)}
+.rec-pop-status strong{font-weight:600;color:var(--ws-text)}
+.rec-pop-lines{display:grid;align-content:end;gap:8px;height:150px;overflow:auto;padding:10px 12px;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card-2)}
+.rec-pop-line{display:grid;grid-template-columns:52px minmax(0,1fr);gap:8px;font-size:12px;line-height:17px}
+.rec-pop-who{color:var(--ws-muted);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rec-pop-line p{font-family:var(--font-sans);font-size:13px;line-height:18px;color:var(--ws-text-2)}
+.rec-pop-line:last-child p{color:var(--ws-text)}
+.rec-pop-note{font-size:12px;line-height:18px;color:var(--ws-muted)}
+.rec-pop-note .ws-btn{margin-left:4px}
+/* The Transcript tab while the meeting records: the live status and the lines said so far. */
+.rec-live{margin:0 0 12px}
+.rec-live-status{display:flex;align-items:center;gap:8px;margin:0 0 12px;padding:8px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card);font-size:12px;line-height:17px;color:var(--ws-text-2)}
+.rec-live-status strong{color:var(--ws-text);font-weight:600}
+.rec-live-status>.ws-icon{width:14px;height:14px;color:var(--ws-muted)}
+.rec-live-paused>.ws-icon{color:var(--ws-blue)}
+.rec-live-lines{max-height:320px;overflow:auto}
+.rec-pad{padding:14px 18px}
+.rec-pop-mute{display:flex;align-items:center;gap:8px;padding:2px 2px;font-size:12px;color:var(--ws-text);cursor:pointer}
+.rec-pop-mute>span{flex:1}
+.rec-pop-mute>.ws-icon{width:15px;height:15px;color:var(--ws-muted)}
+.rec-pop-hint{font-size:11px;color:var(--ws-faint)}
+.rec-pop-actions{display:flex;align-items:center;gap:8px}
+
+/* Problem: amber, with the reason; opens Settings › Recording. */
+.rec-problem{display:inline-flex;align-items:center;gap:6px;height:32px;min-width:0;max-width:440px;padding:0 13px;border:1px solid color-mix(in srgb,var(--ws-amber) 50%,transparent);border-radius:16px;background:var(--ws-amber-bg);color:var(--ws-amber);font-size:12px;white-space:nowrap;cursor:pointer}
+.rec-problem>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rec-problem strong{font-weight:600}
+.rec-problem-why{color:var(--ws-text-2)}
+.rec-problem:hover{border-color:var(--ws-amber)}
+.rec-problem .ws-icon{width:14px;height:14px}
+.rec-problem-sm{height:24px;padding:0 9px;font-size:11px;border-radius:12px}
+.rec-problem-sm .ws-icon{width:12px;height:12px}
+@media (max-width:1320px){.rec-pill-title,.rec-problem-why{display:none}.rec-ctl-wrap{gap:6px}.rec-problem{padding:0 10px}.rec-pill-compact .rec-pill-stop{padding:0 10px 0 8px}}
+
+/* The mic button and its menu. */
+.rec-mic{position:relative}
+.rec-mic-dot{position:absolute;top:4px;right:4px;width:7px;height:7px;border-radius:50%;box-shadow:0 0 0 2px var(--color-bg-header)}
+.rec-mic-dot-red{background:var(--ws-red)}
+.rec-mic-dot-green{background:var(--ws-green)}
+.rec-mic-panel{width:340px}
+.rec-mic-panel .ws-menu-label{padding:6px 10px 2px}
+.rec-menu-meeting{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:center;gap:10px;padding:6px 6px 6px 10px;border-radius:6px}
+.rec-menu-meeting:hover{background:var(--ws-hover)}
+.rec-menu-meeting .ws-product{width:14px;height:14px}
+.rec-menu-copy{display:grid;min-width:0}
+.rec-menu-copy strong{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rec-menu-copy small{font-size:11px;line-height:15px;color:var(--ws-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The labelled Record button (spec addendum 2026-12-13): a red dot and "Record" in a pill tinted
+   red, a little more noticeable than the icon buttons beside it. */
+.rec-dot-red{background:var(--ws-red)}
+.rec-mic-label{gap:6px;padding:0 7px 0 11px;border-radius:14px;border-color:var(--ws-border-strong);background:transparent;color:var(--ws-text);cursor:pointer}
+.rec-mic-label:hover,.rec-mic-menu[open]>.rec-mic-label{border-color:var(--ws-input-hover);background:var(--ws-hover);color:var(--ws-text)}
+.rec-mic-label .rec-mic-caret{width:12px;height:12px;color:var(--ws-muted)}
+/* With a control in the centre (a meeting soon, a Teams call, a pass transcribing) the labelled
+   button leaves the centre too little room: the passive sync status keeps only its icon
+   meanwhile. Warnings ("Sign in again", "Partly synced", "Connect Microsoft 365") keep their text. */
+.ws-topbar:has(>.rec-ctl) .ws-topbar-right:has(.rec-mic-label) span.ws-sync-pill>span{display:none}
+.rec-menu-now{height:auto;min-height:40px;padding-block:5px}
+.rec-menu-now>.rec-dot{margin:0 3px}
+/* The one-time hint under it, until Got it or the menu first opens. */
+.rec-mic-wrap{position:relative;display:inline-flex}
+.rec-hint{position:absolute;z-index:30;top:calc(100% + 18px);right:0;width:250px;display:grid;justify-items:start;gap:10px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--ws-red) 35%,var(--ws-border));border-radius:10px;background:var(--ws-card);box-shadow:0 8px 24px rgba(0,0,0,.18);font-size:12px;line-height:18px;color:var(--ws-text)}
+.rec-hint::before{content:"";position:absolute;top:-6px;right:36px;width:10px;height:10px;transform:rotate(45deg);border-top:1px solid color-mix(in srgb,var(--ws-red) 35%,var(--ws-border));border-left:1px solid color-mix(in srgb,var(--ws-red) 35%,var(--ws-border));background:var(--ws-card)}
+.rec-hint p{margin:0}
+.rec-mic-menu[open]+.rec-hint{display:none}
+/* Never over a dialog or a sheet (Set up recording, CodeMie): it waits until they close. */
+:root:has(.ws-modal[open],#cm-sheet-host .cm-sheet) .rec-hint{display:none}
+/* Record a call in the Meetings list's header; a list too narrow for the label beside the title
+   keeps only the red dot, with the tooltip. */
+/* Outlined in the neutral border, as the secondary button's light-theme hover would turn it blue. */
+.ws-btn.rec-call-btn{margin-right:4px;border-color:var(--ws-border-strong);border-radius:12px;background:transparent;color:var(--ws-text)}
+.ws-btn.rec-call-btn:hover{border-color:var(--ws-input-hover);background:var(--ws-hover);color:var(--ws-text)}
+@container (max-width:360px){.ws-btn.rec-call-btn{width:24px;padding:0;border-radius:50%}.rec-call-label{display:none}}
+/* ---------------------------------------------------------------- Settings › Recording */
+.rec-perms{margin-top:2px;border-top:1px solid var(--ws-border);padding-top:6px}
+.rec-perms-head{display:flex;align-items:center;justify-content:space-between;padding:4px 0}
+.rec-perms .ws-setting-row:first-of-type{border-top:0}
+.rec-perm .ws-setting-icon{color:var(--ws-muted)}
+.rec-perm .ws-setting-control{flex-wrap:wrap;justify-content:flex-end;max-width:52%}
+.rec-perm p em{font-style:normal;color:var(--ws-text-2)}
+.rec-flash{animation:rec-flash 2.6s ease;border-radius:8px}
+.rec-bg-note{align-items:center;margin:4px 0 12px}
+.rec-bg-note>span{flex:1}
+.rec-bg-note .ws-btn{flex:none}
+.rec-info-note{align-items:center;margin:12px 0 0}
+.rec-info-note>span{flex:1}
+.rec-cost{display:flex;gap:6px;align-items:flex-start;margin-top:6px;font-size:11.5px;line-height:17px;color:var(--ws-faint)}
+.rec-cost .ws-icon{width:13px;height:13px;margin-top:2px}
+.rec-models{display:grid;padding:2px 0 12px}
+.rec-models>.ws-field-label{padding-bottom:4px}
+.rec-model{display:grid;grid-template-columns:32px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--ws-border)}
+.rec-model-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;background:var(--ws-raised);color:var(--ws-text-2)}
+.rec-model-copy{display:grid;gap:2px;min-width:0}
+.rec-model-copy strong{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px;font-weight:600}
+.rec-model-copy small{font-size:12px;color:var(--ws-muted)}
+.rec-model-copy .cm-progress{margin-top:6px;max-width:320px}
+.rec-attrib{padding-top:8px;font-size:11px;line-height:16px;color:var(--ws-faint)}
+.rec-path{font-family:var(--font-mono);font-size:11px;word-break:break-all;color:var(--ws-text-2)}
+.ws-setting-copy p code{font-family:var(--font-mono);font-size:11px}
+/* ---------------------------------------------------------------- the Set up recording sheet */
+.rec-sheet-perm{align-items:center}
+.rec-sheet-perm>div:nth-child(2){flex:1;min-width:0}
+.rec-sheet-perm strong{display:flex!important;align-items:center;gap:8px}
+.rec-sheet-perm-act{flex:none;margin-left:auto}
+.cm-benefit .ws-badge-success{color:var(--ws-green)}
+.cm-benefit .ws-badge-neutral{color:var(--ws-muted);font-size:10px;line-height:18px}
+.cm-benefit .cm-status span{font-size:12px}
+.cm-benefit em{font-style:normal;color:var(--ws-text-2)}
+.rec-sheet-note{margin-top:16px}
+.rec-dl{display:grid;gap:10px;max-width:600px}
+.rec-dl-row{display:grid;grid-template-columns:32px minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px 14px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.rec-dl-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;background:var(--ws-raised)}
+.rec-dl-copy{display:grid;gap:2px;min-width:0}
+.rec-dl-copy strong{font-size:13px;font-weight:600}
+.rec-dl-copy>span{font-size:12px;color:var(--ws-muted)}
+.rec-dl-copy .cm-progress{margin-top:8px}
+.rec-dl-size{display:inline-flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:11px;color:var(--ws-muted);white-space:nowrap}
+.rec-dl-size .ws-icon{width:14px;height:14px;color:var(--ws-green)}
+.rec-test{display:grid;gap:16px;max-width:580px}
+.rec-meters{display:grid;gap:10px;padding:14px 16px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.rec-meter{display:grid;grid-template-columns:150px minmax(0,1fr);align-items:center;gap:12px;font-size:12px;color:var(--ws-text-2)}
+.rec-meter>span{display:inline-flex;align-items:center;gap:6px}
+.rec-meter>span .ws-icon{width:14px;height:14px;color:var(--ws-muted)}
+.rec-meter-bars{display:flex;align-items:center;gap:3px;height:22px}
+.rec-meter-bars i{flex:1;height:3px;border-radius:2px;background:color-mix(in srgb,var(--ws-text) 14%,transparent)}
+.rec-meters-on .rec-meter-bars i{background:var(--ws-green);animation:rec-level .8s ease-in-out infinite alternate}
+.rec-meters-on .rec-meter-bars i:nth-child(3n){animation-duration:.55s}
+.rec-meters-on .rec-meter-bars i:nth-child(4n+1){animation-delay:-.35s}
+.rec-meters-on .rec-meter-bars i:nth-child(5n+2){animation-duration:1.1s}
+.rec-meters-on .rec-meter-b i{animation-delay:-.2s}
+.rec-test-go{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.rec-test-text{display:grid;gap:10px;padding:14px 16px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.rec-test-line{display:grid;grid-template-columns:84px minmax(0,1fr);gap:10px}
+.rec-test-who{font-size:12px;font-weight:600;color:var(--ws-muted)}
+.rec-test-line p{font-family:var(--font-sans);font-size:14px;line-height:20px}
+.rec-test-result{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border:1px solid color-mix(in srgb,var(--ws-green) 40%,transparent);border-radius:10px;background:var(--ws-green-bg)}
+.rec-test-result>.ws-icon{width:18px;height:18px;margin-top:1px;color:var(--ws-green)}
+.rec-test-result>div{display:grid;gap:2px}
+.rec-test-result strong{font-size:13px;font-weight:600}
+.rec-test-result span{font-size:12px;line-height:18px;color:var(--ws-text-2)}
+.rec-keep-note{align-items:center;margin:12px 0 0}
+
+@media (prefers-reduced-motion:reduce){
+  .rec-dot-live,.rec-blink,.rec-listening .rec-dot,.rec-line-new,.rec-meters-on .rec-meter-bars i,.rec-flash{animation:none}
+}
+/* keep the recording pill whole; the problem chip gives way */
+.rec-pill{flex-shrink:0}
+.rec-problem{min-width:0;flex-shrink:1;overflow:hidden}
+.rec-problem-why{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rec-perm-note{display:flex!important;align-items:center;gap:6px;margin-top:4px;font-size:12px;color:var(--ws-muted)}
+.rec-perm-fix{margin-top:2px;font-size:12px;color:var(--ws-muted)}
+/* Meeting recording: sources in the meeting tabs (prototypes/meeting-recording, states 8, 12–13). */
+.rec-src-marks{display:inline-flex;align-items:center;gap:5px;margin-left:6px;color:var(--ws-faint)}
+.rec-src-marks .ws-icon,.rec-src-marks .ws-product{width:13px;height:13px}
+.rec-src-marks .ws-product{filter:grayscale(1);opacity:.75}
+.rec-tag{display:inline-block;padding:0 5px;border-radius:4px;background:var(--ws-raised);color:var(--ws-text-2);font-size:10.5px;line-height:16px;font-weight:500;white-space:nowrap}
+.rec-blink{animation:rec-breathe 2.4s ease-in-out infinite}
+/* The row being recorded: a small tag in the row's meta line, only its dot red. */
+.rec-row-status{display:inline-flex;align-items:center;gap:5px;padding:0 6px 0 5px;border-radius:4px;background:color-mix(in srgb,var(--ws-red) 9%,var(--ws-card));color:var(--ws-text);font-weight:500;vertical-align:top}
+.rec-row-status .rec-dot{width:6px;height:6px}
+.rec-head-chip{display:inline-flex;align-items:center;gap:7px;height:24px;padding:0 10px 0 9px;border:1px solid var(--ws-border);border-radius:12px;background:color-mix(in srgb,var(--ws-red) 7%,var(--ws-card));color:var(--ws-text);font-size:11px;font-weight:600;white-space:nowrap}
+.rec-head-chip time{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+.rec-head-chip .rec-dot{width:7px;height:7px}
+.rec-src-switch{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 12px}
+.rec-src-only{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card-2);font-size:12px;font-weight:600}
+.rec-src-only .ws-icon{width:14px;height:14px;color:var(--ws-muted)}
+.rec-spk .rec-how{font-size:10.5px;color:var(--ws-faint);font-weight:400}
+.rec-spk .rec-how-ask{color:var(--ws-purple);font-weight:600}
+.rec-who{position:relative}
+.rec-who>summary{list-style:none;cursor:pointer}
+.rec-who>summary::-webkit-details-marker{display:none}
+.rec-spk-unknown{border-style:dashed;border-color:color-mix(in srgb,var(--ws-purple) 55%,var(--ws-border))}
+.rec-spk-unknown:hover,.rec-who[open]>.rec-spk-unknown{background:var(--ws-purple-bg);color:var(--ws-text)}
+.rec-spk-unknown .ws-mtg-unknown{width:18px;height:18px}
+.rec-spk-unknown .ws-mtg-unknown .ws-icon{width:10px;height:10px}
+.rec-who-panel{width:300px;padding:8px}
+.rec-who-hint{padding:0 10px 6px;font-size:11.5px;line-height:16px;color:var(--ws-muted)}
+.rec-who-item{display:grid;grid-template-columns:22px minmax(0,1fr);gap:10px;height:auto;padding:6px 10px}
+.rec-who-copy{display:grid;min-width:0}
+.rec-who-copy strong{font-size:12px;font-weight:600}
+.rec-who-copy small{font-size:11px;color:var(--ws-muted);font-weight:400}
+.rec-divider{display:flex;align-items:center;gap:8px;margin:12px 18px 2px 14px;font-size:11px;line-height:16px;color:var(--ws-muted)}
+.rec-divider::after{content:"";flex:1;height:1px;background:var(--ws-border)}
+.rec-divider .ws-icon,.rec-divider .ws-product{width:13px;height:13px;flex:none}
+.rec-divider>span{flex:none;max-width:80%}
+.rec-divider-paused{margin-left:84px}
+.rec-madefrom{display:flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:720px;margin:-4px 0 18px}
+.rec-madefrom-chip{display:inline-flex;align-items:center;gap:7px;min-height:24px;padding:3px 10px;border-radius:12px;background:var(--ws-raised);color:var(--ws-muted);font-size:11.5px;line-height:16px}
+.rec-madefrom-chip strong{color:var(--ws-text);font-weight:600}
+.rec-madefrom-chip .ws-icon,.rec-madefrom-chip .ws-product{width:13px;height:13px;flex:none}
+.rec-remake>summary{list-style:none}
+.rec-remake>summary::-webkit-details-marker{display:none}
+.rec-remake>summary .ws-icon{width:12px;height:12px}
+.rec-remake-panel{width:330px}
+.rec-remake-item{height:auto;align-items:flex-start;padding:7px 10px}
+.rec-remake-item>.ws-icon,.rec-remake-item>.ws-product{width:14px;height:14px;margin-top:2px}
+.rec-remake-item:disabled{opacity:.5;cursor:default}
+.rec-remake-item:disabled:hover{background:none}
+.rec-remake-copy{display:grid;gap:1px;min-width:0;flex:1}
+.rec-remake-copy strong{font-weight:600;font-size:12px}
+.rec-remake-copy small{font-size:11px;line-height:15px;color:var(--ws-muted);font-weight:400;white-space:normal}
+.rec-remake-hint{padding:6px 10px 2px;font-size:11px;color:var(--ws-faint);border-top:1px solid var(--ws-border);margin-top:4px}
+.rec-banner-teams{align-items:center;max-width:820px}
+.rec-banner-teams>.ws-product{width:20px;height:20px}
+.rec-banner-teams .ws-actions{flex-wrap:nowrap}
+.rec-src-chip{cursor:default}
+.rec-src-chip .ws-product{width:12px;height:12px}
+.rec-evidence{grid-column:2/-1;display:flex;align-items:center;gap:6px;margin:0 0 0 4px;font-size:11.5px;line-height:16px;color:var(--ws-muted)}
+.rec-evidence .ws-icon{width:12px;height:12px;color:var(--ws-faint)}
+.rec-linkbtn{font-size:inherit;cursor:pointer;list-style:none}
+.rec-linkbtn::-webkit-details-marker{display:none}
+.rec-matched{display:flex;align-items:center;gap:8px;margin:0 0 6px;padding:7px 10px;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card-2);font-size:12px;line-height:17px;color:var(--ws-text-2)}
+.rec-matched>.ws-icon{width:14px;height:14px;color:var(--ws-green)}
+.rec-matched>span{flex:1;min-width:0}
+.rec-matched-panel{width:340px;padding:8px}
+.rec-matched-row{display:grid;grid-template-columns:20px minmax(0,1fr);gap:10px;align-items:start;padding:6px 8px}
+.rec-matched-row>span{display:grid;gap:1px}
+.rec-matched-row strong{font-size:12px;font-weight:600}
+.rec-matched-row small{font-size:11px;line-height:15px;color:var(--ws-muted)}
+.rec-files-group{display:flex;align-items:center;gap:10px;margin:18px 0 0;padding-bottom:6px}
+.rec-files-group h4{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12px;font-weight:600;color:var(--ws-text)}
+.rec-files-group h4 .ws-icon{width:14px;height:14px;color:var(--ws-muted)}
+.rec-audio-row{display:grid;grid-template-columns:32px minmax(0,1fr) auto;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--ws-border)}
+.rec-audio-row>.ws-icon{justify-self:center;width:16px;height:16px;color:var(--ws-muted)}
+.rec-audio-row>div{display:grid;gap:1px;min-width:0}
+.rec-audio-row strong{font-size:13px;font-weight:600}
+.rec-audio-row small{font-size:11.5px;color:var(--ws-muted)}
+.rec-audio-gone strong{font-weight:500;color:var(--ws-text-2)}
+.rec-part-note{display:flex;align-items:flex-start;gap:8px;margin:0 0 10px;padding:8px 10px;border:1px solid var(--ws-border);border-radius:8px;background:color-mix(in srgb,var(--ws-amber) 7%,var(--ws-card));font-size:12px;line-height:17px;color:var(--ws-text-2)}
+.rec-part-note>.ws-icon{width:14px;height:14px;flex:none;margin-top:1px;color:var(--ws-amber)}
+.rec-part-note>span:not(.rec-dot){flex:1;min-width:0}
+.rec-part-note>.rec-dot{margin-top:5px}
+.rec-note-close{flex:none;margin:-4px -6px -4px 0;color:var(--ws-muted)}
+.rec-part-live{background:color-mix(in srgb,var(--ws-red) 5%,var(--ws-card))}
+.rec-part-note strong{color:var(--ws-text);font-weight:600}
+.rec-part-busy{border-color:var(--ws-border);background:var(--ws-card-2)}
+.rec-part-busy>.ws-icon{color:var(--ws-purple)}
+/* Delete recordings…: the parts on one soft panel, a hairline between them. */
+.rec-del-list{display:grid;padding:2px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.rec-del-list>.ws-check{padding:8px 2px}
+.rec-del-list>.ws-check+.ws-check{border-top:1px solid var(--ws-border)}

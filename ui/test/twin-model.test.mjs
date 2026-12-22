@@ -11,6 +11,7 @@ import {
   myNames, inspectorView, autopilotArmed, conversationTarget, sameTarget, mailRecipientCount, replyAllDefault,
   catchupSince, catchupCounts, twinInUse,
 } from '../workspace/twin-model.js';
+import { renderThreadInspector } from '../workspace/view-reports.js';
 import { buildSnapshot } from './fixtures/workspace-fixture.mjs';
 
 const contract = name => JSON.parse(readFileSync(new URL(`./fixtures/contract/${name}.json`, import.meta.url), 'utf8'));
@@ -304,6 +305,15 @@ test('linked events: Twin activity opens the inspector, a message the Inbox, an 
 });
 
 // ---------------------------------------------------------------- Thread Inspector
+
+test('inspector view: new {source,title} citations and old {path,excerpt} ones both survive', () => {
+  const ans = { ...contract('twin-inspect'), kbExcerpts: [{ source: 'Q3 budget', title: 'Budget thread' }, { path: 'a.md', excerpt: 'old passage' }, { title: 'no source' }, { path: '' }] };
+  const vm = inspectorView(ans, { eventId: 'act-jordan-1', zone: 'UTC' });
+  assert.deepEqual(vm.kbExcerpts, [{ source: 'Q3 budget', title: 'Budget thread' }, { path: 'a.md', excerpt: 'old passage' }]);
+  const html = renderThreadInspector(vm);
+  assert.match(html, /Q3 budget — Budget thread/);
+  assert.match(html, /“old passage”/);
+});
 
 test('inspector view: the contract answer as the drawer shows it', () => {
   const vm = inspectorView(contract('twin-inspect'), { eventId: 'act-jordan-1', zone: 'UTC' });

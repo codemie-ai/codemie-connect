@@ -3,13 +3,13 @@ import { escapeHtml as e } from './store.js';
 import { icon, microsoftLogo, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, button, card, emptyState, badge } from './ui.js';
 import { eventsOnDay, layoutColumns, freeSlots, visibleEvents, calendarColors } from './calendar-model.js';
-import { attentionMessages, records, active, connectionState, messageTitle, messageText, decisions, draftKeyOf } from './selectors.js';
+import { attentionMessages, attentionSplit, records, active, connectionState, messageTitle, messageText, decisions, draftKeyOf } from './selectors.js';
 import { claudeAvailable } from './draft-state.js';
 import { decisionCount } from './updates-model.js';
 import { dayKey, addDaysToKey, formatDate, formatTime, durationLabel, countdownLabel, greeting, firstName, zonedParts, relativeAge, hourLabel } from './format.js';
 import { automationResultsCard } from './view-automations.js';
 import { PLUGINS_CARD, parseLayoutId, pluginWidgetCard, pluginsCard, showPluginsCard } from './today-plugins.js';
-import { isArchived, isMine, meOf, ownerOf, sortTasks, taskStatus } from './tasks-model.js';
+import { isArchived, isMine, meOf, ownerOf, providerInUse, sortTasks, taskStatus, tasksOf } from './tasks-model.js';
 import { showMeetingsCard, todayMeetingsCard } from './view-meetings.js';
 import { GRID, autoCards, optionsOf, todayOf } from './today-grid.js';
 import { addTile, editBar, gallery, layoutMenu, optionsPanel, widgetMenu } from './today-edit-view.js';
@@ -28,7 +28,7 @@ export const WIDGETS = {
   focus: {
     icon: 'activity', title: 'Day at a glance', width: 4, h: 4, minW: 2, minH: 2, description: 'Meetings, free time, replies and a focus timer.',
     options: [
-      checks('stats', 'Numbers', [['left', 'Meetings left'], ['busy', 'In meetings'], ['free', 'Free time'], ['reply', 'Need reply'], ['tasks', 'Open tasks']], ['left', 'busy', 'free', 'reply']),
+      checks('stats', 'Numbers', [['left', 'Meetings left'], ['busy', 'In meetings'], ['free', 'Free time'], ['reply', 'Needs you'], ['tasks', 'Open tasks']], ['left', 'busy', 'free', 'reply']),
       toggle('focus', 'Focus session buttons', true),
     ],
   },
@@ -37,7 +37,7 @@ export const WIDGETS = {
     options: [toggle('free', 'Show free time', true), choice('start', 'Day starts at', [['7', '07:00'], ['8', '08:00'], ['9', '09:00']], '8')],
   },
   inbox: {
-    icon: 'reply', title: 'Needs your reply', width: 6, h: 7, minW: 2, minH: 3, description: 'Outlook and Teams messages waiting for you.',
+    icon: 'reply', title: 'Needs you', width: 6, h: 7, minW: 2, minH: 3, description: 'Critical and needs reply',
     options: [choice('max', 'Messages shown', [['3', '3'], ['6', '6'], ['10', '10']], '6'), checks('sources', 'Sources', [['mail', 'Outlook'], ['chat', 'Teams']], ['mail', 'chat'])],
   },
   commitments: {
@@ -128,7 +128,8 @@ export function todayModel(s, hidden, nowMs = Date.now()) {
     zone, nowMs, nowMin, todayKey, today, timed, current, upcoming, remaining, busyMinutes, freeMinutes,
     tomorrowFirst: tomorrow.timed[0] || null,
     attention: attentionMessages(s),
-    commitments: records(s, 'commitment'),
+    split: attentionSplit(s),
+    commitments: tasksOf(s),
   };
 }
 
@@ -157,9 +158,14 @@ export function today(s, ctx) {
     timer: o => timerCard(s, o),
     [PLUGINS_CARD]: () => pluginsCard(s, { zone: m.zone, routeOf: ctx.plugins?.routeOf }),
   };
+  const sizeOfId = id => {
+    const item = (t?.items || []).find(i => i.id === id);
+    if (!item) return 'M';
+    return item.w >= 10 ? 'L' : item.w <= 4 ? 'S' : 'M';
+  };
   const draw = id => (Object.hasOwn(widgets, id)
     ? widgets[id](optionsOf(t, id, defs[id]))
-    : pluginWidgetCard(s, id, { catalog, drawn: ctx.plugins?.drawn, zone: m.zone }));
+    : pluginWidgetCard(s, id, { catalog, drawn: ctx.plugins?.drawn, widgetUi: ctx.plugins?.widgetUi, size: sizeOfId(id), zone: m.zone }));
   // Customize mode and the open panels (`state.today` with `locked`; none in tests that leave it out).
   const ui = ctx.today || {};
   const editing = !!ui.editing;
@@ -278,10 +284,12 @@ function eventMeta(ev, zone, withDate = false) {
 function people(ev) {
   const d = ev.data;
   const attendees = (d.attendees || []).filter(a => a.type !== 'resource');
+  // The calendar keeps the first 50 attendees and counts the people among all of them.
+  const count = d.peopleCount ?? attendees.length;
   const organizer = d.organizer?.name || d.organizer?.address;
-  if (!organizer && !attendees.length) return '';
+  if (!organizer && !count) return '';
   const faces = attendees.slice(0, 4).map(a => avatar({ name: a.name || a.address, size: 24, seed: a.address })).join('');
-  const label = [d.isOrganizer ? 'You organize' : organizer ? `Organized by ${organizer}` : '', attendees.length ? `${attendees.length} attendee${attendees.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+  const label = [d.isOrganizer ? 'You organize' : organizer ? `Organized by ${organizer}` : '', count ? `${count} attendee${count === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
   return `<div class="ws-people">${faces ? `<span class="ws-face-stack">${faces}</span>` : ''}<span>${e(label)}</span></div>`;
 }
 
@@ -350,7 +358,7 @@ function glanceCard(s, m, connected, o, updates = 0) {
     left: () => stat(`${m.remaining.length}/${m.timed.length}`, 'Meetings left', 'calendar', 'route', { 'data-route': 'calendar' }),
     busy: () => stat(durationLabel(m.busyMinutes), 'In meetings', 'users'),
     free: () => stat(m.nowMin >= WORKDAY_END ? '—' : durationLabel(m.freeMinutes), m.nowMin >= WORKDAY_END ? 'Workday over' : `Until ${formatTime(endOfWorkday(m), m.zone)}`, 'coffee'),
-    reply: () => stat(String(m.attention.length), 'Need reply', 'reply', 'route', { 'data-route': 'inbox', 'data-lane': 'reply' }),
+    reply: () => stat(String(m.split.total), 'Needs you', 'reply', 'route', { title: 'Critical and needs reply', 'data-route': 'inbox', 'data-lane': attentionLane(m) }),
     tasks: () => stat(String(openCommitments), 'Open tasks', 'check-circle'),
   };
   const stats = connected
@@ -425,9 +433,9 @@ function scheduleCard(s, m, connected, o) {
 function messageRow(s, msg, zone, canDraft) {
   const d = msg.data;
   const glyph = d.channel === 'chat' ? teamsGlyph : outlookGlyph;
-  // Own Outlook messages cannot be answered through Review & send, so they get no draft.
-  const draft = canDraft && (d.channel === 'chat' || !d.isMine)
-    ? `<button type="button" class="ws-row-action" data-action="draft-reply" data-id="${e(msg.id)}" data-key="${e(draftKeyOf(msg))}" aria-label="Draft reply to ${e(d.from || 'this message')}" title="Draft a reply with Claude">${icon('spark')}<span>Draft reply</span></button>`
+  // Your own message gets a follow-up draft, to the people it went to (as in the Inbox reader).
+  const draft = canDraft
+    ? `<button type="button" class="ws-row-action" data-action="draft-reply" data-id="${e(msg.id)}" data-key="${e(draftKeyOf(msg))}" aria-label="${d.isMine ? 'Draft a follow-up' : `Draft reply to ${e(d.from || 'this message')}`}" title="${d.isMine ? 'Draft a follow-up with Claude' : 'Draft a reply with Claude'}">${icon('spark')}<span>Draft reply</span></button>`
     : '';
   return `<div class="ws-msg-item${draft ? ' ws-has-action' : ''}"><button type="button" class="ws-msg-row" data-action="open-message" data-id="${e(msg.id)}">
     <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 28, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph">${glyph}</span></span>
@@ -445,16 +453,19 @@ export function listTitle(msg, s) {
 
 function attentionCard(s, m, connected, ai, o) {
   if (!connected) {
-    return card({ title: 'Needs your reply', iconName: 'reply', className: 'ws-attention', body: emptyState({ iconName: 'inbox', title: 'Replies you owe, in one list', text: 'Direct questions from Outlook and Teams, with the newest first.' }) });
+    return card({ title: 'Needs you', iconName: 'reply', className: 'ws-attention', body: emptyState({ iconName: 'inbox', title: 'Critical items and replies you owe, in one list', text: 'Critical messages and direct questions from Outlook and Teams, with the newest first.' }) });
   }
   const items = m.attention.filter(msg => o.sources.includes(msg.data.channel === 'chat' ? 'chat' : 'mail')).slice(0, Number(o.max));
   const canDraft = claudeAvailable(ai);
   return card({
-    title: 'Needs your reply', iconName: 'reply', className: 'ws-attention',
-    actions: button(m.attention.length ? `Inbox · ${m.attention.length}` : 'Inbox', { action: 'route', variant: 'ghost', iconRight: 'arrow', attrs: { 'data-route': 'inbox', 'data-lane': 'reply' } }),
-    body: items.length ? `<div class="ws-msg-list">${items.map(msg => messageRow(s, msg, m.zone, canDraft)).join('')}</div>` : emptyState({ iconName: 'check-circle', title: "You're all caught up", text: 'Nothing in Outlook or Teams is waiting for your reply.' }),
+    title: 'Needs you', iconName: 'reply', className: 'ws-attention',
+    actions: button(m.split.total ? `Inbox · ${m.split.total}` : 'Inbox', { action: 'route', variant: 'ghost', iconRight: 'arrow', attrs: { 'data-route': 'inbox', 'data-lane': attentionLane(m) } }),
+    body: '<p class="ws-description">Critical and needs reply</p>' + (items.length ? `<div class="ws-msg-list">${items.map(msg => messageRow(s, msg, m.zone, canDraft)).join('')}</div>` : emptyState({ iconName: 'check-circle', title: "You're all caught up", text: 'Nothing in Outlook or Teams is critical or waiting for your reply.' })),
   });
 }
+
+/** Where "Needs you" leads: Critical while it has unseen items, otherwise Needs reply. */
+const attentionLane = m => (m.split.critical > 0 ? 'critical' : 'reply');
 
 // ---------------------------------------------------------------- Tasks
 
@@ -463,18 +474,21 @@ function commitmentsCard(s, m, o) {
   const shown = c => !o.mine || isMine(c, me);
   // Today lists what is on the board to do; To review ones stay on the Tasks page, and done ones
   // in the Archive stay there.
-  const open = m.commitments.filter(c => ['todo', 'doing', 'waiting'].includes(taskStatus(c)) && shown(c)).sort((a, b) => sortTasks(a, b, m.nowMs, m.zone));
+  const provider = providerInUse(s);
+  // The provider's list: only what is due today or overdue. Ticking and adding go to it with
+  // the next sync; deleting, the owner and the completed list stay Connect's own.
+  const open = m.commitments.filter(c => ['todo', 'doing', 'waiting'].includes(taskStatus(c)) && shown(c) && (!provider || (c.data.due && c.data.due <= m.todayKey))).sort((a, b) => sortTasks(a, b, m.nowMs, m.zone));
   const doneDays = s.settings.meetings?.doneDays ?? 14;
-  const done = !o.done ? [] : m.commitments.filter(c => taskStatus(c) === 'done' && !isArchived(c, doneDays, m.nowMs) && shown(c)).sort((a, b) => (b.data.doneAt || b.updatedAt) - (a.data.doneAt || a.updatedAt)).slice(0, 5);
+  const done = !o.done || provider ? [] : m.commitments.filter(c => taskStatus(c) === 'done' && !isArchived(c, doneDays, m.nowMs) && shown(c)).sort((a, b) => (b.data.doneAt || b.updatedAt) - (a.data.doneAt || a.updatedAt)).slice(0, 5);
   const review = m.commitments.filter(c => taskStatus(c) === 'review').length;
   const row = c => {
     const isDone = taskStatus(c) === 'done';
-    const owner = isMine(c, me) ? '' : ownerOf(c, me).name;
+    const owner = c.provider || isMine(c, me) ? '' : ownerOf(c, me).name;
     const due = c.data.due ? `${icon('calendar')}${e(formatDate(`${c.data.due}T12:00:00`, undefined, { month: 'short', day: 'numeric' }))}` : '';
     return `<div class="ws-todo${isDone ? ' ws-done' : ''}">
     <label class="ws-check"><input type="checkbox" data-action="commitment-toggle" data-id="${e(c.id)}" ${isDone ? 'checked' : ''} aria-label="Mark “${e(c.data.text)}” ${isDone ? 'open' : 'done'}"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span></label>
     <div class="ws-todo-text"><button type="button" class="ws-link-title" data-action="task-open-today" data-id="${e(c.id)}">${e(c.data.text)}</button>${due || owner ? `<small>${due}${owner ? `<span class="ws-todo-owner">${due ? ' · ' : ''}${e(owner)}</span>` : ''}</small>` : ''}</div>
-    ${button('', { action: 'task-delete', iconName: 'trash', variant: 'ghost', title: 'Delete task', attrs: { 'data-id': c.id } })}
+    ${c.provider ? '' : button('', { action: 'task-delete', iconName: 'trash', variant: 'ghost', title: 'Delete task', attrs: { 'data-id': c.id } })}
   </div>`;
   };
   return card({
@@ -485,7 +499,7 @@ function commitmentsCard(s, m, o) {
     body: `${review ? `<button type="button" class="ws-today-review" data-action="route" data-route="tasks">${icon('sparkles')}<span><strong>${review}</strong> ${review === 1 ? 'task' : 'tasks'} from meeting notes to review</span>${icon('arrow')}</button>` : ''}
       ${o.add ? `<details class="ws-menu ws-task-add" data-menu="today-task-add"><summary class="ws-task-add-row">${icon('plus')}<span>Add task</span></summary><form class="ws-quick-add" data-form="commitment-add">
         <input class="ws-input" name="text" maxlength="2000" placeholder="Add a task… e.g. Send the roadmap to Anna" aria-label="New task" autocomplete="off">
-        <input class="ws-input ws-date" name="due" type="date" aria-label="Due date">
+        <input class="ws-input ws-date" name="due" type="date" aria-label="Due date"${provider ? ` value="${m.todayKey}"` : ''}>
         ${button('Add', { type: 'submit', variant: 'primary', iconName: 'plus' })}
       </form></details>` : ''}
       <div class="ws-todo-list">${open.map(row).join('') || `<p class="ws-muted ws-hint">${o.add ? 'No open tasks. Add one above or from any Inbox message.' : 'No open tasks.'}</p>`}</div>

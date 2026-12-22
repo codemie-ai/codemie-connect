@@ -17,7 +17,7 @@ use std::sync::Arc;
 /// Three people talking for almost four minutes.
 const LONG_VTT: &str = "WEBVTT\n\n00:00:01.000 --> 00:01:10.000\n<v Jeroen de Vries>Welcome. Let us go through the pilot plan.</v>\n\n00:01:12.000 --> 00:02:30.000\n<v Taylor Morgan>We will send the export sample by Friday.</v>\n\n00:02:31.000 --> 00:03:40.000\n<v Novak, Marek>I will prepare the demo.</v>\n";
 
-const FOLDER: &str = "2026-11-04_160426-philips-codemie-conversations-syncup";
+const FOLDER: &str = "2026-11-04_160426-parnell-codemie-conversations-syncup";
 
 fn outcome(notes: &str, tasks: Value) -> std::result::Result<RunOutcome, AiError> {
     Ok(RunOutcome {
@@ -146,7 +146,7 @@ async fn notes_job_writes_documents_tasks_and_run_log() {
     let instructions = input["instructions"].as_str().unwrap();
     assert!(instructions.contains("Extra wishes for this run: focus on the demo"));
     assert!(instructions.contains(
-        "Meeting: Philips CodeMie conversations syncup · 2026-11-04 (Wednesday), 16:00–16:30"
+        "Meeting: Parnell CodeMie conversations syncup · 2026-11-04 (Wednesday), 16:00–16:30"
     ));
     assert!(instructions.contains("Taylor Morgan (me)"));
     // The folder: the main notes, run.log, tasks.json and meta.json.
@@ -558,7 +558,7 @@ async fn skill_template_reads_skill_md_each_run() {
 #[tokio::test]
 async fn auto_notes_follow_rules_and_wait() {
     let n = notes_env(vec![
-        outcome("# Philips", json!([])),
+        outcome("# Parnell", json!([])),
         outcome(
             "# Planning",
             json!([{"title": "Send the notes", "owner": "Taylor Morgan", "due": "", "line": 3, "confidence": "high"}]),
@@ -574,11 +574,11 @@ async fn auto_notes_follow_rules_and_wait() {
     op(
         &e.core,
         Operation::MeetingRuleSave,
-        json!({"field": "title", "value": "Philips", "template": "short-summary", "autoNotes": true}),
+        json!({"field": "title", "value": "Parnell", "template": "short-summary", "autoNotes": true}),
     )
     .await
     .unwrap();
-    // A Philips meeting that ended 10 minutes ago, its transcript saved now.
+    // A Parnell meeting that ended 10 minutes ago, its transcript saved now.
     let end = now() - 600;
     put(
         &e.core,
@@ -690,7 +690,7 @@ async fn auto_notes_follow_rules_and_wait() {
             &e.core,
             event(
                 id,
-                "Philips quick call",
+                "Parnell quick call",
                 &rfc(end - minutes * 60),
                 &rfc(end),
                 json!({"joinUrl": join}),
@@ -1072,7 +1072,7 @@ async fn meeting_set_chooses_the_template_and_auto() {
     op(
         &n.e.core,
         Operation::MeetingRuleSave,
-        json!({"field": "org", "value": "philips", "template": "meeting-notes"}),
+        json!({"field": "org", "value": "parnell", "template": "meeting-notes"}),
     )
     .await
     .unwrap();
@@ -1227,7 +1227,7 @@ async fn templates_and_rules_save_validate_and_delete() {
     // Rules: added at the end, reordered, deleted with what Undo needs.
     let rule = |data: Value| op(&e.core, Operation::MeetingRuleSave, data);
     let r1 =
-        rule(json!({"field": "title", "value": "Philips", "template": mine, "autoNotes": true}))
+        rule(json!({"field": "title", "value": "Parnell", "template": mine, "autoNotes": true}))
             .await
             .unwrap()["id"]
             .as_str()
@@ -1305,7 +1305,7 @@ async fn templates_and_rules_save_validate_and_delete() {
         .await
         .unwrap();
     assert_eq!(deleted["deleted"], true);
-    assert_eq!(deleted["body"]["value"], "Philips");
+    assert_eq!(deleted["body"]["value"], "Parnell");
     assert_eq!(rules().len(), 1);
     // Undo: the body saved back under its id.
     let mut body = deleted["body"].clone();
@@ -1533,11 +1533,11 @@ async fn contract_fixtures_match_the_real_meeting_notes() {
     use super::templates;
     let (runner, gate) = FakeRunner::gated(vec![
         outcome(
-            "---\ntitle: Philips CodeMie conversations syncup — 2026-11-04\ntags: [meeting, philips]\n---\n# Philips CodeMie conversations syncup\n\n## TL;DR\n- The demo is ready.\n\n## Action Items\n| Owner | Action | Due | Said at |\n|---|---|---|---|\n| Taylor Morgan | Send the notes | — | [00:20] |",
+            "---\ntitle: Parnell CodeMie conversations syncup — 2026-11-04\ntags: [meeting, parnell]\n---\n# Parnell CodeMie conversations syncup\n\n## TL;DR\n- The demo is ready.\n\n## Action Items\n| Owner | Action | Due | Said at |\n|---|---|---|---|\n| Taylor Morgan | Send the notes | — | [00:20] |",
             json!([{"title": "Send the notes", "owner": "Taylor Morgan", "due": "", "line": 3, "confidence": "high"}]),
         ),
         outcome(
-            "# Philips CodeMie conversations syncup\n\n## Summary\nThe weekly sync: the demo is ready.\n\n## Action items\n- Taylor Morgan · Send the notes",
+            "# Parnell CodeMie conversations syncup\n\n## Summary\nThe weekly sync: the demo is ready.\n\n## Action items\n- Taylor Morgan · Send the notes",
             json!([{"title": "Send the notes", "owner": "Taylor Morgan", "due": "", "line": 3, "confidence": "high"}]),
         ),
     ]);
@@ -1643,7 +1643,7 @@ async fn contract_fixtures_match_the_real_meeting_notes() {
             templates::KIND,
             json!({"name": "My client recap", "kind": "custom", "blurb": "", "prompt": "Recap {{title}}", "sections": ["summary"], "extractTasks": true, "color": "#C084FC", "icon": "users", "skillPath": null}),
         ),
-        rule("r-off", "title", "Philips", "short-summary", true, false, 0),
+        rule("r-off", "title", "Parnell", "short-summary", true, false, 0),
         rule(
             "r-standup",
             "title",
@@ -1654,9 +1654,9 @@ async fn contract_fixtures_match_the_real_meeting_notes() {
             1,
         ),
         rule(
-            "r-philips",
+            "r-parnell",
             "org",
-            "philips",
+            "parnell",
             "meeting-notes",
             true,
             true,
@@ -1687,7 +1687,7 @@ async fn contract_fixtures_match_the_real_meeting_notes() {
     let cases = [
         (
             "chosen for the meeting",
-            json!({"title": "Philips stand-up", "attendees": [person("Jeroen de Vries", "jeroen@philips.com")]}),
+            json!({"title": "Parnell stand-up", "attendees": [person("Jeroen de Vries", "jeroen@parnell.com")]}),
             json!({"template": "short-summary", "auto": null}),
         ),
         (
@@ -1697,12 +1697,12 @@ async fn contract_fixtures_match_the_real_meeting_notes() {
         ),
         (
             "company rule makes notes automatically",
-            json!({"title": "Weekly sync", "organizer": person("Jeroen de Vries", "jeroen@philips.com"), "attendees": [person("Taylor Morgan", "taylor@epam.com")]}),
+            json!({"title": "Weekly sync", "organizer": person("Jeroen de Vries", "jeroen@parnell.com"), "attendees": [person("Taylor Morgan", "taylor@epam.com")]}),
             Value::Null,
         ),
         (
             "the meeting says no",
-            json!({"title": "Weekly sync", "attendees": [person("Anouk Bakker", "anouk@philips.com"), person("Taylor Morgan", "taylor@epam.com"), person("Sam", "sam@epam.com")]}),
+            json!({"title": "Weekly sync", "attendees": [person("Anouk Bakker", "anouk@parnell.com"), person("Taylor Morgan", "taylor@epam.com"), person("Sam", "sam@epam.com")]}),
             json!({"template": null, "auto": false}),
         ),
         (
@@ -2328,7 +2328,7 @@ async fn notes_job_syncs_to_knowledge_for_make_notes_rule_and_default_setting() 
         Operation::MeetingRuleSave,
         json!({
             "field": "title",
-            "value": "Philips",
+            "value": "Parnell",
             "template": "meeting-notes",
             "autoNotes": true,
             "knowledgeVault": "client-vault",
@@ -2402,4 +2402,1700 @@ async fn notes_job_syncs_to_knowledge_for_make_notes_rule_and_default_setting() 
         );
     }
     assert_eq!(heard.of("minutes_written").len(), 5);
+}
+
+// ---------------------------------------------------------------- sources (Task 8)
+
+const STAMP: &str = "2026-11-04_140000";
+
+/// Meeting Recorder turns the recording feature on.
+struct RecordingOn;
+impl crate::workspace::plugin_data::PluginCaller for RecordingOn {
+    fn call_plugin(
+        &self,
+        _plugin: &str,
+        _command: &str,
+        _args: Value,
+    ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, String>> {
+        Box::pin(async { Ok(json!({})) })
+    }
+    fn features(&self) -> std::collections::BTreeSet<String> {
+        ["recording".to_string()].into()
+    }
+}
+
+fn recording_on(core: &Core) {
+    if !core.feature_active("recording") {
+        core.set_plugin_caller(Arc::new(RecordingOn));
+    }
+}
+
+/// The meeting's own switch: notes by themselves, however long ago it ended.
+async fn auto_on(e: &Env, id: &str) {
+    op(
+        &e.core,
+        Operation::MeetingSet,
+        json!({"meetingId": id, "auto": true}),
+    )
+    .await
+    .unwrap();
+}
+
+/// Notes by themselves for every meeting, at once, short ones too.
+async fn auto_all(e: &Env) {
+    op(
+        &e.core,
+        Operation::SettingsUpdate,
+        json!({"meetings": {"autoNotes": "all", "waitMin": 0, "skipShort": false}}),
+    )
+    .await
+    .unwrap();
+}
+
+/// Records part `STAMP` of meeting `id` (ready) with recording on: one line before Teams
+/// started, one that Teams heard too. Answers the meeting folder.
+fn record_part(e: &Env, id: &str) -> PathBuf {
+    recording_on(&e.core);
+    record_part_as_is(e, id)
+}
+
+/// [`record_part`] without turning recording on.
+fn record_part_as_is(e: &Env, id: &str) -> PathBuf {
+    let start = graph::timestamp(START);
+    let dir = e.core.recording_folder(id).unwrap();
+    e.core.recording_part_started(id, STAMP, start).unwrap();
+    e.core
+        .recording_part_stopped(id, STAMP, start + 600, crate::recording::StopReason::User)
+        .unwrap();
+    let ms = |s: i64| (start + s) * 1000;
+    let teams_at = graph::timestamp(CREATED) - start;
+    let out = dir.join("recording").join(STAMP);
+    std::fs::create_dir_all(&out).unwrap();
+    let segs = json!([
+        {"start": ms(10), "end": ms(18), "track": "remote", "voice": 1, "name": "Speaker 1",
+            "nameFrom": "unknown", "text": "Please send the deck to Anna by Friday.", "lang": "en"},
+        {"start": ms(teams_at + 1), "end": ms(teams_at + 4), "track": "remote", "voice": 1,
+            "name": "Speaker 1", "nameFrom": "unknown", "text": "Welcome to the sync.", "lang": "en"},
+    ]);
+    std::fs::write(out.join("segments.json"), segs.to_string()).unwrap();
+    std::fs::write(
+        out.join("speakers.json"),
+        json!({"me": "Taylor Morgan", "voices": [{"voice": 1, "name": "Speaker 1",
+            "nameFrom": "unknown", "ringVotes": {}}]})
+        .to_string(),
+    )
+    .unwrap();
+    e.core.recording_transcribed(id, STAMP, None).unwrap();
+    dir
+}
+
+fn connection(core: &Core) -> Connection {
+    core.repo().unwrap().connection(ACCT).unwrap()
+}
+
+/// The wait for Teams' transcript is over.
+fn end_wait(core: &Core, id: &str) {
+    let r = core.repo().unwrap();
+    let mut stored = r.record(KIND, id, Some(ACCT), None).unwrap();
+    stored.data["waitTeamsUntil"] = json!(now() - 1);
+    drop(r);
+    core.repo().unwrap().put_record(&stored).unwrap();
+}
+
+fn task_line(title: &str, line: usize, same_as: &str) -> Value {
+    json!({"title": title, "owner": "Taylor Morgan", "due": "", "line": line,
+        "confidence": "high", "sameAs": same_as})
+}
+
+#[tokio::test]
+async fn model_same_as_attaches_evidence_not_a_task() {
+    let n = notes_env(vec![outcome(
+        "# Sync",
+        json!([task_line("Send the notes", 3, "")]),
+    )]);
+    let e = &n.e;
+    downloaded(e, "m1").await;
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let first = tasks_of(&e.core, "m1");
+    assert_eq!(first.len(), 1);
+    let id = first[0].id.clone();
+    // The recording's run: the model names the task already on the board.
+    let dir = record_part(e, "m1");
+    n.runner.push_json(json!({"notesMarkdown": "# Sync again", "tasks": json!([task_line("Share the meeting notes", 0, &id)])}));
+    make_notes(e, "m1", "meeting-notes", json!({"source": "recording"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let calls = n.runner.calls();
+    let input = &calls.last().unwrap().input;
+    assert_eq!(input["board"][0]["id"], json!(id), "{input:#}");
+    let tasks = tasks_of(&e.core, "m1");
+    assert_eq!(tasks.len(), 1, "no second task: {tasks:#?}");
+    assert_eq!(
+        tasks[0].data["evidence"],
+        json!([{"source": "recording", "at": 0.0, "quote": "Please send the deck to Anna by Friday."}])
+    );
+    assert!(text(&dir.join("run.log"))
+        .contains("Matched 1 task already on your board; not added again."));
+    let m = meeting(&e.core, "m1");
+    assert_eq!(m.docs[0].source.as_deref(), Some("recording"));
+}
+
+#[tokio::test]
+async fn fuzzy_guard_catches_what_the_model_missed() {
+    let n = notes_env(vec![outcome(
+        "# Sync",
+        json!([task_line("Send the deck to Anna by Friday", 3, "")]),
+    )]);
+    let e = &n.e;
+    downloaded(e, "m1").await;
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let dir = record_part(e, "m1");
+    n.runner.push_json(json!({"notesMarkdown": "# Again", "tasks": json!([task_line("send deck to Anna", 0, "")])}));
+    make_notes(e, "m1", "meeting-notes", json!({"source": "combined"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let tasks = tasks_of(&e.core, "m1");
+    assert_eq!(tasks.len(), 1, "{tasks:#?}");
+    assert_eq!(tasks[0].data["evidence"][0]["source"], "combined");
+    assert!(text(&dir.join("run.log"))
+        .contains("Matched 1 task already on your board; not added again."));
+    assert!(dir.join("transcript.combined.md").is_file());
+}
+
+#[tokio::test]
+async fn teams_task_ids_are_unchanged() {
+    use sha2::{Digest, Sha256};
+    let n = notes_env(vec![
+        outcome("# Sync", json!([task_line("Send the notes", 3, "")])),
+        outcome("# Sync", json!([task_line("Book the room", 2, "")])),
+    ]);
+    let e = &n.e;
+    downloaded(e, "m1").await;
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let old = |line: usize| {
+        let hash = Sha256::digest(format!("m1\n{line}").as_bytes());
+        let hex: String = hash.iter().take(12).map(|b| format!("{b:02x}")).collect();
+        format!("notes-{hex}")
+    };
+    let tasks = tasks_of(&e.core, "m1");
+    assert_eq!(tasks[0].id, old(3));
+    assert!(tasks[0].data.get("source").is_none());
+    // With a recording there, Teams' tasks keep their ids.
+    record_part(e, "m1");
+    make_notes(e, "m1", "meeting-notes", json!({"source": "teams"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let ids: Vec<String> = tasks_of(&e.core, "m1")
+        .iter()
+        .map(|t| t.id.clone())
+        .collect();
+    assert_eq!(ids, vec![old(2), old(3)]);
+    assert_ne!(
+        notes::task_id_for("m1", notes::Source::Recording, 3),
+        old(3)
+    );
+    assert_eq!(notes::task_id_for("m1", notes::Source::Teams, 3), old(3));
+}
+
+#[tokio::test]
+async fn auto_notes_wait_for_teams_then_use_combined() {
+    let n = notes_env(vec![outcome("# Both", json!([]))]);
+    let e = &n.e;
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    auto_on(e, "m1").await;
+    record_part(e, "m1");
+    let m = meeting(&e.core, "m1");
+    let until = m.wait_teams_until.expect("waits for Teams");
+    assert!(until > now() + 14 * 60 && until <= now() + 15 * 60);
+    assert!(notes_jobs(&e.core).is_empty(), "waits");
+    assert_eq!(notes_job::auto_source(&m, now()), None);
+    assert_eq!(
+        notes_job::auto_source(&m, until),
+        Some(notes::Source::Recording)
+    );
+    // Teams' transcript comes within the wait: Best of both.
+    teams(&e.graph, CREATED, VTT);
+    op(&e.core, Operation::MeetingCheck, json!({"meetingId": "m1"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let jobs = notes_jobs(&e.core);
+    assert_eq!(jobs.len(), 1, "{jobs:#?}");
+    assert_eq!(jobs[0].payload["source"], "combined");
+    assert_eq!(jobs[0].state, "succeeded", "{:?}", jobs[0]);
+    let m = meeting(&e.core, "m1");
+    assert_eq!(m.docs[0].source.as_deref(), Some("combined"));
+    assert!(m.docs[0]
+        .source_note
+        .as_deref()
+        .unwrap()
+        .starts_with("Teams + "));
+}
+
+#[tokio::test]
+async fn auto_notes_after_wait_use_recording() {
+    let n = notes_env(vec![outcome("# Recorded", json!([]))]);
+    let e = &n.e;
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    auto_on(e, "m1").await;
+    record_part(e, "m1");
+    assert!(notes_jobs(&e.core).is_empty());
+    end_wait(&e.core, "m1");
+    e.core.auto_notes_after_save(&connection(&e.core), "m1");
+    run_jobs(&e.core).await;
+    let jobs = notes_jobs(&e.core);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].payload["source"], "recording");
+    assert_eq!(jobs[0].state, "succeeded", "{:?}", jobs[0]);
+    let m = meeting(&e.core, "m1");
+    assert_eq!(m.docs[0].source.as_deref(), Some("recording"));
+    let calls = n.runner.calls();
+    assert!(calls[0].input["transcript"]
+        .as_str()
+        .unwrap()
+        .contains("Please send the deck to Anna by Friday."));
+}
+
+#[tokio::test]
+async fn late_teams_transcript_sets_the_banner_not_a_rerun() {
+    let n = notes_env(vec![outcome("# Recorded", json!([]))]);
+    let e = &n.e;
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    auto_on(e, "m1").await;
+    record_part(e, "m1");
+    end_wait(&e.core, "m1");
+    e.core.auto_notes_after_save(&connection(&e.core), "m1");
+    run_jobs(&e.core).await;
+    assert!(!meeting(&e.core, "m1").teams_after_notes);
+    // Teams' transcript after the notes.
+    teams(&e.graph, CREATED, VTT);
+    op(&e.core, Operation::MeetingCheck, json!({"meetingId": "m1"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let m = meeting(&e.core, "m1");
+    assert!(m.teams_after_notes, "{m:?}");
+    assert_eq!(notes_jobs(&e.core).len(), 1, "never remade by itself");
+    assert_eq!(n.runner.calls().len(), 1);
+    // "Not now" takes the banner away.
+    op(
+        &e.core,
+        Operation::MeetingSet,
+        json!({"meetingId": "m1", "teamsAfterNotes": false}),
+    )
+    .await
+    .unwrap();
+    assert!(!meeting(&e.core, "m1").teams_after_notes);
+}
+
+#[tokio::test]
+async fn transcript_md_is_the_best_available_source_and_transcribed_fires_on_change() {
+    use crate::workspace::plugin_calls::TRANSCRIBED_TOLD;
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    let told = || TRANSCRIBED_TOLD.with(|t| t.get());
+    let before = told();
+    let dir = record_part(e, "m1");
+    // The part's (its stamp, as `recording_started` names it) and transcript.md's (the folder).
+    assert_eq!(told(), before + 2);
+    let md = text(&dir.join("transcript.md"));
+    assert!(
+        md.contains("Please send the deck to Anna by Friday."),
+        "{md}"
+    );
+    // Teams' transcript joins: Best of both, and plugins hear it once more.
+    teams(&e.graph, CREATED, VTT);
+    op(&e.core, Operation::MeetingCheck, json!({"meetingId": "m1"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    assert_eq!(told(), before + 3);
+    let md = text(&dir.join("transcript.md"));
+    assert!(
+        md.contains("Please send the deck to Anna by Friday."),
+        "{md}"
+    );
+    assert!(md.contains("The demo is ready."), "{md}");
+    // The voice that said Teams' lines keeps its name only with enough lines (3).
+    let speakers: Value = serde_json::from_str(&text(
+        &dir.join("recording").join(STAMP).join("speakers.json"),
+    ))
+    .unwrap();
+    assert_eq!(speakers["voices"][0]["voice"], 1);
+}
+
+#[tokio::test]
+async fn retry_clears_the_error_and_transcribes_again() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    recording_on(&e.core);
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    let start = graph::timestamp(START);
+    e.core.recording_folder("m1").unwrap();
+    e.core.recording_part_started("m1", STAMP, start).unwrap();
+    e.core
+        .recording_part_stopped("m1", STAMP, start + 60, crate::recording::StopReason::User)
+        .unwrap();
+    e.core
+        .recording_transcribed(
+            "m1",
+            STAMP,
+            Some(("speech_failed".into(), "The speech engine stopped.".into())),
+        )
+        .unwrap();
+    let work = crate::recording::capture::work_dir(&e.core.paths.data, STAMP);
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("transcribe.error"), "speech_failed: x\n").unwrap();
+    let part = &meeting(&e.core, "m1").recordings[0];
+    assert_eq!(part.state, PartState::Failed);
+    op(
+        &e.core,
+        Operation::MeetingRecordingRetry,
+        json!({"meetingId": "m1", "stamp": STAMP}),
+    )
+    .await
+    .unwrap();
+    assert!(!work.join("transcribe.error").exists());
+    let part = &meeting(&e.core, "m1").recordings[0];
+    assert_eq!(part.state, PartState::Transcribing);
+    assert_eq!(part.error, None);
+    // A part that isn't failed has nothing to retry.
+    let refused = op(
+        &e.core,
+        Operation::MeetingRecordingRetry,
+        json!({"meetingId": "m1", "stamp": STAMP}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "validation");
+}
+
+// ---------------------------------------------------------------- fix round 1 (Task 8)
+
+/// A recorded part's transcript tells plugins `transcribed` with a call they can read: the
+/// payload's call resolves through `echo.read('source', call)` for a calendar meeting with no
+/// Teams transcript and for an ad-hoc call (spec decision 13).
+#[tokio::test]
+async fn plugins_can_read_the_call_a_recording_transcribed() {
+    use crate::workspace::plugin_data::tests::Heard;
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    let heard = Arc::new(Heard::default());
+    e.core.set_event_sink(heard.clone());
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    record_part(e, "m1");
+    let call = new_call(e);
+    record_part(e, &call);
+    let told = heard.of("transcribed");
+    // The call each `transcribed` names, as `echo.read('source')` finds it: "<title>: no
+    // minutes yet" (found, no notes), not "no call ...".
+    let read: Vec<String> = told
+        .iter()
+        .filter(|p| p["ok"] == true)
+        .filter_map(|p| p["call"].as_str())
+        .map(
+            |c| match e.core.plugin_call_source(&format!("call:{c}"), &json!({})) {
+                Ok(v) => v["title"].as_str().unwrap_or_default().to_string(),
+                Err(err) => err.message,
+            },
+        )
+        .collect();
+    for title in [SYNC, "Call with Anna Koval"] {
+        assert!(
+            read.contains(&format!("{title}: no minutes yet")),
+            "{title} in {read:?} from {told:?}"
+        );
+    }
+}
+
+fn adhoc_meeting(core: &Core, id: &str) -> MeetingRecord {
+    let r = core.repo().unwrap();
+    serde_json::from_value(r.record(KIND, id, None, Some("personal")).unwrap().data).unwrap()
+}
+
+fn new_call(e: &Env) -> String {
+    e.core
+        .ensure_adhoc_meeting(
+            STAMP,
+            Some("Call with Anna Koval"),
+            &[],
+            graph::timestamp(START),
+            crate::recording::TEAMS_CALL,
+            crate::recording::ArmBy::Record,
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn adhoc_call_reads_its_transcript_and_makes_notes_from_the_recording() {
+    let n = notes_env(vec![outcome(
+        "# Call",
+        json!([task_line("Book the venue", 0, "")]),
+    )]);
+    let e = &n.e;
+    let id = new_call(e);
+    record_part(e, &id);
+    let read = e
+        .core
+        .request(super::tests::read(
+            Operation::MeetingRead,
+            json!({"meetingId": id, "part": "transcript"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        read["recording"][0]["segments"].as_array().unwrap().len(),
+        2,
+        "{read}"
+    );
+    make_notes(e, &id, "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let jobs = notes_jobs(&e.core);
+    assert_eq!(jobs[0].state, "succeeded", "{:?}", jobs[0]);
+    let m = adhoc_meeting(&e.core, &id);
+    assert_eq!(m.docs[0].source.as_deref(), Some("recording"));
+    let stored = e
+        .core
+        .repo()
+        .unwrap()
+        .record(KIND, &id, None, Some("personal"))
+        .unwrap();
+    assert_eq!(
+        (stored.connection_id, stored.source.as_str()),
+        (None, "local")
+    );
+    let tasks = tasks_of(&e.core, &id);
+    assert_eq!(tasks.len(), 1);
+    // A deleted task of the call is remembered on the call.
+    op(&e.core, Operation::TaskDelete, json!({"id": tasks[0].id}))
+        .await
+        .unwrap();
+    assert_eq!(
+        adhoc_meeting(&e.core, &id).removed_titles,
+        vec!["Book the venue"]
+    );
+}
+
+#[tokio::test]
+async fn adhoc_call_gets_automatic_notes_without_waiting_for_teams() {
+    let n = notes_env(vec![outcome("# Call", json!([]))]);
+    let e = &n.e;
+    let id = new_call(e);
+    auto_on(e, &id).await;
+    record_part(e, &id);
+    let jobs = notes_jobs(&e.core);
+    assert_eq!(jobs.len(), 1, "queued at once");
+    assert_eq!(jobs[0].payload["source"], "recording");
+    run_jobs(&e.core).await;
+    assert_eq!(notes_jobs(&e.core)[0].state, "succeeded");
+    assert_eq!(adhoc_meeting(&e.core, &id).docs.len(), 1);
+}
+
+/// A downloaded, recorded meeting whose Teams notes made a task on Teams line 0 that the person
+/// deleted, and whose recording notes made `recorded` (a recording task) on line 0.
+async fn deleted_teams_task_and_recording_task(e: &Env, n: &Notes) {
+    downloaded(e, "m1").await;
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Teams", "tasks": [task_line("Book the venue", 0, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({"source": "teams"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let deleted = tasks_of(&e.core, "m1");
+    op(&e.core, Operation::TaskDelete, json!({"id": deleted[0].id}))
+        .await
+        .unwrap();
+    record_part(e, "m1");
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Recording", "tasks": [task_line("Prepare the agenda", 0, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({"source": "recording"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    assert_eq!(tasks_of(&e.core, "m1").len(), 1);
+}
+
+#[tokio::test]
+async fn a_recording_task_on_the_same_line_does_not_bring_a_deleted_teams_task_back() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    deleted_teams_task_and_recording_task(e, &n).await;
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Teams again", "tasks": [task_line("Order the catering", 0, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({"source": "teams"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let titles: Vec<String> = tasks_of(&e.core, "m1")
+        .iter()
+        .map(|t| t.data["text"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(titles, vec!["Prepare the agenda"]);
+    let log = text(&folder_of(&e.core, "m1").join("run.log"));
+    assert!(
+        log.lines()
+            .last()
+            .unwrap()
+            .contains("1 task you deleted before"),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+async fn a_title_deleted_from_the_recording_is_not_added_by_teams() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    downloaded(e, "m1").await;
+    record_part(e, "m1");
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Recording", "tasks": [task_line("Book the venue", 0, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({"source": "recording"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let made = tasks_of(&e.core, "m1");
+    op(&e.core, Operation::TaskDelete, json!({"id": made[0].id}))
+        .await
+        .unwrap();
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Teams", "tasks": [task_line("Book the venue", 1, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({"source": "teams"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    assert!(tasks_of(&e.core, "m1").is_empty());
+}
+
+#[tokio::test]
+async fn run_log_counts_lines_of_its_own_transcript() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    downloaded(e, "m1").await;
+    record_part(e, "m1");
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Recording", "tasks": [task_line("Prepare the agenda", 1, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({"source": "recording"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Teams", "tasks": [task_line("Order the catering", 1, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({"source": "teams"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    assert_eq!(tasks_of(&e.core, "m1").len(), 2);
+    let log = text(&folder_of(&e.core, "m1").join("run.log"));
+    let last = log
+        .lines()
+        .rfind(|l| l.contains("Tasks:"))
+        .unwrap()
+        .to_string();
+    assert!(!last.contains("already on the board"), "{last}");
+}
+
+#[tokio::test]
+async fn a_teams_only_meeting_dedupes_by_line_as_before() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    downloaded(e, "m1").await;
+    n.runner.push_json(
+        json!({"notesMarkdown": "# One", "tasks": [task_line("Send the deck to Anna", 1, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    // Another template finds it again on another line: a second task, as always.
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Two", "tasks": [task_line("Send deck to Anna", 3, "")]}),
+    );
+    make_notes(e, "m1", "short-summary", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    assert_eq!(tasks_of(&e.core, "m1").len(), 2);
+    let input = &n.runner.calls()[1].input;
+    assert!(input.get("board").is_none(), "{input}");
+}
+
+#[tokio::test]
+async fn recorded_meeting_without_the_feature_gets_no_notes_from_its_recording() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    auto_on(e, "m1").await;
+    record_part_as_is(e, "m1");
+    end_wait(&e.core, "m1");
+    e.core.auto_notes_after_save(&connection(&e.core), "m1");
+    meetings_round_at(&e.core, now()).unwrap();
+    assert!(notes_jobs(&e.core).is_empty());
+}
+
+/// With Meeting Recorder off, notes read Teams' transcript only: a meeting whose only transcript
+/// is its recording is refused with what to do, when asked and when a run queued while it was
+/// on starts. Once Teams' transcript is saved, notes are made from it alone.
+#[tokio::test]
+async fn without_the_feature_notes_wait_for_teams_transcript() {
+    let n = notes_env(vec![outcome("# Teams", json!([]))]);
+    let e = &n.e;
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    record_part_as_is(e, "m1");
+    let refused = make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "feature_off");
+    assert!(notes_jobs(&e.core).is_empty());
+    {
+        let mut r = e.core.repo().unwrap();
+        let policy = r.policy(Some("personal"), Some(ACCT)).unwrap();
+        r.enqueue(&crate::workspace::new_job(
+            "meeting_notes",
+            "meeting_notes:queued-while-on".into(),
+            Some("personal".into()),
+            Some(ACCT.into()),
+            now() - 10,
+            policy,
+            json!({"meetingId": "m1", "templateId": "meeting-notes",
+                "notesKey": "m1:meeting-notes", "findTasks": true, "auto": false}),
+        ))
+        .unwrap();
+    }
+    run_jobs(&e.core).await;
+    let jobs = notes_jobs(&e.core);
+    let failed = &jobs[0];
+    assert_eq!(failed.state, "failed", "{failed:?}");
+    assert_eq!(failed.error_code.as_deref(), Some("feature_off"));
+    assert!(n.runner.calls().is_empty());
+    teams(&e.graph, CREATED, VTT);
+    op(&e.core, Operation::MeetingCheck, json!({"meetingId": "m1"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let calls = n.runner.calls();
+    let transcript = calls[0].input["transcript"].as_str().unwrap();
+    assert!(transcript.contains("The demo is ready."), "{transcript}");
+    assert!(
+        !transcript.contains("Please send the deck to Anna by Friday."),
+        "{transcript}"
+    );
+}
+
+/// Saved recorded text stays readable with Meeting Recorder off: Teams' transcript saved later,
+/// or a Teams speaker named, leaves transcript.md Best of both.
+#[tokio::test]
+async fn without_the_feature_transcript_md_keeps_the_recorded_lines() {
+    let e = env();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    let dir = record_part_as_is(&e, "m1");
+    let said = "Please send the deck to Anna by Friday.";
+    teams(&e.graph, CREATED, VTT);
+    op(&e.core, Operation::MeetingCheck, json!({"meetingId": "m1"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    assert!(!meeting(&e.core, "m1").transcript_ids.is_empty());
+    let md = text(&dir.join("transcript.md"));
+    assert!(md.contains(said), "{md}");
+    assert!(md.contains("The demo is ready."), "{md}");
+    op(
+        &e.core,
+        Operation::MeetingSpeakers,
+        json!({"meetingId": "m1", "voice": "@1", "address": "marek.novak@example.test"}),
+    )
+    .await
+    .unwrap();
+    let md = text(&dir.join("transcript.md"));
+    assert!(md.contains(said), "{md}");
+    assert!(md.contains("The demo is ready."), "{md}");
+    assert!(!e.core.feature_active("recording"));
+}
+
+#[tokio::test]
+async fn a_short_recorded_call_gets_no_automatic_notes() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    op(
+        &e.core,
+        Operation::SettingsUpdate,
+        json!({"meetings": {"autoNotes": "all", "waitMin": 0, "skipShort": true}}),
+    )
+    .await
+    .unwrap();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    record_part(e, "m1");
+    end_wait(&e.core, "m1");
+    e.core.auto_notes_after_save(&connection(&e.core), "m1");
+    assert!(notes_jobs(&e.core).is_empty(), "11 seconds of talk");
+}
+
+#[tokio::test]
+async fn recorded_meeting_follows_the_rules_for_automatic_notes() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    // Make notes automatically: only by rules, and none matches.
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    record_part(e, "m1");
+    end_wait(&e.core, "m1");
+    e.core.auto_notes_after_save(&connection(&e.core), "m1");
+    meetings_round_at(&e.core, now()).unwrap();
+    assert!(notes_jobs(&e.core).is_empty());
+}
+
+#[tokio::test]
+async fn the_round_finds_teams_after_notes_from_the_recording() {
+    let n = notes_env(vec![outcome("# Recorded", json!([]))]);
+    let e = &n.e;
+    auto_all(e).await;
+    let at = now();
+    let (start, end) = (
+        super::record::rfc3339(at - 40 * 60),
+        super::record::rfc3339(at - 10 * 60),
+    );
+    put(&e.core, event("m1", SYNC, &start, &end, json!({})));
+    record_part(e, "m1");
+    end_wait(&e.core, "m1");
+    meetings_round_at(&e.core, now()).unwrap();
+    run_jobs(&e.core).await;
+    let m = meeting(&e.core, "m1");
+    assert_eq!(m.state, MeetingState::Ready);
+    assert_eq!(m.docs[0].source.as_deref(), Some("recording"));
+    // Teams' transcript arrives later; the round looks for it by itself.
+    teams(&e.graph, &super::record::rfc3339(at - 36 * 60), VTT);
+    meetings_round_at(&e.core, at + 30 * 60).unwrap();
+    run_jobs_ahead(&e.core, 31 * 60).await;
+    let m = meeting(&e.core, "m1");
+    assert!(m.teams_after_notes, "{m:?}");
+    assert_eq!(n.runner.calls().len(), 1, "no remake by itself");
+}
+
+#[test]
+fn deleted_titles_are_capped() {
+    let e = env();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    {
+        let mut r = e.core.repo().unwrap();
+        let c = r.connection(ACCT).unwrap();
+        let (m, _, source) = e.core.current(&r, &c, "m1").unwrap();
+        super::record::store(&mut r, &c, &source, &m).unwrap();
+        for i in 0..(super::record::REMOVED_TITLES_MAX + 5) {
+            super::record::remember_removed(&mut r, "m1", 0, "recording", &format!("Task {i}"))
+                .unwrap();
+        }
+    }
+    let m = meeting(&e.core, "m1");
+    assert_eq!(m.removed_titles.len(), super::record::REMOVED_TITLES_MAX);
+    assert_eq!(m.removed_titles[0], "Task 5");
+}
+
+/// The shapes a recorded meeting adds (Task 8), for the window's tests and the browser mock:
+/// its record after Teams came late (`teamsAfterNotes`, `removedTitles`, `voiceNames`), after
+/// notes from Best of both (docs with `source`, `sourceNote`), its `meeting_read` transcript
+/// (`recording[]`, `combined[]`, `teamsStart`) and its tasks (`source`, `evidence`).
+#[tokio::test]
+async fn contract_fixtures_match_a_recorded_meeting() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    let home = e.core.home.clone().unwrap();
+    let data = e.core.paths.data.clone();
+    let pin = |mut v: Value| {
+        v["revision"] = "rev".into();
+        v["updatedAt"] = 1_795_000_500.into();
+        let d = &mut v["data"];
+        if d["waitTeamsUntil"].is_i64() {
+            d["waitTeamsUntil"] = 1_795_001_300.into();
+        }
+        for key in ["checkedAt", "createdAt", "updatedAt"] {
+            if d[key].is_i64() {
+                d[key] = 1_795_000_400.into();
+            }
+        }
+        for doc in d["docs"].as_array_mut().into_iter().flatten() {
+            doc["createdAt"] = 1_795_000_450.into();
+            doc["updatedAt"] = 1_795_000_450.into();
+            for v in doc["versions"].as_array_mut().into_iter().flatten() {
+                v["at"] = 1_795_000_450.into();
+                v["file"] = "notes-history/2026-11-04_1530-meeting-notes.md".into();
+            }
+        }
+        if d["order"].is_number() {
+            d["order"] = 1_795_000_400.into();
+        }
+        for h in d["history"].as_array_mut().into_iter().flatten() {
+            h["at"] = 1_795_000_450.into();
+        }
+        crate::plugins::testkit::pin_paths(
+            &mut v,
+            &[
+                (home.as_path(), "/Users/taylor"),
+                (data.as_path(), "/Users/taylor/Work"),
+            ],
+        );
+        v
+    };
+    let stored = |id: &str| {
+        let r = e.core.repo().unwrap();
+        let record = if id.starts_with("call:") {
+            r.record(KIND, id, None, Some("personal"))
+        } else {
+            r.record(KIND, id, Some(ACCT), None)
+        };
+        serde_json::to_value(record.unwrap()).unwrap()
+    };
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    record_part(e, "m1");
+    let waiting = pin(stored("m1"));
+    assert!(waiting["data"]["waitTeamsUntil"].is_i64(), "{waiting:#}");
+    n.runner
+        .push_json(json!({"notesMarkdown": "# Sync", "tasks": [
+        task_line("Send the deck to Anna", 0, ""), task_line("Book the venue", 1, "")]}));
+    make_notes(e, "m1", "meeting-notes", json!({"source": "recording"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let made = tasks_of(&e.core, "m1");
+    op(&e.core, Operation::TaskDelete, json!({"id": made[1].id}))
+        .await
+        .unwrap();
+    teams(&e.graph, CREATED, VTT);
+    op(&e.core, Operation::MeetingCheck, json!({"meetingId": "m1"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    op(
+        &e.core,
+        Operation::MeetingVoiceName,
+        json!({"meetingId": "m1", "stamp": STAMP, "voice": 1, "name": "Anna Koval"}),
+    )
+    .await
+    .unwrap();
+    let after_teams = pin(stored("m1"));
+    assert_eq!(after_teams["data"]["teamsAfterNotes"], true);
+    assert_eq!(
+        after_teams["data"]["removedTitles"],
+        json!(["Book the venue"])
+    );
+    assert_eq!(
+        after_teams["data"]["voiceNames"][format!("{STAMP}:1")],
+        "Anna Koval"
+    );
+    // Best of both: the task is found again and kept once, with the new quote as evidence.
+    n.runner
+        .push_json(json!({"notesMarkdown": "# Sync, both", "tasks": [
+        task_line("Send the deck to Anna", 2, &made[0].id)]}));
+    make_notes(e, "m1", "meeting-notes", json!({"source": "combined"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let record = pin(stored("m1"));
+    assert_eq!(record["data"]["docs"][0]["source"], "combined");
+    let transcript = e
+        .core
+        .request(super::tests::read(
+            Operation::MeetingRead,
+            json!({"meetingId": "m1", "part": "transcript"}),
+        ))
+        .await
+        .unwrap();
+    assert!(transcript["combined"].is_array() && transcript["teamsStart"].is_i64());
+    let tasks: Vec<Value> = tasks_of(&e.core, "m1")
+        .into_iter()
+        .map(|t| pin(serde_json::to_value(t).unwrap()))
+        .collect();
+    assert_eq!(tasks.len(), 1);
+    assert!(tasks[0]["data"]["evidence"].is_array(), "{:#}", tasks[0]);
+    // An ad-hoc call: a local record, no connection.
+    let call = new_call(e);
+    record_part(e, &call);
+    let adhoc = pin(stored(&call));
+    assert_eq!(
+        (&adhoc["connectionId"], &adhoc["source"]),
+        (&Value::Null, &json!("local"))
+    );
+    assert!(adhoc["data"]["adhoc"].is_object(), "{adhoc:#}");
+    crate::plugins::testkit::contract_fixture(
+        "meeting-recorded.json",
+        &json!({"recordWaiting": waiting, "recordAfterTeams": after_teams, "record": record,
+            "transcript": transcript, "tasks": tasks, "adhocRecord": adhoc}),
+    );
+}
+
+// ---------------------------------------------------------------- fix round 2 (Task 8)
+
+/// A Teams transcript of `lines` six-second lines.
+fn long_vtt(lines: i64) -> String {
+    let ts = |s: i64| format!("00:{:02}:{:02}.000", s / 60, s % 60);
+    let mut vtt = String::from("WEBVTT\n\n");
+    for i in 0..lines {
+        vtt.push_str(&format!(
+            "{} --> {}\n<v Anna Koval>Point {i} of the rollout plan.</v>\n\n",
+            ts(i * 6),
+            ts(i * 6 + 6)
+        ));
+    }
+    vtt
+}
+
+#[tokio::test]
+async fn a_late_recording_is_not_a_short_call_when_teams_heard_it_all() {
+    let n = notes_env(vec![outcome("# Both", json!([]))]);
+    let e = &n.e;
+    op(
+        &e.core,
+        Operation::SettingsUpdate,
+        json!({"meetings": {"autoNotes": "all", "waitMin": 0, "skipShort": true}}),
+    )
+    .await
+    .unwrap();
+    let at = now();
+    let (start, end) = (
+        super::record::rfc3339(at - 40 * 60),
+        super::record::rfc3339(at - 10 * 60),
+    );
+    put(&e.core, event("m1", SYNC, &start, &end, json!({})));
+    // The recording started late: 11 seconds of talk. Teams heard 4 minutes.
+    record_part(e, "m1");
+    assert!(notes_jobs(&e.core).is_empty(), "waits for Teams");
+    teams(
+        &e.graph,
+        &super::record::rfc3339(at - 36 * 60),
+        &long_vtt(40),
+    );
+    op(&e.core, Operation::MeetingCheck, json!({"meetingId": "m1"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let jobs = notes_jobs(&e.core);
+    assert_eq!(jobs.len(), 1, "notes from Best of both");
+    assert_eq!(jobs[0].payload["source"], "combined");
+}
+
+#[tokio::test]
+async fn automatic_notes_wait_until_every_part_is_transcribed() {
+    let n = notes_env(vec![outcome("# Call", json!([]))]);
+    let e = &n.e;
+    let id = new_call(e);
+    auto_on(e, &id).await;
+    recording_on(&e.core);
+    let start = graph::timestamp(START);
+    const SECOND: &str = "2026-11-04_141500";
+    e.core.recording_folder(&id).unwrap();
+    // Record again before part 1's transcript is ready.
+    e.core
+        .recording_part_started(&id, SECOND, start + 900)
+        .unwrap();
+    let dir = record_part(e, &id);
+    assert!(notes_jobs(&e.core).is_empty(), "part 2 is still recording");
+    e.core
+        .recording_part_stopped(&id, SECOND, start + 960, crate::recording::StopReason::User)
+        .unwrap();
+    assert!(notes_jobs(&e.core).is_empty(), "part 2 is transcribing");
+    // A failed part 2 settles too: notes come from part 1.
+    let out = dir.join("recording").join(SECOND);
+    std::fs::create_dir_all(&out).unwrap();
+    e.core
+        .recording_transcribed(&id, SECOND, Some(("transcribe_failed".into(), "x".into())))
+        .unwrap();
+    assert_eq!(notes_jobs(&e.core).len(), 1);
+}
+
+#[tokio::test]
+async fn teams_refusing_the_transcript_ends_the_look_without_an_error() {
+    let n = notes_env(vec![outcome("# Recorded", json!([]))]);
+    let e = &n.e;
+    auto_all(e).await;
+    let at = now();
+    let (start, end) = (
+        super::record::rfc3339(at - 40 * 60),
+        super::record::rfc3339(at - 10 * 60),
+    );
+    put(&e.core, event("m1", SYNC, &start, &end, json!({})));
+    record_part(e, "m1");
+    end_wait(&e.core, "m1");
+    meetings_round_at(&e.core, now()).unwrap();
+    run_jobs(&e.core).await;
+    assert_eq!(meeting(&e.core, "m1").state, MeetingState::Ready);
+    e.graph.answer(
+        &lookup_url(JOIN),
+        json!({"value": [{"id": ONLINE, "joinWebUrl": JOIN}]}),
+    );
+    e.graph.fail(
+        &list_url(ONLINE),
+        WorkspaceError::new("permission_required", "Forbidden"),
+    );
+    meetings_round_at(&e.core, at + 30 * 60).unwrap();
+    run_jobs_ahead(&e.core, 31 * 60).await;
+    let m = meeting(&e.core, "m1");
+    assert_eq!(
+        (m.state, m.error.as_ref()),
+        (MeetingState::Ready, None),
+        "{m:?}"
+    );
+    assert!(m.teams_blocked);
+    let checks = jobs(&e.core, "transcript_check").len();
+    meetings_round_at(&e.core, at + 45 * 60).unwrap();
+    assert_eq!(
+        jobs(&e.core, "transcript_check").len(),
+        checks,
+        "no more looks"
+    );
+}
+
+/// Retry on a part that was given up after crashes queues it again and starts its count over
+/// (`Recorder::transcribe`, which startup recovery uses, leaves the count).
+#[tokio::test]
+async fn retry_queues_the_part_and_resets_its_crash_count() {
+    let e = env();
+    downloaded(&e, "m1").await;
+    recording_on(&e.core);
+    let recorder = crate::recording::Recorder::new(e.core.clone());
+    recorder.set_capture(crate::recording::Capture {
+        root: e.core.paths.data.clone(),
+        open: Box::new(|| Err("no devices in this test".into())),
+        open_any: Box::new(|_| Err("no devices in this test".into())),
+    });
+    e.core.set_recorder(&recorder);
+    record_part_as_is(&e, "m1");
+    e.core
+        .recording_part_transcribed(
+            "m1",
+            STAMP,
+            Some(("speech_failed".into(), "Stopped Connect.".into())),
+        )
+        .unwrap();
+    let work = crate::recording::capture::work_dir(&e.core.paths.data, STAMP);
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join(crate::recording::finish::ATTEMPT), "2\n").unwrap();
+    std::fs::write(
+        work.join(crate::recording::capture::TRANSCRIBE_ERROR),
+        "speech_failed: Stopped Connect.\n",
+    )
+    .unwrap();
+    op(
+        &e.core,
+        Operation::MeetingRecordingRetry,
+        json!({"meetingId": "m1", "stamp": STAMP}),
+    )
+    .await
+    .unwrap();
+    assert!(recorder.is_queued(STAMP), "queued again");
+    assert_eq!(crate::recording::finish::attempts(&work), 0, "count reset");
+    assert!(!work
+        .join(crate::recording::capture::TRANSCRIBE_ERROR)
+        .exists());
+    assert_eq!(
+        meeting(&e.core, "m1").recordings[0].state,
+        PartState::Transcribing
+    );
+}
+
+/// While a part is recorded the meeting's transcript read carries its live lines (text only,
+/// from the part's `live.jsonl`); an ad-hoc call with no folder yet has them too; nothing of it
+/// with the feature off or once the part stopped.
+#[tokio::test]
+async fn meeting_read_carries_the_live_lines_while_recording() {
+    let e = env();
+    let read = |id: &str| {
+        let core = e.core.clone();
+        let id = id.to_string();
+        async move {
+            core.request(super::tests::read(
+                Operation::MeetingRead,
+                json!({"meetingId": id, "part": "transcript"}),
+            ))
+            .await
+        }
+    };
+    downloaded(&e, "m1").await;
+    let start = graph::timestamp(START);
+    e.core.recording_part_started("m1", STAMP, start).unwrap();
+    let work = crate::recording::capture::work_dir(&e.core.paths.data, STAMP);
+    std::fs::create_dir_all(&work).unwrap();
+    let line = |track: &str, from: f64, text: &str| {
+        format!(
+            r#"{{"track":"{track}","from":{from},"to":{},"pieces":[{{"start":{from},"end":{from},"text":"{text}","lang":null}}]}}"#,
+            from + 2.0
+        )
+    };
+    std::fs::write(
+        work.join(crate::recording::finish::LIVE),
+        format!(
+            "{}\n{}\n",
+            line("remote", 1.0, "Hello."),
+            line("me", 4.0, "Hi.")
+        ),
+    )
+    .unwrap();
+    // The feature off: as before, no `live`.
+    assert!(read("m1").await.unwrap().get("live").is_none());
+    recording_on(&e.core);
+    let got = read("m1").await.unwrap();
+    assert_eq!(got["live"]["stamp"], STAMP);
+    let lines = got["live"]["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "{got:#}");
+    assert_eq!(
+        lines[1],
+        json!({"n": 1, "who": "You", "text": "Hi.", "at": 4.0})
+    );
+    assert!(
+        got["segments"].is_array(),
+        "the Teams lines are still there"
+    );
+    // An ad-hoc call: no folder yet, and still its lines.
+    let call = e
+        .core
+        .ensure_adhoc_meeting(
+            "2026-11-04_150000",
+            Some("Call"),
+            &[],
+            start,
+            crate::recording::TEAMS_CALL,
+            crate::recording::ArmBy::Record,
+        )
+        .unwrap();
+    e.core
+        .recording_part_started(&call, "2026-11-04_150000", start)
+        .unwrap();
+    let w2 = crate::recording::capture::work_dir(&e.core.paths.data, "2026-11-04_150000");
+    std::fs::create_dir_all(&w2).unwrap();
+    std::fs::write(
+        w2.join(crate::recording::finish::LIVE),
+        format!("{}\n", line("remote", 2.0, "Hey.")),
+    )
+    .unwrap();
+    let adhoc = read(&call).await.unwrap();
+    assert_eq!(adhoc["segments"], json!([]));
+    assert_eq!(adhoc["live"]["lines"][0]["who"], "Them");
+    crate::plugins::testkit::contract_fixture("meeting-live-read.json", &adhoc);
+    // The part stopped: no live lines.
+    e.core
+        .recording_part_stopped("m1", STAMP, start + 60, crate::recording::StopReason::User)
+        .unwrap();
+    assert!(read("m1").await.unwrap().get("live").is_none());
+    let text = serde_json::to_string(&got).unwrap();
+    assert!(!text.contains(".wav"), "{text}");
+}
+
+/// A Retry that can't clear the part's error says so, and leaves the part failed and the
+/// record as it was.
+#[tokio::test]
+async fn retry_that_cannot_clear_the_error_changes_nothing() {
+    let e = env();
+    downloaded(&e, "m1").await;
+    recording_on(&e.core);
+    let recorder = crate::recording::Recorder::new(e.core.clone());
+    recorder.set_capture(crate::recording::Capture {
+        root: e.core.paths.data.clone(),
+        open: Box::new(|| Err("no devices in this test".into())),
+        open_any: Box::new(|_| Err("no devices in this test".into())),
+    });
+    e.core.set_recorder(&recorder);
+    record_part_as_is(&e, "m1");
+    e.core
+        .recording_part_transcribed("m1", STAMP, Some(("speech_failed".into(), "x".into())))
+        .unwrap();
+    // `transcribe.error` that can't be removed as a file.
+    let work = crate::recording::capture::work_dir(&e.core.paths.data, STAMP);
+    std::fs::create_dir_all(work.join(crate::recording::capture::TRANSCRIBE_ERROR)).unwrap();
+    let refused = op(
+        &e.core,
+        Operation::MeetingRecordingRetry,
+        json!({"meetingId": "m1", "stamp": STAMP}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.message, "Connect can’t clear this part’s error.");
+    assert_eq!(
+        meeting(&e.core, "m1").recordings[0].state,
+        PartState::Failed
+    );
+    assert!(!recorder.is_queued(STAMP), "not queued");
+}
+
+// ---------------------------------------------------------------- Delete recordings…
+
+const STAMP2: &str = "2026-11-04_141500";
+
+/// Part `stamp` of meeting `id`, recorded `at` seconds after its start and transcribed (ready):
+/// one line, `said`, its work folder holding audio, and its text in the meeting folder. Answers
+/// the meeting folder.
+fn ready_part(e: &Env, id: &str, stamp: &str, at: i64, said: &str) -> PathBuf {
+    recording_on(&e.core);
+    let start = graph::timestamp(START) + at;
+    let dir = e.core.recording_folder(id).unwrap();
+    e.core.recording_part_started(id, stamp, start).unwrap();
+    e.core
+        .recording_part_stopped(id, stamp, start + 120, crate::recording::StopReason::User)
+        .unwrap();
+    let work = crate::recording::capture::work_dir(&e.core.paths.data, stamp);
+    std::fs::create_dir_all(&work).unwrap();
+    for file in ["mic.wav", "remote.wav", "live.jsonl", "meta.json"] {
+        std::fs::write(work.join(file), "x").unwrap();
+    }
+    let out = dir.join("recording").join(stamp);
+    std::fs::create_dir_all(&out).unwrap();
+    let ms = (start + 10) * 1000;
+    let segs = json!([{"start": ms, "end": ms + 4000, "track": "remote", "voice": 1,
+        "name": "Speaker 1", "nameFrom": "unknown", "text": said, "lang": "en"}]);
+    std::fs::write(out.join("segments.json"), segs.to_string()).unwrap();
+    std::fs::write(
+        out.join("speakers.json"),
+        json!({"me": "Taylor Morgan", "voices": [{"voice": 1, "name": "Speaker 1",
+            "nameFrom": "unknown", "ringVotes": {}}]})
+        .to_string(),
+    )
+    .unwrap();
+    e.core.recording_transcribed(id, stamp, None).unwrap();
+    dir
+}
+
+async fn delete_parts(e: &Env, id: &str, stamps: Value) -> Result<Value> {
+    op(
+        &e.core,
+        Operation::MeetingRecordingDelete,
+        json!({"meetingId": id, "stamps": stamps}),
+    )
+    .await
+}
+
+fn work_of(e: &Env, stamp: &str) -> PathBuf {
+    crate::recording::capture::work_dir(&e.core.paths.data, stamp)
+}
+
+/// Deleting a ready part takes its audio (the work folder) and its text (`recording/<stamp>/`)
+/// for good, drops it from the record with the names picked for its voices, and writes the
+/// transcript again without its lines: Best of both while a part is left, then Teams' alone.
+/// Notes stay.
+#[tokio::test]
+async fn deleting_a_ready_part_removes_its_files_and_its_lines() {
+    let n = notes_env(vec![outcome("# Notes", json!([]))]);
+    let e = &n.e;
+    let dir = downloaded(e, "m1").await;
+    ready_part(e, "m1", STAMP, 0, "Please send the deck to Anna by Friday.");
+    ready_part(e, "m1", STAMP2, 900, "The budget review moves to Thursday.");
+    op(
+        &e.core,
+        Operation::MeetingVoiceName,
+        json!({"meetingId": "m1", "stamp": STAMP, "voice": 1, "name": "Marek Novak"}),
+    )
+    .await
+    .unwrap();
+    choose_claude(&e.core);
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let notes = text(&dir.join("notes.md"));
+    let md = text(&dir.join("transcript.md"));
+    assert!(
+        md.contains("Please send the deck to Anna by Friday."),
+        "{md}"
+    );
+    assert!(md.contains("The budget review moves to Thursday."), "{md}");
+    assert!(
+        dir.join("transcript.combined.md").is_file(),
+        "the notes run's input"
+    );
+
+    let answer = delete_parts(e, "m1", json!([STAMP])).await.unwrap();
+    assert_eq!(answer, json!({"deleted": "parts", "count": 1}));
+    assert!(!work_of(e, STAMP).exists(), "the audio is gone");
+    assert!(
+        !dir.join("recording").join(STAMP).exists(),
+        "its text is gone"
+    );
+    assert!(work_of(e, STAMP2).is_dir(), "the other part stays");
+    assert!(dir.join("recording").join(STAMP2).is_dir());
+    let m = meeting(&e.core, "m1");
+    assert_eq!(
+        m.recordings
+            .iter()
+            .map(|p| p.stamp.as_str())
+            .collect::<Vec<_>>(),
+        [STAMP2]
+    );
+    assert!(m.voice_names.is_empty(), "{:?}", m.voice_names);
+    let md = text(&dir.join("transcript.md"));
+    assert!(
+        !md.contains("Please send the deck to Anna by Friday."),
+        "{md}"
+    );
+    assert!(md.contains("The budget review moves to Thursday."), "{md}");
+    assert!(md.contains("The demo is ready."), "{md}");
+    let read = e
+        .core
+        .request(super::tests::read(
+            Operation::MeetingRead,
+            json!({"meetingId": "m1", "part": "transcript"}),
+        ))
+        .await
+        .unwrap();
+    assert!(!read.to_string().contains("Please send the deck"), "{read}");
+    let combined = text(&dir.join("transcript.combined.md"));
+    assert!(!combined.contains("Please send the deck"), "{combined}");
+    assert!(
+        combined.contains("The budget review moves to Thursday."),
+        "{combined}"
+    );
+
+    // The last part goes: the transcript is Teams' as it was saved, the notes stay.
+    delete_parts(e, "m1", json!([STAMP2])).await.unwrap();
+    let m = meeting(&e.core, "m1");
+    assert!(m.recordings.is_empty());
+    let md = text(&dir.join("transcript.md"));
+    assert!(!md.contains("The budget review moves to Thursday."), "{md}");
+    assert!(md.contains("The demo is ready."), "{md}");
+    assert!(md.contains("Source: Microsoft Teams"), "{md}");
+    assert!(!dir.join("transcript.combined.md").exists());
+    assert_eq!(text(&dir.join("notes.md")), notes);
+    assert_eq!(m.docs.len(), 1);
+}
+
+/// A part being recorded or transcribed is refused with what to do, and nothing of a request
+/// that names one is removed.
+#[tokio::test]
+async fn a_part_recording_or_transcribing_is_not_deleted() {
+    let e = env();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    let dir = ready_part(
+        &e,
+        "m1",
+        STAMP,
+        0,
+        "Please send the deck to Anna by Friday.",
+    );
+    let start = graph::timestamp(START);
+    e.core
+        .recording_part_started("m1", STAMP2, start + 900)
+        .unwrap();
+    std::fs::create_dir_all(work_of(&e, STAMP2)).unwrap();
+    let refused = delete_parts(&e, "m1", json!([STAMP, STAMP2]))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (refused.code.as_str(), refused.message.as_str()),
+        ("validation", "Stop the recording first.")
+    );
+    e.core
+        .recording_part_stopped(
+            "m1",
+            STAMP2,
+            start + 960,
+            crate::recording::StopReason::User,
+        )
+        .unwrap();
+    let refused = delete_parts(&e, "m1", json!([STAMP2, STAMP]))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.message, "Wait until this part is transcribed.");
+    // Nothing went.
+    assert!(work_of(&e, STAMP).is_dir());
+    assert!(work_of(&e, STAMP2).is_dir());
+    assert!(dir.join("recording").join(STAMP).is_dir());
+    assert_eq!(meeting(&e.core, "m1").recordings.len(), 2);
+}
+
+/// A part the recorder still works on (its pass queued) is refused even when its record says
+/// it failed.
+#[tokio::test]
+async fn a_part_the_recorder_works_on_is_not_deleted() {
+    let e = env();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    let recorder = crate::recording::Recorder::new(e.core.clone());
+    recorder.set_capture(crate::recording::Capture {
+        root: e.core.paths.data.clone(),
+        open: Box::new(|| Err("no devices in this test".into())),
+        open_any: Box::new(|_| Err("no devices in this test".into())),
+    });
+    e.core.set_recorder(&recorder);
+    ready_part(
+        &e,
+        "m1",
+        STAMP,
+        0,
+        "Please send the deck to Anna by Friday.",
+    );
+    e.core
+        .recording_part_transcribed("m1", STAMP, Some(("speech_failed".into(), "x".into())))
+        .unwrap();
+    recorder.transcribe(STAMP.into(), "m1".into());
+    assert!(recorder.is_queued(STAMP));
+    let refused = delete_parts(&e, "m1", json!([STAMP])).await.unwrap_err();
+    assert_eq!(refused.message, "Wait until this part is transcribed.");
+    assert!(work_of(&e, STAMP).is_dir());
+}
+
+/// What "Delete recordings…" names must be parts of the meeting: a list of 1 to 50 stamps.
+#[tokio::test]
+async fn deleting_an_unknown_part_is_refused() {
+    let e = env();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    ready_part(
+        &e,
+        "m1",
+        STAMP,
+        0,
+        "Please send the deck to Anna by Friday.",
+    );
+    let fifty_one: Vec<&str> = std::iter::repeat_n(STAMP, 51).collect();
+    for stamps in [
+        json!(["2026-11-04_150000"]),
+        json!([]),
+        json!(STAMP),
+        json!([STAMP, 7]),
+        json!(["../.."]),
+        json!(fifty_one),
+        Value::Null,
+    ] {
+        let refused = delete_parts(&e, "m1", stamps.clone()).await.unwrap_err();
+        assert_eq!(
+            (refused.code.as_str(), refused.message.as_str()),
+            ("validation", "Choose the parts to delete."),
+            "{stamps}"
+        );
+    }
+    assert!(work_of(&e, STAMP).is_dir());
+    assert_eq!(meeting(&e.core, "m1").recordings.len(), 1);
+}
+
+/// An ad-hoc call with every part deleted goes whole: its record and its folder.
+#[tokio::test]
+async fn an_adhoc_call_with_every_part_deleted_is_deleted() {
+    let e = env();
+    let id = new_call(&e);
+    let dir = ready_part(&e, &id, STAMP, 0, "Please send the deck to Anna by Friday.");
+    assert!(dir.starts_with(default_root(&e.core)), "{}", dir.display());
+    let answer = delete_parts(&e, &id, json!([STAMP])).await.unwrap();
+    assert_eq!(answer, json!({"deleted": "meeting"}));
+    assert!(e
+        .core
+        .repo()
+        .unwrap()
+        .record(KIND, &id, None, Some("personal"))
+        .is_err());
+    assert!(!dir.exists(), "its folder is gone");
+    assert!(!work_of(&e, STAMP).exists());
+    assert!(default_root(&e.core).is_dir(), "the meetings folder stays");
+}
+
+/// A meeting folder moved or renamed outside Connect still holds the parts' text: deleting
+/// parts is refused and nothing changes. A whole call goes all the same.
+#[tokio::test]
+async fn a_moved_meeting_folder_refuses_parts_but_not_a_whole_call() {
+    let e = env();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    let dir = ready_part(
+        &e,
+        "m1",
+        STAMP,
+        0,
+        "Please send the deck to Anna by Friday.",
+    );
+    let moved = dir.with_file_name("moved");
+    std::fs::rename(&dir, &moved).unwrap();
+    let refused = delete_parts(&e, "m1", json!([STAMP])).await.unwrap_err();
+    assert_eq!(refused.code, "folder_missing");
+    assert_eq!(meeting(&e.core, "m1").recordings.len(), 1);
+    assert!(work_of(&e, STAMP).is_dir(), "the audio stays");
+    assert!(moved.join("recording").join(STAMP).is_dir());
+
+    let id = new_call(&e);
+    let call = ready_part(&e, &id, STAMP2, 900, "The budget review moves to Thursday.");
+    std::fs::rename(&call, call.with_file_name("call-moved")).unwrap();
+    let answer = delete_parts(&e, &id, json!([STAMP2])).await.unwrap();
+    assert_eq!(answer, json!({"deleted": "meeting"}));
+    assert!(!work_of(&e, STAMP2).exists());
+}
+
+/// Naming a Teams speaker keeps transcript.md Best of both: what only the recording heard
+/// stays, and the Teams line takes the name.
+#[tokio::test]
+async fn naming_a_teams_speaker_keeps_the_recorded_lines() {
+    let e = env();
+    let dir = downloaded(&e, "m1").await;
+    ready_part(
+        &e,
+        "m1",
+        STAMP,
+        0,
+        "Please send the deck to Anna by Friday.",
+    );
+    let said = "Please send the deck to Anna by Friday.";
+    assert!(text(&dir.join("transcript.md")).contains(said));
+    op(
+        &e.core,
+        Operation::MeetingSpeakers,
+        json!({"meetingId": "m1", "voice": "@1", "address": "marek.novak@example.test"}),
+    )
+    .await
+    .unwrap();
+    let md = text(&dir.join("transcript.md"));
+    assert!(md.contains(said), "{md}");
+    assert!(md.contains("Marek Novak"), "{md}");
+}
+
+/// Deleting a part whose lines were in transcript.md tells plugins it changed, once; a whole
+/// call doesn't (it is gone).
+#[tokio::test]
+async fn deleting_a_part_with_lines_tells_plugins() {
+    use crate::workspace::plugin_calls::TRANSCRIBED_TOLD;
+    let e = env();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    ready_part(
+        &e,
+        "m1",
+        STAMP,
+        0,
+        "Please send the deck to Anna by Friday.",
+    );
+    ready_part(
+        &e,
+        "m1",
+        STAMP2,
+        900,
+        "The budget review moves to Thursday.",
+    );
+    let told = || TRANSCRIBED_TOLD.with(|t| t.get());
+    let before = told();
+    delete_parts(&e, "m1", json!([STAMP])).await.unwrap();
+    assert_eq!(told(), before + 1);
+    let id = new_call(&e);
+    ready_part(&e, &id, "2026-12-09_120000", 0, "Thanks, bye.");
+    let before = told();
+    delete_parts(&e, &id, json!(["2026-12-09_120000"]))
+        .await
+        .unwrap();
+    assert_eq!(told(), before);
+}
+
+/// A call whose folder can't be removed stays listed, to try again: the folder goes before the
+/// record.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_call_whose_folder_cant_go_stays_listed() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let id = new_call(&e);
+    let dir = ready_part(&e, &id, STAMP, 0, "Please send the deck to Anna by Friday.");
+    let locked = dir.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("keep.txt"), "x").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let failed = delete_parts(&e, &id, json!([STAMP])).await;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(failed.is_err());
+    assert!(
+        e.core
+            .repo()
+            .unwrap()
+            .record(KIND, &id, None, Some("personal"))
+            .is_ok(),
+        "the call stays listed"
+    );
+    // Again, with the folder free: the call goes.
+    let answer = delete_parts(&e, &id, json!([STAMP])).await.unwrap();
+    assert_eq!(answer, json!({"deleted": "meeting"}));
+    assert!(!dir.exists());
+}
+
+/// An ad-hoc call with one of two parts deleted keeps the other, its folder and its record;
+/// the last part takes the call with it.
+#[tokio::test]
+async fn an_adhoc_call_keeps_its_other_parts() {
+    let e = env();
+    let id = new_call(&e);
+    ready_part(&e, &id, STAMP, 0, "Please send the deck to Anna by Friday.");
+    let dir = ready_part(&e, &id, STAMP2, 900, "The budget review moves to Thursday.");
+    let parts = delete_parts(&e, &id, json!([STAMP])).await.unwrap();
+    assert_eq!(parts, json!({"deleted": "parts", "count": 1}));
+    let m = adhoc_meeting(&e.core, &id);
+    assert_eq!(m.recordings.len(), 1);
+    assert_eq!(m.recordings[0].stamp, STAMP2);
+    assert!(dir.join("recording").join(STAMP2).is_dir());
+    assert!(!dir.join("recording").join(STAMP).exists());
+    let md = text(&dir.join("transcript.md"));
+    assert!(!md.contains("Please send the deck"), "{md}");
+    assert!(md.contains("The budget review moves to Thursday."), "{md}");
+}
+
+/// `meeting_recording_delete`'s answers, parts and a whole call, as the window reads them.
+#[tokio::test]
+async fn contract_fixtures_match_the_recording_delete() {
+    let e = env();
+    let id = new_call(&e);
+    ready_part(&e, &id, STAMP, 0, "Please send the deck to Anna by Friday.");
+    ready_part(&e, &id, STAMP2, 900, "The budget review moves to Thursday.");
+    let parts = delete_parts(&e, &id, json!([STAMP])).await.unwrap();
+    let call = delete_parts(&e, &id, json!([STAMP2])).await.unwrap();
+    crate::plugins::testkit::contract_fixture(
+        "meeting-recording-delete.json",
+        &json!({"parts": parts, "call": call}),
+    );
+}
+
+/// The folder of a call is removed only inside the meetings folder: one elsewhere, or the
+/// meetings folder itself, stays (the record goes), and the answer says where it is.
+#[tokio::test]
+async fn a_call_folder_outside_the_meetings_folder_is_never_removed() {
+    let e = env();
+    let root = default_root(&e.core);
+    std::fs::create_dir_all(&root).unwrap();
+    let elsewhere = e.core.home.clone().unwrap().join("Elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("keep.txt"), "mine").unwrap();
+    for (stamp, folder) in [(STAMP, &elsewhere), (STAMP2, &root)] {
+        let id = e
+            .core
+            .ensure_adhoc_meeting(
+                stamp,
+                Some("Call"),
+                &[],
+                graph::timestamp(START),
+                crate::recording::TEAMS_CALL,
+                crate::recording::ArmBy::Record,
+            )
+            .unwrap();
+        let mut stored = e
+            .core
+            .repo()
+            .unwrap()
+            .record(KIND, &id, None, Some("personal"))
+            .unwrap();
+        stored.data["folder"] = json!(folder.to_string_lossy());
+        put(&e.core, stored);
+        ready_part(&e, &id, stamp, 0, "Please send the deck to Anna by Friday.");
+        let answer = delete_parts(&e, &id, json!([stamp])).await.unwrap();
+        assert_eq!(
+            answer,
+            json!({"deleted": "meeting", "folderKept": folder.to_string_lossy()})
+        );
+        assert!(folder.is_dir(), "{} stays", folder.display());
+    }
+    assert_eq!(text(&elsewhere.join("keep.txt")), "mine");
 }

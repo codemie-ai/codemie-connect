@@ -26,7 +26,7 @@
   const ProxyType = Proxy
   const TypeErrorProto = TypeError.prototype
   const { apply, get: reflectGet } = Reflect
-  const { defineProperty, getPrototypeOf } = Object
+  const { defineProperty, getPrototypeOf, keys } = Object
   const hasOwn = (o, key) => apply(Object.prototype.hasOwnProperty, o, [key])
   const { parse, stringify } = JSON
   const unbind = (f) => (self, ...args) => apply(f, self, args)
@@ -70,8 +70,6 @@
     sessions: ['skills', 'read', 'channel', 'clearChannel'],
     view: ['hints'],
     agent: ['set'],
-    scripts: ['run'],
-    threads: ['get', 'set', 'list'],
     slots: ['list', 'add'],
     channel: [],
     knowledge: [],
@@ -81,6 +79,7 @@
     files: ['text'],
   }
   const ECHO_ONLY_CLAUDE = { __proto__: null, hasPlugin: [], installPlugin: [] }
+  const ECHO_ONLY_THREADS = { __proto__: null, setStage: [] }
   let touched = ''
   const noting = (target, prefix, absent) =>
     new ProxyType(target, {
@@ -95,7 +94,10 @@
   const blame = (e, message) => {
     if (!touched || getPrototypeOf(e) !== TypeErrorProto) return ''
     if (indexOf(message, 'not a function') >= 0) return touched
-    const members = indexOf(touched, 'ctx.claude.') === 0 ? null : ECHO_ONLY[slice(touched, 4)]
+    const members =
+      indexOf(touched, 'ctx.claude.') === 0 || indexOf(touched, 'ctx.threads.') === 0
+        ? null
+        : ECHO_ONLY[slice(touched, 4)]
     if (!members || indexOf(message, 'of undefined') < 0) return ''
     if (members.length === 0) return touched
     for (let i = 0; i < members.length; i += 1) {
@@ -193,7 +195,7 @@
   const timers = new Map()
 
   // Members Connect doesn't have are left out (PLUGIN-ENGINE.md rule 3): `sessions`,
-  // `channel`, `agent`, `scripts`, `threads`, `view`, `slots`, `knowledge` and
+  // `channel`, `agent`, `threads`, `view`, `slots`, `knowledge` and
   // `claude.hasPlugin/installPlugin` (`ECHO_ONLY`). Plugins test for them.
   const ctx = noting({
     id: bridge.id,
@@ -233,6 +235,11 @@
     },
     settings: { get: direct('settings.get'), set: direct('settings.set') },
     shared: { get: direct('shared.get'), set: direct('shared.set') },
+    threads: noting(
+      { get: direct('threads.get'), set: direct('threads.set'), list: direct('threads.list') },
+      'ctx.threads.',
+      ECHO_ONLY_THREADS
+    ),
     package: { read: direct('package.read'), list: direct('package.list') },
     fs: {
       folders: direct('fs.folders'),
@@ -307,6 +314,50 @@
       status: direct('deliver.status'),
     },
 
+    // `ctx.tasks.provide({list, create, ...})`: the host checks the operation names and answers
+    // the ones it keeps; the functions stay here, under `tasks:<op>`. A call the host refuses
+    // throws before any of them changes; an accepted one replaces them all.
+    tasks: {
+      provide: (ops) => {
+        const names = keys(ops || {})
+        for (const name of names) fn('ctx.tasks.provide', ops[name])
+        const kept = direct('tasks.provide')(names)
+        for (const key of providers.keys()) {
+          if (slice(key, 0, 6) === 'tasks:') providers.delete(key)
+        }
+        for (const op of kept) {
+          providers.set(`tasks:${op}`, (...a) => apply(ops[op], ops, a))
+        }
+      },
+    },
+
+    // `ctx.replyContext.provide({sources, contribute, playbooks})`. The host keeps only the
+    // declarations; the functions stay here, under `replyContext.source:<id>` (called with
+    // `(ask, id)`) and `replyContext.playbooks`. A call the host refuses throws before any
+    // of them changes, so the earlier registration stays; an accepted one replaces them all.
+    replyContext: {
+      sent: direct('replyContext.sent'),
+      provide: (def) => {
+        const contribute = fn('ctx.replyContext.provide', def && def.contribute)
+        const playbooks = def.playbooks === undefined ? undefined : fn('ctx.replyContext.provide', def.playbooks)
+        // The host answers with the ids it registered (the plugin's own when `sources` is left out).
+        const ids = direct('replyContext.provide')({
+          sources: def.sources,
+          contribute: true,
+          playbooks: playbooks !== undefined,
+        })
+        for (const key of providers.keys()) {
+          if (slice(key, 0, 13) === 'replyContext.') providers.delete(key)
+        }
+        for (const id of ids) {
+          providers.set(`replyContext.source:${id}`, (ask) => apply(contribute, def, [ask, id]))
+        }
+        if (playbooks !== undefined) {
+          providers.set('replyContext.playbooks', (ask) => apply(playbooks, def, [ask]))
+        }
+      },
+    },
+
     echo: { read: direct('echo.read'), dictionary: { add: direct('echo.dictionary.add') } },
     signin: {
       get: deferred('signin.get'),
@@ -314,6 +365,7 @@
       forget: direct('signin.forget'),
       sources: direct('signin.sources'),
     },
+    scripts: { run: deferred('scripts.run') },
   }, 'ctx.', ECHO_ONLY)
 
   // Runs `work()` and answers the host's call once its value (or promise) is known: the value

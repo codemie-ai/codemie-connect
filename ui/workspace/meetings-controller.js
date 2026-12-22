@@ -9,14 +9,16 @@
 // browser. No optimistic updates: every change is an operation and the snapshot after it.
 import { escapeHtml } from './store.js';
 import { DEFAULT_FILTERS } from './tasks-model.js';
-import { quoted } from './tasks-controller.js';
+import { quoted, saveTask } from './tasks-controller.js';
 import { formatDate, formatTime } from './format.js';
 import {
-  TABS, callOfMeeting, failedNotesJob, isHidden, laneFor, lineAt, listModel, listOrder, meetingItems, meetingTasks, parseGlossary, readHidden, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf,
+  TABS, callOfMeeting, catchUpLine, failedNotesJob, isHidden, laneFor, pickerGroups, lineAt, listModel, listOrder, firstPick, meetingItems, meetingTasks, parseGlossary, quoteLine, readHidden, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf, viewLines,
 } from './meetings-model.js';
 import { paneOf } from './dock-model.js';
 import { importBody, makeNotesBody } from './view-meetings.js';
 import { plural } from './view-meeting-tabs.js';
+import { pickerBody } from './view-meeting-picker.js';
+import { deletableParts, deleteBody, deleteCopy } from './view-meeting-sources.js';
 
 const IMPORT_MAX = 5 * 1024 * 1024;
 const GLOSSARY_FOR_MS = 60_000;
@@ -50,7 +52,7 @@ export function createMeetingsController({
   state, store, snap, mutate, render, route = async () => {}, openModal = () => null, confirmModal = () => {}, toast = () => {},
   writeText = async () => {}, downloadText = () => {}, focus = () => {}, setPref = () => {}, syncHash = () => {}, now = () => Date.now(),
   ensureClaudeChoice = async () => null, moveTask = null, connect = null, showEvent = null, canRender = () => true,
-  pluginCall = async () => null, openPlugin = async () => {},
+  pluginCall = async () => null, openPlugin = async () => {}, onLive = null,
   dock = { layout: () => null, collapse: async () => false, visible: () => [], show: () => {} },
 }) {
   const v = () => state.meetings;
@@ -58,6 +60,15 @@ export function createMeetingsController({
   const item = id => items().find(m => m.id === id) || null;
   const record = id => snap().records.find(r => r.kind === 'meeting' && r.id === id) || null;
   const docOf = (id, docId) => (record(id)?.data?.docs || []).find(d => d.id === docId) || null;
+  /** With Meeting Recorder off, notes read Teams' transcript only: a meeting whose only
+   *  transcript is its recording has none to make notes from (native `feature_off`). */
+  const RECORDER_OFF = 'Turn on Meeting Recorder to make notes from your recording.';
+  const needsRecorder = id => {
+    const d = record(id)?.data || {};
+    const ready = (d.recordings || []).some(x => x.state === 'ready');
+    const teams = (d.transcriptIds || []).length > 0 || !!d.imported;
+    return ready && !teams && !snap()?.features?.includes('recording');
+  };
   const titleOf = id => item(id)?.title || record(id)?.data?.title || 'this meeting';
   const missing = () => new Error('This meeting is no longer in your calendar. Refresh and try again.');
   /** The list as it shows now (the Needs you card and the days), and its rows in screen order. */
@@ -100,10 +111,38 @@ export function createMeetingsController({
       c.pending.delete(key);
     }
     if (cache.get(id) !== c) return false;
-    if (key === 'transcript') c.transcript = value?.error ? value : { segments: Array.isArray(value?.segments) ? value.segments : [] };
+    // The popover starts from the lines read here (a reload mid-call).
+    if (key === 'transcript' && value?.live && recordingHere(id)?.stamp === value.live.stamp) onLive?.({ meetingId: id, stamp: value.live.stamp, lines: value.live.lines });
+    if (key === 'transcript') c.transcript = value?.error ? value : { ...value, segments: Array.isArray(value?.segments) ? value.segments : [] };
     else if (key === 'files') c.files = value?.error ? value : { files: Array.isArray(value?.files) ? value.files : [] };
     else c.docs[key.slice(4)] = value?.error ? value : { text: String(value?.text ?? '') };
     return true;
+  }
+
+  /** The recorder, while it records meeting `id` with the feature on. */
+  const recordingHere = id => {
+    const r = snap()?.recorder;
+    return snap()?.features?.includes('recording') && r?.state === 'recording' && r.meetingId === id ? r : null;
+  };
+
+  /** New live lines (`recording:live`) join those read for the meeting. Answers all its live lines,
+   *  or null when none were read for it (the read brings them). Past a gap, it reads again. */
+  function liveHeard({ meetingId, stamp, lines } = {}) {
+    const c = cache.get(meetingId);
+    if (!c || c.rev !== revOf(meetingId) || !c.transcript || c.transcript.error || !Array.isArray(lines)) return null;
+    if (c.transcript.live?.stamp !== stamp) c.transcript.live = { stamp, lines: [] };
+    const have = c.transcript.live.lines;
+    const last = have.length ? have[have.length - 1].n : -1;
+    const fresh = lines.filter(l => Number.isInteger(l?.n) && l.n > last);
+    if (fresh.length && fresh[0].n > last + 1) {
+      // A line was missed (the read came before it): read again.
+      c.liveStamp = undefined;
+      c.transcript = undefined;
+      load().catch(() => {});
+      return null;
+    }
+    have.push(...fresh);
+    return have;
   }
 
   const glossary = () => glossaryRead.value;
@@ -232,7 +271,7 @@ export function createMeetingsController({
     const s = snap();
     const all = meetingItems(s, now());
     if (v().selected && all.some(m => m.id === v().selected)) return v().selected;
-    v().selected = order()[0] || null;
+    v().selected = firstPick(model(), v());
     return v().selected;
   }
 
@@ -280,7 +319,12 @@ export function createMeetingsController({
       || (kn.vaults.length > 0 && (kn.byMeeting[m.id] === undefined || kn.byRev[m.id] !== revKeyOf(m)))
     );
     const jobs = needsKn ? [loadKnowledge(m)] : [];
-    if (saved && c.transcript === undefined) jobs.push(read(id, 'transcript', { part: 'transcript' }));
+    // The part being recorded here: its live lines come with the transcript, once for the part.
+    const here = recordingHere(id);
+    if ((saved || here) && (c.transcript === undefined || (here && c.liveStamp !== here.stamp))) {
+      if (here) c.liveStamp = here.stamp;
+      jobs.push(read(id, 'transcript', { part: 'transcript' }));
+    }
     if (shown.includes('transcript')) jobs.push(loadGlossary());
     if (shown.includes('files') && rec.folder && c.files === undefined) jobs.push(read(id, 'files', { part: 'files' }));
     if (shown.includes('notes') && saved) {
@@ -317,20 +361,23 @@ export function createMeetingsController({
   /** Opens a meeting on the Meetings page (Today, the calendar, a task, a notification): the
    *  filter switches when it doesn't show the meeting, `tab` opens (the same meeting keeps its
    *  tab), `line` highlights a transcript line. */
-  async function open(id, tab = null, line = null) {
+  async function open(id, tab = null, line = null, src = null) {
     const m = item(id);
     if (!m) {
       toast('This meeting is no longer in your calendar.', 'error');
       return;
     }
+    // A task's quote (the Tasks page): the line it is on now.
+    const focusLine = Number.isInteger(line) ? await taskLine(id, line, src) : null;
     const view = v();
     const same = view.selected === id;
     if (!same) leave(view.selected);
     Object.assign(view, laneFor(m, view.filter, view.showNone), {
       q: '', selected: id,
       tab: TABS.includes(tab) ? tab : same ? view.tab : 'notes',
-      focusLine: Number.isInteger(line) ? line : null,
+      focusLine,
     });
+    if (src) view.trSource = src;
     if (!same || Number.isInteger(line)) Object.assign(view, { tq: '', speaker: '' });
     if (!same) view.peopleAll = null;
     // A meeting opened from elsewhere shows in the list: its day (or the card) unfolds.
@@ -418,11 +465,11 @@ export function createMeetingsController({
     setPref('codemie.meetings.hidden', JSON.stringify(v().hidden));
   }
 
-  /** The open meeting just left the list: the next row of `before` opens, else the one above. */
-  function moveOff(before) {
+  /** The open meeting just left the list (`gone`: hidden, unless hidden ones show): the next row
+   *  of `before` opens, else the one above. */
+  function moveOff(before, gone = id => !v().showHidden && isHidden(item(id), v().hidden)) {
     const view = v();
-    const gone = id => isHidden(item(id), view.hidden);
-    if (view.showHidden || !gone(view.selected)) return;
+    if (!gone(view.selected)) return;
     const at = before.indexOf(view.selected);
     const next = before.slice(at + 1).find(id => !gone(id)) || before.slice(0, Math.max(0, at)).reverse().find(id => !gone(id)) || null;
     pick(next);
@@ -522,12 +569,15 @@ export function createMeetingsController({
 
   /** Queues notes for one meeting; `batch` marks one of Make notes for all, which native claims
    *  after the person's own Claude requests (a draft asked for meanwhile goes first). */
-  async function makeNotes(id, { templateId, wishes = '', findTasks = true, remember = false, batch = false, knowledgeVault, knowledgeTranscriptMode, knowledgeCompileTopics }) {
+  async function makeNotes(id, { templateId, wishes = '', findTasks = true, remember = false, batch = false, knowledgeVault, knowledgeTranscriptMode, knowledgeCompileTopics, source }) {
     if (!templateId) throw new Error('Choose a note template.');
+    if (needsRecorder(id)) throw new Error(RECORDER_OFF);
     const knExtra = {};
     if (knowledgeVault) knExtra.knowledgeVault = knowledgeVault;
     if (knowledgeTranscriptMode) knExtra.knowledgeTranscriptMode = knowledgeTranscriptMode;
     if (typeof knowledgeCompileTopics === 'boolean') knExtra.knowledgeCompileTopics = knowledgeCompileTopics;
+    // Remake from: the transcript the notes are made from (a recorded meeting only).
+    if (source) knExtra.source = source;
     return withChoice(() => mutate('meeting_notes', { meetingId: id, templateId, wishes, findTasks, remember, ...(batch ? { batch: true } : {}), ...knExtra }));
   }
 
@@ -559,6 +609,7 @@ export function createMeetingsController({
   async function makeNotesDialog(id) {
     let m = item(id);
     if (!m) throw missing();
+    if (needsRecorder(id)) return toast(RECORDER_OFF, 'info');
     await loadKnowledge(m);
     m = item(id) || m;
     const s = snap();
@@ -633,15 +684,104 @@ export function createMeetingsController({
     else toast(`${verb === 'Making notes for' ? 'No notes were started' : 'Nothing was checked'} · ${need}`, 'error', action);
   }
 
-  /** Make notes for every transcript without notes, each with its own template. */
-  async function makeAll() {
+  /** Make notes for `picked`, each with its own template; `vault` (a vault id or `off`) goes
+   *  with every one, '' leaves each meeting's own. */
+  async function makeBatch(picked, vault) {
     const s = snap();
     const rules = rulesOf(s);
-    // What the Needs you card's "Make notes for N" counts: its transcripts without notes, so a
-    // search or a hidden meeting narrows the run as it narrows the label.
-    const todo = model().needs.filter(m => (m.state === 'available' || m.state === 'downloaded') && !m.run && !m.paused);
-    const result = await eachMeeting(todo, m => makeNotes(m.id, { templateId: resolveTemplate(m.ev, m.rec, s, rules).id, wishes: '', findTasks: true, remember: false, batch: true }));
-    batchToast(result, todo.length, { verb: 'Making notes for', noun: 'meeting', all: n => `Making notes for ${plural(n, 'meeting')}. Each uses its own template.` });
+    const result = await eachMeeting(picked, m => makeNotes(m.id, { templateId: resolveTemplate(m.ev, m.rec, s, rules).id, wishes: '', findTasks: true, remember: false, batch: true, ...(vault ? { knowledgeVault: vault } : {}) }));
+    batchToast(result, picked.length, { verb: 'Making notes for', noun: 'meeting', all: n => `Making notes for ${plural(n, 'meeting')}. Each uses its own template.` });
+  }
+
+  // ---------------------------------------------------------------- catching up (spec 2026-12-09)
+
+  /** The catch-up line as the page shows it. */
+  const catchUp = () => catchUpLine(snap(), v().gapSeen, items(), now(), v().hidden);
+  const pickLabel = n => (n ? `Make notes for ${n}` : 'Make notes');
+  /** The open picker: its dialog and the meetings it lists. */
+  let picker = null;
+
+  /** "Make notes for…": the transcripts without notes the Needs you card holds (a search or a
+   *  hidden meeting narrows them), the catch-up line's first. From the line its meetings start
+   *  ticked, from the card all of them. */
+  async function pickNotes({ from }) {
+    await loadKnowledge();
+    const s = snap();
+    // From every meeting, whatever the list shows: the line is there in every filter, and its
+    // meetings are the picker's first group even while a search narrows the list.
+    const every = listModel(s, { ...v(), filter: 'all', ...(from === 'line' ? { q: '' } : {}) }, { now: now(), zone: s.settings?.timeZone || 'UTC' });
+    const groups = pickerGroups(every, catchUp());
+    const all = [...groups.missed, ...groups.earlier];
+    if (!all.length) {
+      toast('Every transcript here already has notes.', 'info');
+      return null;
+    }
+    const ticked = new Set((from === 'line' ? groups.missed : all).map(m => m.id));
+    const vaults = kn.vaults;
+    const kept = v().batchVault;
+    const vault = kept === 'off' || vaults.some(x => x.id === kept) ? kept : '';
+    const dialog = openModal({
+      title: 'Make notes for…',
+      body: pickerBody(s, groups, { ticked, vaults, vault, zone: s.settings.timeZone }),
+      submit: pickLabel(ticked.size), variant: 'magic', size: 'lg',
+      // The dialog closes with the click; the batch's toast follows, as Make notes does.
+      onSubmit: (f, dlg) => {
+        const ids = new Set(f.getAll('pick').map(String));
+        const picked = all.filter(m => ids.has(m.id));
+        if (!picked.length) throw new Error('Tick at least one meeting.');
+        // Without the vault list (the lookup failed) a remembered "Don't send" still goes:
+        // leaving it out would let native send the notes to the default vault.
+        const chosen = vaults.length ? String(f.get('vault') ?? '') : vault === 'off' ? 'off' : '';
+        if (vaults.length) {
+          v().batchVault = chosen;
+          setPref('codemie.meetings.batchVault', JSON.stringify(chosen));
+        }
+        dlg?.close?.();
+        return makeBatch(picked, chosen);
+      },
+    });
+    dialog?.classList?.add('ws-mtg-pick-modal');
+    picker = { dialog, all };
+    dialog?.addEventListener?.('change', refreshPicker);
+    dialog?.addEventListener?.('close', () => { if (picker?.dialog === dialog) picker = null; });
+    refreshPicker();
+    return dialog;
+  }
+
+  /** The picker's button counts the ticked meetings; with each meeting's own vault, the hint says
+   *  how many of them have none (their notes stay out of Knowledge). */
+  function refreshPicker() {
+    const form = picker?.dialog?.querySelector?.('form');
+    if (!form) return;
+    const ids = new Set([...form.querySelectorAll('input[name="pick"]:checked')].map(x => x.value));
+    const submit = form.querySelector('[type=submit]');
+    if (submit) {
+      submit.textContent = pickLabel(ids.size);
+      submit.disabled = !ids.size;
+    }
+    const hint = form.querySelector('[data-vault-hint]');
+    if (!hint) return;
+    const s = snap();
+    const plugin = { vaults: kn.vaults, defaultVaultId: kn.defaultVaultId };
+    const none = form.querySelector('select[name="vault"]')?.value ? 0
+      : picker.all.filter(m => ids.has(m.id) && resolveKnowledgeTarget(m, s, undefined, plugin).mode === 'none').length;
+    hint.textContent = none ? `${none} of these won’t go to Knowledge: no vault set` : '';
+  }
+
+  /** The picker group's All / None. */
+  function pickerTick(el, on) {
+    for (const box of el?.closest?.('fieldset')?.querySelectorAll?.('input[name="pick"]') || []) box.checked = on;
+    refreshPicker();
+  }
+
+  /** Closing the catch-up line: the newest gap it showed is seen; a later gap brings it back. */
+  async function closeGap() {
+    const at = catchUp()?.at;
+    if (at) {
+      v().gapSeen = at;
+      setPref('codemie.meetings.gapSeen', JSON.stringify(at));
+    }
+    await render();
   }
 
   async function retry(id) {
@@ -758,6 +898,75 @@ export function createMeetingsController({
     });
   }
 
+  // ---------------------------------------------------------------- Delete recordings…
+
+  /** The open "Delete recordings…" dialog, its parts and whether its meeting is an ad-hoc call. */
+  let deleting = null;
+
+  /** "Delete recordings…": a box for each part (one part: no list), Cancel, and a danger button
+   *  that counts the parts ticked. Native deletes them for good; a refusal shows in the dialog.
+   *  An ad-hoc call left with no part goes whole, and the next meeting opens. */
+  function deleteRecordingsDialog(id) {
+    const r = record(id)?.data || {};
+    const parts = Array.isArray(r.recordings) ? r.recordings : [];
+    if (!parts.length) throw new Error('This meeting has no recording.');
+    const list = deletableParts(parts, snap().settings?.timeZone || 'UTC', data(id).transcript);
+    const chosen = list.length === 1 && !list[0].busy ? [list[0].stamp] : [];
+    const copy = deleteCopy(parts, chosen, !!r.adhoc);
+    const dialog = openModal({
+      title: 'Delete recordings?', subtitle: titleOf(id),
+      body: deleteBody(list, copy),
+      submit: copy.submit, variant: 'danger', initialFocus: 'cancel', guard: true,
+      onSubmit: async f => {
+        const stamps = f.getAll('stamp').map(String);
+        if (!stamps.length) throw new Error('Choose the parts to delete.');
+        const before = order();
+        let answer;
+        try {
+          answer = await mutate('meeting_recording_delete', { meetingId: id, stamps });
+        } catch (err) {
+          // A refusal (a part still busy) stays in the dialog. Any other failure closes it with
+          // a toast, as some parts may be gone already and the list would be out of date.
+          if (err?.code === 'validation') throw err;
+          if (err?.code === 'folder_missing') toast(err.message, 'error');
+          else {
+            try { problem(err, id); } catch { toast(err?.message || 'The recordings couldn’t all be deleted.', 'error'); }
+          }
+          return undefined;
+        }
+        if (answer?.deleted === 'meeting') {
+          moveOff(before, x => x === id || !item(x) || (!v().showHidden && isHidden(item(x), v().hidden)));
+          await rerender();
+          // A folder outside the meetings folder is never removed: say where it stays.
+          toast(answer.folderKept ? `Call deleted. Its folder isn’t in your meetings folder, so it was kept: ${answer.folderKept}` : 'Call deleted', 'success');
+          return undefined;
+        }
+        toast(`Deleted ${plural(Number(answer?.count) || stamps.length, 'part')}`, 'success');
+        return undefined;
+      },
+    });
+    deleting = { dialog, parts, adhoc: !!r.adhoc };
+    dialog?.addEventListener?.('change', refreshDelete);
+    dialog?.addEventListener?.('close', () => { if (deleting?.dialog === dialog) deleting = null; });
+    refreshDelete();
+    return dialog;
+  }
+
+  /** The dialog's words and button follow the parts ticked. */
+  function refreshDelete() {
+    const form = deleting?.dialog?.querySelector?.('form');
+    if (!form) return;
+    const chosen = [...form.querySelectorAll('input[name="stamp"]:checked, input[name="stamp"][type="hidden"]')].map(x => x.value);
+    const copy = deleteCopy(deleting.parts, chosen, deleting.adhoc);
+    const submit = form.querySelector('[type=submit]');
+    if (submit) {
+      submit.textContent = copy.submit;
+      submit.disabled = copy.disabled;
+    }
+    const text = form.querySelector('[data-rec-delete-text]');
+    if (text) text.textContent = copy.text;
+  }
+
   // ---------------------------------------------------------------- the rest
 
   async function transcriptsOn() {
@@ -781,13 +990,32 @@ export function createMeetingsController({
     return `Hi ${first}, could you send me the transcript of “${m?.title || 'our meeting'}”${when ? ` (${when})` : ''}? In Teams: open the meeting › Recap › Transcript › Download (.vtt). My company’s Teams can’t read yours. Thanks!${me ? ` — ${me}` : ''}`;
   }
 
-  async function gotoLine(id, ref, line) {
+  /** The line of transcript view `src` that the task found on `line` of it quotes now. A
+   *  recording's and Best of both's lines are numbered again when a recorded part is deleted, so
+   *  the task's quote finds its line; with the quote gone, none, and the person is told. Teams'
+   *  lines, and a line the transcript can't be read for, stay as saved. */
+  async function taskLine(id, line, src) {
+    const source = { recording: 'recording', best: 'combined' }[src];
+    const t = source && meetingTasks(snap(), id).find(x => x.data.source === source && x.data.line === line);
+    if (!t?.data.quote) return line;
+    if (entry(id).transcript === undefined) await read(id, 'transcript', { part: 'transcript' });
+    const heard = entry(id).transcript;
+    if (!heard || heard.error) return line;
+    const at = quoteLine(viewLines(heard, src), line, t.data.quote, t.data.speaker);
+    if (at < 0) toast('The quoted words aren’t in the transcript any more.', 'info');
+    return at < 0 ? null : at;
+  }
+
+  async function gotoLine(id, ref, line, src = null) {
     const view = v();
-    let index = Number.isInteger(line) ? line : null;
+    // A task found in the recording or Best of both, and notes made from one, show in that
+    // transcript; a note's time with no source counts in Teams'.
+    if (src || ref) view.trSource = src || 'teams';
+    let index = Number.isInteger(line) ? await taskLine(id, line, src) : null;
     if (index === null && ref) {
       if (entry(id).transcript === undefined) await read(id, 'transcript', { part: 'transcript' });
-      const segments = entry(id).transcript?.segments || [];
-      const at = lineAt(segments, ref);
+      // A note's time counts from the start of the transcript its notes were made from.
+      const at = lineAt(viewLines(entry(id).transcript, view.trSource), ref);
       index = at >= 0 ? at : null;
     }
     Object.assign(view, { selected: id, tab: 'transcript', tq: '', speaker: '', focusLine: index });
@@ -800,7 +1028,7 @@ export function createMeetingsController({
     const review = meetingTasks(snap(), id).filter(t => t.data.status === 'review');
     await Promise.all(review.map(t => (moveTask
       ? moveTask(t.id, 'todo', { log: 'Accepted from review' })
-      : mutate('task_save', { id: t.id, status: 'todo', log: 'Accepted from review' }))));
+      : saveTask({ mutate }, t, { id: t.id, status: 'todo', log: 'Accepted from review' }))));
     if (review.length) toast(`${plural(review.length, 'task')} accepted. They’re on your board.`, 'success');
   }
 
@@ -809,7 +1037,7 @@ export function createMeetingsController({
     if (!text) return focus(`[data-form="meeting-task"][data-id="${quoted(id)}"] [name=text]`);
     const owner = String(f.get('owner') || '').trim();
     const name = owner ? (item(id)?.ev?.data?.attendees || []).concat(item(id)?.ev?.data?.organizer || []).find(p => String(p?.address || '').toLowerCase() === owner.toLowerCase())?.name || null : null;
-    await mutate('task_save', { text, owner: owner || null, ownerName: name || (owner === snap().connection?.email ? snap().connection?.displayName : null), status: 'todo', meetingId: id });
+    await saveTask({ mutate }, null, { text, owner: owner || null, ownerName: name || (owner === snap().connection?.email ? snap().connection?.displayName : null), status: 'todo', meetingId: id });
     focus(`[data-form="meeting-task"][data-id="${quoted(id)}"] [name=text]`);
     return null;
   }
@@ -867,6 +1095,12 @@ export function createMeetingsController({
       case 'meeting-unfold-all': view.folded = {}; return render();
       case 'meeting-needs-fold': view.needsFolded = !view.needsFolded; return render();
       case 'meeting-hide': return hide(id);
+      case 'meeting-rec-note-close': {
+        const keys = String(el.dataset.keys || '').split(' ').filter(Boolean);
+        view.recNotesClosed = [...new Set([...(view.recNotesClosed || []), ...keys])].slice(-200);
+        setPref('codemie.meetings.recNotesClosed', JSON.stringify(view.recNotesClosed));
+        return render();
+      }
       case 'meeting-hide-series': return hide(id, { series: true });
       case 'meeting-unhide': return unhide(id);
       case 'meeting-tab': {
@@ -889,7 +1123,11 @@ export function createMeetingsController({
       case 'meeting-compare': await setCompare(el.dataset.v === '1'); return render();
       case 'meeting-open': return open(id);
       case 'meeting-make-notes': return makeNotesDialog(id);
-      case 'meeting-make-all': return makeAll();
+      case 'meeting-make-all': return pickNotes({ from: 'card' });
+      case 'meeting-choose-notes': return pickNotes({ from: 'line' });
+      case 'meeting-picker-all': return pickerTick(el, true);
+      case 'meeting-picker-none': return pickerTick(el, false);
+      case 'meeting-gap-close': return closeGap();
       case 'meeting-retry': return guarded(id, () => retry(id));
       case 'meeting-check':
         return guarded(id, async () => {
@@ -905,6 +1143,30 @@ export function createMeetingsController({
       }
       case 'meeting-download': return guarded(id, () => download(id));
       case 'meeting-import': return importDialog(el.dataset?.id || null);
+      // A recorded meeting's sources (only drawn while the recording feature is on).
+      case 'meeting-tr-source':
+        view.trSource = el.dataset.src || 'best';
+        view.speaker = '';
+        return render();
+      case 'meeting-voice-name':
+        return guarded(id, () => mutate('meeting_voice_name', { meetingId: id, stamp: el.dataset.stamp, voice: Number(el.dataset.voice), name: el.dataset.name || '' }));
+      case 'meeting-remake':
+        return guarded(id, async () => {
+          const m = item(id);
+          if (!m) throw missing();
+          const r = record(id)?.data || {};
+          // The document on screen is the one made again.
+          const templateId = (docOf(id, v().docView[id]) || docOf(id, r.main))?.template || resolveTemplate(m.ev, m.rec, snap()).id;
+          await makeNotes(id, { templateId, source: el.dataset.from });
+          toast(`Making the notes of “${m.title}” again`, 'success');
+        });
+      case 'meeting-teams-later': return guarded(id, () => mutate('meeting_set', { meetingId: id, teamsAfterNotes: false }));
+      case 'meeting-rec-retry':
+        return guarded(id, async () => {
+          await mutate('meeting_recording_retry', { meetingId: id, stamp: el.dataset.stamp });
+          toast('Transcribing your recording again', 'success');
+        });
+      case 'meeting-rec-delete': return deleteRecordingsDialog(id);
       case 'meeting-auto': {
         const on = !!el.checked;
         const m = item(id);
@@ -951,8 +1213,16 @@ export function createMeetingsController({
         const shown = el.dataset.name || (/^@\d+$/.test(voice) ? `Speaker ${voice.slice(1)}` : voice);
         return toast(`${shown} is ${name}`, 'success');
       }
-      case 'meeting-speaker-filter': view.speaker = el.dataset.key || ''; return render();
-      case 'meeting-goto-line': return gotoLine(id, el.dataset.t || null, el.dataset.line !== undefined && el.dataset.line !== '' ? Number(el.dataset.line) : null);
+      case 'meeting-transcript-whole':
+        // A long transcript drawn whole, or again as the person scrolls.
+        view.trWhole = view.trWhole === id ? '' : id;
+        return render();
+      case 'meeting-speaker-filter':
+        // A speaker picked from the "+N" list closes the list as they join the row.
+        el.closest?.('details.ws-menu')?.removeAttribute('open');
+        view.speaker = el.dataset.key || '';
+        return render();
+      case 'meeting-goto-line': return gotoLine(id, el.dataset.t || null, el.dataset.line !== undefined && el.dataset.line !== '' ? Number(el.dataset.line) : null, el.dataset.src || null);
       case 'meeting-cancel':
         try {
           const kind = (snap().jobs || []).find(j => j.id === el.dataset.id)?.kind;
@@ -1160,5 +1430,5 @@ export function createMeetingsController({
     return undefined;
   }
 
-  return { open, handle, input, submit, key, load, follow, data, glossary, knowledge, forgetKnowledge, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
+  return { open, handle, input, submit, key, load, follow, data, liveHeard, glossary, knowledge, forgetKnowledge, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
 }

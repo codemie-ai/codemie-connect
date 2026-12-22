@@ -105,6 +105,8 @@ pub enum Operation {
     SyncRequest,
     CalendarWindow,
     InboxDecision,
+    /// Inbox › Mark all as done: archive or restore many messages in one write.
+    InboxBulkDecision,
     DraftSave,
     ActionPrepare,
     ActionConfirm,
@@ -114,6 +116,8 @@ pub enum Operation {
     JobRetry,
     NotificationPermission,
     NotificationTest,
+    /// Settings › Notifications › Preview: a sample meeting in the meeting popup.
+    MeetingAlertPreview,
     OpenSource,
     Export,
     AiStatus,
@@ -135,8 +139,13 @@ pub enum Operation {
     MeetingRead,
     MeetingNotes,
     MeetingSet,
+    MeetingVoiceName,
+    MeetingRecordingRetry,
+    MeetingRecordingDelete,
     MeetingDoc,
     MeetingText,
+    /// Read-only: the full text of an Outlook message, read once and stored (message_text.rs).
+    MessageText,
     MeetingTextSave,
     MeetingSkills,
     TemplateSave,
@@ -146,6 +155,8 @@ pub enum Operation {
     MeetingRuleOrder,
     TaskSave,
     TaskDelete,
+    /// A change to a task of the task provider's list, queued to be sent (`task_sync::op`).
+    ProviderTask,
     AnalyticsStatus,
     AnalyticsRefresh,
     AnalyticsRetry,
@@ -165,6 +176,21 @@ pub enum Operation {
     SkillContextSave,
     SkillRefFolderAdd,
     SkillLearnVoice,
+    /// Read-only: the voice layer list (`voice::layers`).
+    VoiceLayers,
+    VoiceLayersSet,
+    /// Read-only: the plugin playbooks the picker offers (`voice::playbooks`).
+    Playbooks,
+    /// Read-only: Set up recording's and Settings › Recording's state (`recording::setup`).
+    RecordingSetupStatus,
+    RecordingModelDownload,
+    RecordingModelRemove,
+    RecordingPermissionRequest,
+    /// The top bar's and tray's Record, Join & record, Stop, Cancel and Mute.
+    RecordingAct,
+    /// The 10-second Try it: saves `liveCapable`.
+    RecordingTest,
+    RecordingSettingsSave,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -240,6 +266,12 @@ pub struct Settings {
     pub sync_every_min: i64,
     pub notifications: bool,
     pub notification_preview: bool,
+    /// The meeting popup (`meeting_alert`): a window with Join over other apps as a calendar
+    /// meeting starts. Off by default: Teams shows its own reminder; its own window, so OS
+    /// notification settings don't apply.
+    pub meeting_popup: bool,
+    /// How many minutes before the start the popup appears (`meeting_alert::LEAD_MIN`).
+    pub meeting_popup_min: i64,
     pub quiet_start: String,
     pub quiet_end: String,
     pub client_id: String,
@@ -251,6 +283,11 @@ pub struct Settings {
     pub ai: AiSettings,
     /// Settings › Meetings.
     pub meetings: super::meetings::model::MeetingSettings,
+    /// Settings › General › Menu bar.
+    pub menu_bar: super::menu_bar::MenuBarSettings,
+    /// Settings › Microsoft 365 › Outlook signature: sanitized HTML added to replies sent from
+    /// Connect (`mail_html`), as Graph adds none; empty adds nothing.
+    pub mail_signature: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -264,6 +301,8 @@ impl Default for Settings {
             sync_every_min: 1,
             notifications: false,
             notification_preview: false,
+            meeting_popup: false,
+            meeting_popup_min: 0,
             quiet_start: "22:00".into(),
             quiet_end: "08:00".into(),
             client_id: "3d7688c6-f449-4d04-8b0d-57d94818e922".into(),
@@ -274,6 +313,8 @@ impl Default for Settings {
             focus_until: None,
             ai: AiSettings::default(),
             meetings: Default::default(),
+            menu_bar: Default::default(),
+            mail_signature: String::new(),
         }
     }
 }
@@ -359,6 +400,18 @@ pub struct Snapshot {
     /// Every note template: the built-ins (with the person's changes) and the person's own and
     /// skills. Filled by `Core` for the window's snapshot; empty elsewhere.
     pub note_templates: Vec<super::meetings::templates::Template>,
+    /// The active account's `meetings-watch` cursor (`watchedAt`, `waiting`, `gaps`): what the
+    /// Meetings page's catch-up line shows. Filled by `Core` for the window's snapshot.
+    pub meetings_watch: Option<super::meetings::watch::Watch>,
+    /// The Connect features plugins turn on (`plugins::features`), ids only. Filled by `Core` for
+    /// the window's snapshot; empty elsewhere.
+    pub features: Vec<String>,
+    /// What the meeting recorder does (`crate::recording`); `{"state": "idle"}` while recording is
+    /// off. Filled by `Core` for the window's snapshot.
+    pub recorder: crate::recording::RecorderState,
+    /// The task provider's open tasks (`Core::provider_view`), or null. Filled by `Core` for the
+    /// window's snapshot; never part of `records`.
+    pub task_provider: Value,
 }
 
 pub fn required<'a>(data: &'a Value, key: &str, max: usize) -> Result<&'a str> {

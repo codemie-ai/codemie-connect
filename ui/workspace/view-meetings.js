@@ -14,17 +14,19 @@
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { avatar, button, card, emptyState, select, toggle } from './ui.js';
-import { addDaysToKey, agoLabel, dayKey, formatDate, formatTime } from './format.js';
+import { addDaysToKey, agoLabel, countdownLabel, dayKey, formatDate, formatTime } from './format.js';
 import { taskStatus } from './tasks-model.js';
 import { activateTab, normalizeDock, paneOf, visibleTabs } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import {
-  FILTERS, LEGEND, STATES, TABS, callOfMeeting, inLane, isHidden, legendOf, listModel, listOrder, meetingCounts, meetingErrors, meetingItems, meetingRows, newMeetingsView, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf, tabsOf, tasksByMeeting, transcriptsAllowed,
+  FILTERS, LEGEND, STATES, TABS, callOfMeeting, catchUpLine, inLane, isHidden, legendOf, listModel, firstPick, meetingCounts, meetingErrors, meetingItems, meetingRows, newMeetingsView, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf, tabsOf, tasksByMeeting, transcriptsAllowed,
 } from './meetings-model.js';
 import {
   callKnSaved, dotsSummary, explainer, filesTab, makeNotesForm, meetingContext, menu, menuItems, notesTab, peopleList, plural, PAUSED, pausedFix, saveNextStep, tasksTab, tplChip, tplColor, transcriptTab,
 } from './view-meeting-tabs.js';
 import { FILE_MANAGER } from './platform.js';
+import { headChip, recordingNow, sourceMarks } from './view-meeting-sources.js';
+import { canRecordNow, recorderView } from './recorder-model.js';
 
 /** Meetings' sections (spec "Page sections"): the list, pinned to Today as "From your meetings"
  *  (the `meetings` widget), and the meeting's four tabs, `mtg-<tab>` for each of `TABS`. Who was
@@ -63,6 +65,8 @@ function pageOf(s, ctx = {}) {
     s, v, now, zone, items, byId: new Map(items.map(m => [m.id, m])), reads: ctx.reads || (() => ({})), glossary: ctx.glossary || null,
     rules: rulesOf(s), tasksBy: tasksByMeeting(s), callSlots: Array.isArray(ctx.callSlots) ? ctx.callSlots : [],
     knowledge: normalizeKnowledge(ctx.knowledge),
+    // The live box's first line while the person reads up it (live-scroll.js), by meeting.
+    liveFrom: typeof ctx.liveFrom === 'function' ? ctx.liveFrom : () => null,
     // The list as it shows: the Needs you card and the days.
     model: listModel(s, v, { now, zone, items }),
   };
@@ -113,10 +117,22 @@ const shownState = m => (m.run?.kind === 'meeting_notes' ? 'processing' : m.run?
  *  transcripts are off never looks like work in progress. */
 function statusOf(m, mc) {
   if (m.run && m.run.kind !== 'transcript_check') return { tone: m.run.kind === 'meeting_notes' ? 'purple' : 'info', label: `${runText(m.run)}…` };
+  const rec = recStatus(m, mc);
+  if (rec) return rec;
   if (m.paused) return { tone: 'warning', label: PAUSED[m.paused].status };
   if (m.state === 'available' && mc.saveError) return mc.saveError.code === 'cancelled' ? { tone: 'muted', label: 'Saving stopped' } : { tone: 'error', label: 'Couldn’t get the transcript' };
   if (m.state === 'upcoming') return { tone: 'muted', label: m.live ? 'On now' : m.online ? (mc.tpl.auto ? 'Notes after the meeting' : 'Upcoming') : mc.d.location || 'In person' };
   return STATES[m.state] ? { tone: STATES[m.state].tone, label: STATES[m.state].label } : { tone: 'muted', label: m.state };
+}
+
+/** Where a meeting's recording stands while nothing else gave it a transcript (`recWait`):
+ *  recording, transcribing (how far, while its pass runs) or failed; null otherwise. */
+function recStatus(m, mc) {
+  if (!m.recWait || ['available', 'downloaded', 'ready', 'failed', 'blocked'].includes(m.state)) return null;
+  if (m.recWait === 'recording') return { tone: 'error', label: 'Recording now' };
+  if (m.recWait === 'failed') return { tone: 'error', label: 'Transcription failed' };
+  const r = mc.rec?.recorder;
+  return { tone: 'info', label: r?.state === 'transcribing' ? `Transcribing ${Math.floor(Number(r.progress || 0) * 100)}%` : 'Transcribing' };
 }
 
 /** A small pill with the state, as the event card shows it. */
@@ -141,7 +157,10 @@ export function primaryAction(m, mc, { size, where = 'detail' } = {}) {
     case 'pending': return button('Check now', { action: 'meeting-check', iconName: 'refresh', variant: 'ghost', attrs: id, size });
     // On now by the calendar, perhaps over already: its transcript may be in Teams.
     case 'upcoming': return m.live ? button('Check now', { action: 'meeting-check', iconName: 'refresh', variant: 'ghost', attrs: id, size }) : '';
-    case 'none': case 'offline': return m.ended ? button('Import file', { action: 'meeting-import', iconName: 'upload', variant: 'ghost', attrs: id, size }) : '';
+    // Connect never asked Teams (it wasn't running): Teams may still have the transcript.
+    case 'none': if (m.unchecked && m.ended) return button('Check now', { action: 'meeting-check', iconName: 'refresh', variant: 'ghost', attrs: id, size });
+    // falls through
+    case 'offline': return m.ended ? button('Import file', { action: 'meeting-import', iconName: 'upload', variant: 'ghost', attrs: id, size }) : '';
     default: return '';
   }
 }
@@ -159,7 +178,13 @@ function stateLine(m, mc) {
     case 'pending': return mc.tpl.auto ? `${icon('automations')}Notes as soon as it arrives` : 'Teams usually has it 5–15 minutes after the end';
     case 'failed': return `<span class="ws-mtg-err">${e(mc.notesError?.message || 'The notes run failed.')}</span>`;
     case 'blocked': return 'Guests can’t read it — import the file';
-    case 'none': return 'Nobody started transcription';
+    case 'none': {
+      // Only Teams' answer says nobody transcribed it; a meeting Connect never got that answer
+      // for says why, beside its Check now.
+      if (!m.unchecked) return 'Nobody started transcription';
+      const why = m.rec?.data?.error?.message;
+      return why ? `Couldn’t reach Teams · ${e(why)}` : 'Connect hasn’t asked Teams about it yet';
+    }
     case 'offline': return e(mc.d.location || 'In person');
     case 'upcoming': return m.online ? (mc.tpl.auto ? `${icon('automations')}Notes made automatically` : 'Transcript saved after it ends') : e(mc.d.location || 'In person');
     default: return '';
@@ -222,19 +247,43 @@ function rowStatus(m, mc) {
   return `<em class="ws-tone-${tone}"><i class="ws-mtg-dot"></i>${e(st.label)}</em>`;
 }
 
-function row(p, m, { withDay = false } = {}) {
+/** The last five minutes of a meeting on now: amber, as Today's "Happening now" says it. */
+const ENDING_MS = 5 * 60_000;
+const ending = (m, now) => Number.isFinite(m.end) && m.end > now && m.end - now <= ENDING_MS;
+
+/** A meeting on now (`onNow`): "● Now" (or the recorder's "Recording now"), how long is left, and
+ *  its times (an in-person meeting's room instead); a line along the row's foot fills as it goes. */
+function nowRow(p, m, mc, live) {
+  const tag = live ? '<span class="rec-row-status"><span class="rec-dot rec-dot-live" aria-hidden="true"></span>Recording now</span>'
+    : '<span class="ws-mtg-now-tag"><span class="ws-mtg-now-dot" aria-hidden="true"></span>Now</span>';
+  const timed = Number.isFinite(m.end) && m.end > m.start;
+  const left = timed && m.end > p.now ? `<i>·</i><span>ends ${e(countdownLabel(m.end, p.now))}</span>` : '';
+  const room = !m.online && mc.d.location;
+  const where = room ? e(room) : `<span class="ws-mtg-row-time">${e(formatTime(m.start, p.zone))}${timed ? `–${e(formatTime(m.end, p.zone))}` : ''}</span>`;
+  const pct = timed ? Math.round(Math.min(1, Math.max(0, (p.now - m.start) / (m.end - m.start))) * 100) : 0;
+  return { meta: `${tag}${left}<i>·</i>${where}`, bar: timed ? `<span class="ws-mtg-now-bar" aria-hidden="true"><span style="width:${pct}%"></span></span>` : '' };
+}
+
+function row(p, m, { withDay = false, nowGroup = false } = {}) {
   const mc = meetingContext({ ...p, reads: () => ({}) }, m);
   const on = p.selectedId === m.id;
   const hid = isHidden(m, p.v.hidden);
   const time = formatTime(m.start, p.zone);
   const when = withDay ? `${relDay(m.start, p.zone, p.now) || shortDay(m.start, p.zone)}, ${time}` : time;
-  const cls = ['ws-mtg-row', on && 'ws-mtg-on', m.state === 'upcoming' && 'ws-mtg-future', hid && 'ws-mtg-hid'].filter(Boolean).join(' ');
+  const live = recordingNow(mc.rec);
+  // The Now look in the Now group, or for a meeting still to come by its state (its status would
+  // only say it is on); never in the card, where the status says why it needs the person.
+  const now = m.onNow && !withDay && (nowGroup || m.state === 'upcoming') ? nowRow(p, m, mc, live) : null;
+  const cls = ['ws-mtg-row', on && 'ws-mtg-on', now ? 'ws-mtg-now' : m.state === 'upcoming' && 'ws-mtg-future', now && live && 'ws-mtg-rec', now && !live && ending(m, p.now) && 'ws-ending', hid && 'ws-mtg-hid'].filter(Boolean).join(' ');
   // In the Needs you card the status (why it's there) comes first, so a narrow list cuts the date, not the status.
   const at = `<span class="ws-mtg-row-time">${e(when)}</span>`;
-  const meta = withDay ? `${rowStatus(m, mc)}<i>·</i>${at}` : `${at}<i>·</i>${rowStatus(m, mc)}`;
+  // While recording is on: a call recorded now says so, and the sources it was transcribed from show.
+  const status = live ? '<span class="rec-row-status"><span class="rec-dot rec-dot-live" aria-hidden="true"></span>Recording now</span>' : rowStatus(m, mc);
+  const tags = mc.rec ? `${mc.r.adhoc ? '<span class="rec-tag">Ad-hoc call</span><i>·</i>' : ''}` : '';
+  const meta = now ? `${tags}${now.meta}` : withDay ? `${tags}${status}<i>·</i>${at}` : `${tags}${at}<i>·</i>${status}`;
   return `<button type="button" class="${cls}" role="option" aria-selected="${on}" data-action="meeting-select" data-id="${e(m.id)}">
-    <span class="ws-mtg-row-main"><strong>${mc.d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</strong><small>${hid ? '<span class="ws-mtg-hid-tag">Hidden</span><i>·</i>' : ''}${meta}</small></span>
-    ${m.run ? '<span class="ws-spinner ws-mtg-row-spin" role="status" aria-label="In progress"></span>' : ''}
+    <span class="ws-mtg-row-main"><strong>${mc.d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</strong><small>${hid ? '<span class="ws-mtg-hid-tag">Hidden</span><i>·</i>' : ''}${meta}${mc.rec ? sourceMarks(mc.rec) : ''}</small></span>
+    ${m.run ? '<span class="ws-spinner ws-mtg-row-spin" role="status" aria-label="In progress"></span>' : ''}${now ? now.bar : ''}
   </button>`;
 }
 
@@ -263,6 +312,29 @@ function rowMenu(p) {
 
 const foldButton = (attrs, open, inner, title) => `<button type="button" class="ws-mtg-fold" ${attrs} aria-expanded="${open}"${title ? ` title="${e(title)}"` : ''}>${icon('chevron-down')}${inner}</button>`;
 
+/** When Connect was off, as the catch-up line says it: times under a day, dates beyond. */
+function offSpan(from, to, zone) {
+  const day = { month: 'short', day: 'numeric' };
+  if (to - from < 24 * 3_600_000) return `${formatDate(from, zone, day)}, ${formatTime(from, zone)} – ${formatDate(to, zone, day)}, ${formatTime(to, zone)}`;
+  return `${formatDate(from, zone, day)} – ${formatDate(to, zone, day)}`;
+}
+
+/** The catch-up line above the Needs you card: what Connect checked of the meetings it missed
+ *  while it wasn't watching, until the person closes it (spec 2026-12-09 § 6). */
+function catchUpBar(p) {
+  const line = catchUpLine(p.s, p.v.gapSeen, p.items, p.now, p.v.hidden);
+  if (!line) return '';
+  const span = offSpan(line.from, line.to, p.zone);
+  const meetingsN = plural(line.total, 'meeting');
+  // What Connect found, not what the meetings had: a meeting it couldn't read may have one.
+  const unread = line.unread ? ` · ${line.unread} couldn’t be read` : '';
+  const text = line.busy ? `Catching up on ${meetingsN} from while Connect was off (${span})…`
+    : line.found ? `Connect was off ${span} · found transcripts for ${line.found} of ${meetingsN}${unread}`
+      : `Connect was off ${span} · found no transcripts in ${meetingsN}${unread}`;
+  const choose = !line.busy && line.toDo.length ? button('Choose notes', { action: 'meeting-choose-notes', variant: 'ghost', size: 'sm' }) : '';
+  return `<section class="ws-mtg-catchup" aria-label="Meetings missed while Connect was off">${icon(line.busy ? 'refresh' : 'history', line.busy ? 'ws-spin' : '')}<span class="ws-mtg-catchup-text">${e(text)}</span>${choose}${button('', { action: 'meeting-gap-close', iconName: 'close', variant: 'ghost', size: 'sm', title: 'Close' })}</section>`;
+}
+
 function list(p) {
   const { v, s, model } = p;
   const counts = meetingCounts(s, p.now, p.items, v.hidden);
@@ -286,7 +358,7 @@ function list(p) {
     ['Meetings settings', 'settings-tab', { 'data-tab': 'meetings-transcripts' }, 'settings'],
   ]);
   const card = model.needs.length ? `<section class="ws-mtg-needs" aria-label="Needs you">
-      <div class="ws-mtg-needs-head">${foldButton('data-action="meeting-needs-fold"', !v.needsFolded, '<strong>Needs you</strong>')}<span class="ws-mtg-count">${model.needs.length}</span><span class="ws-spacer"></span>${toDo.length > 1 ? button(`Make notes for ${toDo.length}`, { action: 'meeting-make-all', variant: 'ghost', size: 'sm' }) : ''}</div>
+      <div class="ws-mtg-needs-head">${foldButton('data-action="meeting-needs-fold"', !v.needsFolded, '<strong>Needs you</strong>')}<span class="ws-mtg-count">${model.needs.length}</span><span class="ws-spacer"></span>${toDo.length ? button('Make notes…', { action: 'meeting-make-all', variant: 'ghost', size: 'sm' }) : ''}</div>
       ${v.needsFolded ? '' : model.needs.map(m => row(p, m, { withDay: true })).join('')}
     </section>` : '';
   const days = model.days.map(d => {
@@ -303,12 +375,18 @@ function list(p) {
   }).join('');
   const n = model.hiddenCount;
   const hiddenFoot = n ? `<button type="button" class="ws-mtg-hid-foot" data-action="meeting-show-hidden">${icon(v.showHidden ? 'eye' : 'eye-off')}<span>${v.showHidden ? `Showing ${plural(n, 'hidden meeting')} · <u>Hide them</u>` : `${plural(n, 'hidden meeting')} · <u>Show</u>`}</span></button>` : '';
-  const body = card || days ? `${card}${days}` : `<div class="ws-mtg-empty">${listEmpty(p)}</div>`;
+  // The meetings on now, above everything: usually one, gone when it ends.
+  const onNow = model.now.length ? `<section class="ws-mtg-now-group" role="group" aria-label="On now"><div class="ws-mtg-day ws-mtg-day-now"><strong>Now</strong></div>${model.now.map(m => row(p, m, { nowGroup: true })).join('')}</section>` : '';
+  const caught = catchUpBar(p);
+  const body = onNow || card || days ? `${caught}${onNow}${card}${days}` : `${caught}<div class="ws-mtg-empty">${listEmpty(p)}</div>`;
   const off = s.connection && s.connection.status === 'connected' && !transcriptsAllowed(s);
   const search = v.searchOpen || v.q ? `<label class="ws-search">${icon('search')}<input id="meetings-search" type="search" placeholder="Search titles and people" value="${e(v.q)}" aria-label="Search meetings" autocomplete="off"></label>` : '';
+  // Record now (any call), a page action: while the feature is on and nothing records or waits
+  // for a call. A narrow list shows only its dot (the label goes, the tooltip stays).
+  const recordCall = canRecordNow(recorderView({ snapshot: s }, p.now)) ? '<button type="button" class="ws-btn ws-btn-secondary ws-btn-sm rec-call-btn" data-action="rec-record-any" title="Record a call" aria-label="Record a call"><span class="rec-dot rec-dot-red" aria-hidden="true"></span><span class="rec-call-label">Record a call</span></button>' : '';
   return `<section class="ws-mtg-list" aria-label="Meetings list">
     <header class="ws-mtg-list-head">
-      <div class="ws-mtg-list-title"><h1>Meetings</h1><span class="ws-actions">${button('', { action: 'meeting-search-open', iconName: 'search', variant: 'ghost', title: 'Search (/)', attrs: { 'aria-pressed': String(!!(v.searchOpen || v.q)) } })}${filterMenu}${moreMenu}</span></div>
+      <div class="ws-mtg-list-title"><h1>Meetings</h1><span class="ws-actions">${recordCall}${button('', { action: 'meeting-search-open', iconName: 'search', variant: 'ghost', title: 'Search (/)', attrs: { 'aria-pressed': String(!!(v.searchOpen || v.q)) } })}${filterMenu}${moreMenu}</span></div>
       ${search}
     </header>
     ${off ? `<div class="ws-mtg-off">${icon('info')}<span>Connect isn’t reading Teams transcripts yet.</span>${button('Turn on', { action: 'meeting-transcripts-on', variant: 'ghost', size: 'sm' })}${button('', { action: 'settings-tab', iconName: 'settings', variant: 'ghost', size: 'sm', title: 'Settings › Meetings › Transcripts & folders', attrs: { 'data-tab': 'meetings-transcripts' } })}</div>` : ''}
@@ -361,8 +439,9 @@ function meetingMenu(p, mc, slots = []) {
     m.ev ? ['Show in calendar', 'meeting-calendar', id, 'calendar'] : null,
     fromPlugins.length ? '-' : null,
     ...fromPlugins,
-    view ? '-' : null,
+    view || (mc.rec?.parts.length && !mc.rec.off) ? '-' : null,
     view ? [`Delete “${view.name}”…`, 'doc-delete', { ...id, 'data-doc': view.id }, 'trash', true] : null,
+    mc.rec?.parts.length && !mc.rec.off ? ['Delete recordings…', 'meeting-rec-delete', id, 'trash', true] : null,
   ]);
 }
 
@@ -437,16 +516,20 @@ function knHeaderPill(p, mc) {
 export function meetingHeader(p, m, mc = meetingContext(p, m)) {
   const { d } = mc;
   const rel = relDay(m.start, p.zone, p.now);
-  const where = m.online ? 'Teams' : d.location || 'In person';
+  const where = m.call ? 'Call' : m.online ? 'Teams' : d.location || 'In person';
   const when = `${rel || shortDay(m.start, p.zone)} · ${formatTime(m.start, p.zone)}–${formatTime(m.end, p.zone)} · ${where}`;
   const slots = slotsOf(p, m);
   const knPill = knHeaderPill(p, mc);
   const chipSlots = knPill ? slots.filter(x => x.plugin !== 'obsidian') : slots;
   const review = mc.review.length && !p.tasksShown && tabsOf(m).length ? button(`Review ${plural(mc.review.length, 'task')}`, { action: 'meeting-tab', size: 'sm', attrs: { 'data-tab': 'tasks' } }) : '';
+  // On now: Today's "Now · ends in …" chip (the recorder's chip while it records) and Join.
+  const nowChip = m.onNow && !recordingNow(mc.rec) && Number.isFinite(m.end) && m.end > p.now
+    ? `<span class="ws-live-chip${ending(m, p.now) ? ' ws-ending' : ''}" role="status">${icon('activity')}<span>Now · ends ${e(countdownLabel(m.end, p.now))}</span></span>` : '';
+  const join = m.onNow && m.live && m.ev ? button('Join', { action: 'join', variant: 'primary', size: 'sm', iconName: 'video', title: 'Join in Teams', attrs: { 'data-id': m.ev.id } }) : '';
   const hidden = isHidden(m, p.v.hidden) ? `<span class="ws-mtg-hid-note">${icon('eye-off')}<span>Hidden from the list</span><button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-unhide" data-id="${e(m.id)}">Show again</button></span>` : '';
   return `<div class="ws-mtg-meeting" data-meeting="${e(m.id)}">
     <header class="ws-mtg-head">
-      <div class="ws-mtg-head-title">${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${peopleStack(p, mc)}${hidden}</div></div><div class="ws-actions">${review}${knPill}${pluginChips(chipSlots)}${meetingMenu(p, mc, slots)}</div></div>
+      <div class="ws-mtg-head-title">${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${peopleStack(p, mc)}${hidden}</div></div><div class="ws-actions">${mc.rec ? headChip(p, mc.rec) : ''}${nowChip}${join}${review}${knPill}${pluginChips(chipSlots)}${meetingMenu(p, mc, slots)}</div></div>
     </header>
     ${runLine(p, mc)}${pluginLines(slots, m)}
   </div>`;
@@ -475,7 +558,7 @@ function emptyDetail(s) {
 
 /** The meeting the Meetings page shows: the one picked, else the list's first. */
 function selectedOf(p) {
-  return p.byId.get(p.v.selected) || p.byId.get(listOrder(p.model, p.v)[0]) || null;
+  return p.byId.get(p.v.selected) || p.byId.get(firstPick(p.model, p.v)) || null;
 }
 
 /** The meeting the Meetings page shows, as plugins' call slots get it (Echo's call), or null. */

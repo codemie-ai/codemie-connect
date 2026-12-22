@@ -116,6 +116,13 @@ pub struct DocVersion {
     pub edited: bool,
     /// What the person asked the run to focus on.
     pub wishes: Option<String>,
+    /// The transcript the notes were made from (`teams`, `recording`, `combined`); none for
+    /// notes made before recordings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// What that source held, e.g. "Teams + 6 min of your recording".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_note: Option<String>,
 }
 
 /// A document made from a transcript with one template. Running the same template again adds
@@ -149,6 +156,13 @@ pub struct Doc {
     pub edited: bool,
     /// What the person asked the current version to focus on.
     pub wishes: Option<String>,
+    /// The transcript the notes were made from (`teams`, `recording`, `combined`); none for
+    /// notes made before recordings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// What that source held, e.g. "Teams + 6 min of your recording".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_note: Option<String>,
 }
 
 /// The meetings folder as the snapshot carries it (`meetingsRoot`): `settings.meetings.root`
@@ -212,6 +226,89 @@ pub struct MeetingRecord {
     pub last_error: Option<ErrorInfo>,
     /// Transcript lines whose task the person deleted: notes made again don't bring it back.
     pub removed_lines: Vec<u64>,
+    /// Checked after Connect wasn't watching when the meeting ended: the gap and when its
+    /// catch-up queued the check (`watch.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed: Option<Missed>,
+    /// An ad-hoc Teams call's meeting (`call:<stamp>`, local to its workspace), not a calendar's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adhoc: Option<Adhoc>,
+    /// The parts recorded on this computer, oldest first (`crate::recording`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recordings: Vec<RecordingPart>,
+    /// Automatic notes of a recorded meeting wait for a Teams transcript until then (Unix s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_teams_until: Option<i64>,
+    /// A Teams transcript came after notes were made from the recording alone: the meeting
+    /// offers "Remake notes with both" (never automatic).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub teams_after_notes: bool,
+    /// Teams refused its transcript of a meeting with notes from the recording alone: the round
+    /// stops looking for it, as it stops at Blocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub teams_blocked: bool,
+    /// Titles of tasks the person deleted: no source brings them back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_titles: Vec<String>,
+    /// Names the person picked for recorded voices, by `<stamp>:<voice>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub voice_names: BTreeMap<String, String>,
+}
+
+/// What an ad-hoc call's meeting knows of the call: the people its window showed, and
+/// `any_call` when Record now recorded it: a call in any app, not a Teams call, so it has no
+/// Teams transcript and claims no Teams.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Adhoc {
+    pub people: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub any_call: bool,
+}
+
+/// Where a recorded part stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartState {
+    #[default]
+    Recording,
+    Transcribing,
+    Ready,
+    Failed,
+}
+
+/// One part of a meeting recorded on this computer (one per Record), keyed by its stamp; times
+/// are Unix seconds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecordingPart {
+    pub stamp: String,
+    pub start: i64,
+    pub end: Option<i64>,
+    pub state: PartState,
+    pub error: Option<ErrorInfo>,
+    /// Tracks that weren't captured (`mic`, `remote`, or `both`) and why: the meeting says
+    /// "Your microphone wasn't captured" or "Teams audio wasn't captured".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<TrackProblem>,
+}
+
+/// A track of a recorded part that wasn't captured, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TrackProblem {
+    pub track: String,
+    pub reason: String,
+}
+
+/// The gap a caught-up meeting fell in (`from`, `to`) and when the catch-up queued it (`at`),
+/// unix seconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Missed {
+    pub from: i64,
+    pub to: i64,
+    pub at: i64,
 }
 
 /// A Make notes that waits for the transcript: what it asked for, where its tasks go, and the
@@ -282,12 +379,16 @@ pub struct MeetingSettings {
     pub done_days: i64,
     pub remind: bool,
     pub due_only_said: bool,
+    /// `provider` (a registered task provider's open tasks, when there is one) or `connect`.
+    pub task_list: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_knowledge_vault: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub knowledge_transcript_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub knowledge_compile_topics: Option<bool>,
+    /// Settings › Meetings › Recording.
+    pub recording: crate::recording::RecordingSettings,
 }
 impl Default for MeetingSettings {
     fn default() -> Self {
@@ -312,9 +413,11 @@ impl Default for MeetingSettings {
             done_days: 14,
             remind: true,
             due_only_said: true,
+            task_list: "provider".into(),
             default_knowledge_vault: None,
             knowledge_transcript_mode: None,
             knowledge_compile_topics: None,
+            recording: Default::default(),
         }
     }
 }
@@ -518,6 +621,14 @@ impl MeetingSettings {
                     next.done_days =
                         number(v, key, 1..=365, "Archive done tasks after 1 to 365 days.")?
                 }
+                "taskList" => {
+                    next.task_list = one_of(
+                        v,
+                        key,
+                        &["provider", "connect"],
+                        "Choose the provider or Connect's own list.",
+                    )?
+                }
                 "defaultKnowledgeVault" => {
                     next.default_knowledge_vault =
                         valid_knowledge_vault(v, key, "Choose a Knowledge vault.")?
@@ -559,7 +670,8 @@ mod tests {
                 "waitMin": 15, "skipShort": true, "keepVtt": true, "keepVersions": true, "review": true,
                 "onlyAttendees": true, "weMe": true, "askSpeakers": true, "glossarySource": "connect",
                 "glossaryFile": null, "tagsFile": null, "defaultTemplate": "meeting-notes", "columns": {},
-                "doneDays": 14, "remind": true, "dueOnlySaid": true})
+                "doneDays": 14, "remind": true, "dueOnlySaid": true, "taskList": "provider",
+                "recording": crate::recording::RecordingSettings::default()})
         );
         // Older settings without the group, or with only part of it, read as the defaults.
         let settings: Settings = serde_json::from_value(json!({"theme": "dark"})).unwrap();
@@ -569,6 +681,17 @@ mod tests {
         assert_eq!(partial.check_every_min, 30);
         assert_eq!(partial.wait_min, 15);
         assert!(serde_json::to_value(Settings::default()).unwrap()["meetings"].is_object());
+    }
+
+    #[test]
+    fn task_list_defaults_to_provider_and_accepts_connect() {
+        let mut s = MeetingSettings::default();
+        assert_eq!(s.task_list, "provider");
+        s.apply(&json!({"taskList": "connect"})).unwrap();
+        assert_eq!(s.task_list, "connect");
+        let err = s.apply(&json!({"taskList": "other"})).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("taskList"));
+        assert_eq!(s.task_list, "connect");
     }
 
     #[test]

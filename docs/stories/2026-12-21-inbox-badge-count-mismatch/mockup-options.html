@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Options: Inbox attention count and Mark as done</title>
+<style>
+/* Tokens copied from ui/codemie-tokens.css and ui/workspace/workspace.css (dark theme). */
+:root{
+  --font-sans:-apple-system,BlinkMacSystemFont,system-ui,Helvetica,Arial,sans-serif; /* stands in for Geist */
+  --font-ui:ui-monospace,Menlo,Monaco,monospace; /* stands in for GeistMono */
+  --color-bg-page:#1A1A1A;--color-bg-sidebar:#151515;--color-bg-header:#1C1C1C;
+  --ws-bg:#1A1A1A;--ws-card:#212224;--ws-card-2:#1C1D1F;--ws-raised:#2E3033;--ws-hover:#2A2B2E;--ws-selected:#2E3240;
+  --ws-border:#333436;--ws-border-strong:#47484A;--ws-input:#1A1A1A;--ws-input-border:#47484A;
+  --ws-text:#FFFFFF;--ws-text-2:#F2F0EF;--ws-muted:#BBBBBB;--ws-faint:#8A8A8A;--ws-accent:#4F9CF9;
+  --ws-primary-fill:#20222E;--ws-primary-border:linear-gradient(90deg,#993EC7,#5677C8);--ws-primary-text:#F2F0EF;
+  --ws-secondary-bg:#212224;--ws-secondary-border:#333436;--ws-secondary-text:#F2F0EF;
+  --ws-red:#FE3B4C;--ws-amber:#F5A534;--ws-shadow:0 20px 48px rgba(0,0,0,.45);
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#0F0F10;color:var(--ws-text);font-family:var(--font-ui);font-size:13px;line-height:19px;letter-spacing:-.2px;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer}
+h1,h2,h3,p{margin:0}
+.ws-icon{width:16px;height:16px;flex:none}
+
+/* ---------- page chrome (not product) ---------- */
+.banner{padding:16px 24px;border-bottom:1px solid var(--ws-border);background:#151516;display:grid;gap:4px}
+.banner h1{font-size:16px;font-weight:600}
+.banner p{color:var(--ws-muted);font-size:12px}
+.q{padding:20px 24px 32px}
+.q>h2{font-size:14px;font-weight:600;margin-bottom:4px}
+.qhint{color:var(--ws-muted);font-size:12px;margin-bottom:14px;max-width:1100px}
+.opts{display:grid;grid-template-columns:repeat(auto-fill,minmax(484px,1fr));gap:16px;align-items:start}
+.opt{border:1px solid var(--ws-border);border-radius:12px;background:#151516;overflow:hidden}
+.oh{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;padding:10px 12px;border-bottom:1px solid var(--ws-border)}
+.oh strong{font-size:13px}
+.oh .od{flex:1 1 100%;order:3;color:var(--ws-muted);font-size:11.5px;line-height:17px}
+.oh a,.oh .reset{font-size:11.5px;color:#7FB6FF;text-decoration:none;background:none;border:0;padding:0}
+.oh a:hover,.oh .reset:hover{text-decoration:underline}
+.oh .sp{flex:1}
+.opt .back{display:none}
+.scale{zoom:.4;overflow:hidden}
+.opt:target{position:fixed;inset:0;z-index:100;border:0;border-radius:0;display:flex;flex-direction:column;overflow:auto}
+.opt:target .back{display:inline}
+.opt:target .fs{display:none}
+.opt:target .scale{zoom:1;flex:1;display:flex;min-height:0}
+.opt:target .mock{width:100%;height:auto;min-height:640px;flex:1}
+body:has(.opt:target){overflow:hidden}
+
+/* ---------- the mock screen ---------- */
+.mock{position:relative;width:1200px;height:760px;display:grid;grid-template-rows:26px minmax(0,1fr);background:var(--ws-bg);font-family:var(--font-ui);font-size:14px;line-height:20px}
+/* macOS menu bar strip */
+.mac{display:flex;align-items:center;gap:18px;padding:0 14px;background:#2A2A2C;color:#EDEDED;font:500 13px/26px var(--font-sans);position:relative;z-index:5}
+.mac b{font-weight:700}
+.mac .sp{flex:1}
+.tray{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 7px;border:0;border-radius:5px;background:none;color:#EDEDED;font:500 13px var(--font-sans)}
+.tray:hover,.tray.on{background:#ffffff26}
+.tray svg{width:15px;height:15px}
+.tray-pop{position:absolute;top:26px;right:150px;min-width:260px;padding:5px;border-radius:9px;background:#2E2E30;border:1px solid #4a4a4c;box-shadow:var(--ws-shadow);font:13px/20px var(--font-sans)}
+.tray-pop div{display:flex;justify-content:space-between;gap:16px;padding:3px 10px;border-radius:5px}
+.tray-pop div:hover{background:#3d6fd8}
+.tray-pop hr{border:0;border-top:1px solid #4a4a4c;margin:4px 6px}
+.tray-pop .tt{color:#A8A8A8;font-size:12px;padding:3px 10px 6px;display:block}
+.tray-pop .tt:hover{background:none}
+/* app window */
+.app{display:grid;grid-template-columns:196px minmax(0,1fr);grid-template-rows:56px minmax(0,1fr);min-height:0}
+.side{grid-row:1/-1;display:flex;flex-direction:column;gap:14px;padding:18px 12px 12px;background:linear-gradient(#000,#00000026),var(--color-bg-sidebar);border-right:1px solid var(--ws-border);min-height:0}
+.brand{display:flex;align-items:center;gap:8px;height:36px;padding-left:4px;font:600 13px var(--font-sans)}
+.brand svg{width:24px;height:24px}
+.navl{display:flex;flex-direction:column;gap:1px;flex:1}
+.grp{height:20px;margin-top:9px;padding:0 9px;font-size:10.5px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:#8A8A8A;line-height:20px}
+.nav{display:flex;flex-wrap:wrap;align-items:center;gap:0 9px;width:100%;min-height:30px;padding:0 9px;border:0;border-radius:7px;background:none;color:#CCC;font-size:13px;line-height:18px;text-align:left;position:relative}
+.nav:hover,.nav.cur{background:#212224;color:#F2F0EF}
+.nav .ws-icon{width:17px;height:17px}
+.nav .nl{flex:1;min-width:0}
+.ws-count{min-width:18px;height:16px;padding:0 5px;border-radius:8px;display:inline-grid;place-items:center;font-size:10.5px;font-weight:600;background:color-mix(in srgb,var(--ws-accent) 22%,transparent);color:var(--ws-text)}
+.nav.cur .ws-count{background:color-mix(in srgb,currentColor 18%,transparent)}
+.pills{flex:1 1 100%;display:flex;gap:4px;padding:2px 0 6px 26px}
+.pill{height:16px;padding:0 6px;border-radius:8px;font-size:10px;font-weight:600;line-height:16px;background:color-mix(in srgb,currentColor 16%,transparent);color:#E2E2E2;white-space:nowrap}
+.pill-crit{background:var(--ws-red);color:#fff}
+.side-foot{display:flex;align-items:center;gap:8px;padding-top:10px;border-top:1px solid #ffffff33;color:#CCC}
+.av{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font:600 11px var(--font-sans);color:#fff;flex:none}
+.uc{display:grid;flex:1;min-width:0;line-height:15px}
+.uc strong{font-size:12px}.uc span{font-size:10.5px;opacity:.85}
+/* tooltip */
+.tip{position:relative}
+.tip:hover::after{content:attr(data-tip);position:absolute;left:calc(100% + 8px);top:50%;transform:translateY(-50%);z-index:20;width:max-content;max-width:280px;padding:6px 9px;border-radius:6px;background:#2E2E2E;border:1px solid var(--ws-border-strong);color:var(--ws-text);font:500 11.5px/16px var(--font-ui);text-transform:none;letter-spacing:0;white-space:normal;box-shadow:var(--ws-shadow);pointer-events:none}
+/* topbar */
+.top{display:flex;align-items:center;gap:8px;padding:0 20px 0 24px;border-bottom:1px solid var(--ws-border);background:var(--color-bg-header)}
+.top .sp{flex:1}
+.sync{font-size:11.5px;color:var(--ws-faint);margin-right:4px}
+.ibtn{position:relative;width:28px;height:28px;display:grid;place-items:center;border:0;border-radius:8px;background:none;color:var(--ws-text)}
+.ibtn:hover{background:var(--ws-hover)}
+.ibtn .ws-count{position:absolute;top:-2px;right:-6px}
+/* buttons */
+.ws-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:28px;padding:0 12px;border-radius:8px;border:1px solid var(--ws-secondary-border);background:var(--ws-secondary-bg);color:var(--ws-secondary-text);font-size:12px;font-weight:600;letter-spacing:-.3px;white-space:nowrap}
+.ws-btn:hover{border-color:var(--ws-border-strong)}
+.ws-btn-primary{border:1px solid transparent;background:linear-gradient(var(--ws-primary-fill),var(--ws-primary-fill)) padding-box,var(--ws-primary-border) border-box;color:var(--ws-primary-text)}
+.ws-btn-ghost{border-color:transparent;background:transparent;color:var(--ws-text)}
+.ws-btn-ghost:hover{background:var(--ws-hover);border-color:transparent}
+.ws-btn-sm{height:24px;padding:0 8px;font-size:11px}
+.ws-btn-sm .ws-icon{width:14px;height:14px}
+/* inbox */
+.main{display:grid;grid-template-columns:440px minmax(0,1fr);min-height:0}
+.pane{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--ws-border)}
+.ihead{display:grid;gap:8px;padding:10px 12px 0;border-bottom:1px solid var(--ws-border)}
+.ititle{display:flex;align-items:center;gap:8px}
+.ititle h1{font-size:15px;line-height:28px;font-weight:600}
+.search{flex:1;position:relative}
+.search .ws-icon{position:absolute;left:10px;top:6px;color:var(--ws-faint)}
+.search span{display:block;height:28px;padding:0 12px 0 34px;border:1px solid var(--ws-input-border);border-radius:8px;background:var(--ws-input);color:var(--ws-faint);font-size:13px;line-height:26px}
+.filters{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.seg{display:inline-flex;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--ws-border);background:var(--ws-card-2)}
+.seg button{height:22px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--ws-muted);font-size:12px;font-weight:600}
+.seg button[aria-pressed=true]{background:var(--ws-raised);color:var(--ws-text)}
+.lanes{display:flex;gap:16px;overflow:hidden}
+.lane{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0;border:0;border-bottom:2px solid transparent;background:none;color:var(--ws-muted);font-size:12px;font-weight:600;white-space:nowrap}
+.lane:hover{border-bottom-color:var(--ws-border-strong)}
+.lane[aria-selected=true]{color:var(--ws-text);border-bottom-color:var(--ws-accent)}
+.lc{color:var(--ws-faint);font-weight:500}
+.lane-critical .lc{color:var(--ws-red)}
+.lane.counted::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ws-accent);margin-right:1px}
+.lane.counted .lc{font-weight:700}
+.lane.counted:not(.lane-critical) .lc{color:var(--ws-text)}
+.legend{display:flex;align-items:center;gap:6px;margin:-4px 0 6px;font-size:10.5px;color:var(--ws-faint)}
+.legend i{width:6px;height:6px;border-radius:50%;background:var(--ws-accent)}
+.bulk{display:flex;align-items:center;gap:4px;min-height:36px;padding:0 8px 0 16px;border-bottom:1px solid var(--ws-border);background:color-mix(in srgb,var(--ws-text) 2%,transparent)}
+.bc{flex:1;color:var(--ws-muted);font-size:11px}
+.bc strong{color:var(--ws-text)}
+.items{flex:1;min-height:0;overflow:auto;padding:6px}
+.rw{position:relative}
+.row{display:flex;gap:12px;align-items:flex-start;width:100%;padding:11px 84px 11px 12px;border:1px solid transparent;border-radius:10px;background:none;text-align:left;color:var(--ws-text)}
+.rw:hover .row{background:var(--ws-hover)}
+.row.sel{background:var(--ws-selected);border-color:color-mix(in srgb,var(--ws-accent) 40%,transparent)}
+.mav{position:relative;flex:none}
+.gly{position:absolute;right:-4px;bottom:-3px;width:16px;height:16px;border-radius:5px;background:var(--ws-card);display:grid;place-items:center}
+.gly i{width:11px;height:11px;border-radius:3px;display:grid;place-items:center;font:700 7.5px/1 var(--font-sans);font-style:normal;color:#fff}
+.mm{display:grid;gap:1px;min-width:0;flex:1}
+.mt{display:flex;gap:8px;align-items:center;font-size:13px}
+.mt strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mt time{color:var(--ws-faint);font-size:11px}
+.mti{font-size:13px;color:var(--ws-text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mp{font-size:12px;line-height:18px;color:var(--ws-muted);font-family:var(--font-sans);overflow:hidden;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical}
+.flags{display:flex;gap:10px;margin-top:3px;font-size:11px;color:var(--ws-muted)}
+.rdone{position:absolute;right:10px;top:10px;color:var(--ws-muted)}
+.rw:hover .rdone,.rdone:focus-visible{color:var(--ws-text);background:var(--ws-raised)}
+.more{padding:12px;text-align:center}
+.empty{flex:1;display:grid;place-items:center;text-align:center;color:var(--ws-muted);padding:24px}
+.empty strong{display:block;color:var(--ws-text);font-size:14px;margin-bottom:4px}
+.dec{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px;border-bottom:1px solid var(--ws-border)}
+.dec p{font-size:12px;color:var(--ws-muted)}
+.dec .dact{display:flex;gap:4px}
+/* reader */
+.reader{min-width:0;min-height:0;overflow:auto;padding:18px 22px}
+.badges{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+.badge{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:10px;font-size:11px;font-weight:600;border:1px solid var(--ws-border);color:var(--ws-muted)}
+.badge.b-critical{color:var(--ws-red);border-color:color-mix(in srgb,var(--ws-red) 45%,transparent)}
+.reason{font-size:11px;color:var(--ws-faint)}
+.read h2{font-size:18px;line-height:26px;font-weight:600;margin-bottom:10px}
+.rfrom{display:flex;align-items:center;gap:10px;margin-bottom:12px;font-size:13px}
+.rfrom time{margin-left:auto;color:var(--ws-faint);font-size:12px}
+.ract{display:flex;gap:6px;align-items:center;margin-bottom:16px}
+.ract .sp{flex:1}
+.bubble{padding:12px 14px;border-radius:10px;background:var(--ws-card);border:1px solid var(--ws-border);font:13px/20px var(--font-sans);color:var(--ws-text-2);max-width:640px}
+.rempty{height:100%;display:grid;place-items:center;text-align:center;color:var(--ws-muted)}
+.rempty strong{display:block;color:var(--ws-text);margin-bottom:4px}
+/* toast */
+.toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;padding:8px 10px 8px 14px;border-radius:10px;background:#2E2E2E;border:1px solid var(--ws-border-strong);box-shadow:var(--ws-shadow);font-size:12.5px;z-index:10}
+</style>
+</head>
+<body>
+
+<header class="banner">
+  <h1>Inbox attention count and Mark as done: design options</h1>
+  <p>Style: ui/codemie-tokens.css, ui/workspace/workspace.css (tokens, sidebar, lane tabs, rows, buttons); layout and wording from ui/workspace/shell.js, ui/workspace/view-inbox.js, src-tauri/src/workspace/menu_bar.rs</p>
+  <p>Fonts: Menlo (ui-monospace) stands in for GeistMono; the system font (-apple-system) stands in for Geist.</p>
+</header>
+
+<section class="q" id="q1">
+  <h2>Q1 (design): How should the attention count look across the sidebar Inbox badge, the macOS menu bar and the Inbox lane tabs so they never disagree?</h2>
+  <p class="qhint">Each option is the whole Inbox screen with the menu bar strip on top. All three include the answer already given: <b>Mark all as done</b> on Critical and an inline <b>Done</b> on every row. Try it: open a row, click Done or Mark all as done, switch All / Outlook / Teams, click the menu-bar number, hover the sidebar Inbox badge. Reset puts the sample data back.</p>
+  <div class="opts">
+    <article class="opt" id="q1-a">
+      <header class="oh"><strong>Q1 · Option A</strong><span class="sp"></span><button type="button" class="reset" data-reset="A">Reset</button><a class="fs" href="#q1-a">Open full screen</a><a class="back" href="#q1">Back</a>
+        <span class="od">Keep the rule (unacknowledged Critical + Needs reply) and make it explicit: the two counted tabs carry a marker, the badge tooltip says "93 critical + 1 needs reply", the badge and tabs come from the same unfiltered set (a filter shows "x of y"), the menu bar shows the Inbox number apart from due tasks. Opening a Critical row counts it as seen: it leaves the number but stays in the list.</span></header>
+      <div class="scale"><div class="mock" data-variant="A"></div></div>
+    </article>
+    <article class="opt" id="q1-b">
+      <header class="oh"><strong>Q1 · Option B</strong><span class="sp"></span><button type="button" class="reset" data-reset="B">Reset</button><a class="fs" href="#q1-b">Open full screen</a><a class="back" href="#q1">Back</a>
+        <span class="od">The badge counts everything not done in every lane (93 + 1 + 19 + 6 + 18 = 137). The tab counts add up to the badge, and the menu bar shows the same 137 with tasks apart. Opening a row changes no number; only Done does. The tray today shows "99+" above 99; it is drawn uncapped here because the option says "the same 137".</span></header>
+      <div class="scale"><div class="mock" data-variant="B"></div></div>
+    </article>
+    <article class="opt" id="q1-c">
+      <header class="oh"><strong>Q1 · Option C</strong><span class="sp"></span><button type="button" class="reset" data-reset="C">Reset</button><a class="fs" href="#q1-c">Open full screen</a><a class="back" href="#q1">Back</a>
+        <span class="od">Split badge: under Inbox the sidebar shows two pills, "93 critical" (red) and "1 reply" (neutral), the same two numbers as the Critical and Needs reply tabs. The menu bar shows "93 · 1", with due tasks only in its menu. (The two pills do not fit beside "Inbox" in the 196 px menu, so they sit on a second line.)</span></header>
+      <div class="scale"><div class="mock" data-variant="C"></div></div>
+    </article>
+  </div>
+</section>
+
+<script>
+(function () {
+  var ICONS = {
+    today: '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
+    inbox: '<path d="M3 13l3-8h12l3 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M3 13h5l1 3h6l1-3h5"/>',
+    calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+    meetings: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+    tasks: '<path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/>',
+    automations: '<path d="M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/>',
+    analytics: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+    refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
+    bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5"/>',
+    check: '<path d="M5 12l5 5 9-10"/>',
+    checkc: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
+    snooze: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M5 3L2 6M19 3l3 3"/>',
+    swap: '<path d="M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/>',
+    dots: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+    sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>',
+    sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+    shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+    external: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+    wifi: '<path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r="1"/>'
+  };
+  function ic(n) { return '<svg class="ws-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[n] + '</svg>'; }
+  var LOGO = '<svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="lg" x1="0" x2="1"><stop offset="0" stop-color="#993EC7"/><stop offset="1" stop-color="#5677C8"/></linearGradient></defs><rect x="2" y="2" width="20" height="20" rx="6" fill="url(#lg)"/><path d="M8 12a4 4 0 0 1 7-2.6M16 12a4 4 0 0 1-7 2.6" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round"/></svg>';
+  var TRAY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M7 12a5 5 0 0 1 9-3M17 12a5 5 0 0 1-9 3"/></svg>';
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+  var LANES = [['critical', 'Critical'], ['reply', 'Needs reply'], ['fyi', 'FYI'], ['low', 'Low priority'], ['decisions', 'Decisions']];
+  var LABEL = {}; LANES.forEach(function (l) { LABEL[l[0]] = l[1]; });
+  var AGES = ['2m', '9m', '17m', '34m', '1h', '2h', '3h', '5h', 'Yesterday', 'Mon', 'Fri'];
+  var SAMPLE = {
+    critical: [
+      ['PagerDuty', 'mail', '[P1] checkout-api error rate above 5%', 'Incident #4417 triggered on checkout-api (prod-eu). Error rate 7.2% over 10 minutes. Acknowledge or escalate.'],
+      ['Azure DevOps', 'mail', 'Build failed: release/2026.12 pipeline', 'Run 20261221.3 failed at stage "integration-tests". 14 tests failed in payments-service.'],
+      ['Maria Kovacs', 'chat', 'Prod deploy is blocked, can you approve?', 'Hi, the change board needs your approval for the 14:00 window, otherwise we slip to Wednesday.'],
+      ['Security Alerts', 'mail', 'Unusual sign-in to your account', 'We noticed a sign-in from a new device in Lisbon, Portugal. If this was not you, reset your password.'],
+      ['Grafana', 'mail', 'Alert firing: p95 latency above 2s', 'search-gateway p95 latency 2.41s (threshold 2s) for the last 15 minutes in region eu-west.'],
+      ['Tomasz Nowak', 'chat', 'Customer escalation on CX-4821', 'Acme Corp escalated the data export issue to their VP. Can you join a call in 30 minutes?'],
+      ['Jira', 'mail', 'CONNECT-312 marked Blocker', 'Priority changed from Major to Blocker by Lena Fischer: "Sync stops after token refresh".'],
+      ['Priya Raman', 'chat', 'Audit evidence due today', 'The auditors are waiting for the access review export. It has to go out before 17:00.']
+    ],
+    reply: [['Anna Schmidt', 'chat', 'Can you review the Q1 roadmap draft before Friday?', 'I shared the draft in the Planning channel. Mostly need your view on the hiring section.']],
+    fyi: [
+      ['Engineering Digest', 'mail', 'Weekly engineering digest: week 51', 'Highlights: new on-call rota, CI cache hit rate up to 82%, and three RFCs open for comment.'],
+      ['Release Bot', 'chat', 'Release 4.2.0 is live', 'Release notes: offline drafts, faster search, and 31 fixes.'],
+      ['HR Team', 'mail', 'Office closed on 31 December', 'The office will be closed on 31 December. Remote work is available as usual.'],
+      ['Lena Fischer', 'mail', 'Minutes: architecture review', 'Notes from Thursday are in the wiki. No action items for you.']
+    ],
+    low: [
+      ['LinkedIn', 'mail', 'You appeared in 12 searches this week', 'See who is looking at your profile.'],
+      ['Learning Portal', 'mail', 'New course: Advanced Rust patterns', 'Enrol before 10 January to get the early cohort.'],
+      ['Conference Team', 'mail', 'Call for papers closes soon', 'Submit your talk for the spring conference.']
+    ]
+  };
+  var DECISIONS = [
+    ['Reply prepared for Anna Schmidt', 'Draft in your voice: "Yes, I will review it by Thursday."'],
+    ['Accept "Design review"?', 'Thu 14:00 - 15:00 · organiser Lena Fischer'],
+    ['Reply prepared for Tomasz Nowak', 'Draft: "Joining in 30 minutes, send the bridge link."'],
+    ['Accept "1:1 with Priya"?', 'Fri 10:00 - 10:30 · recurring'],
+    ['Retry: summary of "Sprint retro"', 'The transcript summary could not finish.'],
+    ['Reply prepared for Maria Kovacs', 'Draft: "Approved for the 14:00 window."']
+  ];
+  var HUES = [210, 280, 20, 150, 330, 45, 190, 0];
+  function hue(n) { var h = 0; for (var i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) % 997; return HUES[h % HUES.length]; }
+  function avatar(name, size) {
+    var ini = name.split(/\s+/).map(function (w) { return w[0]; }).join('').slice(0, 2).toUpperCase();
+    return '<span class="av" style="width:' + size + 'px;height:' + size + 'px;background:hsl(' + hue(name) + ' 45% 40%)">' + esc(ini) + '</span>';
+  }
+  function glyph(ch) { return '<span class="gly">' + (ch === 'chat' ? '<i style="background:#5059C9">T</i>' : '<i style="background:#0F6CBD">O</i>') + '</span>'; }
+
+  function make(lane, n) {
+    var base = SAMPLE[lane], out = [];
+    for (var i = 0; i < n; i++) {
+      var b = base[i % base.length], k = Math.floor(i / base.length);
+      out.push({ id: lane + i, lane: lane, from: b[0], ch: b[1], title: k ? b[2] + ' · ' + (k + 1) : b[2], preview: b[3], age: AGES[i % AGES.length], seen: false, done: false });
+    }
+    return out;
+  }
+  function makeDecisions(n) {
+    var out = [];
+    for (var i = 0; i < n; i++) { var d = DECISIONS[i % DECISIONS.length]; out.push({ id: 'd' + i, title: d[0], sub: d[1], done: false }); }
+    return out;
+  }
+  function fresh(variant) {
+    return { v: variant, lane: 'critical', channel: 'all', limit: 10, sel: null, trayOpen: false, toast: null, tasks: 3,
+      items: { critical: make('critical', 93), reply: make('reply', 1), fyi: make('fyi', 19), low: make('low', 6) },
+      decisions: makeDecisions(18) };
+  }
+
+  /* counting */
+  function open(st, l) { return st.items[l].filter(function (m) { return !m.done; }); }
+  function inCh(st, list) { return st.channel === 'all' ? list : list.filter(function (m) { return m.ch === st.channel; }); }
+  function unseen(list) { return list.filter(function (m) { return !m.seen; }); }
+  function decOpen(st) { return st.decisions.filter(function (d) { return !d.done; }); }
+  /* the number a tab counts: A and C count unseen Critical (the existing rule), B every row not done */
+  function countOf(st, l, filtered) {
+    if (l === 'decisions') return decOpen(st).length;
+    var list = open(st, l);
+    if (filtered) list = inCh(st, list);
+    if (st.v !== 'B' && l === 'critical') list = unseen(list);
+    return list.length;
+  }
+  function tabText(st, l) {
+    var all = countOf(st, l, false), f = countOf(st, l, true);
+    if (st.v === 'A' && st.channel !== 'all' && l !== 'decisions') return all ? f + ' of ' + all : '';
+    return f ? String(f) : '';
+  }
+  function crit(st) { return countOf(st, 'critical', false); }
+  function rep(st) { return countOf(st, 'reply', false); }
+  function totalB(st) { return LANES.reduce(function (s, l) { return s + countOf(st, l[0], false); }, 0); }
+
+  /* menu bar */
+  function tray(st) {
+    var c = crit(st), r = rep(st), t = st.tasks, text, tip, rows;
+    var tasks = t ? t + (t === 1 ? ' task' : ' tasks') : '';
+    if (st.v === 'A') {
+      var n = c + r;
+      text = [n ? n : '', tasks].filter(Boolean).join(' · ');
+      tip = n + ' in Inbox need you (' + c + ' critical + ' + r + ' needs reply) · ' + t + ' tasks due today';
+      rows = [['Inbox: needs you', n], ['    Critical', c], ['    Needs reply', r], ['Tasks due today', t]];
+    } else if (st.v === 'B') {
+      var b = totalB(st);
+      text = [b ? b : '', tasks].filter(Boolean).join(' · ');
+      tip = b + ' in Inbox not done yet · ' + t + ' tasks due today';
+      rows = [['Inbox: not done yet', b], ['Tasks due today', t]];
+    } else {
+      text = [c, r].join(' · ');
+      tip = c + ' critical · ' + r + ' needs reply · ' + t + ' tasks due today';
+      rows = [['Critical', c], ['Needs reply', r], ['Tasks due today', t]];
+    }
+    return { text: text, tip: tip, rows: rows };
+  }
+  function macbar(st) {
+    var t = tray(st);
+    var pop = st.trayOpen ? '<div class="tray-pop"><span class="tt">' + esc(t.tip) + '</span>' + t.rows.map(function (r) { return '<div><span>' + esc(r[0]).replace(/ /g, '&nbsp;') + '</span><span>' + r[1] + '</span></div>'; }).join('') + '<hr><div><span>Open CodeMie Connect</span><span></span></div><div><span>Quit</span><span></span></div></div>' : '';
+    return '<div class="mac"><b>CodeMie Connect</b><span>File</span><span>Edit</span><span>View</span><span>Window</span><span class="sp"></span>' +
+      '<button type="button" class="tray' + (st.trayOpen ? ' on' : '') + '" data-act="tray" title="' + esc('CodeMie Connect: ' + t.tip) + '">' + TRAY + '<span>' + esc(t.text) + '</span></button>' +
+      '<span style="display:inline-flex">' + ic('wifi') + '</span><span>Mon 21 Dec 10:42</span>' + pop + '</div>';
+  }
+
+  /* sidebar */
+  function sidebar(st) {
+    var c = crit(st), r = rep(st), badge = '', below = '';
+    if (st.v === 'A' && c + r) badge = '<small class="ws-count tip" data-tip="' + c + ' critical + ' + r + ' needs reply">' + (c + r) + '</small>';
+    if (st.v === 'B') {
+      var b = totalB(st);
+      if (b) badge = '<small class="ws-count tip" data-tip="' + b + ' not done yet: ' + c + ' critical, ' + r + ' needs reply, ' + countOf(st, 'fyi') + ' FYI, ' + countOf(st, 'low') + ' low priority, ' + decOpen(st).length + ' decisions">' + b + '</small>';
+    }
+    if (st.v === 'C' && c + r) below = '<span class="pills">' +
+      (c ? '<span class="pill pill-crit tip" data-tip="' + c + ' critical, not opened yet">' + c + ' critical</span>' : '') +
+      (r ? '<span class="pill tip" data-tip="' + r + ' waiting for your reply">' + r + ' reply</span>' : '') + '</span>';
+    function nav(id, label, extra, cur) { return '<button type="button" class="nav' + (cur ? ' cur' : '') + '">' + ic(id) + '<span class="nl">' + label + '</span>' + (extra || '') + '</button>'; }
+    return '<aside class="side"><div class="brand">' + LOGO + '<span>CodeMie Connect</span></div><nav class="navl">' +
+      nav('today', 'Today') + '<div class="grp">Work</div>' +
+      '<button type="button" class="nav cur">' + ic('inbox') + '<span class="nl">Inbox</span>' + badge + below + '</button>' +
+      nav('calendar', 'Calendar') + nav('meetings', 'Meetings', '<small class="ws-count">2</small>') + nav('tasks', 'Tasks', '<small class="ws-count">1</small>') +
+      '<div class="grp">AI</div>' + nav('automations', 'Automations') + nav('analytics', 'Analytics') +
+      '</nav><div class="side-foot">' + avatar('Alex Kim', 28) + '<span class="uc"><strong>Alex Kim</strong><span>Engineering lead</span></span>' + ic('settings') + '</div></aside>';
+  }
+  function topbar(st) {
+    var d = decOpen(st).length;
+    return '<header class="top"><button type="button" class="ibtn" title="Collapse menu">' + ic('sidebar') + '</button><span class="sp"></span><span class="sync">Synced 1 min ago</span>' +
+      '<button type="button" class="ibtn" title="Sync now">' + ic('refresh') + '</button><button type="button" class="ibtn" title="Switch to light theme">' + ic('sun') + '</button>' +
+      '<button type="button" class="ibtn" title="Decisions" data-act="lane" data-lane="decisions">' + ic('bell') + (d ? '<small class="ws-count">' + d + '</small>' : '') + '</button></header>';
+  }
+
+  /* list */
+  function row(st, m) {
+    var flags = m.seen && st.v !== 'B' ? '<span class="flags"><span>Seen</span></span>' : '';
+    return '<div class="rw"><button type="button" class="row' + (st.sel === m.id ? ' sel' : '') + '" data-act="select" data-id="' + m.id + '">' +
+      '<span class="mav">' + avatar(m.from, 36) + glyph(m.ch) + '</span><span class="mm"><span class="mt"><strong>' + esc(m.from) + '</strong><time>' + m.age + '</time></span>' +
+      '<span class="mti">' + esc(m.title) + '</span><span class="mp">' + esc(m.preview) + '</span>' + flags + '</span></button>' +
+      '<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm rdone" data-act="done" data-id="' + m.id + '" title="Done in Connect">' + ic('check') + 'Done</button></div>';
+  }
+  function listPane(st) {
+    var tabs = LANES.map(function (l) {
+      var k = l[0], n = tabText(st, k), counted = st.v === 'A' && (k === 'critical' || k === 'reply');
+      return '<button type="button" class="lane lane-' + k + (counted ? ' counted' : '') + '" data-act="lane" data-lane="' + k + '" aria-selected="' + (st.lane === k) + '"' + (counted ? ' title="Counted in the Inbox badge and the menu bar"' : '') + '>' + l[1] + (n ? '<span class="lc">' + n + '</span>' : '') + '</button>';
+    }).join('');
+    var legend = st.v === 'A' ? '<div class="legend"><i></i>Counted in the Inbox badge and the menu bar</div>' : '';
+    var seg = [['all', 'All'], ['mail', 'Outlook'], ['chat', 'Teams']].map(function (o) { return '<button type="button" data-act="ch" data-ch="' + o[0] + '" aria-pressed="' + (st.channel === o[0]) + '">' + o[1] + '</button>'; }).join('');
+    var head = '<header class="ihead"><div class="ititle"><h1>Inbox</h1><label class="search">' + ic('search') + '<span>Search</span></label><button type="button" class="ibtn" title="Refresh Outlook and Teams">' + ic('refresh') + '</button></div>' +
+      '<div class="filters"><span class="seg" role="group" aria-label="Source">' + seg + '</span><button type="button" class="ws-btn ws-btn-ghost ws-btn-sm">' + ic('sliders') + 'View</button></div>' +
+      '<div class="lanes" role="tablist" aria-label="Inbox lanes">' + tabs + '</div>' + legend + '</header>';
+    var body;
+    if (st.lane === 'decisions') {
+      var ds = decOpen(st);
+      body = ds.length ? '<div class="items" style="padding:0">' + ds.map(function (d) {
+        return '<div class="dec"><span style="color:var(--ws-muted)">' + ic('shield') + '</span><div><strong style="font-size:13px">' + esc(d.title) + '</strong><p>' + esc(d.sub) + '</p></div><div class="dact"><button type="button" class="ws-btn ws-btn-primary ws-btn-sm" data-act="dec" data-id="' + d.id + '">Approve</button><button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-act="dec" data-id="' + d.id + '">Skip</button></div></div>';
+      }).join('') + '</div>' : '<div class="empty"><div><strong>No decisions</strong>Prepared replies and events show up here.</div></div>';
+      return '<section class="pane">' + head + body + '</section>';
+    }
+    var list = inCh(st, open(st, st.lane));
+    var bulk = list.length ? '<div class="bulk" role="toolbar" aria-label="Bulk actions"><span class="bc"><strong>' + list.length + '</strong> ' + (list.length === 1 ? 'conversation' : 'conversations') + '</span>' +
+      '<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-act="markall" title="Mark all as done: all ' + list.length + ' in ' + LABEL[st.lane].toLowerCase() + ', in Connect">' + ic('checkc') + 'Mark all as done</button>' +
+      '<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" aria-label="More bulk actions" style="width:24px;padding:0">' + ic('dots') + '</button></div>' : '';
+    body = list.length
+      ? '<div class="items" role="listbox" aria-label="' + LABEL[st.lane] + '">' + list.slice(0, st.limit).map(function (m) { return row(st, m); }).join('') +
+        (list.length > st.limit ? '<div class="more"><button type="button" class="ws-btn" data-act="more">Show ' + Math.min(20, list.length - st.limit) + ' more</button></div>' : '') + '</div>'
+      : '<div class="empty"><div><strong>' + (st.lane === 'reply' || st.lane === 'critical' ? "You're all caught up" : 'Nothing here') + '</strong>No ' + LABEL[st.lane].toLowerCase() + ' items' + (st.channel !== 'all' ? ' in ' + (st.channel === 'chat' ? 'Teams' : 'Outlook') : '') + '.</div></div>';
+    return '<section class="pane">' + head + bulk + body + '</section>';
+  }
+  function find(st, id) { for (var l in st.items) { var m = st.items[l].filter(function (x) { return x.id === id; })[0]; if (m) return m; } return null; }
+  function readerPane(st) {
+    var m = st.sel && find(st, st.sel);
+    if (!m || m.done || st.lane === 'decisions') return '<section class="reader"><div class="rempty"><div><strong>Select a message</strong>Pick a conversation on the left to read it, move it or mark it done.</div></div></section>';
+    var why = m.lane === 'critical' ? '<span class="reason">matched a critical rule</span>' : '';
+    return '<section class="reader"><article class="read"><div class="badges"><span class="badge b-' + m.lane + '">' + LABEL[m.lane] + '</span>' + why + (m.seen && st.v !== 'B' ? '<span class="badge">Seen</span>' : '') + '</div>' +
+      '<h2>' + esc(m.title) + '</h2><div class="rfrom"><span class="mav">' + avatar(m.from, 32) + glyph(m.ch) + '</span><strong>' + esc(m.from) + '</strong><span style="color:var(--ws-faint);font-size:12px">to Alex Kim</span><time>Today ' + m.age + ' ago</time></div>' +
+      '<div class="ract"><button type="button" class="ws-btn ws-btn-primary" data-act="done" data-id="' + m.id + '" title="Done in Connect">' + ic('check') + 'Done</button>' +
+      '<button type="button" class="ws-btn">' + ic('snooze') + 'Snooze</button><button type="button" class="ws-btn">' + ic('swap') + 'Move to</button><span class="sp"></span>' +
+      '<button type="button" class="ws-btn ws-btn-ghost">' + ic('external') + (m.ch === 'chat' ? 'Open in Teams' : 'Open in Outlook') + '</button></div>' +
+      '<div class="bubble">' + esc(m.preview) + '</div></article></section>';
+  }
+
+  function render(st) {
+    st.root.innerHTML = macbar(st) + '<div class="app">' + sidebar(st) + topbar(st) + '<main class="main">' + listPane(st) + readerPane(st) + '</main></div>' +
+      (st.toast ? '<div class="toast"><span>' + esc(st.toast.text) + '</span>' + (st.toast.undo ? '<button type="button" class="ws-btn ws-btn-sm" data-act="undo">Undo</button>' : '') + '</div>' : '');
+  }
+  function toast(st, text, undo) {
+    st.toast = { text: text, undo: undo };
+    clearTimeout(st.timer);
+    st.timer = setTimeout(function () { st.toast = null; render(st); }, 6000);
+  }
+
+  var states = {};
+  function mount(el) {
+    var v = el.getAttribute('data-variant');
+    var st = fresh(v); st.root = el; states[v] = st;
+    el.addEventListener('click', function (ev) {
+      var t = ev.target.closest('[data-act]');
+      if (!t) { if (st.trayOpen) { st.trayOpen = false; render(st); } return; }
+      var act = t.getAttribute('data-act'), id = t.getAttribute('data-id');
+      if (act !== 'tray') st.trayOpen = false;
+      if (act === 'tray') st.trayOpen = !st.trayOpen;
+      else if (act === 'lane') { st.lane = t.getAttribute('data-lane'); st.limit = 10; st.sel = null; }
+      else if (act === 'ch') { st.channel = t.getAttribute('data-ch'); st.limit = 10; }
+      else if (act === 'more') st.limit += 20;
+      else if (act === 'select') { st.sel = id; var m = find(st, id); if (m && st.v !== 'B' && m.lane === 'critical') m.seen = true; }
+      else if (act === 'done') { var d = find(st, id); d.done = true; if (st.sel === id) st.sel = null; toast(st, 'Done in Connect: 1 conversation', [d]); }
+      else if (act === 'markall') {
+        var list = inCh(st, open(st, st.lane));
+        list.forEach(function (x) { x.done = true; });
+        st.sel = null;
+        toast(st, 'Marked ' + list.length + ' as done in ' + LABEL[st.lane], list);
+      }
+      else if (act === 'undo') { (st.toast && st.toast.undo || []).forEach(function (x) { x.done = false; }); st.toast = null; }
+      else if (act === 'dec') { var dd = st.decisions.filter(function (x) { return x.id === id; })[0]; dd.done = true; toast(st, (t.textContent === 'Approve' ? 'Approved: ' : 'Skipped: ') + dd.title, [dd]); }
+      render(st);
+    });
+    render(st);
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('.mock'), mount);
+  Array.prototype.forEach.call(document.querySelectorAll('[data-reset]'), function (b) {
+    b.addEventListener('click', function () {
+      var v = b.getAttribute('data-reset'), old = states[v];
+      clearTimeout(old.timer);
+      var st = fresh(v); st.root = old.root; states[v] = st;
+      old.root.replaceWith(old.root = old.root.cloneNode(false));
+      st.root = old.root; mount(st.root);
+    });
+  });
+})();
+</script>
+</body>
+</html>

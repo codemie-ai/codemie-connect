@@ -244,3 +244,56 @@ async fn connects_answers_have_the_shapes_the_plugins_fakes_give() {
         json!({"text": "str", "size": "num", "truncated": "bool"})
     );
 }
+
+#[tokio::test]
+async fn ctx_exposes_scripts_run_in_quickjs() {
+    let env = Env::new();
+    let p = env.plugin_with(
+        "probe",
+        json!({}),
+        json!([]),
+        json!([]),
+        &[(
+            "main.js",
+            "export function apply(ctx) { ctx.command('check', () => typeof (ctx.scripts && ctx.scripts.run)) }",
+        )],
+    );
+    let host = std::sync::Arc::new(crate::plugins::host::PluginHost::new(env.services.clone()));
+    env.services.set_host(&host);
+    host.load(
+        "probe",
+        &p.dir.join("main.js"),
+        crate::plugins::host::Grants::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        host.call("probe", "check", Value::Null).await.unwrap(),
+        json!("function")
+    );
+}
+
+#[tokio::test]
+async fn echo_read_recording_has_echos_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = crate::workspace::test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
+    let (_sink, recorder, _clock) = crate::recording::testkit::recorder(1_800_007_200_000);
+    core.set_recorder(&recorder);
+    let env = Env::with(Some(core), http::Client::new());
+    env.plugin("kn", json!({"echo": {"read": ["recording"]}}), json!([]));
+    let read = || env.call("kn", "echo.read", json!(["recording"])).unwrap();
+    // Echo's `{state, call, stamp}`: idle with no call, then the part being recorded.
+    assert_eq!(
+        read(),
+        json!({"state": "idle", "call": null, "stamp": null})
+    );
+    recorder.call_started(1_800_007_200);
+    recorder.record_now(None).unwrap();
+    let recording = read();
+    assert_eq!(
+        shape(&recording),
+        json!({"state": "str", "call": "str", "stamp": "str"})
+    );
+    assert_eq!(recording["state"], "recording");
+    assert_eq!(recording["stamp"], crate::recording::stamp(1_800_007_200));
+}

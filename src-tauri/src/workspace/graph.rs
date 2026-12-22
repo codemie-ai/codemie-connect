@@ -23,6 +23,8 @@ const GRAPH: &str = "https://graph.microsoft.com/v1.0";
 pub const PREFER: &str = "IdType=\"ImmutableId\", outlook.timezone=\"UTC\", odata.maxpagesize=50";
 /// A read that asks for message bodies as plain text instead of HTML.
 pub const PREFER_TEXT_BODY: &str = "IdType=\"ImmutableId\", outlook.timezone=\"UTC\", odata.maxpagesize=50, outlook.body-content-type=\"text\"";
+/// A read that asks for message bodies as HTML (the reading pane draws a message's own HTML).
+pub const PREFER_HTML_BODY: &str = "IdType=\"ImmutableId\", outlook.timezone=\"UTC\", odata.maxpagesize=50, outlook.body-content-type=\"html\"";
 const PROFILE_PATH: &str = "/me?$select=id,displayName,givenName,surname,mail,userPrincipalName,jobTitle,department,officeLocation";
 const PHOTO_LIMIT: usize = 256 * 1024;
 const CALENDAR_REFRESH_SECONDS: i64 = 300;
@@ -213,7 +215,8 @@ pub fn validate_graph_url(input: &str) -> Result<Url> {
     let allowed_prefix = path == "/v1.0/me"
         || path.starts_with("/v1.0/me/")
         || path.starts_with("/v1.0/chats/")
-        || path.starts_with("/v1.0/teams/");
+        || path.starts_with("/v1.0/teams/")
+        || path == "/v1.0/organization";
     if raw_has_traversal
         || u.scheme() != "https"
         || u.host_str() != Some("graph.microsoft.com")
@@ -291,6 +294,10 @@ impl Core {
                     capabilities,
                 )
                 .await;
+            if result.is_ok() {
+                // Sign-in changed the connection: read its organisation in the background.
+                this.refresh_org();
+            }
             let mut active = this.auth_attempt.lock().await;
             if active.as_deref() == Some(&attempt) {
                 *active = None;
@@ -928,7 +935,10 @@ impl Core {
     }
     /// Members come from a separate `$expand=members` read: Graph cannot expand both at once.
     async fn refresh_chat_members(&self, c: &Connection) -> Result<()> {
-        let page = self.graph_get(c, &endpoint(CHAT_MEMBERS)).await?;
+        let page = self
+            .graph_reads
+            .get(self, c, &endpoint(CHAT_MEMBERS))
+            .await?;
         let incoming = page["value"].as_array().ok_or_else(|| {
             WorkspaceError::new(
                 "provider",
@@ -945,9 +955,18 @@ impl Core {
         let mut data = previous
             .map(|r| r.data)
             .unwrap_or_else(|| json!({"hasMore":false}));
+        let at = now();
+        let incoming: Vec<Value> = incoming
+            .iter()
+            .map(|chat| {
+                let mut chat = chat.clone();
+                chat["memberVerdict"] = member_verdict(&chat, at);
+                chat
+            })
+            .collect();
         let mut values = merge_chats(
             data["values"].as_array().cloned().unwrap_or_default(),
-            incoming,
+            &incoming,
             true,
         );
         // Recent chats Microsoft returned without members must not retrigger a refresh every round.
@@ -1020,15 +1039,11 @@ impl Core {
                 "Calendar reads are disabled.",
             ));
         }
-        use chrono::Datelike;
-        let anchor = chrono::Utc::now()
-            .date_naive()
-            .with_day(1)
-            .and_then(|d| d.and_hms_opt(0, 0, 0))
-            .ok_or_else(|| WorkspaceError::new("validation", "Invalid calendar date."))?
-            .and_utc()
-            .timestamp();
-        let (start_at, end_at) = window.unwrap_or((anchor - 86400 * 7, anchor + 86400 * 62));
+        let (start_at, end_at) = match window {
+            Some(w) => w,
+            None => sync_window(now())
+                .ok_or_else(|| WorkspaceError::new("validation", "Invalid calendar date."))?,
+        };
         let start = chrono::DateTime::from_timestamp(start_at, 0)
             .ok_or_else(|| WorkspaceError::new("validation", "Invalid date."))?
             .to_rfc3339();
@@ -1320,6 +1335,7 @@ impl Core {
                     "channelName": channel_name,
                     "displayName": channel_name,
                     "membershipType": membership,
+                    "tenantId": team["tenantId"],
                     "label": format!("{team_name} · #{channel_name}"),
                 }));
                 team_channels.push(json!({
@@ -1331,6 +1347,7 @@ impl Core {
             teams.push(json!({
                 "id": team_id,
                 "displayName": team_name,
+                "tenantId": team["tenantId"],
                 "channels": team_channels,
             }));
         }
@@ -1747,6 +1764,19 @@ async fn read_json(
     graph_response(status, &retry, &bytes)
 }
 
+/// The window the regular sync refreshes a calendar in at `now` (unix seconds): from 7 days
+/// before the first of this month (UTC) to 62 days after it.
+pub fn sync_window(now: i64) -> Option<(i64, i64)> {
+    use chrono::Datelike;
+    let anchor = chrono::DateTime::from_timestamp(now, 0)?
+        .date_naive()
+        .with_day(1)?
+        .and_hms_opt(0, 0, 0)?
+        .and_utc()
+        .timestamp();
+    Some((anchor - 86400 * 7, anchor + 86400 * 62))
+}
+
 pub fn timestamp(v: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(v)
         .map(|d| d.timestamp())
@@ -1869,7 +1899,8 @@ fn normalize_event(cid: &str, source: &str, v: Value) -> Record {
     let start = v["start"]["dateTime"].as_str().unwrap_or("");
     let end = v["end"]["dateTime"].as_str().unwrap_or("");
     let all_attendees = v["attendees"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    // Large meetings keep the first 50 people; attendeeCount carries the full size.
+    // Large meetings keep the first 50 people; attendeeCount carries the full size and
+    // peopleCount the people among them all, rooms left out.
     let attendees: Vec<Value> = all_attendees
         .iter()
         .take(50)
@@ -1882,7 +1913,7 @@ fn normalize_event(cid: &str, source: &str, v: Value) -> Record {
         source,
         "event",
         &v,
-        json!({"title":v["subject"],"start":if start.ends_with('Z'){start.to_string()}else{format!("{start}Z")},"end":if end.ends_with('Z'){end.to_string()}else{format!("{end}Z")},"originalTimeZone":v["originalStartTimeZone"],"allDay":v["isAllDay"],"cancelled":v["isCancelled"],"location":v["location"]["displayName"],"organizer":v["organizer"]["emailAddress"],"attendees":attendees,"attendeeCount":all_attendees.len(),"showAs":v["showAs"],"response":v["responseStatus"]["response"],"isOnlineMeeting":v["isOnlineMeeting"]==true,"onlineProvider":v["onlineMeetingProvider"],"categories":v["categories"].as_array().cloned().unwrap_or_default(),"importance":v["importance"],"isOrganizer":v["isOrganizer"]==true,"private":v["sensitivity"]=="private","url":v["webLink"],"joinUrl":v["onlineMeeting"]["joinUrl"],"preview":v["bodyPreview"],"calendarId":source.trim_start_matches("calendar:"),"seriesId":v["seriesMasterId"]}),
+        json!({"title":v["subject"],"start":if start.ends_with('Z'){start.to_string()}else{format!("{start}Z")},"end":if end.ends_with('Z'){end.to_string()}else{format!("{end}Z")},"originalTimeZone":v["originalStartTimeZone"],"allDay":v["isAllDay"],"cancelled":v["isCancelled"],"location":v["location"]["displayName"],"organizer":v["organizer"]["emailAddress"],"attendees":attendees,"attendeeCount":all_attendees.len(),"peopleCount":all_attendees.iter().filter(|a|a["type"]!="resource").count(),"showAs":v["showAs"],"response":v["responseStatus"]["response"],"isOnlineMeeting":v["isOnlineMeeting"]==true,"onlineProvider":v["onlineMeetingProvider"],"categories":v["categories"].as_array().cloned().unwrap_or_default(),"importance":v["importance"],"isOrganizer":v["isOrganizer"]==true,"private":v["sensitivity"]=="private","url":v["webLink"],"joinUrl":v["onlineMeeting"]["joinUrl"],"preview":v["bodyPreview"],"calendarId":source.trim_start_matches("calendar:"),"seriesId":v["seriesMasterId"]}),
     );
     if v["isAllDay"] == true {
         let original = v["originalStartTimeZone"].as_str().unwrap_or("UTC");
@@ -2233,7 +2264,33 @@ fn slim_chat(item: &Value) -> Value {
             .as_u64()
             .map_or_else(|| members.len().into(), Value::from);
     }
+    if item["memberVerdict"].is_object() {
+        chat["memberVerdict"] = item["memberVerdict"].clone();
+    }
     chat
+}
+/// Summary of every member Graph returned, kept so the organisation check needs no member list.
+/// Null for an empty or missing list: no summary means the chat is judged external.
+fn member_verdict(item: &Value, at: i64) -> Value {
+    let Some(members) = item["members"].as_array().filter(|m| !m.is_empty()) else {
+        return Value::Null;
+    };
+    let mut tenants: Vec<&str> = members
+        .iter()
+        .filter_map(|m| m["tenantId"].as_str().filter(|t| !t.is_empty()))
+        .collect();
+    tenants.sort_unstable();
+    tenants.dedup();
+    json!({
+        "tenants": tenants,
+        "missingTenant": members
+            .iter()
+            .any(|m| m["tenantId"].as_str().is_none_or(str::is_empty)),
+        "judged": members.len(),
+        "graphCount": item["members@odata.count"].as_u64(),
+        "at": at,
+        "v": 1,
+    })
 }
 fn merge_chats(values: Vec<Value>, incoming: &[Value], members_only: bool) -> Vec<Value> {
     let mut values: Vec<Value> = values.iter().map(slim_chat).collect();
@@ -2246,13 +2303,16 @@ fn merge_chats(values: Vec<Value>, incoming: &[Value], members_only: bool) -> Ve
             if members_only {
                 existing["members"] = item["members"].clone();
                 existing["memberCount"] = item["memberCount"].clone();
+                existing["memberVerdict"] = item["memberVerdict"].clone();
             } else {
                 let members = existing["members"].clone();
                 let count = existing["memberCount"].clone();
+                let verdict = existing["memberVerdict"].clone();
                 *existing = item.clone();
                 if !existing["members"].is_array() && members.is_array() {
                     existing["members"] = members;
                     existing["memberCount"] = count;
+                    existing["memberVerdict"] = verdict;
                 }
             }
         } else {
@@ -2514,6 +2574,46 @@ mod tests {
         assert_eq!(again[0]["lastMessagePreview"]["id"], "q");
     }
     #[test]
+    fn merge_chats_keeps_member_verdict() {
+        let verdict = json!({"tenants":["t"],"missingTenant":false,"judged":1,"graphCount":null,"at":"2026-12-14T10:00:00Z","v":1});
+        let incoming = vec![
+            json!({"id":"c","chatType":"group","members":[{"userId":"u"}],"memberVerdict":verdict}),
+        ];
+        let added = merge_chats(Vec::new(), &incoming, false);
+        assert_eq!(added[0]["memberVerdict"], verdict, "new chat");
+        let only = merge_chats(vec![json!({"id":"c","chatType":"group"})], &incoming, true);
+        assert_eq!(only[0]["memberVerdict"], verdict, "members-only branch");
+        let discovery = merge_chats(
+            added,
+            &[json!({"id":"c","lastMessagePreview":{"id":"q"}})],
+            false,
+        );
+        assert_eq!(discovery[0]["memberVerdict"], verdict, "discovery keeps it");
+    }
+    #[test]
+    fn member_verdict_summarises_every_member_and_skips_empty_lists() {
+        let members: Vec<Value> = (0..40)
+            .map(|i| json!({"userId":format!("u{i}"),"tenantId": if i == 39 {"b"} else {"a"}}))
+            .collect();
+        let v = member_verdict(&json!({"members":members,"members@odata.count":41}), 1700);
+        assert_eq!(
+            v["tenants"],
+            json!(["a", "b"]),
+            "member 39 is past the slim cut"
+        );
+        assert_eq!(v["missingTenant"], false);
+        assert_eq!(v["judged"], 40);
+        assert_eq!(v["graphCount"], 41);
+        assert_eq!(v["at"], 1700);
+        assert_eq!(v["v"], 1);
+        let v = member_verdict(&json!({"members":[{"userId":"x"},{"tenantId":""}]}), 1700);
+        assert_eq!(v["missingTenant"], true);
+        assert_eq!(v["tenants"], json!([]));
+        assert!(v["graphCount"].is_null());
+        assert!(member_verdict(&json!({"members":[]}), 1700).is_null());
+        assert!(member_verdict(&json!({}), 1700).is_null());
+    }
+    #[test]
     fn a_teams_message_that_is_only_an_emoji_keeps_it() {
         assert_eq!(
             plain_html(r#"<p><emoji id="1f602" alt="😂" title="Laugh"></emoji></p>"#).trim(),
@@ -2704,6 +2804,18 @@ mod tests {
         );
         assert_eq!(event.data["showAs"], "busy");
         assert_eq!(event.data["response"], "organizer");
+        // A big meeting keeps 50 attendees; the people among them all are counted, rooms left out.
+        let crowd: Vec<Value> = (0..60)
+            .map(|i| json!({"type": if i % 10 == 0 {"resource"} else {"required"}, "emailAddress":{"name":format!("P{i}"),"address":format!("p{i}@example.test")}}))
+            .collect();
+        let big = normalize_event(
+            "a",
+            "calendar:primary",
+            json!({"id":"big","subject":"All hands","start":{"dateTime":"2026-11-16T10:00:00"},"end":{"dateTime":"2026-11-16T11:00:00"},"attendees":crowd}),
+        );
+        assert_eq!(big.data["attendees"].as_array().unwrap().len(), 50);
+        assert_eq!(big.data["attendeeCount"], 60);
+        assert_eq!(big.data["peopleCount"], 54);
         assert_eq!(event.data["isOnlineMeeting"], true);
         assert_eq!(event.data["onlineProvider"], "teamsForBusiness");
         assert_eq!(event.data["categories"], json!(["Blue"]));
@@ -3239,6 +3351,103 @@ mod tests {
             .record("catalog", "channels", Some(&c.id), None)
             .unwrap();
         assert_eq!(stored.data["values"], catalog["values"]);
+    }
+
+    fn connected(core: &Core) -> Connection {
+        let c = Connection {
+            id: "conn-1".into(),
+            user_id: "me-id".into(),
+            scopes: vec!["ChannelMessage.Read.All".into(), "Chat.Read".into()],
+            enabled: vec!["channels".into(), "chats".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        let mut r = core.repo().unwrap();
+        r.save_connection(&c).unwrap();
+        let mut s = r.settings().unwrap();
+        s.active_connection = Some(c.id.clone());
+        r.settings_update(&s).unwrap();
+        r.connection(&c.id).unwrap()
+    }
+
+    #[tokio::test]
+    async fn members_refresh_stores_each_chats_member_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake_graph.answer(
+            &endpoint(CHAT_MEMBERS),
+            json!({"value": [{
+                "id": "19:group@thread.v2",
+                "chatType": "group",
+                "members": [
+                    {"userId": "u-1", "displayName": "Ann", "tenantId": "tenant-b"},
+                    {"userId": "u-2", "displayName": "Bo", "tenantId": "tenant-a"},
+                    {"userId": "u-3", "displayName": "Cy", "tenantId": "tenant-a"},
+                    {"userId": "u-4", "displayName": "Guest"}
+                ]
+            }]}),
+        );
+        let core = crate::workspace::test_core_with_graph(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake_graph,
+        );
+        let c = connected(&core);
+        core.refresh_chat_members(&c).await.unwrap();
+        let stored = core
+            .repo()
+            .unwrap()
+            .record("catalog", "chats", Some(&c.id), None)
+            .unwrap();
+        let verdict = &stored.data["values"][0]["memberVerdict"];
+        assert_eq!(
+            verdict["tenants"],
+            json!(["tenant-a", "tenant-b"]),
+            "{verdict}"
+        );
+        assert_eq!(verdict["missingTenant"], true);
+        assert_eq!(verdict["judged"], 4);
+        assert_eq!(verdict["v"], 1);
+        assert!(verdict["at"].is_i64(), "{verdict}");
+    }
+
+    #[tokio::test]
+    async fn joined_teams_discovery_stores_each_teams_tenant() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake_graph.answer(
+            &endpoint("/me/joinedTeams"),
+            json!({"value": [{"id": "team-eng", "displayName": "Eng", "tenantId": "tenant-a"}]}),
+        );
+        fake_graph.answer(
+            &endpoint("/teams/team-eng/channels?$select=id,displayName,membershipType"),
+            json!({"value": [{"id": "19:general@thread.tacv2", "displayName": "General",
+                "membershipType": "standard"}]}),
+        );
+        let core = crate::workspace::test_core_with_graph(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake_graph,
+        );
+        let c = connected(&core);
+        core.discover_teams_channels(&c).await.unwrap();
+        let stored = core
+            .repo()
+            .unwrap()
+            .record("catalog", "channels", Some(&c.id), None)
+            .unwrap();
+        assert_eq!(
+            stored.data["values"][0]["tenantId"], "tenant-a",
+            "{}",
+            stored.data
+        );
+        assert_eq!(
+            stored.data["teams"][0]["tenantId"], "tenant-a",
+            "{}",
+            stored.data
+        );
     }
 
     #[tokio::test]

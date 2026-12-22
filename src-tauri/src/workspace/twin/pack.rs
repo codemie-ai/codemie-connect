@@ -4,7 +4,7 @@
 //! - `Standalone`: manages `<data_root>/skills/reply-twin/` with `SKILL.md`, `context/*.md`,
 //!   `playbooks/*.md`, and optional sync to `<home>/.claude/skills/reply-twin/`.
 
-use crate::plugins::manifest::{parse_manifest, MANIFEST_FILE};
+use crate::plugins::manifest::{manifest_path, parse_manifest};
 use crate::plugins::registry::{PluginPaths, Registry};
 use crate::plugins::services::claude::refuse_redirecting;
 use crate::plugins::services::fs::granted_roots;
@@ -303,7 +303,7 @@ fn is_knowledge_plugin(id: &str, pkg_dir: &Path) -> bool {
     if let Ok(m) = parse_manifest(pkg_dir) {
         return m.uses.contains_key("knowledge");
     }
-    std::fs::read_to_string(pkg_dir.join(MANIFEST_FILE))
+    std::fs::read_to_string(manifest_path(pkg_dir))
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .and_then(|v| v.get("uses")?.as_object().cloned())
@@ -863,17 +863,50 @@ pub(super) fn sync_standalone_to_claude_home(
     Ok(warnings)
 }
 
+/// Why a pack cannot be used at all.
+#[derive(Clone, Debug, PartialEq)]
+pub enum UnavailableReason {
+    /// The pack root is not granted or not a folder on disk.
+    Missing,
+    /// The folder's own Claude settings reroute Claude (`refuse_redirecting`).
+    Redirecting,
+    /// The folder is there but cannot be read.
+    Error(String),
+}
+
+/// The one answer to "may this pack be used?" for drafts, the Twin and automations.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PackReadiness {
+    /// Usable and holds something to follow: a SKILL.md, a playbook or a context note.
+    Ready,
+    /// Usable, but holds nothing to follow yet.
+    Empty,
+    Unavailable(UnavailableReason),
+}
+
+pub fn readiness(pack: &SkillPackStatus) -> PackReadiness {
+    if !pack.primary_available || !pack.root.is_dir() {
+        return PackReadiness::Unavailable(UnavailableReason::Missing);
+    }
+    if refuse_redirecting(&pack.root).is_err() {
+        return PackReadiness::Unavailable(UnavailableReason::Redirecting);
+    }
+    if let Err(e) = std::fs::read_dir(&pack.root) {
+        return PackReadiness::Unavailable(UnavailableReason::Error(e.to_string()));
+    }
+    if !pack.playbooks.is_empty() || !pack.context_files.is_empty() || read_skill_md(pack).is_some()
+    {
+        PackReadiness::Ready
+    } else {
+        PackReadiness::Empty
+    }
+}
+
 /// Whether a manual Draft with AI uses this pack (spec 5.2, `draftSkillReady` in
-/// `skill_pack_status`): its root is there and holds something to follow, a SKILL.md, a playbook
-/// or a context note. A granted vault without a Reply skill is not enough. Unlike the Twin's
-/// folder run, a draft never runs Claude in the pack folder, so the folder's own Claude settings
-/// (`refuse_redirecting`) do not matter here.
+/// `skill_pack_status`): [`PackReadiness::Ready`]. A granted vault without a Reply skill is not
+/// enough, and a pack whose folder reroutes Claude is refused.
 pub fn ready_for_drafts(pack: &SkillPackStatus) -> bool {
-    pack.primary_available
-        && pack.root.is_dir()
-        && (!pack.playbooks.is_empty()
-            || !pack.context_files.is_empty()
-            || read_skill_md(pack).is_some())
+    matches!(readiness(pack), PackReadiness::Ready)
 }
 
 /// Where a playbook lives inside the pack root, as Claude may cite it.
@@ -1545,6 +1578,8 @@ mod tests {
                     enabled: true,
                     agreed: vec!["folders".into(), "knowledge".into()],
                     agreed_text: BTreeMap::new(),
+                    withdrawn: Vec::new(),
+                    namespace: None,
                     installed_at: "2026-01-01T00:00:00Z".into(),
                 },
             );
@@ -1710,6 +1745,78 @@ mod tests {
         )
         .unwrap();
         assert!(ready_for_drafts(&status(tmp.path())));
+    }
+
+    #[test]
+    fn readiness_maps_every_pack_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ready = scaffold_standalone_pack(tmp.path(), None, false).unwrap();
+        assert_eq!(readiness(&ready), PackReadiness::Ready);
+
+        let empty = SkillPackStatus {
+            playbooks: vec![],
+            context_files: vec![],
+            root: tmp.path().join("bare"),
+            skill_dir: tmp.path().join("bare"),
+            ..ready.clone()
+        };
+        std::fs::create_dir_all(&empty.root).unwrap();
+        assert_eq!(readiness(&empty), PackReadiness::Empty);
+
+        let missing = SkillPackStatus {
+            root: tmp.path().join("gone"),
+            ..ready.clone()
+        };
+        assert_eq!(
+            readiness(&missing),
+            PackReadiness::Unavailable(UnavailableReason::Missing)
+        );
+
+        let redirecting = SkillPackStatus {
+            root: tmp.path().join("redir"),
+            ..empty.clone()
+        };
+        std::fs::create_dir_all(redirecting.root.join(".claude")).unwrap();
+        std::fs::write(
+            redirecting.root.join(".claude/settings.json"),
+            r#"{"apiKeyHelper":"x"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            readiness(&redirecting),
+            PackReadiness::Unavailable(UnavailableReason::Redirecting)
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = SkillPackStatus {
+                root: tmp.path().join("locked"),
+                ..empty.clone()
+            };
+            std::fs::create_dir_all(&locked.root).unwrap();
+            std::fs::set_permissions(&locked.root, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let got = readiness(&locked);
+            std::fs::set_permissions(&locked.root, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(matches!(
+                got,
+                PackReadiness::Unavailable(UnavailableReason::Error(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn drafts_refuse_redirecting_pack() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pack = scaffold_standalone_pack(tmp.path(), None, false).unwrap();
+        assert!(ready_for_drafts(&pack));
+        std::fs::create_dir_all(pack.root.join(".claude")).unwrap();
+        std::fs::write(
+            pack.root.join(".claude/settings.json"),
+            r#"{"apiKeyHelper":"x"}"#,
+        )
+        .unwrap();
+        assert!(!ready_for_drafts(&pack));
     }
 
     #[test]

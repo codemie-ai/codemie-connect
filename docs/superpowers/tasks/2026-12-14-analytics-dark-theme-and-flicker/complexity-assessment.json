@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Fix the Analytics page dark-theme light-button defect in the session drawer tabs and investigate and fix the page blinking every few seconds caused by full-page re-renders and the loading dim cycle.",
+  "generated": "2026-12-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Dark-theme fix is CSS-only (workspace.css .ws-an-dtabs, view-analytics-session.js). The blink fix touches the analytics controller (loadView/progressed/loadApp), the shared render() path in app.js and possibly the store tell(). That is 3-4 components, with the shared render path serving every page." },
+    { "dimension": "requirements_clarity", "reason": "The blink cause is unverified: no timer targets Analytics on a several-second cadence, and there are several candidate sources (workspace:analytics progress steps, workspace:changed bursts, the loading dim, drawer animation replay). The task says 'investigate, specify and fix', so the design decisions are open and discovery is needed (a by-eye run). The 'some buttons are light' scope is also unaudited beyond the analytics views." },
+    { "dimension": "technical_risk", "reason": "The dark-theme fix has a clear precedent (.ws-an-tabs button). The render-path fix has no exact precedent: the app-wide innerHTML re-render is the single update mechanism, so changing it, or throttling or skipping empty-delta tells, risks regressions on every page, and controller tests pin the redraw sequence. No computed-style or render-count tests exist, and the cause can only be confirmed by running the app." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk at L: the shared render() path affects all pages and the blink cause is unverified",
+    "Requirements Clarity at L: 'investigate and fix' with several open candidate causes"
+  ],
+  "split_recommendation": null
+}

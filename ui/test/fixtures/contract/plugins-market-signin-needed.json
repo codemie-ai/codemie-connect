@@ -1,0 +1,4 @@
+{
+  "code": "signin_needed",
+  "message": "git.example.com asks for a sign-in. Connect can use this computer's git sign-in for it."
+}

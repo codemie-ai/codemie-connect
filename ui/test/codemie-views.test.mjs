@@ -135,6 +135,28 @@ test('ran_log_output_is_escaped', () => {
   assert.match(html, /data-action="cm-copy-all"/);
 });
 
+test('missing recording permissions show in Health with their fix', () => {
+  const recording = {
+    platform: 'macos',
+    permissions: [
+      { id: 'microphone', state: 'granted', fix: null },
+      { id: 'system_audio', state: 'denied', fix: 'Turn on CodeMie Connect in System Settings › Privacy & Security › Screen & System Audio Recording.' },
+      { id: 'accessibility', state: 'unknown', fix: 'Connect checks it when you set up recording.' },
+    ],
+  };
+  const html = healthPanel(cmState(), createRunLog(), { recording });
+  assert.match(html, /Meeting recording/);
+  assert.match(html, /Call audio/);
+  assert.doesNotMatch(html, /Teams audio/, 'any call is recorded, not only Teams');
+  assert.match(html, /Screen &amp; System Audio Recording/);
+  assert.match(html, /data-action="settings-tab" data-tab="meetings-recording"/);
+  assert.doesNotMatch(html.slice(html.indexOf('Meeting recording')), /Microphone<\/strong>[^]*?What to do/, 'an allowed microphone has nothing to fix');
+  // Off, or nothing missing: Health is as before.
+  assert.doesNotMatch(healthPanel(cmState(), createRunLog(), {}), /Meeting recording/);
+  const fine = { platform: 'macos', permissions: [{ id: 'microphone', state: 'granted' }] };
+  assert.doesNotMatch(healthPanel(cmState(), createRunLog(), { recording: fine }), /Meeting recording/);
+});
+
 // ---------------------------------------------------------------- Profiles
 
 const cardOf = (html, name) => html.split('data-profile=').find((c) => c.startsWith(`"${name}"`));

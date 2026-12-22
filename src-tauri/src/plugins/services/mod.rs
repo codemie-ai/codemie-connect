@@ -13,7 +13,7 @@
 //!
 //! The services: `store` (with `package`), `settings`, `fs` (with `system`), `http`, `notify`
 //! (with `log`), `markdown`; `claude` (with `profiles`), `deliver`, `today` (inbox, widgets,
-//! work rows), `echo_read`, `events` (shared values) and `signin`.
+//! work rows), `echo_read`, `events` (shared values), `signin` and `tasks` (task providers).
 pub mod cas;
 pub mod claude;
 #[cfg(test)]
@@ -28,11 +28,15 @@ pub mod http;
 pub mod m365;
 pub mod markdown;
 pub mod notify;
+pub mod reply_context;
+pub mod scripts;
 pub mod settings;
 pub mod signin;
 pub mod skills;
 pub mod snapshot;
 pub mod store;
+pub mod tasks;
+pub mod threads;
 pub mod today;
 pub mod vault_git;
 pub mod web;
@@ -40,8 +44,8 @@ pub mod web_page;
 pub mod window;
 
 use super::host::{ErrorCode, HostError, HostServices, PluginHost};
-use super::manifest::{parse_manifest, SettingDef, WidgetDef};
-use super::registry::{Installed, PluginPaths};
+use super::manifest::{parse_manifest, DashboardDef, SettingDef, WidgetDef};
+use super::registry::{Installed, Market, PluginPaths, Registry};
 use crate::workspace::Core;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
@@ -63,25 +67,121 @@ pub struct Granted {
     pub uses: Map<String, Value>,
     pub settings: Vec<SettingDef>,
     pub widgets: Vec<WidgetDef>,
+    pub dashboards: Vec<DashboardDef>,
+    /// The roles it fills for Connect (its manifest's `provides`).
+    pub provides: Vec<String>,
     /// The namespace of the values it shares with its marketplace's plugins: the marketplace's
-    /// name, lowercase.
+    /// declared `name` lowercased (falling back to `market` for older registry entries).
     pub namespace: String,
+    /// True when this plugin's marketplace owns writes to `namespace` (the marketplace of the
+    /// earliest-installed plugin declaring that name).
+    pub owns_namespace: bool,
+}
+
+pub(crate) fn market_namespace(m: &Market) -> String {
+    m.declared
+        .as_deref()
+        .and_then(super::market::slug_of)
+        .unwrap_or_else(|| m.name.to_lowercase())
+}
+
+pub(crate) fn resolve_namespace(paths: &PluginPaths, installed: &Installed) -> (String, bool) {
+    if installed.market.is_empty() {
+        return (String::new(), false);
+    }
+    let Ok(reg) = Registry::load(paths) else {
+        let fallback = installed
+            .namespace
+            .clone()
+            .unwrap_or_else(|| installed.market.to_lowercase());
+        return (fallback, true);
+    };
+    let market_for = |p: &Installed| -> Option<(usize, &Market)> {
+        reg.markets
+            .iter()
+            .enumerate()
+            .find(|(_, m)| p.from_market(m))
+            .or_else(|| {
+                reg.markets
+                    .iter()
+                    .enumerate()
+                    .find(|(_, m)| m.name == p.market)
+            })
+    };
+    let ns_for = |p: &Installed| -> (String, usize) {
+        let found = market_for(p);
+        let pos = found.map_or(usize::MAX, |(idx, _)| idx);
+        let ns = if let Some(pinned) = p.namespace.as_deref().filter(|s| !s.is_empty()) {
+            pinned.to_string()
+        } else if let Some((_, m)) = found {
+            let legacy_ns = m.name.to_lowercase();
+            let next_ns = market_namespace(m);
+            let legacy_shared = paths.root.join("shared").join(format!("{legacy_ns}.json"));
+            let next_shared = paths.root.join("shared").join(format!("{next_ns}.json"));
+            if legacy_shared.exists() && next_ns != legacy_ns && !next_shared.exists() {
+                legacy_ns
+            } else {
+                next_ns
+            }
+        } else {
+            p.market.to_lowercase()
+        };
+        (ns, pos)
+    };
+    let (ns, _) = ns_for(installed);
+    let mut group_earliest: std::collections::BTreeMap<(&str, &str), (&str, usize, &str)> =
+        std::collections::BTreeMap::new();
+    for (cid, cand) in &reg.installed {
+        if cand.market.is_empty() {
+            continue;
+        }
+        let (cand_ns, pos) = ns_for(cand);
+        if cand_ns != ns {
+            continue;
+        }
+        let key = (cand.market.as_str(), cand.source.as_str());
+        let rank = (cand.installed_at.as_str(), pos, cid.as_str());
+        group_earliest
+            .entry(key)
+            .and_modify(|cur| {
+                if rank < *cur {
+                    *cur = rank;
+                }
+            })
+            .or_insert(rank);
+    }
+    let owner = group_earliest
+        .into_iter()
+        .min_by_key(|(_, rank)| *rank)
+        .map(|(key, _)| key);
+    let owns = owner.is_none_or(|(m, src)| installed.market == m && installed.source == src);
+    (ns, owns)
 }
 
 impl Granted {
-    /// What an install grants: its manifest, read again from the installed package, with only
-    /// the `uses` keys the user agreed to.
+    /// What an install grants: its manifest, read again from the installed package and judged
+    /// again (`install::admission`), with only the `uses` keys the user agreed to.
     pub fn of(paths: &PluginPaths, id: &str, installed: &Installed) -> Result<Granted, String> {
         let dir = paths.installed().join(id).join(&installed.version);
         let m = parse_manifest(&dir).map_err(|e| e.to_string())?;
         if m.id != id {
             return Err(format!("its manifest names it “{}”", m.id));
         }
-        let uses = m
+        crate::plugins::install::admission(&m, env!("CARGO_PKG_VERSION"))?;
+        let mut uses: Map<String, Value> = m
             .uses
             .into_iter()
             .filter(|(k, _)| installed.agreed.iter().any(|a| a == k))
             .collect();
+        // A withdrawn `<key>.<field>` is switched off inside `uses.<key>`.
+        for w in &installed.withdrawn {
+            if let Some((key, field)) = w.split_once('.') {
+                if let Some(Value::Object(o)) = uses.get_mut(key) {
+                    o.remove(field);
+                }
+            }
+        }
+        let (namespace, owns_namespace) = resolve_namespace(paths, installed);
         Ok(Granted {
             id: id.to_string(),
             name: m.name,
@@ -91,7 +191,21 @@ impl Granted {
             uses,
             settings: m.settings,
             widgets: m.widgets,
-            namespace: installed.market.to_lowercase(),
+            dashboards: m.dashboards,
+            // The `tasks` role only once the user agreed to its sheet line.
+            provides: m
+                .provides
+                .into_iter()
+                .filter(|r| {
+                    r != "tasks"
+                        || installed
+                            .agreed
+                            .iter()
+                            .any(|a| a == crate::plugins::capabilities::TASKS_KEY)
+                })
+                .collect(),
+            namespace,
+            owns_namespace,
         })
     }
 
@@ -174,6 +288,10 @@ pub struct Services {
     providers: Mutex<std::collections::BTreeMap<String, deliver::Provider>>,
     /// The widgets and work rows plugins give by `provide`, and which changed.
     today: Mutex<today::Provided>,
+    /// The reply-context sources plugins registered (`replyContext.provide`), by plugin.
+    reply_context: Mutex<std::collections::BTreeMap<String, reply_context::Registration>>,
+    /// The task operations each task provider handles (`tasks.provide`), by plugin.
+    tasks: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
     /// `ctx.profiles()`, refreshed by the plugin manager (detection is too slow for a turn).
     profiles: RwLock<Value>,
     /// Orders guarded writes (`{ifSha, createNew}`): a comparison and its write are one step.
@@ -182,6 +300,8 @@ pub struct Services {
     pub(crate) files: Mutex<files::Handles>,
     /// The Claude runs going on under a key (`claude.run({key})`, `claude.stop(key)`).
     pub(crate) runs: Mutex<claude::Keyed>,
+    /// Package scripts running for loaded plugins (`ctx.scripts.run`).
+    pub scripts: scripts::ScriptRuns,
     /// The addresses the user typed for plugins (`http.askAddress`), each good for one read.
     pub(crate) asked: Mutex<web::Asked>,
 }
@@ -197,10 +317,13 @@ impl Services {
             host: OnceLock::new(),
             providers: Mutex::default(),
             today: Mutex::default(),
+            reply_context: Mutex::default(),
+            tasks: Mutex::default(),
             profiles: RwLock::new(serde_json::json!({"default": null, "profiles": []})),
             writes: Mutex::new(()),
             files: Mutex::default(),
             runs: Mutex::default(),
+            scripts: scripts::ScriptRuns::default(),
             asked: Mutex::default(),
         })
     }
@@ -256,14 +379,18 @@ impl Services {
             .insert(granted.id.clone(), Arc::new(granted));
     }
 
-    /// Ends the plugin's services (it was unloaded): its delivery ways and providers go too.
+    /// Ends the plugin's services (it was unloaded): its delivery ways, providers and script runs
+    /// go too.
     pub fn forget(&self, id: &str) {
+        self.scripts.kill_plugin(id);
         self.plugins
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
         lock(&self.providers).retain(|_, p| p.plugin != id);
         lock(&self.today).forget(id);
+        lock(&self.reply_context).remove(id);
+        lock(&self.tasks).remove(id);
     }
 
     /// The grants of a loaded plugin.
@@ -342,12 +469,15 @@ impl HostServices for Services {
                 today::call(self, &p, n, &args)
             }
             n if n.starts_with("deliver.") => deliver::call(self, &p, n, &args),
+            n if n.starts_with("replyContext.") => reply_context::call(self, &p, n, &args),
+            n if n.starts_with("tasks.") => tasks::call(self, &p, n, &args),
             "echo.read" => echo_read::read(self, &p, &args),
             "echo.dictionary.add" => echo_read::dictionary_add(self, &p, at(&args, 0)),
             "shared.get" => events::shared_get(self, text(&args, 0, "a shared key")?),
             "shared.set" => {
                 events::shared_set(self, &p, text(&args, 0, "a shared key")?, at(&args, 1))
             }
+            n if n.starts_with("threads.") => threads::call(self, &p, n, &args),
             n if n.starts_with("signin.") => signin::call(self, &p, n, &args),
             _ => Err(unsupported(name)),
         }
@@ -391,6 +521,7 @@ impl HostServices for Services {
                     deliver::send(&me, &p, &kind, at(&args, 1)).await
                 }
                 "signin.get" => signin::get(&me, &p, &args).await,
+                "scripts.run" => scripts::run(&me, &p, &args).await,
                 _ => Err(unsupported(&name)),
             }
         })
@@ -554,8 +685,19 @@ pub(crate) mod testing {
                 uses: serde_json::from_value(uses).unwrap(),
                 settings: serde_json::from_value(settings).unwrap(),
                 widgets: serde_json::from_value(widgets).unwrap(),
+                dashboards: Vec::new(),
+                provides: Vec::new(),
                 namespace: "acme".into(),
+                owns_namespace: true,
             });
+            self.services.granted(id).unwrap()
+        }
+
+        /// Registers plugin `id` with no `uses`, filling these `provides` roles.
+        pub fn provider(&self, id: &str, provides: &[&str]) -> Arc<Granted> {
+            let mut g = (*self.plugin(id, json!({}), json!([]))).clone();
+            g.provides = provides.iter().map(|r| r.to_string()).collect();
+            self.services.register(g);
             self.services.granted(id).unwrap()
         }
 

@@ -4,15 +4,15 @@
 //! A turn that runs past its budget faults the plugin: its runtime is dropped, the callers still
 //! waiting hear `timeout`, and it is built again from its package on its next use, or on its own
 //! after a pause (30 s, doubling while it keeps faulting, up to 10 min) so its timers resume. The host
-//! stops a thread (`Worker::stop`) to unload the plugin, or when the plugin kept a caller past
-//! the call limit; a thread stuck in a service ends once the service returns.
+//! stops a thread (`Worker::stop`) to unload the plugin, or when a call the thread had started kept
+//! its caller past the call limit; a thread stuck in a service ends once the service returns.
 use super::bridge::{Kind, LoadReply, Package, Plugin, Reply, Wiring};
 use super::{ErrorCode, HostError, HostServices, Limits};
 use serde_json::Value as Json;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
@@ -40,6 +40,9 @@ pub(super) enum Msg {
         name: String,
         args: Json,
         reply: oneshot::Sender<Result<Json, HostError>>,
+        /// Whoever sets it first has the call: the thread, to run it, or its caller, giving up
+        /// on it while it still waits in the queue.
+        claimed: Arc<AtomicBool>,
     },
     Emit {
         event: String,
@@ -117,6 +120,9 @@ pub(super) struct Worker {
     pub serial: u64,
     /// How many of the plugin's async host calls are in flight.
     pub waiting: Arc<AtomicUsize>,
+    /// How many messages the thread has finished with: a caller tells a busy thread from one
+    /// stuck in a service by it.
+    pub progress: Arc<AtomicU64>,
 }
 
 impl Worker {
@@ -132,8 +138,10 @@ impl Worker {
         let (queue, rx) = mpsc::channel();
         let halt = Arc::new(Halt::default());
         let waiting = Arc::new(AtomicUsize::new(0));
+        let progress = Arc::new(AtomicU64::new(0));
         let id = package.id.clone();
         let (own_queue, own_halt, own_waiting) = (queue.clone(), halt.clone(), waiting.clone());
+        let own_progress = progress.clone();
         let run = move || {
             PLUGIN_THREAD.with(|t| t.set(true));
             let mut thread = PluginThread {
@@ -151,6 +159,7 @@ impl Worker {
                 revive_at: None,
                 pause: None,
                 built_at: Instant::now(),
+                progress: own_progress,
             };
             thread.run(rx, load);
         };
@@ -170,6 +179,7 @@ impl Worker {
             thread,
             serial,
             waiting,
+            progress,
         })
     }
 
@@ -206,6 +216,7 @@ struct PluginThread {
     pause: Option<Duration>,
     /// When its runtime was last built.
     built_at: Instant,
+    progress: Arc<AtomicU64>,
 }
 
 impl PluginThread {
@@ -235,7 +246,10 @@ impl PluginThread {
                     self.refuse(msg, &self.why_stopped());
                     break;
                 }
-                Some(msg) => self.handle(msg),
+                Some(msg) => {
+                    self.handle(msg);
+                    self.progress.fetch_add(1, Ordering::SeqCst);
+                }
                 None => self.revive_if_due(),
             }
             self.tick();
@@ -271,7 +285,11 @@ impl PluginThread {
                 name,
                 args,
                 reply,
+                claimed,
             } => {
+                if claimed.swap(true, Ordering::SeqCst) {
+                    return; // its caller gave up waiting
+                }
                 if let Err(e) = self.ready() {
                     let _ = reply.send(Err(e));
                     return;

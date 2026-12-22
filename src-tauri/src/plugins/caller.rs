@@ -81,9 +81,11 @@ pub fn app_page_only<R: Runtime>(
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
         let page = invoke.message.webview_ref().url();
+        let label = invoke.message.webview_ref().label().to_string();
         match page
             .map_err(|_| refused())
             .and_then(|p| check_page(&p, dev_origin()))
+            .and_then(|()| check_window(&label, invoke.message.command()))
         {
             Ok(()) => commands(invoke),
             Err(e) => {
@@ -93,6 +95,18 @@ pub fn app_page_only<R: Runtime>(
             }
         }
     }
+}
+
+/// The meeting popup's window runs its own commands and nothing else; the main window runs any.
+fn check_window(label: &str, command: &str) -> Result<()> {
+    let popup = label == crate::workspace::meeting_alert::LABEL;
+    if popup && !crate::workspace::meeting_alert::COMMANDS.contains(&command) {
+        return Err(WorkspaceError::new(
+            "permission_required",
+            "The meeting popup can't do this.",
+        ));
+    }
+    Ok(())
 }
 
 /// Whether a URL is Connect's own page: the bundled one, or the trusted dev server.
@@ -148,6 +162,27 @@ mod tests {
             headers.insert("origin", HeaderValue::from_bytes(v).unwrap());
         }
         headers
+    }
+
+    #[test]
+    fn the_meeting_popup_window_runs_its_own_commands_only() {
+        for command in crate::workspace::meeting_alert::COMMANDS {
+            assert!(check_window("meeting-alert", command).is_ok(), "{command}");
+        }
+        for command in [
+            "workspace_request",
+            "plugins_request",
+            "plugin_call",
+            "storage_status",
+            "app_relaunch",
+            "run_capture",
+        ] {
+            let e = check_window("meeting-alert", command).unwrap_err();
+            assert_eq!(e.code, "permission_required", "{command}");
+        }
+        assert!(check_window("main", "workspace_request").is_ok());
+        // The popup's commands refuse other windows themselves (`popup_only`).
+        assert!(check_window("main", "meeting_alert_state").is_ok());
     }
 
     #[test]
@@ -333,6 +368,18 @@ mod tests {
             first_statement(workspace, "workspace_request"),
             "crate::plugins::caller::require_main_frame(&call)?;"
         );
+        // The meeting popup's commands read the workspace's calendar and settings; they are the
+        // ones its window may run (`check_window`).
+        let popup = include_str!("../workspace/meeting_alert.rs");
+        let names = crate::workspace::meeting_alert::COMMANDS;
+        assert_eq!(command_names(popup), names);
+        for name in names {
+            assert_eq!(
+                first_statement(popup, name),
+                "crate::plugins::caller::require_main_frame(&call)?;",
+                "{name}"
+            );
+        }
         // Every plugin command reaches plugins or plugin data (ruling R4).
         let plugins = include_str!("commands.rs");
         assert_eq!(command_names(plugins), ["plugins_request", "plugin_call"]);

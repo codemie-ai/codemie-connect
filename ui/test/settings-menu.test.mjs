@@ -142,3 +142,40 @@ test('the Layout tab draws its panel in Settings', () => {
   assert.match(html, /<h2>Layout<\/h2>/);
   assert.match(html, /Today layouts/);
 });
+
+// The count beside the menu bar icon: Settings › General › Menu bar.
+const general = settingsPatch => settings({ ...s, settings: { ...s.settings, ...settingsPatch } }, { state: { settingsTab: 'general' }, auth: {}, now: NOW, menu: menu() });
+const menuBarSwitch = (html, key) => html.match(new RegExp(`<input [^>]*data-action="menu-bar-toggle"[^>]*data-key="${key}"[^>]*>`))?.[0] || '';
+
+test('General shows the menu bar count switch before its Inbox source', () => {
+  const html = general({ menuBar: undefined });
+  const show = html.indexOf('Show count in');
+  assert.ok(show > -1, 'the show switch is drawn');
+  assert.ok(html.indexOf('Inbox: needs you') > show, 'the source row follows it');
+  assert.match(menuBarSwitch(html, 'source'), /data-source="inbox"/);
+});
+
+test('the menu bar switches read as on when the settings predate them', () => {
+  const html = general({ menuBar: undefined });
+  assert.match(menuBarSwitch(html, 'show'), /\schecked/);
+  assert.match(menuBarSwitch(html, 'source'), /\schecked/);
+});
+
+test('an Inbox source left out reads as off', () => {
+  const html = general({ menuBar: { show: true, off: ['inbox'] } });
+  assert.match(menuBarSwitch(html, 'show'), /\schecked/);
+  assert.doesNotMatch(menuBarSwitch(html, 'source'), /\schecked/);
+});
+
+const sourceSwitch = (html, id) => html.match(new RegExp(`<input [^>]*data-action="menu-bar-toggle"[^>]*data-source="${id}"[^>]*>`))?.[0] || '';
+
+test('General draws a Tasks due or overdue source after Inbox, on unless left out', () => {
+  const on = general({ menuBar: undefined });
+  assert.ok(on.indexOf('Tasks due or overdue') > on.indexOf('Inbox: needs you'), 'the row follows Inbox');
+  assert.match(on, /Your provider(?:'|&#39;)s tasks due today or overdue\./);
+  assert.match(sourceSwitch(on, 'tasks'), /data-key="source"/);
+  assert.match(sourceSwitch(on, 'tasks'), /\schecked/);
+  const off = general({ menuBar: { show: true, off: ['tasks'] } });
+  assert.doesNotMatch(sourceSwitch(off, 'tasks'), /\schecked/);
+  assert.match(sourceSwitch(off, 'inbox'), /\schecked/);
+});

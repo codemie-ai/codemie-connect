@@ -1,0 +1,39 @@
+{
+  "id": "writer",
+  "lines": [
+    {
+      "key": "replyContext.text",
+      "support": {
+        "status": "supported"
+      },
+      "text": "Reads the message you're replying to."
+    }
+  ],
+  "name": "Writer",
+  "sheet": [
+    {
+      "key": "replyContext",
+      "support": {
+        "status": "supported"
+      },
+      "text": "Helps write your replies: adds style, playbooks, rules and facts to drafts; sees who you're replying to and the subject"
+    },
+    {
+      "key": "replyContext.sent",
+      "support": {
+        "status": "supported"
+      },
+      "text": "Reads messages you sent."
+    },
+    {
+      "key": "replyContext.text",
+      "support": {
+        "status": "supported"
+      },
+      "text": "Reads the message you're replying to."
+    }
+  ],
+  "sheetHash": "f066d09081d530804a84ddd95d50b8769b32b18078107c823bcfba8062115717",
+  "status": "needs_consent",
+  "version": "1.0.0"
+}

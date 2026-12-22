@@ -29,23 +29,30 @@ export function sanitizeOptions(raw, channel) {
   const out = { ...base };
   for (const field of ['intent', 'tone', 'length']) if (valid(field, o[field])) out[field] = o[field];
   out.includeFreeTimes = typeof o.includeFreeTimes === 'boolean' ? o.includeFreeTimes : out.intent === 'propose_times';
-  if (typeof o.useSkill === 'boolean') out.useSkill = o.useSkill;
+  // `useSkill` is the name older remembered options used.
+  const voice = typeof o.useVoice === 'boolean' ? o.useVoice : o.useSkill;
+  if (typeof voice === 'boolean') out.useVoice = voice;
   return out;
 }
 
 /** Whether native would draft with the Reply skill pack (`skill_pack_status.draftSkillReady`, spec 5.2). */
 export const replySkillReady = pack => pack?.draftSkillReady === true;
 
+/** Whether any voice layer is on (`voice_layers`); null while the list is unread. Connect
+ *  defaults is always on and gives no voice, so it never counts. */
+export const anyVoiceLayerOn = layers => (Array.isArray(layers) ? layers.some(l => l.on === true && l.key !== 'defaults') : null);
+
 /**
- * Options with "Use my Reply skill & voice" (`useSkill`). `ready` true shows the box: on unless
+ * Options with "Use my voice" (`useVoice`). `ready` true shows the box: on unless
  * the user turned it off. `ready` false (no pack to follow) keeps the choice out of the request.
  * `ready` null (the status could not be read) sends only a remembered "off", so a failed read
  * never turns the skill on against the user's choice.
  */
 export function withSkillOption(options, ready) {
-  const { useSkill, ...rest } = options;
-  if (ready === true) return { ...rest, useSkill: useSkill !== false };
-  return ready === null && useSkill === false ? { ...rest, useSkill } : rest;
+  const { useVoice, useSkill, ...rest } = options;
+  const chosen = useVoice ?? useSkill;
+  if (ready === true) return { ...rest, useVoice: chosen !== false };
+  return ready === null && chosen === false ? { ...rest, useVoice: false } : rest;
 }
 
 /** Remembered options: the JSON string kept in `localStorage` (or null). */
@@ -64,13 +71,55 @@ export function pickOption(options, field, value) {
 }
 
 /** The `ai_draft` request for a message. */
-export function draftRequest(message, options, instructions = '') {
+export function draftRequest(message, options, instructions = '', revise = null) {
   const o = sanitizeOptions(options, message.data.channel);
   const request = { sourceId: message.id, intent: o.intent, tone: o.tone, length: o.length, includeFreeTimes: o.includeFreeTimes };
-  if (typeof o.useSkill === 'boolean') request.useSkill = o.useSkill;
+  if (typeof o.useVoice === 'boolean') request.useVoice = o.useVoice;
   const text = String(instructions || '').trim().slice(0, MAX_INSTRUCTIONS);
   if (text) request.instructions = text;
+  // Revise: Claude changes only what `change` asks in `text`, the box's current draft.
+  const draft = String(revise?.text || '').trim();
+  const change = String(revise?.change || '').trim().slice(0, MAX_INSTRUCTIONS);
+  if (draft && change) request.revise = { text: draft.slice(0, 20000), change };
   return request;
+}
+
+/** Everything Claude wrote for this reply: the latest draft and the texts revisions started
+ *  from, so its [choices] and gaps are still recognized after Undo revision. */
+export function claudeText(ai, ui = {}) {
+  return [ai?.data?.text, ui?.revisedFrom].filter(Boolean).join('\n');
+}
+
+/** The options a one-click draft uses, in one line: "Reply · Neutral · Medium". */
+export function optionsSummary(options, channel) {
+  const o = sanitizeOptions(options, channel);
+  const name = (list, v) => list.find(([k]) => k === v)?.[1] || v;
+  return [name(INTENTS, o.intent), name(TONES, o.tone), name(LENGTHS, o.length)].join(' · ');
+}
+
+/**
+ * What a revision changed, word by word: `[{ op: 'same'|'del'|'ins', text }]`, whitespace kept
+ * with the word before it. Null when either text is too long to compare cheaply.
+ */
+export function wordDiff(before, after) {
+  const split = t => String(t || '').match(/\S+\s*|\s+/g) || [];
+  const a = split(before);
+  const b = split(after);
+  if (a.length * b.length > 4_000_000) return null;
+  const n = a.length;
+  const m = b.length;
+  const lcs = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) lcs[i][j] = a[i].trim() === b[j].trim() ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+  const out = [];
+  const push = (op, text) => (out.length && out[out.length - 1].op === op ? (out[out.length - 1].text += text) : out.push({ op, text }));
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i].trim() === b[j].trim()) { push('same', b[j]); i++; j++; } else if (lcs[i + 1][j] >= lcs[i][j + 1]) push('del', a[i++]); else push('ins', b[j++]);
+  }
+  while (i < n) push('del', a[i++]);
+  while (j < m) push('ins', b[j++]);
+  return out;
 }
 
 // ---------------------------------------------------------------- labels
@@ -268,7 +317,10 @@ export function reconcile({ ui = {}, ai, manual, live }) {
   const { action, text } = applyDraftResult({ current: live, dirty: live !== (ui.baseline ?? ''), result: ai.data });
   if (action === 'confirm') return { ui: { ...ui, confirm: ai.revision, restore: null }, action, text: live, save: null };
   const saved = manual?.data?.text;
-  return { ui: { ...ui, seen: ai.revision, confirm: null, kept: null, restore: null, baseline: text }, action, text, save: saved != null && saved !== text ? text : null };
+  // A revision's result: Undo revision (the Restore offer) brings the text it started from back.
+  const restore = ui.revising != null ? { previous: ui.revising, revision: true } : null;
+  const revisedFrom = ui.revising != null ? [ui.revisedFrom, ui.revising].filter(Boolean).join('\n') : ui.revisedFrom;
+  return { ui: { ...ui, seen: ai.revision, confirm: null, kept: null, restore, revising: null, revisedFrom, baseline: text }, action, text, save: saved != null && saved !== text ? text : null };
 }
 
 /**

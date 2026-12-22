@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "On upgrade, re-point Connect's built-in 'codemie' marketplace from codemie-connect-marketplace to codemie-connect-plugins and update plugins installed from it (Todoist 1.1.0 -> 1.2.0), keeping saved tokens and settings, while leaving a user-added 'codemie' market untouched and staying idempotent on restart.",
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four plugin components coordinate: the registry (built-in insertion and market entries), the market fetch (git clone of the new catalogue), install/update (admit and check_compat) and the manager running the one-time migration on startup. All of them live in the plugins module of codemie-connect." },
+    { "dimension": "technical_risk", "reason": "The closest pattern is the normal plugin install/update path, but nothing yet re-points an existing market entry. The registry cannot tell Connect's built-in 'codemie' entry from a user-added one by name alone (registry.rs:296-297), so this needs a new marker or heuristic. The migration rewrites persisted user state (registry.json), must keep plugin secrets under the private root and must be idempotent (AC4). No existing test covers it. Base M, raised to L by the data-migration red flag." },
+    { "dimension": "requirements_clarity", "reason": "Four concrete ACs, decisions D3/D7/D13 recorded and no open questions. Scored M because the way to tell the built-in entry from a user-added one is an open design decision that AC3 depends on." },
+    { "dimension": "file_change_estimate", "reason": "Expected changes: registry.rs, market.rs, install.rs and manager.rs, plus the startup hook and Rust tests, all in src-tauri/src/plugins. A contract fixture changes only if the catalogue shape changes. Base S, raised to M by the data-migration red flag." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: requires data migration of persisted registry.json state on existing installs",
+    "File Change Estimate bumped from S to M: requires data migration (migration logic plus idempotency and negative-case tests)"
+  ],
+  "split_recommendation": null
+}

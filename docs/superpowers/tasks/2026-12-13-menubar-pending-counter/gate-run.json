@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "branch": "feat/menubar-pending-counter",
+  "head": "975516d2c50c9b7c7c7121c4cb183476a04de7f5",
+  "runner": "custom",
+  "started_at": "2026-12-14T08:02:03Z",
+  "completed_at": "2026-12-14T08:06:10Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1729,
+      "command": "make fmt-check",
+      "exit_code": 0,
+      "notes": "PATH prefixed with $HOME/.cargo/bin (cargo was not on the subagent shell PATH; first unprefixed attempt exited 127 'cargo: command not found'); also covers CI step cargo fmt --check"
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1099,
+      "command": "make lint",
+      "exit_code": 0,
+      "notes": "also covers CI step cargo clippy -D warnings"
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 64692,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "JS: 1377 tests, 0 fail, 4 skipped (echo-plugins dir unset, permitted by Skip if). Rust lib: 1231 passed, 3 failed: commands::runner capture_kills_the_process_group_at_the_limit (Os NotFound), stream_timeout_kills_the_group_and_sends_the_sentence_last, updates a_panicking_round_ends_and_the_schedule_goes_on (Elapsed). None of the failing files (runner.rs, updates/mod.rs) are in the branch diff; failures look environment/timing-related but are recorded as observed. cargo test aborted after --lib so later test targets did not run. Log: gate-test.local.log"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 144992,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Skip if (logic-only change already verified by tests) did not hold because test failed, so it ran; printed 'Done. All assertions passed.'; covers CI tauri build step. Log: gate-build.local.log"
+    },
+    {
+      "id": "ci-secrets-detection",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "gitleaks detect --config .gitleaks.toml",
+      "notes": "gitleaks not installed ('gitleaks not found'); install gitleaks (brew install gitleaks) to run locally; only CI Security job settles this"
+    },
+    {
+      "id": "ci-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": "Lint & Tests (Windows) job",
+      "notes": "needs a Windows runner; only CI settles it"
+    },
+    {
+      "id": "ci-pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": "PR Checks pr-title",
+      "notes": "no PR title exists yet; could be checked locally with npx commitlint on the intended title"
+    },
+    {
+      "id": "ci-codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CodeQL",
+      "notes": "needs GitHub CodeQL infrastructure; branch does not touch .github/workflows"
+    }
+  ],
+  "failures": {
+    "test": "failures:\n---- commands::runner::tests::capture_kills_the_process_group_at_the_limit stdout ----\nthread 'commands::runner::tests::capture_kills_the_process_group_at_the_limit' (58544394) panicked at src/commands/runner.rs:396:14:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\n---- commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last stdout ----\nthread 'commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last' (58545253) panicked at src/commands/runner.rs:445:9:\n[(\"CodeMie didn't answer within 1 minutes.\", \"stderr\")]\n---- updates::tests::a_panicking_round_ends_and_the_schedule_goes_on stdout ----\nthread 'updates::tests::a_panicking_round_ends_and_the_schedule_goes_on' (58560303) panicked at src/updates/mod.rs:1495:18:\nthe waiter got an answer: Elapsed(())\nfailures:\n    commands::runner::tests::capture_kills_the_process_group_at_the_limit\n    commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last\n    updates::tests::a_panicking_round_ends_and_the_schedule_goes_on\ntest result: FAILED. 1231 passed; 3 failed; 10 ignored; 0 measured; 0 filtered out; finished in 48.74s\nerror: test failed, to rerun pass `--lib`\nmake: *** [test-rust] Error 101"
+  }
+}

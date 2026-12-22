@@ -111,9 +111,9 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
         await page.waitForSelector('.ws-ms-editor .ws-ms-editor-bar:has-text("Saved")');
         assert(await page.locator('.ws-settings-header h2').innerText() === 'Meeting notes', 'the editor names the template');
         assert(await page.locator('[data-action="meetings-settings-tpl-reset"]').count() === 0, 'no Reset before an edit');
-        // The latest notes made with it: the Philips sync's document.
+        // The latest notes made with it: the Parnell sync's document.
         await page.waitForSelector('.ws-ms-latest .ws-md h3');
-        assert(/Philips CodeMie conversations syncup/.test(await page.locator('.ws-ms-latest .ws-mtg-card-head p').innerText()), 'which meeting');
+        assert(/Parnell CodeMie conversations syncup/.test(await page.locator('.ws-ms-latest .ws-mtg-card-head p').innerText()), 'which meeting');
         // Type at the end: only the bar changes, the textarea and its caret stay.
         const prompt = '[data-ms-input="tpl-prompt"]';
         await page.click(prompt);
@@ -192,12 +192,12 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
           await page.click('.ws-nav button[data-route=meetings]');
           await page.click('[data-menu="meetings-filter"] > summary');
           await page.click('[data-menu="meetings-filter"] [data-action="meeting-filter"][data-filter="all"]');
-          await page.click('.ws-mtg-row[data-id="mtg-philips"]');
+          await page.click('.ws-mtg-row[data-id="mtg-parnell"]');
           const notesTab = '[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-notes"]';
           await page.waitForSelector(notesTab);
           if (await page.locator(`${notesTab}[aria-selected="true"]`).count() === 0) await page.click(notesTab);
           // The document's ⋯ is the last menu of the toolbar over the notes.
-          const docMenu = '.ws-mtg-doctools [data-menu="doc-mtg-philips-meeting-notes-left"]';
+          const docMenu = '.ws-mtg-doctools [data-menu="doc-mtg-parnell-meeting-notes-left"]';
           await page.waitForSelector(`${docMenu} > summary`);
           await settled(page);
           await page.click(`${docMenu} > summary`);
@@ -217,28 +217,28 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
         await page.click('[data-action="meetings-settings-rule-add"]');
         await page.waitForFunction(() => document.querySelectorAll('.ws-ms-rules .ws-ms-rule').length === 3 && document.activeElement?.dataset.commit === 'meetings-settings-rule-value');
         const id = (await active(page)).id;
-        await page.keyboard.type('Philips');
+        await page.keyboard.type('Parnell');
         await page.keyboard.press('Enter');
-        await waitCall(page, 'meeting_rule_save', `d => d.id === ${JSON.stringify(id)} && d.value === 'Philips'`);
+        await waitCall(page, 'meeting_rule_save', `d => d.id === ${JSON.stringify(id)} && d.value === 'Parnell'`);
         await page.selectOption(`.ws-ms-rule[data-rule="${id}"] select[data-k="template"]`, 'short-summary');
         await waitCall(page, 'meeting_rule_save', `d => d.id === ${JSON.stringify(id)} && d.template === 'short-summary'`);
-        // Move it above the Philips company rule; focus stays on it.
+        // Move it above the Parnell company rule; focus stays on it.
         await settled(page);
         await page.click(`[data-action="meetings-settings-rule-move"][data-id="${id}"][data-d="-1"]`);
         await waitCall(page, 'meeting_rule_order');
         await page.waitForFunction(i => document.querySelectorAll('.ws-ms-rules .ws-ms-rule')[1]?.dataset.rule === i, id);
         await page.waitForFunction(i => document.activeElement?.dataset.id === i, id);
         // The tester follows the order as it is typed.
-        await page.fill('[data-ms-input="test-title"]', 'Philips weekly sync');
+        await page.fill('[data-ms-input="test-title"]', 'Parnell weekly sync');
         await page.fill('[data-ms-input="test-people"]', '4');
-        await page.waitForSelector('.ws-ms-test-result:has-text("Short summary"):has-text("Rule 2: title contains “Philips”")');
+        await page.waitForSelector('.ws-ms-test-result:has-text("Short summary"):has-text("Rule 2: title contains “Parnell”")');
         assert((await active(page)).action === 'test-people', 'the tester keeps focus');
         await noOverflow(page, 'rules');
         await shot(page, `${tag}-settings-meetings-rules`);
         // Delete it: focus moves to the next rule; Undo puts it back where it was.
         await page.click(`[data-action="meetings-settings-rule-delete"][data-id="${id}"]`);
         await page.waitForFunction(() => document.querySelectorAll('.ws-ms-rules .ws-ms-rule').length === 2);
-        await page.waitForFunction(() => document.activeElement?.dataset.action === 'meetings-settings-rule-delete' && document.activeElement?.dataset.id === 'r-philips');
+        await page.waitForFunction(() => document.activeElement?.dataset.action === 'meetings-settings-rule-delete' && document.activeElement?.dataset.id === 'r-parnell');
         await page.click('.ws-toast:has-text("Rule deleted") .ws-toast-action');
         await page.waitForFunction(i => document.querySelectorAll('.ws-ms-rules .ws-ms-rule')[1]?.dataset.rule === i, id);
         await page.waitForFunction(i => document.activeElement?.dataset.id === i, id);
@@ -348,6 +348,24 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
     }
   }
 
+  // Settings › Tasks with a task provider: each Task list radio saves meetings.taskList through
+  // the page's own click and change routing.
+  {
+    const taskProvider = { plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, tasks: [] };
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/settings/meetings-tasks', meetings: true, taskProvider });
+    await check('settings tasks: the Task list radios save taskList', async () => {
+      await page.waitForSelector('input[name="taskList"][value="provider"]:checked');
+      await page.click('label.ws-radio:has(input[name="taskList"][value="connect"])');
+      await waitCall(page, 'settings_update', 'd => d.meetings?.taskList === "connect"');
+      await page.waitForSelector('input[name="taskList"][value="connect"]:checked');
+      await page.click('label.ws-radio:has(input[name="taskList"][value="provider"])');
+      await waitCall(page, 'settings_update', 'd => d.meetings?.taskList === "provider"');
+      await page.waitForSelector('input[name="taskList"][value="provider"]:checked');
+      assert(errors.length === 0, errors.join('\n'));
+    });
+    await context.close().catch(() => {});
+  }
+
   // Knowledge (`obsidian` 1.3.0) in Settings › Meetings: default vault on Transcripts and per-rule Knowledge vault.
   {
     const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/settings/meetings-transcripts', meetings: true, tasks: true });
@@ -362,10 +380,10 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
       await shot(page, 'dark-1440-settings-meetings-kn-transcripts');
 
       await tab(page, 'meetings-rules');
-      await page.waitForSelector('.ws-ms-rule[data-rule="r-philips"] select[data-k="knowledgeVault"]');
-      await page.selectOption('.ws-ms-rule[data-rule="r-philips"] select[data-k="knowledgeVault"]', 'client-engagements');
-      await waitCall(page, 'meeting_rule_save', 'd => d.id === "r-philips" && d.knowledgeVault === "client-engagements"');
-      await page.waitForSelector('.ws-ms-rule[data-rule="r-philips"] .ws-kn-rule-badge:has-text("Client Engagements")');
+      await page.waitForSelector('.ws-ms-rule[data-rule="r-parnell"] select[data-k="knowledgeVault"]');
+      await page.selectOption('.ws-ms-rule[data-rule="r-parnell"] select[data-k="knowledgeVault"]', 'client-engagements');
+      await waitCall(page, 'meeting_rule_save', 'd => d.id === "r-parnell" && d.knowledgeVault === "client-engagements"');
+      await page.waitForSelector('.ws-ms-rule[data-rule="r-parnell"] .ws-kn-rule-badge:has-text("Client Engagements")');
       await noOverflow(page, 'rules Knowledge vault selector');
       await shot(page, 'dark-1440-settings-meetings-kn-rules');
       assert(errors.length === 0, errors.join('\n'));

@@ -1,7 +1,7 @@
 // Settings. Microsoft 365 is one sign-in: every source syncs automatically.
 import { escapeHtml as e } from './store.js';
 import { icon, microsoftLogo, teamsGlyph, outlookGlyph } from './icons.js';
-import { avatar, badge, button, card, emptyState, field, select, settingRow, toggle, textInput, spinner } from './ui.js';
+import { avatar, badge, button, card, emptyState, field, select, settingRow, toggle, textArea, textInput, spinner } from './ui.js';
 import { records, syncShown, SYNC_EVERY, sourceCounts, chatCatalog, connectionState, tasksDueJob, retryable } from './selectors.js';
 import { calendarCatalog } from './calendar-model.js';
 import { formatDateTime, agoLabel } from './format.js';
@@ -9,8 +9,9 @@ import { aiPanel } from './settings-ai.js';
 import { storageCard } from './settings-storage.js';
 import { pluginsPage } from './settings-plugins.js';
 import { layoutPanel } from './settings-layout.js';
+import { voicePanel } from './settings-voice.js';
 import { meetingsSettingsHeader, meetingsSettingsPanel, newMeetingsSettingsView, TAB_TEXT as MEETINGS_TAB_TEXT } from './view-settings-meetings.js';
-import { MOD_THEN_SHIFT, THIS_COMPUTER, MENU_BAR, OS_NAME } from './platform.js';
+import { MOD_THEN_SHIFT, THIS_COMPUTER, MENU_BAR, OS_NAME, IS_WINDOWS } from './platform.js';
 import { agentUpdates, agentsManaged, cliBusyText, cliFacts, decisionCount, failureText, newerApp, unsignedText } from './updates-model.js';
 import { cliOldNotice } from './codemie/model.js';
 
@@ -22,6 +23,7 @@ export const SETTINGS_TABS = [
   ['', 'layout', 'Layout', 'layout'],
   ['', 'notifications', 'Notifications', 'bell'],
   ['', 'queues', 'Rules & schedules', 'sliders'],
+  ['', 'replies', 'Replies', 'reply'],
   ['', 'privacy', 'Data & privacy', 'shield'],
   ['', 'plugins', 'Plugins', 'puzzle'],
   ['Meetings', 'meetings-transcripts', 'Transcripts & folders', 'transcript'],
@@ -37,6 +39,9 @@ export const SETTINGS_TABS = [
   ['Application', 'activity', 'Activity', 'activity'],
   ['', 'updates', 'Updates & about', 'update'],
 ];
+/** Settings › Meetings › Recording, after Transcripts & folders, only while a plugin turns meeting
+ *  recording on (`featureOn`). */
+export const RECORDING_TAB = ['meetings-recording', 'Recording', 'mic'];
 /** The tabs by group, in order: [{name, items: [[id, text, icon]]}]. */
 export const SETTINGS_GROUPS = SETTINGS_TABS.reduce((groups, [name, id, text, ico]) => {
   if (name) groups.push({ name, items: [] });
@@ -52,7 +57,7 @@ export const LEGACY_TAB_REDIRECTS = { installation: 'cm-overview', tools: 'cm-ag
 /** The tab a requested id resolves to: a current tab, a redirected old one, or General. */
 export function settingsTabFor(tab) {
   const id = LEGACY_TAB_REDIRECTS[tab] || tab;
-  return SETTINGS_TABS.some(([, t]) => t === id) ? id : 'general';
+  return SETTINGS_TABS.some(([, t]) => t === id) || id === RECORDING_TAB[0] ? id : 'general';
 }
 
 const TAB_DESCRIPTIONS = {
@@ -65,8 +70,9 @@ const TAB_DESCRIPTIONS = {
   ai: 'Choose which Claude drafts and summarizes for you, and what it costs.',
   microsoft: 'Your calendar, Outlook and Teams — connected with one sign-in.',
   appearance: 'Choose how CodeMie Connect looks on your desktop.',
-  notifications: 'Desktop reminders, critical alerts and quiet hours.',
+  notifications: 'Desktop reminders, the meeting popup, critical alerts and quiet hours.',
   queues: 'Critical keywords and scheduled reminders.',
+  replies: 'Which sources shape the voice of your drafted replies, and in what order.',
   privacy: 'What is stored on this device and how to remove it.',
   activity: 'Background work: synchronization, reminders and drafts.',
   updates: 'Version information and application updates.',
@@ -75,7 +81,8 @@ const TAB_DESCRIPTIONS = {
 
 export function settings(s, ctx) {
   const { state, auth } = ctx;
-  const tab = state.settingsTab;
+  // Settings › Recording leaves with the plugin that turned recording on.
+  const tab = state.settingsTab === RECORDING_TAB[0] && !s.features?.includes('recording') ? 'meetings-transcripts' : state.settingsTab;
   const panels = {
     general: () => generalPanel(s, state.storage),
     // A CodeMie profile's sign-in as Settings → CodeMie read it (one readiness per profile).
@@ -83,6 +90,7 @@ export function settings(s, ctx) {
     microsoft: () => microsoftPanel(s, auth),
     appearance: () => appearancePanel(s),
     layout: () => layoutPanel(s, ctx.layout),
+    replies: () => voicePanel(ctx.voice),
     notifications: () => notificationsPanel(s),
     queues: () => queuesPanel(s),
     privacy: () => privacyPanel(s),
@@ -101,8 +109,8 @@ export function settings(s, ctx) {
   const msView = meetingsTab ? state.meetingsSettings || newMeetingsSettingsView() : null;
   const ms = meetingsTab ? meetingsSettingsHeader(tab, s, msView) : null;
   const content = plugins ? plugins.content : tab.startsWith('cm-') ? (codemie?.panel(tab) ?? '')
-    : meetingsTab ? meetingsSettingsPanel(tab, s, { v: msView, auth, now: ctx.now ?? Date.now(), knowledgeVaults: ctx.knowledgeVaults }) : (panels[tab] || panels.general)();
-  const label = plugins ? plugins.label : ms?.label || SETTINGS_TABS.find(([, id]) => id === tab)?.[2] || 'Settings';
+    : meetingsTab ? meetingsSettingsPanel(tab, s, { v: msView, auth, now: ctx.now ?? Date.now(), knowledgeVaults: ctx.knowledgeVaults, recording: { status: state.recording?.status, plugin: ctx.recordingPlugin } }) : (panels[tab] || panels.general)();
+  const label = plugins ? plugins.label : ms?.label || SETTINGS_TABS.find(([, id]) => id === tab)?.[2] || (tab === RECORDING_TAB[0] ? RECORDING_TAB[1] : 'Settings');
   const description = plugins ? plugins.description : ms ? ms.description : TAB_DESCRIPTIONS[tab];
   const path = ctx.plugins?.path;
   const sections = ctx.plugins?.sections || [];
@@ -136,7 +144,11 @@ export function settings(s, ctx) {
   const shrinkTitle = `${rail ? 'Expand' : 'Shrink'} the Settings menu (${MOD_THEN_SHIFT}\\)`;
   const width = rail ? SETTINGS_MENU.rail : Math.min(SETTINGS_MENU.max, Math.max(SETTINGS_MENU.min, menu.width));
   const sized = rail || width !== SETTINGS_MENU.def ? ` style="--ws-settings-w:${width}px"` : '';
-  const found = SETTINGS_GROUPS.map(menuGroup).join('');
+  const recordingOn = !!s.features?.includes('recording');
+  const groups = recordingOn
+    ? SETTINGS_GROUPS.map(g => (g.name === 'Meetings' ? { ...g, items: [g.items[0], RECORDING_TAB, ...g.items.slice(1)] } : g))
+    : SETTINGS_GROUPS;
+  const found = groups.map(menuGroup).join('');
   return `<div class="ws-settings-layout"${sized}>
     <aside class="ws-settings-sidebar${rail ? ' ws-settings-rail' : ''}">
       <div class="ws-settings-heading"><div class="ws-settings-heading-copy"><h1>Settings</h1><p>Preferences and connected services.</p></div>${rail ? '' : button('', { action: 'settings-groups-all', iconName: anyOpen ? 'collapse' : 'expand', variant: 'ghost', size: 'sm', title: foldTitle })}${button('', { action: 'settings-menu-toggle', iconName: rail ? 'sidebar-open' : 'sidebar-close', variant: 'ghost', size: 'sm', title: shrinkTitle, attrs: { 'aria-expanded': String(!rail), 'data-tip': rail ? 'Expand menu' : undefined } })}</div>
@@ -163,9 +175,20 @@ function generalPanel(s, storage = {}) {
         ${button(`Use ${THIS_COMPUTER}’s zone`, { action: 'zone-detect', variant: 'ghost' })}
       </form>
       ${settingRow({ title: `Keep running in the ${MENU_BAR}`, text: `Closing the window keeps Connect syncing and reminding. Quit from the ${MENU_BAR} stops it.`, control: toggle({ action: 'setting-toggle', checked: s.settings.background, attrs: { 'data-key': 'background', 'aria-label': `Keep running in the ${MENU_BAR}` } }) })}
+      ${menuBarRows(s.settings.menuBar || {})}
       ${settingRow({ title: 'Launch at login', text: 'Start Connect when you sign in to your computer.', control: toggle({ action: 'setting-toggle', checked: s.settings.launchAtLogin, attrs: { 'data-key': 'launchAtLogin', 'aria-label': 'Launch at login' } }) })}
       ${settingRow({ title: 'AI reply drafts', text: 'Choose Claude Code or a CodeMie profile for drafts and summaries. Connect never sends without your review.', control: button('Claude settings', { action: 'settings-tab', iconName: 'spark', attrs: { 'data-tab': 'ai' } }) })}`,
   }) + storageCard(storage.info, storage);
+}
+
+/** The count beside the menu bar icon: whether it shows, and the sources it adds up. */
+function menuBarRows(menuBar) {
+  const show = `Show count in ${MENU_BAR}`;
+  const inbox = 'Inbox: needs you';
+  const tasks = 'Tasks due or overdue';
+  return settingRow({ title: show, text: IS_WINDOWS ? `The number of items that need you, when you point at the Connect icon in the ${MENU_BAR}.` : `The number of items that need you, beside the Connect icon in the ${MENU_BAR}.`, control: toggle({ action: 'menu-bar-toggle', checked: menuBar.show !== false, attrs: { 'data-key': 'show', 'aria-label': show } }) })
+    + settingRow({ title: inbox, text: 'Critical messages and replies the Inbox lists under Needs you.', control: toggle({ action: 'menu-bar-toggle', checked: !(menuBar.off || []).includes('inbox'), attrs: { 'data-key': 'source', 'data-source': 'inbox', 'aria-label': inbox } }) })
+    + settingRow({ title: tasks, text: "Your provider's tasks due today or overdue.", control: toggle({ action: 'menu-bar-toggle', checked: !(menuBar.off || []).includes('tasks'), attrs: { 'data-key': 'source', 'data-source': 'tasks', 'aria-label': tasks } }) });
 }
 
 // ---------------------------------------------------------------- Microsoft 365
@@ -235,7 +258,18 @@ function microsoftPanel(s, auth) {
     body: `<p class="ws-muted ws-hint">Connect reads only by default. Turn on an action and Microsoft asks you to approve it once. Every action is shown for review before anything is sent.</p>
       ${WRITE_CAPS.map(([cap, title, text, ico]) => settingRow({ iconName: ico, title, text, control: toggle({ action: 'graph-permission', checked: c.enabled.includes(cap), attrs: { 'data-cap': cap, 'aria-label': title, disabled: needsLogin || pending } }) })).join('')}`,
   });
-  return account + synced + permissions + advancedRegistration(s);
+  return account + synced + permissions + signatureCard(s) + advancedRegistration(s);
+}
+
+/** The signature native adds to the Outlook replies Connect sends (`mailSignature`, HTML). */
+function signatureCard(s) {
+  return card({
+    title: 'Outlook signature', iconName: 'mail',
+    body: `<form class="ws-inline-form" data-form="mail-signature">
+        ${field('Outlook signature', textArea(s.settings.mailSignature || '', { name: 'mailSignature', rows: 6, maxlength: 20000, spellcheck: 'false', placeholder: '<div>Your name</div>' }), 'Paste your Outlook signature. Graph doesn’t add it to replies sent from Connect.')}
+        ${button('Save', { type: 'submit', variant: 'primary' })}
+      </form>`,
+  });
 }
 
 function sourceRow(glyph, title, text, enabled) {
@@ -276,6 +310,24 @@ function appearancePanel(s) {
 
 // ---------------------------------------------------------------- Notifications
 
+/** When the meeting popup appears (src-tauri meeting_alert.rs `LEAD_MIN`), in minutes before. */
+export const MEETING_POPUP_LEAD = [[0, 'When it starts (default)'], [1, '1 minute before'], [2, '2 minutes before'], [5, '5 minutes before'], [10, '10 minutes before'], [15, '15 minutes before']];
+
+/** The meeting popup: on/off, when it appears and a sample. It is Connect's own window, so OS
+ *  notification permission and Focus don't decide it. */
+function meetingPopupCard(s) {
+  const on = s.settings.meetingPopup === true;
+  const lead = s.settings.meetingPopupMin ?? 0;
+  const hint = s.settings.background ? '' : `<p class="ws-muted ws-hint">Closing Connect’s window quits it. Turn on Keep running in the ${MENU_BAR} in General to get the popup with the window closed.</p>`;
+  return card({
+    title: 'Meeting popup', iconName: 'video',
+    actions: button('Preview', { action: 'meetings-settings-popup-preview', variant: 'ghost', iconName: 'eye' }),
+    body: `${settingRow({ title: 'Show a popup when a meeting starts', text: `A small window over your other apps with Join and Close, for Teams meetings you haven’t declined. It shows while Connect runs, also in the ${MENU_BAR} with its window closed.`, control: toggle({ action: 'setting-toggle', checked: on, attrs: { 'data-key': 'meetingPopup', 'aria-label': 'Show a popup when a meeting starts' } }) })}
+      ${settingRow({ title: 'Show it', text: 'How long before the meeting starts.', control: select(MEETING_POPUP_LEAD, lead, { 'data-action': 'meetings-settings-popup-lead', 'aria-label': 'When the meeting popup appears', disabled: !on }) })}
+      ${hint}`,
+  });
+}
+
 function notificationsPanel(s) {
   const permission = { granted: ['Allowed', 'success'], os_managed: [`Managed by ${OS_NAME}`, 'success'], denied: ['Blocked', 'error'], not_requested: ['Not requested', 'neutral'] }[s.settings.notificationPermission] || ['Unknown', 'neutral'];
   return card({
@@ -291,7 +343,7 @@ function notificationsPanel(s) {
         ${button('Save', { type: 'submit' })}
       </form>
       <p class="ws-muted ws-hint">Critical alerts can bypass Connect’s quiet hours, never ${OS_NAME} Focus.</p>`,
-  });
+  }) + meetingPopupCard(s);
 }
 
 // ---------------------------------------------------------------- Rules & schedules

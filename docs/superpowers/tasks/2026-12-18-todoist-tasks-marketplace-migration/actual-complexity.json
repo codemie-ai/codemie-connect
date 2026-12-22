@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-12-18T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 20,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 5,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches four plugin components: market (new migrate_codemie, refresh_with split so record_fetch can be shared), manager (new startup migration step, plus the retire-and-replace sequence moved here as the shared run_replacing), commands (plugins_request now calls run_replacing, and update_offered is pulled out so the manager can reuse it) and the testkit upstream fixture. The change crosses the command and service layers, and a shared utility was refactored along the way." },
+    { "dimension": "technical_risk", "reason": "The update steps copy existing patterns (refresh_with, install::update_with, the script-pause guard), which put the base score at M. The red flags lift it: this is an unattended network fetch at startup, the one exception to fetching only when the user asks; it rewrites installed plugin records in the registry; and it has to order script pauses against the reload. A security-flagged review forced a spec rewrite to pin a migration tag, run updates once and match the source by place. I did not apply a separate security bump, because the git protocol allowlist and size limits are reused unchanged." },
+    { "dimension": "file_change_estimate", "reason": "5 files were modified in one directory (src-tauri/src/plugins) with no new files, which is M on diffstat alone. The data-migration red flag lifts it to L. About 800 changed lines, most of them in-module tests (roughly 240 in manager, 230 in market)." },
+    { "dimension": "affected_layers", "reason": "Four layers: API (the Tauri plugins_request command), Service (PluginManager, market), Persistence (registry records rewritten: marketplace source, commit and declared name, plus each installed plugin's source) and External (git fetch from GitHub at a pinned tag). It is a data migration with no schema change." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: requires data migration (installed plugin and marketplace registry records rewritten to the new address)",
+    "File Change Estimate bumped from M to L: requires data migration"
+  ],
+  "split_recommendation": null
+}

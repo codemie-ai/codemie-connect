@@ -155,6 +155,22 @@ fn ensure_root(root: &Path, root_is_default: bool) -> Result<()> {
     Err(unwritable(root))
 }
 
+/// Makes a new folder `root/name` (or `name-2`, …) for a meeting that has none yet, with its
+/// `meeting.json`, so a later save from Teams writes into it.
+pub(crate) fn make_meeting_folder(
+    root: &Path,
+    root_is_default: bool,
+    name: &str,
+    meeting_json: &str,
+) -> Result<PathBuf> {
+    ensure_root(root, root_is_default)?;
+    let dir = unique_dir(root, name);
+    fs::create_dir(&dir)
+        .and_then(|_| write_file(&dir.join("meeting.json"), meeting_json.as_bytes()))
+        .map_err(|_| unwritable(root))?;
+    Ok(dir)
+}
+
 /// Writes a meeting's transcript files into `root/name`. A folder of that name (or `name-2`, …)
 /// whose `meeting.json` names the same event is the meeting's own and is written into, so saving
 /// again never makes `-2`; other files in it are left alone. Otherwise the files go into
@@ -226,8 +242,8 @@ mod tests {
     #[test]
     fn folder_names_keep_unicode_and_never_collide() {
         assert_eq!(
-            slug("Philips CodeMie conversations syncup"),
-            "philips-codemie-conversations-syncup"
+            slug("Parnell CodeMie conversations syncup"),
+            "parnell-codemie-conversations-syncup"
         );
         assert_eq!(slug("Планування / Q1 🚀"), "планування-q1");
         assert_eq!(slug("🚀 / !!"), "meeting");
@@ -241,8 +257,8 @@ mod tests {
             .and_hms_opt(16, 4, 26)
             .unwrap();
         assert_eq!(
-            folder_name(t, "Philips CodeMie conversations syncup", "echo"),
-            "2026-11-04_160426-philips-codemie-conversations-syncup"
+            folder_name(t, "Parnell CodeMie conversations syncup", "echo"),
+            "2026-11-04_160426-parnell-codemie-conversations-syncup"
         );
         assert_eq!(
             folder_name(t, "Daily stand-up", "date-title"),

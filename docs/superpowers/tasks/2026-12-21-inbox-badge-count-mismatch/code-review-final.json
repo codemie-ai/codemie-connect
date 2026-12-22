@@ -1,0 +1,833 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved 8/8 blocking; CR-019/020/021 accepted on fixer's log (user)"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose option C: 8 blocking + CR-019/020/021 fix-now; rest fix-later/accept"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved 8/8 blocking; CR-019/020/021 accepted on fixer's log (user)"
+    }
+  ],
+  "reviewed_head": "7479ff093e405e7280c9a75e8d3b6d9163846426",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the 8 blocking findings from code-review.final: all 8 resolved on current source (CR-005 per the recorded user decision A: x and y share Show archived / Include snoozed visibility). Confidence is medium because CR-002's proof is the new browser checks in workspace-e2e.mjs rather than a change at its declared path ui/workspace/app.js, and no mapped command evidence for the new tests was supplied; the 13 advisory findings were not regraded (no fix_set_ids).",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 7,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/test/browser/workspace-e2e.mjs",
+      "line": 382,
+      "title": "Browser fake keeps the removed Critical skip",
+      "problem": "The browser run's fake native still applies the rule this change removed: inbox_bulk_decision pushes review_required for a Critical archive (line 390) and leaves critical siblings open (line 397), and inbox_decision archive never sets acknowledgedAt. The native contract fixture inbox-bulk-decision.json was updated to skipped: [], but the fake was not, and the only Mark all browser check runs on FYI.",
+      "impact": "Browser checks exercise the window against the old contract: Mark all as done on Critical would report 'Nothing to mark done.' and a Critical row Done would leave the badge unchanged. The new Critical Done path has no end-to-end coverage, and any future check would verify the old behaviour.",
+      "recommendation": "Update the inbox_decision and inbox_bulk_decision fakes to match native (archive Critical, include critical siblings, set acknowledgedAt on archiving a critical message) and add a browser check that runs Mark all as done on Critical and a row's .ws-inbox-done, asserting rows leave, the Critical tab and sidebar badge drop, and Undo brings them back.",
+      "status": "resolved",
+      "check_notes": "workspace-e2e.mjs fake: inbox_bulk_decision no longer skips Critical, siblings included, ackDone sets acknowledgedAt; new browser check runs row Done, reader Done and Mark all on Critical with Undo.",
+      "fix": {
+        "change": "Browser fake archives Critical in inbox_decision and inbox_bulk_decision (no review_required skip, critical siblings included) and sets acknowledgedAt on archive, as native",
+        "test": "workspace-e2e.mjs: Done on a Critical row, reader Done and Mark all on Critical drop the badge, Undo brings them back seen"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/workspace/app.js",
+      "line": 2548,
+      "title": "New Done and tray-open wiring is untested end to end",
+      "problem": "Row markup, markDone and applyOpenTarget have unit tests with injected stubs, but nothing runs app.js's 'message-done' case (2548), the reader Done path through markDone (2566), or openNotification's applyOpenTarget call (3343); no browser check clicks .ws-inbox-done or reader Done or emits a tray open payload.",
+      "impact": "If the dispatch case is dropped or mistyped, reader Done reverts to an archive with no Undo, or applyOpenTarget moves behind an earlier return, the row Done does nothing or tray rows open the wrong page while every test still passes.",
+      "recommendation": "Add a browser check (workspace-e2e.mjs) that clicks .ws-inbox-done on a row and asserts the row leaves, is not selected and an Undo toast appears; clicks reader Done and asserts the Undo toast; and emits workspace:notification-open with {route:'inbox',lane:'critical'} and {route:'tasks',due:'today'} and asserts the selected lane tab or the Due select value.",
+      "status": "resolved",
+      "check_notes": "Fix lives in workspace-e2e.mjs (in changed_files; app.js unchanged): new checks click .ws-inbox-done, reader Done with Undo toast, and emit notification-open for inbox/critical and tasks/today.",
+      "fix": {
+        "change": "New browser checks: row .ws-inbox-done, reader Done and Mark all on Critical with Undo and badge drop; tray payloads {route:inbox,lane:critical} and {route:tasks,due:today} via workspace:notification-open",
+        "test": "workspace-e2e.mjs: the Critical Done check and 'menu bar rows open their Inbox lane or Tasks due today, filters cleared'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/workspace/boot.js",
+      "line": 16,
+      "title": "Tray Inbox rows keep the current Inbox filters",
+      "problem": "applyOpenTarget sets only lane and selectedMessage for {route:'inbox'}; it leaves channel, search, showArchived and showSnoozed as they were, unlike the itemId path in openNotification (app.js:3330), which resets them.",
+      "impact": "Clicking 'Critical 93' in the menu bar while an Outlook filter, a search or Show archived is on opens a filtered or archived list reading 'x of y', not the set the tray counted: the mismatch this story exists to remove (AC19).",
+      "recommendation": "In applyOpenTarget's inbox branch also reset channel to 'all', search to '', showArchived and showSnoozed to false (as the itemId path in openNotification does), and add a case to the applyOpenTarget test.",
+      "status": "resolved",
+      "check_notes": "boot.js applyOpenTarget inbox branch now sets channel 'all', search '', showArchived/showSnoozed false; covered in the applyOpenTarget unit test and a browser check.",
+      "fix": {
+        "change": "applyOpenTarget inbox branch with a lane also resets channel, search, showArchived and showSnoozed",
+        "test": "workspace.test.mjs: a tray row opens its Inbox lane or the Tasks Due filter"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/workspace/boot.js",
+      "line": 20,
+      "title": "Tray Tasks row keeps other Tasks filters",
+      "problem": "For {route:'tasks', due:'today'} applyOpenTarget sets only state.tasks.filters.due; other Tasks filters (person, meeting, search) and the Archive view stay as they were. Same root cause as CR-003.",
+      "impact": "The Tasks list opened from the 'Tasks due' tray row can show fewer tasks than the tray counted, or the Archive instead of the board. Reachability of the other filters was read from the lens trace, not confirmed in view-tasks.js.",
+      "recommendation": "In applyOpenTarget's tasks branch leave the Archive view and reset the other Tasks filters to their defaults before setting due to 'today', so the list matches the menu bar's count; cover it in the applyOpenTarget test.",
+      "status": "resolved",
+      "check_notes": "boot.js tasks branch sets archive false and filters {...DEFAULT_FILTERS, due:'today'} (tasks-model.js:11); unit test asserts the reset filters and archive false.",
+      "fix": {
+        "change": "applyOpenTarget tasks due:today leaves the Archive and resets Tasks filters to DEFAULT_FILTERS with due today",
+        "test": "workspace.test.mjs: a tray row opens its Inbox lane or the Tasks Due filter"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "ui/workspace/view-inbox.js",
+      "line": 204,
+      "title": "Counted tabs read \"x of y\" with x above y",
+      "problem": "countedBadges computes x from filteredMessages (which adds snoozed rows under Include snoozed, archived under Show archived, and waiting rows) and y from attentionSplit's default visibleMessages, so the two use different visibility rules; with Include snoozed the Needs reply tab reads '5 of 4', and workspace.test.mjs pins ['1 of 1', '5 of 4'] as expected. AC4 requires 'x of y' as filtered of total.",
+      "impact": "A counted tab can show a filtered count larger than its total, contradicting the legend and story AC4 (partial on a required criterion); the oddity is locked in by a test rather than caught.",
+      "recommendation": "Product owner decides what y counts under Include snoozed / Show archived (same visibility rules as x, or x restricted to what the badge counts); then make countedBadges compute x and y under one rule, assert x <= y in the 'x of y' test (replace the pinned '5 of 4'), or document the exception in the legend.",
+      "status": "decided",
+      "check_notes": "Decision (A) recorded in fix_evidence with rationale; countedBadges y now uses filteredMessages with channel all and no search; test pins '5 of 5' and asserts x <= y.",
+      "fix": {
+        "change": "countedBadges computes y under the same visibility as x (Include snoozed / Show archived count on both sides); only channel and search narrow x, so x <= y",
+        "test": "workspace.test.mjs: under a filter the counted tabs read \"x of y\", filtered of unfiltered ('5 of 5' and x <= y for every filter)"
+      },
+      "decision": {
+        "outcome": "(A) Count x and y with the same visibility rules: under Show archived or Include snoozed, y includes those rows too, so x is never above y; only the channel filter and search narrow x.",
+        "rationale": "User decision recorded at the review gate. Implemented in countedBadges (y = attentionSplit over filteredMessages with channel 'all' and no search); workspace.test.mjs 'under a filter the counted tabs read \"x of y\"' now pins '5 of 5' under Include snoozed and asserts x <= y for every filter combination."
+      },
+      "disposition": {
+        "rationale": "user decision: y uses the same Show archived / Include snoozed toggles as x; only channel filter and search narrow x",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/workspace/view-inbox.js",
+      "line": 212,
+      "title": "Seen Critical rows carry no seen mark",
+      "problem": "AC8 requires an opened Critical item to stay listed 'marked as seen'. The count drops (unseen-only) and the legend says seen items stay listed, but listRow renders no flag, class or styling for an acknowledged Critical message (no acknowledgedAt check in view-inbox.js).",
+      "impact": "The user cannot tell which listed Critical items are counted, so the Critical tab still reads as a mismatch against its rows; AC8 is partial on a required criterion.",
+      "recommendation": "In listRow mark an acknowledged Critical message (acknowledgedAt set) as seen, e.g. a 'Seen' flag or class, and add a workspace.test.mjs assertion that a seen Critical row is listed with the mark and is not counted.",
+      "status": "resolved",
+      "check_notes": "view-inbox.js listRow marks acknowledged Critical rows with ws-seen and a Seen flag (icon eye exists); new unit test asserts mark and that it is not counted.",
+      "fix": {
+        "change": "listRow marks an acknowledged Critical message with a Seen flag and ws-seen class",
+        "test": "workspace.test.mjs: a seen Critical row stays listed with a Seen mark and is not counted"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/workspace/view-inbox.js",
+      "line": 231,
+      "title": "Done shows on already-archived rows",
+      "problem": "listRow draws the Done button on every row with no lifecycle check, so with Show archived on, archived rows get 'Mark done' while the reader offers Restore. message-done (app.js:2548) calls markDone unconditionally, unlike message-archive (app.js:2566), which branches on lifecycle.",
+      "impact": "Pressing Done on an archived row writes a no-op archive and toasts 'Marked done.' with an Undo; that Undo restores a thread the user archived earlier and brings it back into its lanes.",
+      "recommendation": "Render the row Done button only when d.lifecycle !== 'archived' (archived rows in Show archived keep Restore via the reader), and add a test that an archived row has no message-done button.",
+      "status": "resolved",
+      "check_notes": "view-inbox.js listRow omits the Done button when lifecycle is archived; unit test asserts no message-done on r-archived under Show archived.",
+      "fix": {
+        "change": "Row Done button rendered only when the message is not archived",
+        "test": "workspace.test.mjs: every message row has a Done button beside its row, Decisions cards none"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/workspace/view-today.js",
+      "line": 361,
+      "title": "Today stat label omits Critical and needs reply",
+      "problem": "AC7 and the spec say the Today card and the stat are both titled 'Needs you' and described as 'Critical and needs reply'. The card has the subtitle (line 463), but the glance stat renders only 'Needs you' with no wording naming Critical and Needs reply.",
+      "impact": "The stat that reads the same number as the badge still does not say what it counts; AC7 is partial on a required criterion.",
+      "recommendation": "Give the Today 'reply' stat the same 'Critical and needs reply' wording the card has (subtitle or title attribute per the spec), and assert it in the Today test.",
+      "status": "resolved",
+      "check_notes": "view-today.js reply stat now carries title 'Critical and needs reply' (stat() renders attrs); Today test asserts it.",
+      "fix": {
+        "change": "Today 'Needs you' stat carries title 'Critical and needs reply'",
+        "test": "workspace.test.mjs: Today titles the attention card and stat \"Needs you\"..."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/menu_bar.rs",
+      "line": 262,
+      "title": "Empty-string due counted natively only",
+      "problem": "due_today_or_overdue counts any string due that sorts <= today, so '' (or a non-ISO value) is counted, while tasks-model.js isDueTodayOrOverdue requires DATE.test(due). The shared fixture has no empty or malformed due.",
+      "impact": "Narrow trigger: only a task stored with due '' or a non-date string; then the tray 'Tasks due' count exceeds the Due today filter. Reachability unconfirmed: task_provider.rs maps an empty due away and normalises timestamps.",
+      "recommendation": "Require a YYYY-MM-DD due in due_today_or_overdue (length 10, '-' at index 4) and add an empty/malformed due row to tasks-due-today.json.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/menu_bar.rs",
+      "line": 271,
+      "title": "Tray thread takes the repository lock every second",
+      "problem": "count_rows reads settings through self.repo() on every one-second tick of follow_recording_in_tray, so the tray thread now waits on the repository mutex.",
+      "impact": "Trigger: a long sync or write holding the repository lock; the recorder's icon, tooltip and Stop row then lag until the lock frees. No data effect.",
+      "recommendation": "Read the menu bar settings from a copy updated on settings change (or held with the menu_bar sources) instead of self.repo() per tick.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/mod.rs",
+      "line": 2438,
+      "title": "acknowledgedBy \"done\" is never cleared",
+      "problem": "put_records_acknowledging sets acknowledgedBy 'done', and acknowledge_incident (acknowledgement by opening) sets acknowledgedAt but never clears acknowledgedBy, so an incident Done-acked, undone and then opened keeps the 0 s guard.",
+      "impact": "Narrow sequence: Done, Undo, open the message, then a follow-up critical message within 15 minutes raises a new alert where the 900 s guard would have held it.",
+      "recommendation": "In acknowledge_incident set incident.data[\"acknowledgedBy\"] to null (or 'seen') so the 15-minute guard applies to acknowledgement by opening.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/mod.rs",
+      "line": 2839,
+      "title": "Critical done before its incident exists can alert",
+      "problem": "refresh_incidents' candidates filter does not exclude archived messages, and archive_incidents only acknowledges incidents that already exist; a Critical message marked done before refresh_incidents created its incident gets a fresh incident and queued alerts.",
+      "impact": "Narrow race between sync showing the message and incident refresh; then a conversation the user marked done raises an alert. Reachability unconfirmed: whether job delivery later checks lifecycle was not read.",
+      "recommendation": "Skip candidates whose lifecycle is 'archived' in refresh_incidents, or create the incident acknowledged when its message is already archived.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/mod.rs",
+      "line": 2858,
+      "title": "Late-synced critical message after Done raises no alert",
+      "problem": "The new-episode check compares the message's source 'at' with the local acknowledgedAt set at Done; a critical message stamped before Done but delivered by sync after it (or a skewed clock) stays inside the closed episode.",
+      "impact": "Narrow trigger: sync latency spanning the Done click; the new message shows in the Inbox as unseen Critical but no alert or reminder fires (AC18's 'later message raises a new alert').",
+      "recommendation": "Compare against the incident's sourceAt / sourceRevision (a message not part of the acknowledged set starts a new episode) rather than local ack time alone, and add a test with at < ack arriving after Done.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/mod.rs",
+      "line": 3536,
+      "title": "Count read error skips the recorder redraw",
+      "problem": "In follow_recording_in_tray a failing count_rows() runs continue, which also skips updating the recorder's icon, tooltip and menu, and logs a warning every second.",
+      "impact": "Narrow trigger: repo() fails only on a poisoned repository mutex or unreadable settings; then the red dot and Stop recording row go stale while a recording runs.",
+      "recommendation": "Fall back to unknown counts (settings default, split None, tasks Unknown) on error and still redraw the recorder state; log the warning once per change.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/repository.rs",
+      "line": 1691,
+      "title": "Done acknowledges shared incidents for all workspaces",
+      "problem": "Incidents are connection-wide (workspace_id ''), so Done in one workspace acknowledges the incident and cancels its queued reminders for every workspace sharing the connection, while the decision record only archives the message in the current one.",
+      "impact": "With two workspaces selecting the same source, Done in one silences the other's alerts. Acknowledgement by opening is already connection-wide, so this may be intended.",
+      "recommendation": "Question for the product owner: should Done in one workspace silence the alert everywhere (as opening does), or only when no other workspace still lists the message open?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/inbox-done.js",
+      "line": 10,
+      "title": "Single-row Done offers Undo without a change",
+      "problem": "The single-id path ignores the inbox_decision response and always toasts 'Marked done.' with an Undo; the bulk path checks r.changed.length. Same root cause as CR-007.",
+      "impact": "Trigger: Done on a row that was already archived (Show archived view, or a race); the Undo then restores a thread the user had archived. Workaround: Done again.",
+      "recommendation": "Skip the Undo (or toast 'Already done.') when the message is already archived, e.g. by routing the single id through inbox_bulk_decision and checking changed.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/inbox-done.js",
+      "line": 10,
+      "title": "Undo restores messages archived before this Done",
+      "problem": "markDone's comment says Undo restores only what this call changed, but the single-id Undo sends inbox_decision restore, and native thread_lifecycle (mod.rs:3651) reopens every archived sibling of the thread; the bulk Undo runs thread_lifecycle per id too.",
+      "impact": "Trigger: a thread done earlier gains a new message, the user marks it done and presses Undo; the old messages return to their lanes as well. Workaround: Done again; seen Critical stays acknowledged.",
+      "recommendation": "Make Undo restore exactly the ids the archive changed (return changed ids from inbox_decision, restore them without thread expansion), or correct the comment if whole-thread restore is intended.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "ui/workspace/view-inbox.js",
+      "line": 152,
+      "title": "Needs reply tab and bulk count can differ",
+      "problem": "The Needs reply tab now shows the attention split (conversations already under Critical leave it), while the bulk bar's 'N conversations' and empty-tab hiding use rows; the updated test asserts tab '1 of 4' beside bulk '1 conversation'.",
+      "impact": "Two numbers on one tab can disagree, the kind of mismatch the story set out to remove; it may be the intended consequence of 'counts once, under Critical'.",
+      "recommendation": "Question for the product owner: is it intended that the Needs reply tab badge and the bulk bar's conversation count differ when a conversation is also under Critical?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-inbox.js",
+      "line": 231,
+      "title": "Row wrapper breaks listbox semantics",
+      "problem": "Each role=option row is now wrapped in div.ws-inbox-row-wrap with a sibling non-option Done button inside the role=listbox container, and the button adds a tab stop per row while invisible (opacity 0) until hover or focus.",
+      "impact": "Screen readers see non-option children in the listbox and keyboard users tab through an extra hidden button per row; arrow navigation (app.js:3276 queries .ws-inbox-row) still works.",
+      "recommendation": "Give the wrapper role=presentation or move Done out of the listbox's owned children, and consider tabindex=-1 with a keyboard shortcut to keep one tab stop per row.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "fixed per fixer's log, not re-verified by check round; Stage 7 gates cover it — user",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-today.js",
+      "line": 456,
+      "title": "Today card copy still says replies only",
+      "problem": "The Needs you card's disconnected empty state says 'Replies you owe, in one list' and the caught-up text says 'Nothing in Outlook or Teams is waiting for your reply' (line 463), though the card now counts Critical too.",
+      "impact": "Copy misdescribes what the card counts in its empty states; no behaviour effect.",
+      "recommendation": "Reword the empty and caught-up texts to cover Critical and needs reply (e.g. 'Nothing critical or waiting for your reply').",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "fixed per fixer's log, not re-verified by check round; Stage 7 gates cover it — user",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/workspace.css",
+      "line": 1063,
+      "title": "Done button overlaps row content on hover",
+      "problem": "The Done button is absolutely positioned at right:8px; bottom:8px over the row, and the row gets no extra right padding (the mockup reserved padding-right:84px).",
+      "impact": "On hover or focus the button can cover the end of the preview or flags text; cosmetic, no data effect.",
+      "recommendation": "Reserve room on .ws-inbox-row-wrap .ws-inbox-row (padding-right per the mockup) so the button never covers text.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "fixed per fixer's log, not re-verified by check round; Stage 7 gates cover it — user",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: sidebar Inbox badge 94 with tooltip \"93 critical + 1 needs reply\"",
+      "status": "pass",
+      "notes": "shell.js countTitle from attentionSplit; shell-nav.test.mjs"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: Critical and Needs reply tabs carry a counted mark and legend; other tabs none",
+      "status": "pass",
+      "notes": "view-inbox.js COUNTED + legend; workspace.test.mjs"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: with All and no search the badge equals Critical + Needs reply tabs, overlap once",
+      "status": "pass",
+      "notes": "countedBadges uses attentionSplit; overlap case in attention-parity.json"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: under a filter each counted tab shows \"x of y\" (filtered of total)",
+      "status": "partial",
+      "notes": "Include snoozed yields x > y (\"5 of 4\"), pinned in workspace.test.mjs"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: menu bar shows Inbox and tasks apart; Inbox part equals sidebar badge",
+      "status": "pass",
+      "notes": "menu_bar.rs display(); parity fixture"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: tasks source off shows only the Inbox number",
+      "status": "pass",
+      "notes": "menu_bar.rs tasks_off_shows_the_inbox_alone"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: Today card and stat labels describe Critical and Needs reply together; click routing",
+      "status": "partial",
+      "notes": "card has subtitle; stat (view-today.js:361) says only 'Needs you'"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: opened Critical item stays listed marked as seen; counts drop together",
+      "status": "partial",
+      "notes": "unseen-only count and legend present; listRow adds no seen marker"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: every list row in every lane has Done; thread leaves, Undo offered",
+      "status": "pass",
+      "notes": "listRow ws-inbox-done; markDone with Undo"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: row Done does not open, select or acknowledge another row",
+      "status": "pass",
+      "notes": "sibling button; native ack limited to the thread"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11: Mark all as done on Critical marks the filtered tab, Undo offered",
+      "status": "pass",
+      "notes": "MARK_ALL_LANES includes critical; native skip removed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12: Undo returns items; Critical return seen and uncounted",
+      "status": "pass",
+      "notes": "restore leaves incident acknowledged"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC13: Mark all on Critical under Outlook filter leaves Teams Critical untouched",
+      "status": "pass",
+      "notes": "markAllIds follows channel filter; test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC14: done item stays done; a new message in the thread is triaged as new",
+      "status": "pass",
+      "notes": "a_done_thread_stays_done_until_a_message_arrives_in_it"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC15: above 99 the menu bar reads \"99+\" with exact split in tooltip",
+      "status": "pass",
+      "notes": "menu_bar.rs test above_99_..."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC16: an empty lane offers no Mark all as done",
+      "status": "pass",
+      "notes": "bulkBar by rows; test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC17: Inbox 0 with tasks due or Inbox off: tasks named as tasks, never 'need you'",
+      "status": "pass",
+      "notes": "menu_bar.rs tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC18: Done acknowledges the alert, cancels reminders; a later critical message alerts anew",
+      "status": "pass",
+      "notes": "put_records_acknowledging; guard 0 for acknowledgedBy=done; tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC19: menu rows open Connect on their target; header opens Critical when unseen else Needs reply",
+      "status": "pass",
+      "notes": "tray_menu_event + applyOpenTarget; tests (filters not reset: CR-003/CR-004)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG1/NG2: Critical classification and counted lanes unchanged",
+      "status": "pass",
+      "notes": "no classification change"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG3/NG4: Decisions Approve/Skip, bell, swipe, shortcuts untouched",
+      "status": "pass",
+      "notes": "no Done on Decisions cards"
+    },
+    {
+      "kind": "spec",
+      "item": "attentionSplit returns {critical, reply, total}; badge, Today, status-smoke use it; native returns same split",
+      "status": "pass",
+      "notes": "selectors.js; inbox.rs Attention"
+    },
+    {
+      "kind": "spec",
+      "item": "Today card and stat titled 'Needs you', subtitled 'Critical and needs reply'",
+      "status": "partial",
+      "notes": "stat has no subtitle (view-today.js:361)"
+    },
+    {
+      "kind": "spec",
+      "item": "Menu bar title and tooltip format, 99+, zero/off parts left out",
+      "status": "pass",
+      "notes": "menu_bar.rs display()"
+    },
+    {
+      "kind": "spec",
+      "item": "Workspace composes the whole tray menu; recording::tray returns only its rows",
+      "status": "pass",
+      "notes": "menu_bar.rs tray_menu; recorder_rows"
+    },
+    {
+      "kind": "spec",
+      "item": "One redraw writer; counts read from the menu_bar mutex alone, never under repo()",
+      "status": "pass",
+      "notes": "count_rows releases repo before menu_bar lock"
+    },
+    {
+      "kind": "spec",
+      "item": "inbox:/tasks: clicks handled in tray_menu_event; show_main then emit open payload",
+      "status": "pass",
+      "notes": "mod.rs tray_menu_event"
+    },
+    {
+      "kind": "spec",
+      "item": "Row Done is a sibling of select, archives the thread, Undo; reader Done same Undo",
+      "status": "pass",
+      "notes": "ws-inbox-row-wrap; message-archive -> markDone"
+    },
+    {
+      "kind": "spec",
+      "item": "critical joins MARK_ALL_LANES; native bulk drops review_required skip and keep_critical",
+      "status": "pass",
+      "notes": "view-inbox.js; mod.rs thread_lifecycle"
+    },
+    {
+      "kind": "spec",
+      "item": "Row, reader and bulk archive acknowledge Critical incidents and cancel jobs in one transaction",
+      "status": "pass",
+      "notes": "repository.rs put_records_acknowledging"
+    },
+    {
+      "kind": "spec",
+      "item": "Ack by archive does not hold back a newer episode; 900 s guard only for ack by opening",
+      "status": "pass",
+      "notes": "mod.rs guard"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9 scope: Done on message rows in all message lanes; Decisions keep Approve/Skip",
+      "status": "pass",
+      "notes": "workspace.test.mjs"
+    },
+    {
+      "kind": "spec",
+      "item": "S1: JS and native return the same split for every attention-parity.json case",
+      "status": "pending-stage-7",
+      "notes": "proven only by running both suites"
+    },
+    {
+      "kind": "spec",
+      "item": "S2: menu_bar.rs tests for title, tooltip and menu rows; click ids map to payloads",
+      "status": "pass",
+      "notes": "menu_bar.rs tests"
+    },
+    {
+      "kind": "spec",
+      "item": "S3: native tests for bulk ack, Done on Needs reply acking thread's Critical, new episode after Done",
+      "status": "pass",
+      "notes": "mod.rs tests"
+    },
+    {
+      "kind": "spec",
+      "item": "S4: paired tests pin due on or before today and open on one fixture",
+      "status": "pass",
+      "notes": "tasks-due-today.json"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no segmented Due control; Due select gains one option",
+      "status": "pass",
+      "notes": "view-tasks.js"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no Done or Mark all as done on Decisions approval cards",
+      "status": "pass",
+      "notes": "MARK_ALL_LANES excludes decisions"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 9 subjects in 4831447d..HEAD follow git-workflow.md Commit Message Format R1: Conventional Commit types feat/docs from type-enum, optional scopes (inbox, menu-bar), every subject under 100 characters; R2 Jira key is required only on the PR title, not branch commits"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "no .ai-run/guides/standards/code-quality.md in the repo and no ref passed; absent standard, not adjudicated"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in the repo and no ref passed; absent standard. Concrete-issue scan of added src-tauri and ui/workspace lines found no defect: the new jobs UPDATE in workspace/mod.rs binds connectionId and incidents as params (?1, ?2 via json_each), the new log::warn in the tray logs only an error message, no new tauri::command was added, and new Inbox/Tasks/Today template interpolations use constants, numeric counts or e()-escaped labels"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; three story criteria are partial (AC4 x-of-y exceeds the total under Include snoozed, AC7 Today stat wording, AC8 no seen mark), and AC4 is a decision_needed item on what y counts, so confidence is low. 21 findings: 8 blocking (3 critical, 5 major incl. Done on archived rows, tray rows keeping filters, a stale browser fake and untested window wiring) and 13 advisory; 0 deferred; 10 dismissed (listed in code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": [
+      "public-api"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Inbox decision handlers and critical incident acknowledgement",
+        "level": "critical",
+        "why": "Native drops the critical review_required refusal in bulk archive and acknowledges Critical incidents on archive, cancelling their queued notification jobs: a refusal removed on the window-to-native boundary and the path that silences Critical alerts.",
+        "files": 1
+      },
+      {
+        "name": "Tray menu rows and their click routing",
+        "level": "medium",
+        "why": "The tray menu gains Inbox, Critical, Needs reply and Tasks rows with counts, and a click opens Connect on that target.",
+        "files": 1
+      },
+      {
+        "name": "Menu bar counter",
+        "level": "medium",
+        "why": "The Inbox source reports the split; the title shows the Inbox and tasks apart and the tooltip names the parts.",
+        "files": 1
+      },
+      {
+        "name": "Native attention count",
+        "level": "medium",
+        "why": "The same counting rule returns critical and reply apart, kept equal to the window by the parity fixture.",
+        "files": 2
+      },
+      {
+        "name": "Window attention selector",
+        "level": "medium",
+        "why": "The attention selector exposes the split, collapsed per chat as today.",
+        "files": 2
+      },
+      {
+        "name": "Inbox view: counted tabs, legend, x of y, row Done, Mark all as done on Critical",
+        "level": "medium",
+        "why": "Counted-tab marks and legend, x of y under filters, a Done button on every message row, and Mark all as done on Critical.",
+        "files": 1
+      },
+      {
+        "name": "Sidebar badge tooltip",
+        "level": "minor",
+        "why": "The badge keeps its number and gains the tooltip N critical + M needs reply.",
+        "files": 1
+      },
+      {
+        "name": "Today attention card and stat",
+        "level": "medium",
+        "why": "Labelled Needs you, and the click leads to Critical when it has unseen items, otherwise Needs reply.",
+        "files": 1
+      },
+      {
+        "name": "Window controller: Done actions, Undo, tray-to-window open",
+        "level": "medium",
+        "why": "Row and reader Done with Undo, bulk Done on Critical, and opening the target tab when a tray row is clicked.",
+        "files": 1
+      },
+      {
+        "name": "Tasks Due filter",
+        "level": "medium",
+        "why": "The existing Due select gains a Due today or overdue option, the target of the tray Tasks row.",
+        "files": 2
+      }
+    ],
+    "critical_hits": [
+      "Inbox decision handlers and critical incident acknowledgement"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "docs/stories/2026-12-21-inbox-badge-count-mismatch/complexity-assessment.json",
+      "docs/stories/2026-12-21-inbox-badge-count-mismatch/decisions.jsonl",
+      "docs/stories/2026-12-21-inbox-badge-count-mismatch/mockup-options.html",
+      "docs/stories/2026-12-21-inbox-badge-count-mismatch/mockup.html",
+      "docs/stories/2026-12-21-inbox-badge-count-mismatch/story.md",
+      "docs/stories/2026-12-21-inbox-badge-count-mismatch/technical-analysis.md",
+      "src-tauri/src/workspace/actions.rs",
+      "src-tauri/src/workspace/repository.rs",
+      "ui/test/attention-parity.test.mjs",
+      "ui/test/browser/workspace-e2e.mjs",
+      "ui/test/fixtures/contract/inbox-bulk-decision.json",
+      "ui/test/fixtures/tasks-due-today.json",
+      "ui/test/shell-nav.test.mjs",
+      "ui/test/tasks-model.test.mjs",
+      "ui/test/today-controller.test.mjs",
+      "ui/test/workspace.test.mjs",
+      "ui/workspace/boot.js",
+      "ui/workspace/inbox-done.js",
+      "ui/workspace/workspace.css"
+    ],
+    "outside_plan": [
+      "docs/stories/2026-12-21-inbox-badge-count-mismatch/complexity-assessment.json",
+      "docs/stories/2026-12-21-inbox-badge-count-mismatch/decisions.jsonl",
+      "docs/stories/2026-12-21-inbox-badge-count-mismatch/mockup-options.html",
+      "docs/stories/2026-12-21-inbox-badge-count-mismatch/mockup.html",
+      "docs/stories/2026-12-21-inbox-badge-count-mismatch/story.md",
+      "docs/stories/2026-12-21-inbox-badge-count-mismatch/technical-analysis.md",
+      "src-tauri/src/workspace/actions.rs",
+      "ui/test/browser/workspace-e2e.mjs",
+      "ui/test/fixtures/contract/inbox-bulk-decision.json",
+      "ui/test/today-controller.test.mjs",
+      "ui/workspace/boot.js"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Inbox decision handlers and critical incident acknowledgement touched"
+  }
+}

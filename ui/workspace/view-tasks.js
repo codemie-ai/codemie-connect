@@ -9,7 +9,7 @@ import { avatar, badge, button, emptyState } from './ui.js';
 import { addDaysToKey, agoLabel, dayKey, formatDate, formatDateTime, formatTime } from './format.js';
 import {
   COLUMNS, DEFAULT_FILTERS, archiveGroups, archivedTasks, columnName, doneAt, dueInfo, filterTasks, isArchived, isMine, laneCounts, meOf, meetingOf, newTasksView,
-  ownerOf, peopleFor, quickDates, quoteTime, sortTasks, splitDone, taskStatus, tasksOf,
+  ownerOf, peopleFor, quickDates, quoteTime, providerInUse, sortTasks, splitDone, taskStatus, tasksOf,
 } from './tasks-model.js';
 
 const TONES = { review: 'purple', todo: 'muted', doing: 'blue', waiting: 'amber', done: 'green' };
@@ -34,7 +34,7 @@ function pageOf(s, ctx) {
   };
   const list = filterTasks(all, v.filters, me, now, { zone, meetingTitle: id => meeting(id)?.title || '' })
     .sort((a, b) => sortTasks(a, b, now, zone));
-  return { s, v, now, zone, me, all, list, meeting, doneDays: s.settings.meetings?.doneDays ?? 14, archived: archivedTasks(s, now) };
+  return { s, v, provider: providerInUse(s), now, zone, me, all, list, meeting, doneDays: s.settings.meetings?.doneDays ?? 14, archived: archivedTasks(s, now) };
 }
 
 export function tasksPage(s, ctx = {}) {
@@ -58,7 +58,7 @@ function heading(p) {
   const views = [['board', 'Board', 'board'], ['list', 'List', 'list']];
   const archived = p.archived.length;
   return `<header class="ws-page-heading ws-tasks-heading">
-    <div><h1>Tasks</h1><p class="ws-description">What people agreed to do in your meetings, and anything you add yourself. Drag cards between columns, or use a card’s menu.</p></div>
+    <div><h1>Tasks</h1><p class="ws-description">${p.provider ? `Your open tasks from ${e(p.s.taskProvider.name || 'your task provider')}, and what Connect found in your meetings.` : 'What people agreed to do in your meetings, and anything you add yourself.'} Drag cards between columns, or use a card’s menu.</p></div>
     <div class="ws-actions">
       <div class="ws-segmented" role="tablist" aria-label="View">${views.map(([id, label, ico]) => `<button type="button" role="tab" data-action="tasks-view" data-view="${id}" aria-selected="${p.v.view === id}">${icon(ico)}${label}</button>`).join('')}</div>
       <button type="button" class="ws-btn ws-btn-secondary ws-tasks-archive-open" data-action="tasks-archive" title="Done tasks put away">${icon('archive')}<span>Archive</span>${archived ? `<span class="ws-count" aria-label="${plural(archived, 'task')}">${archived}</span>` : ''}</button>
@@ -90,7 +90,7 @@ function toolbar(p) {
     <div class="ws-tasks-filters">
       ${selectBox('data-action="tasks-filter" data-filter="person" aria-label="Person"', `${option('', 'Any person', !f.person)}${option(mineKey, 'Me', f.person && isMine({ owner: f.person }, p.me))}${persons.map(([key, name]) => option(key, name, f.person.toLowerCase() === key.toLowerCase())).join('')}`)}
       ${selectBox('data-action="tasks-filter" data-filter="meeting" aria-label="Meeting"', `${option('', 'Any meeting', !f.meeting)}${meetings.map(m => option(m.id, `${m.title}${m.start ? ` · ${formatDate(m.start, p.zone)}` : ''}`, f.meeting === m.id)).join('')}`)}
-      ${selectBox('data-action="tasks-filter" data-filter="due" aria-label="Due"', [['any', 'Any due date'], ['overdue', `Overdue${overdue ? ` (${overdue})` : ''}`], ['week', 'Due this week'], ['none', 'No due date']].map(([v, l]) => option(v, l, f.due === v)).join(''))}
+      ${selectBox('data-action="tasks-filter" data-filter="due" aria-label="Due"', [['any', 'Any due date'], ['overdue', `Overdue${overdue ? ` (${overdue})` : ''}`], ['today', 'Due today or overdue'], ['week', 'Due this week'], ['none', 'No due date']].map(([v, l]) => option(v, l, f.due === v)).join(''))}
       <label class="ws-search ws-tasks-search">${icon('search')}<input id="tasks-search" type="search" value="${e(f.q)}" placeholder="Search tasks" aria-label="Search tasks" autocomplete="off"></label>
       ${any ? button('Clear filters', { action: 'tasks-clear', variant: 'ghost', size: 'sm', iconName: 'close' }) : ''}
     </div>
@@ -132,8 +132,14 @@ function column(p, c) {
 
 /** The foot of Done: Archive all (the cards it shows) and when the rest go on their own. */
 function doneFoot(p, items) {
-  return `${items.length ? `<button type="button" class="ws-task-col-add" data-action="task-archive-all">${icon('archive')}<span>Archive all ${items.length}</span></button>` : ''}
-    <p class="ws-task-col-hint">${icon('history')}<span>Done tasks move to the Archive after <button type="button" class="ws-link" data-action="settings-tab" data-tab="meetings-tasks">${plural(p.doneDays, 'day')}</button>.</span></p>`;
+  // The Archive is Connect's own: a provider's done tasks stay the provider's.
+  const own = items.filter(r => !r.provider).length;
+  const days = `<button type="button" class="ws-link" data-action="settings-tab" data-tab="meetings-tasks">${plural(p.doneDays, 'day')}</button>`;
+  const name = e(p.s.taskProvider?.name || 'your task provider');
+  return `${own ? `<button type="button" class="ws-task-col-add" data-action="task-archive-all">${icon('archive')}<span>Archive all ${own}</span></button>` : ''}
+    <p class="ws-task-col-hint">${icon('history')}<span>${p.provider
+    ? `Connect’s done tasks move to the Archive after ${days}. Tasks done in ${name} leave Done then and stay in ${name}.`
+    : `Done tasks move to the Archive after ${days}.`}</span></p>`;
 }
 
 const face = (owner, size) => (owner.key
@@ -164,30 +170,34 @@ function taskCard(p, r) {
   const source = m
     ? `<button type="button" class="ws-task-src" data-action="task-open-meeting" data-id="${e(m.id)}" title="${e(`${m.title}${when ? ` · ${when}` : ''}`)}">${teamsGlyph}<span>${e(m.title)}</span>${when ? `<em>${e(when)}</em>` : ''}</button>`
     : `<span class="ws-task-src ws-task-src-own">${d.meetingId ? teamsGlyph : icon(d.sourceId ? 'mail' : 'edit')}<span>${origin(d)}</span></span>`;
-  const moves = COLUMNS.filter(c => c !== status && c !== 'review')
+  // A provider's done task is reopened in the provider: no moves and no edits here.
+  const settled = r.provider && done;
+  const moves = settled ? '' : COLUMNS.filter(c => c !== status && c !== 'review')
     .map(c => menuItem('task-move', 'arrow', columnName(c, p.s.settings), { 'data-id': id, 'data-col': c })).join('');
   const menu = `<details class="ws-menu ws-menu-right ws-task-menu" data-menu="task-${e(id)}">
       <summary class="ws-btn ws-btn-ghost ws-btn-icon ws-btn-sm" data-menu-trigger="${e(id)}" aria-label="Actions for “${e(d.text)}”" title="Task actions">${icon('dots')}</summary>
-      <div class="ws-menu-panel"><div class="ws-menu-label">Move to</div>${moves}<hr>
-        ${menuItem('task-edit', 'edit', 'Edit…', { 'data-id': id })}
+      <div class="ws-menu-panel">${moves ? `<div class="ws-menu-label">Move to</div>${moves}<hr>` : ''}
+        ${settled ? '' : menuItem('task-edit', 'edit', 'Edit…', { 'data-id': id })}
         ${m ? menuItem('task-open-meeting', 'video', 'Open the meeting', { 'data-id': m.id }) : ''}
         ${m && d.quote ? menuItem('task-quote', 'quote', 'Show where it was said', { 'data-id': id }) : ''}
-        <hr>${done ? menuItem('task-archive', 'archive', 'Archive', { 'data-id': id }) : ''}
+        <hr>${done && !r.provider ? menuItem('task-archive', 'archive', 'Archive', { 'data-id': id }) : ''}
+        ${r.provider && !done ? menuItem('task-dismiss', 'close', 'Dismiss', { 'data-id': id }) : ''}
         ${menuItem('task-delete', 'trash', 'Delete', { 'data-id': id }, true)}
       </div></details>`;
   const quick = review ? ''
+    : done && r.provider ? ''
     : done ? `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon" data-action="task-archive" data-id="${e(id)}" title="Archive" aria-label="Archive “${e(d.text)}”">${icon('archive')}</button>`
       : `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon ws-task-check" data-action="task-done" data-id="${e(id)}" title="Mark as done" aria-label="Mark “${e(d.text)}” as done">${icon('check')}</button>`;
-  return `<article class="${classes}" draggable="true" data-task="${e(id)}" aria-label="${e(d.text)}">
+  return `<article class="${classes}" data-task="${e(id)}"${r.provider ? ' data-provider' : ''} aria-label="${e(d.text)}">
     <div class="ws-task-top">${source}<span class="ws-task-tools">${quick}${menu}</span></div>
     <button type="button" class="ws-task-title" data-action="task-open" data-id="${e(id)}">${done ? icon('check-circle', 'ws-task-done-icon') : ''}<span>${e(d.text)}</span></button>
     ${review && d.confidence === 'low' ? `<span class="ws-task-low">${icon('alert')}Check the owner</span>` : ''}
     ${review && d.quote ? `<p class="ws-task-said" title="${e(d.quote)}">“${e(d.quote)}”</p>` : ''}
     <div class="ws-task-foot">
-      <span class="ws-task-owner" title="${e(owner.name)}">${face(owner, 20)}<span>${e(owner.first)}</span></span>
+      ${r.provider ? '' : `<span class="ws-task-owner" title="${e(owner.name)}">${face(owner, 20)}<span>${e(owner.first)}</span></span>`}
       ${dueChip(due)}
       ${!review && d.quote ? `<span class="ws-task-mark" title="${e(`“${d.quote}”`)}">${icon('quote')}</span>` : ''}
-      ${d.notes ? `<span class="ws-task-mark" title="Has notes">${icon('note')}</span>` : ''}
+      ${d.notes && !r.provider ? `<span class="ws-task-mark" title="Has notes">${icon('note')}</span>` : ''}
     </div>
     ${review ? `<div class="ws-task-actions">${button('Dismiss', { action: 'task-dismiss', variant: 'ghost', size: 'sm', iconName: 'close', attrs: { 'data-id': id } })}${button('Accept', { action: 'task-accept', variant: 'primary', size: 'sm', iconName: 'check', attrs: { 'data-id': id } })}</div>` : ''}
   </article>`;
@@ -304,6 +314,9 @@ function listView(p) {
     : { iconName: 'tasks', title: 'No tasks yet', text: 'Add one with New task, or from any Inbox message. Tasks found in meeting notes appear here too.', actions: button('New task', { action: 'task-new', variant: 'primary', iconName: 'plus' }) })}</section>`;
 }
 
+/** Why a provider's done task can't be changed here. */
+const reopenThere = p => `Done in ${p.s.taskProvider?.name || 'your task provider'}. Reopen it there to move or edit it.`;
+
 function listRow(p, r) {
   const d = r.data;
   const id = e(r.id);
@@ -313,13 +326,16 @@ function listRow(p, r) {
   const m = p.meeting(d.meetingId);
   const due = dueInfo(d.due, p.now, p.zone);
   const statuses = COLUMNS.filter(c => c !== 'review' || status === 'review');
+  // A provider's done task is reopened in the provider, as on its card.
+  const settled = r.provider && done;
+  const lock = settled ? ` disabled title="${e(reopenThere(p))}"` : '';
   return `<div class="ws-task-row${done ? ' ws-task-row-done' : ''}${!done && due?.tone === 'overdue' ? ' ws-task-row-overdue' : ''}" role="row">
-    <span role="cell"><label class="ws-check"><input type="checkbox" data-action="task-done" data-id="${id}"${done ? ' checked' : ''} aria-label="${done ? 'Reopen' : 'Mark as done'}: ${e(d.text)}"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span></label></span>
+    <span role="cell"><label class="ws-check"><input type="checkbox" data-action="task-done" data-id="${id}"${done ? ' checked' : ''}${lock} aria-label="${settled ? 'Done' : done ? 'Reopen' : 'Mark as done'}: ${e(d.text)}"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span></label></span>
     <span role="cell" class="ws-task-row-title"><button type="button" class="ws-link-title" data-action="task-open" data-id="${id}">${e(d.text)}</button>${status === 'review' ? badge('To review', 'purple') : ''}</span>
     <span role="cell" class="ws-task-row-owner" title="${e(owner.name)}">${face(owner, 20)}<span>${e(owner.mine ? 'Me' : owner.key ? owner.name : 'Nobody')}</span></span>
     <span role="cell">${done ? `<small class="ws-muted">${due ? e(formatDate(`${d.due}T12:00:00`, undefined)) : '—'}</small>` : dueChip(due) || '<small class="ws-muted">—</small>'}</span>
     <span role="cell" class="ws-task-row-from">${m ? `<button type="button" class="ws-link" data-action="task-open-meeting" data-id="${e(m.id)}">${e(m.title)}${m.start ? ` · ${e(formatDate(m.start, p.zone))}` : ''}</button>` : `<small class="ws-muted">${origin(d)}</small>`}</span>
-    <span role="cell">${selectBox(`data-action="task-status" data-id="${id}" aria-label="Status of ${e(d.text)}"`, statuses.map(c => option(c, columnName(c, p.s.settings), c === status)).join(''))}</span>
+    <span role="cell">${selectBox(`data-action="task-status" data-id="${id}"${lock} aria-label="Status of ${e(d.text)}"`, statuses.map(c => option(c, columnName(c, p.s.settings), c === status)).join(''))}</span>
   </div>`;
 }
 
@@ -335,7 +351,8 @@ function dayLabel(value, zone, now) {
 }
 
 function drawer(p) {
-  const r = p.v.drawer && p.all.find(x => x.id === p.v.drawer);
+  // A task opened before it synced is found again by its record's key.
+  const r = p.v.drawer && (p.all.find(x => x.id === p.v.drawer) || p.all.find(x => x.provider && x.data?.key === p.v.drawer));
   if (!r) return '';
   const d = r.data;
   const id = e(r.id);
@@ -347,8 +364,11 @@ function drawer(p) {
   const m = p.meeting(d.meetingId);
   const info = dueInfo(d.due, p.now, p.zone);
   const reviewBox = review ? `<div class="ws-task-review-box">${icon('sparkles')}<div><strong>Found in the notes${low ? ' — owner unsure' : ''}</strong><p>${low ? 'The transcript doesn’t say clearly who takes this. Check the owner before you accept.' : 'Check the owner and the date, then accept it onto the board.'}</p></div><div class="ws-actions">${button('Dismiss', { action: 'task-dismiss', variant: 'ghost', size: 'sm', attrs: { 'data-id': r.id } })}${button('Accept', { action: 'task-accept', variant: 'primary', size: 'sm', iconName: 'check', attrs: { 'data-id': r.id } })}</div></div>` : '';
-  const statuses = ['todo', 'doing', 'waiting', 'done'].map(c => `<button type="button" data-action="task-move" data-id="${id}" data-col="${c}" aria-pressed="${status === c}">${e(columnName(c, p.s.settings))}</button>`).join('');
-  const picks = [...quickDates(p.now, p.zone), ...(d.due ? [['No date', '']] : [])]
+  // A provider's done task is reopened in the provider: shown as saved, nothing to change.
+  const settled = r.provider && status === 'done';
+  const lock = settled ? ' disabled' : '';
+  const statuses = ['todo', 'doing', 'waiting', 'done'].map(c => `<button type="button" data-action="task-move" data-id="${id}" data-col="${c}" aria-pressed="${status === c}"${lock}>${e(columnName(c, p.s.settings))}</button>`).join('');
+  const picks = settled ? '' : [...quickDates(p.now, p.zone), ...(d.due ? [['No date', '']] : [])]
     .map(([label, day]) => `<button type="button" class="ws-task-chip" data-action="task-due-pick" data-id="${id}" data-value="${day}">${label}</button>`).join('');
   // The transcript line, while the meeting is there to open.
   const link = m && ((d.line !== null && d.line !== undefined) || Number.isFinite(d.quoteAt))
@@ -369,23 +389,24 @@ function drawer(p) {
   <aside class="ws-task-drawer" role="dialog" aria-modal="false" aria-label="Task details">
     <header class="ws-task-drawer-head">
       ${badge(columnName(status, p.s.settings), BADGE[status], review ? 'sparkles' : undefined)}
-      ${archived ? `${badge('Archived', 'neutral', 'archive')}${button('Restore', { action: 'task-unarchive', variant: 'ghost', size: 'sm', iconName: 'undo', title: 'Back to Done', attrs: { 'data-id': r.id } })}` : ''}
+      ${archived && !r.provider ? `${badge('Archived', 'neutral', 'archive')}${button('Restore', { action: 'task-unarchive', variant: 'ghost', size: 'sm', iconName: 'undo', title: 'Back to Done', attrs: { 'data-id': r.id } })}` : ''}
       <span class="ws-spacer"></span>
       ${button('', { action: 'task-delete', iconName: 'trash', variant: 'ghost', title: 'Delete task', attrs: { 'data-id': r.id } })}
       ${button('', { action: 'task-close', iconName: 'close', variant: 'ghost', title: 'Close' })}
     </header>
     <div class="ws-task-drawer-body">
-      <textarea class="ws-task-drawer-title" data-change="task-title" data-id="${id}" rows="2" maxlength="2000" aria-label="Task">${e(d.text)}</textarea>
+      <textarea class="ws-task-drawer-title" data-change="task-title" data-id="${id}" rows="2" maxlength="2000" aria-label="Task"${settled ? ' readonly' : ''}>${e(d.text)}</textarea>
+      ${settled ? `<p class="ws-muted ws-hint">${e(reopenThere(p))}</p>` : ''}
       ${reviewBox}
       <div class="ws-task-fields">
         <span class="ws-task-field-label">Status</span>
         <div class="ws-segmented ws-task-status" role="group" aria-label="Status">${statuses}</div>
-        <span class="ws-task-field-label">Owner</span>
-        <span class="ws-task-owner-field">${face(owner, 24)}${selectBox(`data-action="task-owner" data-id="${id}" aria-label="Owner"`, ownerOptions(p, r))}</span>
+        ${r.provider ? '' : `<span class="ws-task-field-label">Owner</span>
+        <span class="ws-task-owner-field">${face(owner, 24)}${selectBox(`data-action="task-owner" data-id="${id}" aria-label="Owner"`, ownerOptions(p, r))}</span>`}
         <span class="ws-task-field-label">Due</span>
-        <div class="ws-task-due-field"><input type="date" class="ws-input" data-commit="task-due" data-id="${id}" value="${e(d.due || '')}" aria-label="Due date">${dueChip(status === 'done' ? null : info)}<div class="ws-task-due-quick">${picks}</div></div>
+        <div class="ws-task-due-field"><input type="date" class="ws-input" data-commit="task-due" data-id="${id}" value="${e(d.due || '')}" aria-label="Due date"${lock}>${dueChip(status === 'done' ? null : info)}<div class="ws-task-due-quick">${picks}</div></div>
       </div>
-      <label class="ws-field"><span class="ws-field-label">Notes</span><textarea class="ws-textarea" rows="3" maxlength="20000" data-change="task-notes" data-id="${id}" placeholder="Links, context, what “done” means…">${e(d.notes || '')}</textarea></label>
+      ${r.provider ? '' : `<label class="ws-field"><span class="ws-field-label">Notes</span><textarea class="ws-textarea" rows="3" maxlength="20000" data-change="task-notes" data-id="${id}" placeholder="Links, context, what “done” means…">${e(d.notes || '')}</textarea></label>`}
       ${source}
       ${history ? `<section class="ws-task-history"><span class="ws-field-label">History</span><ol>${history}</ol></section>` : ''}
     </div>

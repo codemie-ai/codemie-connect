@@ -227,6 +227,7 @@ impl Repository {
             [now() - AUTOMATION_RUN_RETENTION_DAYS * 86400],
         )?;
         prune_automation_runs(&db, None)?;
+        super::message_text::prune_orphans(&db)?;
         let mut repo = Self { db };
         let _ = repo.prune_changes(CHANGES_KEEP_REVISIONS, CHANGES_KEEP_SECS, now());
         // Earlier builds required manual binding and source picking. Best effort: never blocks opening.
@@ -572,6 +573,17 @@ impl Repository {
             visible,
         })
     }
+    /// The scope of a view of workspace `w` through account `c`, whatever is active now: what a
+    /// queued job for that workspace and account may read.
+    pub fn scope_of(&self, w: &Workspace, c: &Connection) -> Result<SnapshotScope> {
+        Ok(SnapshotScope {
+            settings: self.settings()?,
+            workspaces: self.workspaces()?,
+            active: w.clone(),
+            connection: Some(c.clone()),
+            visible: shown_account(Some(c), w).cloned(),
+        })
+    }
     /// The records a view sees, as the snapshot holds them before the Inbox projection. With
     /// `only`, just those keys (the automation runs only with `runs`: they come whole, the
     /// newest of each automation).
@@ -650,6 +662,117 @@ impl Repository {
     pub fn visible_chat_messages(&self, scope: &SnapshotScope) -> Result<Vec<Record>> {
         self.visible_where(scope, " AND kind='message' AND source LIKE 'chat:%'", false)
     }
+    /// The account records a view sees (selected sources of the shown account) that also match
+    /// `wanted` (SQL whose extra placeholders start at `?4`, bound to `args`), then `tail`.
+    fn shown_provider_records(
+        &self,
+        scope: &SnapshotScope,
+        wanted: &str,
+        args: Vec<rusqlite::types::Value>,
+        tail: &str,
+    ) -> Result<Vec<Record>> {
+        let cid = scope
+            .visible
+            .as_ref()
+            .map(|c| c.id.as_str())
+            .unwrap_or("__unavailable__");
+        let mut stmt=self.db.prepare(&format!("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND (workspace_id='' OR workspace_id=?2) AND (kind IN ('catalog','incident','action') OR (json_extract(?3,'$.all')=1 AND (source LIKE 'mail:%' OR source LIKE 'chat:%' OR source LIKE 'channel:%' OR source LIKE 'calendar:%')) OR (source LIKE 'mail:%' AND json_extract(?3,'$.mail')=1) OR source IN(SELECT 'chat:'||value FROM json_each(?3,'$.chats')) OR source IN(SELECT 'channel:'||value FROM json_each(?3,'$.channels')) OR source IN(SELECT 'calendar:'||value FROM json_each(?3,'$.calendars'))){wanted} {tail}"))?;
+        let mut all: Vec<rusqlite::types::Value> = vec![
+            cid.to_string().into(),
+            scope.active.id.clone().into(),
+            encode(&scope.active.sources)?.into(),
+        ];
+        all.extend(args);
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(all), record_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let visible = scope.visible.as_ref();
+        Ok(rows
+            .into_iter()
+            .filter(|r| {
+                visible.is_some_and(|c| source_permitted(r, c)) && record_selected(r, &scope.active)
+            })
+            .collect())
+    }
+    /// The user's own messages a view sees that match `f` and are not older than `since`
+    /// (seconds), newest first, at most `limit`: one bounded query, never a scan of every
+    /// message. A Teams id matches the chats the catalog lists as one-to-one with a member of
+    /// that id.
+    pub fn visible_own_messages(
+        &self,
+        scope: &SnapshotScope,
+        f: &super::plugin_m365::SentFilter,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<Record>> {
+        use rusqlite::types::Value as Sql;
+        let mut sql = String::from(
+            " AND kind='message' AND json_extract(body,'$.isMine')=1 AND json_extract(body,'$.deleted') IS NOT 1 AND json_extract(body,'$.at')>=?4",
+        );
+        let mut args: Vec<Sql> = vec![since.into()];
+        match f.channel {
+            super::plugin_m365::SentChannel::Mail => {
+                sql.push_str(" AND json_extract(body,'$.channel') IS NOT 'chat'")
+            }
+            super::plugin_m365::SentChannel::Chat => {
+                sql.push_str(" AND json_extract(body,'$.channel')='chat'")
+            }
+            super::plugin_m365::SentChannel::All => {}
+        }
+        if let Some(chat) = &f.chat_id {
+            args.push(chat.clone().into());
+            sql.push_str(&format!(
+                " AND json_extract(body,'$.channel')='chat' AND json_extract(body,'$.chatId')=?{}",
+                args.len() + 3
+            ));
+        }
+        let mut person = Vec::new();
+        if let Some(address) = &f.address {
+            args.push(address.clone().into());
+            let n = args.len() + 3;
+            for key in ["to", "cc"] {
+                person.push(format!("EXISTS (SELECT 1 FROM json_each(body,'$.{key}') j WHERE lower(json_extract(j.value,'$.emailAddress.address'))=?{n})"));
+            }
+        }
+        if let Some(teams) = &f.teams_id {
+            let cid = scope.visible.as_ref().map(|c| c.id.as_str());
+            let chats = self.one_to_one_chats_of(cid, teams);
+            args.push(json!(chats).to_string().into());
+            person.push(format!("(json_extract(body,'$.channel')='chat' AND json_extract(body,'$.chatId') IN (SELECT value FROM json_each(?{})))", args.len() + 3));
+        }
+        if !person.is_empty() {
+            sql.push_str(&format!(" AND ({})", person.join(" OR ")));
+        }
+        self.shown_provider_records(
+            scope,
+            &sql,
+            args,
+            &format!(
+                "ORDER BY json_extract(body,'$.at') DESC, id LIMIT {}",
+                limit.min(10_000)
+            ),
+        )
+    }
+    /// The ids of the one-to-one chats of the chats catalog that have a member `user_id`.
+    fn one_to_one_chats_of(&self, cid: Option<&str>, user_id: &str) -> Vec<String> {
+        let Ok(catalog) = self.record("catalog", "chats", cid, None) else {
+            return Vec::new();
+        };
+        catalog.data["values"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["chatType"] == "oneOnOne")
+            .filter(|c| {
+                c["members"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|m| m["userId"].as_str() == Some(user_id))
+            })
+            .filter_map(|c| c["id"].as_str().map(str::to_string))
+            .collect()
+    }
     /// The snapshot's record queries with `wanted` added to the local and account ones; the
     /// automation runs (each automation's newest) when `runs`.
     fn visible_where(
@@ -661,7 +784,7 @@ impl Repository {
         let active = &scope.active;
         let visible = scope.visible.as_ref();
         let cid = visible.map(|c| c.id.as_str()).unwrap_or("__unavailable__");
-        let mut local_stmt=self.db.prepare(&format!("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id='' AND (workspace_id=?1 OR (workspace_id='' AND kind IN ('plugin_item','plugin_widget'))) AND kind NOT IN ('automation_run','automation_state','twin_state'){wanted} ORDER BY updated_at DESC"))?;
+        let mut local_stmt=self.db.prepare(&format!("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id='' AND (workspace_id=?1 OR (workspace_id='' AND kind IN ('plugin_item','plugin_widget'))) AND kind NOT IN ('automation_run','automation_state','twin_state','task_sync'){wanted} ORDER BY updated_at DESC"))?;
         let mut raw = local_stmt
             .query_map([&active.id], record_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -675,15 +798,12 @@ impl Repository {
                     .collect::<std::result::Result<Vec<_>, _>>()?,
             );
         }
-        let mut provider_stmt=self.db.prepare(&format!("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND (workspace_id='' OR workspace_id=?2) AND (kind IN ('catalog','incident','action') OR (json_extract(?3,'$.all')=1 AND (source LIKE 'mail:%' OR source LIKE 'chat:%' OR source LIKE 'channel:%' OR source LIKE 'calendar:%')) OR (source LIKE 'mail:%' AND json_extract(?3,'$.mail')=1) OR source IN(SELECT 'chat:'||value FROM json_each(?3,'$.chats')) OR source IN(SELECT 'channel:'||value FROM json_each(?3,'$.channels')) OR source IN(SELECT 'calendar:'||value FROM json_each(?3,'$.calendars'))){wanted} ORDER BY updated_at DESC"))?;
-        raw.extend(
-            provider_stmt
-                .query_map(
-                    params![cid, active.id, encode(&active.sources)?],
-                    record_row,
-                )?
-                .collect::<std::result::Result<Vec<_>, _>>()?,
-        );
+        raw.extend(self.shown_provider_records(
+            scope,
+            wanted,
+            Vec::new(),
+            "ORDER BY updated_at DESC",
+        )?);
         Ok(raw
             .into_iter()
             .filter(|r| {
@@ -736,6 +856,11 @@ impl Repository {
                 jobs,
                 meetings_root: None,
                 note_templates: Vec::new(),
+                // Read in the same scope as the records: the account the workspace may see.
+                meetings_watch: super::meetings::watch::shown(self, scope.visible.as_ref()),
+                features: Vec::new(),
+                recorder: Default::default(),
+                task_provider: Value::Null,
             },
             hash,
         ))
@@ -795,10 +920,36 @@ impl Repository {
         tx.commit()?;
         Ok(())
     }
+    /// Writes `records` in one transaction with one revision bump.
+    pub fn put_records(&mut self, records: &[Record]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for r in records {
+            put_record(&tx, r)?;
+        }
+        bump(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
     /// Writes bookkeeping a view never shows (automation state) without a revision bump.
     pub fn put_record_unversioned(&mut self, record: &Record) -> Result<()> {
         let tx = self.db.transaction()?;
         put_record(&tx, record)?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Writes and deletes the task sync's bookkeeping rows in one transaction, with no revision
+    /// bump. `deletes` are (kind, id) pairs of rows with no account and workspace `personal`.
+    pub fn put_bookkeeping(&mut self, puts: &[Record], deletes: &[(&str, &str)]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for r in puts {
+            put_record(&tx, r)?;
+        }
+        for (kind, id) in deletes {
+            tx.execute(
+                "DELETE FROM records WHERE kind=?1 AND id=?2 AND connection_id='' AND workspace_id='personal'",
+                params![kind, id],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -849,6 +1000,14 @@ impl Repository {
         put_record(&tx, record)?;
         tx.commit()?;
         Ok(())
+    }
+    /// Every record of `kind` with `id`, whatever its account or workspace.
+    pub fn records_with_id(&self, kind: &str, id: &str) -> Result<Vec<Record>> {
+        let mut stmt = self.db.prepare("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE kind=?1 AND id=?2")?;
+        let rows = stmt
+            .query_map(params![kind, id], record_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
     pub fn records_of_kind(&self, kind: &str) -> Result<Vec<Record>> {
         let mut stmt = self.db.prepare("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE kind=?1")?;
@@ -1483,6 +1642,67 @@ impl Repository {
         )?;
         Ok(())
     }
+    /// Writes cursor `resource` of `cid` and queues `jobs` (a key already queued is kept) in one
+    /// transaction; `bump` moves the revision so the window reads the change.
+    pub fn commit_cursor_and_jobs(
+        &mut self,
+        cid: &str,
+        resource: &str,
+        cursor: &str,
+        jobs: &[Job],
+        bump_revision: bool,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("INSERT INTO cursors VALUES(?1,?2,?3) ON CONFLICT(connection_id,resource) DO UPDATE SET cursor=excluded.cursor",params![cid,resource,cursor])?;
+        for job in jobs {
+            tx.execute(
+                "INSERT OR IGNORE INTO jobs VALUES(?1,?2,?3,?4,?5,?6)",
+                params![
+                    job.id,
+                    job.key,
+                    job.state,
+                    job.due_at,
+                    job.lease_until,
+                    encode(job)?
+                ],
+            )?;
+        }
+        if bump_revision {
+            bump(&tx)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    /// Done's write: puts `writes` and, in the same transaction, acknowledges each of
+    /// `incidents` that exists (`acknowledgedAt = at`, `acknowledgedBy = "done"`, a new revision)
+    /// and cancels the connection's queued jobs of those incidents.
+    pub fn put_records_acknowledging(
+        &mut self,
+        writes: &[Record],
+        cid: &str,
+        incidents: &[String],
+        at: i64,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for r in writes {
+            put_record(&tx, r)?;
+        }
+        for iid in incidents {
+            let found = tx.query_row("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE kind='incident' AND id=?1 AND connection_id=?2 AND workspace_id=''", params![iid, cid], record_row).optional()?;
+            if let Some(mut incident) = found {
+                incident.data["acknowledgedAt"] = at.into();
+                incident.data["acknowledgedBy"] = "done".into();
+                incident.revision = id();
+                put_record(&tx, &incident)?;
+            }
+        }
+        if !incidents.is_empty() {
+            tx.execute("UPDATE jobs SET state='cancelled',body=json_set(body,'$.state','cancelled','$.result','Acknowledged') WHERE state='queued' AND json_extract(body,'$.connectionId')=?1 AND json_extract(body,'$.payload.incidentId') IN (SELECT value FROM json_each(?2))", params![cid, encode(&incidents)?])?;
+        }
+        bump(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
     pub fn commit_incident(&mut self, incident: &Record, jobs: &[Job]) -> Result<()> {
         let tx = self.db.transaction()?;
         put_record(&tx, incident)?;
@@ -1547,6 +1767,15 @@ impl Repository {
         let mut stmt=self.db.prepare("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND kind=?2 AND workspace_id='' ORDER BY updated_at DESC")?;
         let rows = stmt
             .query_map(params![cid, kind], record_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+    /// The account's calendar events that start between `from` and `to` (unix seconds), for the
+    /// meeting popup's round, which runs every few seconds and so never reads the whole calendar.
+    pub fn events_starting(&self, cid: &str, from: i64, to: i64) -> Result<Vec<Record>> {
+        let mut stmt = self.db.prepare("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND kind='event' AND workspace_id='' AND CAST(strftime('%s',json_extract(body,'$.start')) AS INTEGER) BETWEEN ?2 AND ?3")?;
+        let rows = stmt
+            .query_map(params![cid, from, to], record_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -1666,9 +1895,12 @@ impl Repository {
         tx.execute("UPDATE jobs SET state='failed',body=json_set(body,'$.state','failed','$.result','Interrupted after dispatch; check Activity before retrying') WHERE state='running' AND lease_until<?1 AND json_extract(body,'$.kind') IN ('send','notification','reminder','twin_reply')",[at])?;
         tx.execute("UPDATE jobs SET state='failed',body=json_set(body,'$.state','failed','$.result','Interrupted while posting; the post may already be out. Check the conversation before running it again.') WHERE state='running' AND lease_until<?1 AND json_extract(body,'$.kind')='automation_run' AND json_extract(body,'$.payload.dispatchStartedAt') IS NOT NULL",[at])?;
         tx.execute("UPDATE jobs SET state='queued',body=json_set(body,'$.state','queued','$.leaseUntil',NULL) WHERE state='running' AND lease_until<?1",[at])?;
+        // Background work goes last: automation runs, Reply Twin and automatic notes one at a
+        // time, and the checks of a catch-up (`transcript_check:missed:`) two at a time, so a
+        // backlog after a long break never fills the pool or holds up what the person asked for.
         let raw: Option<String> = tx
             .query_row(
-                "SELECT body FROM jobs WHERE state='queued' AND due_at<=?1 AND (?2 OR json_extract(body,'$.kind')!='sync') AND (json_extract(body,'$.kind')!='calendar_window' OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind')='calendar_window')) AND (json_extract(body,'$.kind') NOT IN ('ai_draft','ai_summarize','automation_run','meeting_notes','twin_reply') OR (SELECT count(*) FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind') IN ('ai_draft','ai_summarize','automation_run','meeting_notes','twin_reply'))<2) AND (NOT (json_extract(body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%') OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND (json_extract(busy.body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(busy.body,'$.key') LIKE 'meeting_notes:auto:%'))) ORDER BY CASE WHEN json_extract(body,'$.kind') IN ('notification','reminder') THEN 0 WHEN json_extract(body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%' THEN 3 WHEN json_extract(body,'$.kind')='meeting_notes' AND json_extract(body,'$.payload.batch')=1 THEN 2 ELSE 1 END,due_at LIMIT 1",
+                "SELECT body FROM jobs WHERE state='queued' AND due_at<=?1 AND (?2 OR json_extract(body,'$.kind')!='sync') AND (json_extract(body,'$.kind')!='calendar_window' OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind')='calendar_window')) AND (json_extract(body,'$.kind') NOT IN ('ai_draft','ai_summarize','automation_run','meeting_notes','twin_reply') OR (SELECT count(*) FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind') IN ('ai_draft','ai_summarize','automation_run','meeting_notes','twin_reply'))<2) AND (NOT (json_extract(body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%') OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND (json_extract(busy.body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(busy.body,'$.key') LIKE 'meeting_notes:auto:%'))) AND (json_extract(body,'$.key') NOT LIKE 'transcript_check:missed:%' OR (SELECT count(*) FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.key') LIKE 'transcript_check:missed:%')<2) ORDER BY CASE WHEN json_extract(body,'$.kind') IN ('notification','reminder') THEN 0 WHEN json_extract(body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%' OR json_extract(body,'$.key') LIKE 'transcript_check:missed:%' THEN 3 WHEN json_extract(body,'$.kind')='meeting_notes' AND json_extract(body,'$.payload.batch')=1 THEN 2 ELSE 1 END,due_at LIMIT 1",
                 params![at,allow_sync],
                 |r| r.get(0),
             )
@@ -3610,12 +3842,23 @@ mod tests {
         let mut rows = vec![automated, ordinary, mine, decision];
         super::super::inbox::project(&r, &w, Some(&c), &mut rows).unwrap();
         assert_eq!(rows[0].data["lane"], "low");
+        assert_eq!(rows[0].data["reason"], "Sent from an automated address");
         assert_eq!(rows[1].data["lane"], "critical");
+        // The reason names the rule's keyword, so the user can tell which rule fired.
+        assert_eq!(
+            rows[1].data["reason"],
+            "Critical rule: \u{201c}urgent\u{201d} in the subject or text"
+        );
         assert_eq!(rows[2].data["lane"], "fyi");
+        assert_eq!(
+            rows[2].data["reason"],
+            "You sent it; move it to Waiting to track the answer"
+        );
         rows[3].id = "ordinary".into();
         rows[3].data = json!({"lane":"waiting"});
         super::super::inbox::project(&r, &w, Some(&c), &mut rows).unwrap();
         assert_eq!(rows[1].data["lane"], "waiting");
+        assert_eq!(rows[1].data["reason"], "You moved it here");
     }
     #[test]
     fn open_migrates_claude_api_pin_away() {
@@ -3705,6 +3948,50 @@ mod tests {
         );
         r.enqueue(&queued("ai_summarize", "summary-0", at)).unwrap();
         assert_eq!(r.claim(at).unwrap().unwrap().key, "summary-0");
+    }
+    #[test]
+    fn caught_up_checks_wait_behind_new_work_and_take_two_slots_at_most() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Repository::open(&dir.path().join("db")).unwrap();
+        let at = now();
+        let queued = |kind: &str, key: &str, due: i64| {
+            let mut j = job_of(kind, key, "queued", json!({}));
+            j.due_at = due;
+            j
+        };
+        // Back from a break: a backlog of the gap's checks, then the person asks for work.
+        for n in 0..4 {
+            r.enqueue(&queued(
+                "transcript_check",
+                &format!("transcript_check:missed:m{n}:{at}"),
+                at - 60 + n,
+            ))
+            .unwrap();
+        }
+        r.enqueue(&queued("ai_draft", "draft-0", at)).unwrap();
+        r.enqueue(&queued("calendar_window", "calendar-window:1", at))
+            .unwrap();
+        r.enqueue(&queued(
+            "transcript_check",
+            &format!("transcript_check:now-on:{at}"),
+            at,
+        ))
+        .unwrap();
+        let mut order = Vec::new();
+        while let Some(j) = r.claim(at).unwrap() {
+            order.push(j.key);
+        }
+        assert_eq!(
+            order,
+            [
+                "draft-0".to_string(),
+                "calendar-window:1".into(),
+                format!("transcript_check:now-on:{at}"),
+                format!("transcript_check:missed:m0:{at}"),
+                format!("transcript_check:missed:m1:{at}"),
+            ],
+            "the backlog goes last, two checks at a time"
+        );
     }
     #[test]
     fn routine_transcript_checks_never_push_other_work_out_of_the_snapshot() {

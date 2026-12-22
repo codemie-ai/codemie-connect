@@ -424,7 +424,7 @@ function drawerOf(ui, data) {
   if (!open) return '';
   const d = ui.drawer || {};
   return sessionDrawer(open.detail, {
-    tab: d.tab, selected: d.selected, collapsed: d.collapsed, tables: ui.tables, zone: data.zone, now: data.now,
+    enter: data.enter, tab: d.tab, selected: d.selected, collapsed: d.collapsed, tables: ui.tables, zone: data.zone, now: data.now,
     inConnect: startedInConnect(data.summary).has(open.id), loading: open.loading, error: open.error, id: open.id, reporting: !!data.reporting,
   });
 }

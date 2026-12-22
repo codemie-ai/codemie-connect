@@ -28,6 +28,11 @@ use std::time::{Duration, Instant};
 pub const BUILT_IN_NAME: &str = "onetest";
 /// Its source, as `owner/repo` on GitHub.
 pub const BUILT_IN_REPO: &str = "onetest-ai/echo-plugins";
+/// Connect's own marketplace (`codemie-connect-plugins`: plugins that turn Connect features on),
+/// built in beside `onetest` and, like it, fetched only when the user asks.
+pub const CODEMIE_NAME: &str = "codemie";
+/// Its source, as `owner/repo` on GitHub.
+pub const CODEMIE_REPO: &str = "codemie-ai/codemie-connect-plugins";
 /// How long a change waits for another one to finish.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// The registry format this Connect writes; a newer one is refused, never rewritten.
@@ -126,25 +131,54 @@ pub enum Source {
         url: String,
         #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
         reference: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        git_signin: bool,
     },
 }
 
 impl Source {
     /// The built-in marketplace's source.
     pub fn built_in() -> Self {
+        Self::on_github(BUILT_IN_REPO)
+    }
+    /// The built-in `codemie` marketplace's source.
+    pub fn codemie() -> Self {
+        Self::on_github(CODEMIE_REPO)
+    }
+    fn on_github(repo: &str) -> Self {
         Source::Git {
-            url: format!("https://github.com/{BUILT_IN_REPO}"),
+            url: format!("https://github.com/{repo}"),
             reference: None,
+            git_signin: false,
         }
     }
     /// How the source is shown and recorded: the folder, or the address with `#ref`.
     pub fn text(&self) -> String {
         match self {
             Source::Local { path } => path.display().to_string(),
-            Source::Git { url, reference } => match reference {
+            Source::Git { url, reference, .. } => match reference {
                 Some(r) => format!("{url}#{r}"),
                 None => url.clone(),
             },
+        }
+    }
+    /// Whether two sources name the same folder or git URL + ref.
+    pub fn same_place(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Source::Local { path: a }, Source::Local { path: b }) => a == b,
+            (
+                Source::Git {
+                    url: u1,
+                    reference: r1,
+                    ..
+                },
+                Source::Git {
+                    url: u2,
+                    reference: r2,
+                    ..
+                },
+            ) => u1 == u2 && r1 == r2,
+            _ => false,
         }
     }
 }
@@ -153,6 +187,9 @@ impl Source {
 pub struct Market {
     /// Lowercase, a valid plugin-id-like name; unique among the markets.
     pub name: String,
+    /// The catalog's own `name` (`marketplace.json`), used as its shared-value namespace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared: Option<String>,
     pub source: Source,
     #[serde(default)]
     pub built_in: bool,
@@ -200,6 +237,13 @@ pub struct Installed {
     /// folder) asks again too.
     #[serde(default)]
     pub agreed_text: BTreeMap<String, String>,
+    /// Sheet keys the user switched off after agreeing (`set_grant`). They stay in `agreed`, but
+    /// `Granted::of` leaves them out, and install, update and enable keep the list.
+    #[serde(default)]
+    pub withdrawn: Vec<String>,
+    /// Pinned shared-value namespace from the marketplace at install time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
     pub installed_at: String,
 }
 
@@ -217,7 +261,7 @@ pub struct Registry {
     pub format: u32,
     #[serde(default)]
     pub installed: BTreeMap<String, Installed>,
-    /// The built-in marketplace first, then the ones the user added.
+    /// The built-in marketplaces first, then the ones the user added.
     #[serde(default)]
     pub markets: Vec<Market>,
 }
@@ -248,9 +292,9 @@ fn unreadable(why: &str) -> WorkspaceError {
 }
 
 impl Registry {
-    /// The registry, or an empty one when there is none yet. The built-in marketplace is always
-    /// listed first. A file that can't be read, or one written by a newer Connect, is
-    /// `registry_unreadable`.
+    /// The registry, or an empty one when there is none yet. The built-in marketplaces are always
+    /// listed first (one whose name a marketplace the user added already has is left out). A file
+    /// that can't be read, or one written by a newer Connect, is `registry_unreadable`.
     pub fn load(paths: &PluginPaths) -> Result<Registry> {
         let mut reg = match std::fs::read(paths.registry()) {
             Ok(bytes) => serde_json::from_slice::<Registry>(&bytes)
@@ -261,17 +305,24 @@ impl Registry {
         if reg.format > FORMAT {
             return Err(unreadable("it was written by a newer Connect"));
         }
-        if !reg.markets.iter().any(|m| m.built_in) {
-            reg.markets.insert(
-                0,
-                Market {
-                    name: BUILT_IN_NAME.into(),
-                    source: Source::built_in(),
-                    built_in: true,
-                    commit: None,
-                    fetched_at: None,
-                },
-            );
+        for (name, source) in [
+            (BUILT_IN_NAME, Source::built_in()),
+            (CODEMIE_NAME, Source::codemie()),
+        ] {
+            if !reg.markets.iter().any(|m| m.name == name) {
+                let at = reg.markets.iter().take_while(|m| m.built_in).count();
+                reg.markets.insert(
+                    at,
+                    Market {
+                        name: name.into(),
+                        declared: None,
+                        source,
+                        built_in: true,
+                        commit: None,
+                        fetched_at: None,
+                    },
+                );
+            }
         }
         Ok(reg)
     }
@@ -458,6 +509,8 @@ mod tests {
                                 enabled: true,
                                 agreed: vec![],
                                 agreed_text: BTreeMap::new(),
+                                withdrawn: Vec::new(),
+                                namespace: None,
                                 installed_at: now(),
                             },
                         );
@@ -480,10 +533,12 @@ mod tests {
             .collect();
         seen.sort_unstable();
         assert_eq!(seen, (0..12).collect::<Vec<_>>());
-        // The built-in marketplace is listed first, and written once.
-        assert_eq!(reg.markets.len(), 1);
-        assert!(reg.markets[0].built_in);
+        // The built-in marketplaces are listed first, and written once.
+        assert_eq!(reg.markets.len(), 2);
+        assert!(reg.markets.iter().all(|m| m.built_in));
         assert_eq!(reg.markets[0].name, BUILT_IN_NAME);
+        assert_eq!(reg.markets[1].name, CODEMIE_NAME);
+        assert_eq!(reg.markets[1].source, Source::codemie());
         // No temporary file is left behind by the atomic writes.
         let leftovers: Vec<_> = std::fs::read_dir(&paths.root)
             .unwrap()
@@ -546,6 +601,24 @@ mod tests {
     }
 
     #[test]
+    fn a_registry_written_before_withdrawn_existed_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = PluginPaths::new(dir.path(), dir.path());
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::fs::write(
+            paths.registry(),
+            r#"{"format": 1, "installed": {"hello": {"version": "1.0.0", "market": "m",
+                "source": "s", "hash": "h", "enabled": true, "agreed": ["network"],
+                "installed_at": "2026-01-01T00:00:00Z"}}}"#,
+        )
+        .unwrap();
+        let reg = Registry::load(&paths).unwrap();
+        let hello = &reg.installed["hello"];
+        assert!(hello.withdrawn.is_empty());
+        assert_eq!(hello.agreed, vec!["network"]);
+    }
+
+    #[test]
     fn stale_tmp_entries_are_swept_the_first_time_the_lock_is_taken() {
         let dir = tempfile::tempdir().unwrap();
         let paths = PluginPaths::new(dir.path(), dir.path());
@@ -579,6 +652,8 @@ mod tests {
             enabled,
             agreed: vec![],
             agreed_text: BTreeMap::new(),
+            withdrawn: Vec::new(),
+            namespace: None,
             installed_at: now(),
         };
         Registry::update(&paths, |r| {

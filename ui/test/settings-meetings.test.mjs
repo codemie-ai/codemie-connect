@@ -98,9 +98,9 @@ test('folder preview uses the chosen pattern for three sample meetings', () => {
   const at = Date.UTC(2026, 10, 4, 16, 4, 26);
   // As folder.rs: lower case, every run of other characters one “-”, Unicode letters kept,
   // cut at 60, `meeting` when nothing is left.
-  assert.equal(folderName(at, 'Philips CodeMie conversations syncup', 'echo', 'UTC'), '2026-11-04_160426-philips-codemie-conversations-syncup');
-  assert.equal(folderName(at, 'Philips CodeMie conversations syncup', 'date-title', 'UTC'), '2026-11-04-philips-codemie-conversations-syncup');
-  assert.equal(folderName(at, 'Philips CodeMie conversations syncup', 'title-date', 'UTC'), 'philips-codemie-conversations-syncup-2026-11-04');
+  assert.equal(folderName(at, 'Parnell CodeMie conversations syncup', 'echo', 'UTC'), '2026-11-04_160426-parnell-codemie-conversations-syncup');
+  assert.equal(folderName(at, 'Parnell CodeMie conversations syncup', 'date-title', 'UTC'), '2026-11-04-parnell-codemie-conversations-syncup');
+  assert.equal(folderName(at, 'Parnell CodeMie conversations syncup', 'title-date', 'UTC'), 'parnell-codemie-conversations-syncup-2026-11-04');
   assert.equal(folderName(at, '🚀 / Q1', 'date-title', 'UTC'), '2026-11-04-q1');
   assert.equal(folderName(at, '🚀', 'date-title', 'UTC'), '2026-11-04-meeting');
   assert.equal(folderName(at, 'Ревю  архітектури', 'date-title', 'UTC'), '2026-11-04-ревю-архітектури');
@@ -212,7 +212,7 @@ test('rule tester shows the template and reason for a typed title and people cou
   ctl.input({ dataset: { msInput: 'test-title' }, value: 'Daily stand-up' });
   ctl.input({ dataset: { msInput: 'test-people' }, value: '3' });
   await ctl.handle('meetings-settings-rule-move', control({ id: 'r-three', d: '-1' }));
-  assert.deepEqual(calls.mutate.at(-1), ['meeting_rule_order', { ids: ['r-standup', 'r-three', 'r-philips'] }]);
+  assert.deepEqual(calls.mutate.at(-1), ['meeting_rule_order', { ids: ['r-standup', 'r-three', 'r-parnell'] }]);
 });
 
 test('glossary panel parses as you type without re-rendering the textarea', async () => {
@@ -367,7 +367,7 @@ test('rules: add focuses the new rule, a value saves when left, delete offers Un
   const { ctl, calls, v, panel } = harness({ tab: 'meetings-rules', answers: { meeting_rule_save: d => ({ id: d.id || 'r-new' }), meeting_rule_delete: d => ({ deleted: true, id: d.id, body: { field: 'title', value: 'stand-up', template: 'short-summary', autoNotes: false, on: true, order: 1 } }) } });
   let html = panel();
   assert.ok(html.indexOf('“stand-up”') < 0 || true);
-  assert.ok(html.indexOf('value="stand-up"') < html.indexOf('value="philips"'), 'rules in their order');
+  assert.ok(html.indexOf('value="stand-up"') < html.indexOf('value="parnell"'), 'rules in their order');
   assert.match(html, /Otherwise use/);
   await ctl.handle('meetings-settings-rule-add', control());
   assert.deepEqual(calls.mutate.at(-1), ['meeting_rule_save', { field: 'title', value: '', template: 'meeting-notes', autoNotes: false, on: true }]);
@@ -375,7 +375,7 @@ test('rules: add focuses the new rule, a value saves when left, delete offers Un
   await ctl.handle('meetings-settings-rule-value', control({ id: 'r-standup' }, { value: ' daily ' }));
   assert.deepEqual(calls.mutate.at(-1), ['meeting_rule_save', { id: 'r-standup', value: 'daily' }]);
   const before = calls.mutate.length;
-  await ctl.handle('meetings-settings-rule-value', control({ id: 'r-philips' }, { value: 'philips' }));
+  await ctl.handle('meetings-settings-rule-value', control({ id: 'r-parnell' }, { value: 'parnell' }));
   assert.equal(calls.mutate.length, before, 'an unchanged value sends nothing');
   // A refused value shows next to it.
   const refused = harness({ tab: 'meetings-rules', answers: { meeting_rule_save: failure('validation', 'Keep the rule’s text to 200 characters.', 'value') } });
@@ -386,7 +386,7 @@ test('rules: add focuses the new rule, a value saves when left, delete offers Un
   // Delete: Undo puts the rule back where it was; focus moves to the next rule meanwhile.
   await ctl.handle('meetings-settings-rule-delete', control({ id: 'r-standup' }));
   assert.deepEqual(calls.mutate.at(-1), ['meeting_rule_delete', { id: 'r-standup' }]);
-  assert.deepEqual(calls.focus.at(-1), ['[data-action="meetings-settings-rule-delete"][data-id="r-philips"]', '[data-action="meetings-settings-rule-add"]']);
+  assert.deepEqual(calls.focus.at(-1), ['[data-action="meetings-settings-rule-delete"][data-id="r-parnell"]', '[data-action="meetings-settings-rule-add"]']);
   const undo = calls.toasts.at(-1);
   assert.equal(undo.message, 'Rule deleted');
   await undo.action.run();
@@ -458,7 +458,7 @@ test('Try on a meeting makes notes with the template and offers the meeting', as
   await ctl.handle('meetings-settings-tpl-try', control());
   const dialog = calls.modals.at(-1);
   assert.equal(dialog.title, 'Try “Short summary” on a meeting');
-  assert.match(dialog.body, /<option value="mtg-philips"/);
+  assert.match(dialog.body, /<option value="mtg-parnell"/);
   assert.doesNotMatch(dialog.body, /<option value="mtg-sprint"/, 'only meetings with a transcript');
   const form = new FormData();
   form.append('meetingId', 'mtg-roadmap');
@@ -471,13 +471,13 @@ test('Try on a meeting makes notes with the template and offers the meeting', as
 });
 
 test('the latest document made with a template is read for the editor', async () => {
-  const { ctl, calls, panel } = harness({ answers: { meeting_read: { text: '# Philips sync\n\n- **Export** ready' } } });
+  const { ctl, calls, panel } = harness({ answers: { meeting_read: { text: '# Parnell sync\n\n- **Export** ready' } } });
   await ctl.handle('meetings-settings-tpl-edit', control({ id: 'meeting-notes' }));
   await ctl.load();
-  assert.deepEqual(calls.query.at(-1), ['meeting_read', { meetingId: 'mtg-philips', part: 'doc', docId: 'meeting-notes' }]);
+  assert.deepEqual(calls.query.at(-1), ['meeting_read', { meetingId: 'mtg-parnell', part: 'doc', docId: 'meeting-notes' }]);
   const html = panel();
   assert.match(html, /Latest notes made with it/);
-  assert.match(html, /Philips CodeMie conversations syncup/);
+  assert.match(html, /Parnell CodeMie conversations syncup/);
   assert.match(html, /<strong>Export<\/strong> ready/);
   // Read once per document revision.
   await ctl.load();
@@ -589,4 +589,120 @@ test('Restore the example writes native’s example, with the signed-in person u
   await undo.action.run();
   assert.deepEqual(calls.mutate.at(-1), ['meeting_text_save', { name: 'glossary', text: '## Me\n**Olena**' }]);
   assert.equal(v().texts.glossary.text, '## Me\n**Olena**');
+});
+
+test('the meeting popup settings save when the popup shows and send a sample', async () => {
+  const { ctl, calls } = harness({ tab: 'notifications' });
+  await ctl.handle('meetings-settings-popup-lead', control({ action: 'meetings-settings-popup-lead' }, { value: '5' }));
+  assert.deepEqual(calls.mutate, [['settings_update', { meetingPopupMin: 5 }]]);
+  await ctl.handle('meetings-settings-popup-preview', control({ action: 'meetings-settings-popup-preview' }));
+  assert.deepEqual(calls.query, [['meeting_alert_preview', undefined]]);
+  assert.match(calls.toasts.at(-1).message, /top-right corner/);
+  // A popup that can't open says so, and nothing claims it showed.
+  const broken = harness({ tab: 'notifications', answers: { meeting_alert_preview: failure('io', 'The meeting popup didn’t open.') } });
+  await assert.rejects(broken.ctl.handle('meetings-settings-popup-preview', control()), /didn’t open/);
+  assert.deepEqual(broken.calls.toasts, []);
+});
+
+// ---- the task provider section in Settings › Tasks
+const withProvider = (taskProvider, taskList) => {
+  const s = snapshot();
+  s.taskProvider = taskProvider;
+  if (taskList) s.settings.meetings.taskList = taskList;
+  return s;
+};
+const tasksTab = s => meetingsSettingsPanel('meetings-tasks', s, { v: newMeetingsSettingsView(), auth: {}, now: NOW });
+
+test('tasks_tab_names_provider_and_offers_connect_list', () => {
+  const html = tasksTab(withProvider({ plugin: 'todoist', name: 'todoist', state: 'read', inUse: true, tasks: [] }));
+  assert.match(html, /todoist/);
+  assert.match(html, /Connect(’|')s own list/);
+  // Both options sit in one radio group, one per line, apart from the status under them.
+  const group = html.match(/<div class="ws-task-list-choice" role="radiogroup"[^>]*>([\s\S]*?)<\/div><small/);
+  assert.ok(group, 'the two options are one radio group, before the status line');
+  assert.equal(group[1].match(/name="taskList"/g).length, 2);
+  const provider = html.match(/<input[^>]*value="provider"[^>]*>/)[0];
+  assert.match(provider, /type="radio"/);
+  assert.match(provider, /data-key="taskList"/);
+  assert.match(provider, /checked/);
+  // Radios save on change (app.js routes data-change); data-action is for clicks and skips radios.
+  for (const input of html.match(/<input[^>]*name="taskList"[^>]*>/g)) {
+    assert.match(input, /data-change="meetings-settings-set"/);
+    assert.doesNotMatch(input, /data-action=/);
+  }
+});
+
+test('shows_last_read_time_when_read', () => {
+  const html = tasksTab(withProvider({ plugin: 'todoist', name: 'todoist', state: 'read', readAt: Date.UTC(2026, 10, 18, 14, 5) / 1000, inUse: true, tasks: [] }));
+  assert.match(html, /Read at 14:05/);
+});
+
+test('shows_could_not_be_read_when_unreadable_without_no_tasks_or_raw_error', () => {
+  const html = tasksTab(withProvider({ state: 'unreadable', plugin: 'todoist', name: 'todoist', tasks: [] }));
+  assert.match(html, /Connect couldn(’|')t read your provider(’|')s tasks/);
+  assert.doesNotMatch(html, /No tasks/);
+  assert.doesNotMatch(html, /error/i);
+});
+
+test('no_section_without_provider', () => {
+  const html = tasksTab(withProvider(null));
+  assert.doesNotMatch(html, /data-key="taskList"/);
+});
+
+test('choosing_connect_sends_taskList_connect', async () => {
+  const h = harness({ s: withProvider({ plugin: 'todoist', name: 'todoist', state: 'read', inUse: true, tasks: [] }), tab: 'meetings-tasks' });
+  await h.ctl.handle('meetings-settings-set', control({ key: 'taskList' }, { type: 'radio', checked: true, value: 'connect' }));
+  assert.deepEqual(h.calls.mutate.at(-1), ['settings_update', { meetings: { taskList: 'connect' } }]);
+});
+
+const readProvider = () => JSON.parse(readFileSync(new URL('./fixtures/contract/task-provider.json', import.meta.url), 'utf8'));
+
+test('read_provider_fixture_names_plugin_and_read_time', () => {
+  const html = tasksTab(withProvider(readProvider()));
+  assert.match(html, /value="provider"[^>]*checked|checked[^>]*value="provider"/);
+  assert.match(html, /Todo/, 'the plugin\'s own name');
+  assert.match(html, /Read at 08:00/);
+});
+
+test('pending_provider_does_not_say_it_could_not_be_read', () => {
+  const html = tasksTab(withProvider({ ...readProvider(), state: 'pending', inUse: false, tasks: [], readAt: undefined }));
+  assert.doesNotMatch(html, /couldn(’|')t read/);
+  assert.match(html, /Connect hasn(’|')t read your provider(’|')s tasks yet/);
+});
+
+test('connect_list_chosen_does_not_say_it_could_not_be_read', () => {
+  for (const state of ['pending', 'unreadable']) {
+    const html = tasksTab(withProvider({ ...readProvider(), state, inUse: false, tasks: [], readAt: undefined }, 'connect'));
+    assert.doesNotMatch(html, /couldn(’|')t read/, state);
+    assert.match(html, /value="connect"[^>]*checked|checked[^>]*value="connect"/, state);
+  }
+});
+
+test('shows token sentence, pending count and refused change', () => {
+  const base = { plugin: 'todoist', name: 'Todoist', inUse: true, tasks: [] };
+  const html = tasksTab(withProvider({ ...base, state: 'token', syncMessage: '<b>x', pending: 3, refused: { text: 'Pay' } }));
+  assert.match(html, /&lt;b&gt;x/);
+  assert.doesNotMatch(html, /<b>x/);
+  assert.match(html, /3 changes waiting to be sent/);
+  assert.match(html, /Todoist didn(’|'|&#39;)t accept a change to (’|'|&#39;|‘)Pay(’|'|&#39;)/);
+  assert.ok(html.includes('Todoist didn’t accept a change to ‘Pay’') || html.includes("Todoist didn't accept a change to 'Pay'") || html.includes('Todoist didn’t accept a change to &#39;Pay&#39;'));
+  assert.match(tasksTab(withProvider({ ...base, state: 'offline' })), /Offline/);
+  assert.match(tasksTab(withProvider({ ...base, state: 'slowed', retryAt: Date.UTC(2026, 10, 18, 15, 30) / 1000 })), /Slowed/);
+});
+
+test('a failed push after a good read still shows the list as read', () => {
+  const readAt = Date.UTC(2026, 10, 18, 14, 5) / 1000;
+  const base = { plugin: 'todoist', name: 'Todoist', inUse: true, tasks: [], readAt };
+  for (const state of ['token', 'offline', 'slowed']) {
+    const html = tasksTab(withProvider({ ...base, state, syncMessage: 'Add a token' }));
+    assert.doesNotMatch(html, /couldn(’|')t read/, state);
+    assert.match(html, /Read at 14:05/, state);
+  }
+  const failed = tasksTab(withProvider({ ...base, state: 'offline', inUse: false }));
+  assert.match(failed, /Connect couldn(’|')t read your provider(’|')s tasks/, 'a failed read is not read');
+});
+
+test('shows a change Connect stopped trying to send', () => {
+  const html = tasksTab(withProvider({ plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, tasks: [], skipped: { text: 'Pay' } }));
+  assert.match(html, /Connect stopped trying to send a change to (’|'|&#39;)Pay(’|'|&#39;) to Todoist/);
 });

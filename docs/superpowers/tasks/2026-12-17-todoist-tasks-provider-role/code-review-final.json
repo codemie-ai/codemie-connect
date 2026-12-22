@@ -1,0 +1,414 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "Targeted verifier: CR-001 resolved (tests for tasks.provide refusal and replacement), high confidence"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "Full profile, roster complete. 1 blocking (CR-001 major: tasks.provide refusal/replace untested), 4 advisory (CR-002..005)."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "Targeted verifier: CR-001 resolved (tests for tasks.provide refusal and replacement), high confidence"
+    }
+  ],
+  "reviewed_head": "507dc3135e51b782b067027bcf7f09fb06566213",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted re-check of the one blocking finding: CR-001 resolved \u2014 the host test fake now refuses a tasks.provide naming reject, and new test task_functions_are_replaced_only_after_the_host_accepts covers refusal, non-function and replacement paths against prelude.js:320-331. 4 advisory findings (CR-002..CR-005) were not in the fix set and were not re-checked; tests were read, not run (Stage 7 owns execution).",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/plugins/host/mod.rs",
+      "line": 732,
+      "title": "ctx.tasks.provide refusal and replacement untested",
+      "problem": "Only the success path of the prelude's ctx.tasks.provide (prelude.js:320-331) is exercised. The host test fake answers tasks.provide with Ok(args[0]) every time (host/mod.rs:732), so the refusal branch is unreachable in host tests, and nothing checks that a refused provide keeps the earlier ops, that a non-function op is rejected before anything changes, or that an accepted second provide removes ops it no longer lists. The only host test (a_task_provider_answers_and_is_still_registered_after_a_restart, host/mod.rs:1366) provides once per start and asks tasks:list; the sibling replyContext prelude has replace/refuse/no-function coverage (host/mod.rs:1462). Blind and verification-gap lenses both raised this.",
+      "impact": "Spec Behavior 3 (host call first, functions stored only after the host accepts, an accepted call replaces them all) has no regression guard at the worker level: dropping the providers.delete loop or moving the fn() check after direct('tasks.provide') would leave the worker answering tasks:<op> calls Services::task_provider no longer lists, and no test would fail.",
+      "recommendation": "Give the host test fake a refusal case for tasks.provide (e.g. Err when args[0] contains \"reject\"), then add a host test modelled on reply_context_functions_are_replaced_only_after_the_host_accepts (host/mod.rs:1462): provide({list}); a refused provide({reject, list}) throws and host.ask(\"tasks:list\") still answers; provide({list: 1}) throws and changes nothing; an accepted provide({create}) makes host.ask(\"tasks:list\") return ErrorCode::NotFound while host.ask(\"tasks:create\") answers.",
+      "status": "resolved",
+      "check_notes": "host/mod.rs:733-741 fake refuses tasks.provide naming reject; new test at ~1413 asserts refused and non-function provides keep tasks:list, accepted provide({create}) makes tasks:list NotFound and tasks:create answer",
+      "fix": {
+        "change": "Host test fake refuses tasks.provide naming `reject`; new host test covers ctx.tasks.provide refusal, non-function op and replace-all on an accepted call",
+        "test": "cd src-tauri && cargo test --lib plugins::host::tests::task_functions_are_replaced_only_after_the_host_accepts"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/host/prelude.js",
+      "line": 322,
+      "title": "Provider ops on a prototype are not seen",
+      "problem": "ctx.tasks.provide collects op names with keys(ops || {}), which sees only own enumerable properties. A provider passed as a class instance (methods on the prototype) yields no names and the host refuses it with 'needs at least one operation'; a non-object such as a string yields index keys that fail the fn() check with an unrelated message.",
+      "impact": "Narrow trigger: only a plugin author passing a class instance or a non-object hits it, and the workaround (pass a plain object literal) is cheap; the call fails loudly rather than misbehaving silently.",
+      "recommendation": "Reject a non-plain-object argument with a clear message, or document in the prelude comment that ctx.tasks.provide takes a plain object of functions.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/host/prelude.js",
+      "line": 329,
+      "title": "Stored task op re-reads ops at call time",
+      "problem": "The prelude validates ops[name] with fn() at provide time, but the stored closure reads ops[op] again on every call (apply(ops[op], ops, a)). If the plugin later reassigns or deletes a property on ops, or uses a getter or Proxy, the call reaches an unchecked value. The sibling deliver.provide captures the function once (prelude.js:309-311). Blind and edge-case lenses both raised this.",
+      "impact": "Narrow trigger: the plugin must mutate its own ops object after providing, and the failure is a TypeError inside that plugin's own tasks:<op> answer; Services::task_provider has no production consumer yet (only tests at manager.rs:1183 and tasks.rs:83), so no core path asks tasks:<op> today.",
+      "recommendation": "Capture each function once at provide time, as deliver.provide does: const f = ops[op]; providers.set(`tasks:${op}`, (...a) => apply(f, ops, a)).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/manager.rs",
+      "line": 297,
+      "title": "Reload drops an admission refusal silently",
+      "problem": "For a plugin that is already loaded, reload re-runs Granted::of, which now includes install::admission, but the result is matched with `if let Ok(granted)`, so an admission refusal is dropped: the plugin keeps running on its earlier registration and no problem() is recorded, while features::active already excludes it. Edge-case and verification-gap lenses both raised this.",
+      "impact": "Narrow trigger: admission depends only on the installed manifest and the compile-time Connect version, and LoadedFrom (manager.rs:163-178) unloads on any version/hash/agreed/withdrawn change, so it is reached only when the installed manifest is rewritten in place at the same version and hash; the fresh-load path (manager.rs:309-311) reports the refusal correctly.",
+      "recommendation": "On Err from Granted::of for a loaded plugin, unload it and record problem(id, why), or add a manager test that pins the intended behaviour for an in-place manifest change followed by reload().",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/services/mod.rs",
+      "title": "Task registration outlives a crashed worker",
+      "problem": "Services.tasks keeps a plugin's ops until Services::forget, which runs on unload and failed load (manager.rs:318, :342) but not when the host restarts a faulted worker. Between a crash and the restarted worker's next ctx.tasks.provide, or indefinitely if it never calls provide again, task_provider() names ops whose tasks:<op> worker functions no longer exist. The host restart test only counts heard(\"tasks.provide\") and does not check the Services-side state.",
+      "impact": "No behaviour consequence today: task_provider() has no production consumer yet (only tests at manager.rs:1183 and tasks.rs:83), and an ask during the gap would get an error from the worker rather than wrong data. It becomes live when the read and sync slices consume the provider.",
+      "recommendation": "Before the read slice consumes task_provider(), decide whether a worker restart clears the plugin's tasks registration (re-established by its next provide), and cover it with a test that checks task_provider() across a restart.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: task-provider plugin loads; Settings -> Plugins shows it loaded with no error",
+      "status": "pending-stage-7",
+      "notes": "manager.rs test asserts loaded and no problems; Settings view is Stage 7 evidence"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: plugin requiring a missing capability is not run; Settings names the missing capability",
+      "status": "pending-stage-7",
+      "notes": "Granted::of runs admission before register; test asserts the install sentence; UI rendering is Stage 7 evidence"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: plugin without the tasks role is refused as provider; Connect's own tasks unaffected",
+      "status": "pass",
+      "notes": "tasks.rs returns permission before insert; test refused_without_provides_tasks"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Out of scope NG1/NG2: no other providers, no other workspace-next features",
+      "status": "pass",
+      "notes": "diff adds only feature, role, tasks service and admission reuse"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Out of scope: no provider tasks in UI, no sync, no Todoist plugin or marketplace changes",
+      "status": "pass",
+      "notes": "no UI, workspace or plugin-package files changed"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 1: tasks_provider joins engine FEATURES",
+      "status": "pass",
+      "notes": "manifest.rs FEATURES; test requires_tasks_provider_is_a_feature_connect_has"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 2: check_compat refuses provides tasks without requires tasks_provider",
+      "status": "pass",
+      "notes": "ROLES table; test provides_tasks_needs_requires_tasks_provider"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 2: Granted carries the provides list",
+      "status": "pass",
+      "notes": "Granted.provides populated in Granted::of"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 2: provides doc comment corrected",
+      "status": "pass",
+      "notes": "manifest.rs:180-181"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 3: host call first, worker functions stored only after host accepts",
+      "status": "pass",
+      "notes": "prelude.js tasks.provide calls direct('tasks.provide') before replacing providers"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 3: one list of seven op names, any non-empty subset, unknown refused",
+      "status": "pass",
+      "notes": "tasks.rs OPS and ops_of; test empty_or_unknown_op_is_bad"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 4: tasks.provide without provides tasks refused, nothing recorded",
+      "status": "pass",
+      "notes": "test refused_without_provides_tasks"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 5: registrations per plugin in a map; repeat call replaces own entry",
+      "status": "pass",
+      "notes": "Services.tasks BTreeMap; tests a_repeat_call_replaces_its_own_ops, a_second_provider_is_recorded_not_active"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 5: task_provider() picks lowest plugin id; insert under one lock",
+      "status": "pass",
+      "notes": "first BTreeMap entry; single lock"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 6: forget drops tasks registration on unload and failed load",
+      "status": "pass",
+      "notes": "forget called at manager.rs:318 and :342; test forget_passes_the_role_to_the_next"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 7: one admission function (check_compat then features::check)",
+      "status": "pass",
+      "notes": "install.rs admission"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 7: admit calls admission",
+      "status": "pass",
+      "notes": "install.rs admit"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 7: load calls admission before services.register",
+      "status": "pass",
+      "notes": "Granted::of calls admission; manager.rs:309-311 problem() before register"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 7: features::active calls admission",
+      "status": "pass",
+      "notes": "test a_plugin_refused_by_admission_counts_no_features"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 7: load refusal goes through problem() -> loadError -> Didn't load",
+      "status": "pass",
+      "notes": "loadError format and readers unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 7: problems() assertions updated where admission changes them",
+      "status": "pending-stage-7",
+      "notes": "manager.rs:1203,1531 and echo_plugins.rs:624-630 unchanged; full-suite run decides"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: provider plugin loads, task_provider() returns it",
+      "status": "pass",
+      "notes": "manager.rs a_task_provider_plugin_loads_and_is_the_provider"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: plugin failing admission at start is not run; Didn't load with install sentence",
+      "status": "pass",
+      "notes": "manager.rs a_plugin_needing_a_feature_connect_lacks_is_not_run"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: plugin without provides tasks is refused, nothing recorded",
+      "status": "pass",
+      "notes": "tasks.rs refused_without_provides_tasks"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: second registration recorded but not active, loads with no error",
+      "status": "pass",
+      "notes": "tasks.rs a_second_provider_is_recorded_not_active"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: after active provider unloads or fails, task_provider() returns next or none",
+      "status": "pass",
+      "notes": "forget removal; test forget_passes_the_role_to_the_next"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: install refuses provides tasks without requires tasks_provider",
+      "status": "pass",
+      "notes": "admit -> admission -> check_compat"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: restarted provider stays provider, ops replaced not duplicated",
+      "status": "pass",
+      "notes": "host/mod.rs restart test; tasks.rs a_repeat_call_replaces_its_own_ops"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: plugin refused at load counts no connect.features",
+      "status": "pass",
+      "notes": "features.rs active uses admission"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: Todoist 1.1.0 manifest passes admission and its provide is recorded",
+      "status": "pass",
+      "notes": "install.rs todoist_manifest_passes_admission"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no per-role sheet line, no uses.tasks key",
+      "status": "pass",
+      "notes": "ROLES tasks key None"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no path from a provider into workspace/tasks.rs",
+      "status": "pass",
+      "notes": "no workspace file changed"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no user choice of active provider",
+      "status": "pass",
+      "notes": "lowest id only"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "4 subjects in fe82f386..HEAD all match git-workflow.md R1 <type>(<scope>): <subject> with type feat from type-enum, each under 100 chars; bodies within 300-char line limit; Jira key not required on working-branch commits per R2"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "no .ai-run/guides/standards/code-quality.md in the repo and no ref passed; absent standard"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in the repo and no ref passed; absent standard. Spot check of services/tasks.rs, manifest.rs ROLES gating and services/mod.rs dispatch found no concrete security defect: tasks.provide is refused unless the manifest provides tasks, which check_compat ties to requires tasks_provider, and operation names are validated against a fixed allowlist"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran and every candidate was read against the source; one blocking finding: the prelude's ctx.tasks.provide refusal and replacement paths have no test and the host fake always accepts (CR-001). 5 findings total, 4 advisory (lifecycle edges with no production consumer of task_provider yet, and prelude robustness); 0 deferred; 7 dismissed (4 intended per spec, 2 doc-comment, 1 false positive), see code-review-dismissed.local.md.",
+    "confidence": "high",
+    "risk_flags": [
+      "breaking-change"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Plugin services (tasks service, Granted, Services, dispatch, forget)",
+        "level": "critical",
+        "why": "Adds the role gate: tasks.provide from a plugin whose provides lacks tasks is refused with a permission error, and one active provider is enforced; a plugin-supplied declaration now gates a host service.",
+        "files": 2
+      },
+      {
+        "name": "Plugin manifest compatibility",
+        "level": "critical",
+        "why": "tasks_provider joins the engine features and check_compat refuses provides tasks without requires tasks_provider; this is the admission rule for third-party plugin code.",
+        "files": 1
+      },
+      {
+        "name": "Plugin manager load path",
+        "level": "critical",
+        "why": "Runs the full check_compat at every load before the host starts the plugin; an installed plugin that now fails it stops loading (breaking change).",
+        "files": 1
+      },
+      {
+        "name": "Plugin host prelude",
+        "level": "medium",
+        "why": "Adds ctx.tasks.provide, storing worker functions only after the host accepts, like ctx.replyContext.provide.",
+        "files": 2
+      },
+      {
+        "name": "Install admission and connect.features",
+        "level": "medium",
+        "why": "The install-time refusal sentence is reused for load refusals; the review recommends one shared admission check that features::active also calls.",
+        "files": 2
+      },
+      {
+        "name": "Load error display",
+        "level": "minor",
+        "why": "The existing problem() -> loadError -> \"Didn't load\" path carries the new reason; its shape is unchanged.",
+        "files": 0
+      }
+    ],
+    "critical_hits": [
+      "Plugin manager load path",
+      "Plugin manifest compatibility",
+      "Plugin services (tasks service, Granted, Services, dispatch, forget)"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [],
+    "outside_plan": [],
+    "confirmed": true,
+    "effect": "raise: critical area Plugin manager load path, Plugin manifest compatibility, Plugin services (tasks service, Granted, Services, dispatch, forget) touched"
+  }
+}

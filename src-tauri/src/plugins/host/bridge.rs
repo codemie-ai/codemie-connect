@@ -6,8 +6,11 @@
 //! are made by the prelude, which alone decides what a thrown value says.
 //!
 //! Every entry into JavaScript happens within a turn (`begin_turn` … `end_turn`): one message
-//! from the host and the promise jobs after it, under one budget, a slice of JavaScript time
-//! and twice that of wall time. A turn that runs past its budget leaves the plugin to be
+//! from the host and the promise jobs after it, under one budget: a slice of JavaScript,
+//! counted in the CPU time the plugin's thread got (so a busy machine doesn't spend it), and
+//! twice that in all, where the host services the turn called count by the clock; and never
+//! longer by the clock than `Limits::turn_max`. Where the CPU clock can't be read, the budget is
+//! counted by the clock alone. A turn that runs past its budget leaves the plugin to be
 //! restarted (the worker's job). Everything here lives on the plugin's own thread.
 use super::worker::{Halt, Msg, Notes};
 use super::{ErrorCode, Grants, HostError, HostServices, Limits};
@@ -78,16 +81,90 @@ impl Drop for InFlight {
     }
 }
 
-/// The budget of the turn under way.
+/// The budget of the turn under way, checked on every interrupt. The thread's CPU clock decides
+/// while it can be read; otherwise the clock marks, the budget as counted by the clock alone.
 #[derive(Default)]
 struct Turn {
-    /// JavaScript time: moved on by what host services take.
+    /// The JavaScript slice by the clock: moved on by what host services take.
     js: Cell<Option<Instant>>,
-    /// Wall time, services included.
+    /// The budget in all by the clock, services included.
     wall: Cell<Option<Instant>>,
+    /// The end of the turn by the clock, whatever its CPU time.
+    most: Cell<Option<Instant>>,
+    /// When to read the CPU clock next: JavaScript gets no more CPU time than clock time, so
+    /// its budget can't be spent before this.
+    recheck: Cell<Option<Instant>>,
+    /// The thread's CPU time when the turn began; `None` where it can't be read, or once a
+    /// reading in the turn failed, and then the clock marks decide.
+    cpu_start: Cell<Option<Duration>>,
+    /// The thread's CPU time inside host services this turn: the host's, not the plugin's.
+    cpu_services: Cell<Duration>,
+    /// Clock time inside host services this turn.
+    services: Cell<Duration>,
     /// The turn ran past its budget (JavaScript was interrupted, a service refused, or jobs
     /// were left).
     overran: Cell<bool>,
+}
+
+impl Turn {
+    fn begin(&self, now: Instant, slice: Duration, most: Duration, cpu: Option<Duration>) {
+        self.js.set(Some(now + slice));
+        self.wall.set(Some(now + 2 * slice));
+        self.most.set(Some(now + most));
+        self.recheck.set(Some(now + slice));
+        self.cpu_start.set(cpu);
+        self.cpu_services.set(Duration::ZERO);
+        self.services.set(Duration::ZERO);
+        self.overran.set(false);
+    }
+
+    fn end(&self) {
+        for mark in [&self.js, &self.wall, &self.most, &self.recheck] {
+            mark.set(None);
+        }
+    }
+
+    /// Whether the budget is spent at `now`; `cpu` reads the thread's CPU clock, only when the
+    /// budget might be.
+    fn spent(&self, now: Instant, slice: Duration, cpu: impl FnOnce() -> Option<Duration>) -> bool {
+        let past = |d: &Cell<Option<Instant>>| d.get().is_some_and(|d| now >= d);
+        if past(&self.most) {
+            return true;
+        }
+        let by_clock = || past(&self.js) || past(&self.wall);
+        let Some(start) = self.cpu_start.get() else {
+            return by_clock();
+        };
+        if !past(&self.recheck) {
+            return false;
+        }
+        let Some(cpu) = cpu() else {
+            self.cpu_start.set(None);
+            return by_clock();
+        };
+        let js = cpu
+            .saturating_sub(start)
+            .saturating_sub(self.cpu_services.get());
+        let all = js + self.services.get();
+        if js >= slice || all >= 2 * slice {
+            return true;
+        }
+        self.recheck
+            .set(Some(now + (slice - js).min(2 * slice - all)));
+        false
+    }
+
+    /// Counts a host service: the clock time it `took`, and the CPU time it spent, if read.
+    fn service(&self, took: Duration, cpu: Option<Duration>) {
+        if let Some(d) = self.js.get() {
+            self.js.set(Some(d + took));
+        }
+        self.services.set(self.services.get() + took);
+        match cpu {
+            Some(spent) => self.cpu_services.set(self.cpu_services.get() + spent),
+            None => self.cpu_start.set(None),
+        }
+    }
 }
 
 /// What the bridge's functions share with the host (they live in the runtime, the host
@@ -131,17 +208,19 @@ impl State {
         if self.halt.is_set() {
             return true;
         }
-        let now = Instant::now();
-        let past = |d: &Cell<Option<Instant>>| d.get().is_some_and(|d| now >= d);
-        past(&self.turn.js) || past(&self.turn.wall)
+        self.turn
+            .spent(Instant::now(), self.limits.slice, thread_cpu)
     }
 
-    /// Host time isn't the plugin's JavaScript time: the JavaScript budget moves on by what a
-    /// service took (the wall budget doesn't).
-    fn exclude(&self, since: Instant) {
-        if let Some(d) = self.turn.js.get() {
-            self.turn.js.set(Some(d + since.elapsed()));
-        }
+    /// Runs a host service: its time is the host's, not the plugin's JavaScript.
+    fn service<R>(&self, call: impl FnOnce() -> R) -> R {
+        let (asked, before) = (Instant::now(), thread_cpu());
+        let out = call();
+        let spent = before
+            .zip(thread_cpu())
+            .map(|(before, after)| after.saturating_sub(before));
+        self.turn.service(asked.elapsed(), spent);
+        out
     }
 
     fn overrun(&self) -> HostError {
@@ -416,16 +495,15 @@ impl Plugin {
     }
 
     pub fn begin_turn(&self) {
+        let limits = &self.state.limits;
         let now = Instant::now();
-        let turn = &self.state.turn;
-        turn.js.set(Some(now + self.state.limits.slice));
-        turn.wall.set(Some(now + 2 * self.state.limits.slice));
-        turn.overran.set(false);
+        self.state
+            .turn
+            .begin(now, limits.slice, limits.turn_max(), thread_cpu());
     }
 
     pub fn end_turn(&self) {
-        self.state.turn.js.set(None);
-        self.state.turn.wall.set(None);
+        self.state.turn.end();
     }
 
     /// Whether this turn ran past its budget, with jobs left over or not.
@@ -782,9 +860,7 @@ fn bridge<'js>(
             Ok(args) => args,
             Err(e) => return refusal(&e),
         };
-        let asked = Instant::now();
-        let answer = services.sync(&s.plugin, &name, args);
-        s.exclude(asked);
+        let answer = s.service(|| services.sync(&s.plugin, &name, args));
         s.wire(&name, answer)
     };
     bridge.set("host", Function::new(ctx.clone(), sync_call)?)?;
@@ -814,9 +890,7 @@ fn bridge<'js>(
             };
             let token = s.next_token.get();
             s.next_token.set(token + 1);
-            let asked = Instant::now();
-            let answer = services.spawn_async(&s.plugin, &name, args);
-            s.exclude(asked);
+            let answer = s.service(|| services.spawn_async(&s.plugin, &name, args));
             let (queue, generation) = (queue.clone(), s.generation);
             let task = tauri::async_runtime::spawn(async move {
                 let result = answer.await;
@@ -892,4 +966,100 @@ fn bridge<'js>(
     };
     bridge.set("report", Function::new(ctx.clone(), report)?)?;
     Ok(bridge)
+}
+
+/// The CPU time the current thread has had, user and system, where the platform tells it.
+#[cfg(unix)]
+fn thread_cpu() -> Option<Duration> {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `t` is a valid timespec to write to.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } == 0;
+    read.then(|| Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
+}
+
+#[cfg(windows)]
+fn thread_cpu() -> Option<Duration> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let zero = || FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero(), zero(), zero(), zero());
+    // SAFETY: the current thread's pseudo-handle needs no closing; the four times are writable.
+    let read = unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    } != 0;
+    // FILETIME counts 100 ns.
+    let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    read.then(|| Duration::from_nanos((ticks(kernel) + ticks(user)) * 100))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn thread_cpu() -> Option<Duration> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Turn;
+    use std::time::{Duration, Instant};
+
+    const SLICE: Duration = Duration::from_secs(5);
+    const MAX: Duration = Duration::from_secs(20);
+
+    fn secs(s: f64) -> Duration {
+        Duration::from_secs_f64(s)
+    }
+
+    #[test]
+    fn a_starved_turn_runs_until_its_cpu_slice_is_spent() {
+        let (turn, t0) = (Turn::default(), Instant::now());
+        turn.begin(t0, SLICE, MAX, Some(Duration::ZERO));
+        // JavaScript gets no more CPU time than clock time: nothing to read before the slice.
+        assert!(!turn.spent(t0 + secs(4.9), SLICE, || unreachable!()));
+        // Waiting for a core: 8 s by the clock, 2 s of CPU.
+        assert!(!turn.spent(t0 + secs(8.0), SLICE, || Some(secs(2.0))));
+        // A service's CPU time is the host's.
+        turn.service(secs(1.0), Some(secs(1.0)));
+        assert!(!turn.spent(t0 + secs(12.0), SLICE, || Some(secs(5.5))));
+        assert!(turn.spent(t0 + secs(14.0), SLICE, || Some(secs(6.0))));
+    }
+
+    #[test]
+    fn a_cpu_clock_that_stops_ends_the_turn_at_its_most() {
+        let (turn, t0) = (Turn::default(), Instant::now());
+        turn.begin(t0, SLICE, MAX, Some(Duration::ZERO));
+        assert!(!turn.spent(t0 + secs(19.9), SLICE, || Some(Duration::ZERO)));
+        assert!(turn.spent(t0 + MAX, SLICE, || Some(Duration::ZERO)));
+    }
+
+    #[test]
+    fn without_a_cpu_reading_the_clock_decides() {
+        // A reading that fails mid-turn: the turn's first clock marks, never moved.
+        let (turn, t0) = (Turn::default(), Instant::now());
+        turn.begin(t0, SLICE, MAX, Some(Duration::ZERO));
+        assert!(!turn.spent(t0 + secs(6.0), SLICE, || Some(secs(1.0))));
+        assert!(turn.spent(t0 + secs(10.0), SLICE, || None));
+        // A service's CPU time not read: the rest of the turn goes by the clock.
+        let turn = Turn::default();
+        turn.begin(t0, SLICE, MAX, Some(Duration::ZERO));
+        turn.service(secs(2.0), None);
+        assert!(!turn.spent(t0 + secs(6.9), SLICE, || unreachable!()));
+        assert!(turn.spent(t0 + secs(7.0), SLICE, || unreachable!()));
+        // No CPU clock at all.
+        let turn = Turn::default();
+        turn.begin(t0, SLICE, MAX, None);
+        assert!(!turn.spent(t0 + secs(4.9), SLICE, || unreachable!()));
+        assert!(turn.spent(t0 + SLICE, SLICE, || unreachable!()));
+    }
 }

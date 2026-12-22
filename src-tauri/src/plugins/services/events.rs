@@ -60,7 +60,7 @@ pub fn shared_get(s: &Services, key: &str) -> Result<Value, HostError> {
 
 pub fn shared_set(s: &Services, p: &Granted, key: &str, value: &Value) -> Result<Value, HostError> {
     let (ns, name) = split(key)?;
-    if ns != p.namespace {
+    if ns != p.namespace || !p.owns_namespace {
         return Err(permission(format!(
             "{} may set only its marketplace's shared values ({}.…)",
             p.id, p.namespace
@@ -187,6 +187,107 @@ mod tests {
             env.call("setter", "shared.get", json!(["acme.none"]))
                 .unwrap(),
             Value::Null
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_copy_of_a_marketplace_reads_and_the_first_writes() {
+        use crate::ai::fake::FakeRunner;
+        use crate::plugins::host::Limits;
+        use crate::plugins::install::{self, sheet_hash, Agreement};
+        use crate::plugins::manager::PluginManager;
+        use crate::plugins::market;
+        use crate::plugins::services::{http, Outside};
+        use crate::plugins::testkit;
+        use crate::testing::{FakeGh, Picked};
+        use crate::workspace::test_core;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let core = test_core(tmp.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
+        let outside = Outside {
+            picker: Arc::new(Picked::default()),
+            signin: Arc::new(FakeGh::default()),
+            http: http::Client::new(),
+        };
+        let manager = PluginManager::new(core.clone(), outside, Limits::default());
+        let paths =
+            crate::plugins::registry::PluginPaths::new(&core.paths.data, &core.paths.private);
+
+        let src1 = tmp.path().join("m1");
+        let src2 = tmp.path().join("m2");
+        let plugin_js = r#"
+            export function apply(ctx) {
+              ctx.command('get', (k) => ctx.shared.get(k))
+              ctx.command('set', ({ k, v }) => ctx.shared.set(k, v))
+            }
+        "#;
+        for (root, id) in [(&src1, "alpha"), (&src2, "beta")] {
+            testkit::write_plugin(
+                &root.join("plugins").join(id),
+                testkit::manifest(id, "1.0.0"),
+            );
+            std::fs::write(root.join("plugins").join(id).join("main.js"), plugin_js).unwrap();
+            testkit::write_catalog(root, "Acme", &[(id, &format!("./plugins/{id}"))]);
+        }
+
+        let m1 = market::add(&paths, &testkit::NoGit, src1.to_str().unwrap()).unwrap();
+        let m2 = market::add(&paths, &testkit::NoGit, src2.to_str().unwrap()).unwrap();
+        assert_eq!((m1.name.as_str(), m2.name.as_str()), ("acme", "acme-2"));
+
+        for (m, id) in [(&m1, "alpha"), (&m2, "beta")] {
+            let offer = install::offer(&paths, m, id).unwrap();
+            let keys: Vec<String> = offer.sheet.iter().map(|l| l.key.clone()).collect();
+            let hash = sheet_hash(&offer.sheet);
+            install::install(
+                &paths,
+                &m.name,
+                id,
+                Agreement {
+                    keys: &keys,
+                    sheet_hash: &hash,
+                },
+            )
+            .unwrap();
+        }
+        manager.reload().await;
+
+        manager
+            .call("alpha", "set", json!({"k": "acme.watch", "v": ["P1"]}))
+            .await
+            .unwrap();
+        assert_eq!(
+            manager
+                .call("beta", "get", json!("acme.watch"))
+                .await
+                .unwrap(),
+            json!(["P1"])
+        );
+
+        let refused = manager
+            .call("beta", "set", json!({"k": "acme.watch", "v": ["P2"]}))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Permission);
+        assert!(
+            refused
+                .message
+                .contains("may set only its marketplace's shared values"),
+            "got: {refused:?}"
+        );
+
+        install::remove(&paths, "alpha", false).unwrap();
+        manager.reload().await;
+
+        manager
+            .call("beta", "set", json!({"k": "acme.watch", "v": ["P1", "P2"]}))
+            .await
+            .unwrap();
+        assert_eq!(
+            manager
+                .call("beta", "get", json!("acme.watch"))
+                .await
+                .unwrap(),
+            json!(["P1", "P2"])
         );
     }
 }

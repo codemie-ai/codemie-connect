@@ -1,0 +1,64 @@
+{
+  "layers": [
+    {
+      "banner": false,
+      "key": "source",
+      "name": "Team tone",
+      "on": true,
+      "plugin": "styler",
+      "private": false,
+      "rank": 1,
+      "source": "tone",
+      "useFor": "organisation"
+    },
+    {
+      "banner": false,
+      "key": "builtin",
+      "name": "Reply skill (folder)",
+      "on": true,
+      "private": false,
+      "rank": 2,
+      "useFor": "organisation"
+    },
+    {
+      "banner": false,
+      "key": "source",
+      "name": "Portfolio notes",
+      "on": true,
+      "plugin": "notes",
+      "private": true,
+      "rank": 3,
+      "source": "portfolio",
+      "useFor": "organisation"
+    },
+    {
+      "banner": true,
+      "key": "source",
+      "name": "Glossary",
+      "on": false,
+      "plugin": "notes",
+      "private": false,
+      "rank": 4,
+      "source": "glossary",
+      "useFor": "organisation"
+    },
+    {
+      "banner": true,
+      "key": "examples",
+      "name": "Your messages",
+      "on": false,
+      "private": false,
+      "rank": 5,
+      "useFor": "organisation"
+    },
+    {
+      "banner": false,
+      "key": "defaults",
+      "name": "Connect defaults",
+      "on": true,
+      "private": false,
+      "rank": 6,
+      "useFor": "organisation"
+    }
+  ]
+}

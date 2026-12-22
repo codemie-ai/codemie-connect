@@ -73,10 +73,11 @@ export async function layoutChecks({ open, check, assert, shot, settled, calls }
   {
     const { page, context, errors } = await open({ width: 1440, height: 900, workspace: { today: DEFAULT_TODAY } });
     await check('layout E1: a pen swaps Day at a glance and Up next, and a sync mid-drag doesn’t redraw under it', async () => {
-      // With nothing held, a sync's refresh draws Today again: its tiles are new elements.
+      // With nothing held, a sync's refresh draws Today again, in place: an unchanged tile stays.
       await page.evaluate(() => { window.__heldTile = document.querySelector('[data-tile="focus"]'); });
       await page.evaluate(() => window.__workspace.store.refresh());
-      await page.waitForFunction(() => document.querySelector('[data-tile="focus"]') !== window.__heldTile);
+      await settled(page);
+      assert(await page.evaluate(() => document.querySelector('[data-tile="focus"]') === window.__heldTile), 'a refresh drew an unchanged tile anew');
       await page.evaluate(() => { document.getElementById('workspace-main').scrollTop = 0; });
       const head = await box(page, '[data-tile="focus"] .ws-tile-head h2');
       const brief = await box(page, '[data-tile="brief"]');
@@ -270,7 +271,7 @@ export async function layoutChecks({ open, check, assert, shot, settled, calls }
       await savedAfter(page, 2);
       assert((await lastSave(page)).today.options.inbox?.max === '3', 'Messages shown is not saved');
       await page.waitForFunction(() => document.querySelectorAll('[data-tile="inbox"] .ws-msg-row').length === 3);
-      assert(await page.locator('.ws-today-options[aria-label="Customize Needs your reply"]').count() === 1, 'the panel closed');
+      assert(await page.locator('.ws-today-options[aria-label="Customize Needs you"]').count() === 1, 'the panel closed');
       await shot(page, 'layout-e4-options');
       await page.click('.ws-today-options-foot [data-action="today-options"]');
       await page.waitForSelector('.ws-today-options', { state: 'detached' });
@@ -452,7 +453,7 @@ export async function layoutChecks({ open, check, assert, shot, settled, calls }
 
   // ---------------------------------------------------------------- E7
   {
-    const { page, context, errors } = await open({ width: 1440, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true, workspace: { today: DEFAULT_TODAY } });
+    const { page, context, errors } = await open({ width: 1440, height: 900, hash: '#/meetings/mtg-parnell/notes', meetings: true, workspace: { today: DEFAULT_TODAY } });
     await check('layout E7: page sections: Transcript beside Notes, dividers, a rail, kept and Reset; Calendar and Inbox', async () => {
       const dock = '.ws-dock[data-page="meetings"]';
       await page.waitForSelector(`${dock} .ws-mtg-detail[data-panel="notes"] .ws-md h3`);

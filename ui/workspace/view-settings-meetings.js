@@ -5,7 +5,7 @@
 // escaped; the live editors are in settings-meetings-editors.js.
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
-import { badge, button, card, checkbox, emptyState, field, select, settingRow, spinner, textInput, toggle } from './ui.js';
+import { badge, button, card, checkbox, emptyState, field, radio, select, settingRow, spinner, textInput, toggle } from './ui.js';
 import { zonedParts } from './format.js';
 import { COLUMNS, COLUMN_NAMES, columnName } from './tasks-model.js';
 import { RULE_FIELDS, meetingItems, ruleMatches, ruleText, templatesOf, transcriptsAllowed, firstRule } from './meetings-model.js';
@@ -13,7 +13,8 @@ import { dotsSummary, menu, plural, tplColor } from './view-meeting-tabs.js';
 import {
   SECTION_LABELS, fieldError, mdEditor, ruleTestResult, sortedRules, subCard, templateEditor, tplIcon,
 } from './settings-meetings-editors.js';
-import { FILE_MANAGER } from './platform.js';
+import { FILE_MANAGER, THIS_COMPUTER } from './platform.js';
+import { modelProgress, sizeOf } from './view-recording-setup.js';
 
 /** The page's view state: the template being edited (`{id, isNew, draft}`), refusals by field,
  *  the glossary and tag texts as read (and typed), Write/Preview, the rule tester, and the
@@ -37,6 +38,7 @@ export const TAB_TEXT = {
   'meetings-rules': 'Pick a template automatically by meeting title, organizer, company or size, and decide what happens without you.',
   'meetings-glossary': 'Two plain Markdown documents the AI reads before every run: how names and terms are spelled, and which tags notes may use.',
   'meetings-tasks': 'How tasks found in notes reach your board.',
+  'meetings-recording': 'Which Teams calls Connect records, how it names the speakers, and what it keeps. Audio and transcription stay on this computer.',
 };
 
 const set = (key, checked, label) => toggle({ action: 'meetings-settings-set', checked: !!checked, attrs: { 'data-key': key, 'aria-label': label } });
@@ -78,7 +80,7 @@ export function folderName(startMs, title, pattern, zone) {
   return `${date}_${pad(p.hour)}${pad(p.minute)}${pad(new Date(startMs).getUTCSeconds())}-${s}`;
 }
 
-const SAMPLE_TITLES = ['Philips CodeMie conversations syncup', 'Interview: Senior Python Engineer', 'Daily stand-up'];
+const SAMPLE_TITLES = ['Parnell CodeMie conversations syncup', 'Interview: Senior Python Engineer', 'Daily stand-up'];
 
 /** Three meetings to show folder names with: your latest ones with a transcript, then examples. */
 export function folderSamples(s, now = Date.now()) {
@@ -260,7 +262,7 @@ export function tryableMeetings(s, now = Date.now()) {
 // ---------------------------------------------------------------- automatic rules
 
 const FIELD_LABELS = Object.entries(RULE_FIELDS).map(([value, label]) => [value, label[0].toUpperCase() + label.slice(1)]);
-const PLACEHOLDERS = { title: 'e.g. stand-up', organizer: 'name or e-mail', org: 'e.g. philips', people: 'e.g. 2' };
+const PLACEHOLDERS = { title: 'e.g. stand-up', organizer: 'name or e-mail', org: 'e.g. parnell', people: 'e.g. 2' };
 
 function ruleRow(s, r, i, list, { v, items, knowledgeVaults = [] }) {
   const all = templatesOf(s);
@@ -361,6 +363,43 @@ function glossaryPanel(s, { v }) {
 
 const COLUMN_TONE = { review: 'purple', todo: 'muted', doing: 'blue', waiting: 'amber', done: 'green' };
 
+/** Native sends the token sentence already escaped; read it back to text so it is escaped once. */
+const unescapeOnce = t => String(t).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&amp;/g, '&');
+
+/** The provider section: which list Today and Tasks use, and whether the provider was read. */
+function providerSection(s) {
+  const p = s.taskProvider;
+  if (!p) return '';
+  const own = (s.settings.meetings || {}).taskList === 'connect' ? 'connect' : 'provider';
+  const choice = (value, label) => radio({ name: 'taskList', value, checked: own === value, label, attrs: { 'data-change': 'meetings-settings-set', 'data-key': 'taskList' } });
+  // With Connect's own list chosen no read runs, so there is nothing to report. A failed push
+  // after a good read (token, offline, slowed) leaves the list read and in use.
+  const listed = p.state === 'read' || (['token', 'offline', 'slowed'].includes(p.state) && p.inUse);
+  let status = '';
+  if (own === 'provider' && listed && p.readAt) {
+    const at = zonedParts(p.readAt < 1e12 ? p.readAt * 1000 : p.readAt, s.settings.timeZone);
+    status = `Read at ${pad(at.hour)}:${pad(at.minute)}`;
+  } else if (own === 'provider' && listed) status = 'Read';
+  else if (own === 'provider' && p.state === 'pending') status = 'Connect hasn’t read your provider’s tasks yet. Connect’s own list shows meanwhile.';
+  else if (own === 'provider') status = 'Connect couldn’t read your provider’s tasks. Connect’s own list shows meanwhile.';
+  const lines = [];
+  if (own === 'provider') {
+    if (p.state === 'token' && p.syncMessage) lines.push(e(unescapeOnce(p.syncMessage)));
+    if (p.state === 'offline') lines.push('Offline. Changes wait until Connect is back online.');
+    if (p.state === 'slowed') {
+      const at = p.retryAt ? zonedParts(p.retryAt < 1e12 ? p.retryAt * 1000 : p.retryAt, s.settings.timeZone) : null;
+      lines.push(`Slowed by ${e(p.name || p.plugin)}${at ? `. Next try at ${pad(at.hour)}:${pad(at.minute)}` : ''}.`);
+    }
+    if (p.pending > 0) lines.push(`${p.pending} ${p.pending === 1 ? 'change' : 'changes'} waiting to be sent`);
+    if (p.refused?.text) lines.push(`${e(p.name || p.plugin)} didn't accept a change to '${e(p.refused.text)}'`);
+    if (p.skipped?.text) lines.push(`Connect stopped trying to send a change to '${e(p.skipped.text)}' to ${e(p.name || p.plugin)}`);
+  }
+  return card({
+    title: 'Task list', iconName: 'board',
+    body: `<div class="ws-task-list-choice" role="radiogroup" aria-label="Task list">${choice('provider', p.name || p.plugin)}${choice('connect', 'Connect’s own list')}</div>${status ? `<small class="ws-field-hint ws-task-list-hint">${e(status)}</small>` : ''}${lines.map(l => `<small class="ws-field-hint ws-task-list-hint">${l}</small>`).join('')}`,
+  });
+}
+
 function tasksPanel(s, { v }) {
   const m = s.settings.meetings || {};
   const review = columnName('review', s.settings);
@@ -379,7 +418,96 @@ function tasksPanel(s, { v }) {
       ${row(v, 'doneDays', { title: 'Archive done tasks after', text: 'They move to the Archive on the Tasks page and stay in the meeting’s tasks.json.', control: choose('doneDays', [[7, '7 days'], [14, '14 days'], [30, '30 days']], m.doneDays ?? 14, 'Archive done tasks after', x => `${x} days`) })}
       ${row(v, 'remind', { title: 'Remind me about tasks due today', text: 'A desktop notification at 09:00 with what you owe today.', control: set('remind', m.remind !== false, 'Remind me about tasks due today') })}`,
   });
-  return fromNotes + board;
+  return providerSection(s) + fromNotes + board;
+}
+
+// ---------------------------------------------------------------- Recording (spec §10)
+
+const recSelect = (key, options, value, label) => select(options, value, { 'data-action': 'rec-set', 'data-key': key, 'aria-label': label });
+const recSwitch = (key, checked, label) => toggle({ action: 'rec-set', checked: !!checked, attrs: { 'data-key': key, 'aria-label': label } });
+
+const PERMS = {
+  microphone: ['mic', 'Microphone', 'Your voice.'],
+  system_audio: ['speaker', 'Call audio', 'What others say in your calls. macOS calls it System Audio Recording.'],
+  accessibility: ['hand', 'Accessibility', 'Optional. Follows Teams’ mute and names speakers from the Teams window.'],
+};
+
+/** The permission rows: what each one is for, whether it's allowed, and its fix. Call audio
+ *  on a Mac is confirmed only by sound: until then it says so rather than "Allowed". */
+export function recordingPermRows(status) {
+  const win = status?.platform === 'windows';
+  const perms = (status?.permissions || []).filter(p => !win || p.id === 'microphone');
+  return perms.map(p => {
+    const [ico, title, text] = PERMS[p.id] || ['shield', p.id, ''];
+    const optional = p.id === 'accessibility';
+    const fixButton = button(win ? 'Open Windows settings' : p.state === 'unknown' ? 'Check' : 'Allow', { action: 'rec-perm', size: 'sm', variant: p.id === 'system_audio' ? 'primary' : 'secondary', attrs: { 'data-perm': p.id } });
+    const control = p.state === 'granted' ? badge('Allowed', 'success', 'check')
+      : p.state === 'unknown' ? `${badge('Not confirmed', 'neutral')}${fixButton}`
+        : p.state === 'unsupported' ? badge('Not on this system', 'warning', 'alert')
+          : `${badge(optional ? 'Off · optional' : 'Off', optional ? 'neutral' : 'warning', optional ? '' : 'alert')}${fixButton}`;
+    const fix = p.state !== 'granted' && p.fix ? `<p class="rec-perm-fix">${e(p.fix)}</p>` : '';
+    return `<div class="ws-setting-row rec-perm" id="perm-${e(p.id)}"><span class="ws-setting-icon">${icon(ico)}</span><div class="ws-setting-copy"><strong>${e(win && p.id === 'microphone' ? 'Microphone' : title)}</strong><p>${e(win ? 'Windows privacy switch: Let desktop apps access your microphone.' : text)}</p>${fix}</div><div class="ws-setting-control">${control}</div></div>`;
+  }).join('');
+}
+
+/** Settings › Meetings › Recording. `ctx`: `{status, plugin: {name, version}}`. */
+export function recordingPanel(s, ctx = {}) {
+  const r = s.settings?.meetings?.recording || {};
+  const status = ctx.status;
+  const plugin = ctx.plugin || { name: 'Meeting Recorder', version: '' };
+  const bgOff = s.settings?.background === false;
+  const statusCard = card({
+    title: 'Status', iconName: 'mic',
+    actions: button('Set up again', { action: 'rec-setup-open', variant: 'ghost', size: 'sm' }),
+    body: `${settingRow({ title: 'Meeting recording', text: `On · from ${plugin.name}${plugin.version ? ` ${plugin.version}` : ''}. Audio and transcription stay on ${THIS_COMPUTER}.`, control: badge('On', 'success', 'check') })}
+      ${status?.note ? `<p class="ws-inline-note ws-warning">${icon('alert')}<span>${e(status.note)}</span></p>` : ''}
+      ${bgOff ? `<div class="ws-inline-note ws-warning rec-bg-note" id="rec-background">${icon('info')}<span>Calls are caught only while the Connect window is open.</span>${button('Keep running', { action: 'rec-keep-running', size: 'sm' })}</div>` : ''}
+      <div class="rec-perms"><div class="rec-perms-head"><span class="ws-field-label">Permissions</span>${button('Check again', { action: 'rec-perm-check', variant: 'ghost', size: 'sm', iconName: 'refresh' })}</div>${status ? recordingPermRows(status) : `<p class="ws-muted ws-hint">${spinner('Reading')} Reading the permissions…</p>`}</div>`,
+  });
+  const when = card({
+    title: 'When to record', iconName: 'calendar', attrs: { id: 'rec-when' },
+    body: `${settingRow({ title: 'Calendar Teams meetings', text: 'Ask: a card at each meeting’s start with Join & record. Always: records when you join. Manual: only when you start it.', control: recSelect('calendar', [['ask', 'Ask'], ['always', 'Always'], ['manual', 'Manual']], r.calendar || 'ask', 'Calendar Teams meetings') })}
+      ${settingRow({ title: 'Other Teams calls', text: 'Calls that aren’t in your calendar, such as a call from a chat.', control: recSelect('otherCalls', [['ask', 'Ask'], ['manual', 'Manual']], r.otherCalls === 'manual' ? 'manual' : 'ask', 'Other Teams calls') })}
+      ${settingRow({ title: 'Remind me to tell people', text: 'A short note at the start: say that you record. Some places need everyone’s consent.', control: recSwitch('remindTell', r.remindTell !== false, 'Remind me to tell people') })}`,
+  });
+  const live = r.liveCapable === true ? `live when ${THIS_COMPUTER} keeps up (it does, by the setup test), otherwise after the call.` : r.liveCapable === false ? `${THIS_COMPUTER} was too slow in the setup test, so the transcript comes after the call.` : `live when ${THIS_COMPUTER} keeps up, otherwise after the call.`;
+  const during = card({
+    title: 'During a call', iconName: 'users', attrs: { id: 'rec-during' },
+    body: `${settingRow({ title: 'Follow Teams’ mute', text: `When you mute in Teams, your mic isn’t recorded either.${status?.platform === 'windows' ? '' : ' Needs Accessibility.'}`, control: recSwitch('followMute', r.followMute !== false, 'Follow Teams’ mute') })}
+      ${settingRow({ title: 'Name speakers from the Teams window', text: 'Connect reads who is speaking from the call window, so names show during the call.', control: recSwitch('readNames', r.readNames !== false, 'Name speakers from the Teams window') })}
+      <p class="rec-cost">${icon('cpu')}<span>Reads the window only while someone else speaks, about 2% of one core; pauses for 30 s when you share your screen. Teams itself may use up to 3% more CPU meanwhile.</span></p>
+      ${settingRow({ title: 'Live transcript', text: `Adaptive: ${live}`, control: recSelect('live', [['adaptive', 'Adaptive'], ['during', 'During the call'], ['after', 'After the call']], r.live || 'adaptive', 'Live transcript') })}`,
+  });
+  const NAMES = { 'parakeet-tdt-0.6b-v3': ['wave', 'Parakeet TDT 0.6B v3', 'Speech to text · 25 languages', true], 'sortformer-4spk-v2': ['users', 'Speaker separation', 'Tells the voices apart', false] };
+  const models = (status?.models || []).map(m => {
+    const [ico, name, what, recommended] = NAMES[m.id] || ['wave', m.id, '', false];
+    const p = modelProgress(m);
+    const gb = sizeOf(m.bytes);
+    const action = p.ready ? button('Remove', { action: 'rec-model-remove', variant: 'ghost', size: 'sm', attrs: { 'data-id': m.id } })
+      : p.running ? `<span class="cm-status">${spinner('Downloading')}<span><b data-model-pct="${e(m.id)}">${p.pct}%</b></span></span>`
+        : button(p.done > 0 ? 'Resume' : `Download · ${gb}`, { action: 'rec-model-download', size: 'sm', iconName: 'download', attrs: { 'data-id': m.id } });
+    return `<div class="rec-model">
+      <span class="rec-model-icon">${icon(ico)}</span>
+      <div class="rec-model-copy"><strong>${e(name)} ${p.ready ? badge('In use', 'success') : ''}${recommended ? badge('Recommended', 'purple') : ''}</strong><small>${e(what)} · Download size ${e(gb)}</small>${p.running ? `<div class="cm-progress"><span data-model-bar="${e(m.id)}" style="width:${p.pct}%"></span></div>` : ''}${p.error ? `<small class="ws-error-text">${e(p.error)}</small>` : ''}</div>
+      <div class="ws-actions">${action}</div>
+    </div>`;
+  }).join('');
+  const transcription = card({
+    title: 'Transcription', iconName: 'wave', attrs: { id: 'rec-transcription' },
+    body: `<div class="rec-models"><span class="ws-field-label">Speech models</span>${models}<p class="rec-attrib">Parakeet TDT 0.6B v3 by NVIDIA, CC-BY-4.0. Streaming Sortformer 4spk v2 by NVIDIA, CC-BY-4.0. Stored in Connect’s data folder.</p></div>
+      ${settingRow({ title: 'Echo cancellation for speakers', text: 'Use when you’re on speakers, not a headset: takes Teams’ sound out of your mic.', control: recSwitch('aec', r.aec !== false, 'Echo cancellation for speakers') })}`,
+  });
+  const both = card({
+    title: 'Teams transcript and recording', iconName: 'merge', attrs: { id: 'rec-both' },
+    body: `${settingRow({ title: 'When both exist', text: 'Best of both: Teams’ transcript, with your recording where Teams has nothing — before transcription started, or after it stopped.', control: recSelect('both', [['combined', 'Best of both'], ['teamsFirst', 'Teams first'], ['ask', 'Ask me']], r.both || 'combined', 'When both exist') })}
+      ${settingRow({ title: 'Wait for a Teams transcript', text: 'Notes wait this long after the call, then use your recording. If Teams’ transcript arrives later, you can remake the notes with both.', control: recSelect('waitTeamsMin', [[5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [0, 'Don’t wait']], r.waitTeamsMin ?? 15, 'Wait for a Teams transcript') })}`,
+  });
+  const storage = card({
+    title: 'Storage', iconName: 'drive', attrs: { id: 'rec-storage' },
+    body: `${settingRow({ title: 'Keep audio files', text: 'Off: audio is deleted once it’s transcribed. Kept audio stays in Connect’s local data folder, never in the meetings folder, which may sync to OneDrive or iCloud. About 115 MB an hour.', control: recSwitch('keepAudio', !!r.keepAudio, 'Keep audio files') })}
+      ${settingRow({ title: 'Where recordings live', text: 'Only text is saved with the meeting: its transcript, speakers and details, in the meeting’s folder under recording/.', control: button(`Show in ${FILE_MANAGER}`, { action: 'meetings-settings-root-reveal', size: 'sm', iconName: 'folder-open' }) })}`,
+  });
+  return `${statusCard}${when}${during}${transcription}${both}${storage}`;
 }
 
 // ---------------------------------------------------------------- the page
@@ -388,6 +516,7 @@ const PANELS = { 'meetings-transcripts': transcriptsPanel, 'meetings-templates':
 
 /** One Settings › Meetings tab. `ctx`: `{v, auth, now, knowledgeVaults}`. */
 export function meetingsSettingsPanel(tab, s, ctx = {}) {
+  if (tab === 'meetings-recording' && s.features?.includes('recording')) return recordingPanel(s, ctx.recording || {});
   const panel = PANELS[tab] || transcriptsPanel;
   return panel(s, {
     v: ctx.v || newMeetingsSettingsView(),

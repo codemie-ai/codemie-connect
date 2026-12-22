@@ -35,6 +35,7 @@
         "syncError": null,
         "userId": "me-1"
       },
+      "features": [],
       "jobs": [
         {
           "attempts": 0,
@@ -57,6 +58,7 @@
         "isDefault": true,
         "path": "/Users/taylor/CodeMie Connect/Meetings"
       },
+      "meetingsWatch": null,
       "noteTemplates": [
         {
           "blurb": "Your reference format: organized by topic, decisions keep their “why”, every task has one owner. Still makes sense months later.",
@@ -99,6 +101,9 @@
           "skillPath": null
         }
       ],
+      "recorder": {
+        "state": "idle"
+      },
       "records": [
         {
           "connectionId": null,
@@ -170,10 +175,11 @@
             "isMine": false,
             "lane": "fyi",
             "lifecycle": "open",
-            "reason": "A later reply from you was found",
+            "reason": "You already replied",
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "Can you review the Q3 budget?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -202,10 +208,11 @@
             "isMine": true,
             "lane": "waiting",
             "lifecycle": null,
-            "reason": "A new response is available; review it before resolving Waiting",
+            "reason": "A new reply came while you were waiting on this",
             "responseSourceId": "m4",
             "snoozedUntil": null,
             "text": "Sure, which version?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -234,10 +241,11 @@
             "isMine": false,
             "lane": "fyi",
             "lifecycle": "open",
-            "reason": "Selected source; no direct request rule matched",
+            "reason": "No question or request for you",
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "The one from Monday.",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -266,10 +274,11 @@
             "isMine": false,
             "lane": "reply",
             "lifecycle": "open",
-            "reason": "A new response in a conversation you marked Waiting",
+            "reason": "A new reply in a conversation you were waiting on",
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "Any news?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -300,6 +309,9 @@
         "criticalRepeat": true,
         "focusUntil": null,
         "launchAtLogin": false,
+        "mailSignature": "",
+        "meetingPopup": false,
+        "meetingPopupMin": 0,
         "meetings": {
           "askSpeakers": true,
           "autoNotes": "rules",
@@ -314,13 +326,31 @@
           "keepVersions": true,
           "keepVtt": true,
           "onlyAttendees": true,
+          "recording": {
+            "aec": true,
+            "both": "combined",
+            "calendar": "ask",
+            "followMute": true,
+            "keepAudio": false,
+            "live": "adaptive",
+            "liveCapable": null,
+            "otherCalls": "ask",
+            "readNames": true,
+            "remindTell": true,
+            "waitTeamsMin": 15
+          },
           "remind": true,
           "review": true,
           "root": null,
           "skipShort": true,
           "tagsFile": null,
+          "taskList": "provider",
           "waitMin": 15,
           "weMe": true
+        },
+        "menuBar": {
+          "off": [],
+          "show": true
         },
         "notificationPermission": "not_requested",
         "notificationPreview": false,
@@ -333,6 +363,7 @@
         "theme": "system",
         "timeZone": "UTC"
       },
+      "taskProvider": null,
       "workspaces": [
         {
           "accessRevision": 1,
@@ -403,11 +434,13 @@
         "syncError": null,
         "userId": "me-1"
       },
+      "features": [],
       "jobs": [],
       "meetingsRoot": {
         "isDefault": true,
         "path": "/Users/taylor/CodeMie Connect/Meetings"
       },
+      "meetingsWatch": null,
       "noteTemplates": [
         {
           "blurb": "Your reference format: organized by topic, decisions keep their “why”, every task has one owner. Still makes sense months later.",
@@ -450,6 +483,9 @@
           "skillPath": null
         }
       ],
+      "recorder": {
+        "state": "idle"
+      },
       "records": [
         {
           "connectionId": null,
@@ -541,10 +577,11 @@
             "isMine": false,
             "lane": "fyi",
             "lifecycle": "open",
-            "reason": "A later reply from you was found",
+            "reason": "You already replied",
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "Can you review the Q3 budget?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -573,10 +610,11 @@
             "isMine": true,
             "lane": "waiting",
             "lifecycle": null,
-            "reason": "Your manual lane override",
+            "reason": "You moved it here",
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "Sure, which version?",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -605,10 +643,11 @@
             "isMine": false,
             "lane": "fyi",
             "lifecycle": "open",
-            "reason": "Selected source; no direct request rule matched",
+            "reason": "No question or request for you",
             "responseSourceId": null,
             "snoozedUntil": null,
             "text": "The one from Monday.",
+            "threadAnswered": false,
             "title": "Q3 budget",
             "to": [
               {
@@ -639,6 +678,9 @@
         "criticalRepeat": true,
         "focusUntil": null,
         "launchAtLogin": false,
+        "mailSignature": "",
+        "meetingPopup": false,
+        "meetingPopupMin": 0,
         "meetings": {
           "askSpeakers": true,
           "autoNotes": "rules",
@@ -653,13 +695,31 @@
           "keepVersions": true,
           "keepVtt": true,
           "onlyAttendees": true,
+          "recording": {
+            "aec": true,
+            "both": "combined",
+            "calendar": "ask",
+            "followMute": true,
+            "keepAudio": false,
+            "live": "adaptive",
+            "liveCapable": null,
+            "otherCalls": "ask",
+            "readNames": true,
+            "remindTell": true,
+            "waitTeamsMin": 15
+          },
           "remind": true,
           "review": true,
           "root": null,
           "skipShort": true,
           "tagsFile": null,
+          "taskList": "provider",
           "waitMin": 15,
           "weMe": true
+        },
+        "menuBar": {
+          "off": [],
+          "show": true
         },
         "notificationPermission": "not_requested",
         "notificationPreview": false,
@@ -672,6 +732,7 @@
         "theme": "system",
         "timeZone": "UTC"
       },
+      "taskProvider": null,
       "workspaces": [
         {
           "accessRevision": 1,
@@ -740,6 +801,7 @@
       "syncError": null,
       "userId": "me-1"
     },
+    "features": [],
     "jobs": [
       {
         "attempts": 0,
@@ -763,6 +825,7 @@
       "isDefault": true,
       "path": "/Users/taylor/CodeMie Connect/Meetings"
     },
+    "meetingsWatch": null,
     "noteTemplates": [
       {
         "blurb": "Your reference format: organized by topic, decisions keep their “why”, every task has one owner. Still makes sense months later.",
@@ -805,6 +868,9 @@
         "skillPath": null
       }
     ],
+    "recorder": {
+      "state": "idle"
+    },
     "records": [
       {
         "connectionId": null,
@@ -863,10 +929,11 @@
           "isMine": false,
           "lane": "reply",
           "lifecycle": "open",
-          "reason": "A new response in a conversation you marked Waiting",
+          "reason": "A new reply in a conversation you were waiting on",
           "responseSourceId": null,
           "snoozedUntil": null,
           "text": "Any news?",
+          "threadAnswered": false,
           "title": "Q3 budget",
           "to": [
             {
@@ -895,10 +962,11 @@
           "isMine": false,
           "lane": "fyi",
           "lifecycle": "open",
-          "reason": "A later reply from you was found",
+          "reason": "You already replied",
           "responseSourceId": null,
           "snoozedUntil": null,
           "text": "Can you review the Q3 budget?",
+          "threadAnswered": false,
           "title": "Q3 budget",
           "to": [
             {
@@ -927,10 +995,11 @@
           "isMine": true,
           "lane": "waiting",
           "lifecycle": null,
-          "reason": "A new response is available; review it before resolving Waiting",
+          "reason": "A new reply came while you were waiting on this",
           "responseSourceId": "m4",
           "snoozedUntil": null,
           "text": "Sure, which version?",
+          "threadAnswered": false,
           "title": "Q3 budget",
           "to": [
             {
@@ -959,10 +1028,11 @@
           "isMine": false,
           "lane": "fyi",
           "lifecycle": "open",
-          "reason": "Selected source; no direct request rule matched",
+          "reason": "No question or request for you",
           "responseSourceId": null,
           "snoozedUntil": null,
           "text": "The one from Monday.",
+          "threadAnswered": false,
           "title": "Q3 budget",
           "to": [
             {
@@ -1005,6 +1075,9 @@
       "criticalRepeat": true,
       "focusUntil": null,
       "launchAtLogin": false,
+      "mailSignature": "",
+      "meetingPopup": false,
+      "meetingPopupMin": 0,
       "meetings": {
         "askSpeakers": true,
         "autoNotes": "rules",
@@ -1019,13 +1092,31 @@
         "keepVersions": true,
         "keepVtt": true,
         "onlyAttendees": true,
+        "recording": {
+          "aec": true,
+          "both": "combined",
+          "calendar": "ask",
+          "followMute": true,
+          "keepAudio": false,
+          "live": "adaptive",
+          "liveCapable": null,
+          "otherCalls": "ask",
+          "readNames": true,
+          "remindTell": true,
+          "waitTeamsMin": 15
+        },
         "remind": true,
         "review": true,
         "root": null,
         "skipShort": true,
         "tagsFile": null,
+        "taskList": "provider",
         "waitMin": 15,
         "weMe": true
+      },
+      "menuBar": {
+        "off": [],
+        "show": true
       },
       "notificationPermission": "not_requested",
       "notificationPreview": false,
@@ -1038,6 +1129,7 @@
       "theme": "system",
       "timeZone": "UTC"
     },
+    "taskProvider": null,
     "workspaces": [
       {
         "accessRevision": 1,

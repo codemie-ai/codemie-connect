@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 17,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 8,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches five plugin components in one subsystem: the manifest role table and check_compat, install admission, the plugin manager (admission judged again at every load), the host dispatch plus JS prelude (ctx.tasks.provide), and the shared Services registry with a new tasks service module. Shared Services and Granted structures are extended, so this is L rather than M." },
+    { "dimension": "technical_risk", "reason": "The closest pattern is the existing reply-context provides/requires role and ctx.replyContext.provide, which the change largely copies (S/M base). Bumped because it adds a new capability gate: tasks.provide refuses a plugin whose manifest doesn't provide tasks. It also changes load-time admission so an installed plugin can be refused at reload. Both are authorization behaviour on the plugin trust boundary. Existing ErrorCode error-path test templates cover the enumerated edge cases (refused, empty or unknown op, a second provider, repeat calls, forget), so no extra test-template bump was applied." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat shows 8 files changed, +433/-21, which maps to L (7-10). Seven files are modified and one is new (services/tasks.rs), all under src-tauri/src/plugins/ in 3 directories (plugins/, plugins/host/, plugins/services/)." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: affects authorization, adding a new permission gate on tasks.provide keyed on the manifest's provides list, and an admission re-check at every plugin load"
+  ],
+  "split_recommendation": null
+}

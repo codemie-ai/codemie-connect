@@ -285,11 +285,11 @@ Spellings and names the AI should get right. Write it the way you would brief a 
 - **AI/Run** — the EPAM AI programme; heard as “air run”
 - **LiteLLM** — the model proxy behind CodeMie budgets; heard as “light LLM”, “lite LLM”
 - **Bedrock** — AWS models; heard as “bedrox”
-- **Entra ID** — Microsoft identity, where Philips keeps its groups; heard as “entra id”
+- **Entra ID** — Microsoft identity, where Parnell keeps its groups; heard as “entra id”
 
 ## People and roles
-- **Jeroen de Vries** — Philips, product owner
-- **Anouk Bakker** — Philips, solution architect
+- **Jeroen de Vries** — Parnell, product owner
+- **Anouk Bakker** — Parnell, solution architect
 - **Priya Raman** — delivery manager, runs the weekly and the stand-ups
 - **Hannah Lee**, **Marco Rossi** — Northwind (partner), partnerships and security
 ";
@@ -307,7 +307,7 @@ pub(crate) const EXAMPLE_TAGS: &str = "# Tags
 Notes get tags from this list only, `meeting` first. When nothing fits a topic, the AI uses fewer tags and says which one was missing.
 
 - `meeting` — every meeting note
-- `philips` — the Philips account
+- `parnell` — the Parnell account
 - `compliance` — audits, retention, legal hold
 - `pilot` — pilots and rollouts
 - `release` — releases and go/no-go decisions

@@ -191,7 +191,11 @@ impl Core {
             record_rows.retain(|c| {
                 !matches!(
                     c.kind.as_str(),
-                    "automation_state" | "twin_state" | "ai_run"
+                    "automation_state"
+                        | "twin_state"
+                        | "task_sync"
+                        | "ai_run"
+                        | super::message_text::KIND
                 )
             });
             if record_rows.len() > MAX_RECORDS
@@ -307,10 +311,14 @@ impl Core {
                 "settings": scope.settings, "workspaces": scope.workspaces,
                 "connection": scope.connection, "available": scope.visible.is_some(),
                 "noteTemplates": templates,
+                "meetingsWatch": meetings::watch::shown(&repo, scope.visible.as_ref()),
             })
         };
         let settings = self.repo()?.settings()?;
         delta["meetingsRoot"] = json!(self.shown_meetings_root(&settings.meetings));
+        delta["features"] = json!(self.features());
+        delta["recorder"] = json!(self.recorder_state());
+        delta["taskProvider"] = self.provider_view();
         delta["authPending"] = self.auth_attempt.lock().await.is_some().into();
         delta["authError"] = json!(self.auth_error.lock().await.clone());
         Ok(delta)
@@ -389,6 +397,159 @@ mod tests {
         .unwrap()
     }
 
+    /// Registers a task provider, chooses it in the settings and applies one good read of `p1`.
+    fn use_provider(core: &Arc<Core>, workspace: &str) {
+        use super::super::task_provider::tests::{items, read, Fake};
+        core.set_plugin_caller(Fake::new("todo"));
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.meetings.task_list = "provider".into();
+            s.active_workspace = workspace.into();
+            r.settings_update(&s).unwrap();
+        }
+        let mut list = items(1);
+        list[0]["id"] = json!("p1");
+        read(core, 0, 1_800_000_000, Ok(list));
+    }
+
+    #[tokio::test]
+    async fn task_sync_bookkeeping_is_not_in_a_delta() {
+        use crate::workspace::task_sync::store::{entry_row, Entry, Fields};
+        let (_dir, core) = core();
+        connect(&core);
+        let before = snapshot(&core).await;
+        let e = Entry {
+            id: "a".into(),
+            plugin: "todoist".into(),
+            op: "update".into(),
+            task_id: "t1".into(),
+            fields: Fields::default(),
+            state: "pending".into(),
+            at: 1,
+        };
+        core.repo()
+            .unwrap()
+            .put_bookkeeping(&[entry_row(&e)], &[])
+            .unwrap();
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false);
+        assert!(!ids(&delta, "records").contains(&"e:todoist:a".to_string()));
+    }
+
+    #[tokio::test]
+    async fn snapshot_and_delta_carry_task_provider() {
+        let (_dir, core) = core();
+        connect(&core);
+        let before = snapshot(&core).await;
+        assert_eq!(before["snapshot"]["taskProvider"], Value::Null);
+        assert_eq!(since(&core, &before).await["taskProvider"], Value::Null);
+        use_provider(&core, "personal");
+        let snap = snapshot(&core).await;
+        let delta = since(&core, &before).await;
+        for view in [&snap["snapshot"]["taskProvider"], &delta["taskProvider"]] {
+            assert_eq!(view["inUse"], true, "{view}");
+            assert_eq!(view["tasks"][0]["id"], "p1");
+        }
+        assert!(!ids(&delta, "records").contains(&"p1".to_string()));
+        let recs = snap["snapshot"]["records"].as_array().unwrap();
+        assert!(recs.iter().all(|r| r["id"] != "p1"));
+    }
+
+    #[tokio::test]
+    async fn non_personal_has_no_provider() {
+        let (_dir, core) = core();
+        connect(&core);
+        write(
+            &core,
+            Operation::WorkspaceCreate,
+            json!({"name": "Work", "kind": "work"}),
+        )
+        .await;
+        let w = core
+            .repo()
+            .unwrap()
+            .snapshot_scoped()
+            .unwrap()
+            .0
+            .workspaces
+            .into_iter()
+            .find(|w| w.id != "personal")
+            .unwrap();
+        use_provider(&core, &w.id);
+        let snap = snapshot(&core).await;
+        assert_eq!(snap["snapshot"]["taskProvider"], Value::Null);
+        assert_eq!(since(&core, &snap).await["taskProvider"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn the_snapshot_and_its_changes_carry_the_meetings_watch() {
+        let (_dir, core) = core();
+        connect(&core);
+        let first = snapshot(&core).await;
+        assert_eq!(first["snapshot"]["meetingsWatch"], Value::Null);
+        let w = meetings::watch::Watch {
+            watched_at: Some(500),
+            waiting: None,
+            gaps: vec![meetings::watch::Gap {
+                from: 100,
+                to: 400,
+                at: 450,
+                count: 3,
+            }],
+        };
+        meetings::watch::commit(&mut core.repo().unwrap(), ACCT, &w, &[], true).unwrap();
+        let delta = since(&core, &first).await;
+        assert_eq!(
+            delta["meetingsWatch"],
+            json!({"watchedAt": 500, "waiting": null, "gaps": [{"from": 100, "to": 400, "at": 450, "count": 3}]})
+        );
+        assert_eq!(
+            snapshot(&core).await["snapshot"]["meetingsWatch"],
+            delta["meetingsWatch"]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_meetings_watch_follows_the_account_the_workspace_may_see() {
+        let (_dir, core) = core();
+        connect(&core);
+        let w = meetings::watch::Watch {
+            watched_at: Some(500),
+            ..Default::default()
+        };
+        meetings::watch::commit(&mut core.repo().unwrap(), ACCT, &w, &[], true).unwrap();
+        assert_eq!(
+            snapshot(&core).await["snapshot"]["meetingsWatch"]["watchedAt"],
+            500
+        );
+        // A workspace not bound to the account sees none, in its snapshot and its changes.
+        let bind = |to: Option<&str>| {
+            let mut r = core.repo().unwrap();
+            let mut ws = r.workspace("personal").unwrap();
+            ws.connection_id = to.map(String::from);
+            r.save_workspace(&ws).unwrap();
+        };
+        bind(None);
+        let unbound = snapshot(&core).await;
+        assert_eq!(unbound["snapshot"]["available"], false);
+        assert_eq!(unbound["snapshot"]["meetingsWatch"], Value::Null);
+        meetings::watch::commit(&mut core.repo().unwrap(), ACCT, &w, &[], true).unwrap();
+        assert_eq!(since(&core, &unbound).await["meetingsWatch"], Value::Null);
+        // Nor does the account's own workspace while it is signed out.
+        bind(Some(ACCT));
+        let mut c = core.repo().unwrap().connection(ACCT).unwrap();
+        c.status = "needs_login".into();
+        core.repo().unwrap().save_connection(&c).unwrap();
+        let signed_out = snapshot(&core).await;
+        assert_eq!(signed_out["snapshot"]["meetingsWatch"], Value::Null);
+        meetings::watch::commit(&mut core.repo().unwrap(), ACCT, &w, &[], true).unwrap();
+        assert_eq!(
+            since(&core, &signed_out).await["meetingsWatch"],
+            Value::Null
+        );
+    }
+
     async fn snapshot(core: &Arc<Core>) -> Value {
         core.request(read(Operation::Snapshot, json!({})))
             .await
@@ -465,6 +626,9 @@ mod tests {
             "connection",
             "available",
             "noteTemplates",
+            "features",
+            "recorder",
+            "taskProvider",
             "authPending",
             "scope",
         ] {
@@ -986,7 +1150,11 @@ mod tests {
             "connection",
             "available",
             "meetingsRoot",
+            "meetingsWatch",
             "noteTemplates",
+            "features",
+            "recorder",
+            "taskProvider",
         ] {
             snap[field] = delta[field].clone();
         }

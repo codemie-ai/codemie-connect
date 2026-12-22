@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-12-21T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 22,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 34,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Native side touches the tray menu (recording/tray), the menu bar counter sources, inbox, workspace actions, the repository and the module wiring; the window side touches the store/app boot, selectors, shell, tasks model, and the Inbox, Tasks and Today views, plus a new shared inbox-done module. Base L for 4+ components across native and UI; bumped to XL because it spans several workflows (Inbox, Today, Tasks, tray menu)." },
+    { "dimension": "file_change_estimate", "reason": "Diffstat reports 34 files changed (2800 insertions, 273 deletions), which maps to XXL. About 7 of these are story docs and mockups, and about 10 are tests or fixtures (new attention-parity test and fixture, new inbox-bulk-decision contract fixture, new tasks-due-today fixture). The code change alone, about 17 source files across src-tauri/src/workspace, src-tauri/src/recording and ui/workspace, would still score XL." },
+    { "dimension": "affected_layers", "reason": "UI views and CSS, the workspace_request API surface (a new inbox_bulk_decision operation with a contract fixture), the workspace service logic (counts, Done that acknowledges Critical alerts), persistence through the repository, and the OS tray/menu bar infrastructure. No schema migration and no external integration, so L, not XL." },
+    { "dimension": "technical_risk", "reason": "Closest existing patterns are the single inbox_decision through mutate with a toast Undo, and the existing menu bar counter sources. The new work extends these with a bulk decision and a native acknowledge, and parity/contract fixture tests cover the count variants. Kept at M: no auth, security or performance surface." },
+    { "dimension": "calibration", "reason": "Compared with the bundled L example epmcdme-10401 (total 22). Same band; this change has a larger file count but no config migration or credential-storage risk, which roughly balances out." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: affects multiple workflows (Inbox, Today, Tasks, tray menu bar)"
+  ],
+  "split_recommendation": null
+}

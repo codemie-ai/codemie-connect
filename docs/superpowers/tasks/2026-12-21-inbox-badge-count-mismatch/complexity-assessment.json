@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Label the Inbox attention count (sidebar, menu bar, Today) and align it with the lane tabs, show menu bar Inbox and tasks apart, and add inline row Done plus Mark all as done on Critical that acknowledges alerts, with Undo everywhere.",
+  "generated": "2026-12-21T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the sidebar shell, Inbox view (tabs, list rows, bulk bar, reader), Today view, selectors and the app action controller in the window, plus native menu bar sources/tooltip and the inbox_decision / inbox_bulk_decision handlers. Five consumers of the attention count must stay consistent across two languages." },
+    { "dimension": "technical_risk", "reason": "Closest patterns exist: BULK_ACTIONS with Undo toast, reader Done, lane-move acknowledge. Several parts have no exact precedent. Critical bulk Done reverses a recorded design decision that is enforced in the UI (MARK_ALL_LANES) and in native (review_required), and a test asserts it. Done must acknowledge critical incidents. Inline row Done needs the row markup restructured, because the row is a single button and a nested button is invalid. Any counting change is under the JS/Rust parity fixture. The acceptance criteria list variant cases (x of y under filters, x new of y on Critical) with no existing label or cross-surface test template." },
+    { "dimension": "file_change_estimate", "reason": "About 10-12 modified files in ui/workspace (shell, view-inbox, view-today, selectors, app, styles), src-tauri/src/workspace (menu_bar, mod, possibly inbox) and ui/test (workspace, shell-nav, possibly attention-parity fixture). No or few new files, across 3+ directories." },
+    { "dimension": "affected_layers", "reason": "UI renderers, the native service (decision handlers, incident acknowledge) and the tray (Infrastructure). No schema change. Calibration: the bundled L example (EPMCDME-10401, 22) reaches L through a config migration and 5 layers. This task has no migration, so it sits at the upper end of M." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: Critical bulk Done and Done-acknowledges-alert reverse an existing review-required safeguard in UI and native with no precedent, and the enumerated count variants have no existing test template"
+  ],
+  "split_recommendation": null
+}

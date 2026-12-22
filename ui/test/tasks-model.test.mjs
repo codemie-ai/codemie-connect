@@ -3,10 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  taskStatus, isMine, meOf, filterTasks, sortTasks, orderBetween, dueInfo, splitDone, COLUMNS, columnName, laneCounts, quoteTime, quickDates, DEFAULT_FILTERS, previewTaskSave, previewTaskDelete,
-  isArchived, archivedTasks, archiveGroups, newTasksView,
+  taskStatus, isMine, meOf, filterTasks, isDueTodayOrOverdue, sortTasks, orderBetween, dueInfo, splitDone, COLUMNS, columnName, laneCounts, quoteTime, quickDates, DEFAULT_FILTERS, previewTaskSave, previewTaskDelete,
+  isArchived, archivedTasks, archiveGroups, newTasksView, tasksOf, providerInUse,
 } from '../workspace/tasks-model.js';
 import { formatDate, dateFromKey } from '../workspace/format.js';
+import { readFileSync } from 'node:fs';
 import { buildSnapshot, withTasks } from './fixtures/workspace-fixture.mjs';
 
 // Wed 18 Nov 2026, 12:00 UTC.
@@ -62,7 +63,7 @@ test('filters: I owe, owed to me, nobody named, person, meeting, overdue, this w
   // Search: the task, its owner's name and its meeting's title.
   assert.deepEqual(run({ q: 'legal' }), ['task-legal']);
   assert.deepEqual(run({ q: 'priya' }), ['commit-1', 'task-bug', 'task-pilot']);
-  assert.deepEqual(run({ q: 'philips' }), ['task-bug', 'task-demo', 'task-legal', 'task-names']);
+  assert.deepEqual(run({ q: 'parnell' }), ['task-bug', 'task-demo', 'task-legal', 'task-names']);
   // Combined: others' overdue tasks.
   assert.deepEqual(run({ who: 'others', due: 'overdue' }), ['task-legal']);
   // Counts per lane are the open tasks (to review, to do, in progress, waiting).
@@ -224,4 +225,57 @@ test('the page opens on the board, not the Archive', () => {
   assert.deepEqual(newTasksView('list'), {
     view: 'list', filters: { ...DEFAULT_FILTERS }, drawer: null, quickAdd: null, archive: false, archiveQ: '', archivePerson: '',
   });
+});
+
+const provider = (over = {}) => ({ plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, tasks: [{ id: 'p1', text: 'Provider task', status: 'todo', owner: 'You', meetingId: null, due: null, updatedAt: 5 }], ...over });
+const withProvider = over => ({ records: [{ id: 'c1', kind: 'commitment', data: { text: 'Local', status: 'todo' } }], taskProvider: provider(over) });
+
+test('tasksOf_returns_provider_tasks_when_in_use', () => {
+  const s = withProvider();
+  const list = tasksOf(s);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, 'p1');
+  assert.equal(list[0].provider, true);
+  assert.equal(list[0].kind, 'commitment');
+  assert.equal(list[0].source, 'plugin:todoist');
+  assert.equal(list[0].data.text, 'Provider task');
+  assert.equal(providerInUse(s), true);
+});
+
+test('tasksOf_returns_commitments_when_not_in_use_or_unreadable', () => {
+  for (const s of [withProvider({ inUse: false }), withProvider({ state: 'unreadable', inUse: false }), { ...withProvider(), taskProvider: null }]) {
+    assert.deepEqual(tasksOf(s).map(r => r.id), ['c1']);
+    assert.equal(providerInUse(s), false);
+  }
+});
+
+test('tasksOf_reads_the_contract_task_provider', () => {
+  const taskProvider = JSON.parse(readFileSync(new URL('./fixtures/contract/task-provider.json', import.meta.url), 'utf8'));
+  const list = tasksOf({ records: [{ id: 'c1', kind: 'commitment', data: { text: 'Local' } }], taskProvider });
+  assert.deepEqual(list.map(r => r.id), ['p1', 'p2']);
+  assert.equal(list[0].source, `plugin:${taskProvider.plugin}`);
+  assert.equal(list[0].data.ownerName, 'Ann Lee');
+  assert.equal(list[0].data.due, '2027-01-15');
+  assert.equal(list[0].data.meetingId, 'mt1');
+  assert.equal(list[1].data.owner, 'You');
+});
+
+test('the_archive_holds_connects_own_tasks_only_never_the_providers', () => {
+  const longAgo = Math.floor((NOW - 40 * 86_400_000) / 1000);
+  const s = withProvider({
+    tasks: [
+      { id: 'p-old', text: 'Done there long ago', status: 'done', doneAt: longAgo, updatedAt: 5 },
+      { id: 'c-old', provider: false, text: 'Connect task done long ago', status: 'done', doneAt: longAgo, updatedAt: 5 },
+    ],
+  });
+  s.settings = { meetings: { doneDays: 14 } };
+  assert.deepEqual(archivedTasks(s, NOW).map(r => r.id), ['c-old']);
+});
+
+test('Due "today" keeps open tasks due today or overdue, as the menu bar counts them', () => {
+  const fixture = JSON.parse(readFileSync(new URL('./fixtures/tasks-due-today.json', import.meta.url)));
+  const records = fixture.tasks.map(data => ({ id: data.id, kind: 'task', data }));
+  assert.deepEqual(records.filter(r => isDueTodayOrOverdue(r, fixture.today)).map(r => r.id), fixture.expectedIds);
+  const now = Date.parse(`${fixture.today}T12:00:00Z`);
+  assert.deepEqual(filterTasks(records, { ...DEFAULT_FILTERS, due: 'today' }, {}, now, { zone: 'UTC' }).map(r => r.id), fixture.expectedIds);
 });

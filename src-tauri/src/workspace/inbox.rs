@@ -101,12 +101,21 @@ pub fn project_in_memory(
     let mut latest_mine: HashMap<String, i64> = HashMap::new();
     let mut latest_inbound: HashMap<String, (i64, String)> = HashMap::new();
     let mut waiting: HashMap<String, i64> = HashMap::new();
+    // Each thread's newest message (deleted ones left out): when, and whether it is yours.
+    let mut newest: HashMap<String, (i64, bool)> = HashMap::new();
     let scan_source: &[Record] = messages.unwrap_or(records);
     for m in scan_source.iter().filter(|m| {
         m.kind == "message" && record_selected(m, w) && super::repository::source_permitted(m, c)
     }) {
-        let key = m.data["conversationId"].as_str().unwrap_or("").to_string();
+        let key = thread_key(m);
         let at = m.data["at"].as_i64().unwrap_or(0);
+        if m.data["deleted"] != true {
+            let mine = m.data["isMine"] == true;
+            let entry = newest.entry(key.clone()).or_insert((at, mine));
+            if at > entry.0 || (at == entry.0 && mine) {
+                *entry = (at, mine);
+            }
+        }
         if let Some(decision) = decisions.get(&m.id).filter(|d| d["lane"] == "waiting") {
             let since = decision["waitingSince"]
                 .as_i64()
@@ -127,8 +136,6 @@ pub fn project_in_memory(
         }
 
         if m.data["isMine"] == true {
-            let key = m.data["conversationId"].as_str().unwrap_or("").to_string();
-            let at = m.data["at"].as_i64().unwrap_or(0);
             latest_mine
                 .entry(key)
                 .and_modify(|v| *v = (*v).max(at))
@@ -153,7 +160,8 @@ pub fn project_in_memory(
         .iter()
         .find(|r| r.kind == "catalog" && r.id == CHAT_LANES)
     {
-        if let Some(arr) = lanes_rec.data.as_array() {
+        // Stored as `{ "oneOnOne": [...] }` by `Repository::commit_chat_catalog`.
+        if let Some(arr) = lanes_rec.data["oneOnOne"].as_array() {
             for v in arr {
                 if let Some(cid) = v.as_str() {
                     one_to_one_ids.insert(cid.to_string());
@@ -276,16 +284,15 @@ pub fn project_in_memory(
         let automated = super::twin::triage::automated_address(&sender);
         let text = r.data["text"].as_str().unwrap_or("");
         let combined = format!("{} {text}", r.data["title"].as_str().unwrap_or("")).to_lowercase();
-        let matched_rule_id = compiled_rules
-            .iter()
-            .find(|(_, kw, rule_sender)| {
-                combined.contains(kw.as_str()) && rule_sender.as_ref().is_none_or(|s| s == &sender)
-            })
-            .map(|(rid, _, _)| *rid);
+        let matched_rule = compiled_rules.iter().find(|(_, kw, rule_sender)| {
+            combined.contains(kw.as_str()) && rule_sender.as_ref().is_none_or(|s| s == &sender)
+        });
+        let matched_rule_id = matched_rule.map(|(rid, _, _)| *rid);
         let conv_id = r.data["conversationId"].as_str().unwrap_or("").to_string();
         let conv_id = conv_id.as_str();
+        let thread = thread_key(r);
         let replied = latest_mine
-            .get(conv_id)
+            .get(&thread)
             .is_some_and(|at| *at > r.data["at"].as_i64().unwrap_or(0));
         let chat_id = r.source.strip_prefix("chat:").unwrap_or("");
         let one_to_one = !chat_id.is_empty() && one_to_one_ids.contains(chat_id);
@@ -322,7 +329,7 @@ pub fn project_in_memory(
             .any(|phrase| combined.contains(phrase));
         let twin_relevant = r.data["twinRelevant"] == true;
         let participated = r.data["participatedInThread"] == true
-            || (!conv_id.is_empty() && latest_mine.contains_key(conv_id));
+            || (!conv_id.is_empty() && latest_mine.contains_key(&thread));
         let twin_acted = r.data["twinHandled"] == true
             || r.data["twinActed"] == true
             || !r.data["twinState"].is_null()
@@ -338,71 +345,90 @@ pub fn project_in_memory(
             || (!conv_id.is_empty() && relevant_channel_convs.contains(conv_id))
             || decision.is_some()
             || matched_rule_id.is_some()
-            || (!conv_id.is_empty() && waiting.contains_key(conv_id));
+            || (!conv_id.is_empty() && waiting.contains_key(&thread));
 
-        let (lane, reason) = if automated {
-            ("low", "Automated sender exclusion")
+        // Why the message is in its lane, in the user's words and as specific as Connect knows:
+        // the reader shows it beside the lane badge.
+        let mut new_response = false;
+        let (lane, reason): (&str, String) = if automated {
+            ("low", "Sent from an automated address".into())
         } else if decision.is_some_and(|d| d["lane"] == "waiting")
-            && latest_inbound.get(conv_id).is_some_and(|(at, _)| {
+            && latest_inbound.get(&thread).is_some_and(|(at, _)| {
                 *at > decision
                     .and_then(|d| d["waitingSince"].as_i64().or(d["decisionAt"].as_i64()))
                     .unwrap_or(i64::MAX)
             })
         {
+            new_response = true;
             (
                 "waiting",
-                "A new response is available; review it before resolving Waiting",
+                "A new reply came while you were waiting on this".into(),
             )
         } else if let Some(lane) = decision.and_then(|d| d["lane"].as_str()) {
-            (lane, "Your manual lane override")
-        } else if matched_rule_id.is_some() {
-            ("critical", "Your critical keyword and sender rule")
+            (lane, "You moved it here".into())
+        } else if let Some((_, kw, rule_sender)) = matched_rule {
+            (
+                "critical",
+                match rule_sender {
+                    Some(from) => format!("Critical rule: \u{201c}{kw}\u{201d} from {from}"),
+                    None => format!("Critical rule: \u{201c}{kw}\u{201d} in the subject or text"),
+                },
+            )
         } else if r.data["isMine"] != true
             && !replied
             && waiting
-                .get(conv_id)
+                .get(&thread)
                 .is_some_and(|since| r.data["at"].as_i64().unwrap_or(0) > *since)
         {
             (
                 "reply",
-                "A new response in a conversation you marked Waiting",
+                "A new reply in a conversation you were waiting on".into(),
             )
         } else if r.data["isMine"] == true {
             (
                 "fyi",
-                "Sent by you; move to Waiting when you choose to follow up",
+                "You sent it; move it to Waiting to track the answer".into(),
             )
         } else if is_channel {
             if (mentions_me || twin_relevant || participated) && !replied {
                 (
                     "reply",
-                    "Watched channel thread mentioning you, matching Twin relevance, or with your participation",
+                    if mentions_me {
+                        "Mentions you in a channel thread"
+                    } else if participated {
+                        "A channel thread you posted in"
+                    } else {
+                        "Your Twin marked this thread as relevant"
+                    }
+                    .into(),
                 )
             } else if channel_relevant {
                 (
                     "fyi",
                     if replied {
-                        "A later reply from you was found"
+                        "You already replied"
                     } else {
-                        "Handled in watched channel thread"
-                    },
+                        "A channel thread you follow; nothing asked of you"
+                    }
+                    .into(),
                 )
             } else {
-                ("low", "Filtered channel chatter")
+                ("low", "Channel talk that doesn't involve you".into())
             }
         } else if direct && actionable && !replied {
             (
                 "reply",
-                "Direct source with a request or question; no later reply found",
+                "Sent to you with a question or request; you haven't replied".into(),
             )
         } else {
             (
                 "fyi",
                 if replied {
-                    "A later reply from you was found"
+                    "You already replied"
                 } else {
-                    "Selected source; no direct request rule matched"
-                },
+                    "No question or request for you"
+                }
+                .into(),
             )
         };
         let rule_id = if decision.and_then(|d| d["lane"].as_str()) == Some("critical") {
@@ -419,9 +445,9 @@ pub fn project_in_memory(
         r.data["criticalRule"] = rule_id.into();
         r.data["lane"] = lane.into();
         r.data["reason"] = reason.into();
-        r.data["responseSourceId"] = if lane == "waiting" && reason.starts_with("A new response") {
+        r.data["responseSourceId"] = if new_response {
             latest_inbound
-                .get(conv_id)
+                .get(&thread)
                 .map(|(_, id)| Value::String(id.clone()))
                 .unwrap_or(Value::Null)
         } else {
@@ -434,6 +460,9 @@ pub fn project_in_memory(
         } else {
             "open".into()
         };
+        // Your reply is the thread's newest message: it is answered, and leaves the Inbox until
+        // someone else writes in it.
+        r.data["threadAnswered"] = newest.get(&thread).is_some_and(|(_, mine)| *mine).into();
         r.data["snoozedUntil"] = decision
             .map(|d| d["snoozedUntil"].clone())
             .unwrap_or(Value::Null);
@@ -448,6 +477,87 @@ pub fn project_in_memory(
                 }
             }
         }
+    }
+}
+
+/// A message's thread: its conversation (an Outlook conversation, a Teams chat or channel
+/// thread), or the message alone when it has none. Done and answered apply to a whole thread.
+pub fn thread_key(m: &Record) -> String {
+    match m.data["conversationId"].as_str().filter(|c| !c.is_empty()) {
+        Some(conversation) => conversation.to_string(),
+        None => format!("message:{}", m.id),
+    }
+}
+
+/// The Inbox "needs you" count, split by lane. A conversation in both counts once, under
+/// `critical`; `reply` holds only Needs reply conversations with no unacknowledged critical message.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Attention {
+    pub critical: u32,
+    pub reply: u32,
+}
+
+impl Attention {
+    pub fn total(&self) -> u32 {
+        self.critical + self.reply
+    }
+}
+
+/// The Inbox "needs you" count: a port of `attentionSplit` (ui/workspace/selectors.js), kept
+/// equal by `ui/test/fixtures/attention-parity.json`. Unacknowledged critical messages plus
+/// replies, one per Teams chat, a chat with a critical message counted once, under critical.
+/// Your own messages and threads you answered last never count. `messages` must be projected
+/// already (`data.lane` and `data.threadAnswered` set).
+pub fn attention_count(messages: &[Record], now: i64) -> Attention {
+    // JavaScript truthiness, as the window reads these fields.
+    fn truthy(v: &Value) -> bool {
+        match v {
+            Value::Null => false,
+            Value::Bool(b) => *b,
+            Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+            Value::String(s) => !s.is_empty(),
+            _ => true,
+        }
+    }
+    let key = |m: &Record| -> String {
+        if m.data["channel"] == "chat" {
+            let conversation = m.data["conversationId"].as_str().unwrap_or("");
+            let id = if conversation.is_empty() {
+                m.source.as_str()
+            } else {
+                conversation
+            };
+            format!("chat:{id}")
+        } else {
+            m.id.clone()
+        }
+    };
+    let visible = messages.iter().filter(|m| {
+        m.kind == "message"
+            && !truthy(&m.data["deleted"])
+            && !truthy(&m.data["isMine"])
+            && !truthy(&m.data["threadAnswered"])
+            && m.data["lifecycle"] != "archived"
+            && !m.data["snoozedUntil"]
+                .as_f64()
+                .is_some_and(|until| until > now as f64)
+    });
+    let mut critical = HashSet::new();
+    let mut reply = HashSet::new();
+    for m in visible {
+        match m.data["lane"].as_str() {
+            Some("critical") if !truthy(&m.data["acknowledgedAt"]) => {
+                critical.insert(key(m));
+            }
+            Some("reply") => {
+                reply.insert(key(m));
+            }
+            _ => {}
+        }
+    }
+    Attention {
+        critical: critical.len() as u32,
+        reply: reply.difference(&critical).count() as u32,
     }
 }
 
@@ -617,5 +727,207 @@ mod tests {
 
         assert_eq!(by_id("m-noise").data["lifecycle"], "filtered");
         assert_ne!(by_id("m-noise").data["lane"], "reply");
+    }
+
+    fn parity_fixture() -> (Vec<Record>, u32) {
+        let doc: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ui/test/fixtures/attention-parity.json"
+        )))
+        .unwrap();
+        let records = serde_json::from_value(doc["records"].clone()).unwrap();
+        (records, doc["expected"].as_u64().unwrap() as u32)
+    }
+
+    fn split_of(v: &Value) -> Attention {
+        Attention {
+            critical: v["critical"].as_u64().unwrap() as u32,
+            reply: v["reply"].as_u64().unwrap() as u32,
+        }
+    }
+
+    #[test]
+    fn attention_count_matches_the_shared_fixture() {
+        let (records, expected) = parity_fixture();
+        let doc: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ui/test/fixtures/attention-parity.json"
+        )))
+        .unwrap();
+        let count = attention_count(&records, now());
+        assert_eq!(count, split_of(&doc["split"]));
+        assert_eq!(count.total(), expected);
+        for case in doc["cases"].as_array().unwrap() {
+            let records: Vec<Record> = serde_json::from_value(case["records"].clone()).unwrap();
+            assert_eq!(
+                attention_count(&records, now()),
+                split_of(&case["split"]),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_snooze_ending_counts_again() {
+        let (records, _) = parity_fixture();
+        let mut m = records.into_iter().find(|r| r.id == "reply-mail").unwrap();
+        m.data["snoozedUntil"] = 2_000.into();
+        let one = std::slice::from_ref(&m);
+        assert_eq!(attention_count(one, 1_999).total(), 0);
+        assert_eq!(attention_count(one, 2_001).total(), 1);
+    }
+
+    #[test]
+    fn a_question_in_a_one_to_one_chat_needs_a_reply_when_only_the_compact_catalog_is_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = Repository::open(&dir.path().join("db")).unwrap();
+        let c = Connection {
+            id: "conn-1".into(),
+            account_key: "acct-1".into(),
+            display_name: "Alex Taylor".into(),
+            email: "alex@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            enabled: vec!["chats".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        repo.save_connection(&c).unwrap();
+        let mut s = repo.settings().unwrap();
+        s.active_connection = Some(c.id.clone());
+        repo.settings_update(&s).unwrap();
+        repo.auto_bind(&c.id).unwrap();
+        let w = repo.workspace("personal").unwrap();
+        let question = Record {
+            id: "m-dm".into(),
+            kind: "message".into(),
+            connection_id: Some(c.id.clone()),
+            workspace_id: None,
+            source: "chat:chat-1".into(),
+            revision: "1".into(),
+            updated_at: 100,
+            data: json!({
+                "channel": "chat",
+                "title": "Jordan Lee",
+                "text": "Can you check the deploy logs?",
+                "from": "Jordan Lee",
+                "fromId": "u-2",
+                "isMine": false,
+                "mentionsMe": false,
+                "at": 100,
+                "conversationId": "chat-1",
+            }),
+        };
+        // The compact catalog as `Repository::commit_chat_catalog` stores it.
+        let lanes = Record {
+            id: CHAT_LANES.into(),
+            kind: "catalog".into(),
+            connection_id: Some(c.id.clone()),
+            workspace_id: None,
+            source: "catalog".into(),
+            revision: "1".into(),
+            updated_at: 100,
+            data: json!({ "oneOnOne": ["chat-1"] }),
+        };
+        let mut records = vec![question, lanes];
+        let inputs = load_inputs(&repo, &w, &c, has_channel_messages_in(&records)).unwrap();
+        project_in_memory(&w, &c, &mut records, None, &inputs);
+        assert_eq!(records[0].data["lane"], "reply");
+    }
+
+    /// A projection over mail and Teams messages: `(id, conversation, at, mine)`; an empty
+    /// conversation is none.
+    fn project_threads(messages: &[(&str, &str, i64, bool)]) -> Vec<Record> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = Repository::open(&dir.path().join("db")).unwrap();
+        let c = Connection {
+            id: "conn-1".into(),
+            email: "alex@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec!["Mail.Read".into(), "Chat.Read".into()],
+            enabled: vec!["mail".into(), "chats".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        repo.save_connection(&c).unwrap();
+        let mut s = repo.settings().unwrap();
+        s.active_connection = Some(c.id.clone());
+        repo.settings_update(&s).unwrap();
+        repo.auto_bind(&c.id).unwrap();
+        let w = repo.workspace("personal").unwrap();
+        let mut records: Vec<Record> = messages
+            .iter()
+            .map(|(id, conv, at, mine)| {
+                let chat = conv.starts_with("chat:");
+                let mut data = json!({
+                    "channel": if chat { "chat" } else { "mail" },
+                    "title": "Q3 budget", "text": "Can you check the numbers?",
+                    "from": if *mine { "Alex Taylor" } else { "Sam Park" },
+                    "isMine": mine, "mentionsMe": !mine, "at": at,
+                });
+                if !conv.is_empty() {
+                    data["conversationId"] = (*conv).into();
+                }
+                Record {
+                    id: (*id).into(),
+                    kind: "message".into(),
+                    connection_id: Some(c.id.clone()),
+                    workspace_id: None,
+                    source: if chat {
+                        conv.to_string()
+                    } else {
+                        "mail:inbox".into()
+                    },
+                    revision: "1".into(),
+                    updated_at: *at,
+                    data,
+                }
+            })
+            .collect();
+        let inputs = load_inputs(&repo, &w, &c, false).unwrap();
+        project_in_memory(&w, &c, &mut records, None, &inputs);
+        records
+    }
+
+    #[test]
+    fn a_thread_whose_newest_message_is_yours_is_answered_until_someone_writes_again() {
+        let records = project_threads(&[
+            // Mail: Sam asked, you answered last (from Outlook or Connect).
+            ("q", "conv-1", 100, false),
+            ("a", "conv-1", 110, true),
+            // Teams: you answered, then Sam wrote again.
+            ("c1", "chat:c", 100, false),
+            ("c2", "chat:c", 110, true),
+            ("c3", "chat:c", 120, false),
+            // No conversation id: each message is a thread of its own.
+            ("solo", "", 90, false),
+            ("solo-mine", "", 200, true),
+        ]);
+        let answered =
+            |id: &str| records.iter().find(|r| r.id == id).unwrap().data["threadAnswered"].clone();
+        assert_eq!(answered("q"), true);
+        assert_eq!(answered("a"), true);
+        assert_eq!(answered("c1"), false);
+        assert_eq!(answered("c2"), false);
+        assert_eq!(answered("c3"), false);
+        assert_eq!(
+            answered("solo"),
+            false,
+            "another thread's reply answers nothing"
+        );
+        assert_eq!(answered("solo-mine"), true);
+        let lane = |id: &str| records.iter().find(|r| r.id == id).unwrap().data["lane"].clone();
+        assert_eq!(lane("c3"), "reply", "a newer question brings the chat back");
+        assert_eq!(
+            lane("solo"),
+            "reply",
+            "another thread's reply is not an answer"
+        );
+        // Neither an answered thread nor your own message counts as needing you.
+        assert_eq!(attention_count(&records, now()).total(), 2, "c3 and solo");
     }
 }

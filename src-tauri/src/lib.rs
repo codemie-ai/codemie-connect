@@ -6,6 +6,7 @@ mod navigation;
 // again at serve time (`plugins::protocol` does); parsing a manifest is not that check.
 #[doc(hidden)]
 pub mod plugins;
+mod recording;
 mod state;
 mod steps;
 mod storage;
@@ -205,6 +206,67 @@ pub fn run() {
             // Plugins start after Core, with the data folder it opened (DESIGN 7.2).
             if let Some(core) = &core {
                 app.manage(plugins::manager::PluginManager::start(app.handle(), core));
+                // The meeting recorder watches Teams calls; idle unless a plugin turns it on.
+                let recorder = recording::Recorder::new(core.clone());
+                core.set_recorder(&recorder);
+                recorder.set_capture(recording::Capture {
+                    root: core.paths.data.clone(),
+                    open: Box::new(recording::capture::system_sources),
+                    open_any: Box::new(recording::capture::any_sources),
+                });
+                // Which other apps hold the microphone: an any-call part ends after they let go.
+                recorder.set_mic_apps(Box::new(recording::detect::mic_apps));
+                // Speech on this computer, from the models downloaded into the data folder.
+                let models = recording::speech::models::models_dir(&core.paths.data);
+                recorder.set_transcriber(Box::new(move || {
+                    recording::speech::Transcriber::nemo(&models)
+                }));
+                // Before the watcher: a crash's parts are repaired and closed first, and Record
+                // waits for it.
+                let (watched, at_start) = (recorder.clone(), core.clone());
+                recorder.recovering();
+                let spawned = std::thread::Builder::new()
+                    .name("recorder-recover".into())
+                    .spawn(move || {
+                        // Done when the thread ends, a panic's included.
+                        struct Recovered(Arc<recording::Recorder>);
+                        impl Drop for Recovered {
+                            fn drop(&mut self) {
+                                self.0.recovered();
+                            }
+                        }
+                        let recovered = Recovered(watched.clone());
+                        recording::capture::priority::lower_current_thread();
+                        let parts = recording::capture::recover(&at_start.paths.data);
+                        match at_start.close_left_parts() {
+                            Ok(n) => log::info!(
+                                "recording: {} part(s) to transcribe, {n} left open by a crash",
+                                parts.len()
+                            ),
+                            Err(e) => log::warn!("recording: parts left open weren't closed: {e:?}"),
+                        }
+                        // Their final passes queue on the speech thread (which waits while the
+                        // feature is off).
+                        match at_start.parts_to_transcribe(&parts) {
+                            Ok(found) => {
+                                // The rest still `transcribing` (a pass stopped late) settle.
+                                if let Err(e) = at_start.settle_parts(&found) {
+                                    log::warn!("recording: parts weren't settled: {e:?}");
+                                }
+                                for (stamp, meeting_id) in found {
+                                    watched.transcribe(stamp, meeting_id);
+                                }
+                            }
+                            Err(e) => log::warn!("recording: parts weren't queued: {e:?}"),
+                        }
+                        drop(recovered);
+                        recording::watch::start(watched, recording::detect::system());
+                    });
+                if let Err(e) = spawned {
+                    recorder.recovered();
+                    log::warn!("recording: the recorder didn't start: {e}");
+                }
+                app.manage(recorder);
             }
             commands::status_smoke::arm(app.handle());
             workspace::setup_tray(app)?;
@@ -212,6 +274,10 @@ pub fn run() {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
                         .level(log::LevelFilter::Info)
+                        // The default keeps one 40 KB file, about two hours: a plugin fault
+                        // from the night before was gone by morning.
+                        .max_file_size(5_000_000)
+                        .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(2))
                         .build(),
                 )?;
             }
@@ -234,6 +300,13 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // The meeting popup is its own window: none of the main window's rules below apply.
+            if window.label() == workspace::meeting_alert::LABEL {
+                if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                    workspace::meeting_alert::window_closed(window);
+                }
+                return;
+            }
             if matches!(event,tauri::WindowEvent::Moved(_)|tauri::WindowEvent::Resized(_)) {
                 if let Some(state)=window.try_state::<workspace::WorkspaceState>(){if let Some(core)=&state.core{workspace::geometry::save(window,&core.paths.private);}}
             }
@@ -246,6 +319,10 @@ pub fn run() {
                             api.prevent_close(); let _ = window.hide();
                         } else if !core.may_exit() {
                             api.prevent_close(); core.emit("workspace:quit-request");
+                        } else {
+                            // Background off: Connect quits with its window, as the tray's Quit does,
+                            // also while the meeting popup's window is open.
+                            window.app_handle().exit(0);
                         }
                     }
                 }
@@ -319,6 +396,9 @@ pub fn run() {
             updates::updates_defer,
             workspace::workspace_request,
             workspace::workspace_installer_busy,
+            workspace::meeting_alert::meeting_alert_state,
+            workspace::meeting_alert::meeting_alert_act,
+            workspace::meeting_alert::meeting_alert_fit,
             storage::commands::storage_status,
             storage::commands::data_location_use_default,
             storage::commands::app_relaunch,
@@ -335,9 +415,12 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app,event|{
-            // Quitting ends the dock's sessions, as closing Terminal.app does.
+            // Quitting ends the dock's sessions, as closing Terminal.app does, and any plugin scripts.
             if matches!(event,tauri::RunEvent::Exit) {
+                // A recording going closes (reason `quit`) while plugins still hear it.
+                if let Some(r)=app.try_state::<Arc<recording::Recorder>>(){r.quit();}
                 if let Some(t)=app.try_state::<commands::terminal::Terminals>(){t.close_all();}
+                if let Some(m)=app.try_state::<Arc<plugins::manager::PluginManager>>(){m.services().scripts.kill_all();}
                 // Windows: an update's installer starts now, once nothing can keep Connect open.
                 #[cfg(windows)]
                 commands::app_updater::run_pending_installer();

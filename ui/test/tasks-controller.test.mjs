@@ -198,7 +198,7 @@ test('quick add saves owner, due and the column status', async () => {
 });
 
 test('the drawer opens, saves its fields on change and closes', async () => {
-  const { ctl, state, calls } = harness();
+  const { ctl, state, calls, snapshot } = harness();
   await ctl.handle('task-open', control({ id: 'task-bug' }));
   assert.equal(state.tasks.drawer, 'task-bug');
   assert.ok(calls.focus.includes('.ws-task-drawer-title'));
@@ -218,7 +218,16 @@ test('the drawer opens, saves its fields on change and closes', async () => {
   assert.deepEqual(calls.mutate[4][1], { id: 'task-bug', notes: 'Check with QA first.' });
   // The quote opens the transcript at its line.
   await ctl.handle('task-quote', control({ id: 'task-bug' }));
-  assert.deepEqual(calls.meetings.at(-1), ['ev-sync', 'transcript', 7]);
+  assert.deepEqual(calls.meetings.at(-1), ['ev-sync', 'transcript', 7, 'teams']);
+  // A task found in the recording, or in Best of both, opens that transcript at its line.
+  const bug = snapshot.records.find(r => r.id === 'task-bug');
+  bug.data.source = 'recording';
+  await ctl.handle('task-quote', control({ id: 'task-bug' }));
+  assert.deepEqual(calls.meetings.at(-1), ['ev-sync', 'transcript', 7, 'recording']);
+  bug.data.source = 'combined';
+  await ctl.handle('task-quote', control({ id: 'task-bug' }));
+  assert.deepEqual(calls.meetings.at(-1), ['ev-sync', 'transcript', 7, 'best']);
+  delete bug.data.source;
   await ctl.handle('task-close', control());
   assert.equal(state.tasks.drawer, null);
   assert.ok(calls.focus.includes('[data-action="task-open"][data-id="task-bug"]'), 'focus goes back to the card');
@@ -344,4 +353,72 @@ test('Accept and Dismiss move focus with the click; their toasts wait for native
   release({ id: 'saved' });
   await Promise.all([dismissing, accepting]);
   assert.ok(calls.toasts.some(t => t.message.startsWith('Dismissed “')), 'dismissed, once native had it');
+});
+
+test('controller_sends_provider_task_changes_to_provider_task_and_never_owner_or_order', async () => {
+  const snapshot = buildSnapshot(NOW, { photo: false, zone: 'UTC' });
+  snapshot.taskProvider = { plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, pendingIds: ['e1'], tasks: [{ id: 'p1', text: 'Provider task', status: 'todo', owner: 'You', due: null, updatedAt: 5, provider: true }] };
+  const { ctl, calls, state } = harness({ snapshot, answers: { provider_task: () => ({ entryId: 'e1' }) } });
+  await ctl.onDrop('p1', 'doing', null);
+  await ctl.handle('task-owner', control({ id: 'p1' }, { value: 'ann@x.com' }));
+  await ctl.handle('task-notes', control({ id: 'p1' }, { value: 'n' }));
+  await ctl.handle('task-delete', control({ id: 'p1' }));
+  assert.deepEqual(calls.mutate, [['provider_task', { id: 'p1', status: 'doing' }], ['provider_task', { id: 'p1', remove: true }]]);
+  const moved = calls.toasts.find(t => t.message.startsWith('Moved'));
+  assert.equal(moved?.action?.label, 'Undo', 'Undo while the entry is waiting');
+  await moved.action.run();
+  assert.deepEqual(calls.mutate.at(-1), ['provider_task', { id: 'p1', withdraw: 'e1' }]);
+  await ctl.handle('task-open', control({ id: 'p1' }));
+  assert.equal(state.tasks.drawer, 'p1');
+});
+
+test('dismissing_a_provider_task_completes_it_with_undo', async () => {
+  const snapshot = buildSnapshot(NOW, { photo: false, zone: 'UTC' });
+  snapshot.taskProvider = { plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, pendingIds: ['e1'], tasks: [{ id: 'p1', text: 'Provider task', status: 'todo', owner: 'You', due: null, updatedAt: 5, provider: true }] };
+  const { ctl, calls } = harness({ snapshot, answers: { provider_task: () => ({ entryId: 'e1' }) } });
+  await ctl.handle('task-dismiss', control({ id: 'p1' }));
+  assert.deepEqual(calls.mutate, [['provider_task', { id: 'p1', status: 'dismissed' }]], 'complete, never remove');
+  const toast = calls.toasts.find(t => t.message.startsWith('Dismissed'));
+  assert.equal(toast?.action?.label, 'Undo');
+});
+
+// ---------------------------------------------------------------- a provider's done task
+
+function providerHarness() {
+  const snapshot = buildSnapshot(NOW, { photo: false, zone: 'UTC' });
+  const task = (id, status, extra = {}) => ({ id, text: id, due: null, owner: 'You', ownerName: 'You', status, provider: true, url: `https://todoist.test/${id}`, updatedAt: 5, ...extra });
+  snapshot.taskProvider = {
+    plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true,
+    tasks: [task('p-open', 'todo'), task('p-done', 'done', { doneAt: Math.floor(NOW / 1000) - 3600 })],
+  };
+  return harness({ snapshot });
+}
+
+test('a provider task done in Todoist stays in Done: a drop or a move out of it is refused with a toast', async () => {
+  const h = providerHarness();
+  assert.equal(await h.ctl.onDrop('p-done', 'todo', null), null);
+  assert.equal(await h.ctl.onDrop('p-done', 'doing', null), null);
+  assert.deepEqual(h.calls.mutate, [], 'nothing is sent');
+  assert.equal(h.calls.toasts.length, 2);
+  assert.match(h.calls.toasts[0].message, /done in Todoist\. Reopen it there/);
+  // Its open neighbour still moves to Done, through the provider.
+  await h.ctl.onDrop('p-open', 'done', null);
+  assert.deepEqual(h.calls.mutate.at(-1), ['provider_task', { id: 'p-open', status: 'done' }]);
+});
+
+test('quick add saves a task while the provider list is in use, and Empty Archive spares provider tasks', async () => {
+  const snapshot = withTasks(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), NOW);
+  const longAgo = Math.floor((NOW - 40 * 86_400_000) / 1000);
+  snapshot.taskProvider = {
+    plugin: 'todoist', name: 'Todoist', state: 'read', inUse: true, pending: 0, pendingIds: [],
+    tasks: [{ id: 'p-old', text: 'Done in Todoist', status: 'done', doneAt: longAgo, updatedAt: 1 }],
+  };
+  const { ctl, calls } = harness({ snapshot });
+  await ctl.quickAdd('waiting', { text: 'Hear back from Legal', owner: '', due: '' });
+  assert.deepEqual(calls.mutate[0], ['task_save', { text: 'Hear back from Legal', owner: null, ownerName: null, due: null, status: 'waiting' }]);
+  // The Archive is Connect's own: a provider's old done task is never offered for deletion there.
+  snapshot.records = snapshot.records.filter(r => r.kind !== 'commitment');
+  await ctl.handle('tasks-archive-empty', control());
+  assert.equal(calls.modals.length, 0);
+  assert.ok(!calls.mutate.some(([op]) => op === 'provider_task'));
 });

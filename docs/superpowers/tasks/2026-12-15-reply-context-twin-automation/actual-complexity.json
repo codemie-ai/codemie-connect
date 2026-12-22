@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-12-16T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 22,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 33,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches several subsystems: the Twin engine (engine, pack, selection, digest), reply/post automations (automations/run), the shared voice layer stack (ask, cleanup, examples, layers, merge, pipeline, playbooks), reply_context, the plugin manager, AI jobs and prompts, plus the automations and Twin UI controllers and views. Two workflows (Twin, automations) were moved onto one shared abstraction." },
+    { "dimension": "technical_risk", "reason": "The voice layers from slice 2a are an existing pattern, but moving the auto-sending Twin onto them had to keep the send/hold decision (effective_threshold, playbook_says_single) exactly the same. That was locked with a new replay fixture (twin-send-decisions.json) that enumerates every rule/pin/confidence/playbook/line-count combination. A wrong change would send replies on the user's behalf that should have been held." },
+    { "dimension": "file_change_estimate", "reason": "Diffstat reports 33 files changed, 6379 insertions and 812 deletions across src-tauri/src/workspace (twin, voice, automations, reply_context), src-tauri/src/plugins, ui/workspace, ui/test and ui/test/fixtures/contract. That is well above the 16+ XXL threshold, though the count includes one earlier 2a test commit on plugins/manager.rs." },
+    { "dimension": "affected_layers", "reason": "UI (automations/Twin views, playbook picker, reports), API (workspace_request read ops and contract fixtures), Service (twin, automations, voice pipeline) and persistence (models, plugin_data records). There is no schema migration and no new external integration beyond the existing Claude runner." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: affects multiple workflows (Twin replies plus reply/post automations) moved onto shared voice layers",
+    "Technical Risk bumped from M to L: acceptance criteria enumerate send/hold edge cases (threshold and single-delivery variants) needing a new exhaustive replay fixture"
+  ],
+  "split_recommendation": null
+}
