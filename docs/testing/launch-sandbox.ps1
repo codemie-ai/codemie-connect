@@ -8,11 +8,13 @@ Write-Host "Building NSIS installer (cargo tauri build)..."
 Push-Location "$RepoRoot\src-tauri"
 $env:CI = 'true'
 cargo tauri build 2>&1 | Tee-Object -FilePath "$env:TEMP\tauri-build.log"
+$built = $LASTEXITCODE
 Pop-Location
+if ($built -ne 0) { Write-Error "The build failed; see $env:TEMP\tauri-build.log"; exit 1 }
 
 # 2 — Locate the installer
 $nsisDir = "$RepoRoot\src-tauri\target\release\bundle\nsis"
-$installer = Get-ChildItem $nsisDir -Filter '*_x64-setup.exe' |
+$installer = Get-ChildItem $nsisDir -Filter '*-setup.exe' |
              Sort-Object LastWriteTime -Desc | Select-Object -First 1
 if (-not $installer) { Write-Error "NSIS installer not found in $nsisDir"; exit 1 }
 Write-Host "Found: $($installer.FullName)"

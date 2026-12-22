@@ -54,11 +54,16 @@ cargo test
 
 - It installs per user in `%LOCALAPPDATA%\CodeMie Connect`, without administrator rights.
 - Windows 11 and an up-to-date Windows 10 have the WebView2 runtime. Where it is missing the
-  installer downloads and installs it.
+  installer runs Microsoft's own setup for it, which is inside the installer and downloads the
+  runtime. That needs internet: without it nothing is installed.
 - Your data is in `%APPDATA%\com.epam.codemie.installer\workspace`, the downloaded CLI runtime in
   `%LOCALAPPDATA%\CodeMie\runtime` and the logs in `%LOCALAPPDATA%\CodeMie\Logs`.
-- Uninstalling removes the app, the CLI runtime and Connect's entry in the user PATH. Your data stays
-  unless you tick the box to delete it.
+- Uninstalling removes the app, the CLI runtime and the app's own entry in the user PATH. Your data
+  stays unless you tick the box to delete it. The logs, a data folder you moved elsewhere and the
+  coding agents in `%USERPROFILE%\.codemie\agents`, with their PATH entry, always stay.
+- An update from inside Connect keeps everything. Running a newer installer by hand first uninstalls
+  the old version, if you leave its first choice selected: the CLI runtime is downloaded again, and
+  "Launch at login" has to be turned off and on once in Settings.
 
 ## Different from macOS
 
