@@ -1340,8 +1340,9 @@ export function createAutomationsController({
   /** The `automation*`, `run-*` and `HUB_ACTIONS` actions. `el` is the control (its dataset, value, checked). */
   async function handle(action, el) {
     const id = el.dataset?.id;
-    // A ⋯ menu (and "+ Add step") closes once its item is chosen.
-    el.closest?.('details')?.removeAttribute?.('open');
+    // A ⋯ menu (and "+ Add step") closes once its item is chosen; a step's More options stays open.
+    const fold = el.closest?.('details');
+    if (!fold?.classList?.contains?.('ws-auto-more')) fold?.removeAttribute?.('open');
     const runs = ui().runs;
     const force = el.dataset?.force === 'true';
     switch (action) {
@@ -1516,6 +1517,15 @@ export function createAutomationsController({
       case 'automation-add-outcome': {
         const form = el.closest('form');
         return form && refreshEditor(form, withOutcomeAdded(editorDraft(formDataOf(form))));
+      }
+      // "When sending replies" writes every outcome that sends; one that approves a request always waits.
+      case 'automation-sending': {
+        const form = el.closest('form');
+        if (!form) return null;
+        const mode = el.value;
+        if (mode !== 'ask_approval' && mode !== 'auto_confident') return refreshEditor(form);
+        const draft = editorDraft(formDataOf(form));
+        return refreshEditor(form, { outcomes: draft.outcomes.map(o => (o.approvesRequest ? o : { ...o, sendMode: mode })) });
       }
       case 'automation-remove-outcome': {
         const form = el.closest('form');

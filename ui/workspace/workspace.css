@@ -1705,6 +1705,13 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-auto-step-title{font-size:18px;line-height:26px;font-weight:400;color:var(--ws-text-2)}
 .ws-auto-step-title b{font-weight:650;color:var(--ws-text)}
 .ws-auto-step-body{display:grid;gap:12px;min-width:0}
+.ws-auto-more{min-width:0;border-top:1px solid var(--ws-border);padding-top:8px}
+.ws-auto-more-summary{display:inline-flex;align-items:center;gap:6px;cursor:pointer;list-style:none;font-size:13px;font-weight:600;color:var(--ws-text-2);border-radius:6px;padding:2px 4px}
+.ws-auto-more-summary::-webkit-details-marker{display:none}
+.ws-auto-more-summary .ws-icon{width:14px;height:14px;transition:transform .15s}
+.ws-auto-more[open]>.ws-auto-more-summary .ws-icon{transform:rotate(90deg)}
+.ws-auto-more-body{display:grid;gap:12px;min-width:0;padding-top:10px}
+.ws-auto-sending{padding-top:4px}
 .ws-auto-pager{display:flex;justify-content:space-between;gap:12px;padding-top:16px;border-top:1px solid var(--ws-border)}
 .ws-auto-footer{display:flex;align-items:center;gap:10px;padding:10px 16px 10px 20px;border-top:1px solid var(--ws-border);background:var(--ws-card);flex-shrink:0}
 .ws-auto-footer-status{min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}

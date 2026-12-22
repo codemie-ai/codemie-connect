@@ -1070,7 +1070,7 @@ test('help_and_accept_in_a_step_and_a_menu_item_folds_its_menu', async () => {
   const menu = { open: true, classList: { contains: () => false }, removeAttribute(name) { if (name === 'open') this.open = false; } };
   await h.ctl.handle('automation-help-keep', control({ kind: 'prompt' }, { closest: sel => (sel === 'form' ? form : sel.startsWith('details') ? menu : null) }));
   assert.equal(menu.open, false);
-  // No fold is spared any more, whatever its class.
+  // A step fold is not spared; only More options (`.ws-auto-more`) is.
   const fold = { open: true, classList: { contains: c => c === 'ws-auto-step' }, removeAttribute(name) { if (name === 'open') this.open = false; } };
   await h.ctl.handle('automation-form', control({}, { closest: sel => (sel === 'form' ? form : sel.startsWith('details') ? fold : null) }));
   assert.equal(fold.open, false);
@@ -1825,4 +1825,43 @@ test('the Chats digest with no chat does not save', async () => {
   const result = await h.ctl.save({ ...newAutomationDraft(), name: 'Chats digest', prompt: 'Summarize.', templateId: 'chats-digest', chats: [] });
   assert.deepEqual(result.problems?.map(p => p.message), ['Choose at least one Teams chat to summarize.']);
   assert.equal(h.calls.mutate.length, 0);
+});
+
+// ---- Task 8: More options stays open, and the sending setting writes every outcome that sends
+
+test('AC4: a click inside More options, such as Match by meaning, leaves it open', async () => {
+  const h = await openedEditor();
+  const form = editorForm(MAIL);
+  await h.ctl.handle('automation-select-step', at(form, { step: 'match' }));
+  // The open section the browser has, and the switch inside it.
+  const more = { open: true, dataset: { more: 'match' }, classList: { contains: c => c === 'ws-auto-more' }, removeAttribute(name) { if (name === 'open') this.open = false; } };
+  form.body.querySelectorAll = sel => (sel === 'details[data-more]' ? [more] : []);
+  form.append('auto-meaning-on', 'on');
+  await h.ctl.handle('automation-form', control({}, { closest: sel => (sel === 'form' ? form : sel.startsWith('details') ? more : null) }));
+  assert.equal(more.open, true, 'handle does not fold it');
+  assert.ok(h.ctl.editor().openMore.has('match'));
+  assert.match(form.body.innerHTML, /<details class="ws-auto-more" data-more="match" open>/, 'the redraw draws it open');
+  assert.match(form.body.innerHTML, /id="auto-meaning-description"/, 'the switch did its work');
+});
+
+const OUTCOME_FORM = {
+  ...MAIL, 'auto-reply': 'off',
+  'auto-outcome-0-id': 'a', 'auto-outcome-0-name': 'Approve', 'auto-outcome-0-send': 'ask_approval',
+  'auto-outcome-1-id': 'b', 'auto-outcome-1-name': 'Escalate', 'auto-outcome-1-send': 'auto_confident',
+  'auto-outcome-2-id': 'c', 'auto-outcome-2-name': 'Grant', 'auto-outcome-2-send': 'ask_approval', 'auto-outcome-2-approves': 'on',
+};
+const sendSelected = (html, i) => html.match(new RegExp(`<select[^>]*name="auto-outcome-${i}-send"[^]*?<\\/select>`))?.[0].match(/<option value="([^"]*)" selected/)?.[1];
+
+test('AC6: picking a sending option writes every outcome that sends; Mixed cannot be picked', async () => {
+  const h = await openedEditor();
+  const form = editorForm(OUTCOME_FORM);
+  await h.ctl.handle('automation-sending', control({}, { value: 'auto_confident', closest: sel => (sel === 'form' ? form : null) }));
+  assert.deepEqual([0, 1, 2].map(i => sendSelected(form.body.innerHTML, i)), ['auto_confident', 'auto_confident', 'ask_approval'], 'the approval still waits');
+  assert.match(form.body.innerHTML, /<select[^>]*id="auto-sending"[^]*?<option value="auto_confident" selected>/);
+  const again = editorForm(OUTCOME_FORM);
+  await h.ctl.handle('automation-sending', control({}, { value: 'ask_approval', closest: sel => (sel === 'form' ? again : null) }));
+  assert.deepEqual([0, 1, 2].map(i => sendSelected(again.body.innerHTML, i)), ['ask_approval', 'ask_approval', 'ask_approval']);
+  const mixed = editorForm(OUTCOME_FORM);
+  await h.ctl.handle('automation-sending', control({}, { value: 'mixed', closest: sel => (sel === 'form' ? mixed : null) }));
+  assert.deepEqual([0, 1].map(i => sendSelected(mixed.body.innerHTML, i)), ['ask_approval', 'auto_confident'], 'Mixed changes nothing');
 });

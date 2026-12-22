@@ -8,7 +8,7 @@ import {
   triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK,
   AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats, CHECKS_MAX,
   newEditorState, templateDraft, withOutcomeAdded, withSectionAdded, withSectionMoved, runsClaude, summaryHtml, fieldShown, editorLayout, problemStep,
-  stepTitle, selectedStep, automationEditorParts, placeProblems, coreProblem, editorFooterStatus,
+  stepTitle, selectedStep, automationEditorParts, placeProblems, coreProblem, editorFooterStatus, sendingSetting,
 } from '../workspace/view-automations.js';
 import { draftProblems } from '../workspace/automation-problems.js';
 import { escapeHtml as e } from '../workspace/store.js';
@@ -297,6 +297,7 @@ test('profiles, models and the cap hint follow the chosen Claude', () => {
   const html = automationEditor(base, ctx);
   assert.match(html, /<option value="" selected>Default · Claude Code<\/option>/);
   assert.match(html, /name="auto-model"[^>]*disabled/);
+  assert.match(html, /<option value="" selected>Same as default \(Claude Code\)<\/option>/);
   const codemie = automationEditor({ ...base, profile: 'codemie:prod' }, ctx);
   assert.match(codemie, /<option value="claude-haiku-4-5"/);
   assert.match(codemie, /CodeMie · prod/);
@@ -1347,7 +1348,7 @@ test('match by meaning is off by default and round-trips through the draft, the 
   assert.equal(toAutomation(meeting).meaning, undefined);
 });
 
-test('the editor shows a workflow’s outcomes as editable cards, with “Ask me” the only send setting (AC8)', () => {
+test('the editor shows a workflow’s outcomes as editable cards, with “Ask me first” the only send setting (AC8)', () => {
   const ctx = { zone: 'UTC', ai: AI };
   const outcomes = [
     { id: 'approve', name: 'Approve', when: 'Ann asks for 500 or less.', replyInstruction: 'Confirm the amount and thank them.', sendMode: 'ask_approval' },
@@ -1368,8 +1369,8 @@ test('the editor shows a workflow’s outcomes as editable cards, with “Ask me
   assert.match(tagWith(html, 'id="auto-outcome-0-name"'), /value="Approve"/);
   assert.match(html, /id="auto-outcome-1-when"[^>]*>Ann asks for more than 500\.<\/textarea>/);
   assert.match(html, /<option value="[^"]*" selected>Dana Fox \(dana@example\.test\)<\/option>/);
-  // The send setting is per card: "Ask me" is chosen, "Send automatically" is offered.
-  assert.match(outcomeCard(html, 0), /<option value="ask_approval" selected>Ask me<\/option>/);
+  // The send setting is per card: "Ask me first" is chosen, "Send automatically" is offered.
+  assert.match(outcomeCard(html, 0), /<option value="ask_approval" selected>Ask me first<\/option>/);
   assert.match(outcomeCard(html, 0), /<option value="auto_confident">Send automatically<\/option>/);
   // Saving (an unrelated field, through this same form) keeps the outcomes and never writes the
   // old reply fields alongside them (the backend rejects both together).
@@ -1649,10 +1650,10 @@ test('do_step_with_outcomes_shows_only_today_notify_vault', () => {
   assert.match(plain, /name="auto-reply"/);
 });
 
-test('send_mode_is_per_outcome_and_defaults_to_ask_me', () => {
+test('send_mode_is_per_outcome_and_defaults_to_ask_me_first', () => {
   const html = automationEditor(draftFromAutomation({ ...v2(WORKFLOWS.mail), outcomes: OUTCOMES }), { zone: 'UTC', ai: AI, editor: newEditorState() });
   assert.doesNotMatch(html, /id="auto-outcomes-send"/, 'no single flow-wide setting');
-  for (const i of [0, 1]) assert.match(outcomeCard(html, i), /<select[^>]*name="auto-outcome-\d-send"[^>]*>\s*<option value="ask_approval" selected>Ask me/);
+  for (const i of [0, 1]) assert.match(outcomeCard(html, i), /<select[^>]*name="auto-outcome-\d-send"[^>]*>\s*<option value="ask_approval" selected>Ask me first<\/option>/);
   assert.ok(toAutomation(editorDraft(formOf(html))).outcomes.every(o => o.sendMode === 'ask_approval'));
 });
 
@@ -2315,11 +2316,11 @@ const actionsCtx = { zone: 'UTC', ai: AI };
 const withOutcome = (extra = {}, trigger = WORKFLOWS.mail, more = {}) =>
   v2(trigger, { outcomes: [{ ...OUTCOMES[0], ...extra }], ...more });
 
-test('new outcome defaults to Ask me', () => {
+test('new outcome defaults to Ask me first', () => {
   const added = withOutcomeAdded(draftFromAutomation(v2(WORKFLOWS.mail)));
   assert.equal(added.outcomes[0].sendMode, 'ask_approval');
   const html = automationEditor(added, actionsCtx);
-  assert.match(sendOf(html, 0), /<option value="ask_approval" selected>Ask me<\/option>/);
+  assert.match(sendOf(html, 0), /<option value="ask_approval" selected>Ask me first<\/option>/);
   const saved = toAutomation(editorDraft(formOf(html)));
   assert.equal(saved.outcomes[0].sendMode, 'ask_approval');
   assert.equal('approvesRequest' in saved.outcomes[0], false);
@@ -2848,4 +2849,123 @@ test('AC9: coreProblem keeps the core\'s text as sent, at its field when shown a
   // No field and no sentence the editor knows: still a problem, the footer's.
   assert.deepEqual(coreProblem(err(undefined, 'You can keep up to 50 automations. Delete one first.'), draft), { field: null, message: 'You can keep up to 50 automations. Delete one first.', source: 'core' });
   assert.equal(coreProblem(err('name', 'Your inbox changed.', 'stale_view'), draft), null, 'not a refusal of the workflow');
+});
+
+// ---- Task 8: More options, the model label and the sending setting (AC4–AC6)
+
+/** The `<details class="ws-auto-more" data-more="<key>">` block, '' when the editor has none. */
+function moreOf(html, key) {
+  const at = html.indexOf(`<details class="ws-auto-more" data-more="${key}"`);
+  return at < 0 ? '' : html.slice(at, html.indexOf('</details>', at) + 10);
+}
+const moreTag = (html, key) => moreOf(html, key).match(/^<details[^>]*>/)?.[0] || '';
+const editorCtx = (extra = {}) => ({ zone: 'UTC', ai: AI, editor: newEditorState(), ...extra });
+
+test('AC4: More options is closed with a set count, and the essential fields come first', () => {
+  const draft = draftFromAutomation(v2(WORKFLOWS.mail, { trigger: { ...WORKFLOWS.mail, patterns: [{ field: 'subject', pattern: 'invoice \\d+', negate: false }] } }));
+  const html = automationEditor({ ...draft, meaningOn: true, meaningDescription: 'Someone asks me to approve a budget' }, editorCtx());
+  const match = stepOf(html, 'match');
+  const more = moreOf(match, 'match');
+  assert.ok(more, 'Match has More options');
+  assert.doesNotMatch(moreTag(match, 'match'), /\sopen/, 'closed when the step opens');
+  assert.match(more, /<summary[^>]*>[^]*More options · 2 set[^]*<\/summary>/, 'a pattern and Match by meaning are set');
+  for (const id of ['auto-pattern-0-text', 'auto-pattern-1-text', 'auto-meaning-on', 'auto-meaning-description']) assert.match(more, new RegExp(`id="${id}"`), id);
+  for (const id of ['auto-senders', 'auto-keywords', 'auto-mention']) {
+    assert.doesNotMatch(more, new RegExp(`id="${id}"`), id);
+    assert.ok(match.indexOf(`id="${id}"`) < match.indexOf('ws-auto-more'), `${id} comes before More options`);
+  }
+  // Nothing set reads "none set".
+  assert.match(moreOf(automationEditor(draftFromAutomation(v2(WORKFLOWS.mail)), editorCtx()), 'match'), /More options · none set/);
+  // An open section stays open through the redraw (`editorState.openMore`).
+  const es = newEditorState();
+  es.openMore.add('match');
+  assert.match(moreTag(automationEditor(draft, editorCtx({ editor: es })), 'match'), /\sopen(\s|>)/);
+});
+
+test('AC4: every field editorLayout puts under More options sits in its step’s section', () => {
+  const schedule = { ...draftFromAutomation(v2(WORKFLOWS.scheduleTime, { catchUp: true })), relevanceOn: true, relevanceDescription: 'x' };
+  const tracked = draftFromAutomation(v2(WORKFLOWS.mail, { track: { ...TRACK, workingHours: { days: [1, 2], start: '08:00', end: '17:00' } } }));
+  const outcomes = draftFromAutomation(v2(WORKFLOWS.mail, { outcomes: OUTCOMES, ai: { profile: 'codemie:prod', model: null } }));
+  const cases = [[schedule, ['when', 'read', 'do']], [tracked, ['match', 'track', 'do']], [outcomes, ['decide']]];
+  for (const [draft, keys] of cases) {
+    const ctx = editorCtx();
+    const html = automationEditor(draft, ctx);
+    const layout = editorLayout(draft, ctx);
+    for (const key of keys) {
+      const more = moreOf(stepOf(html, key), key);
+      assert.ok(more, `${key} has More options`);
+      for (const id of layout.find(s => s.key === key).more) assert.match(more, new RegExp(`id="${id}"`), `${key}: ${id}`);
+    }
+  }
+  assert.match(moreOf(automationEditor(schedule, editorCtx()), 'when'), /More options · 1 set/, 'catch-up');
+  assert.match(moreOf(automationEditor(tracked, editorCtx()), 'track'), /More options · 1 set/, 'own working hours');
+  assert.match(moreOf(automationEditor(outcomes, editorCtx()), 'decide'), /More options · 1 set/, 'a chosen profile');
+  // The cost cap stays with the instructions.
+  assert.doesNotMatch(moreOf(automationEditor(schedule, editorCtx()), 'do'), /id="auto-cap"/);
+});
+
+test('AC5: the default model reads “Same as default (<model>)”, or the profile’s name when its model is not known', () => {
+  const base = newAutomationDraft();
+  const label = (draft, ai = AI) => automationEditor(draft, { zone: 'UTC', ai }).match(/<select[^>]*name="auto-model"[^>]*>\s*<option value=""[^>]*>([^<]*)</)?.[1];
+  assert.equal(label(base), 'Same as default (Claude Code)', 'the default route is Claude Code, which names no model');
+  const routed = { ...AI, settings: { ...AI.settings, routes: { ...AI.settings.routes, automation: { profile: 'codemie:prod', model: null } } } };
+  assert.equal(label(base, routed), 'Same as default (claude-sonnet-4-5)');
+  const routedModel = { ...AI, settings: { ...AI.settings, routes: { automation: { profile: 'codemie:prod', model: 'claude-haiku-4-5' } } } };
+  assert.equal(label(base, routedModel), 'Same as default (claude-haiku-4-5)');
+  assert.equal(label({ ...base, profile: 'codemie:prod' }), 'Same as default (claude-sonnet-4-5)');
+  assert.equal(label({ ...base, profile: 'claude' }), 'Same as default (Claude Code)');
+  for (const draft of [base, { ...base, profile: 'claude' }, { ...base, profile: 'codemie:prod' }]) assert.doesNotMatch(automationEditor(draft, { zone: 'UTC', ai: AI }), /Model of the default route/);
+});
+
+const sendingOf = html => html.match(/<select[^>]*id="auto-sending"[^]*?<\/select>/)?.[0] || '';
+const withOutcomes = (outcomes, trigger = WORKFLOWS.mail, more = {}) => draftFromAutomation(v2(trigger, { outcomes, ...more }));
+const sendModes = (...modes) => modes.map((m, i) => ({ ...OUTCOMES[i % 2], id: `o${i}`, sendMode: m }));
+
+test('AC6: sendingSetting derives one value from the outcomes that send, with approvals left out', () => {
+  assert.deepEqual(sendingSetting(withOutcomes(sendModes('ask_approval', 'ask_approval'))), { value: 'ask_approval' });
+  assert.deepEqual(sendingSetting(withOutcomes(sendModes('auto_confident', 'auto_confident'))), { value: 'auto_confident' });
+  assert.deepEqual(sendingSetting(withOutcomes(sendModes('auto_confident', 'ask_approval'))), { value: 'mixed' });
+  const approving = [{ ...OUTCOMES[0], id: 'a', sendMode: 'ask_approval', approvesRequest: true }, { ...OUTCOMES[1], id: 'b', sendMode: 'auto_confident' }];
+  assert.deepEqual(sendingSetting(withOutcomes(approving)), { value: 'auto_confident' }, 'an approval does not make it Mixed');
+  const blocked = sendingSetting(withOutcomes(sendModes('ask_approval'), WORKFLOWS.mail, { read: { ...READ_OFF, channels: ['team-1:chan-1'], chatsDays: 1 } }));
+  assert.equal(blocked.value, 'ask_approval');
+  assert.match(blocked.autoBlocked, /Teams channels/);
+});
+
+test('AC6: “When sending replies” sits under the outcomes, Mixed cannot be picked, a blocked option shows off with its reason', () => {
+  const html = automationEditor(withOutcomes(sendModes('ask_approval', 'ask_approval')), editorCtx());
+  const setting = sendingOf(stepOf(html, 'outcomes'));
+  assert.match(setting, /data-action="automation-sending"/);
+  assert.doesNotMatch(setting, /\sname=/, 'no stored flow-level field');
+  assert.match(setting, /<option value="ask_approval" selected>Ask me first<\/option>/);
+  assert.match(setting, /<option value="auto_confident">Send automatically<\/option>/);
+  assert.doesNotMatch(setting, /Mixed/);
+  assert.match(stepOf(html, 'outcomes'), /When sending replies/);
+  const mixed = sendingOf(automationEditor(withOutcomes(sendModes('auto_confident', 'ask_approval')), editorCtx()));
+  assert.match(mixed, /<option value="mixed" selected disabled>Mixed: set per outcome<\/option>/);
+  const blocked = automationEditor(withOutcomes(sendModes('ask_approval'), WORKFLOWS.channel), editorCtx());
+  assert.match(sendingOf(blocked), /<option value="auto_confident" disabled>Send automatically: off, [^<]+<\/option>/);
+  // Each outcome's own choice is under its More options, as "Ask me first" / "Send automatically".
+  const card = outcomeCard(html, 0);
+  const own = moreOf(card, 'outcome-o0');
+  assert.match(own, /More options · sending: asks you first/);
+  assert.match(own, /<select[^>]*name="auto-outcome-0-send"[^>]*>\s*<option value="ask_approval" selected>Ask me first<\/option>/);
+  assert.ok(editorLayout(withOutcomes(sendModes('ask_approval', 'ask_approval')), editorCtx()).find(s => s.key === 'outcomes').more.includes('auto-outcome-1-send'));
+  // The outcomes summary no longer appends "Ask me".
+  assert.doesNotMatch(stepTitle('outcomes', withOutcomes(sendModes('ask_approval', 'ask_approval'))).text, /Ask me/);
+});
+
+test('AC6: saving keeps each outcome’s sendMode exactly; a new outcome takes the setting, Ask me first when Mixed', () => {
+  const automation = v2(WORKFLOWS.mail, { outcomes: sendModes('auto_confident', 'ask_approval') });
+  assert.deepEqual(toAutomation(editorDraft(formOf(automationEditor(draftFromAutomation(automation), editorCtx())))), automation);
+  const added = modes => withOutcomeAdded(withOutcomes(sendModes(...modes))).outcomes.at(-1).sendMode;
+  assert.equal(added(['auto_confident', 'auto_confident']), 'auto_confident');
+  assert.equal(added(['ask_approval']), 'ask_approval');
+  assert.equal(added(['auto_confident', 'ask_approval']), 'ask_approval', 'Mixed starts on Ask me first');
+  // Ticking "Approves a request" sets that outcome to Ask me first.
+  const f = formOf(automationEditor(withOutcomes(sendModes('auto_confident')), editorCtx()));
+  f.set('auto-outcome-0-approves', 'on');
+  const ticked = editorDraft(f);
+  assert.equal(ticked.outcomes[0].sendMode, 'ask_approval');
+  assert.match(sendOf(automationEditor(ticked, editorCtx()), 0), /<option value="ask_approval" selected>Ask me first<\/option>/);
 });

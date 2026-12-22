@@ -250,6 +250,29 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT }
     await closeEditor();
   });
 
+  await check('workflow-editor AC4 AC6: More options stays open on a click inside it; When sending replies sets every outcome that sends', async () => {
+    await openEditor('budget-requests');
+    const more = `${PANEL} #auto-step-match details.ws-auto-more[data-more="match"]`;
+    const isOpen = () => page.$eval(more, d => d.open);
+    assert(!(await isOpen()), 'More options is closed when the step opens');
+    assert(/More options · 1 set/.test(await page.textContent(`${more} > summary`)), 'Match by meaning is set');
+    await page.click(`${more} > summary`);
+    assert(await isOpen(), 'the summary opens it');
+    // Match by meaning, inside it, redraws the form: the section stays open.
+    await page.locator(`${more} #auto-meaning-on`).setChecked(false, { force: true });
+    await page.waitForFunction(sel => /none set/.test(document.querySelector(`${sel} > summary`)?.textContent || ''), more);
+    assert(await isOpen(), 'still open after the redraw');
+    await shot('more-options');
+    await pick('outcomes');
+    assert(await page.locator(`${PANEL} details.ws-auto-more #auto-outcome-1-send`).count() === 1, 'an outcome’s own choice is under its More options');
+    await page.selectOption(`${PANEL} #auto-sending`, 'auto_confident');
+    await page.waitForFunction(sel => document.querySelector(`${sel} #auto-outcome-1-send`)?.value === 'auto_confident', PANEL);
+    const modes = await page.evaluate(sel => [0, 1, 2].map(i => document.querySelector(`${sel} #auto-outcome-${i}-send`)?.value), PANEL);
+    assert(JSON.stringify(modes) === JSON.stringify(['ask_approval', 'auto_confident', 'auto_confident']), `every outcome that sends, the approval waits: ${modes}`);
+    assert(await page.inputValue(`${PANEL} #auto-sending`) === 'auto_confident', 'the setting reads what was picked');
+    await closeEditor();
+  });
+
   await check('workflow-editor: no page errors', async () => assert(errors.length === 0, errors.join(' | ')));
   await context.close().catch(() => {});
 }
