@@ -2086,9 +2086,10 @@ function fieldId(name) {
  * The editor's steps in order, When → Match → Read → Check → Decide → Outcomes → Briefing → Track
  * → Do, as `[{key, shown, fields, more}]`: only the steps the form holds, whether each shows, and
  * the editor ids of the fields it shows (`more`: those under More options). `ctx.ai` is the
- * `ai_status` answer, `ctx.editor` the editor state, `ctx.error` `{field}` the field an error is at.
+ * `ai_status` answer, `ctx.editor` the editor state, `ctx.error` the fields problems are at (`marksOf`).
  */
 export function editorLayout(draft, { ai = {}, editor = null, error = null } = {}) {
+  const errorAt = marksOf(error).map(m => m.at);
   const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
   const event = eventOf({ ...draft, family });
   const message = !!event && MESSAGE_EVENTS.has(event);
@@ -2116,9 +2117,9 @@ export function editorLayout(draft, { ai = {}, editor = null, error = null } = {
   const replying = action === 'draft' || action === 'reply';
   const readInUse = READ_KEYS.some(key => draft.read?.[key]) || (draft.chats || []).length > 0 || (draft.readChannels || []).length > 0 || (draft.extraRefDirs || []).length > 0
     || (draft.knowledgeFolders || []).length > 0 || replying || draft.templateId === 'chats-digest' || added.has('read')
-    || [...readFields, ...readMore].includes(error?.field) || flagged('auto-step-read');
+    || [...readFields, ...readMore].some(id => errorAt.includes(id)) || flagged('auto-step-read');
   const checked = (draft.checks || []).length > 0 || (draft.libraryChecks || []).length > 0;
-  const checkInUse = checked || added.has('check') || error?.field === 'auto-step-check' || flagged('auto-step-check');
+  const checkInUse = checked || added.has('check') || errorAt.includes('auto-step-check') || flagged('auto-step-check');
   const outcomesShown = outcomesMode || added.has('outcomes') || flagged('auto-step-outcomes');
   const trackable = canTrack(draft);
   const track = draft.track || (trackable && added.has('track') ? defaultTrack() : null);
@@ -2186,6 +2187,61 @@ export function errorTarget(err, draft, ai = {}) {
   return field && fieldShown(draft, field, ai) ? { field, message: err.message } : null;
 }
 
+/**
+ * A save the core refused, as a problem of the workflow: its text as sent, `target` the shown
+ * field it is at (none: the footer lists it). Null when it is not a refusal of the workflow.
+ */
+export function coreProblem(err, draft, ai = {}) {
+  if (err?.code !== 'validation') return null;
+  const target = errorTarget(err, draft, ai)?.field;
+  return { field: err.field ?? null, ...(target ? { target } : {}), message: err.message, source: 'core' };
+}
+
+/**
+ * Where each problem shows, in the order Go to next problem visits them: `at` the shown field
+ * (null: none, the footer lists it) and `step` the step it is in ('name' for the header's name).
+ * The name comes first, then the steps in layout order, then the problems with no field.
+ */
+export function placeProblems(problems, draft, { ai = {}, editor = null } = {}) {
+  const ids = p => [p.target, fieldId(p.field)].filter(Boolean);
+  const layout = editorLayout(draft, { ai, editor, error: problems.flatMap(p => ids(p).map(at => ({ at }))) });
+  const stepOf = id => layout.find(s => s.shown && (s.fields.includes(id) || s.more.includes(id)));
+  const placed = problems.map(p => {
+    const at = ids(p).find(id => id === 'auto-name' || stepOf(id)) || null;
+    return { ...p, at, step: at === 'auto-name' ? 'name' : at ? stepOf(at).key : null };
+  });
+  const rank = p => (p.step === 'name' ? -1 : p.step ? layout.findIndex(s => s.key === p.step) : layout.length);
+  return placed.map((p, i) => [p, i]).sort(([a, i], [b, j]) => rank(a) - rank(b) || i - j).map(([p]) => p);
+}
+
+/** Problems' marks as `{at, step, message, source}`: placed problems, or one `{field, message}` at an editor id. */
+function marksOf(error) {
+  return [error].flat().filter(Boolean).map(m => ('at' in m ? m : { ...m, at: m.field })).filter(m => m.at);
+}
+
+const problemCount = n => `${n} problem${n === 1 ? '' : 's'}`;
+
+/**
+ * The footer's problem parts: `status` ("<n> problems to fix", Go to next problem and a line for
+ * each problem no field holds; else "Nothing is saved until you save.") and `note` ("Fix <n>
+ * problems to save", once a Save was `attempted`).
+ */
+export function editorFooterStatus(problems, { attempted = false } = {}) {
+  const n = problems.length;
+  if (!n) return { status: '<span class="ws-muted ws-hint">Nothing is saved until you save.</span>', note: '' };
+  const lines = problems.filter(p => !p.at).map(p => `<p class="ws-auto-foot-line">${e(p.message)}</p>`).join('');
+  return {
+    status: `<span class="ws-auto-foot-count" role="status">${icon('alert')}<span>${problemCount(n)} to fix</span></span>${button('Go to next problem', { action: 'automation-next-problem', iconName: 'chevron-down', size: 'sm' })}${lines}`,
+    note: attempted ? `<span class="ws-auto-save-note">${icon('alert')}<span>Fix ${problemCount(n)} to save</span></span>` : '',
+  };
+}
+
+/** The inside of a rail option: its number, its title and, with problems, the first one and their count. */
+function railInner(num, title, marks = []) {
+  const n = marks.length;
+  return `<span class="ws-auto-rail-num">${num}</span><span class="ws-auto-rail-title">${title}${n ? `<small class="ws-auto-rail-problem">${e(marks[0].message)}</small>` : ''}</span>${n ? `<span class="ws-auto-rail-count" aria-hidden="true">${n}</span><span class="ws-sr">, ${problemCount(n)} to fix</span>` : ''}`;
+}
+
 /** A mail or Teams trigger still without senders (the SLA and draft-reply templates start so). */
 export const needsSenders = draft => FROM_PEOPLE.has(eventOf(draft)) && !String(draft.senders || '').trim();
 
@@ -2230,8 +2286,15 @@ function aiSection(draft, ai, errorAt) {
   </fieldset>`;
 }
 
-const invalid = (id, errorAt) => (errorAt?.field === id ? { 'aria-invalid': 'true', 'aria-describedby': `${id}-error` } : {});
-const errorText = (id, errorAt) => (errorAt?.field === id ? `<p class="ws-field-error" id="${id}-error" role="alert">${e(errorAt.message)}</p>` : '');
+const marksAt = (id, errorAt) => marksOf(errorAt).filter(m => m.at === id);
+const invalid = (id, errorAt) => (marksAt(id, errorAt).length ? { 'aria-invalid': 'true', 'aria-describedby': `${id}-error` } : {});
+/** The sentences of the problems at `id` under its field; the editor's own are marked Required. */
+export function fieldErrorHtml(id, marks) {
+  if (!marks.length) return '';
+  const required = marks.some(m => m.source !== 'core') ? ' <span class="ws-field-required">Required</span>' : '';
+  return `<p class="ws-field-error" id="${id}-error" data-error-for="${id}" role="alert">${marks.map(m => e(m.message)).join(' ')}${required}</p>`;
+}
+const errorText = (id, errorAt) => fieldErrorHtml(id, marksAt(id, errorAt));
 function errorField(label, control, hint, id, errorAt) {
   return `<div class="ws-field-wrap">${field(label, control, hint)}${errorText(id, errorAt)}</div>`;
 }
@@ -2761,10 +2824,10 @@ function trackStepBody(t, editor, error, mail = false) {
     <div class="ws-field-wrap"><span class="ws-field-label">Stages</span>
       <div class="ws-auto-stages">${t.stages.map((s, i) => `<div class="ws-form-row ws-auto-stage">
         <input type="hidden" name="auto-track-stage-${i}-id" value="${e(s.id)}">
-        ${textInput({ name: `auto-track-stage-${i}-label`, value: s.label, maxlength: 40, placeholder: 'Stage name', autocomplete: 'off', 'aria-label': `Stage ${i + 1} name` })}
+        ${textInput({ id: `auto-track-stage-${i}-label`, name: `auto-track-stage-${i}-label`, value: s.label, maxlength: 40, placeholder: 'Stage name', autocomplete: 'off', 'aria-label': `Stage ${i + 1} name`, ...invalid(`auto-track-stage-${i}-label`, error) })}
         ${select(STAGE_KINDS, s.kind, { name: `auto-track-stage-${i}-kind`, 'aria-label': `Stage ${i + 1} kind` })}
         ${button('', { action: 'automation-remove-stage', iconName: 'trash', title: `Remove ${s.label.trim() ? `“${s.label.trim()}”` : 'this stage'}`, size: 'sm', attrs: { 'data-index': i } })}
-      </div>`).join('')}</div>
+      </div>${errorText(`auto-track-stage-${i}-label`, error)}`).join('')}</div>
       ${t.stages.length < TRACK_STAGES_MAX ? button('Add stage', { action: 'automation-add-stage', iconName: 'plus', size: 'sm' }) : ''}
     </div>
     <div class="ws-form-row">
@@ -3036,7 +3099,7 @@ function outcomeCard(o, i, { editor, error, autoBlock = '', trackOn = false, sta
     ${outcomeField('Reply instruction', textArea(o?.replyInstruction || '', { id: part('reply'), name: part('reply'), rows: 2, placeholder: 'What the reply says', ...unresolvedAttrs(editor, part('reply')) }), part('reply'), editor)}
     ${helpBlock('replyInstruction', o?.id || '', editor)}
     ${outcomeField('Mention (optional)', select(mentionOptions(o?.mention, editor?.people), encodeMention(o?.mention), { id: part('mention'), name: part('mention'), ...unresolvedAttrs(editor, part('mention')) }), part('mention'), editor, 'The person the reply @mentions.')}
-    ${outcomeActions(o, part, { autoBlock, trackOn, stages })}
+    ${outcomeActions(o, part, { autoBlock, trackOn, stages, error })}
     ${errorText(id, error)}
   </article>`;
 }
@@ -3047,7 +3110,7 @@ function outcomeCard(o, i, { editor, error, autoBlock = '', trackOn = false, sta
  * stays selectable so a refused save can say why. The task switch and "After this reply, move to"
  * (a stage of the Track step, `moveTo`) show only on a flow that tracks.
  */
-function outcomeActions(o, part, { autoBlock, trackOn, stages = [] }) {
+function outcomeActions(o, part, { autoBlock, trackOn, stages = [], error = null }) {
   const auto = o?.sendMode === 'auto_confident';
   const why = o?.approvesRequest ? 'It is ticked “approves a request”, which always waits for you.' : autoBlock;
   const refused = !!why;
@@ -3056,7 +3119,7 @@ function outcomeActions(o, part, { autoBlock, trackOn, stages = [] }) {
   return `${field('Sending', control, refused ? `Send automatically is off here: ${why}` : 'Ask me holds the reply for your approval.')}
     ${auto ? '<p class="ws-field-hint ws-auto-warning" role="note">This reply goes out without asking you, once the usual send checks pass.</p>' : ''}
     ${switchRow({ name: part('approves'), id: part('approves'), checked: !!o?.approvesRequest, action: 'automation-form', label: 'Approves a request', hint: 'The reply approves what was asked, so it always waits for you.' })}
-    ${trackOn ? switchRow({ name: part('task'), id: part('task'), checked: !!o?.addTask, label: 'Add a task', hint: 'One task follows the conversation until it is done.' }) : ''}
+    ${trackOn ? switchRow({ name: part('task'), id: part('task'), checked: !!o?.addTask, label: 'Add a task', hint: 'One task follows the conversation until it is done.' }) : ''}${errorText(part('task'), error)}
     ${trackOn ? field('After this reply, move to', select([['', 'Use the Track step’s rule'], ...stages.map(s => [s.id, s.label || s.id])], o?.moveTo || '', { id: part('move'), name: part('move') }), 'Once you approve and send this reply, the tracked item moves to this stage.') : ''}`;
 }
 
@@ -3149,7 +3212,7 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
       </div>
       ${shownIf(family === 'schedule', `
         <div class="ws-field-wrap"><span class="ws-field-label" id="auto-days-label">Days</span>
-          <div class="ws-auto-days" role="group" aria-labelledby="auto-days-label" id="auto-days"${error?.field === 'auto-days' ? ' aria-invalid="true" aria-describedby="auto-days-error"' : ''}>${DAYS.map(([n, label]) => `<label class="ws-day"><input type="checkbox" name="auto-day" value="${n}" data-day="${n}"${draft.days.includes(n) ? ' checked' : ''}><span>${label}</span></label>`).join('')}</div>
+          <div class="ws-auto-days" role="group" aria-labelledby="auto-days-label" id="auto-days"${invalid('auto-days', error)['aria-invalid'] ? ' aria-invalid="true" aria-describedby="auto-days-error"' : ''}>${DAYS.map(([n, label]) => `<label class="ws-day"><input type="checkbox" name="auto-day" value="${n}" data-day="${n}"${draft.days.includes(n) ? ' checked' : ''}><span>${label}</span></label>`).join('')}</div>
           ${errorText('auto-days', error)}
         </div>
         <div class="ws-form-row">
@@ -3281,10 +3344,11 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
     const id = unresolvedId(u);
     return id.startsWith('auto-step-') ? id.slice(10) : problemStep({ target: id, field: u?.field }, layout);
   }));
+  const marks = marksOf(error);
   const option = (key, num, title) => `<button ${attrsOf({
     type: 'button', class: 'ws-auto-rail-item', role: 'option', id: `auto-rail-${key}`, 'aria-selected': String(key === selected),
     'data-action': 'automation-select-step', 'data-step': key, 'data-unresolved': unresolvedSteps.has(key) ? 'true' : undefined,
-  })}><span class="ws-auto-rail-num">${num}</span><span class="ws-auto-rail-title">${title}</span></button>`;
+  })}>${railInner(num, title, marks.filter(m => m.step === key))}</button>`;
   const rail = `<div class="ws-auto-rail" role="listbox" aria-label="Steps">
       ${option('describe', icon('spark'), '<b>Describe the flow</b><small>Optional · Build steps fills the steps</small>')}
       <span class="ws-auto-rail-sec" aria-hidden="true">Steps</span>
@@ -3314,6 +3378,15 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
       ${pager}
     </div>`;
   return { name, body };
+}
+
+/** The shown rail options' insides (`[{key, inner}]`), as the redraw draws them: what typing patches. */
+export function railParts(draft, { ai = {}, editor = null, error = null, checks = null, checkSets = null } = {}) {
+  const layout = editorLayout(draft, { ai, editor, error });
+  const added = editor?.added instanceof Set ? editor.added : new Set();
+  const track = draft.track || (canTrack(draft) && added.has('track') ? defaultTrack() : null);
+  const marks = marksOf(error);
+  return layout.filter(s => s.shown).map((s, i) => ({ key: s.key, inner: railInner(i + 1, stepTitleHtml(s.key, draft, { checks, checkSets, track }), marks.filter(m => m.step === s.key)) }));
 }
 
 /** The whole editor form as one string (the name, then the rail and the pane): what a browser would send back. */

@@ -6,11 +6,12 @@
 // Microsoft consent, the folder picker), so node:test drives it without a browser; only the
 // dialogs' own forms are DOM.
 import {
-  draftFromAutomation, editorDraft, toAutomation, errorTarget, outputText, newAutomationDraft, duplicateDraft, needsSenders,
+  draftFromAutomation, editorDraft, toAutomation, outputText, newAutomationDraft, duplicateDraft, needsSenders,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
   conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, withSectionAdded, withSectionMoved, automationList, triggerContext, PROMPT_MAX, channelRulePreviewAt,
-  automationEditorParts, editorLayout, selectedStep, problemStep,
+  automationEditorParts, editorLayout, selectedStep, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts,
 } from './view-automations.js';
+import { draftProblems } from './automation-problems.js';
 import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
 import { records } from './selectors.js';
 import { controlSelector, soleMatch, openPanel as uiOpenPanel } from './ui.js';
@@ -269,10 +270,13 @@ export function createAutomationsController({
   }
 
   /**
-   * Saves the editor's draft. `{record, todayCard}` when saved; `{error: {field, message}}` for
-   * a sentence the editor shows at a visible field; anything else is thrown for the dialog.
+   * Saves the editor's draft. `{record, todayCard}` when saved; `{problems}` when the pre-check
+   * (`draftProblems`) finds any, with nothing sent; `{error}` for the core's refusal, as a problem
+   * (`coreProblem`); anything else is thrown for the dialog.
    */
   async function save(draft) {
+    const problems = draftProblems(draft);
+    if (problems.length) return { problems };
     let data;
     // Microsoft's refusal is read as it is now, not as it was when the editor opened: while it
     // stands the channel picks, name rules and the Read item's channels are dropped.
@@ -287,7 +291,7 @@ export function createAutomationsController({
       const result = await mutate('automation_save', data);
       return { record: result?.record, todayCard: !!result?.todayCard, data };
     } catch (err) {
-      const error = errorTarget(err, draft, state.ai);
+      const error = coreProblem(err, draft, state.ai);
       if (error) return { error };
       throw err;
     }
@@ -330,25 +334,44 @@ export function createAutomationsController({
     const sets = (s.records || []).filter(r => r.kind === 'check_set').map(r => ({ id: r.id, name: r.data?.name || r.id, checks: r.data?.checks || [], users: setUsers(s.records, r.id) }));
     return sets.length ? sets : null;
   };
-  const editorCtx = (error = null) => ({
+  const editorCtx = (error = editorState.problems) => ({
     zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()), checks: offeredChecks, checkSets: checkSetsOf(snap()), editor: editorState,
     flows: automationList(snap()).map(r => ({ id: r.data.id, name: r.data.name, enabled: r.data.enabled !== false })),
     channels: channelContext(snap(), editorChannels), knowledge: knowledgeContext(ui().pack.data),
   });
 
   /**
-   * Renders the editor again from its own form (a family, event, profile, report or reply change,
-   * a step picked, or an error): the steps into `#automation-editor`, the name into the header's
-   * `#automation-editor-name`. The selected step, the open More options, the rail and form-pane
-   * scroll, focus and the caret come back. A selected step the redraw hides gives way to the
-   * nearest shown one (`selectedStep`), and the last problem visited is forgotten. `keepPane:
-   * false` (a step picked) opens the form pane at its top.
+   * The problems the editor shows for `draft`, placed (`placeProblems`): the pre-check's once a
+   * Save was attempted, and the core's refusals kept since the last Save.
    */
-  function refreshEditor(form, change = {}, error = null, { keepPane = true } = {}) {
+  function problemsOf(draft) {
+    const es = editorState;
+    return placeProblems([...(es.saveAttempted ? draftProblems(draft) : []), ...es.core], draft, { ai: state.ai, editor: es });
+  }
+
+  /** The footer's problem count, Go to next problem and lines, and the "Fix <n> problems to save" note. */
+  function patchFooter(form) {
+    const { status, note } = editorFooterStatus(editorState.problems, { attempted: editorState.saveAttempted });
+    const slot = form.querySelector('[data-footer-status]');
+    if (slot) slot.innerHTML = status;
+    const noteSlot = form.querySelector('[data-save-note]');
+    if (noteSlot) noteSlot.innerHTML = note;
+  }
+
+  /**
+   * Renders the editor again from its own form (a family, event, profile, report or reply change,
+   * a step picked, or a Save's problems): the steps into `#automation-editor`, the name into the
+   * header's `#automation-editor-name`, the problems into the footer. The selected step, the open
+   * More options, the rail and form-pane scroll, focus and the caret come back. A selected step
+   * the redraw hides gives way to the nearest shown one (`selectedStep`), and the last problem
+   * visited is forgotten. `keepPane: false` (a step picked) opens the form pane at its top.
+   */
+  function refreshEditor(form, change = {}, { keepPane = true } = {}) {
     const body = form?.querySelector('#automation-editor');
     if (!body) return null;
     const head = form.querySelector('#automation-editor-name');
     const draft = { ...editorDraft(formDataOf(form)), ...change };
+    editorState.problems = problemsOf(draft);
     const focused = form.ownerDocument?.activeElement;
     const inside = !!focused && (!!body.contains?.(focused) || !!head?.contains?.(focused));
     const selector = inside ? controlSelector(focused) : null;
@@ -360,14 +383,15 @@ export function createAutomationsController({
     if (!keepPane) es.paneTop = 0;
     else if (pane) es.paneTop = pane.scrollTop;
     for (const more of body.querySelectorAll?.('details[data-more]') || []) es.openMore[more.open ? 'add' : 'delete'](more.dataset.more);
-    const selected = selectedStep(es, editorLayout(draft, { ai: state.ai, editor: es, error }));
+    const selected = selectedStep(es, editorLayout(draft, { ai: state.ai, editor: es, error: es.problems }));
     if (selected !== es.selected) {
       es.selected = selected;
       es.lastProblem = null;
     }
-    const parts = automationEditorParts(draft, editorCtx(error));
+    const parts = automationEditorParts(draft, editorCtx());
     body.innerHTML = parts.body;
     if (head) head.innerHTML = parts.name;
+    patchFooter(form);
     const railNow = body.querySelector?.('.ws-auto-rail');
     const paneNow = body.querySelector?.('.ws-auto-pane');
     if (railNow) railNow.scrollTop = es.railTop;
@@ -382,11 +406,112 @@ export function createAutomationsController({
     return body;
   }
 
-  /** Shows step `key` ('describe' or a step the rail lists), its form at the top. */
-  function selectStep(form, key) {
+  /**
+   * Shows step `key` ('describe' or a step the rail lists), its form at the top. Picked with the
+   * pointer, a step with problems opens on its first; moving through the rail with the arrow keys
+   * (`keyboard`) leaves the focus in the rail.
+   */
+  function selectStep(form, key, { keyboard = false } = {}) {
     if (!form || !key) return null;
+    const first = editorState.problems.find(p => p.step === key);
+    if (first && key !== editorState.selected && !keyboard) return goToProblem(form, first);
     editorState.selected = key;
-    return refreshEditor(form, {}, null, { keepPane: false });
+    return refreshEditor(form, {}, { keepPane: false });
+  }
+
+  const sameProblem = (a, b) => !!a && !!b && a.source === b.source && a.field === b.field && a.target === b.target && a.message === b.message;
+
+  /**
+   * Goes to problem `p`: selects its step, opens the More options holding it, puts the cursor in
+   * its field and remembers it as the last visited. One no field holds is only remembered.
+   */
+  function goToProblem(form, p) {
+    const es = editorState;
+    const moving = !!p.step && p.step !== 'name' && p.step !== es.selected;
+    if (moving) es.selected = p.step;
+    if (form) refreshEditor(form, {}, { keepPane: !moving });
+    es.lastProblem = p;
+    const target = p.at && form?.querySelector(`#${p.at}`);
+    if (!target) return null;
+    const more = target.closest?.('details');
+    if (more && !more.open) {
+      more.open = true;
+      if (more.dataset?.more) es.openMore.add(more.dataset.more);
+    }
+    target.scrollIntoView?.({ block: 'center' });
+    (target.matches('input,select,textarea') ? target : target.querySelector('input:not([type=hidden]),select,textarea'))?.focus({ preventScroll: true });
+    return target;
+  }
+
+  /** Go to next problem: the one after the last visited, back to the first after the last. */
+  function nextProblem(form) {
+    const list = editorState.problems;
+    if (!list.length) return null;
+    const at = list.findIndex(p => sameProblem(p, editorState.lastProblem));
+    return goToProblem(form, list[(at + 1) % list.length]);
+  }
+
+  /**
+   * Typing in the editor (its `input` events; `target` the control typed in). A core refusal at
+   * the edited field goes; the problems are counted again (the pre-check's once a Save was
+   * attempted) and only the rail options, the footer and the field sentences and outlines are
+   * patched. The form is not redrawn, so the control typed in keeps its caret, IME and undo.
+   */
+  function onEditorInput(form, target = null) {
+    if (!form?.querySelector('#automation-editor')) return false;
+    const es = editorState;
+    const touches = at => !!target && (target.id === at || target.name === at || !!form.querySelector(`#${at}`)?.contains?.(target));
+    const edited = es.problems.filter(p => p.source === 'core' && p.at && touches(p.at));
+    if (edited.length) es.core = es.core.filter(p => !edited.some(x => sameProblem(x, p)));
+    const draft = editorDraft(formDataOf(form));
+    es.problems = problemsOf(draft);
+    for (const { key, inner } of railParts(draft, editorCtx())) {
+      const option = form.querySelector(`#auto-rail-${key}`);
+      if (option && option.innerHTML !== inner) option.innerHTML = inner;
+    }
+    patchFooter(form);
+    patchFieldErrors(form);
+    return true;
+  }
+
+  /** The field sentences (`.ws-field-error[data-error-for]`) and outlines (`aria-invalid`) the problems now call for. */
+  function patchFieldErrors(form) {
+    if (!form.querySelectorAll) return;
+    const wanted = new Map();
+    for (const p of editorState.problems) if (p.at) wanted.set(p.at, [...(wanted.get(p.at) || []), p]);
+    const doc = form.ownerDocument;
+    const node = html => {
+      const box = doc.createElement('div');
+      box.innerHTML = html;
+      return box.firstElementChild;
+    };
+    const present = new Set();
+    for (const old of [...form.querySelectorAll('.ws-field-error[data-error-for]')]) {
+      const id = old.dataset.errorFor;
+      present.add(id);
+      if (!wanted.has(id)) { old.remove(); continue; }
+      const fresh = node(fieldErrorHtml(id, wanted.get(id)));
+      if (fresh.outerHTML !== old.outerHTML) old.replaceWith(fresh);
+    }
+    for (const el of [...form.querySelectorAll('[aria-invalid="true"]')]) {
+      if (wanted.has(el.id)) continue;
+      el.removeAttribute('aria-invalid');
+      if (el.getAttribute('aria-describedby') === `${el.id}-error`) el.removeAttribute('aria-describedby');
+    }
+    for (const [id, marks] of wanted) {
+      const el = form.querySelector(`#${id}`);
+      if (!el) continue;
+      if (el.matches('input,select,textarea,[role=group]')) {
+        el.setAttribute('aria-invalid', 'true');
+        el.setAttribute('aria-describedby', `${id}-error`);
+      }
+      if (present.has(id)) continue;
+      const fresh = node(fieldErrorHtml(id, marks));
+      const step = el.matches('.ws-auto-step') ? el.querySelector('.ws-auto-step-body') : null;
+      const wrap = step || (el.matches('.ws-auto-outcome') ? el : el.closest('.ws-field-wrap'));
+      if (wrap) wrap.append(fresh);
+      else (el.closest('.ws-auto-stage') || el).after(fresh);
+    }
   }
 
   /** Previous / Next: the shown step before or after the selected one; nothing past either end. */
@@ -552,6 +677,7 @@ export function createAutomationsController({
       body: `<div class="ws-auto-editor" id="automation-editor">${parts.body}</div>`,
       footer: `<div class="ws-auto-footer-status" data-footer-status><span class="ws-muted ws-hint">Nothing is saved until you save.</span></div>
         <span class="ws-spacer"></span>
+        <span class="ws-auto-save-slot" data-save-note role="alert"></span>
         <button type="button" class="ws-btn ws-btn-secondary" data-modal-close>Cancel</button>
         <button type="submit" class="ws-btn ws-btn-primary" data-commit>${creating ? 'Create workflow' : 'Save workflow'}</button>`,
       // Closing a changed draft, or one with Build or Help me write running, asks first. A save
@@ -572,16 +698,15 @@ export function createAutomationsController({
         // Help run is in flight; refuse rather than save an empty form.
         if (editorState.busy) return false;
         const current = editorDraft(form);
+        // Every Save checks again: the core's last refusals go, the pre-check's problems show from now on.
+        editorState.saveAttempted = true;
+        editorState.core = [];
         const result = await save(current);
-        if (result.error) {
-          // The step that holds the field opens, so the sentence and the cursor can be seen.
-          const step = problemStep({ target: result.error.field }, editorLayout(current, { ai: state.ai, editor: editorState, error: result.error }));
-          if (step && step !== 'name') editorState.selected = step;
-          const formNow = dialog.querySelector('form');
-          refreshEditor(formNow, {}, result.error, { keepPane: false });
-          const target = formNow?.querySelector(`#${result.error.field}`);
-          target?.scrollIntoView({ block: 'center' });
-          (target?.matches('input,select,textarea') ? target : target?.querySelector('input:not([type=hidden]),select,textarea'))?.focus({ preventScroll: true });
+        if (result.problems || result.error) {
+          // Nothing saved: every problem shows, and the editor goes to the first (the core's refusal when there is one).
+          if (result.error) editorState.core = [result.error];
+          editorState.problems = problemsOf(current);
+          goToProblem(dialog.querySelector('form'), editorState.problems.find(p => p.source === 'core') || editorState.problems[0]);
           return false;
         }
         const name = result.data.name.trim();
@@ -1321,9 +1446,11 @@ export function createAutomationsController({
       }
       case 'automation-form': return refreshEditor(el.closest('form'));
       // The panel's rail and Previous / Next under the form.
-      case 'automation-select-step': return selectStep(el.closest('form'), el.dataset.step);
+      // The rail's arrow keys focus the option before they pick it (`openPanel`): focus-visible.
+      case 'automation-select-step': return selectStep(el.closest('form'), el.dataset.step, { keyboard: !!el.matches?.(':focus-visible') });
       case 'automation-step-prev': return stepBy(el.closest('form'), -1);
       case 'automation-step-next': return stepBy(el.closest('form'), 1);
+      case 'automation-next-problem': return nextProblem(el.closest('form'));
       case 'automation-build': {
         const form = el.closest('form');
         return form && buildSteps(form);
@@ -1483,7 +1610,7 @@ export function createAutomationsController({
 
   return {
     loadRuns, snapshotChanged, follow, runNow, duplicate, confirmDelete, save, openEditor, openRun, handle, runLogOpen,
-    input, key, inspect, closeInspector, openReport, openApproval, ruleFormState: () => ruleDialog?.draft || null,
+    input, onEditorInput, key, inspect, closeInspector, openReport, openApproval, ruleFormState: () => ruleDialog?.draft || null,
     // The open editor's panel state (`newEditorState`): its selected step and what the redraw keeps.
     editor: () => editorState,
   };

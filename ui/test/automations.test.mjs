@@ -8,8 +8,9 @@ import {
   triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK,
   AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats, CHECKS_MAX,
   newEditorState, templateDraft, withOutcomeAdded, withSectionAdded, withSectionMoved, runsClaude, summaryHtml, fieldShown, editorLayout, problemStep,
-  stepTitle, selectedStep, automationEditorParts,
+  stepTitle, selectedStep, automationEditorParts, placeProblems, coreProblem, editorFooterStatus,
 } from '../workspace/view-automations.js';
+import { draftProblems } from '../workspace/automation-problems.js';
 import { escapeHtml as e } from '../workspace/store.js';
 import { channelCatalog, overCapChannels, resolveChannels } from '../workspace/channel-picker.js';
 import { createAutomationsController } from '../workspace/automations-controller.js';
@@ -2787,4 +2788,64 @@ test('AC16: every template, under every selected step, saves through the panelâ€
     }
   }
   assert.equal([...WORKFLOW_TEMPLATES, ...TEMPLATES].length, 14);
+});
+
+// ---------------------------------------------------------------- the problems (workflow-editor-ux task 7)
+
+/** The whole rail option of step `key`, its inside included. */
+const railItem = (html, key) => html.match(new RegExp(`<button\\b[^>]*role="option"[^>]*data-step="${key}"[^>]*>[^]*?</button>`))?.[0] || '';
+/** A mail workflow with no name, no sender and no instructions: three problems, in two steps and the name. */
+const unfinishedMail = () => draftFromAutomation(v2({ ...WORKFLOWS.mail, senders: [] }, { name: '', prompt: '' }));
+
+test('AC7: placeProblems puts each problem at its shown field and step, the name first and the rest in step order', () => {
+  const draft = unfinishedMail();
+  const placed = placeProblems(draftProblems(draft), draft, { ai: AI });
+  assert.deepEqual(placed.map(p => [p.at, p.step]), [['auto-name', 'name'], ['auto-senders', 'match'], ['auto-prompt', 'do']]);
+  // A field the form does not show: no place, so the footer lists it.
+  const off = placeProblems([{ field: 'capUsd', message: 'The cost cap must be between 0.01 and 100 US dollars.', source: 'core' }], { ...draft, profile: 'claude' }, { ai: AI });
+  assert.deepEqual(off.map(p => [p.at, p.step]), [[null, null]]);
+});
+
+test('AC7: before a Save nothing is flagged; after a failed one every problem shows at its field, marked Required, with rail counts', () => {
+  const draft = unfinishedMail();
+  const quiet = automationEditor(draft, { zone: 'UTC', ai: AI });
+  assert.doesNotMatch(quiet, /ws-field-error/);
+  assert.doesNotMatch(quiet, /ws-auto-rail-count/);
+  const placed = placeProblems(draftProblems(draft), draft, { ai: AI });
+  const html = automationEditor(draft, { zone: 'UTC', ai: AI, error: placed });
+  for (const [id, message] of [['auto-name', 'Give the workflow a name.'], ['auto-senders', 'Add at least one sender or domain for this trigger.'], ['auto-prompt', 'Write the instructions for the workflow.']]) {
+    assert.match(tagWith(html, `id="${id}"`), /aria-invalid="true"/, id);
+    assert.match(html, new RegExp(`<p class="ws-field-error" id="${id}-error" data-error-for="${id}"[^>]*>${message.replace(/[.]/g, '\\.')} <span class="ws-field-required">Required</span></p>`), id);
+  }
+  // A count on each step with a problem, its subtitle the first problem; none for the name.
+  assert.match(railItem(html, 'match'), /<small class="ws-auto-rail-problem">Add at least one sender or domain for this trigger\.<\/small>[^]*<span class="ws-auto-rail-count" aria-hidden="true">1<\/span><span class="ws-sr">, 1 problem to fix<\/span>/);
+  assert.match(railItem(html, 'do'), /ws-auto-rail-count" aria-hidden="true">1</);
+  for (const key of ['describe', 'when']) assert.doesNotMatch(railItem(html, key), /ws-auto-rail-count|ws-auto-rail-problem/, key);
+  // A core refusal shows its text as sent, without Required.
+  const core = automationEditor(draft, { zone: 'UTC', ai: AI, error: placeProblems([{ field: 'senders', message: 'The automation refuses this sender.', source: 'core' }], draft, { ai: AI }) });
+  assert.match(core, /data-error-for="auto-senders"[^>]*>The automation refuses this sender\.<\/p>/);
+});
+
+test('AC7: the footer counts every problem, the name and the unplaced ones too, with Go to next problem and the save note', () => {
+  const draft = unfinishedMail();
+  const placed = placeProblems([...draftProblems(draft), { field: null, message: 'You can keep up to 50 automations. Delete one first.', source: 'core' }], draft, { ai: AI });
+  const { status, note } = editorFooterStatus(placed, { attempted: true });
+  assert.match(status, /4 problems to fix/);
+  assert.match(status, /data-action="automation-next-problem"[^>]*>[^]*Go to next problem/);
+  assert.match(status, /<p class="ws-auto-foot-line">You can keep up to 50 automations\. Delete one first\.<\/p>/, 'a refusal with no field gets a footer line');
+  assert.match(note, /Fix 4 problems to save/);
+  assert.equal(editorFooterStatus(placed.slice(0, 1), { attempted: true }).note.includes('Fix 1 problem to save'), true);
+  assert.equal(editorFooterStatus(placed, { attempted: false }).note, '', 'no note before a Save');
+  const none = editorFooterStatus([], { attempted: true });
+  assert.match(none.status, /Nothing is saved until you save\./);
+  assert.equal(none.note, '');
+});
+
+test('AC9: coreProblem keeps the core\'s text as sent, at its field when shown and for the footer when not', () => {
+  const draft = unfinishedMail();
+  const err = (field, message, code = 'validation') => Object.assign(new Error(message), { code, field });
+  assert.deepEqual(coreProblem(err('senders', 'Use up to 50 senders for this automation.'), draft), { field: 'senders', target: 'auto-senders', message: 'Use up to 50 senders for this automation.', source: 'core' });
+  // No field and no sentence the editor knows: still a problem, the footer's.
+  assert.deepEqual(coreProblem(err(undefined, 'You can keep up to 50 automations. Delete one first.'), draft), { field: null, message: 'You can keep up to 50 automations. Delete one first.', source: 'core' });
+  assert.equal(coreProblem(err('name', 'Your inbox changed.', 'stale_view'), draft), null, 'not a refusal of the workflow');
 });

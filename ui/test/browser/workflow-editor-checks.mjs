@@ -216,6 +216,40 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT }
   await guardCheck('Escape', () => page.keyboard.press('Escape'));
   await guardCheck('backdrop', () => page.mouse.click(2, 2));
 
+  // AC7–AC10: a failed Save shows every problem at once; typing a fix patches the counts, the
+  // sentences and the outlines, and the field typed in keeps its node and its caret.
+  await check('workflow-editor AC7-AC10: a failed Save lists every problem; typing a fix keeps the caret and updates the counts', async () => {
+    await openEditor();
+    const count = () => page.evaluate(sel => { const m = /(\d+) problems? to fix/.exec(document.querySelector(`${sel} [data-footer-status]`)?.textContent || ''); return m ? Number(m[1]) : 0; }, PANEL);
+    assert(await page.locator(`${PANEL} .ws-field-error`).count() === 0, 'nothing flagged while building');
+    await page.click(`${PANEL} .ws-auto-footer [data-commit]`);
+    await page.waitForSelector(`${PANEL} .ws-auto-foot-count`);
+    const before = await count();
+    assert(before >= 2, `the footer counts every problem: ${before}`);
+    assert(new RegExp(`Fix ${before} problems to save`).test(await page.textContent(`${PANEL} [data-save-note]`)), 'the note by Save');
+    assert(!(await page.textContent(`${PANEL} .ws-modal-error`)).trim(), 'no banner at the top');
+    assert(/Required/.test(await page.textContent(`${PANEL} #auto-name-error`)), 'the name marked Required');
+    assert(await page.evaluate(() => document.activeElement?.id) === 'auto-name', 'the cursor in the first problem');
+    // Type into the name with the caret in the middle: the same node, the caret where it was.
+    await page.keyboard.type('Ab');
+    await caretIn('#auto-name', 1, 1);
+    await page.evaluate(sel => { document.querySelector(`${sel} #auto-name`).__kept = true; }, PANEL);
+    await page.keyboard.type('x');
+    assert(await page.inputValue(`${PANEL} #auto-name`) === 'Axb', 'typed at the caret');
+    assert(JSON.stringify(await caret()) === JSON.stringify(['auto-name', 2, 2]), `caret kept: ${await caret()}`);
+    assert(await page.evaluate(sel => document.querySelector(`${sel} #auto-name`).__kept === true, PANEL), 'the field was not redrawn');
+    assert(await count() === before - 1, `the count drops: ${await count()}`);
+    assert(await page.locator(`${PANEL} #auto-name-error`).count() === 0, 'its sentence goes');
+    assert(await page.getAttribute(`${PANEL} #auto-name`, 'aria-invalid') === null, 'its outline goes');
+    // Go to next problem: the cursor in the next field, and a fix there patches in place too.
+    await page.click(`${PANEL} [data-action="automation-next-problem"]`);
+    const id = await page.evaluate(() => document.activeElement?.id);
+    assert(id && id !== 'auto-name' && (await page.locator(`${PANEL} #${id}-error`).count()) === 1, `the cursor in the next problem: ${id}`);
+    assert(await page.locator(`${PANEL} .ws-auto-rail [aria-selected="true"] .ws-auto-rail-count`).count() === 1, 'its step carries the count in the rail');
+    await shot('problems');
+    await closeEditor();
+  });
+
   await check('workflow-editor: no page errors', async () => assert(errors.length === 0, errors.join(' | ')));
   await context.close().catch(() => {});
 }

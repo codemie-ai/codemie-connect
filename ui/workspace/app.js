@@ -3018,6 +3018,9 @@ document.addEventListener('submit', async ev => {
 
 document.addEventListener('input', ev => {
   if (codemie.input(ev.target)) return;
+  // Typing in the workflow editor patches its problems, rail and footer; the control typed in is
+  // never redrawn. The handlers below (counters, find boxes) still run.
+  if (ev.target.closest?.('#automation-editor, #automation-editor-name')) automationsUi?.onEditorInput(ev.target.closest('form'), ev.target);
   // A list's find box (the workflow editor's chats): rows that don't match hide; ticked rows stay.
   if (ev.target.matches?.('[data-filter-list]')) {
     const list = document.getElementById(ev.target.getAttribute('aria-controls'));

@@ -1692,6 +1692,10 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-auto-rail-title b{font-weight:600;color:var(--ws-text)}
 .ws-auto-rail-title small{display:block;font-size:11px;color:var(--ws-faint)}
 .ws-auto-ph{font-style:italic;color:var(--ws-faint)}
+.ws-auto-rail-item:has(.ws-auto-rail-count){grid-template-columns:24px minmax(0,1fr) auto}
+.ws-auto-rail-item:has(.ws-auto-rail-count) .ws-auto-rail-num{border-color:var(--ws-red)}
+.ws-auto-rail-title small.ws-auto-rail-problem{color:var(--ws-red)}
+.ws-auto-rail-count{min-width:18px;height:18px;margin-top:3px;padding:0 5px;box-sizing:border-box;border-radius:9px;background:var(--ws-red);color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center}
 .ws-auto-add-step{margin:6px 0 0;align-self:stretch}
 .ws-auto-pane{min-height:0;overflow-y:auto;overscroll-behavior:contain;display:grid;grid-auto-rows:max-content;align-content:start;gap:22px;padding:24px 32px 32px}
 .ws-auto-pane>*{min-width:0;max-width:760px}
@@ -1703,7 +1707,11 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-auto-step-body{display:grid;gap:12px;min-width:0}
 .ws-auto-pager{display:flex;justify-content:space-between;gap:12px;padding-top:16px;border-top:1px solid var(--ws-border)}
 .ws-auto-footer{display:flex;align-items:center;gap:10px;padding:10px 16px 10px 20px;border-top:1px solid var(--ws-border);background:var(--ws-card);flex-shrink:0}
-.ws-auto-footer-status{min-width:0}
+.ws-auto-footer-status{min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.ws-auto-foot-count,.ws-auto-save-note{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--ws-red)}
+.ws-auto-foot-count .ws-icon,.ws-auto-save-note .ws-icon{width:14px;height:14px}
+.ws-auto-foot-line{flex-basis:100%;margin:0;font-size:12px;line-height:16px;color:var(--ws-red)}
+.ws-field-required{margin-left:6px;padding:0 6px;border-radius:4px;background:var(--ws-red-bg);font-size:11px;font-weight:600}
 .ws-auto-add-item{display:grid;gap:2px;height:auto;padding:6px 10px}
 .ws-auto-add-item small{font-weight:400;color:var(--ws-muted)}
 .ws-auto-outcomes{display:grid;gap:10px}

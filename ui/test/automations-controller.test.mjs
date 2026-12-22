@@ -175,18 +175,24 @@ test('saving routes a sentence to the field it is about, when that field is show
   const sentence = { code: 'validation', field: 'senders', message: 'Add at least one sender or domain for this trigger.' };
   const fails = err => harness({ onMutate: () => { throw err; } });
   const event = draftFromAutomation(automationContract().automation.event.data);
-  assert.deepEqual(await fails(sentence).ctl.save({ ...event, senders: '' }), { error: { field: 'auto-senders', message: sentence.message } });
-  // The same sentence about a field the schedule doesn't show goes to the dialog's error line.
-  await assert.rejects(fails(sentence).ctl.save(newAutomationDraft()), err => err === sentence);
+  // The pre-check finds it first: nothing is sent.
+  const checked = fails(sentence);
+  assert.deepEqual((await checked.ctl.save({ ...event, senders: '' })).problems, [{ field: 'senders', message: sentence.message, source: 'editor' }]);
+  assert.equal(checked.calls.mutate.length, 0);
+  // The core's refusal, as sent, at the field that shows it.
+  assert.deepEqual(await fails(sentence).ctl.save(event), { error: { field: 'senders', target: 'auto-senders', message: sentence.message, source: 'core' } });
+  // The same sentence about a field the schedule doesn't show has no field: the footer lists it.
+  const schedule = { ...newAutomationDraft(), name: 'Daily', prompt: 'Summarize.' };
+  assert.deepEqual(await fails(sentence).ctl.save(schedule), { error: { field: 'senders', message: sentence.message, source: 'core' } });
   const stale = { code: 'stale_view', message: 'Your inbox or calendar updated while this was open.' };
   await assert.rejects(fails(stale).ctl.save(event), err => err === stale);
   // A cap that isn't a number never reaches native.
   const capped = harness();
-  assert.deepEqual(await capped.ctl.save({ ...event, profile: 'codemie:prod', cap: 'a lot' }), { error: { field: 'auto-cap', message: 'Enter the cost cap in US dollars, for example 0.50.' } });
+  assert.deepEqual((await capped.ctl.save({ ...event, profile: 'codemie:prod', cap: 'a lot' })).problems.map(p => p.message), ['Enter the cost cap in US dollars, for example 0.50.']);
   assert.equal(capped.calls.mutate.length, 0);
   // Saved: the record and whether native put the card on Today.
   const saved = harness({ onMutate: (_op, data) => ({ record: { id: 'auto-7', data }, todayCard: true }) });
-  const result = await saved.ctl.save(newAutomationDraft());
+  const result = await saved.ctl.save(schedule);
   assert.equal(result.record.id, 'auto-7');
   assert.equal(result.todayCard, true);
 });
@@ -959,7 +965,7 @@ test('save_clears_editor_state', async () => {
   await ctl.handle('automation-build', control({}, { closest: () => form }));
   assert.match(form.body.innerHTML, /Couldn't build the steps/, 'a Build error is recorded before saving');
   const f = fields => { const d = new FormData(); for (const [k, v] of Object.entries(fields)) d.append(k, v); return d; };
-  const result = await modal.onSubmit(f({ 'auto-name': 'Morning brief', 'auto-prompt': 'Summarize overnight.' }));
+  const result = await modal.onSubmit(f({ 'auto-name': 'Morning brief', 'auto-prompt': 'Summarize overnight.', 'auto-day': '1', 'auto-time': '08:00' }));
   assert.notEqual(result, false, 'saved without a field error');
   // Re-rendering the same form no longer shows the Build error: the editor state was cleared.
   await ctl.handle('automation-form', control({}, { closest: () => form }));
@@ -1675,4 +1681,148 @@ test('discard_guard_asks_while_build_or_help_is_running', async () => {
   assert.equal(calls.confirms.length, 1);
   calls.confirms[0].onClose();
   assert.equal(await closing, false);
+});
+
+// ---------------------------------------------------------------- the problems (workflow-editor-ux task 7)
+
+/**
+ * `editorForm` with the panel's footer slots, a rail option per step and a focusable twin of
+ * each control (`#<id>`) that records the focus it gets; `bodyWrites` counts the redraws.
+ */
+function problemForm(fields = {}) {
+  const fd = editorForm(fields);
+  const footer = { innerHTML: '' };
+  const note = { innerHTML: '' };
+  const rail = {};
+  const controls = {};
+  let html = '';
+  let bodyWrites = 0;
+  Object.defineProperty(fd.body, 'innerHTML', { get: () => html, set: v => { html = v; bodyWrites++; } });
+  const option = key => (rail[key] ||= { innerHTML: '', key });
+  const control = id => (controls[id] ||= { id, focused: 0, focus() { this.focused++; }, matches: () => true, scrollIntoView: () => {}, closest: () => null });
+  fd.querySelector = sel => {
+    if (sel === '#automation-editor') return fd.body;
+    if (sel === '#automation-editor-name') return fd.head;
+    if (sel === '[data-footer-status]') return footer;
+    if (sel === '[data-save-note]') return note;
+    const r = /^#auto-rail-([a-z]+)$/.exec(sel);
+    if (r) return html.includes(`id="auto-rail-${r[1]}"`) ? option(r[1]) : null;
+    const c = /^#(auto-[\w-]+)$/.exec(sel);
+    return c ? control(c[1]) : null;
+  };
+  fd.set = (k, v) => { fd.delete(k); fd.append(k, v); };
+  Object.assign(fd, { footer, note, rail, controls, writes: () => bodyWrites });
+  return fd;
+}
+
+/** Opens a new workflow's editor whose form is `form`; `onMutate` answers the save. */
+async function problemEditor(form, onMutate) {
+  const modal = { close: () => {}, querySelector: sel => (sel === 'form' ? form : null), classList: { add: () => {} } };
+  const h = hubHarness({ modal, request: async () => listChecksFixture(), onMutate });
+  await h.ctl.handle('automation-new', control());
+  return { ...h, panel: h.calls.modals[0] };
+}
+const UNFINISHED = { ...MAIL, 'auto-senders': '', 'auto-name': '', 'auto-prompt': '', 'auto-deliver': 'today' };
+const DONE_MAIL = { ...MAIL, 'auto-name': 'Mail', 'auto-prompt': 'Do it.', 'auto-deliver': 'today' };
+
+test('AC7: a Save with problems saves nothing and shows them all: rail counts, the footer count and the note', async () => {
+  const form = problemForm(UNFINISHED);
+  const { panel, ctl, calls } = await problemEditor(form);
+  assert.doesNotMatch(panel.body, /ws-field-error|ws-auto-rail-count/, 'nothing flagged while building');
+  assert.match(panel.footer, /data-footer-status[^]*data-save-note/);
+  assert.equal(await panel.onSubmit(form), false);
+  assert.equal(calls.mutate.length, 0, 'the save does not go ahead');
+  const html = form.body.innerHTML;
+  assert.equal((html.match(/class="ws-field-error"/g) || []).length, 2, 'From and Instructions, each at its field');
+  assert.match(form.head.innerHTML, /data-error-for="auto-name"[^>]*>Give the workflow a name\./, 'the name under its field in the header');
+  assert.equal((html.match(/class="ws-auto-rail-count"/g) || []).length, 2, 'Match and Do; the name has no badge');
+  assert.match(form.footer.innerHTML, /3 problems to fix/);
+  assert.match(form.note.innerHTML, /Fix 3 problems to save/);
+  // It jumps to the first problem: the name, in the header.
+  assert.deepEqual([ctl.editor().lastProblem?.field, form.controls['auto-name']?.focused], ['name', 1]);
+});
+
+test('AC8: Go to next problem walks the problems in order from the last visited and wraps; a marked rail step opens on its first', async () => {
+  const form = problemForm(UNFINISHED);
+  const { panel, ctl } = await problemEditor(form);
+  await panel.onSubmit(form);
+  const visits = [];
+  for (let i = 0; i < 4; i++) {
+    await ctl.handle('automation-next-problem', at(form));
+    visits.push([ctl.editor().lastProblem.field, ctl.editor().selected]);
+  }
+  assert.deepEqual(visits.map(([f]) => f), ['senders', 'prompt', 'name', 'senders']);
+  assert.deepEqual(visits.slice(0, 2).map(([, s]) => s), ['match', 'do']);
+  assert.equal(form.controls['auto-senders'].focused, 2);
+  // Picking Do in the rail opens it with the cursor in its problem.
+  await ctl.handle('automation-select-step', at(form, { step: 'do' }));
+  assert.equal(ctl.editor().selected, 'do');
+  assert.equal(ctl.editor().lastProblem.field, 'prompt');
+  assert.equal(form.controls['auto-prompt'].focused, 2);
+});
+
+test('AC9: a core refusal after the pre-check passes shows as sent, counts, and does not block the next Save', async () => {
+  const message = 'Use up to 50 senders for this automation.';
+  let refuse = true;
+  const form = problemForm(DONE_MAIL);
+  const { panel, ctl, calls } = await problemEditor(form, op => {
+    if (op === 'automation_save' && refuse) throw failure('validation', message, 'senders');
+    return { record: { id: 'auto-new' } };
+  });
+  assert.equal(await panel.onSubmit(form), false);
+  assert.deepEqual(ctl.editor().core, [{ field: 'senders', target: 'auto-senders', message, source: 'core' }]);
+  assert.match(form.body.innerHTML, new RegExp(`data-error-for="auto-senders"[^>]*>${message.replace(/\./g, '\\.')}</p>`));
+  assert.match(form.footer.innerHTML, /1 problem to fix/);
+  assert.equal(ctl.editor().selected, 'match', 'the editor jumps to it');
+  refuse = false;
+  await panel.onSubmit(form);
+  assert.equal(calls.mutate.filter(([op]) => op === 'automation_save').length, 2, 'the refusal does not block the next Save');
+});
+
+test('AC9: a core refusal no shown field holds gets a footer line and counts', async () => {
+  const message = 'You can keep up to 50 automations. Delete one first.';
+  const form = problemForm(DONE_MAIL);
+  const { panel, calls } = await problemEditor(form, op => { if (op === 'automation_save') throw failure('validation', message); return {}; });
+  assert.equal(await panel.onSubmit(form), false);
+  assert.equal(calls.mutate.length, 1);
+  assert.match(form.footer.innerHTML, /1 problem to fix/);
+  assert.match(form.footer.innerHTML, new RegExp(`ws-auto-foot-line">${message.replace(/\./g, '\\.')}`));
+});
+
+test('AC10: typing a fix updates the counts and the rail at once, with no Save and no redraw', async () => {
+  const form = problemForm(UNFINISHED);
+  const { panel, ctl } = await problemEditor(form);
+  // Typing before a Save flags nothing.
+  form.set('auto-prompt', '');
+  assert.equal(ctl.onEditorInput(form, { id: 'auto-prompt', name: 'auto-prompt' }), true);
+  assert.match(form.footer.innerHTML, /Nothing is saved until you save\./);
+  assert.equal(form.note.innerHTML, '');
+  await panel.onSubmit(form);
+  const writes = form.writes();
+  form.set('auto-senders', '@example.test');
+  ctl.onEditorInput(form, { id: 'auto-senders', name: 'auto-senders' });
+  assert.equal(form.writes(), writes, 'the form is not redrawn');
+  assert.match(form.footer.innerHTML, /2 problems to fix/);
+  assert.match(form.note.innerHTML, /Fix 2 problems to save/);
+  assert.doesNotMatch(form.rail.match.innerHTML, /ws-auto-rail-count/, 'Match has no problem left');
+  assert.match(form.rail.match.innerHTML, /example\.test/, 'its title follows the typing');
+  assert.match(form.rail.do.innerHTML, /ws-auto-rail-count" aria-hidden="true">1</);
+});
+
+test('AC9: a core refusal goes once its field is edited', async () => {
+  const form = problemForm(DONE_MAIL);
+  const { panel, ctl } = await problemEditor(form, op => { if (op === 'automation_save') throw failure('validation', 'Use up to 50 senders for this automation.', 'senders'); return {}; });
+  await panel.onSubmit(form);
+  ctl.onEditorInput(form, { id: 'auto-prompt', name: 'auto-prompt' });
+  assert.equal(ctl.editor().core.length, 1, 'another field edited: it stays');
+  ctl.onEditorInput(form, { id: 'auto-senders', name: 'auto-senders' });
+  assert.deepEqual(ctl.editor().core, []);
+  assert.match(form.footer.innerHTML, /Nothing is saved until you save\./);
+});
+
+test('the Chats digest with no chat does not save', async () => {
+  const h = hubHarness({ request: async () => listChecksFixture() });
+  const result = await h.ctl.save({ ...newAutomationDraft(), name: 'Chats digest', prompt: 'Summarize.', templateId: 'chats-digest', chats: [] });
+  assert.deepEqual(result.problems?.map(p => p.message), ['Choose at least one Teams chat to summarize.']);
+  assert.equal(h.calls.mutate.length, 0);
 });
