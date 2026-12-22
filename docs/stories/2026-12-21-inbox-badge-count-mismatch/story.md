@@ -43,8 +43,8 @@ The user sees "Inbox 94" in the sidebar and tabs of 93, 1, 19, 6 and 18 in the I
 **The count explains itself (Option A)**
 
 - [ ] AC1: Given the Inbox has 93 unacknowledged Critical items and 1 Needs reply item, when the user hovers the sidebar Inbox badge, then it reads 94 and its tooltip says "93 critical + 1 needs reply", where the needs-reply part counts only Needs reply conversations not already counted under Critical.
-- [ ] AC2: Given the Inbox screen is open, when the user looks at the lane tabs, then the Critical and Needs reply tabs carry a mark showing they are counted in the Inbox badge and the menu bar, with a legend line saying so, and FYI, Low priority, Waiting and Decisions carry no such mark.
-- [ ] AC3: Given the All filter and no search, when the user compares the sidebar badge with the tabs, then the badge equals the Critical tab count plus the Needs reply tab count, where a conversation in both lanes counts once (the Needs reply tab counts the same way, and the AC2 legend says so).
+- [ ] AC2: Given the Inbox screen is open, when the user looks at the lane tabs, then the Critical and Needs reply tabs carry a mark showing they are counted in the Inbox badge and the menu bar, explained in the mark's hover tooltip (no explanatory paragraph under the tabs), and FYI, Low priority, Waiting and Decisions carry no such mark.
+- [ ] AC3: Given the All filter and no search, when the user compares the sidebar badge with the tabs, then the badge equals the Critical tab count plus the Needs reply tab count, where a conversation in both lanes counts once (the Needs reply tab counts the same way).
 - [ ] AC4: Given the user switches the filter to Outlook or Teams, types a search, or turns on Show archived or Include snoozed, when the tab counts change, then each counted tab shows "x of y" (filtered of total), and the sidebar badge and the menu bar keep the unfiltered total.
 - [ ] AC5: Given the menu bar counter shows both Inbox and due tasks, when the user looks at the menu bar, then the Inbox number and the task number are shown apart (for example "94 · 3 tasks"), and the Inbox part equals the sidebar badge.
 - [ ] AC6: Given the menu bar counter has the tasks source turned off, when the user looks at the menu bar, then only the Inbox number shows and it equals the sidebar badge.
@@ -91,6 +91,7 @@ The user sees "Inbox 94" in the sidebar and tabs of 93, 1, 19, 6 and 18 in the I
 - D9: Does Done on a Critical item (row, bulk or reader) acknowledge its alert? → Yes: Done acknowledges the alert and cancels its queued reminders; Undo brings the item back as seen, not counted — user
 - D10: What does clicking a row in the menu bar menu do? → Opens Connect on that row's target tab (Critical, Needs reply, due tasks) — user (mockup review)
 - D8: Does Done get an Undo everywhere? → Yes, reader Done gets the same Undo as the row and the bulk action — proposed by PO: architecture review
+- D11: Is there an explanatory paragraph under the lane tabs? → No; the counted mark's tooltip explains it, and only the Show archived view keeps its short "Archived — not counted" line — user (PR #113 review)
 
 ---
 

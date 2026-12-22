@@ -1237,7 +1237,9 @@ test('Critical and Needs reply tabs show the attention split, carry a counted ma
   assert.deepEqual(tabOf(html, 'reply'), ['ws-lane ws-lane-reply ws-tab-counted', '4']);
   for (const lane of ['waiting', 'fyi', 'low']) assert.doesNotMatch(tabOf(html, lane)[0], /ws-tab-counted/, lane);
   assert.doesNotMatch(html, /data-lane="decisions"[^>]*ws-tab-counted/);
-  assert.match(html, /<p class="ws-lanes-legend">[^]*?Inbox badge and the menu bar[^]*?counts once, under Critical[^]*?Seen Critical items stay listed but are not counted/);
+  // No explanatory paragraph under the tabs; the counted tabs explain themselves on hover.
+  assert.doesNotMatch(html, /ws-lanes-legend|ws-counted-mark|Marked tabs/);
+  assert.match(html, /data-lane="critical"[^>]*title="Counted in the Inbox badge and the menu bar"/);
 });
 
 test('Show archived is the archive view: plain archived counts, no counted marks, an "not counted" legend', () => {
@@ -1250,10 +1252,10 @@ test('Show archived is the archive view: plain archived counts, no counted marks
     assert.doesNotMatch(html, /ws-tab-counted|ws-counted-mark| of \d/, label);
     assert.match(html, /<p class="ws-lanes-legend">Archived — not counted<\/p>/, label);
   }
-  // Off again: the counted tabs, their marks and the counted legend come back.
+  // Off again: the counted tabs come back, with no legend paragraph.
   const live = listOf(s, { lane: 'fyi', channel: 'mail' });
   assert.deepEqual(tabOf(live, 'reply'), ['ws-lane ws-lane-reply ws-tab-counted', '3 of 4']);
-  assert.match(live, /<p class="ws-lanes-legend"><span class="ws-counted-mark"/);
+  assert.doesNotMatch(live, /ws-lanes-legend/);
 });
 
 test('under a filter the counted tabs read "x of y", filtered of unfiltered', () => {

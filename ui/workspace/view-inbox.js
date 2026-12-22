@@ -186,7 +186,7 @@ export function inboxSections(s, ctx) {
           <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${visibleLanes(state.lanePrefs, rows, state.lane).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}${counted.includes(key) ? ' ws-tab-counted' : ''}"${counted.includes(key) ? ` title="${COUNTED_TITLE}"` : ''}>${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
           <button type="button" class="ws-lanes-edge ws-lanes-next" data-action="lanes-scroll" data-dir="1" aria-label="More lanes" tabindex="-1">${icon('chevron-right')}</button>
         </div>
-        <p class="ws-lanes-legend">${state.showArchived ? ARCHIVED_LEGEND : `<span class="ws-counted-mark" aria-hidden="true"></span>${COUNTED_LEGEND}`}</p>
+        ${state.showArchived ? `<p class="ws-lanes-legend">${ARCHIVED_LEGEND}</p>` : ''}
       </header>
       ${bulk}
       ${banners}
@@ -199,7 +199,6 @@ export function inboxSections(s, ctx) {
 /** The tabs the Inbox badge and the menu bar count. */
 const COUNTED = ['critical', 'reply'];
 const COUNTED_TITLE = 'Counted in the Inbox badge and the menu bar';
-const COUNTED_LEGEND = 'Marked tabs make up the Inbox badge and the menu bar. A conversation in both counts once, under Critical. Seen Critical items stay listed but are not counted.';
 const ARCHIVED_LEGEND = 'Archived — not counted';
 
 /** The counted tabs' badges: the attention split of the list's messages, written "x of y" when a
