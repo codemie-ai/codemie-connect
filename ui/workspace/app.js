@@ -2944,14 +2944,15 @@ document.addEventListener('click', async ev => {
   if (el.matches('input[type=checkbox],input[type=radio],select')) return;
   ev.preventDefault();
   if (el.disabled) return;
-  const keepFocus = KEEP_FOCUS.has(el.dataset.action);
+  // A commit button (Save and run) is held off by its dialog while the submit is in flight.
+  const keepFocus = KEEP_FOCUS.has(el.dataset.action) || el.matches('[data-commit]');
   if (!keepFocus) el.disabled = true;
   try {
     await handle(el.dataset.action, el, ev);
   } catch (err) {
     fail(err);
   } finally {
-    el.disabled = false;
+    if (!el.matches('[data-commit]')) el.disabled = false;
   }
 });
 

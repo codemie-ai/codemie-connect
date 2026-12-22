@@ -1865,3 +1865,93 @@ test('AC6: picking a sending option writes every outcome that sends; Mixed canno
   await h.ctl.handle('automation-sending', control({}, { value: 'mixed', closest: sel => (sel === 'form' ? mixed : null) }));
   assert.deepEqual([0, 1].map(i => sendSelected(mixed.body.innerHTML, i)), ['ask_approval', 'auto_confident'], 'Mixed changes nothing');
 });
+
+// ---------------------------------------------------------------- Save and run (workflow-editor-ux task 9)
+
+const TRACK_ONLY = { ...MAIL, 'auto-name': 'Track Ann', 'auto-track-on': '1',
+  'auto-track-stage-0-id': 'a', 'auto-track-stage-0-label': 'A', 'auto-track-stage-0-kind': 'needs_us',
+  'auto-track-stage-1-id': 'b', 'auto-track-stage-1-label': 'B', 'auto-track-stage-1-kind': 'done' };
+
+/** An editor on `fields` whose Save and run button, footer and `requestSubmit` are fakes; `log` lists the order of events. */
+async function saveRunEditor(fields, { onMutate, unchosen = false, ensure } = {}) {
+  const log = [];
+  const form = problemForm(fields);
+  const button = { hidden: false };
+  const plain = form.querySelector;
+  form.querySelector = sel => (sel === '[data-save-run]' ? button : plain(sel));
+  const ai = unchosen ? { status: 'ready', ...aiStatus('both', { defaultProfile: null }) } : undefined;
+  if (unchosen) ai.settings.routes = {};
+  const modal = { close: () => {}, querySelector: sel => (sel === 'form' ? form : null), classList: { add: () => {} } };
+  const h = hubHarness({
+    modal, request: async () => listChecksFixture(), ai,
+    ensure: async () => { log.push('choose'); return ensure ? ensure() : 'claude'; },
+    onMutate: (op, data) => { log.push(op); return onMutate ? onMutate(op, data) : { record: { id: 'auto-new', data } }; },
+  });
+  await h.ctl.handle('automation-new', control());
+  const panel = h.calls.modals[0];
+  form.requestSubmit = () => panel.onSubmit(form);
+  return { ...h, panel, form, button, log };
+}
+
+test('Save and run: problems are listed first, then the Claude gate, then save, then the run', async () => {
+  const bad = await saveRunEditor(UNFINISHED, { unchosen: true });
+  await bad.ctl.handle('automation-save-run', at(bad.form));
+  assert.deepEqual(bad.log, [], 'with problems nothing is asked, saved or run');
+  assert.match(bad.form.footer.innerHTML, /3 problems to fix/);
+  const ok = await saveRunEditor(DONE_MAIL, { unchosen: true });
+  await ok.ctl.handle('automation-save-run', at(ok.form));
+  assert.deepEqual(ok.log, ['choose', 'automation_save', 'automation_run_now']);
+  assert.deepEqual(ok.calls.mutate[1], ['automation_run_now', { id: 'auto-new' }]);
+  assert.match(ok.calls.toasts.at(-1)[0], /is running\./);
+});
+
+test('Save and run: a plain Save does not run', async () => {
+  const h = await saveRunEditor(DONE_MAIL);
+  await h.panel.onSubmit(h.form);
+  assert.deepEqual(h.log, ['automation_save']);
+});
+
+test('Save and run: a cancelled choice of Claude saves, runs nothing and says so', async () => {
+  const h = await saveRunEditor(DONE_MAIL, { unchosen: true, ensure: () => null });
+  await h.ctl.handle('automation-save-run', at(h.form));
+  assert.deepEqual(h.log, ['choose', 'automation_save']);
+  assert.deepEqual(h.calls.toasts.map(t => t[0]).filter(m => /Not run/.test(m)), ['Saved. Not run: you cancelled the choice of Claude.']);
+});
+
+test('Save and run: a refusal of the run says why and keeps the save', async () => {
+  const h = await saveRunEditor(DONE_MAIL, { onMutate: (op, data) => { if (op === 'automation_run_now') throw failure('validation', 'Claude is not signed in.'); return { record: { id: 'auto-new', data } }; } });
+  await h.ctl.handle('automation-save-run', at(h.form));
+  assert.deepEqual(h.log, ['automation_save', 'automation_run_now']);
+  assert.ok(h.calls.toasts.some(t => t[0] === 'Saved. Not run: Claude is not signed in.'));
+});
+
+test('Save and run: a failed save keeps the editor open and runs nothing', async () => {
+  const h = await saveRunEditor(DONE_MAIL, { onMutate: () => { throw failure('validation', 'Use up to 50 senders for this automation.', 'senders'); } });
+  assert.equal(await h.panel.onSubmit(h.form, null, { run: true }), false);
+  await h.ctl.handle('automation-save-run', at(h.form));
+  assert.deepEqual(h.log, ['automation_save', 'automation_save']);
+  assert.equal(h.ctl.editor().core.length, 1);
+});
+
+test('Save and run: the flag of a click never leaks into the next plain Save', async () => {
+  const h = await saveRunEditor(DONE_MAIL, { onMutate: () => { throw failure('validation', 'Use up to 50 senders for this automation.', 'senders'); } });
+  await h.ctl.handle('automation-save-run', at(h.form));
+  await h.panel.onSubmit(h.form);
+  assert.ok(!h.log.includes('automation_run_now'));
+});
+
+test('Save and run: a workflow that only tracks has no button and is never run', async () => {
+  const plain = await saveRunEditor(DONE_MAIL);
+  assert.match(plain.panel.footer, /data-save-run[^>]*data-commit|data-commit[^>]*data-save-run/);
+  assert.match(plain.panel.footer, /data-action="automation-save-run"/);
+  assert.doesNotMatch(plain.panel.footer.match(/<button[^>]*data-save-run[^>]*>/)[0], /hidden/);
+  const h = await saveRunEditor(TRACK_ONLY);
+  await h.ctl.handle('automation-select-step', at(h.form, { step: 'when' }));
+  assert.equal(h.button.hidden, true, 'a redraw hides it');
+  await h.ctl.handle('automation-save-run', at(h.form));
+  assert.deepEqual(h.log, ['automation_save'], 'saved, not run');
+  // Turning the track off brings the button back.
+  h.form.set('auto-prompt', 'Do it.');
+  await h.ctl.handle('automation-form', at(h.form));
+  assert.equal(h.button.hidden, false);
+});

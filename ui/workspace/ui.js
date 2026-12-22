@@ -198,7 +198,7 @@ export function wireDialog(dialog, { onSubmit, onClose, beforeClose, validate = 
     buttons.forEach(b => { b.disabled = true; });
     error.textContent = '';
     try {
-      const result = await onSubmit(new FormData(form), dialog);
+      const result = await onSubmit(new FormData(form), dialog, { submitter: ev.submitter || null });
       if (result !== false && dialog.open) dialog.close();
     } catch (err) {
       error.textContent = err?.message || String(err);

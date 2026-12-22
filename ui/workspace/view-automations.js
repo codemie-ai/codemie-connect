@@ -1682,7 +1682,7 @@ export const runsClaude = d => !!String(d.prompt || '').trim() || (Array.isArray
   || (d.reply && d.reply !== 'off');
 
 /** A saved workflow that only tracks and marks: nothing to run, so no Run now (native refuses it). */
-const tracksOnly = a => !!a.track && !runsClaude(a) && !a.deliver?.draftReply && !a.deliver?.writeReplyMode && !a.deliver?.postTarget;
+export const tracksOnly = a => !!a.track && !runsClaude(a) && !a.deliver?.draftReply && !a.deliver?.writeReplyMode && !a.deliver?.postTarget;
 
 /** A copy of a saved automation that stays off until it is turned on. */
 export function duplicateDraft(rec) {

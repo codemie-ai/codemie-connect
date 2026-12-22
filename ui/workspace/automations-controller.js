@@ -9,7 +9,7 @@ import {
   draftFromAutomation, editorDraft, toAutomation, outputText, newAutomationDraft, duplicateDraft, needsSenders,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
   conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, withSectionAdded, withSectionMoved, automationList, triggerContext, PROMPT_MAX, channelRulePreviewAt,
-  automationEditorParts, editorLayout, selectedStep, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts,
+  automationEditorParts, tracksOnly, editorLayout, selectedStep, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts,
 } from './view-automations.js';
 import { draftProblems } from './automation-problems.js';
 import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
@@ -236,12 +236,23 @@ export function createAutomationsController({
     return !!(await ensureClaudeChoice());
   }
 
+  /** Whether `rec` (an automation's data) may run now: `{ ok: true }`, or `{ ok: false, reason }` when the choice of Claude is cancelled. */
+  async function runGate(rec) {
+    if (await claudeReadyFor(rec)) return { ok: true };
+    return { ok: false, reason: 'you cancelled the choice of Claude' };
+  }
+
+  /** Starts one run of the saved automation `rec` (`{id, data}`) and says so. */
+  async function startRun(rec) {
+    await mutate('automation_run_now', { id: rec.id });
+    toast(`“${rec.data.name}” is running. Its result appears in the Audit Log${rec.data.deliver?.report ? ', in Reports & Briefings' : ''}${rec.data.deliver?.today ? ' and on Today' : ''}.`, 'success');
+  }
+
   async function runNow(id) {
     const rec = automation(id);
     if (!rec) throw missing();
-    if (!(await claudeReadyFor(rec.data))) return false;
-    await mutate('automation_run_now', { id });
-    toast(`“${rec.data.name}” is running. Its result appears in the Audit Log${rec.data.deliver?.report ? ', in Reports & Briefings' : ''}${rec.data.deliver?.today ? ' and on Today' : ''}.`, 'success');
+    if (!(await runGate(rec.data)).ok) return false;
+    await startRun(rec);
     return true;
   }
 
@@ -349,6 +360,11 @@ export function createAutomationsController({
     return placeProblems([...(es.saveAttempted ? draftProblems(draft) : []), ...es.core], draft, { ai: state.ai, editor: es });
   }
 
+  /** Whether Save and run is offered: not for a workflow that only tracks; a draft that does not convert shows it. */
+  function canRun(draft) {
+    try { return !tracksOnly(toAutomation(draft)); } catch { return true; }
+  }
+
   /** The footer's problem count, Go to next problem and lines, and the "Fix <n> problems to save" note. */
   function patchFooter(form) {
     const { status, note } = editorFooterStatus(editorState.problems, { attempted: editorState.saveAttempted });
@@ -356,6 +372,8 @@ export function createAutomationsController({
     if (slot) slot.innerHTML = status;
     const noteSlot = form.querySelector('[data-save-note]');
     if (noteSlot) noteSlot.innerHTML = note;
+    const run = form.querySelector('[data-save-run]');
+    if (run) run.hidden = !canRun(editorDraft(formDataOf(form)));
   }
 
   /**
@@ -679,6 +697,7 @@ export function createAutomationsController({
         <span class="ws-spacer"></span>
         <span class="ws-auto-save-slot" data-save-note role="alert"></span>
         <button type="button" class="ws-btn ws-btn-secondary" data-modal-close>Cancel</button>
+        <button type="button" class="ws-btn ws-btn-secondary" data-commit data-save-run data-action="automation-save-run"${canRun(draft) ? '' : ' hidden'}>Save and run</button>
         <button type="submit" class="ws-btn ws-btn-primary" data-commit>${creating ? 'Create workflow' : 'Save workflow'}</button>`,
       // Closing a changed draft, or one with Build or Help me write running, asks first. A save
       // closes the panel itself, so it never asks.
@@ -694,6 +713,8 @@ export function createAutomationsController({
         }));
       },
       onSubmit: async form => {
+        const run = editorState.runAfterSave;
+        editorState.runAfterSave = false;
         // The pipeline is read-only, and a disabled fieldset submits nothing, while a Build or
         // Help run is in flight; refuse rather than save an empty form.
         if (editorState.busy) return false;
@@ -701,6 +722,8 @@ export function createAutomationsController({
         // Every Save checks again: the core's last refusals go, the pre-check's problems show from now on.
         editorState.saveAttempted = true;
         editorState.core = [];
+        // Save and run: the problems come first (save lists them), then the Claude gate, then the save.
+        const gate = run && !draftProblems(current).length ? await runGate(toAutomation(current)) : null;
         const result = await save(current);
         if (result.problems || result.error) {
           // Nothing saved: every problem shows, and the editor goes to the first (the core's refusal when there is one).
@@ -711,9 +734,18 @@ export function createAutomationsController({
         }
         const name = result.data.name.trim();
         editorState = newEditorState();
-        toast(creating
+        const runIt = run && gate?.ok && !tracksOnly(result.data);
+        if (!runIt && run && gate && !gate.ok) toast(`Saved. Not run: ${gate.reason}.`, 'success');
+        else toast(creating
           ? `“${name}” is ready${result.data.enabled ? '' : '. It stays off until you turn it on'}.${result.todayCard ? ' Its results appear in Automation results on Today.' : ''}`
           : 'Workflow saved.', 'success');
+        if (runIt) {
+          try {
+            await startRun({ id: result.record?.id || result.data.id, data: result.data });
+          } catch (err) {
+            toast(`Saved. Not run: ${messageOf(err)}`, 'error');
+          }
+        }
         if (creating && result.record?.id) {
           dialog.close();
           await showCreated(result.record.id);
@@ -1413,6 +1445,12 @@ export function createAutomationsController({
       case 'automation-toggle':
         return mutate('automation_toggle', { id, enabled: el.checked }).catch(err => { el.checked = !el.checked; throw err; });
       case 'automation-run': return runNow(id);
+      case 'automation-save-run': {
+        // The button is no submit button (Enter keeps saving only): the flag tells the submit.
+        const form = el.closest('form');
+        editorState.runAfterSave = true;
+        return form?.requestSubmit();
+      }
       case 'automation-choose':
         if (!(await ensureClaudeChoice())) return undefined;
         return runNow(id);
