@@ -73,10 +73,32 @@ fn single_instance_socket(identifier: &str) -> PathBuf {
     ))
 }
 
+/// Whether another Connect holds tauri-plugin-single-instance's mutex on Windows
+/// (`platform_impl/windows.rs`).
+#[cfg(windows)]
+fn single_instance_held(identifier: &str) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    let name: Vec<u16> = format!("{identifier}-sim\0").encode_utf16().collect();
+    // SAFETY: the name ends in 0; a handle that opens is closed at once.
+    unsafe {
+        let mutex = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+        !mutex.is_null() && CloseHandle(mutex) != 0
+    }
+}
+
 /// Exits 3 when another Connect is running: single-instance would hand this smoke launch (`var`)
 /// to it, which exits 0 having tested nothing. Checking for the socket, rather than connecting to
 /// it, leaves the other app alone.
 pub(super) fn refuse_beside_running(var: &str, identifier: &str) {
+    #[cfg(windows)]
+    if single_instance_held(identifier) {
+        eprintln!(
+            "{var}: another Connect is running. This launch would be handed to it and test \
+             nothing. Quit it and run the smoke again."
+        );
+        std::process::exit(3);
+    }
     let socket = single_instance_socket(identifier);
     if cfg!(target_os = "macos") && socket.exists() {
         eprintln!(

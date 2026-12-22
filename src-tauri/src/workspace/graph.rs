@@ -463,7 +463,10 @@ impl Core {
         let credential = match credentials::load(&self.paths.private, &c.id) {
             Ok(credential) => credential,
             Err(error) => {
-                self.mark_needs_login(c, &error)?;
+                // On Windows another program can hold the file for a moment, which is no sign-out.
+                if !(cfg!(windows) && error.code == "io") {
+                    self.mark_needs_login(c, &error)?;
+                }
                 return Err(error);
             }
         };
@@ -3368,6 +3371,46 @@ mod tests {
         s.active_connection = Some(c.id.clone());
         r.settings_update(&s).unwrap();
         r.connection(&c.id).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_session_file_held_for_a_moment_is_no_sign_out() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::workspace::test_core(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+        );
+        let c = Connection {
+            id: uuid::Uuid::new_v4().to_string(),
+            ..connected(&core)
+        };
+        let c = {
+            let mut r = core.repo().unwrap();
+            r.save_connection(&c).unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = Some(c.id.clone());
+            r.settings_update(&s).unwrap();
+            r.connection(&c.id).unwrap()
+        };
+        let private = &core.paths.private;
+        let secret = crate::workspace::paths::tests::synthetic_credential();
+        credentials::save(private, &c.id, &secret).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(credentials::stored_path(private, &c.id))
+            .unwrap();
+        let status = || core.repo().unwrap().connection(&c.id).unwrap().status;
+        assert_eq!(core.access(&c).await.unwrap_err().code, "io");
+        assert_eq!(status(), "connected");
+        // Gone for good, it does need a new sign-in.
+        drop(held);
+        credentials::delete(private, &c.id).unwrap();
+        assert_eq!(core.access(&c).await.unwrap_err().code, "needs_login");
+        assert_eq!(status(), "needs_login");
     }
 
     #[tokio::test]

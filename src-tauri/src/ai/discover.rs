@@ -95,12 +95,10 @@ fn codemie_version(program: &Path) -> Option<(u64, u64, u64)> {
             .join("code")
             .join("package.json")
     });
-    let manifest = real
-        .ancestors()
-        .skip(1)
-        .take(3)
-        .map(|d| d.join("package.json"))
-        .chain(beside)
+    let above = real.ancestors().skip(1).take(3);
+    let manifest = beside
+        .into_iter()
+        .chain(above.map(|d| d.join("package.json")))
         .find(|p| p.is_file())?;
     let json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(manifest).ok()?).ok()?;
@@ -135,7 +133,12 @@ fn program_candidates(
             ".local/bin",
             ".claude/local",
             ".npm-global/bin",
-            ".codemie/agents/bin",
+            // npm's prefix has no `bin` on Windows.
+            if cfg!(windows) {
+                ".codemie/agents"
+            } else {
+                ".codemie/agents/bin"
+            },
         ]
         .iter()
         .map(|d| home.join(d)),
@@ -415,8 +418,13 @@ mod windows_tests {
         };
         let (old_dir, new_dir) = (old.parent().unwrap(), new.parent().unwrap());
         assert_eq!(find(&[old_dir, new_dir]), Some(new.clone()));
-        assert_eq!(find(&[new_dir, old_dir]), Some(new));
+        assert_eq!(find(&[new_dir, old_dir]), Some(new.clone()));
         // Connect's own launcher first on the PATH has no version: it runs.
+        // The agents Connect installs are found without the PATH, whatever package.json the home
+        // folder itself holds.
+        let agents = npm(&home.join(".codemie/agents"), "0.18.0");
+        std::fs::write(home.join("package.json"), r#"{"name":"mine"}"#).unwrap();
+        assert_eq!(find(&[new_dir]), Some(agents));
         let bundled = d.path().join("bundled");
         std::fs::create_dir_all(&bundled).unwrap();
         let launcher = bundled.join("codemie-claude.cmd");

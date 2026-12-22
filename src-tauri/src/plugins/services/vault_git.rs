@@ -47,7 +47,14 @@ const CONNECT_MAIL: &str = "@plugins.connect.invalid";
 const ECHO_MAIL: &str = "@plugins.echo.invalid";
 /// Settings given on every run, over whatever the user's or the repository's config says.
 const CONFIG: &[&str] = &[
-    "core.hooksPath=/dev/null",
+    // `/dev/null` is a folder on Windows, which any account can make at the drive's root.
+    if cfg!(windows) {
+        "core.hooksPath=NUL"
+    } else {
+        "core.hooksPath=/dev/null"
+    },
+    #[cfg(windows)]
+    "core.longpaths=true",
     "core.fsmonitor=false",
     "core.pager=cat",
     "commit.gpgsign=false",
@@ -108,6 +115,8 @@ pub fn writes(name: &str) -> bool {
 struct Git {
     bin: PathBuf,
     env: Vec<(String, String)>,
+    #[cfg(windows)]
+    line_endings: std::sync::OnceLock<Option<String>>,
     #[cfg(test)]
     runs: std::sync::atomic::AtomicUsize,
 }
@@ -244,6 +253,8 @@ impl Git {
                 return Ok(Git {
                     bin: bin.clone(),
                     env: Vec::new(),
+                    #[cfg(windows)]
+                    line_endings: std::sync::OnceLock::new(),
                     #[cfg(test)]
                     runs: std::sync::atomic::AtomicUsize::new(0),
                 });
@@ -252,6 +263,8 @@ impl Git {
         let git = Git {
             bin: locate(path_var, root)?,
             env: Vec::new(),
+            #[cfg(windows)]
+            line_endings: std::sync::OnceLock::new(),
             #[cfg(test)]
             runs: std::sync::atomic::AtomicUsize::new(0),
         };
@@ -299,6 +312,33 @@ impl Git {
         }
     }
 
+    /// `core.autocrlf` as the user's own git has it in `cwd`. Git for Windows' installer writes it to
+    /// the system config, which no other run reads: without it a commit would change the line
+    /// ending of every line, and a file with none changed would show as changed.
+    #[cfg(windows)]
+    fn line_endings(&self, cwd: &Path) -> Option<&str> {
+        self.line_endings
+            .get_or_init(|| {
+                let mut cmd = Command::new(&self.bin);
+                for (key, _) in std::env::vars_os() {
+                    if key.to_string_lossy().starts_with("GIT_") {
+                        cmd.env_remove(key);
+                    }
+                }
+                let out = cmd
+                    .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+                    .args(["config", "--get", "core.autocrlf"])
+                    .current_dir(cwd)
+                    .stdin(Stdio::null())
+                    .no_window()
+                    .output()
+                    .ok()?;
+                let said = line(&out.stdout).trim().to_ascii_lowercase();
+                (out.status.success() && !said.is_empty()).then_some(said)
+            })
+            .as_deref()
+    }
+
     /// Runs git hardened, in `cwd`, for 20 s at most.
     fn exec(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Ran, HostError> {
         #[cfg(test)]
@@ -314,6 +354,12 @@ impl Git {
             .envs(env.iter().copied());
         for c in CONFIG {
             cmd.args(["-c", c]);
+        }
+        #[cfg(windows)]
+        if matches!(args.first(), Some(&("status" | "add" | "diff" | "commit"))) {
+            if let Some(value) = self.line_endings(cwd) {
+                cmd.args(["-c", &format!("core.autocrlf={value}")]);
+            }
         }
         cmd.args(args)
             .current_dir(cwd)
@@ -879,6 +925,7 @@ mod tests {
                 ("HOME".into(), at(&home)),
                 ("XDG_CONFIG_HOME".into(), at(&home.join(".config"))),
                 ("GIT_CONFIG_GLOBAL".into(), at(&home.join("gitconfig"))),
+                ("GIT_CONFIG_SYSTEM".into(), at(&home.join("system"))),
                 ("GIT_CEILING_DIRECTORIES".into(), at(&base)),
             ];
             T { dir, git }
@@ -1046,6 +1093,38 @@ mod tests {
         // A plain folder has no status.
         let plain = t.folder("plain");
         assert!(t.call(&plain, "status", json!([plain])).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn line_endings_follow_the_system_config_of_git_for_windows() {
+        let t = T::new();
+        std::fs::write(t.base().join("home/system"), "[core]\n\tautocrlf = true\n").unwrap();
+        let text = |changed: &str| format!("one\r\n{changed}\r\nthree\r\n");
+        let root = t.repo(
+            "vault",
+            &[("n.md", &text("two")), ("same.md", &text("two"))],
+        );
+        assert_eq!(
+            t.sh(&root, &["cat-file", "-p", "HEAD:n.md"]),
+            "one\ntwo\nthree"
+        );
+        // Saved again as it was, a file isn't changed; one changed line is one line.
+        write(&root, "same.md", text("two").as_bytes());
+        write(&root, "n.md", text("2").as_bytes());
+        let paths = json!(["n.md", "same.md"]);
+        let status = t
+            .call(&root, "status", json!([null, {"paths": paths}]))
+            .unwrap();
+        assert_eq!(status.as_array().unwrap().len(), 1, "{status}");
+        t.call(
+            &root,
+            "commit",
+            json!([null, {"paths": ["n.md"], "message": "second"}]),
+        )
+        .unwrap();
+        let stat = t.sh(&root, &["diff", "--numstat", "HEAD~1", "HEAD"]);
+        assert_eq!(stat, "1\t1\tn.md");
     }
 
     #[test]

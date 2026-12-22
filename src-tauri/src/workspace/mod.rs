@@ -781,8 +781,10 @@ impl Core {
         self.ai_cancel.cancel();
         self.kill_graph_reads();
         self.stop_plugin_scripts();
-        // The process exits without dropping tasks: an analytics export would outlive it.
+        // The process exits without dropping tasks: an analytics export would outlive it, and on
+        // Windows a Claude run too.
         self.analytics_cli.stop();
+        self.runner.stop();
         #[cfg(target_os = "macos")]
         curl::cleanup(&self.paths.private);
     }

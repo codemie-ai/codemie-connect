@@ -20,6 +20,9 @@ pub trait ClaudeRunner: Send + Sync {
         cancel: CancellationToken,
         on_event: Box<dyn Fn(RunEvent) + Send>,
     ) -> BoxFuture<'a, Result<RunOutcome, AiError>>;
+    /// Ends every run still going, now, and refuses new ones. Called as Connect quits, after their
+    /// cancel: where ending a run takes a process of its own (Windows), Connect would be gone first.
+    fn stop(&self) {}
 }
 
 type Resolver = Arc<dyn Fn(&ProfileKind) -> Option<PathBuf> + Send + Sync>;
@@ -29,6 +32,9 @@ pub struct CliRunner {
     permits: Arc<Semaphore>,
     #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     resolve: Resolver,
+    /// The root process of each run going; `None` once [`ClaudeRunner::stop`] ran.
+    #[cfg(windows)]
+    running: std::sync::Mutex<Option<Vec<u32>>>,
 }
 
 impl CliRunner {
@@ -52,7 +58,16 @@ impl CliRunner {
         Self {
             permits: Arc::new(Semaphore::new(MAX_PARALLEL)),
             resolve,
+            #[cfg(windows)]
+            running: std::sync::Mutex::new(Some(Vec::new())),
         }
+    }
+
+    #[cfg(windows)]
+    fn running(&self) -> std::sync::MutexGuard<'_, Option<Vec<u32>>> {
+        self.running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -81,6 +96,15 @@ impl ClaudeRunner for CliRunner {
                     ..AiError::new(ErrorClass::Failed)
                 })
             })
+        }
+    }
+
+    #[cfg(windows)]
+    fn stop(&self) {
+        // Held to the end: a run about to start waits for it, then finds it may not.
+        let mut running = self.running();
+        for pid in running.take().into_iter().flatten() {
+            crate::child::kill_tree(pid);
         }
     }
 }
@@ -209,13 +233,18 @@ mod windows_run {
 
     /// Owns the child's process tree. Dropping an armed guard (a dropped run future) ends the
     /// tree from a thread of its own.
-    struct TreeGuard {
+    struct TreeGuard<'a> {
+        runner: &'a CliRunner,
         pid: u32,
         armed: bool,
     }
 
-    impl Drop for TreeGuard {
+    impl Drop for TreeGuard<'_> {
+        /// Before the child's handle closes, as after it the pid may be another program's.
         fn drop(&mut self) {
+            if let Some(running) = self.runner.running().as_mut() {
+                running.retain(|p| *p != self.pid);
+            }
             if self.armed {
                 let pid = self.pid;
                 std::thread::spawn(move || {
@@ -227,7 +256,7 @@ mod windows_run {
 
     /// Ends the tree while its root still runs (`taskkill /T` finds the descendants through
     /// it), then makes sure the root itself is gone.
-    async fn terminate(child: &mut tokio::process::Child, guard: &mut TreeGuard) {
+    async fn terminate(child: &mut tokio::process::Child, guard: &mut TreeGuard<'_>) {
         let _ = tokio::process::Command::from(taskkill(guard.pid))
             .status()
             .await;
@@ -292,15 +321,28 @@ mod windows_run {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW);
-        let mut child = cmd.spawn().map_err(|e| {
-            log::warn!("ai: cannot start {}: {e}", plan.program.display());
-            AiError::new(ErrorClass::Failed)
-        })?;
-        let Some(pid) = child.id() else {
-            let _ = child.start_kill();
-            return err(ErrorClass::Failed);
+        let (mut child, pid) = {
+            // Started and noted under one lock, so `stop` misses no run.
+            let mut running = runner.running();
+            let Some(running) = running.as_mut() else {
+                return err(ErrorClass::Cancelled);
+            };
+            let mut child = cmd.spawn().map_err(|e| {
+                log::warn!("ai: cannot start {}: {e}", plan.program.display());
+                AiError::new(ErrorClass::Failed)
+            })?;
+            let Some(pid) = child.id() else {
+                let _ = child.start_kill();
+                return err(ErrorClass::Failed);
+            };
+            running.push(pid);
+            (child, pid)
         };
-        let mut guard = TreeGuard { pid, armed: true };
+        let mut guard = TreeGuard {
+            runner,
+            pid,
+            armed: true,
+        };
 
         // Input is written by its own task, so a child that does not read stdin can
         // never stall cancel or timeout. Stdin closes when the task ends.
@@ -943,6 +985,66 @@ setTimeout(() => {{}}, 300000);
         }
         let class = hanging_run(Duration::from_secs(12), false).await;
         assert_eq!(class, ErrorClass::Timeout);
+    }
+
+    /// Quitting: `stop` alone has ended the tree when it returns, with no task running any more.
+    #[test]
+    fn stop_ends_the_whole_process_tree_and_refuses_new_runs() {
+        let _serial = ONE_PROCESS_TEST.blocking_lock();
+        if node_missing() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pids = dir.path().join("pids");
+        let r = Arc::new(cmd_runner(
+            dir.path(),
+            &format!(
+                r#"const fs = require('fs');
+const {{ spawn }} = require('child_process');
+const c = spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 300000)'], {{ stdio: 'ignore' }});
+fs.writeFileSync({pids}, process.pid + ' ' + c.pid);
+setTimeout(() => {{}}, 300000);
+"#,
+                pids = js(&pids)
+            ),
+        ));
+        let stage = dir.path().join("stage");
+        let spec = move || RunSpec {
+            purpose: "t".into(),
+            profile_id: "codemie:prod".into(),
+            model: None,
+            system: "s".into(),
+            input: json!({}),
+            schema: None,
+            timeout: Duration::from_secs(120),
+            cap_usd: None,
+            staging_root: stage.clone(),
+            folder: None,
+            images: Vec::new(),
+        };
+        let run = |r: Arc<CliRunner>, spec: RunSpec| async move {
+            r.run(spec, &codemie(), CancellationToken::new(), Box::new(|_| {}))
+                .await
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.spawn(run(r.clone(), spec()));
+        let started = std::time::Instant::now();
+        let ids: Vec<u32> = loop {
+            assert!(
+                started.elapsed() < SLOW_MACHINE,
+                "the stand-in didn't start"
+            );
+            let text = std::fs::read_to_string(&pids).unwrap_or_default();
+            if let Some((a, b)) = text.split_once(' ') {
+                break vec![a.parse().unwrap(), b.parse().unwrap()];
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        r.stop();
+        let left: Vec<_> = ids.iter().filter(|id| alive(**id)).collect();
+        assert!(left.is_empty(), "{left:?} outlived stop");
+        let refused = rt.block_on(run(r.clone(), spec())).unwrap_err();
+        assert_eq!(refused.class, ErrorClass::Cancelled);
     }
 }
 

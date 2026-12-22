@@ -343,11 +343,13 @@ mod windows_volume {
         let Some(existing) = p.ancestors().find(|a| a.exists()) else {
             return 0;
         };
+        // As `\\?\…`: the plain form of a path over 260 characters fails.
+        let existing = std::fs::canonicalize(existing).unwrap_or_else(|_| existing.into());
         let mut free = 0u64;
         // SAFETY: the path ends in 0; the totals aren't asked for.
         unsafe {
             GetDiskFreeSpaceExW(
-                wide(existing).as_ptr(),
+                wide(&existing).as_ptr(),
                 &mut free,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
@@ -541,6 +543,16 @@ fn cloud_provider(path: &Path, home: &Path) -> Option<String> {
         }
         if cfg!(windows) && name == "iclouddrive" {
             return Some("iCloud Drive".into());
+        }
+    }
+    // Google Drive's own drive: `G:\My Drive`.
+    if cfg!(windows) {
+        let top = path
+            .components()
+            .nth(2)
+            .map(|c| c.as_os_str().to_ascii_lowercase());
+        if top.is_some_and(|t| t == "my drive" || t == "shared drives") {
+            return Some("Google Drive".into());
         }
     }
     // iCloud Desktop & Documents: those two folders are synced when this exists.
@@ -938,6 +950,14 @@ mod tests {
                 v.fs_type(d.path())
             );
             assert_eq!(v.fs_type(Path::new(r"\\server\share\x")), "smbfs");
+            let deep = canonical(d.path())
+                .join("a".repeat(150))
+                .join("b".repeat(150));
+            std::fs::create_dir_all(&deep).unwrap();
+            assert!(v.free_bytes(&deep) > 0, "a path over 260 characters");
+            let cloud = |p: &str| cloud_provider(Path::new(p), Path::new(r"C:\Users\t"));
+            assert_eq!(cloud(r"G:\My Drive\Work").as_deref(), Some("Google Drive"));
+            assert_eq!(cloud(r"C:\Work\My Drive"), None);
         }
     }
 

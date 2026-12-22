@@ -212,9 +212,7 @@ fn windows_secret(dir: &Path, cid: &str, input: Option<&[u8]>) -> Result<Vec<u8>
         v
     };
     if input.is_some() {
-        let tmp = path.with_extension("pending");
-        std::fs::write(&tmp, &value)?;
-        std::fs::rename(tmp, path)?;
+        crate::storage::location::write_atomic(&path, &value)?;
         Ok(Vec::new())
     } else {
         Ok(value)
