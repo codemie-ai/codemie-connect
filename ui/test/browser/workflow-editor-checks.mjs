@@ -273,6 +273,134 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT }
     await closeEditor();
   });
 
+  // S1 / AC12 / AC18 (Task 10): layout, type and focus at the narrowest supported width (1000 px).
+  /** Opens the editor on `id` in `p`, discarding a left-over draft ask first; closes it again with `closeIn`. */
+  const openIn = async (p, id) => {
+    if (await p.locator(ASK).count()) await p.click(`${ASK} [type="submit"]`);
+    await p.waitForSelector(PANEL, { state: 'detached', timeout: 1000 }).catch(() => {});
+    await p.waitForSelector('.ws-page-automations .ws-automations');
+    await p.click('[data-action="dock-tab"][data-tab="auto-list"]');
+    await p.waitForSelector('.ws-auto2-template');
+    for (let attempt = 0; ; attempt++) {
+      await settled(p);
+      // The four older templates (TEMPLATES) have no card on the hub; their action still opens them.
+      await p.evaluate(wanted => {
+        if (document.querySelector(`[data-action="automation-template"][data-id="${wanted}"]`)) return;
+        const b = document.createElement('button');
+        b.dataset.action = 'automation-template';
+        b.dataset.id = wanted;
+        b.hidden = true;
+        document.querySelector('.ws-auto2-template-grid').append(b);
+      }, id);
+      await p.locator(`[data-action="automation-template"][data-id="${id}"]`).dispatchEvent('click');
+      try {
+        await p.waitForSelector(`${PANEL} #automation-editor`, { timeout: 3000 });
+        break;
+      } catch (err) {
+        if (attempt >= 2) throw err;
+      }
+    }
+  };
+  const closeIn = async p => {
+    await p.click(`${PANEL} .ws-auto-footer [data-modal-close]`);
+    await p.waitForSelector(`${ASK}, :not(:has(${PANEL}))`, { timeout: 1000 }).catch(() => {});
+    if (await p.locator(ASK).count()) await p.click(`${ASK} [type="submit"]`);
+    await p.waitForSelector(PANEL, { state: 'detached' });
+  };
+  const overflowOf = (p, panel) => p.evaluate(sel => {
+    const bad = [];
+    for (const cls of ['', ' .ws-auto-pane', ' .ws-auto-rail', ' .ws-auto-footer']) {
+      const el = document.querySelector(sel + cls);
+      if (el && el.scrollWidth > el.clientWidth + 1) bad.push(`${cls || 'panel'} ${el.scrollWidth}>${el.clientWidth}`);
+    }
+    return bad;
+  }, panel);
+
+  await check('workflow-editor AC12: stage and section rows stay on one line', async () => {
+    const oneLine = async (id, step, rows) => {
+      await openIn(page, id);
+      await pick(step);
+      const tops = await page.$$eval(`${PANEL} #auto-step-${step} ${rows} .ws-auto-stage`, els => els.map(row => [...row.querySelectorAll('input:not([type=hidden]), select, button')].filter(c => c.offsetParent).map(c => { const r = c.getBoundingClientRect(); return Math.round(r.top + r.height / 2); })));
+      assert(tops.length >= 2, `${id}: rows found (${tops.length})`);
+      for (const row of tops) assert(row.length >= 3 && Math.max(...row) - Math.min(...row) <= 2, `${id} ${step}: a row wraps: ${row}`);
+      await closeIn(page);
+    };
+    await oneLine('budget-requests', 'track', '');
+    await oneLine('morning-briefing', 'briefing', '');
+  });
+
+  await check('workflow-editor AC18: the rail arrows, More options and the footer work from the keyboard with visible focus', async () => {
+    await openIn(page, 'budget-requests');
+    const focusRing = () => page.evaluate(() => {
+      const el = document.activeElement;
+      const cs = getComputedStyle(el);
+      return { visible: el.matches(':focus-visible'), ring: (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0) || cs.boxShadow !== 'none', tag: `${el.tagName}.${el.className}` };
+    });
+    // The rail: focus the selected option, then Down / Up move between steps.
+    await page.focus(`${PANEL} .ws-auto-rail [aria-selected="true"]`);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    const first = await selected();
+    await page.keyboard.press('ArrowDown');
+    await page.waitForFunction(([sel, was]) => document.querySelector(`${sel} .ws-auto-rail [aria-selected="true"]`)?.dataset.step !== was, [PANEL, first]);
+    const second = await selected();
+    assert(second !== first, `Down moves from ${first} to ${second}`);
+    const ring = await focusRing();
+    assert(ring.visible && ring.ring, `focus visible in the rail: ${JSON.stringify(ring)}`);
+    await page.keyboard.press('ArrowUp');
+    await page.waitForFunction(([sel, was]) => document.querySelector(`${sel} .ws-auto-rail [aria-selected="true"]`)?.dataset.step === was, [PANEL, first]);
+    // More options: reached with the keyboard, opened with Enter.
+    await pick('match');
+    await page.focus(`${PANEL} #auto-step-match details.ws-auto-more > summary`);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    const more = await focusRing();
+    assert(more.visible && more.ring, `focus visible on More options: ${JSON.stringify(more)}`);
+    await page.keyboard.press('Enter');
+    assert(await page.$eval(`${PANEL} #auto-step-match details.ws-auto-more`, d => d.open), 'Enter opens More options');
+    // The footer: Tab walks its buttons, each with visible focus.
+    const footer = `${PANEL} .ws-auto-footer`;
+    const count = await page.locator(`${footer} button:not([disabled])`).count();
+    assert(count >= 2, `footer buttons: ${count}`);
+    await page.focus(`${footer} button:not([disabled])`);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    const seen = new Set();
+    for (let i = 0; i < count; i++) {
+      const r = await focusRing();
+      assert(r.visible && r.ring, `footer focus visible: ${JSON.stringify(r)}`);
+      seen.add(await page.evaluate(() => document.activeElement.textContent.trim() + document.activeElement.className));
+      await page.keyboard.press('Tab');
+    }
+    assert(seen.size === count, `Tab reaches each footer button: ${seen.size} of ${count}`);
+    await closeIn(page);
+  });
+
+  for (const theme of ['dark', 'light']) {
+    await check(`workflow-editor S1 (${theme}): all 14 templates open and show every step at 1000 px without overflow`, async () => {
+      const t = theme === 'dark' ? { page, errors } : await open({ theme, width: 1000, height: 560, hash: '#/automations' });
+      const p = t.page;
+      await p.waitForSelector('.ws-page-automations .ws-automations');
+      await p.click('[data-action="dock-tab"][data-tab="auto-list"]');
+      await p.waitForSelector('.ws-auto2-template');
+      const hub = await p.$$eval('[data-action="automation-template"]', els => els.map(el => el.dataset.id));
+      const ids = [...new Set([...hub, 'morning-brief', 'draft-replies', 'end-of-day', 'weekly-reflection'])];
+      assert(ids.length === 14, `14 templates: ${ids.length}`);
+      for (const id of ids) {
+        await openIn(p, id);
+        const keys = await p.$$eval(`${PANEL} .ws-auto-rail [role="option"]`, els => els.map(el => el.dataset.step));
+        for (const key of keys) {
+          await p.click(`${PANEL} .ws-auto-rail [role="option"][data-step="${key}"]`);
+          const bad = await overflowOf(p, PANEL);
+          assert(bad.length === 0, `${id} / ${key}: overflow ${bad.join(', ')}`);
+        }
+        await closeIn(p);
+      }
+      assert(t.errors.length === 0, t.errors.join(' | '));
+      if (theme === 'light') await t.context.close().catch(() => {});
+    });
+  }
+
   await check('workflow-editor: no page errors', async () => assert(errors.length === 0, errors.join(' | ')));
   await context.close().catch(() => {});
 }

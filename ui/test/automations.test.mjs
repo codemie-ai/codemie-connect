@@ -1571,7 +1571,8 @@ test('add_step_offers_check_and_outcomes_only_for_mail', () => {
   const ctx = { zone: 'UTC', ai: AI, editor: newEditorState() };
   const schedule = automationEditor(draftFromAutomation(v2(WORKFLOWS.scheduleTime)), ctx);
   assert.deepEqual(shownSteps(schedule), ['when', 'do']);
-  assert.match(schedule, /\+ Add step/);
+  assert.match(schedule, /<span>Add step<\/span>/);
+  assert.doesNotMatch(schedule, /\+ Add step/);
   assert.deepEqual(addable(schedule), ['read', 'briefing']);
   assert.ok(!shownSteps(schedule).includes('track'), 'no Track step on a schedule');
   assert.deepEqual(addable(automationEditor(draftFromAutomation(v2(WORKFLOWS.dm)), ctx)), ['read', 'track']);
@@ -2968,4 +2969,38 @@ test('AC6: saving keeps each outcome’s sendMode exactly; a new outcome takes t
   const ticked = editorDraft(f);
   assert.equal(ticked.outcomes[0].sendMode, 'ask_approval');
   assert.match(sendOf(automationEditor(ticked, editorCtx()), 0), /<option value="ask_approval" selected>Ask me first<\/option>/);
+});
+
+test('AC13: Add step carries one plus, Help me write sits in the label row, own hours drop the "Off" hint', () => {
+  const ctx = { zone: 'UTC', ai: AI, editor: newEditorState() };
+  const html = automationEditor(draftFromAutomation(v2(WORKFLOWS.scheduleTime)), ctx);
+  const add = html.match(/<summary[^>]*>(?:(?!<\/summary>)[^])*Add step[^]*?<\/summary>/)[0];
+  assert.equal((add.match(/ws-icon|\+/g) || []).length, 1, add);
+  assert.match(add, /<span>Add step<\/span>/);
+  const row = html.match(/<span class="ws-auto-label-row">[^]*?<\/span><\/span>|<span class="ws-auto-label-row">(?:(?!<textarea)[^])*/)[0];
+  assert.match(row, /<label[^>]*for="auto-prompt"/);
+  assert.match(row, /Help me write/, 'Help me write in the label row');
+  const hours = draft => automationEditor(draft, trackCtx());
+  const off = hours(draftFromAutomation(v2(WORKFLOWS.dm, { track: TRACK })));
+  assert.match(off, /Off: the workspace hours from Settings apply\./);
+  const on = hours(draftFromAutomation(v2(WORKFLOWS.dm, { track: { ...TRACK, workingHours: { days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00' } } })));
+  assert.doesNotMatch(on, /Off: the workspace hours/);
+});
+
+test('AC14: the light --ws-faint is #6B6B6B', () => {
+  const css = readFileSync(new URL('../workspace/workspace.css', import.meta.url), 'utf8');
+  const light = css.split('--ws-faint:').slice(1).map(x => x.slice(0, 7));
+  assert.ok(light.includes('#6B6B6B'), light.join());
+  assert.ok(!light.includes('#999999'), 'no light #999999 faint left');
+});
+
+test('the rail subtitle of a stage-name problem is one short sentence, a core problem keeps its text', () => {
+  const draft = draftFromAutomation(v2(WORKFLOWS.dm, { track: { ...TRACK, stages: [...TRACK.stages.slice(0, 2), { id: 'x', label: '', kind: 'needs_us' }, { id: 'done', label: '', kind: 'done' }] } }));
+  const problems = draftProblems(draft);
+  const stage = problems.find(p => p.target === 'auto-track-stage-3-label');
+  assert.equal(stage.rail, 'Name stage 4 (Done)');
+  assert.equal(stage.message, 'Give this Done stage a name.');
+  const html = automationEditor(draft, { zone: 'UTC', ai: AI, editor: newEditorState(), error: placeProblems([...problems, { field: 'senders', message: 'The automation refuses this sender.', source: 'core' }], draft, { ai: AI }) });
+  assert.match(railItem(html, 'track'), /<small class="ws-auto-rail-problem">Name stage 3 \(Needs us\)<\/small>/);
+  assert.match(html, /Give this Done stage a name\./, 'the field keeps the long sentence');
 });

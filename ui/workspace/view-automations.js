@@ -2309,7 +2309,7 @@ export function editorFooterStatus(problems, { attempted = false } = {}) {
 /** The inside of a rail option: its number, its title and, with problems, the first one and their count. */
 function railInner(num, title, marks = []) {
   const n = marks.length;
-  return `<span class="ws-auto-rail-num">${num}</span><span class="ws-auto-rail-title">${title}${n ? `<small class="ws-auto-rail-problem">${e(marks[0].message)}</small>` : ''}</span>${n ? `<span class="ws-auto-rail-count" aria-hidden="true">${n}</span><span class="ws-sr">, ${problemCount(n)} to fix</span>` : ''}`;
+  return `<span class="ws-auto-rail-num">${num}</span><span class="ws-auto-rail-title">${title}${n ? `<small class="ws-auto-rail-problem">${e(marks[0].rail ?? marks[0].message)}</small>` : ''}</span>${n ? `<span class="ws-auto-rail-count" aria-hidden="true">${n}</span><span class="ws-sr">, ${problemCount(n)} to fix</span>` : ''}`;
 }
 
 /** A mail or Teams trigger still without senders (the SLA and draft-reply templates start so). */
@@ -2919,7 +2919,7 @@ function trackStepBody(t, editor, error, mail = false, more = (key, inner) => in
     ${switchRow({ name: 'auto-track-critical', id: 'auto-track-critical', checked: t.critical, label: 'Show it as critical', hint: 'Marks its rows in the Inbox. It sends no alert and starts no run.' })}
     ${errorField('Response limit (working minutes)', textInput({ id: 'auto-track-limit', name: 'auto-track-limit', type: 'number', min: 15, max: 2400, step: 1, value: t.limitMins, placeholder: 'No limit', autocomplete: 'off', ...invalid('auto-track-limit', error) }), 'From 15 to 2400. Counts working time only, from the message that made the item need us.', 'auto-track-limit', error)}
     ${shownIf(!mail, switchRow({ name: 'auto-track-mentions', id: 'auto-track-mentions', checked: t.mentionsAtOnce, label: 'Mentions of me count at once', hint: 'A message that mentions you puts the item in Needs us, whatever the filters say.' }) + errorText('auto-track-mentions', error))}
-    ${more('track', `${switchRow({ name: 'auto-track-hours-own', id: 'auto-track-hours-own', checked: !!t.workingHours, action: 'automation-form', label: 'Use its own working hours', hint: 'Off: the workspace hours from Settings apply.' })}
+    ${more('track', `${switchRow({ name: 'auto-track-hours-own', id: 'auto-track-hours-own', checked: !!t.workingHours, action: 'automation-form', label: 'Use its own working hours', hint: t.workingHours ? '' : 'Off: the workspace hours from Settings apply.' })}
     ${shownIf(!!t.workingHours, trackHoursFields(t.workingHours || { days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00' }, error))}`)}
     <p>${button('Stop tracking', { action: 'automation-remove-track', iconName: 'trash', size: 'sm' })}</p>`;
 }
@@ -3139,17 +3139,23 @@ const outcomeField = (label, control, id, editor, hint = '') => `<div class="ws-
  * (and is discarded once its outcome is gone, since nothing then matches it). Copy is fixed by
  * the spec, verbatim.
  */
-function helpBlock(kind, outcomeId, editor) {
+function helpState(kind, outcomeId, editor) {
   const matches = slot => !!slot && slot.fieldId === kind && (slot.outcomeId || '') === (outcomeId || '');
-  const busyThis = editor?.busy?.kind === 'help' && matches(editor.busy);
   const s = editor?.suggestion;
-  const mine = matches(s);
-  const attrs = { 'data-kind': kind, ...(outcomeId ? { 'data-outcome': outcomeId } : {}) };
-  return `<div class="ws-auto-help">
+  return { busyThis: editor?.busy?.kind === 'help' && matches(editor.busy), s, mine: matches(s), attrs: { 'data-kind': kind, ...(outcomeId ? { 'data-outcome': outcomeId } : {}) } };
+}
+/** The "✦ Help me write" button, with its spinner while a Help run is busy. */
+function helpButton(kind, outcomeId, editor) {
+  const { busyThis, attrs } = helpState(kind, outcomeId, editor);
+  return `<span class="ws-auto-help">
       ${button('✦ Help me write', { action: 'automation-help', variant: 'magic', size: 'sm', attrs: { ...attrs, 'aria-busy': busyThis ? 'true' : undefined } })}
       ${busyThis ? spinner('Writing a suggestion') : ''}
-    </div>
-    ${mine && s.text != null ? `<div class="ws-auto-suggestion">
+    </span>`;
+}
+/** The suggestion beside the text with Accept / Keep mine, or the inline failure. */
+function helpSuggestion(kind, outcomeId, editor) {
+  const { s, mine, attrs } = helpState(kind, outcomeId, editor);
+  return `${mine && s.text != null ? `<div class="ws-auto-suggestion">
       <p>${e(s.text)}</p>
       <div class="ws-auto-suggestion-actions">
         ${button('Accept', { action: 'automation-help-accept', variant: 'primary', size: 'sm', attrs })}
@@ -3158,6 +3164,7 @@ function helpBlock(kind, outcomeId, editor) {
     </div>` : ''}
     ${mine && s.error ? `<p class="ws-field-error" role="alert">Couldn't write a suggestion: ${e(s.error)}</p>` : ''}`;
 }
+const helpBlock = (kind, outcomeId, editor) => `<div class="ws-auto-help-block">${helpButton(kind, outcomeId, editor)}</div>${helpSuggestion(kind, outcomeId, editor)}`;
 
 /** One outcome's card: name, "When it applies", reply instruction and the person it @mentions. */
 function outcomeCard(o, i, { editor, error, autoBlock = '', trackOn = false, stages = [], more = (key, inner) => inner }) {
@@ -3355,10 +3362,10 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
   // A tracking flow that runs no Claude needs no instructions (native's `runs_claude`).
   const promptOptional = (!!track && !runsClaude(draft)) || (!!briefing && !briefingChats(draft));
   const instructions = `<div class="ws-field-wrap">
-      <span class="ws-auto-label-row"><label class="ws-field-label" for="auto-prompt">${outcomesMode ? 'Instructions for deciding' : promptOptional ? 'Instructions (optional)' : 'Instructions'}</label><span class="ws-draft-count" data-auto-count>${count.toLocaleString('en-US')} / 4,000</span></span>
+      <span class="ws-auto-label-row"><label class="ws-field-label" for="auto-prompt">${outcomesMode ? 'Instructions for deciding' : promptOptional ? 'Instructions (optional)' : 'Instructions'}</label><span class="ws-auto-label-tools">${helpButton('prompt', '', editor)}<span class="ws-draft-count" data-auto-count>${count.toLocaleString('en-US')} / 4,000</span></span></span>
       ${textArea(draft.prompt, { id: 'auto-prompt', name: 'auto-prompt', rows: 5, maxlength: PROMPT_MAX, placeholder: outcomesMode ? 'What Claude looks for before it picks an outcome.' : 'What should Claude do with what it reads? e.g. List what needs my attention today, most urgent first.', ...invalid('auto-prompt', error) })}
       ${errorText('auto-prompt', error)}
-      ${helpBlock('prompt', '', editor)}
+      ${helpSuggestion('prompt', '', editor)}
     </div>
     ${aiSection(draft, ai, error, inner => more(outcomesMode ? 'decide' : 'do', inner))}`;
 
@@ -3395,7 +3402,7 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
     </div>`;
 
   const addStep = addable.length ? `<details class="ws-menu ws-auto-add-step">
-      <summary class="ws-btn ws-btn-ghost ws-btn-sm">${icon('plus')}<span>+ Add step</span></summary>
+      <summary class="ws-btn ws-btn-ghost ws-btn-sm">${icon('plus')}<span>Add step</span></summary>
       <div class="ws-menu-panel" role="menu">${addable.map(([key, label, hint]) => `<button type="button" class="ws-menu-item ws-auto-add-item" role="menuitem" data-action="automation-add-step" data-step="${key}"><strong>${e(label)}</strong><small>${e(hint)}</small></button>`).join('')}</div>
     </details>` : '';
 

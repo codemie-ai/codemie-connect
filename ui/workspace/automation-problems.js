@@ -77,7 +77,7 @@ function trackProblems(track, add) {
   stages.forEach((s, i) => {
     const len = chars(text(s.label));
     const target = `auto-track-stage-${i}-label`;
-    if (!len) add('track.stages', `Give this ${STAGE_NAMES[s.kind]} stage a name.`, target);
+    if (!len) add('track.stages', `Give this ${STAGE_NAMES[s.kind]} stage a name.`, target, `Name stage ${i + 1} (${STAGE_NAMES[s.kind]})`);
     else if (len > 40) add('track.stages', 'Stage names are up to 40 characters.', target);
   });
   const phrases = (track.closingPhrases || []).map(text);
@@ -116,7 +116,7 @@ function runsClaude(a) {
 export function editorProblems(record, { conversion = [], templateId } = {}) {
   const a = record || {};
   const problems = [...conversion];
-  const add = (field, message, target) => problems.push({ field, ...(target ? { target } : {}), message, source: 'editor' });
+  const add = (field, message, target, rail) => problems.push({ field, ...(target ? { target } : {}), message, ...(rail ? { rail } : {}), source: 'editor' });
   const name = text(a.name);
   if (!name || name.includes('\0')) add('name', 'Give the workflow a name.');
   else if (chars(name) > NAME_MAX) add('name', `Keep the workflow's name to ${NAME_MAX} characters.`);

@@ -37,7 +37,7 @@ test('editorProblems lists every problem, not only the first', () => {
 test('a stage or outcome problem targets its own editor field', () => {
   const stage = recordOf('track.labelBlank');
   const at = stage.track.stages.findIndex(s => !s.label.trim());
-  assert.deepEqual(editorProblems(stage), [{ field: 'track.stages', target: `auto-track-stage-${at}-label`, message: `Give this ${['Needs us', 'Waiting', 'Done'][['needs_us', 'waiting', 'done'].indexOf(stage.track.stages[at].kind)]} stage a name.`, source: 'editor' }]);
+  assert.deepEqual(editorProblems(stage), [{ field: 'track.stages', target: `auto-track-stage-${at}-label`, message: `Give this ${['Needs us', 'Waiting', 'Done'][['needs_us', 'waiting', 'done'].indexOf(stage.track.stages[at].kind)]} stage a name.`, rail: `Name stage ${at + 1} (${['Needs us', 'Waiting', 'Done'][['needs_us', 'waiting', 'done'].indexOf(stage.track.stages[at].kind)]})`, source: 'editor' }]);
   const [task] = editorProblems(recordOf('outcomes.addTaskWithoutTrack'));
   assert.equal(task.target, 'auto-outcome-0-task');
 });

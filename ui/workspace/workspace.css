@@ -79,7 +79,7 @@
   --ws-text:#333333;
   --ws-text-2:#333333;
   --ws-muted:#666666;
-  --ws-faint:#999999;
+  --ws-faint:#6B6B6B;
   --ws-accent:#007AFF;
   --ws-link:#007AFF;
   --ws-focus:#007AFF;
@@ -1711,6 +1711,14 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-auto-more-summary .ws-icon{width:14px;height:14px;transition:transform .15s}
 .ws-auto-more[open]>.ws-auto-more-summary .ws-icon{transform:rotate(90deg)}
 .ws-auto-more-body{display:grid;gap:12px;min-width:0;padding-top:10px}
+/* type and layout: labels, help and titles keep the UI face, text boxes the sans face; stage and section rows stay on one line */
+.ws-auto-panel :is(.ws-input,.ws-textarea,.ws-select){font-family:var(--font-sans)}
+.ws-auto-panel .ws-auto-stage{display:flex;align-items:flex-start;gap:8px}
+.ws-auto-panel .ws-auto-stage>:not(button,input,small,.ws-auto-flow-off){flex:1 1 0;min-width:0}
+.ws-auto-panel .ws-auto-stage>button,.ws-auto-panel .ws-auto-stage>.ws-auto-flow-off{flex:none}
+.ws-auto-panel .ws-auto-stage>button{margin-top:2px}
+.ws-auto-panel .ws-auto-stage .ws-field-label:empty{display:none}
+.ws-auto-panel .ws-auto-label-row .ws-auto-help{flex:none}
 .ws-auto-sending{padding-top:4px}
 .ws-auto-pager{display:flex;justify-content:space-between;gap:12px;padding-top:16px;border-top:1px solid var(--ws-border)}
 .ws-auto-footer{display:flex;align-items:center;gap:10px;padding:10px 16px 10px 20px;border-top:1px solid var(--ws-border);background:var(--ws-card);flex-shrink:0}
@@ -1725,7 +1733,8 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-auto-outcome{display:grid;gap:10px;min-width:0;padding:10px 12px;border:1px solid var(--ws-border);border-radius:8px}
 .ws-auto-outcome-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px}
 .ws-auto-outcomes-foot{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px 14px}
-.ws-auto-help{display:flex;align-items:center;gap:8px;margin-top:-2px}
+.ws-auto-help{display:flex;align-items:center;gap:8px}
+.ws-auto-help-block{margin-top:-2px}
 .ws-auto-suggestion{display:grid;gap:8px;margin-top:6px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--ws-accent) 35%,var(--ws-border));border-radius:8px;background:color-mix(in srgb,var(--ws-accent) 8%,var(--ws-card-2))}
 .ws-auto-suggestion p{margin:0;font-size:13px;line-height:19px;color:var(--ws-text)}
 .ws-auto-suggestion-actions{display:flex;gap:8px}
@@ -1755,6 +1764,7 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-check:has(input:disabled){cursor:default}
 .ws-check input:disabled+.ws-check-box{opacity:.55}
 .ws-auto-label-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.ws-auto-label-tools{display:inline-flex;align-items:center;gap:12px}
 .ws-field-wrap{display:grid;min-width:0}
 .ws-field-error{margin:6px 0 0;font-size:12px;line-height:16px;color:var(--ws-red)}
 :is(.ws-input,.ws-textarea)[aria-invalid=true]{border-color:var(--ws-red)}
