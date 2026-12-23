@@ -54,11 +54,26 @@ fn parts(r: &Seen) -> Vec<(String, Vec<u8>)> {
     }
 }
 
-/// Takes every file but those in `bad`, which it names as the real one does.
+/// A name on the wire without the id in front of it, which makes it nobody else's.
+fn bare(wire: &str) -> &str {
+    let (id, name) = wire.split_once('_').expect("an id first");
+    assert_eq!(id.len(), 36, "{wire}");
+    uuid::Uuid::parse_str(id).expect("an id first");
+    name
+}
+
+/// Takes every file but those in `bad`, which it names as the real one does; `#2`: the second one
+/// of that name.
 fn taking(r: &Seen, bad: &[&str]) -> Answer {
     let (mut files, mut failed) = (Vec::new(), Vec::new());
+    let mut met: Vec<String> = Vec::new();
     for (name, _) in parts(r) {
-        match bad.contains(&name.as_str()) {
+        met.push(bare(&name).into());
+        let nth = match met.iter().filter(|m| **m == *bare(&name)).count() {
+            1 => String::new(),
+            n => format!("#{n}"),
+        };
+        match bad.contains(&format!("{}{nth}", bare(&name)).as_str()) {
             true => failed.push(json!({"filename": name, "error": MARK})),
             false => files.push(json!({"file_url": token("text/plain", &name), "more": MARK})),
         }
@@ -88,6 +103,12 @@ fn write(env: &Env, name: &str, bytes: impl AsRef<[u8]>) -> PathBuf {
 fn pick(env: &Env, files: &[PathBuf]) {
     env.picker
         .next_files(&files.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+}
+
+/// The plugin `codemie`, with whoever is signed in.
+fn owner(env: &Env) -> Owner {
+    let who = super::super::caller(&env.services, "codemie").unwrap();
+    Owner::now(&env.services, &who).unwrap()
 }
 
 /// The names in a folder.
@@ -134,11 +155,12 @@ async fn an_upload_streams_the_file_with_its_name_quoted() {
     let sent = parts(posts[0]);
     assert_eq!(sent.len(), files.len());
     for ((_, wire, bytes), (name, body)) in files.iter().zip(&sent) {
-        assert_eq!(name, wire);
+        assert_eq!(bare(name), *wire);
         assert!(body == bytes, "{name:?} arrived changed");
     }
     assert_eq!(answer["failed"], json!([]));
-    for ((name, wire, bytes), file) in files.iter().zip(answer["files"].as_array().unwrap()) {
+    let given = answer["files"].as_array().unwrap();
+    for (((name, _, bytes), (wire, _)), file) in files.iter().zip(&sent).zip(given) {
         assert_eq!(
             *file,
             json!({"file": token("text/plain", wire), "name": name, "type": "text/plain",
@@ -152,9 +174,9 @@ async fn an_upload_streams_the_file_with_its_name_quoted() {
 /// No piece of a file is longer than what is read at once.
 #[tokio::test]
 async fn an_upload_is_read_piece_by_piece() {
-    let env = Env::new();
+    let env = signed_in(&uploads(&[]).await, "mira");
     let file = write(&env, "long.bin", vec![7u8; 1_000_000]);
-    let (upload, failed) = Upload::of_disk(vec![file.clone()]).await;
+    let (upload, failed) = Upload::of_disk(vec![file.clone()], owner(&env)).await;
     assert!(failed.is_empty());
     let mut going = upload.going();
     let mut total = 0;
@@ -209,7 +231,7 @@ async fn twenty_files_and_a_hundred_megabytes() {
     };
     let most = 100 * 1024 * 1024;
     let (just, over) = (sized("just.bin", most), sized("over.bin", most + 1));
-    let (upload, failed) = Upload::of_disk(vec![just, over.clone()]).await;
+    let (upload, failed) = Upload::of_disk(vec![just, over.clone()], owner(&env)).await;
     assert!(upload.length() > most && upload.length() < most + 1000);
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].0, "over.bin");
@@ -243,7 +265,7 @@ async fn twenty_files_and_a_hundred_megabytes() {
 #[tokio::test]
 async fn a_failed_file_is_named() {
     // Two files with one name: the server hears two, so that it can say which one it means.
-    let server = uploads(&["b.txt", "notes (2).md"]).await;
+    let server = uploads(&["b.txt", "notes.md#2"]).await;
     let env = signed_in(&server, "mira");
     std::fs::create_dir_all(env.dir.path().join("other")).unwrap();
     let twin = env.dir.path().join("other/notes.md");
@@ -272,7 +294,8 @@ async fn a_failed_file_is_named() {
             ("c.txt".into(), json!(5)),
         ]
     );
-    assert_eq!(answer["files"][2]["file"], token("text/plain", "c.txt"));
+    let last = history::file(answer["files"][2]["file"].as_str().unwrap());
+    assert_eq!(last["name"], "c.txt");
     let mut failed: Vec<String> = brief(&answer["failed"], "message")
         .into_iter()
         .map(|(name, message)| {
@@ -293,6 +316,156 @@ async fn a_failed_file_is_named() {
     env.services.codemie.save(account(&odd, "mira")).unwrap();
     pick(&env, &files[..1]);
     assert_eq!(refused(&env, "files.pick", json!({})).await, "server");
+}
+
+/// The server keeps one file per user and name, so each one has a name of its own there.
+#[tokio::test]
+async fn files_with_one_name_stay_two() {
+    let server = uploads(&[]).await;
+    let env = signed_in(&server, "mira");
+    let paste = async |name: &str| {
+        let args = json!({"name": name, "type": "image/png", "data": "eA=="});
+        let answer = call(&env, "files.paste", args).await.unwrap();
+        answer["files"][0].clone()
+    };
+    let (one, two) = (paste("image.png").await, paste("image.png").await);
+    assert_ne!(one["file"], two["file"]);
+    std::fs::create_dir_all(env.dir.path().join("other")).unwrap();
+    let twin = env.dir.path().join("other/image.png");
+    std::fs::write(&twin, "twin").unwrap();
+    pick(&env, &[write(&env, "image.png", "1"), twin]);
+    let picked = call(&env, "files.pick", json!({})).await.unwrap();
+    let files = picked["files"].as_array().unwrap();
+    assert_ne!(files[0]["file"], files[1]["file"]);
+    // The user sees the name they know, also in a chat that is opened again.
+    for file in [&one, &two, &files[0], &files[1]] {
+        assert_eq!(file["name"], "image.png");
+        let again = history::file(file["file"].as_str().unwrap());
+        assert_eq!(again["name"], "image.png");
+    }
+    // A disk takes names of 255 bytes. Its ending stays, since the server goes by that.
+    let wire = |file: &Value| {
+        let token = file["file"].as_str().unwrap();
+        let whole = base64::engine::general_purpose::STANDARD.decode(token);
+        let whole = String::from_utf8(whole.unwrap()).unwrap();
+        whole.rsplit_once('~').unwrap().1.to_string()
+    };
+    for name in [
+        "ü".repeat(400) + ".markdown",
+        "\"".repeat(200) + ".md",
+        "a".repeat(300),
+    ] {
+        let file = paste(&name).await;
+        assert_eq!(file["name"], name);
+        let wire = wire(&file);
+        assert!(wire.len() < 255 && wire.len() > 240, "{}", wire.len());
+        let ending = name.rfind('.').map_or("", |dot| &name[dot..]);
+        assert!(bare(&wire).ends_with(ending), "{wire}");
+    }
+    // Nor does a name lead to another file of the user.
+    assert_eq!(bare(&wire(&paste("a/../../x.md").await)), "a_.._.._x.md");
+}
+
+/// One file nobody may read doesn't hold up the others.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_cannot_be_read_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = uploads(&[]).await;
+    let env = signed_in(&server, "mira");
+    let shut = write(&env, "shut.md", "x");
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    pick(
+        &env,
+        &[write(&env, "a.md", "1"), shut, write(&env, "b.md", "2")],
+    );
+    let answer = call(&env, "files.pick", json!({})).await.unwrap();
+    let names = |list: &Value| -> Vec<String> {
+        let all = list.as_array().unwrap().iter();
+        all.map(|f| f["name"].as_str().unwrap().into()).collect()
+    };
+    assert_eq!(names(&answer["files"]), ["a.md", "b.md"]);
+    assert_eq!(names(&answer["failed"]), ["shut.md"]);
+
+    // One that breaks while it goes ends the upload, and the words name it.
+    let long = write(&env, "tides\u{202e}.csv", vec![b'x'; 200_000]);
+    pick(&env, &[write(&env, "a.md", "1"), long.clone()]);
+    let c = &env.services.codemie;
+    let places = c.desk.moving.acquire_many(PLACES as u32).await.unwrap();
+    let services = env.services.clone();
+    let picking = tokio::spawn(async move {
+        super::super::request(&services, "codemie", "files.pick", json!({}), true).await
+    });
+    while lock(&env.picker.1).len() > 0 || c.desk.dialog.available_permits() == 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    std::fs::write(&long, "short").unwrap();
+    drop(places);
+    let f = picking.await.unwrap().unwrap_err();
+    assert_eq!(f.code, "bad");
+    assert!(f.message.contains("tides\\u{202e}.csv"), "{}", f.message);
+}
+
+/// A server that takes nothing any more is given up on after a minute, and one that takes a piece
+/// now and then isn't.
+#[tokio::test]
+async fn an_upload_ends_when_nothing_goes() {
+    let env = signed_in(&uploads(&[]).await, "mira");
+    let upload = Upload::of(
+        vec![("a.md".into(), Source::Memory(vec![1; 10]))],
+        owner(&env),
+    );
+    tokio::time::pause();
+    let began = Instant::now();
+    let mut going = upload.going();
+    let moving = async {
+        for _ in 0..3 {
+            tokio::time::sleep(NEXT - Duration::from_secs(1)).await;
+            going.next().await.unwrap().unwrap();
+        }
+        std::future::pending::<()>().await
+    };
+    tokio::select! { _ = moving => {}, _ = upload.stalls() => {} }
+    let took = began.elapsed().as_secs();
+    let all = 3 * (NEXT.as_secs() - 1);
+    // All of it went: now the server puts it away, which may take longer.
+    assert!(
+        (all + MAKING.as_secs()..all + MAKING.as_secs() + 2).contains(&took),
+        "{took}"
+    );
+    let upload = Upload::of(
+        vec![("a.md".into(), Source::Memory(vec![1; 10]))],
+        owner(&env),
+    );
+    let began = Instant::now();
+    upload.stalls().await;
+    assert_eq!(began.elapsed().as_secs(), NEXT.as_secs());
+}
+
+/// What is left of an upload doesn't go when the user signs out or the plugin is unloaded.
+#[tokio::test]
+async fn an_upload_ends_with_its_account_and_its_plugin() {
+    for unload in [false, true] {
+        let server = uploads(&[]).await;
+        let env = signed_in(&server, "mira");
+        let s = &env.services;
+        let file = write(&env, "long.bin", vec![7u8; 1_000_000]);
+        let (upload, _) = Upload::of_disk(vec![file], owner(&env)).await;
+        let mut going = upload.going();
+        for _ in 0..3 {
+            assert!(going.next().await.unwrap().is_some());
+        }
+        match unload {
+            true => s.codemie.forget("codemie"),
+            false => s.codemie.sign_out().unwrap(),
+        }
+        assert!(going.next().await.is_err());
+        assert!(
+            lock(&upload.broken).is_none(),
+            "that isn't the file's fault"
+        );
+    }
 }
 
 #[tokio::test]
@@ -458,6 +631,7 @@ async fn a_saved_name_has_no_path() {
         ("nul.txt", "_nul.txt"),
         ("COM1", "_COM1"),
         ("report. . ", "report"),
+        ("7d0a8f6e-1c2b-4d3e-8f90-a1b2c3d4e5f6_notes.md", "notes.md"),
         ("Звіт.pdf", "Звіт.pdf"),
     ] {
         env.picker.next_save(&folder);

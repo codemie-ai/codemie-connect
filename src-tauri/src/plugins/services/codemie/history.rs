@@ -705,7 +705,7 @@ fn read_token(token: &str) -> Option<(String, String)> {
     };
     let (kind, _owner, name) = (part()?, part()?, part()?);
     let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    // The server puts an id in front of a name that isn't free.
+    // Connect and CodeMie's own window put an id in front, so that no file takes another's place.
     let bare = name.split_once('_').filter(|(id, _)| is_uuid(id));
     Some((kind.into(), bare.map_or(name, |(_, name)| name).into()))
 }

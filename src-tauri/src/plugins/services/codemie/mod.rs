@@ -248,6 +248,7 @@ struct Ends {
 }
 
 /// Who makes a call: the plugin, and the counts of `Ends` when it began.
+#[derive(Clone)]
 struct Caller {
     p: Arc<Granted>,
     windows: u64,
@@ -290,6 +291,12 @@ impl Codemie {
         self.forget_plugin(id);
         self.close(|a| a.plugin == id);
         self.sign_out_unused();
+    }
+
+    /// Whether the plugin was unloaded since it made this call.
+    fn has_unloaded(&self, who: &Caller) -> bool {
+        let unloads = lock(&self.ends).unloads.get(&who.p.id).copied();
+        unloads.unwrap_or(0) != who.unloads
     }
 
     /// Connect's window was loaded (again): nobody sees the dialog of before any more.
@@ -633,13 +640,10 @@ fn allowed(s: &Services, id: &str, part: Option<&str>) -> Result<Arc<Granted>, F
 /// The reply, unless the plugin was unloaded while it was made (turned off, updated, given other
 /// grants), or it is a dialog for a window that was loaded again. Such a dialog is closed.
 fn current(s: &Services, who: &Caller, reply: Result<Reply, Fail>) -> Result<Reply, Fail> {
-    let (windows, unloads) = {
-        let ends = lock(&s.codemie.ends);
-        let unloads = ends.unloads.get(&who.p.id).copied().unwrap_or(0);
-        (ends.windows, unloads)
-    };
+    let windows = lock(&s.codemie.ends).windows;
     let asks = matches!(reply, Ok(Reply::Confirm { .. }));
-    if unloads == who.unloads && !(asks && windows != who.windows) {
+    let is_unseen = asks && windows != who.windows;
+    if !(is_unseen || s.codemie.has_unloaded(who)) {
         return reply;
     }
     if let Ok(reply) = &reply {

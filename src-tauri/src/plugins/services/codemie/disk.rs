@@ -34,6 +34,38 @@ pub(super) fn is_reserved(name: &str) -> bool {
         || is_port("LPT")
 }
 
+/// A name that has at most `most` bytes, in two parts: what is before its ending, cut when it has to
+/// be, and the ending, which tells what a file is.
+pub(super) fn shorter(name: &str, most: usize) -> (String, String) {
+    let ending = name.rfind('.').map_or("", |dot| &name[dot..]);
+    let ending = if ending.len() > 20 { "" } else { ending };
+    let stem = &name[..name.len() - ending.len()];
+    let mut end = stem.len().min(most - ending.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    (stem[..end].into(), ending.into())
+}
+
+/// Somebody else's words inside a sentence of Connect's: on one line, not too long, and with what
+/// isn't seen written out.
+pub(super) fn told(words: &str) -> String {
+    /// The most characters of them.
+    const MOST: usize = 120;
+    let mut told = String::new();
+    for (n, c) in words.chars().enumerate() {
+        match c {
+            _ if n == MOST => {
+                told.push('…');
+                break;
+            }
+            c if is_unseen(c) => told.extend(c.escape_unicode()),
+            c => told.push(c),
+        }
+    }
+    told
+}
+
 /// What a file is offered as: the last part of its name, with nothing in it that leads elsewhere,
 /// hides the file or its ending, or that a system can't store.
 pub(super) fn clean_name(name: &str) -> String {
@@ -47,16 +79,11 @@ pub(super) fn clean_name(name: &str) -> String {
         text.trim_end_matches(|c: char| c == '.' || c.is_whitespace())
             .into()
     };
-    let mut name = bare(&seen);
-    if name.len() > NAME {
-        let ending = name.rfind('.').map_or("", |dot| &name[dot..]);
-        let ending = if ending.len() > 20 { "" } else { ending }.to_string();
-        let mut end = NAME - ending.len();
-        while !name.is_char_boundary(end) {
-            end -= 1;
-        }
-        name = format!("{}{ending}", bare(&name[..end]));
-    }
+    let (stem, ending) = shorter(&bare(&seen), NAME);
+    let name = match ending.is_empty() {
+        true => bare(&stem),
+        false => format!("{}{ending}", bare(&stem)),
+    };
     match name.as_str() {
         "" => "File".into(),
         _ if is_reserved(&name) => format!("_{name}"),
