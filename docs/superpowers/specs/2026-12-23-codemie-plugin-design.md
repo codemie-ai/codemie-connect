@@ -221,12 +221,17 @@ Where it goes:
 
 ## The plugin
 
-`plugins/codemie/`: `plugin.json`, `main.js` (Today widget, notices), `client.js` (entry) and `ui/*.js` modules, `README.md`, `agent/CLAUDE.md`. Activities: Chat, Assistants, Skills, Analytics. It follows the approved clickable prototype: rail, thread, composer, the panel for one chat, folded tool steps with an Activity level (Hidden, Summary, Full), cards, details, the three analytics tabs.
+`plugins/codemie/`: `plugin.json`, `main.js` (Today widget, notices), `client.js` (entry) and `ui/*.js` modules, `README.md`, `agent/CLAUDE.md`. Activities: Chat, Assistants, Skills, Analytics. It follows the approved clickable prototype: list of chats, thread, message box, the panel for one chat, folded tool steps with an Activity level (Hidden, Summary, Full), cards, details, the three analytics tabs.
 
 - `connect.min` is 3.2.0. `"uses": {"codemie": {"chat": true, "files": true, "skills": true, "analytics": true}, "echo": {"read": ["calls"]}}`; notices and widgets need no grant. No `network`, no `folders`, no `claude`.
 - A meeting's text comes from the host half, `ctx.echo.read('source', 'call:<folder>')`. Connect gave that text only with the wider `source` grant (mail and chats too), though the sheet's line for `calls` says “minutes and transcripts”. Connect now lets `calls` read `call:` sources, and nothing else.
 - Everything from CodeMie is escaped before it is drawn. Markdown is parsed to a fixed set of elements; links open through Connect's link dialog; HTML in an answer is text.
 - While an answer arrives only its article is redrawn, at most once per frame. Finished answers are parsed once. Older turns load on request.
+- The list of chats has sections: Not sent, Pinned, Recent assistants (3), Recent chats (30, then 50 more at a time) and Folders, which scroll by themselves. All pages of `chat.list`, at most 50, are read one after the other while the page is on screen: the first again after 20 s at the earliest, all of them every 30 minutes.
+- A message stands in the thread as soon as it is sent, with the answer's place below it. Until CodeMie has it, it is only drawn over the chat and is none of its turns, so no reading can double it or take it away. One that isn't taken goes back into the message box, before what was typed meanwhile.
+- Icons of assistants are asked for when they are on screen, four at once, and kept as a PNG of 104 × 104. A rule of a style sheet puts them on, without drawing the page. Without one the initials stay.
+- A closed Mermaid block of a finished answer is shown as the picture from `files.diagram`, on white, with its code one click away. It is asked for once per code and only when it is on screen, since CodeMie keeps a file for each.
+- Analytics, Insights: the budgets are one panel, the user's own first, then the projects in one line that opens to a table, by itself when a project is at 80 % of a limit or more. A shared limit is measured on everybody's spending; “You” is the user's part. Spending that is known only in part has a mark, explained once, and no warning comes from what isn't known.
 - Settings: the assistant for a new chat, how much of the tool steps to show, tell me when an answer is ready or waits, tell me at 80 % of a budget.
 - Meetings: “Ask CodeMie” in a meeting's ⋯ menu opens a new chat with the notes as a file. Today: a widget with the last chats and the budget. ⌘K: New CodeMie chat, Assistants, Skills, Analytics.
 - Links to CodeMie's own pages are made from `origin`: `/assistants/<id>`, `/assistants/<id>/edit`, `/assistants/new`, `/skills/<id>`, `/skills/<id>/edit`, `/skills/new`, `/chats/<id>`, `/analytics`. They open through Connect's link dialog.
