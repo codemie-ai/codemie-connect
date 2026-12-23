@@ -14,6 +14,8 @@ mod later;
 mod pages;
 mod spots;
 mod states;
+#[cfg(unix)]
+mod swaps;
 mod what;
 
 /// What the server has.

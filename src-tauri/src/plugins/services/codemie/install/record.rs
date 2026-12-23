@@ -7,8 +7,9 @@
 //! one of Connect's stays in the file, and nothing it says is done.
 use super::change::{Next, Own};
 use super::disk::{is_reserved, told};
+use super::held::Held;
 use super::package::{is_safe, Kind, Package, MAIN};
-use super::place::{others, prints, words_of, Agent, Found, Scope, Spot, Way};
+use super::place::{others, prints, words_of, Agent, Found, Place, Scope, Spot, Way};
 use super::*;
 use crate::plugins::services::hidden::skill_name;
 use crate::plugins::services::settings::write_private;
@@ -80,6 +81,10 @@ pub(super) struct Shelf {
     odd: Vec<Value>,
     #[cfg(test)]
     pub steps: Steps,
+    /// A test with thousands of changes keeps the list to itself: to write it takes longer than all
+    /// the rest.
+    #[cfg(test)]
+    pub is_unsaved: bool,
 }
 
 /// Told after each step of a change; `false` lets it fail. A test sees there what Connect finds
@@ -135,6 +140,8 @@ impl Shelf {
             odd,
             #[cfg(test)]
             steps: None,
+            #[cfg(test)]
+            is_unsaved: false,
         })
     }
 
@@ -153,6 +160,10 @@ impl Shelf {
     }
 
     pub(super) fn save(&self) -> Result<(), Fail> {
+        #[cfg(test)]
+        if self.is_unsaved {
+            return Ok(());
+        }
         let items = self.items.iter().map(serde_json::to_value);
         let items: Result<Vec<_>, _> = items.chain(self.odd.iter().cloned().map(Ok)).collect();
         let list = List {
@@ -264,11 +275,18 @@ impl Record {
         Spot::all(&self.ways, self.scope, base, &self.name)
     }
 
-    /// Its folders that are there, each a real one.
+    /// Its folders that are there, each a real one, by their paths.
+    pub(super) fn folders(&self, home: &Path) -> Vec<(PathBuf, Held)> {
+        let folder = |spot: Spot| {
+            let at = spot.folder();
+            Some((at, Place::open(spot).ok()?.folder().ok()??))
+        };
+        self.spots(home).into_iter().filter_map(folder).collect()
+    }
+
     pub(super) fn there(&self, home: &Path) -> Vec<PathBuf> {
-        let spots = self.spots(home).into_iter();
-        let there = spots.filter(|spot| spot.found() == Found::Folder);
-        there.map(|spot| spot.folder()).collect()
+        let there = self.folders(home).into_iter();
+        there.map(|(at, _)| at).collect()
     }
 
     /// The same, or a failure when Connect may not look into one of them: that one isn't gone.
@@ -290,7 +308,7 @@ impl Record {
 
     /// What stands in its folders now, seen from the files of a new copy when there is one.
     pub(super) fn stand(&self, home: &Path, new: Option<&BTreeMap<String, String>>) -> Stand {
-        let there = self.there(home);
+        let there = self.folders(home);
         let mut stand = Stand {
             whole: there.len() == self.spots(home).len(),
             files: BTreeMap::new(),
@@ -298,7 +316,7 @@ impl Record {
             gone: BTreeSet::new(),
             aside: BTreeSet::new(),
         };
-        for folder in there {
+        for (at, folder) in there {
             let now = prints(&folder, self.files.keys());
             let gone = self.files.keys().filter(|path| !now.contains_key(*path));
             stand.gone.extend(gone.cloned());
@@ -315,7 +333,7 @@ impl Record {
                     stand.edited.extend(own.edited);
                 }
             }
-            stand.files.insert(folder, now);
+            stand.files.insert(at, now);
         }
         stand
     }
@@ -359,12 +377,13 @@ impl Record {
     pub(super) fn leaving(&self, home: &Path, plugin: &str) -> Result<(Value, Stand), Fail> {
         /// The most of the user's own things that are named.
         const NAMED: usize = 50;
-        let there = self.reach(home)?;
+        self.reach(home)?;
+        let there = self.folders(home);
         let stand = self.stand(home, None);
         let known: BTreeSet<&str> = self.files.keys().map(String::as_str).collect();
         let theirs = there
             .iter()
-            .flat_map(|folder| others(folder, &self.files, &known));
+            .flat_map(|(_, folder)| others(folder, &self.files, &known));
         let mut theirs: BTreeSet<String> = theirs.map(|path| words_of(&path)).collect();
         // A folder of a change that Connect knows nothing of: somebody's words can be in it.
         theirs.extend(self.spots(home).iter().flat_map(Spot::left_behind));

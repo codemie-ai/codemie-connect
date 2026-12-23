@@ -1,7 +1,7 @@
 //! Files by somebody else on this computer: what they may be called, that none is written over
 //! another or through a link, and the mark every one gets that it came from the internet.
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 /// The longest name Connect offers for a file, in bytes.
@@ -113,14 +113,6 @@ pub(super) fn create(at: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(at)
 }
 
-/// Writes a file by somebody else where none is yet.
-pub(super) fn write_new(at: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = create(at)?;
-    file.write_all(bytes)?;
-    drop(file);
-    mark(at)
-}
-
 /// Puts what is in `from` into the file at `to`, which can be there already, as one by somebody else.
 /// Never through a link: what that leads to isn't what the user chose.
 pub(super) fn write_into(from: &Path, to: &Path) -> io::Result<()> {
@@ -156,7 +148,12 @@ pub(super) fn write_into(from: &Path, to: &Path) -> io::Result<()> {
 /// Marks a file as one from the internet, so that the system asks before it runs it. On a disk that
 /// keeps no such marks (some memory sticks and network folders) the file goes without.
 pub(super) fn mark(at: &Path) -> io::Result<()> {
-    match put_mark(at) {
+    or_unmarked(put_mark(at))
+}
+
+/// What came of a mark, when a disk that keeps none is no failure.
+pub(super) fn or_unmarked(done: io::Result<()>) -> io::Result<()> {
+    match done {
         Err(e) if is_unsupported(&e) => {
             log::info!("[codemie] this disk can't hold the mark of a download");
             Ok(())
@@ -166,19 +163,27 @@ pub(super) fn mark(at: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+pub(super) const QUARANTINE: &std::ffi::CStr = c"com.apple.quarantine";
+
+/// Flags (a download, made by an app that marks its files), when, by whom, and an id.
+#[cfg(target_os = "macos")]
+pub(super) fn quarantine() -> String {
+    let now = chrono::Utc::now().timestamp();
+    let id = uuid::Uuid::new_v4().to_string().to_uppercase();
+    format!("0081;{now:08x};CodeMie Connect;{id}")
+}
+
+#[cfg(target_os = "macos")]
 fn put_mark(at: &Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(at.as_os_str().as_bytes())?;
-    let name = c"com.apple.quarantine";
-    // Flags (a download, made by an app that marks its files), when, by whom, and an id.
-    let now = chrono::Utc::now().timestamp();
-    let id = uuid::Uuid::new_v4().to_string().to_uppercase();
-    let value = format!("0081;{now:08x};CodeMie Connect;{id}");
+    let value = quarantine();
     // SAFETY: both strings end with a zero and live until the call is over, and `value` is as long
     // as the call is told.
     let done = unsafe {
         let (from, options) = (value.as_ptr().cast(), libc::XATTR_NOFOLLOW);
-        libc::setxattr(path.as_ptr(), name.as_ptr(), from, value.len(), 0, options)
+        let name = QUARANTINE.as_ptr();
+        libc::setxattr(path.as_ptr(), name, from, value.len(), 0, options)
     };
     match done {
         0 => Ok(()),
@@ -337,16 +342,8 @@ mod tests {
         assert!(is_folder(&real));
         assert!(!is_folder(&way));
         let file = real.join("a.txt");
-        write_new(&file, b"x").unwrap();
+        std::fs::write(&file, b"x").unwrap();
+        mark(&file).unwrap();
         assert!(super::super::testing::is_marked(&file));
-    }
-
-    #[test]
-    fn a_file_is_never_written_over() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("a.md");
-        write_new(&file, b"first").unwrap();
-        assert!(write_new(&file, b"second").is_err());
-        assert_eq!(std::fs::read(&file).unwrap(), b"first");
     }
 }

@@ -149,6 +149,7 @@ dependencies = [
  "ringbuf",
  "rquickjs",
  "rusqlite",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

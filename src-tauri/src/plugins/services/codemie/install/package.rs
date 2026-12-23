@@ -324,6 +324,17 @@ impl Package {
         }
     }
 
+    /// The same with these files.
+    #[cfg(all(test, unix))]
+    pub(super) fn with(mut self, files: &[(&str, &str)]) -> Package {
+        let files = files.iter().map(|(path, text)| File {
+            path: path.to_string(),
+            bytes: text.as_bytes().to_vec(),
+        });
+        self.files.extend(files);
+        self
+    }
+
     /// Whether `SKILL.md` is one an agent may load, under any name it can get.
     pub(super) fn check(&self) -> Result<(), Fail> {
         let main = self.main(&"a".repeat(64));

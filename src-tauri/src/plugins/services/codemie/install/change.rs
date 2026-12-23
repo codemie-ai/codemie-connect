@@ -7,15 +7,16 @@
 //! at the list (`settle`) finishes the change or takes it back, just as after a failure.
 //!
 //! Nothing is deleted but what Connect wrote and what stands in the skill's folder as well, and that
-//! is compared right before.
-use super::disk::{is_folder, mark, told, write_new};
+//! is compared right before. All of it happens in the folders that were opened when the change began
+//! (`held`).
+use super::disk::told;
+use super::held::{Held, Id, Thing, What};
 use super::package::{folded, Package, MAIN};
-use super::place::{is_note, others, plain, print, prints, words_of, Beside, Found};
+use super::place::{clear, holds, is_note, others, plain, print, prints, words_of};
+use super::place::{Beside, Place};
 use super::*;
 use crate::plugins::services::hidden::skill_md_problem;
-use crate::plugins::tree::open_plain;
 use std::cell::OnceCell;
-use std::fs;
 use std::io::{self, ErrorKind};
 
 /// How far a change is.
@@ -71,34 +72,46 @@ pub(super) fn written(shelf: &mut Shelf, at: usize, package: &Package) -> Result
         return Err(Fail::of("server"));
     };
     let (id, spots) = (next.id.as_str(), record.spots(&shelf.home));
+    let mut places: Vec<Place> = Vec::new();
     let files = package.files(&record.name);
     shelf.save().map_err(|f| {
         let why = format!("{}. Nothing was changed", f.message);
         Fail::new(f.code, why)
     })?;
-    let mut change = || {
+    let change = || {
         shelf.did()?;
-        for spot in &spots {
-            write(spot, id, &files)?;
+        let mut fresh = Vec::new();
+        for spot in spots {
+            places.push(Place::made(spot)?);
+            let place = &places[places.len() - 1];
+            let new = write(place, id, &files)?;
             shelf.did()?;
-            bring(spot, id, &record.files, &next.files)?;
+            bring(place, &new, &record.files, &next.files)?;
             shelf.did()?;
+            fresh.push(new);
         }
         shelf.reach(at, Stage::Ready)?;
         shelf.did()?;
-        for spot in &spots {
-            leave(spot, id, !record.files.is_empty())?;
+        for (place, new) in places.iter().zip(&fresh) {
+            if let Some(folder) = place.folder()? {
+                // One may be there, Connect's own.
+                if record.files.is_empty() {
+                    return Err(taken());
+                }
+                let left = place.leaves(&folder, Beside::Old, id);
+                left.map_err(|e| unwritten(&e))?;
+            }
             shelf.did()?;
-            let (new, folder) = (spot.beside(Beside::New, id), spot.folder());
-            fs::rename(new, folder).map_err(|e| unwritten(&e))?;
+            let took = place.takes(new, Beside::New, id);
+            took.map_err(|e| unwritten(&e))?;
             shelf.did()?;
         }
         Ok(())
     };
     let changed = change();
     match changed {
-        Ok(()) => shelf.adopt(at),
-        Err(_) => shelf.undo(at),
+        Ok(()) => shelf.adopt(at, &places),
+        Err(_) => shelf.undo(at, &places),
     }
     changed
 }
@@ -119,21 +132,26 @@ impl Shelf {
             };
             let (id, stage) = (next.id.clone(), next.stage);
             let spots = self.items[at].spots(&self.home);
-            let is_there = |spot: &Spot, which| is_folder(&spot.beside(which, &id));
-            let is_waiting = spots.iter().any(|spot| is_there(spot, Beside::New));
-            let is_in = spots.iter().any(|spot| spot.found() == Found::Folder);
-            let has_old = spots.iter().any(|spot| is_there(spot, Beside::Old));
+            let all = spots.len();
+            let places = spots.into_iter().filter_map(|spot| Place::open(spot).ok());
+            let places: Vec<Place> = places.collect();
+            let is_waiting = places.iter().any(|place| place.has(Beside::New, &id));
+            let is_in = places
+                .iter()
+                .any(|place| matches!(place.folder(), Ok(Some(_))));
+            let has_old = places.iter().any(|place| place.has(Beside::Old, &id));
             match stage {
                 // A disk that isn't there now, for one: what is on it can't be told.
                 Stage::Ready if !is_waiting && !is_in && !has_old => {}
-                Stage::Ready if !is_waiting && is_in => self.adopt(at),
-                _ => self.undo(at),
+                Stage::Ready if !is_waiting && is_in => self.adopt(at, &places),
+                Stage::Ready if places.len() < all => unmoved(),
+                _ => self.undo(at, &places),
             }
         }
     }
 
     /// All places are taken: the list says so, and what is left of the old copies goes.
-    fn adopt(&mut self, at: usize) {
+    fn adopt(&mut self, at: usize, places: &[Place]) {
         let record = &mut self.items[at];
         let Some(next) = record.next.take() else {
             return;
@@ -143,13 +161,12 @@ impl Shelf {
         let record = record.clone();
         let written = before.values().chain(record.files.values());
         let written: HashSet<&str> = written.map(String::as_str).collect();
-        let spots = record.spots(&self.home);
-        for spot in &spots {
-            sweep(self, spot, Beside::Old, &next.id, &written);
+        for place in places {
+            sweep(self, place, Beside::Old, &next.id, &written);
             let _ = self.did();
         }
         // Those whose folders were gone have lost their place to this one.
-        let home = self.home.clone();
+        let (home, spots) = (self.home.clone(), record.spots(&self.home));
         self.items.retain(|r| {
             r.key == record.key || !spots.iter().any(|spot| r.owns(&spot.real(), &home))
         });
@@ -159,14 +176,12 @@ impl Shelf {
     }
 
     /// Takes a change back. What fails is tried again by the next look.
-    fn undo(&mut self, at: usize) {
+    fn undo(&mut self, at: usize, places: &[Place]) {
         let record = self.items[at].clone();
         let Some(next) = record.next else { return };
-        let spots = self.items[at].spots(&self.home);
         if next.stage == Stage::Ready {
-            if !spots.iter().all(|spot| back(spot, &next)) {
-                log::warn!("[codemie] a skill's old folder couldn't be put back");
-                return;
+            if !places.iter().all(|place| back(place, &next)) {
+                return unmoved();
             }
             let _ = self.did();
             if self.reach(at, Stage::Back).is_err() {
@@ -176,15 +191,17 @@ impl Shelf {
         }
         let written = record.files.values().chain(next.files.values());
         let written: HashSet<&str> = written.map(String::as_str).collect();
-        for spot in &spots {
+        for place in places {
             match next.stage {
                 // Nobody had it in its place yet: all in it was made just now, some of it not to
                 // the end.
-                Stage::Writing if spot.is_open() => {
-                    let _ = fs::remove_dir_all(spot.beside(Beside::New, &next.id));
+                Stage::Writing => {
+                    if let Ok(new) = place.other(Beside::New, &next.id) {
+                        wipe(&new);
+                        let _ = place.drops(Beside::New, &next.id);
+                    }
                 }
-                Stage::Writing => {}
-                _ => sweep(self, spot, Beside::New, &next.id, &written),
+                _ => sweep(self, place, Beside::New, &next.id, &written),
             }
             let _ = self.did();
         }
@@ -197,22 +214,39 @@ impl Shelf {
     }
 }
 
+fn unmoved() {
+    log::warn!("[codemie] a skill's old folder couldn't be put back");
+}
+
+/// Deletes all that is in a folder.
+fn wipe(folder: &Held) {
+    for name in folder.names().unwrap_or_default() {
+        let name = Path::new(&name);
+        let _ = match folder.look(name) {
+            Ok(Thing {
+                what: What::Folder(inside),
+                ..
+            }) => {
+                inside.iter().for_each(wipe);
+                folder.remove_folder(name)
+            }
+            Ok(it) => folder.remove(name, it.id),
+            Err(e) => Err(e),
+        };
+    }
+}
+
 // ------------------------------------------------------------------ the new copy
 
 /// Writes `files` into the new folder, `SKILL.md` first, each where nothing is yet: two names that
 /// this disk holds for one end it. Then reads `SKILL.md` back: that is what an agent will find
 /// under this very name.
-fn write(spot: &Spot, id: &str, files: &[(&str, Cow<'_, [u8]>)]) -> Result<(), Fail> {
-    spot.made()?;
-    let fresh = spot.beside(Beside::New, id);
-    fs::create_dir(&fresh).map_err(|e| unwritten(&e))?;
+fn write(place: &Place, id: &str, files: &[(&str, Cow<'_, [u8]>)]) -> Result<Held, Fail> {
+    let fresh = place.make(Beside::New, id).map_err(|e| unwritten(&e))?;
     for (path, bytes) in files {
-        if !spot.is_open() {
-            return Err(spot.in_the_way());
-        }
-        let folder = folder_of(&fresh, Path::new(path)).map_err(|e| unwritten(&e))?;
-        let name = path.rsplit('/').next().unwrap_or_default();
-        write_new(&folder.join(name), bytes).map_err(|e| match e.kind() {
+        let at = Path::new(path);
+        let written = fresh.room_for(at).and_then(|()| fresh.write(at, bytes));
+        written.map_err(|e| match e.kind() {
             ErrorKind::AlreadyExists => Fail::new(
                 "bad",
                 format!(
@@ -224,16 +258,16 @@ fn write(spot: &Spot, id: &str, files: &[(&str, Cow<'_, [u8]>)]) -> Result<(), F
         })?;
     }
     let written = files.iter().find(|(path, _)| *path == MAIN);
-    let mut there = fs::read_dir(&fresh).map_err(|e| unwritten(&e))?;
-    let is_there = there.any(|e| e.is_ok_and(|e| e.file_name() == MAIN));
-    let read = place::holds(&fresh, MAIN).filter(|_| is_there);
+    let names = fresh.names().map_err(|e| unwritten(&e))?;
+    let is_there = names.iter().any(|name| name == MAIN);
+    let read = holds(&fresh, MAIN).filter(|_| is_there);
     let same = written.is_some_and(|(_, bytes)| read.as_deref() == Some(bytes));
     let safe = read
         .as_deref()
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
         .is_some_and(|text| skill_md_problem(text).is_none());
     match same && safe {
-        true => Ok(()),
+        true => Ok(fresh),
         false => Err(Fail::new(
             "server",
             "SKILL.md isn't what Connect wrote. Nothing was changed",
@@ -247,20 +281,6 @@ fn taken() -> Fail {
         "bad",
         "A folder with this name came there meanwhile, and Connect didn't make it. Choose another name",
     )
-}
-
-/// The real folder that the file or folder at this path of `root` stands in, made when it isn't
-/// there.
-fn folder_of(root: &Path, path: &Path) -> io::Result<PathBuf> {
-    let mut at = root.to_path_buf();
-    for part in path.parent().into_iter().flatten() {
-        at.push(part);
-        let _ = fs::create_dir(&at);
-        if !is_folder(&at) {
-            return Err(ErrorKind::NotADirectory.into());
-        }
-    }
-    Ok(at)
 }
 
 /// What is the user's in a skill's folder, seen from a copy that is to take its place.
@@ -277,13 +297,13 @@ impl Own {
     /// `old`: what Connect wrote there; `new`: the files of the new copy. One that is the new file
     /// already is nobody's own: somebody else brought the update, with the project.
     pub(super) fn of(
-        folder: &Path,
+        folder: &Held,
         old: &BTreeMap<String, String>,
         new: &BTreeMap<String, String>,
     ) -> Own {
         let is_new = |path: &str| {
             let file = plain(folder, path);
-            file.is_some_and(|file| new.get(path) == Some(&print(&file)))
+            file.is_some_and(|it| new.get(path) == Some(&print(&it)))
         };
         let now = prints(folder, old.keys());
         let edited = now.into_iter().filter(|(path, now)| {
@@ -326,35 +346,33 @@ impl Own {
 }
 
 /// `path` with `.yours` behind it, or with a number too: a name nothing has in `root`.
-fn yours(root: &Path, path: &str) -> String {
+fn yours(root: &Held, path: &str) -> String {
     let names = (1..).map(|n| match n {
         1 => format!("{path}.yours"),
         _ => format!("{path}.yours.{n}"),
     });
-    let mut free = names.filter(|name| root.join(name).symlink_metadata().is_err());
+    let mut free = names.filter(|name| root.look(Path::new(name)).is_err());
     free.next().unwrap_or_default()
 }
 
 /// Gives the new folder what is the user's in the old one, which keeps it: what they changed as
 /// `<file>.yours`, and all that Connect didn't write.
 fn bring(
-    spot: &Spot,
-    id: &str,
+    place: &Place,
+    fresh: &Held,
     old: &BTreeMap<String, String>,
     new: &BTreeMap<String, String>,
 ) -> Result<(), Fail> {
-    let (folder, fresh) = (spot.folder(), spot.beside(Beside::New, id));
-    match spot.found() {
-        Found::Folder if old.is_empty() => return Err(taken()),
-        Found::Folder => {}
-        Found::Nothing => return Ok(()),
-        Found::Denied => return Err(spot.denied()),
-        Found::Other => return Err(spot.in_the_way()),
+    let Some(folder) = place.folder()? else {
+        return Ok(());
+    };
+    if old.is_empty() {
+        return Err(taken());
     }
     let own = Own::of(&folder, old, new);
     let give = |from: &Path, to: &Path| {
-        folder_of(&fresh, to)?;
-        also(spot, (&folder, from), (&fresh, to))
+        fresh.room_for(to)?;
+        fresh.also(to, &folder, from)
     };
     let failed = |path: &Path, e: &io::Error| {
         log::info!(
@@ -372,10 +390,10 @@ fn bring(
     for (path, clash) in free.into_iter().chain(clash) {
         let to = match clash {
             // The disk has the last word on which names are one.
-            None if fresh.join(path).symlink_metadata().is_err() => path.clone(),
-            None => yours(&fresh, &words_of(path)).into(),
+            None if fresh.look(path).is_err() => path.clone(),
+            None => yours(fresh, &words_of(path)).into(),
             Some(part) => {
-                let name = names.entry(part).or_insert_with(|| yours(&fresh, part));
+                let name = names.entry(part).or_insert_with(|| yours(fresh, part));
                 let rest = path.iter().skip(Path::new(part).iter().count());
                 Path::new(name).iter().chain(rest).collect()
             }
@@ -385,10 +403,10 @@ fn bring(
     for path in &own.edited {
         let blocked = |e: &io::Error| e.kind() == ErrorKind::NotADirectory;
         let from = Path::new(path);
-        let to = yours(&fresh, path);
+        let to = yours(fresh, path);
         let given = match give(from, Path::new(&to)) {
             // A file has the name of its folder now.
-            Err(e) if blocked(&e) => give(from, Path::new(&yours(&fresh, &path.replace('/', "-")))),
+            Err(e) if blocked(&e) => give(from, Path::new(&yours(fresh, &path.replace('/', "-")))),
             given => given,
         };
         given.map_err(|e| failed(from, &e))?;
@@ -396,120 +414,44 @@ fn bring(
     Ok(())
 }
 
-/// Whether `root` and each folder between it and what is at `path` below it is a real one, just now.
-/// Whoever can write into a project can put a link in the place of one at any moment.
-fn is_real(root: &Path, path: &Path) -> bool {
-    let mut up = path.ancestors().skip(1);
-    is_folder(root) && up.all(|inside| is_folder(&root.join(inside)))
-}
-
-/// Makes the path `to` of one folder the same as the path `from` of another, which stays. A file is
-/// the same one under a second name, so that not even a word is lost that goes into it while the
-/// folders change; where a disk can't do that, a copy. The way is looked at again for each.
-fn also(
-    spot: &Spot,
-    (folder, from): (&Path, &Path),
-    (fresh, to): (&Path, &Path),
-) -> io::Result<()> {
-    if !(spot.is_open() && is_real(folder, from) && is_real(fresh, to)) {
-        return Err(ErrorKind::NotADirectory.into());
-    }
-    let (there, here) = (folder.join(from), fresh.join(to));
-    let seen = there.symlink_metadata()?;
-    if seen.is_dir() {
-        fs::create_dir(&here)?;
-        for entry in fs::read_dir(&there)? {
-            let name = entry?.file_name();
-            also(spot, (folder, &from.join(&name)), (fresh, &to.join(&name)))?;
-        }
-        return fs::set_permissions(here, seen.permissions());
-    }
-    if seen.is_symlink() {
-        return link_like(&there, &here);
-    }
-    if fs::hard_link(&there, &here).is_ok() {
-        return Ok(());
-    }
-    copied(&there, &here)
-}
-
-fn copied(from: &Path, to: &Path) -> io::Result<()> {
-    let mut file = open_plain(from)?;
-    let seen = file.metadata()?;
-    let mut copy = super::disk::create(to)?;
-    io::copy(&mut file, &mut copy)?;
-    // A long file is told by its size and its date (`print`).
-    let _ = seen.modified().and_then(|date| copy.set_modified(date));
-    drop(copy);
-    mark(to)?;
-    fs::set_permissions(to, seen.permissions())
-}
-
-#[cfg(unix)]
-fn link_like(from: &Path, to: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(fs::read_link(from)?, to)
-}
-
-#[cfg(windows)]
-fn link_like(from: &Path, to: &Path) -> io::Result<()> {
-    let leads = fs::read_link(from)?;
-    match from.metadata().is_ok_and(|m| m.is_dir()) {
-        true => std::os::windows::fs::symlink_dir(leads, to),
-        false => std::os::windows::fs::symlink_file(leads, to),
-    }
-}
-
 // ------------------------------------------------------------------ places
 
-/// The folder in place steps aside. `over`: one may be there, Connect's own.
-fn leave(spot: &Spot, id: &str, over: bool) -> Result<(), Fail> {
-    match spot.found() {
-        Found::Nothing => Ok(()),
-        Found::Folder if over => {
-            let aside = spot.beside(Beside::Old, id);
-            fs::rename(spot.folder(), aside).map_err(|e| unwritten(&e))
-        }
-        Found::Folder => Err(taken()),
-        Found::Denied => Err(spot.denied()),
-        Found::Other => Err(spot.in_the_way()),
-    }
-}
-
 /// The old folder is in its place again, and the new one beside it. `false`: that can't be done now.
-fn back(spot: &Spot, next: &Next) -> bool {
-    let beside = |which| spot.beside(which, &next.id);
-    let (new, old) = (beside(Beside::New), beside(Beside::Old));
-    let folder = spot.folder();
-    if !spot.is_open() {
+fn back(place: &Place, next: &Next) -> bool {
+    let id = next.id.as_str();
+    let Ok(folder) = place.folder() else {
         return false;
-    }
+    };
+    let has_old = place.has(Beside::Old, id);
     // The new one isn't beside its place any more. It is in it, or somebody deleted it: then the old
     // one is where it always was, or it made room already and something else has come there. That
     // stays, and the old one waits.
-    let is_next = || {
-        let now = prints(&folder, next.files.keys());
+    let is_next = |folder: &Held| {
+        let now = prints(folder, next.files.keys());
         let mut same = now
             .iter()
             .filter(|(path, now)| next.files.get(*path) == Some(now));
-        match is_folder(&old) {
+        match has_old {
             // Some of its files can have been changed since.
             true => same.next().is_some(),
             false => same.count() == next.files.len(),
         }
     };
-    let is_in = !is_folder(&new) && is_folder(&folder) && is_next();
-    if is_in && fs::rename(&folder, &new).is_err() {
-        return false;
+    let is_new = |folder: &Held| !place.has(Beside::New, id) && is_next(folder);
+    if let Some(new) = folder.filter(is_new) {
+        if place.leaves(&new, Beside::New, id).is_err() {
+            return false;
+        }
     }
-    !is_folder(&old) || fs::rename(&old, &folder).is_ok()
+    let old = place.other(Beside::Old, id);
+    !has_old || old.is_ok_and(|old| place.takes(&old, Beside::Old, id).is_ok())
 }
 
 /// Why nothing can be changed in a skill whose last change is neither made nor taken back.
-pub(super) fn unsettled(spots: &[Spot], next: &Next) -> Fail {
-    let mut hidden = spots
-        .iter()
-        .filter(|spot| is_folder(&spot.beside(Beside::Old, &next.id)));
-    let Some(spot) = hidden.next() else {
+pub(super) fn unsettled(spots: Vec<Spot>, next: &Next) -> Fail {
+    let places = spots.into_iter().filter_map(|spot| Place::open(spot).ok());
+    let mut hidden = places.filter(|place| place.has(Beside::Old, &next.id));
+    let Some(place) = hidden.next() else {
         return Fail::new(
             "server",
             "Connect was ended in an update of this skill and can't take it back now. Nothing was changed. Try again later",
@@ -519,83 +461,66 @@ pub(super) fn unsettled(spots: &[Spot], next: &Next) -> Fail {
         "bad",
         format!(
             "Connect was ended in an update of this skill, and another folder has come to its place since. What was there before is in “{}”. Move one of the two somewhere else, then try again",
-            told(&spot.shown_beside(Beside::Old, &next.id))
+            told(&place.spot.shown_beside(Beside::Old, &next.id))
         ),
     )
 }
 
 /// What stands in the skill's folder, to tell whether something beside it is there too.
-struct Kept {
-    root: PathBuf,
+struct Kept<'a> {
+    folder: &'a Held,
     files: Vec<PathBuf>,
     links: HashSet<PathBuf>,
-    #[cfg(unix)]
-    ids: HashSet<(u64, u64)>,
+    ids: HashSet<Id>,
     shas: OnceCell<HashSet<String>>,
 }
 
-impl Kept {
-    fn of(root: PathBuf) -> Kept {
-        let (files, _) = below(&root);
-        let links = files
-            .iter()
-            .filter_map(|f| fs::read_link(root.join(f)).ok());
-        Kept {
-            links: links.collect(),
-            #[cfg(unix)]
-            ids: files.iter().filter_map(|f| id_of(&root.join(f))).collect(),
+impl Kept<'_> {
+    fn of(folder: &Held) -> Kept<'_> {
+        let mut kept = Kept {
+            folder,
+            files: Vec::new(),
+            links: HashSet::new(),
+            ids: HashSet::new(),
             shas: OnceCell::new(),
-            files,
-            root,
+        };
+        kept.add(folder, Path::new(""));
+        kept
+    }
+
+    fn add(&mut self, folder: &Held, at: &Path) {
+        for name in folder.names().unwrap_or_default() {
+            let path = at.join(&name);
+            let Ok(it) = folder.look(Path::new(&name)) else {
+                continue;
+            };
+            match it.what {
+                What::Folder(inside) => inside.iter().for_each(|inside| self.add(inside, &path)),
+                What::Link(leads) => {
+                    self.links.insert(leads);
+                }
+                _ => {
+                    self.ids.insert(it.id);
+                    self.files.push(path);
+                }
+            }
         }
     }
 
-    fn has(&self, at: &Path) -> bool {
-        if let Ok(leads) = fs::read_link(at) {
-            return self.links.contains(&leads);
+    fn has(&self, it: &Thing) -> bool {
+        if let What::Link(leads) = &it.what {
+            return self.links.contains(leads);
         }
-        #[cfg(unix)]
-        if id_of(at).is_some_and(|id| self.ids.contains(&id)) {
+        if it.id.is_some() && self.ids.contains(&it.id) {
             return true;
         }
         let shas = self.shas.get_or_init(|| {
-            let shas = self.files.iter().map(|f| print(&self.root.join(f)));
+            let files = self.files.iter().map(|path| self.folder.look(path));
+            let shas = files.flatten().map(|it| print(&it));
             // One that can't be read is like no other.
             shas.filter(|sha| !sha.is_empty()).collect()
         });
-        shas.contains(&print(at))
-    }
-}
-
-#[cfg(unix)]
-fn id_of(file: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    let seen = file.symlink_metadata().ok()?;
-    Some((seen.dev(), seen.ino()))
-}
-
-/// Every file and link below a folder, and every folder after those in it; no link is followed.
-fn below(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let mut all = Default::default();
-    walk(root, Path::new(""), &mut all);
-    all
-}
-
-fn walk(root: &Path, inside: &Path, all: &mut (Vec<PathBuf>, Vec<PathBuf>)) {
-    let entries = fs::read_dir(root.join(inside)).into_iter().flatten();
-    for entry in entries.flatten() {
-        let path = inside.join(entry.file_name());
-        // A folder that became a link just now can lead to all of the disk.
-        if !is_real(root, &path) {
-            return;
-        }
-        match is_folder(&root.join(&path)) {
-            true => {
-                walk(root, &path, all);
-                all.1.push(path);
-            }
-            false => all.0.push(path),
-        }
+        shas.contains(&print(it))
     }
 }
 
@@ -603,103 +528,85 @@ fn walk(root: &Path, inside: &Path, all: &mut (Vec<PathBuf>, Vec<PathBuf>)) {
 /// what the skill's folder has too, goes. Anything else is the user's, from the very moment of the
 /// change, and moves to the skill's folder. What can't be moved stays, and is named when the skill is
 /// removed (`Spot::left_behind`).
-fn sweep(shelf: &Shelf, spot: &Spot, which: Beside, id: &str, written: &HashSet<&str>) {
-    let (left, folder) = (spot.beside(which, id), spot.folder());
-    // Asked right before each change: looking at the files takes a while.
-    let is_there = |path: &Path| spot.is_open() && is_real(&left, path);
-    if !(spot.is_open() && is_folder(&left)) {
+fn sweep(shelf: &Shelf, place: &Place, which: Beside, id: &str, written: &HashSet<&str>) {
+    let (Ok(left), Ok(folder)) = (place.other(which, id), place.folder()) else {
         return;
-    }
-    let kept = Kept::of(folder.clone());
-    let (files, folders) = below(&left);
-    let _ = shelf.did();
-    for path in files {
-        let at = left.join(&path);
-        let is_ours = is_note(&at) || kept.has(&at) || written.contains(print(&at).as_str());
-        let _ = shelf.did();
-        if is_ours {
-            if is_there(&path) {
-                let _ = fs::remove_file(at);
-            }
+    };
+    let kept = folder.as_ref().map(Kept::of);
+    let is_ours = |path: &Path, it: &Thing| {
+        is_note(path, it)
+            || kept.as_ref().is_some_and(|kept| kept.has(it))
+            || written.contains(print(it).as_str())
+    };
+    empty(shelf, (&left, Path::new("")), folder.as_ref(), &is_ours);
+    let _ = place.drops(which, id);
+}
+
+/// The same for one of its folders, which is at `inside`.
+fn empty(
+    shelf: &Shelf,
+    (left, inside): (&Held, &Path),
+    folder: Option<&Held>,
+    is_ours: &dyn Fn(&Path, &Thing) -> bool,
+) {
+    for name in left.names().unwrap_or_default() {
+        let (name, path) = (Path::new(&name), inside.join(&name));
+        let Ok(it) = left.look(name) else {
             continue;
-        }
-        // Without its folder it would be a skill without `SKILL.md`.
-        if !is_folder(&folder) {
-            continue;
-        }
-        let words = words_of(&path);
-        let to = match folder.join(&path).symlink_metadata() {
-            Err(_) => path.clone(),
-            Ok(_) => yours(&folder, &words).into(),
         };
-        let moved = folder_of(&folder, &to).and_then(|holder| match is_there(&path) {
-            true => fs::rename(at, holder.join(to.file_name().unwrap_or_default())),
-            false => Err(ErrorKind::NotADirectory.into()),
-        });
-        if moved.is_err() {
-            log::warn!("[codemie] something of the user's stays beside a skill's folder");
+        if let What::Folder(deeper) = &it.what {
+            if let Some(deeper) = deeper {
+                empty(shelf, (deeper, path.as_path()), folder, is_ours);
+            }
+            let _ = left.remove_folder(name);
+        } else if is_ours(&path, &it) {
+            let _ = left.remove(name, it.id);
+        } else if let Some(folder) = folder {
+            // Without that folder it stays: it would be a skill without `SKILL.md`.
+            let to = match folder.look(&path) {
+                Err(_) => path,
+                Ok(_) => yours(folder, &words_of(&path)).into(),
+            };
+            let room = folder.room_for(&to);
+            if room
+                .and_then(|()| left.rename(name, it.id, folder, &to))
+                .is_err()
+            {
+                log::warn!("[codemie] something of the user's stays beside a skill's folder");
+            }
         }
-    }
-    for inside in folders {
-        if is_there(&inside) {
-            let _ = fs::remove_dir(left.join(inside));
-        }
-    }
-    if spot.is_open() {
-        let _ = fs::remove_dir(left);
+        let _ = shelf.did();
     }
 }
 
 /// Deletes the files Connect wrote, each only when it is still the one with this fingerprint, and
 /// then the folders that are empty. What isn't Connect's stays, with the folders around it.
 /// `false`: something was another by now, or couldn't be deleted.
-pub(super) fn take_out(spot: &Spot, files: &BTreeMap<String, String>) -> bool {
-    let folder = spot.folder();
+pub(super) fn take_out(spot: Spot, files: &BTreeMap<String, String>) -> bool {
+    let place = Place::open(spot).ok();
+    let folder = place.as_ref().and_then(|place| place.folder().ok()?);
+    let (Some(place), Some(folder)) = (&place, folder) else {
+        return files.is_empty();
+    };
     let mut all = true;
     let mut folders = BTreeSet::new();
     for (path, shown) in files {
-        let is_it = |file: &PathBuf| print(file) == *shown && spot.found() == Found::Folder;
-        let file = plain(&folder, path).filter(is_it);
-        all &= file.is_some_and(|file| fs::remove_file(file).is_ok());
+        let it = plain(&folder, path).filter(|it| print(it) == *shown);
+        all &= it.is_some_and(|it| folder.remove(Path::new(path), it.id).is_ok());
         folders.extend(path.match_indices('/').map(|(end, _)| &path[..end]));
     }
     // A folder comes after the one it is in, so the last ones go first.
     for inside in folders.iter().rev() {
-        let parts: Vec<&str> = inside.split('/').collect();
-        let up = |n: usize| folder.join(parts[..n].join("/"));
-        if spot.found() == Found::Folder && (1..=parts.len()).all(|n| is_folder(&up(n))) {
-            clear(&up(parts.len()));
-        }
+        clear(&folder, Path::new(inside));
     }
-    if spot.found() == Found::Folder {
-        clear(&folder);
-    }
+    place.clears();
     all
-}
-
-/// Removes a folder in which nothing is, or nothing but what a system leaves behind.
-fn clear(folder: &Path) {
-    let inside = fs::read_dir(folder).into_iter().flatten().flatten();
-    let inside: Vec<PathBuf> = inside.map(|e| e.path()).collect();
-    if !inside.iter().all(|at| is_note(at)) {
-        return;
-    }
-    for note in inside {
-        if is_folder(&note) {
-            for cached in fs::read_dir(&note).into_iter().flatten().flatten() {
-                let _ = fs::remove_file(cached.path());
-            }
-            let _ = fs::remove_dir(note);
-        } else {
-            let _ = fs::remove_file(note);
-        }
-    }
-    let _ = fs::remove_dir(folder);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     /// Where a disk has no second names for a file, a copy does, and it is told by what it holds.
     #[test]
@@ -709,52 +616,29 @@ mod tests {
         fs::create_dir(&a).unwrap();
         fs::create_dir(&b).unwrap();
         fs::write(a.join("own.md"), "own").unwrap();
-        copied(&a.join("own.md"), &b.join("copy.md")).unwrap();
         fs::write(b.join("other.md"), "other").unwrap();
-        let kept = Kept::of(a.clone());
-        assert!(kept.has(&b.join("copy.md")));
-        assert!(!kept.has(&b.join("other.md")));
-        // Never over another one.
-        assert!(copied(&b.join("other.md"), &a.join("own.md")).is_err());
+        let (kept, beside) = (Held::open(&a).unwrap(), Held::open(&b).unwrap());
+        let copied = |from: &str, to: &str| {
+            let file = fs::File::open(a.join(from)).unwrap();
+            beside.copy(Path::new(to), &file).unwrap();
+        };
+        let has = |name: &str| Kept::of(&kept).has(&beside.look(Path::new(name)).unwrap());
+        copied("own.md", "copy.md");
+        assert!(has("copy.md") && !has("other.md"));
         // Nobody reads a long one to its end.
         let long = fs::File::create(a.join("long.bin")).unwrap();
         long.set_len(skills_read::LIMIT as u64 + 1).unwrap();
-        copied(&a.join("long.bin"), &b.join("long.bin")).unwrap();
-        assert!(Kept::of(a.clone()).has(&b.join("long.bin")));
+        copied("long.bin", "long.bin");
+        assert!(has("long.bin"));
         long.set_len(skills_read::LIMIT as u64 + 2).unwrap();
-        assert!(!Kept::of(a.clone()).has(&b.join("long.bin")));
+        assert!(!has("long.bin"));
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink("x", a.join("way")).unwrap();
-            std::os::unix::fs::symlink("x", b.join("same")).unwrap();
-            std::os::unix::fs::symlink("y", b.join("another")).unwrap();
-            let kept = Kept::of(a.clone());
-            assert!(kept.has(&b.join("same")) && !kept.has(&b.join("another")));
-            assert!(copied(&a.join("way"), &b.join("no")).is_err());
+            use std::os::unix::fs::symlink;
+            symlink("x", a.join("way")).unwrap();
+            symlink("x", b.join("same")).unwrap();
+            symlink("y", b.join("another")).unwrap();
+            assert!(has("same") && !has("another"));
         }
-    }
-
-    /// Of a folder that is a link nothing is listed, however far it leads.
-    #[cfg(unix)]
-    #[test]
-    fn nothing_is_listed_behind_a_link() {
-        let dir = tempfile::tempdir().unwrap();
-        let (root, away) = (dir.path().join("root"), dir.path().join("away"));
-        fs::create_dir_all(root.join("docs/deep")).unwrap();
-        fs::create_dir_all(away.join("deep")).unwrap();
-        fs::write(root.join("docs/deep/a.md"), "a").unwrap();
-        assert!(is_real(&root, Path::new("docs/deep/a.md")));
-        assert_eq!(below(&root).0, [PathBuf::from("docs/deep/a.md")]);
-        fs::rename(root.join("docs"), dir.path().join("docs")).unwrap();
-        std::os::unix::fs::symlink(&away, root.join("docs")).unwrap();
-        assert!(!is_real(&root, Path::new("docs/deep/a.md")));
-        assert!(!is_real(&root, Path::new("docs/deep")));
-        assert!(is_real(&root, Path::new("docs")));
-        // The link itself is one thing in the folder.
-        assert_eq!(below(&root).0, [PathBuf::from("docs")]);
-        // It became one after it was seen as a folder.
-        let mut all = Default::default();
-        walk(&root, Path::new("docs"), &mut all);
-        assert_eq!(all, Default::default());
     }
 }

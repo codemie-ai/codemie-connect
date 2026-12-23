@@ -10,6 +10,7 @@
 //! - `loads`: what an agent does with a skill's text before it follows it.
 //! - `takes`: what its name takes the place of.
 //! - `place`: where it goes, and what stands there.
+//! - `held`: the only way anything there is changed.
 //! - `change`: how a folder gets there, changes and goes.
 //! - `record`: what is installed.
 //!
@@ -28,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 mod change;
+mod held;
 mod loads;
 mod package;
 mod place;
@@ -432,8 +434,9 @@ pub(super) async fn peek(s: &Arc<Services>, then: Then, ask: Value) -> Result<Va
                 let was = match edited.or(there.first()) {
                     None => None,
                     Some((folder, shown)) => {
-                        let is_there = record.there(&shelf.home).contains(folder);
-                        let page = place::page(folder, &file, from).filter(|_| is_there);
+                        let mut there = record.folders(&shelf.home).into_iter();
+                        let held = there.find(|(at, _)| at == *folder);
+                        let page = held.and_then(|(_, held)| place::page(&held, &file, from));
                         let page = page.filter(|(print, _)| print == *shown);
                         Some(page.ok_or_else(moved)?.1)
                     }
@@ -614,7 +617,7 @@ fn renew(
     let now = shelf.present(&shown.key)?;
     // Another change would forget where the user's files of this one are.
     if let Some(next) = &now.next {
-        return Err(change::unsettled(&now.spots(&shelf.home), next));
+        return Err(change::unsettled(now.spots(&shelf.home), next));
     }
     if now.stand(&shelf.home, Some(&next.files)) != *stand {
         return Err(moved());
@@ -650,7 +653,7 @@ fn remove(
     let mut all = true;
     for spot in shelf.items[at].spots(&shelf.home) {
         if let Some(files) = stand.files.get(&spot.folder()) {
-            all &= take_out(&spot, files);
+            all &= take_out(spot, files);
         }
     }
     if !all {
