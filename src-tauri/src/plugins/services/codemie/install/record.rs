@@ -302,8 +302,13 @@ impl Record {
         !self.there(home).is_empty()
     }
 
+    /// Whether this folder is one of its own, by the path Connect uses or the one the disk gives: a
+    /// project can spell `.claude` in another way.
     pub(super) fn owns(&self, folder: &Path, home: &Path) -> bool {
-        self.spots(home).iter().any(|spot| spot.real() == folder)
+        let spots = self.spots(home);
+        spots
+            .iter()
+            .any(|spot| spot.real() == folder || spot.taken() == folder)
     }
 
     /// What stands in its folders now, seen from the files of a new copy when there is one.

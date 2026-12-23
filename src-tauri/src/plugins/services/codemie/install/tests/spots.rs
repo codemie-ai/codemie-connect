@@ -339,6 +339,22 @@ async fn the_same_name_twice_needs_another_name() {
     assert!(list.iter().all(|i| i["state"] == "ok"));
 }
 
+/// The same in a project, also in one that spells the folder of the agent in its own way.
+#[tokio::test]
+async fn a_skill_that_comes_back_to_a_project_is_on_the_list_once() {
+    for top in [".claude", ".Claude"] {
+        let w = world().await;
+        w.tides();
+        std::fs::create_dir(w.project.join(top)).unwrap();
+        w.puts("s-1", "tides", "claude", "project").await.unwrap();
+        std::fs::remove_dir_all(w.project.join(".claude/skills/tides")).unwrap();
+        assert_eq!(w.state().await, "missing", "{top}");
+        let list = w.puts("s-1", "tides", "claude", "project").await.unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1, "{top}");
+        assert_eq!(w.state().await, "ok", "{top}");
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn no_execute_permission() {
