@@ -1894,6 +1894,15 @@ const renderSettled = (page, limit = 3000) => page.evaluate(limit => new Promise
 
 /** [renderSettled] as the meetings checks wait for it (4 s). */
 const settled = (page, limit = 4000) => renderSettled(page, limit);
+/** A guarded dialog ignores a submit for 400 ms after it was drawn or changed step: a deliberate
+ *  click waits that long, and until the dialog no longer looks off. */
+const armed = async page => {
+  await page.waitForTimeout(450);
+  await page.waitForFunction(() => {
+    const dialog = [...document.querySelectorAll('.ws-modal[open]')].at(-1);
+    return !dialog || (performance.now() - dialog.armedAt >= 400 && !('still' in dialog.dataset));
+  });
+};
 const quiet = (page, limit = 2000) => page.evaluate(limit => new Promise(resolve => {
   let timer;
   const done = () => { observer.disconnect(); clearTimeout(timer); clearTimeout(cap); resolve(); };
@@ -1965,9 +1974,9 @@ if (['plugins', 'meetings', 'meetings-settings', 'layout', 'analytics', 'automat
   else if (process.env.WORKSPACE_E2E_ONLY === 'automations-v2') await automationsV2Checks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
   else if (process.env.WORKSPACE_E2E_ONLY === 'updates') await updateChecks({ open, check, assert, shot });
   else if (process.env.WORKSPACE_E2E_ONLY === 'meetings') await meetingChecks({ open, check, assert, shot, settled, OUT });
-  else if (process.env.WORKSPACE_E2E_ONLY === 'meetings-settings') await meetingSettingsChecks({ open, check, assert, shot, quiet, settled, OUT });
+  else if (process.env.WORKSPACE_E2E_ONLY === 'meetings-settings') await meetingSettingsChecks({ open, check, assert, shot, quiet, settled, armed, OUT });
   else if (process.env.WORKSPACE_E2E_ONLY === 'layout') await layoutChecks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
-  else await pluginChecks({ open, check, assert, shot, quiet, OUT });
+  else await pluginChecks({ open, check, assert, shot, quiet, armed, OUT });
   await browser.close();
   server.close();
   const failedOnly = results.filter(r => r[0] === 'FAIL').length;
@@ -3011,7 +3020,7 @@ for (const theme of ['dark', 'light']) {
     await shot(page, `${theme}-recovery-confirm-default`);
     await page.evaluate(() => { window.__useDefaultError = 'Connect couldn’t switch to the default folder: Is a directory (os error 21).'; });
     assert(await page.evaluate(() => document.activeElement?.matches('.ws-modal[open] [data-modal-close]') && document.activeElement.textContent === 'Cancel'), 'a restart is the default button');
-    await page.waitForTimeout(450);
+    await armed(page);
     await page.click('.ws-modal[open] button[type=submit]');
     await page.waitForSelector('.ws-modal[open] .ws-modal-error:has-text("Is a directory")');
     await shot(page, `${theme}-recovery-default-failed`);
@@ -3068,9 +3077,6 @@ const PICK = Object.fromEntries(['ok', 'cloud', 'network', 'tight', 'exfat', 'ex
 const dialog = '.ws-modal[open]';
 const continueButton = `${dialog} .ws-modal-footer button[type=submit]`;
 const settle = page => page.waitForTimeout(220);
-// A guarded dialog ignores a submit within 400 ms of opening or changing step: a deliberate
-// press comes later.
-const armed = page => page.waitForTimeout(450);
 async function pickFolder(page, pick) {
   await page.evaluate(p => { window.__pick = p; }, pick);
   await page.click(`${dialog} [data-action="data-choose"]`);
@@ -3665,7 +3671,7 @@ for (const theme of ['dark', 'light']) {
       await openRowMenu(p, copy, '[data-action="automation-delete"]');
       await copy.locator('[data-action="automation-delete"]').click();
       await p.waitForSelector('.ws-modal[open]:has-text("Delete “Copy of Morning brief”?")');
-      await p.waitForTimeout(450);
+      await armed(p);
       await p.click('.ws-modal[open] button[type=submit]');
       await p.waitForSelector('.ws-auto-row:has-text("Copy of Morning brief")', { state: 'detached' });
       assert(await p.locator('.ws-auto-row').count() === 2, 'two automations left');
@@ -3984,7 +3990,7 @@ await layoutChecks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls
 
 // Settings › Meetings (Task 5): transcripts and folders, note templates and skills, rules and the
 // tester, the glossary typed and linked, tasks.
-await meetingSettingsChecks({ open, check, assert, shot, quiet, settled, OUT });
+await meetingSettingsChecks({ open, check, assert, shot, quiet, settled, armed, OUT });
 
 // Analytics: Overview, filters, the notice, Refresh and its progress, first open, failed days, an
 // old CLI and an empty Mac, sessions and the drawer, the App tab, and the looks in both themes.
@@ -3999,7 +4005,7 @@ await updateChecks({ open, check, assert, shot });
 
 // Plugins (DESIGN 7.3, Tasks 23–24): add a marketplace, install the synthetic hello plugin, its
 // page and Settings section in their sandboxed frame, Today's plugin widgets, turn it off.
-if (process.env.WORKSPACE_E2E_ONLY !== 'plugins') await pluginChecks({ open, check, assert, shot, quiet, OUT });
+if (process.env.WORKSPACE_E2E_ONLY !== 'plugins') await pluginChecks({ open, check, assert, shot, quiet, armed, OUT });
 
 // Narrow and wide windows keep layouts intact.
 for (const width of [1000, 1680]) {
