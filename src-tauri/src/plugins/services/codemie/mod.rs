@@ -795,6 +795,8 @@ fn signed_in(account: &Account, user: &Value, config: &Value) -> Result<Value, F
         .collect();
     let role = if yes(&user["is_admin"]) || yes(&user["is_maintainer"]) {
         "admin"
+    } else if yes(&user["is_auditor"]) {
+        "auditor"
     } else if projects.iter().any(|p| yes(&p["admin"])) {
         "project_admin"
     } else {

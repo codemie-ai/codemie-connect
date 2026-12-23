@@ -247,6 +247,48 @@ async fn account_get_says_what_it_knows() {
 }
 
 #[tokio::test]
+async fn the_strongest_role_is_the_accounts() {
+    let person = Arc::new(Mutex::new(Value::Null));
+    let now = person.clone();
+    let server = Server::start(move |r| match r.path() {
+        "/v1/config" => Answer::json(json!([])),
+        "/v1/user" => Answer::json(lock(&now).clone()),
+        _ => Answer::error(404, "no"),
+    })
+    .await;
+    let env = signed_in(&server, "mira");
+    let project = json!([{"name": "harbor", "is_project_admin": true}]);
+    for (user, role) in [
+        (json!({"is_auditor": false}), "member"),
+        (json!({"projects": project}), "project_admin"),
+        // An auditor sees what an administrator sees, also with a project of their own.
+        (json!({"is_auditor": true, "projects": project}), "auditor"),
+        (json!({"is_auditor": true, "is_admin": true}), "admin"),
+        (json!({"is_auditor": true, "is_maintainer": true}), "admin"),
+        // Only a clear yes counts.
+        (json!({"is_auditor": "true"}), "member"),
+    ] {
+        *lock(&person) = user.clone();
+        let get = request(&env.services, "codemie", "account.get", json!({}), false);
+        assert_eq!(value(get.await)["role"], role, "{user}");
+    }
+}
+
+#[tokio::test]
+async fn an_auditor_searches_projects() {
+    let server = Server::codemie_with(|r| match r.path() {
+        "/v1/projects" => Answer::json(json!({"data": [{"name": "harbor"}]})),
+        _ => Answer::error(404, "no"),
+    })
+    .await;
+    let env = signed_in(&server, "otto");
+    let args = json!({"search": "har"});
+    let found = request(&env.services, "codemie", "projects.search", args, false);
+    let harbor = json!([{"name": "harbor", "title": null}]);
+    assert_eq!(value(found.await), harbor);
+}
+
+#[tokio::test]
 async fn sign_out_forgets_the_account_and_what_was_read() {
     let server = Server::codemie().await;
     let env = signed_in(&server, "mira");
