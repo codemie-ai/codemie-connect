@@ -3550,7 +3550,9 @@ export function draftPieces(draft, ctx = {}) {
   const flagged = new Set([...unresolvedStepsOf(editor, layout), ...marksOf(error).map(m => m.step)]);
   const record = setupRecord(draft);
   const { runs, out, sends } = claudeWords(record);
-  const title = key => stepTitle(key, draft, ctx);
+  // A reply always reads the message it answers, whether or not its box is ticked (`toAutomation`).
+  const reads = { ...draft, read: { ...draft.read, triggerConversation: !!(record.read || draft.read)?.triggerConversation } };
+  const title = key => stepTitle(key, key === 'read' ? reads : draft, ctx);
   const part = (key, text = null, bad = false) => {
     const t = title(key);
     return { step: key, text: text ?? inWords([t.text, t.placeholder].filter(Boolean).join(' ')), bad: bad || flagged.has(key) || (text === null && !!t.placeholder) };

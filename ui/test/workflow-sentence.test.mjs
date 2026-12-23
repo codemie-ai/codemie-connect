@@ -327,6 +327,11 @@ test('AC23: a mail workflow reads as a draft whose parts open their steps', () =
   assert.match(told, /id="auto-say-prompt"[^>]*aria-expanded="true"[^]*id="auto-say-do"[^>]*aria-expanded="false"/, 'one part is open at a time');
 });
 
+test('AC23: a reply reads the message it answers even when its box was left out', () => {
+  const pieces = draftPieces(mailFlow({ read: {} }), { editor: newEditorState() });
+  assert.deepEqual(pieces.filter(p => p.step === 'read').map(p => [p.text, p.bad]), [['the message that started it', false]]);
+});
+
 test('AC23: what is missing is marked, and what may leave Connect is said', () => {
   const bad = draftPieces(mailFlow({ prompt: '', trigger: { kind: 'event', event: 'mail_from', senders: [] } }), { editor: newEditorState() }).filter(p => p.bad);
   assert.deepEqual(bad.map(p => p.step), ['match', 'do']);
