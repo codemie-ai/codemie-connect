@@ -461,6 +461,71 @@ async fn an_upload_ends_when_nothing_goes() {
     assert_eq!(began.elapsed().as_secs(), NEXT.as_secs());
 }
 
+/// The same through the whole call: a minute after the last piece the server took, five when it has
+/// them all, and an hour when it goes on and on.
+#[tokio::test]
+async fn an_upload_ends_when_the_server_does_nothing() {
+    // It takes the connection and never reads.
+    let deaf = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await;
+    let deaf = deaf.unwrap();
+    let mut server = uploads(&[]).await;
+    server.origin = format!("http://{}", deaf.local_addr().unwrap());
+    let env = signed_in(&server, "mira");
+    let long = write(&env, "long.bin", "");
+    let file = std::fs::File::options().write(true).open(&long).unwrap();
+    // More than the system takes for it.
+    file.set_len(60 * 1024 * 1024).unwrap();
+    let (upload, _) = Upload::of_disk(vec![long], owner(&env)).await;
+    let began = Instant::now();
+    let takes = async {
+        let line = deaf.accept().await.unwrap();
+        tokio::time::pause();
+        line
+    };
+    let (ended, _line) = tokio::join!(sent(upload), takes);
+    assert_eq!(ended.unwrap_err().code, "slow");
+    let took = began.elapsed();
+    assert!((NEXT..MAKING).contains(&took), "{took:?}");
+    tokio::time::resume();
+
+    // It reads all of a pasted file and says nothing.
+    let never = Arc::new(tokio::sync::Notify::new());
+    let server = Server::codemie_with(move |_| Answer::json(Value::Null).after(&never));
+    let server = server.await;
+    let env = signed_in(&server, "mira");
+    let data = STANDARD.encode(vec![7u8; 1_000_000]);
+    let args = json!({"name": "image.png", "type": "image/png", "data": data});
+    let began = Instant::now();
+    let hears = async {
+        server.hears(BULK, 0).await;
+        tokio::time::pause();
+    };
+    let (code, ()) = tokio::join!(refused(&env, "files.paste", args), hears);
+    assert_eq!(code, "slow");
+    let took = began.elapsed();
+    assert!((MAKING..LONGEST).contains(&took), "{took:?}");
+    tokio::time::resume();
+
+    let upload = Upload::of(
+        vec![("a.md".into(), Source::Memory(vec![1; 10]))],
+        owner(&env),
+    );
+    let moved = upload.moved.clone();
+    let began = Instant::now();
+    let goes = async {
+        server.hears(BULK, 1).await;
+        tokio::time::pause();
+        loop {
+            *lock(&moved) = (Instant::now(), false);
+            tokio::time::sleep(NEXT / 2).await;
+        }
+    };
+    let ended = tokio::select! { ended = sent(upload) => ended, () = goes => unreachable!() };
+    assert_eq!(ended.unwrap_err().code, "slow");
+    let took = began.elapsed();
+    assert!((LONGEST..LONGEST + NEXT).contains(&took), "{took:?}");
+}
+
 /// What is left of an upload doesn't go when the user signs out or the plugin is unloaded.
 #[tokio::test]
 async fn an_upload_ends_with_its_account_and_its_plugin() {
