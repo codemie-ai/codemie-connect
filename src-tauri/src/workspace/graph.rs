@@ -2469,6 +2469,7 @@ pub(in crate::workspace) fn watched_channels_with(
     use super::automations::{Automation, ChannelSelector};
     let mut w = Watched::default();
     let mut automations = Vec::new();
+    let on = repo.workflows_on();
     for ws in repo
         .workspaces()?
         .into_iter()
@@ -2508,7 +2509,7 @@ pub(in crate::workspace) fn watched_channels_with(
                         })
                         .ok()
                 })
-                .filter(|a| a.enabled),
+                .filter(|a| on && a.enabled),
         );
     }
     let selectors: Vec<ChannelSelector> = automations
@@ -2563,8 +2564,11 @@ struct RuleMatches {
 /// [`RuleMatches`] of every enabled automation that resolves names, in the stored catalog.
 fn rule_matches(repo: &super::repository::Repository, cid: &str) -> Result<Vec<RuleMatches>> {
     use super::automations::{Automation, ChannelSelector};
-    let catalog = catalog_channels(repo, cid);
     let mut out = Vec::new();
+    if !repo.workflows_on() {
+        return Ok(out);
+    }
+    let catalog = catalog_channels(repo, cid);
     for ws in repo
         .workspaces()?
         .into_iter()

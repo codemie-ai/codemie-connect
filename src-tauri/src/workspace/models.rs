@@ -316,6 +316,9 @@ pub struct Settings {
     /// back to the default when it is missing.
     #[serde(skip_serializing_if = "super::working_hours::WorkingHours::is_default")]
     pub working_hours: super::working_hours::WorkingHours,
+    /// Settings › General › Workflows: off until the user turns it on. Off, saved workflows are
+    /// kept but none starts, tracks or sends (`Repository::workflows_on`).
+    pub workflows: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -344,6 +347,7 @@ impl Default for Settings {
             menu_bar: Default::default(),
             mail_signature: String::new(),
             working_hours: Default::default(),
+            workflows: false,
         }
     }
 }

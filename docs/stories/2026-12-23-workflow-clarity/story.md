@@ -70,6 +70,7 @@ The screen itself is UI work. The preview is the uncertain part: it has to read 
 
 **Turning it on**
 
+- [ ] AC26: Given Connect is installed or updated, when I have not turned Workflows on in Settings › General, then no workflow starts, tracks, reads a channel or sends, and their screens are hidden. Saved workflows are kept as they were and go on once it is turned on. The Twin's rules and replies are not affected.
 - [ ] AC14: Given no channel matches, no team is picked, or the workflow would otherwise catch nothing, when I look at Turn on, then it is disabled with the reason in one sentence. Saving it switched off is still allowed.
 - [ ] AC15: Given a workflow that was on and later matches no channel, when I open Automations, then its row says so.
 - [ ] AC16: Given I use only the keyboard or a narrow window, when I use this screen, then every part can be reached and changed, and the preview moves under the sentence.
@@ -103,6 +104,7 @@ The screen itself is UI work. The preview is the uncertain part: it has to read 
 - D14: How closely is the mockup followed? → It sets the direction (description first, settings visible beside it, live preview, plain footer). Details may differ where the app or the content asks for it, and the layout must be flexible — user
 - D15: Which workflows use it first? → Those that track Teams channels; the frame is built so that others can follow — proposed
 - D16: Is the draft with highlighted steps, and testing without saving, needed for every kind of workflow? → Yes; both were in the first mockup and were lost in the layout change (D14) — user
+- D17: How is it rolled out? → Off by default with one switch in Settings, so it can be tested before everyone has it — user
 
 ---
 

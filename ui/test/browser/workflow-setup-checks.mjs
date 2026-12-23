@@ -250,4 +250,33 @@ export async function workflowSetupChecks({ open, check, assert, settled, OUT, c
       await context.close();
     });
   }
+
+  await check('workflows switch: off in Settings hides and keeps them, on brings them back', async () => {
+    const { page, context, errors } = await open({ hash: '#/settings/general', clientFlow: true, automations: true });
+    const toggle = '[data-action="setting-toggle"][data-key="workflows"]';
+    const flip = async () => {
+      await page.waitForSelector(toggle, { state: 'attached' });
+      await settled(page);
+      await page.evaluate(sel => document.querySelector(sel).click(), toggle);
+    };
+    await flip();
+    await page.waitForFunction(() => /kept, paused/.test(document.body.textContent));
+    await page.locator(toggle).evaluate(el => el.closest('.ws-card').scrollIntoView({ block: 'center' }));
+    await page.screenshot({ path: join(OUT, 'workflows-switch-off.png') });
+    const tabs = () => page.$$eval('[data-action="dock-tab"]', els => els.map(el => el.dataset.tab));
+    await page.evaluate(() => { location.hash = '#/automations/workflows'; });
+    await page.waitForSelector('.ws-page-automations .ws-automations');
+    assert(!(await tabs()).some(t => ['auto-list', 'auto-reports'].includes(t)) && (await tabs()).includes('auto-rules'), `tabs: ${await tabs()}`);
+    assert(await page.locator('[data-action="automation-new"]').count() === 0, 'New workflow is gone');
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: join(OUT, 'workflows-off-automations.png') });
+    await page.evaluate(() => { location.hash = '#/settings/general'; });
+    await flip();
+    await page.waitForFunction(() => !/kept, paused/.test(document.body.textContent));
+    await page.evaluate(() => { location.hash = '#/automations/workflows'; });
+    await page.waitForSelector('[data-automation="auto-clients"]');
+    assert((await tabs()).includes('auto-reports'), 'both sections are back');
+    assert(errors.length === 0, errors.join(' | '));
+    await context.close();
+  });
 }

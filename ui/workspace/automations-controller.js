@@ -14,7 +14,7 @@ import {
 import { channelsText, isChannelTracking, previewView, sentenceHtml, teamListHtml, turnOnBlock, withAside, withTeamToggled } from './workflow-sentence.js';
 import { draftProblems } from './automation-problems.js';
 import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
-import { records } from './selectors.js';
+import { workflowsOn, records } from './selectors.js';
 import { saveTask } from './tasks-controller.js';
 import { controlSelector, soleMatch, openPanel as uiOpenPanel } from './ui.js';
 import { unfinishedParts } from './draft-state.js';
@@ -83,6 +83,9 @@ const splitList = text => String(text || '').split(/[,;\n]+/).map(x => x.trim())
 /** `form` as a FormData: a real `<form>` is converted; a FormData already is one (how a test
  *  double stands in for a DOM form, since Node's own FormData cannot be built from one). */
 const formDataOf = form => (form instanceof FormData ? form : new FormData(form));
+
+/** Actions that open or start a workflow: refused while Workflows are off (native refuses them too). */
+const OPENS_WORKFLOWS = new Set(['automation-new', 'automation-template', 'automation-edit', 'automation-duplicate', 'automation-run', 'automation-toggle']);
 
 /**
  * `state` is the app state (`state.route`, `state.ai`, `state.automations`); `snap()` the current
@@ -1751,6 +1754,9 @@ export function createAutomationsController({
     if (!fold?.classList?.contains?.('ws-auto-more')) fold?.removeAttribute?.('open');
     const runs = ui().runs;
     const force = el.dataset?.force === 'true';
+    if (!workflowsOn(snap()) && (OPENS_WORKFLOWS.has(action) || (action === 'automations-tab' && ['workflows', 'reports'].includes(hubTab(el.dataset.tab))))) {
+      return toast('Workflows are off. Turn them on in Settings › General.', 'info');
+    }
     switch (action) {
       // The section tab of that page tab (`runs` is `auto-runs` …), wherever it sits.
       case 'automations-tab': return openTab(el);

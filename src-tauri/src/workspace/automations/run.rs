@@ -1026,7 +1026,10 @@ pub(in crate::workspace) fn current_workflow_rule(
             .as_deref()
             .and_then(|t| parse_post_target_surface(t, 0).ok())
             .is_some_and(|(_, _, conv_id)| conv_id == rule.target_ref);
-    let mode = if a.enabled && a.send_mode_for(outcome_id) == Some("auto_confident") && same_target
+    let mode = if a.enabled
+        && r.workflows_on()
+        && a.send_mode_for(outcome_id) == Some("auto_confident")
+        && same_target
     {
         ActionMode::Auto
     } else {
@@ -1305,6 +1308,9 @@ impl Core {
         a: &Automation,
         log: &mut RunLog,
     ) -> Result<String> {
+        if !log.test && !self.repo()?.workflows_on() {
+            return self.commit_skipped(job, log, super::engine::WORKFLOWS_OFF);
+        }
         if !a.enabled && log.trigger["kind"] != "manual" {
             return self.commit_skipped(job, log, "The automation was turned off before it ran.");
         }

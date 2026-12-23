@@ -28,12 +28,15 @@ static STARTED_AT: OnceLock<i64> = OnceLock::new();
 /// One writer of the `automation_state` record at a time (the loop and the sync job).
 pub(super) static STATE_LOCK: Mutex<()> = Mutex::new(());
 
+/// Every workflow, each switched off while Workflows are (`Repository::workflows_on`).
 pub(super) fn load_automations(r: &Repository) -> Result<Vec<(Record, Automation)>> {
+    let on = r.workflows_on();
     Ok(r.local_records(PERSONAL, "automation")?
         .into_iter()
         .filter_map(|rec| {
             let mut a: Automation = serde_json::from_value(rec.data.clone()).ok()?;
             a.id = rec.id.clone();
+            a.enabled &= on;
             Some((rec, a))
         })
         .collect())
@@ -355,6 +358,12 @@ fn track_stored_posts(r: &mut Repository, a: &Automation, old: Option<&Automatio
     tracked::replay_stored(r, &c.id, PERSONAL, a, &batch, since, &move_to)
 }
 
+/// What an operation answers while Workflows are switched off.
+pub(in crate::workspace) fn workflows_off() -> WorkspaceError {
+    WorkspaceError::new("workflows_off", WORKFLOWS_OFF)
+}
+pub(super) const WORKFLOWS_OFF: &str = "Workflows are off. Turn them on in Settings › General.";
+
 fn invalid_form() -> WorkspaceError {
     invalid(
         "Some automation fields are missing or have the wrong type. Check the form and try again.",
@@ -367,6 +376,20 @@ fn reads_body(a: &Automation) -> bool {
 }
 
 impl Core {
+    /// After Workflows were switched on or off in Settings. Off stops the sends under way; on
+    /// takes the channel posts stored meanwhile through each workflow that tracks them, as
+    /// turning that workflow on does.
+    pub(in crate::workspace) fn workflows_switched(&self) -> Result<()> {
+        let _folders = self.meeting_lock();
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = self.repo()?;
+        bump_send_revision(&mut r, PERSONAL)?;
+        for (_, a) in load_automations(&r)? {
+            track_stored_posts(&mut r, &a, None)?;
+        }
+        Ok(())
+    }
+
     /// The background loop's look at schedules and ended meetings.
     pub(in crate::workspace) fn automations_round(&self) -> Result<()> {
         let now = now();
@@ -2232,6 +2255,120 @@ mod engine_tests {
             data: json!({"channel":"mail","conversationId":format!("c-{id}"),"title":"Q3 budget",
                 "from":"Ann","fromAddress":from,"to":[],"isMine":mine,"at":1,"text":"Budget numbers attached"}),
         }
+    }
+
+    async fn switch(core: &Arc<Core>, on: bool) {
+        core.request(mutation(
+            core,
+            Operation::SettingsUpdate,
+            json!({ "workflows": on }),
+        ))
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn workflows_are_off_until_the_user_turns_them_on() {
+        assert!(!Settings::default().workflows);
+        // Settings saved before the switch existed, too.
+        let old: Settings = serde_json::from_value(json!({"theme": "dark"})).unwrap();
+        assert!(!old.workflows);
+    }
+
+    /// Off keeps every workflow and starts none: no event or scheduled run, no Run now, no new
+    /// one; a queued run is skipped. On again, what came meanwhile is no backlog.
+    #[tokio::test]
+    async fn switched_off_workflows_are_kept_and_start_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        for a in [event_json(), schedule_json()] {
+            core.request(mutation(&core, Operation::AutomationSave, a))
+                .await
+                .unwrap();
+        }
+        core.automations_after_sync().unwrap();
+        let saved = core.repo().unwrap().local_records(PERSONAL, "automation");
+        let saved: Vec<Value> = saved.unwrap().into_iter().map(|r| r.data).collect();
+        switch(&core, false).await;
+        let put = |m: Record| core.repo().unwrap().put_record(&m).unwrap();
+        put(mail("while-off", "pat@epam.com", false));
+        core.automations_after_sync().unwrap();
+        // Every minute of a week, by the hour: no schedule fires.
+        let from = ts("2026-12-07T00:00:00Z");
+        for hour in 0..7 * 24 {
+            let at = from + hour * 3_600;
+            core.automations_round_at(at, at - 60).unwrap();
+        }
+        assert!(jobs_of(&core).is_empty());
+        for (op, data) in [
+            (
+                Operation::AutomationRunNow,
+                json!({"id": event_json()["id"]}),
+            ),
+            (Operation::AutomationSave, schedule_json()),
+            (
+                Operation::AutomationToggle,
+                json!({"id": event_json()["id"], "enabled": true}),
+            ),
+            (Operation::AutomationDescribe, json!({"description": "x"})),
+            (
+                Operation::AutomationTest,
+                json!({"automation": event_json(), "list": true}),
+            ),
+        ] {
+            let e = core.request(mutation(&core, op, data)).await.unwrap_err();
+            assert_eq!(e.code, "workflows_off");
+        }
+        let kept = core.repo().unwrap().local_records(PERSONAL, "automation");
+        let kept: Vec<Value> = kept.unwrap().into_iter().map(|r| r.data).collect();
+        assert_eq!(kept, saved, "kept as they were, still marked on");
+        switch(&core, true).await;
+        core.automations_after_sync().unwrap();
+        assert!(jobs_of(&core).is_empty(), "no backlog");
+        put(mail("after", "pat@epam.com", false));
+        core.automations_after_sync().unwrap();
+        let jobs = jobs_of(&core);
+        assert_eq!(jobs.len(), 1);
+        // Queued, then switched off before it ran.
+        switch(&core, false).await;
+        assert_eq!(
+            core.run_automation(&{
+                let mut r = core.repo().unwrap();
+                let far = now() + 3_600;
+                r.claim(far).unwrap().unwrap()
+            })
+            .await
+            .unwrap(),
+            format!("Skipped: {WORKFLOWS_OFF}")
+        );
+    }
+
+    #[tokio::test]
+    async fn switching_workflows_on_tracks_the_posts_that_came_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed_channels(&core);
+        save_flow(&core, client_flow(&[TEAMMATE])).await;
+        core.automations_after_sync().unwrap();
+        let watched = |core: &Core| {
+            let r = core.repo().unwrap();
+            graph::watched_channels_with(&r, "acct", None)
+                .unwrap()
+                .pairs
+        };
+        assert!(!watched(&core).is_empty());
+        switch(&core, false).await;
+        assert!(
+            watched(&core).is_empty(),
+            "no channel is read for a workflow"
+        );
+        let ask = (CLIENT, "The export page is empty, can you check?");
+        put_all(&core, &thread("t", now() - 3_600, &[ask]));
+        core.automations_after_sync().unwrap();
+        assert!(items(&core).is_empty());
+        switch(&core, true).await;
+        assert_eq!(items(&core).len(), 1);
     }
 
     #[tokio::test]

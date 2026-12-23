@@ -2463,3 +2463,14 @@ test('AC24: Stop ends the test and drops its answer; closing the editor stops it
   done(RESULT);
   await again;
 });
+
+test('with Workflows off, opening or starting one says where to turn them on', async () => {
+  const snapshot = setupSnapshot();
+  snapshot.settings.workflows = false;
+  const h = hubHarness({ snapshot });
+  for (const [action, data] of [['automation-new', {}], ['automation-template', { id: 'daily-9am' }], ['automation-edit', { id: 'auto-clients' }], ['automation-run', { id: 'auto-clients' }], ['automations-tab', { tab: 'workflows' }]]) {
+    await h.ctl.handle(action, control(data));
+    assert.match(h.calls.toasts.at(-1)[0], /Turn them on in Settings › General/, action);
+  }
+  assert.equal(h.calls.modals.length + h.calls.mutate.length, 0);
+});

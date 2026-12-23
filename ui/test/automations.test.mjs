@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  automationResultsCard,
   automations, automationEditor, draftFromAutomation, editorDraft, toAutomation, fieldForError, runLog, outputText,
   triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK,
   AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats, CHECKS_MAX,
@@ -3099,4 +3100,20 @@ test('the row of a workflow that is on says when it matches no channel, not befo
   assert.doesNotMatch(row({}), /Matches no channel/);
   assert.doesNotMatch(row({ ...gone, enabled: false }), /Matches no channel/);
   assert.doesNotMatch(row(gone, false), /Matches no channel/);
+});
+
+// ---------------------------------------------------------------- Workflows switched off (Settings › General)
+
+test('with Workflows off the hub shows only what the Twin does, and Today drops their results', () => {
+  const on = withTwin(withAutomations(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), NOW), NOW);
+  const off = { ...on, settings: { ...on.settings, workflows: false } };
+  const page = s => hub(s);
+  assert.match(page(on), /data-action="automation-new"/);
+  const html = page(off);
+  for (const gone of [/data-action="automation-new"/, /Reports &amp; Briefings/, /data-tab="auto-list"/]) assert.doesNotMatch(html, gone);
+  for (const kept of [/data-tab="auto-catchup"/, /data-tab="auto-rules"/, /data-tab="auto-runs"/, /Auto-replies/]) assert.match(html, kept);
+  assert.match(automationResultsCard(on, AI, { nowMs: NOW }), /ws-auto-results/);
+  assert.doesNotMatch(automationResultsCard(off, AI, { nowMs: NOW }), /ws-auto-results|ws-auto-pinned/);
+  const { settings: { workflows: _, ...older }, ...rest } = on;
+  assert.doesNotMatch(page({ ...rest, settings: older }), /data-action="automation-new"/, 'off until it is turned on');
 });

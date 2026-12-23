@@ -2,7 +2,7 @@
   "after": {
     "authError": null,
     "authPending": false,
-    "scope": "b1e713af377889da1f0c7a333ad22d9d179d22a4cc9bdf39c20a462674b5bf8a",
+    "scope": "95457e50296b6016da20914b2841921284787f849cbda999652a6c12c5f51c66",
     "snapshot": {
       "available": true,
       "connection": {
@@ -300,7 +300,7 @@
           "workspaceId": null
         }
       ],
-      "revision": 14,
+      "revision": 15,
       "settings": {
         "activeConnection": "acct-1",
         "activeWorkspace": "personal",
@@ -365,7 +365,8 @@
         "syncEveryMin": 1,
         "tenant": "common",
         "theme": "system",
-        "timeZone": "UTC"
+        "timeZone": "UTC",
+        "workflows": true
       },
       "taskProvider": null,
       "workspaces": [
@@ -405,7 +406,7 @@
   "before": {
     "authError": null,
     "authPending": false,
-    "scope": "b1e713af377889da1f0c7a333ad22d9d179d22a4cc9bdf39c20a462674b5bf8a",
+    "scope": "95457e50296b6016da20914b2841921284787f849cbda999652a6c12c5f51c66",
     "snapshot": {
       "available": true,
       "connection": {
@@ -673,7 +674,7 @@
           "workspaceId": null
         }
       ],
-      "revision": 10,
+      "revision": 11,
       "settings": {
         "activeConnection": "acct-1",
         "activeWorkspace": "personal",
@@ -738,7 +739,8 @@
         "syncEveryMin": 1,
         "tenant": "common",
         "theme": "system",
-        "timeZone": "UTC"
+        "timeZone": "UTC",
+        "workflows": true
       },
       "taskProvider": null,
       "workspaces": [
@@ -1073,8 +1075,8 @@
     "removedJobs": [],
     "replace": [],
     "reset": false,
-    "revision": 14,
-    "scope": "b1e713af377889da1f0c7a333ad22d9d179d22a4cc9bdf39c20a462674b5bf8a",
+    "revision": 15,
+    "scope": "95457e50296b6016da20914b2841921284787f849cbda999652a6c12c5f51c66",
     "settings": {
       "activeConnection": "acct-1",
       "activeWorkspace": "personal",
@@ -1139,7 +1141,8 @@
       "syncEveryMin": 1,
       "tenant": "common",
       "theme": "system",
-      "timeZone": "UTC"
+      "timeZone": "UTC",
+      "workflows": true
     },
     "taskProvider": null,
     "workspaces": [

@@ -2,7 +2,7 @@
 import { escapeHtml as e } from './store.js';
 import { icon, microsoftLogo, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, badge, button, card, checkbox, emptyState, field, select, settingRow, toggle, textArea, textInput, spinner } from './ui.js';
-import { records, syncShown, SYNC_EVERY, sourceCounts, chatCatalog, connectionState, tasksDueJob, retryable } from './selectors.js';
+import { records, workflowsOn, syncShown, SYNC_EVERY, sourceCounts, chatCatalog, connectionState, tasksDueJob, retryable } from './selectors.js';
 import { calendarCatalog } from './calendar-model.js';
 import { formatDateTime, agoLabel } from './format.js';
 import { aiPanel } from './settings-ai.js';
@@ -179,7 +179,22 @@ function generalPanel(s, storage = {}) {
       ${menuBarRows(s.settings.menuBar || {})}
       ${settingRow({ title: 'Launch at login', text: 'Start Connect when you sign in to your computer.', control: toggle({ action: 'setting-toggle', checked: s.settings.launchAtLogin, attrs: { 'data-key': 'launchAtLogin', 'aria-label': 'Launch at login' } }) })}
       ${settingRow({ title: 'AI reply drafts', text: 'Choose Claude Code or a CodeMie profile for drafts and summaries. Connect never sends without your review.', control: button('Claude settings', { action: 'settings-tab', iconName: 'spark', attrs: { 'data-tab': 'ai' } }) })}`,
-  }) + storageCard(storage.info, storage);
+  }) + workflowsCard(s) + storageCard(storage.info, storage);
+}
+
+/** Workflows are off until switched on here; off keeps the saved ones, paused. */
+function workflowsCard(s) {
+  const on = workflowsOn(s);
+  const saved = records(s, 'automation').length;
+  const kept = !on && saved ? ` ${saved === 1 ? 'Your saved workflow is' : `Your ${saved} saved workflows are`} kept, paused.` : '';
+  return card({
+    title: 'Workflows', iconName: 'automations', actions: badge('Preview', 'info'),
+    body: settingRow({
+      title: 'Turn on Workflows',
+      text: `Work Connect does on a schedule or when something arrives: tracked client channels, reports, briefings and replies prepared for you. They are in Automations.${kept}`,
+      control: toggle({ action: 'setting-toggle', checked: on, attrs: { 'data-key': 'workflows', 'aria-label': 'Turn on Workflows' } }),
+    }),
+  });
 }
 
 const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];

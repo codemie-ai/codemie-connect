@@ -10,7 +10,7 @@ import { escapeHtml as e } from './store.js';
 import flowTemplates from './flow-templates.js';
 import { icon } from './icons.js';
 import { attrsOf, badge, button, card, checkbox, emptyState, field, segmented, select, spinner, textArea, textInput, toggle } from './ui.js';
-import { records } from './selectors.js';
+import { records, workflowsOn } from './selectors.js';
 import { agoLabel, dateFromKey, dayKey, formatDateTime, zonedParts } from './format.js';
 import { draftError, modelLabel, profileName, providerLabel } from './draft-state.js';
 import { activateTab, normalizeDock } from './dock-model.js';
@@ -51,6 +51,15 @@ export const AUTOMATIONS_DOCK = {
   },
   initial: [['auto-catchup', 'auto-reports', 'auto-rules', 'auto-list', 'auto-studio', 'auto-runs']],
 };
+/** The sections only workflows use, gone while Workflows are off. */
+const WORKFLOW_SECTIONS = ['auto-reports', 'auto-list'];
+const DOCK_WITHOUT_WORKFLOWS = {
+  ...AUTOMATIONS_DOCK,
+  tabs: Object.fromEntries(Object.entries(AUTOMATIONS_DOCK.tabs).filter(([id]) => !WORKFLOW_SECTIONS.includes(id))),
+  initial: AUTOMATIONS_DOCK.initial.map(tabs => tabs.filter(id => !WORKFLOW_SECTIONS.includes(id))),
+};
+/** The hub's sections as snapshot `s` has Workflows switched. */
+export const automationsDock = s => (workflowsOn(s) ? AUTOMATIONS_DOCK : DOCK_WITHOUT_WORKFLOWS);
 export const NAME_MAX = 80;
 export const PROMPT_MAX = 4000;
 export const DAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
@@ -587,8 +596,11 @@ const eventAt = r => Number(r?.data?.createdAt) || Number(r?.data?.at) || Number
  *  `ctx.dock` (`{layouts, locked}`) has them, and the Thread Inspector when one is open. */
 export function automations(s, ctx = {}) {
   const ui = ctx.state?.automations || {};
-  const tab = AUTOMATION_TABS.find(([id]) => id === hubTab(ui.tab))[1];
-  const layout = ctx.dock?.layouts?.automations || activateTab(normalizeDock(AUTOMATIONS_DOCK, null), tab);
+  const on = workflowsOn(s);
+  const def = automationsDock(s);
+  const wanted = AUTOMATION_TABS.find(([id]) => id === hubTab(ui.tab))[1];
+  const tab = def.tabs[wanted] ? wanted : 'auto-catchup';
+  const layout = ctx.dock?.layouts?.automations || activateTab(normalizeDock(def, null), tab);
   const list = automationList(s);
   const held = pendingApprovalsCount(s) + pendingTwinDrafts(s).length;
   const panels = {
@@ -610,16 +622,16 @@ export function automations(s, ctx = {}) {
     <header class="ws-page-heading">
       <div>
         <h1>Automations</h1>
-        <p class="ws-description">Your Twin answers routine messages and holds the rest for you. Workflows read only what you tick, report and act on a schedule or when something arrives.</p>
+        <p class="ws-description">Your Twin answers routine messages and holds the rest for you.${on ? ' Workflows read only what you tick, report and act on a schedule or when something arrives.' : ''}</p>
       </div>
       <div class="ws-actions ws-auto2-head-actions">
         <span class="ws-auto2-autopilot${armed ? ' ws-auto2-armed' : ''}" title="${e(switchTitle)}">${toggle({ name: 'autopilot', id: 'auto-autopilot', checked: armed, action: 'automation-autopilot', label: switchLabel })}</span>
         ${button('Add chat / channel rule', { action: 'open-new-rule', iconName: 'plus' })}
-        ${button('New workflow / report', { action: 'automation-new', variant: 'primary', iconName: 'plus' })}
+        ${on ? button('New workflow / report', { action: 'automation-new', variant: 'primary', iconName: 'plus' }) : ''}
       </div>
     </header>
     ${ctx.banners || ''}
-    ${renderDock('automations', AUTOMATIONS_DOCK, layout, id => `<div class="ws-auto-panel">${panels[id]()}</div>`, { locked: !!ctx.dock?.locked, count: id => (id === 'auto-list' ? list.length : id === 'auto-catchup' ? held : null) })}
+    ${renderDock('automations', def, layout, id => `<div class="ws-auto-panel">${panels[id]()}</div>`, { locked: !!ctx.dock?.locked, count: id => (id === 'auto-list' ? list.length : id === 'auto-catchup' ? held : null) })}
     ${inspectorHtml(s, ui)}
   </div>`;
 }
@@ -1337,10 +1349,12 @@ export function automationResultsCard(s, ai = {}, { failuresOnly = false, nowMs 
   const zone = s.settings.timeZone;
   const held = pendingApprovalsCount(s);
   const catchup = failuresOnly ? '' : catchupLine(s, Math.floor(nowMs / 1000));
-  const pinned = failuresOnly ? [] : latestPinnedReports(s, 2);
+  // What workflows left goes with them while they are off; the Twin's own lines stay.
+  const on = workflowsOn(s);
+  const pinned = failuresOnly || !on ? [] : latestPinnedReports(s, 2);
   // A report on its own line is not shown again as a result; a newer failure of it still is.
   const lined = new Set(pinned.map(r => r.id));
-  const results = automationList(s)
+  const results = (on ? automationList(s) : [])
     .map(a => {
       const run = latestTodayRun(s, a.id);
       const latest = latestRun(s, a.id);
@@ -1357,7 +1371,7 @@ export function automationResultsCard(s, ai = {}, { failuresOnly = false, nowMs 
     </div>` : '';
   const body = results.length || twin
     ? `${twin}${results.length ? `<div class="ws-auto-results">${results.map(x => resultItem(x, s, zone, ai)).join('')}</div>` : ''}`
-    : emptyState({ iconName: 'automations', title: 'Automation results land here', text: 'Morning brief and your other automations leave their latest result on Today.', actions: button('Open Automations', { action: 'route', variant: 'primary', attrs: { 'data-route': 'automations' } }) });
+    : emptyState({ iconName: 'automations', title: 'Automation results land here', text: on ? 'Morning brief and your other automations leave their latest result on Today.' : 'Replies your Twin holds for you show on Today.', actions: button('Open Automations', { action: 'route', variant: 'primary', attrs: { 'data-route': 'automations' } }) });
   return card({
     title: 'Automation results', iconName: 'automations', className: 'ws-auto-card',
     actions: results.length || twin ? button('Automations', { action: 'route', variant: 'ghost', iconRight: 'arrow', attrs: { 'data-route': 'automations' } }) : '',

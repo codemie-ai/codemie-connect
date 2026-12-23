@@ -1495,6 +1495,19 @@ impl Core {
         if req.op == Operation::AiTest {
             return self.ai_test(&req).await;
         }
+        if matches!(
+            req.op,
+            Operation::AutomationDescribe
+                | Operation::AutomationPreview
+                | Operation::AutomationTest
+                | Operation::AutomationHelpWrite
+                | Operation::AutomationSave
+                | Operation::AutomationToggle
+                | Operation::AutomationRunNow
+        ) && !self.repo()?.workflows_on()
+        {
+            return Err(automations::workflows_off());
+        }
         // Read-style like Test: "Describe the flow" answers an unsaved draft and writes only its
         // own `ai_run` record.
         if req.op == Operation::AutomationDescribe {
@@ -1762,7 +1775,11 @@ impl Core {
                 let root = req.data["meetings"]
                     .get("root")
                     .and_then(|_| self.texts_root());
+                let workflows = self.repo()?.workflows_on();
                 self.update_settings(&req.data)?;
+                if self.repo()?.workflows_on() != workflows {
+                    self.workflows_switched()?;
+                }
                 self.provider_settings_saved(&req.data);
                 match self.carry_texts(root) {
                     Some(texts) => json!({"saved": true, "texts": texts}),
@@ -2197,6 +2214,9 @@ impl Core {
         }
         if let Some(v) = data["notificationPreview"].as_bool() {
             s.notification_preview = v;
+        }
+        if let Some(v) = data["workflows"].as_bool() {
+            s.workflows = v;
         }
         if let Some(v) = data["meetingPopup"].as_bool() {
             s.meeting_popup = v;
@@ -3823,7 +3843,7 @@ fn test_core_with_graph(
     profiles: Vec<crate::ai::profiles::AiProfile>,
     graph: Arc<dyn ai_jobs::GraphReads>,
 ) -> Arc<Core> {
-    Core::open_with(
+    let core = Core::open_with(
         None,
         &test_paths(dir),
         runner,
@@ -3831,7 +3851,16 @@ fn test_core_with_graph(
         graph,
         Arc::new(analytics::cli::FakeAnalyticsCli::default()),
     )
-    .unwrap()
+    .unwrap();
+    // Off for everyone until they turn it on; the tests are about workflows that are on.
+    let mut r = core.repo().unwrap();
+    let mut s = r.settings().unwrap();
+    if !s.workflows {
+        s.workflows = true;
+        r.settings_update(&s).unwrap();
+    }
+    drop(r);
+    core
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -60,6 +60,9 @@ function trackedLastRows(s) {
   return last;
 }
 
+/** Whether Workflows are switched on (Settings › General); off until the user turns them on. */
+export const workflowsOn = s => s?.settings?.workflows === true;
+
 const flowOf = (s, id) => records(s, 'automation').find(r => r.id === id);
 /** A tracking flow's name for display (its id when the record is gone). */
 export const trackedFlowName = (s, id) => flowOf(s, id)?.data.name || id;

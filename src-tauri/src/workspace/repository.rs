@@ -81,6 +81,10 @@ pub fn scope_hash_of(scope: &SnapshotScope) -> String {
         key["zone"] = json!(zone);
         key["hours"] = json!(hours);
     }
+    // Whether tracked rows show at all.
+    if scope.settings.workflows {
+        key["workflows"] = json!(true);
+    }
     format!("{:x}", Sha256::digest(key.to_string().as_bytes()))
 }
 
@@ -523,6 +527,11 @@ impl Repository {
             self.db
                 .query_row("SELECT settings FROM meta WHERE id=1", [], |r| r.get(0))?,
         )
+    }
+    /// Whether workflows are switched on (Settings › General). Everything that starts, tracks,
+    /// watches or sends for one asks this.
+    pub fn workflows_on(&self) -> bool {
+        self.settings().is_ok_and(|s| s.workflows)
     }
     pub fn workspace(&self, id: &str) -> Result<Workspace> {
         decode(

@@ -32,7 +32,7 @@ import { createCodemieController } from './codemie/controller.js';
 import { createRunLog } from './codemie/run-log.js';
 import { createSetupSession } from './codemie/setup-session.js';
 import { startSetup, cancelSetup } from '../setup-driver.js';
-import { automations, AUTOMATION_TABS, AUTOMATIONS_DOCK, hubTab } from './view-automations.js';
+import { automations, AUTOMATION_TABS, automationsDock, hubTab } from './view-automations.js';
 import { createAutomationsController, notificationTarget, newAutomationsState, HUB_ACTIONS } from './automations-controller.js';
 import { analyticsView, analyticsCharts } from './view-analytics.js';
 import { createAnalyticsController, attachAnalyticsTips } from './analytics-controller.js';
@@ -1578,7 +1578,8 @@ const automationsUi = store && createAutomationsController({
 /** Automations' tab `tab` (`runs` …), as a hash names it: the tab chosen last, shown in whichever
  *  section holds it. v1's `automations` and `templates` open Workflows. */
 function showAutomationsTab(tab) {
-  const [name, id] = AUTOMATION_TABS.find(([x]) => x === hubTab(tab));
+  const wanted = AUTOMATION_TABS.find(([x]) => x === hubTab(tab));
+  const [name, id] = automationsDock(snap()).tabs[wanted[1]] ? wanted : AUTOMATION_TABS[0];
   state.automations.tab = name;
   showDockTab('automations', id);
 }
@@ -1660,15 +1661,21 @@ if (todayUi) {
 // kept here. With nothing stored yet, Calendar takes the old calendar list choice
 // (`codemie.calendar.sidebar`) and Meetings the old hidden list (`codemie.meetings.wide`), which
 // are no longer written.
-const DOCKS = { inbox: INBOX_DOCK, calendar: CALENDAR_DOCK, meetings: MEETINGS_DOCK, automations: AUTOMATIONS_DOCK };
+const DOCKS = { inbox: INBOX_DOCK, calendar: CALENDAR_DOCK, meetings: MEETINGS_DOCK, get automations() { return automationsDock(snap()); } };
 const DOCK_LEGACY = {
   calendar: () => (localPref('codemie.calendar.sidebar', 'true') === 'false' ? { collapse: ['cal-side'] } : null),
   meetings: () => (localPref('codemie.meetings.wide', 'false') === 'true' ? { collapse: ['mtg-list'] } : null),
 };
 const dockStorage = { getItem: key => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value) };
 const dockLayouts = {};
+const dockDefs = {};
 const docks = {
-  get: page => (dockLayouts[page] ||= loadDock(dockStorage, page, DOCKS[page], DOCK_LEGACY[page]?.() || null)),
+  // Read again when the page's sections change (Automations with Workflows switched on or off).
+  get: page => {
+    const def = DOCKS[page];
+    if (dockDefs[page] !== def) Object.assign(dockDefs, { [page]: def }) && delete dockLayouts[page];
+    return (dockLayouts[page] ||= loadDock(dockStorage, page, def, DOCK_LEGACY[page]?.() || null));
+  },
   set: (page, layout) => {
     dockLayouts[page] = layout;
     saveDock(dockStorage, page, layout);

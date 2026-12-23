@@ -23,8 +23,8 @@ mod settled;
 mod tracked;
 mod trial;
 
-pub(in crate::workspace) use engine::hold_automation_sends;
 pub use engine::ROUND_TICKS;
+pub(in crate::workspace) use engine::{hold_automation_sends, workflows_off};
 pub(in crate::workspace) use known::KnownPerson;
 pub(in crate::workspace) use meaning::{shown_use as meaning_use, JOB_MEANING_JUDGE};
 pub(in crate::workspace) use mention::reply_html;

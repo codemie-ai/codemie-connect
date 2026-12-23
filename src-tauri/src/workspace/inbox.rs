@@ -56,7 +56,8 @@ pub fn load_inputs(
         }
     }
     let items = list_tracked(repo, &c.id, &w.id);
-    let flows: HashMap<String, Automation> = if items.is_empty() {
+    // With Workflows off no item has a flow, so none shows as tracked.
+    let flows: HashMap<String, Automation> = if items.is_empty() || !repo.workflows_on() {
         HashMap::new()
     } else {
         repo.local_records(&w.id, "automation")?
@@ -1380,6 +1381,9 @@ mod tests {
         let _clock = crate::workspace::models::pin_now(NOW);
         let dir = tempfile::tempdir().unwrap();
         let mut repo = Repository::open(&dir.path().join("db")).unwrap();
+        let mut on = repo.settings().unwrap();
+        on.workflows = true;
+        repo.settings_update(&on).unwrap();
         let c = Connection {
             id: "conn-1".into(),
             email: "alex@example.test".into(),
