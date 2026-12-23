@@ -33,12 +33,11 @@ const CHAT_SYNC_LIMIT: usize = 40;
 /// Newest messages kept per Teams chat: enough for the Inbox thread and reply detection without
 /// shipping every group-chat message to the window on each refresh.
 pub const CHAT_KEEP_MESSAGES: i64 = 25;
-/// Newest messages kept per watched Teams channel: what one poll can bring (a page of thread
-/// roots and up to `CHANNEL_THREAD_FETCHES` reply pages). Fewer, and each poll would put back
-/// what the last one pruned, and the Reply Twin, which forgets pruned messages, would see them
-/// as new.
+/// Newest messages kept per watched Teams channel. A poll stores no more than this of what it
+/// read: more, and each poll would put back what the last one pruned, and the Reply Twin, which
+/// forgets pruned messages, would see them as new.
 pub const CHANNEL_KEEP_MESSAGES: i64 = CHAT_KEEP_MESSAGES * (1 + CHANNEL_THREAD_FETCHES as i64);
-/// Thread reply pages one channel poll fetches.
+/// Thread reply pages one channel poll fetches for posts that came without their replies.
 const CHANNEL_THREAD_FETCHES: usize = 10;
 /// Seconds before a background round tries again to list Teams channels after it failed.
 const CHANNEL_DISCOVERY_RETRY: i64 = 1800;
@@ -1735,7 +1734,7 @@ impl Core {
             let (team_name, channel_name) =
                 channel_names_from_catalog(&catalog, team_id, channel_id);
             let root_url = endpoint(&format!(
-                "/teams/{}/channels/{}/messages?$top={CHAT_KEEP_MESSAGES}",
+                "/teams/{}/channels/{}/messages?$top=50&$expand=replies",
                 segment(team_id),
                 segment(channel_id)
             ));
@@ -1785,7 +1784,10 @@ impl Core {
                         .or(root["createdDateTime"].as_str())
                         .unwrap_or(""),
                 );
-                let recent_thread = since_at <= 0
+                // Microsoft sends the replies with the post; a thread whose replies are known is
+                // judged by them below, so a new reply in an old thread is read.
+                let recent_thread = root["replies"].is_array()
+                    || since_at <= 0
                     || (root_created == 0 && root_modified == 0)
                     || root_modified >= since_at
                     || root_created >= since_at;
@@ -1873,6 +1875,9 @@ impl Core {
                 }
             }
 
+            // More than is kept would be pruned here and written again by the next round.
+            records.sort_by_key(|r| std::cmp::Reverse(r.data["at"].as_i64().unwrap_or(0)));
+            records.truncate(CHANNEL_KEEP_MESSAGES as usize);
             synced += records.len();
             let mut repo = self.repo()?;
             repo.commit_sync(c, &source, &records, &[], None, false)?;
@@ -4261,7 +4266,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
         fake_graph.answer(
-            &endpoint("/teams/team-1/channels/19%3Aops%40thread.tacv2/messages?$top=25"),
+            &endpoint(
+                "/teams/team-1/channels/19%3Aops%40thread.tacv2/messages?$top=50&$expand=replies",
+            ),
             json!({
                 "value": [
                     {
@@ -4299,7 +4306,7 @@ mod tests {
             }),
         );
         fake_graph.answer(
-            &endpoint("/teams/team-2/channels/chan-rel/messages?$top=25"),
+            &endpoint("/teams/team-2/channels/chan-rel/messages?$top=50&$expand=replies"),
             json!({ "value": [] }),
         );
 
@@ -4482,18 +4489,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_reply_in_an_old_thread_is_read_and_a_full_channel_settles() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        let (core, c) = refusal_core(dir.path(), fake.clone(), vec!["channels".into()]);
+        let post = |id: &str, at: &str| {
+            json!({"id": id, "messageType": "message", "createdDateTime": at,
+                "lastModifiedDateTime": at, "body": {"contentType": "text", "content": id},
+                "from": {"user": {"id": "u-1", "displayName": "Sam Rivera"}}})
+        };
+        let thread = |id: &str, replies: Vec<Value>| {
+            let mut root = post(id, "2026-10-01T09:00:00Z");
+            root["replies"] = replies.into();
+            root
+        };
+        let url = endpoint("/teams/T/channels/C/messages?$top=50&$expand=replies");
+        fake.answer(
+            &url,
+            json!({"value": [
+                thread("old", vec![post("early", "2026-10-01T10:00:00Z"), post("new", "2026-12-03T10:00:00Z")]),
+                thread("quiet", vec![post("past", "2026-10-02T10:00:00Z")]),
+            ]}),
+        );
+        let watched = vec![("T".to_string(), "C".to_string())];
+        let since = "2026-12-01T00:00:00Z";
+        core.sync_watched_channels(&c, &watched, since)
+            .await
+            .unwrap();
+        let stored = |core: &Core| -> std::collections::BTreeSet<String> {
+            let r = core.repo().unwrap();
+            r.provider_records(&c.id, "message")
+                .unwrap()
+                .iter()
+                .map(|m| m.data["providerId"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(
+            stored(&core).into_iter().collect::<Vec<_>>(),
+            ["new", "old"],
+            "the new reply and the post it answers; the quiet thread stays out"
+        );
+        assert_eq!(fake.calls(), vec![url.clone()], "one request per channel");
+
+        // More messages than are kept: the newest stay and the next round writes nothing.
+        let many = (0..300)
+            .map(|i| {
+                post(
+                    &format!("r{i}"),
+                    &format!("2026-12-04T{:02}:{:02}:00Z", i / 60, i % 60),
+                )
+            })
+            .collect();
+        fake.answer(&url, json!({"value": [thread("busy", many)]}));
+        core.sync_watched_channels(&c, &watched, since)
+            .await
+            .unwrap();
+        let kept = stored(&core);
+        assert_eq!(kept.len() as i64, CHANNEL_KEEP_MESSAGES);
+        assert!(kept.contains("r299") && !kept.contains("r0"));
+        let before = core.repo().unwrap().revision().unwrap();
+        core.sync_watched_channels(&c, &watched, since)
+            .await
+            .unwrap();
+        assert!(core
+            .repo()
+            .unwrap()
+            .changes_since_rows(before)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
     async fn sync_watched_channels_isolates_per_channel_403_and_continues_remaining_channels() {
         let dir = tempfile::tempdir().unwrap();
         let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
         fake_graph.fail(
-            &endpoint("/teams/team-1/channels/19%3Aprivate%40thread.tacv2/messages?$top=25"),
+            &endpoint("/teams/team-1/channels/19%3Aprivate%40thread.tacv2/messages?$top=50&$expand=replies"),
             WorkspaceError::new(
                 "permission_required",
                 "Forbidden: Shared/private channel requires extra membership scope",
             ),
         );
         fake_graph.answer(
-            &endpoint("/teams/team-2/channels/chan-std/messages?$top=25"),
+            &endpoint("/teams/team-2/channels/chan-std/messages?$top=50&$expand=replies"),
             json!({
                 "value": [
                     {
@@ -4947,7 +5025,7 @@ mod tests {
             &fake_graph,
             json!([{"id": "c7", "displayName": "ops-new", "membershipType": "standard"}]),
         );
-        let messages = endpoint("/teams/T/channels/c7/messages?$top=25");
+        let messages = endpoint("/teams/T/channels/c7/messages?$top=50&$expand=replies");
         fake_graph.answer(&messages, json!({ "value": [] }));
         let (core, c) = catalog_core(dir.path(), fake_graph.clone());
         ops_rule(&core);

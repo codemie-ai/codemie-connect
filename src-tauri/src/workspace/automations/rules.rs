@@ -2446,6 +2446,10 @@ fn conversation_or_id(m: &MessageIn) -> &str {
     }
 }
 
+/// Seconds after which a channel post starts no run: an old thread's first post arrives as new
+/// with the reply that woke the thread. Tracking still reads it.
+const CHANNEL_RUN_MAX_AGE: i64 = 14 * 86_400;
+
 /// Evaluates all 5-family event triggers against an [`EventBatch`] with duplicate prevention,
 /// cooldown, overlap guard, and hourly cap.
 pub fn match_event_batch(
@@ -2493,6 +2497,7 @@ pub fn match_event_batch(
         let dropped = |conversation: &str| a.track.is_some() && skip.contains(conversation);
         let message_fires = |m: &MessageIn| {
             batch.admits(a, &m.id)
+                && !(m.is_channel && m.at > 0 && now - m.at > CHANNEL_RUN_MAX_AGE)
                 && !dropped(conversation_or_id(m))
                 && trigger_fires(a, &selector, batch, critical_set, m)
         };
@@ -6550,6 +6555,30 @@ mod tests {
             ..MessageIn::default()
         };
         assert!(opens_tracked(&c, &batch, &dm));
+    }
+
+    #[test]
+    fn an_old_channel_post_starts_no_run() {
+        let mut a = event("old", EventKind::ChannelMessage, &[], &[]);
+        a.trigger = channel_trigger(&["T:c1"], vec![]);
+        let now = 100 * 86_400;
+        let fired = |at: i64| {
+            let posts = [MessageIn {
+                id: "m".into(),
+                channel: "chat".into(),
+                is_channel: true,
+                channel_ref: "T:c1".into(),
+                at,
+                ..MessageIn::default()
+            }];
+            let batch = EventBatch {
+                new_messages: &posts,
+                ..EventBatch::default()
+            };
+            match_event_batch(std::slice::from_ref(&a), &batch, &mut State::default(), now).len()
+        };
+        assert_eq!(fired(now - 60), 1);
+        assert_eq!(fired(now - 15 * 86_400), 0);
     }
 
     #[test]

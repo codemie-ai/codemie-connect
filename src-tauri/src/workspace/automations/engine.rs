@@ -4742,7 +4742,8 @@ mod engine_tests {
                     "title": "Release",
                     "from": "Jordan Lee",
                     "isMine": false,
-                    "at": prev_day + 100,
+                    // Read on the real clock: an old post starts no run.
+                    "at": crate::workspace::now(),
                     "text": "Starting EU rollout now"
                 }),
             })
