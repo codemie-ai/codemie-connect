@@ -2,8 +2,8 @@
 //!
 //! A plugin names a report of the table below and never an address. The answer goes through as the
 //! server sent it, so the table and the size limit are what guards it. It can hold other people's
-//! e-mails and prompts: it is kept in memory only, and nothing of it, or of the filters, gets into
-//! a log line or an error.
+//! e-mails and prompts: it is kept in memory only, five minutes at most, and nothing of it, or of
+//! the filters, gets into a log line or an error.
 //!
 //! Each report runs in a task of its own, so whoever asks may go away while others wait for the
 //! same one. What is kept and what runs belongs to the account (`Held`): another account, or none,
@@ -12,7 +12,7 @@ use super::*;
 use chrono::Utc;
 use serde::Deserializer;
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
@@ -28,6 +28,8 @@ const LONG: Duration = Duration::from_secs(120);
 const LIFE: Duration = Duration::from_secs(5 * 60);
 const KEPT: usize = 60;
 const SIZE: usize = 32 * 1024 * 1024;
+/// The longest wait before old answers are looked for again: see `Kept::age`.
+const LOOK: Duration = Duration::from_secs(60);
 /// The most names in one filter.
 const NAMES: usize = 200;
 /// People a search answers.
@@ -152,21 +154,15 @@ const REPORTS: &[Report] = &[
         100,
         &["page"],
     ),
-    // `by` ends its address.
+    // `by` ends its address. Its rows are groups of people, and it has no next page.
     report(
         "cli.people",
         "cli-insights-by-enriched-user-",
         Takes::All,
-        100,
+        1000,
         &["by"],
     ),
-    report(
-        "ai.overview",
-        "cli-analytics/overview",
-        Takes::All,
-        0,
-        &["page"],
-    ),
+    report("ai.overview", "cli-analytics/overview", Takes::All, 0, &[]),
     report(
         "ai.people",
         "cli-analytics/users",
@@ -186,20 +182,20 @@ const REPORTS: &[Report] = &[
         ("include_repositories", "false"),
         ("include_branches", "false"),
     ]),
-    report("ai.tools", "cli-analytics/tools", Takes::All, 0, &["page"]),
+    report("ai.tools", "cli-analytics/tools", Takes::All, 0, &[]),
     report(
         "ai.activity",
         "cli-analytics/activity",
         Takes::All,
         0,
-        &["page", "zone"],
+        &["zone"],
     ),
     report(
         "ai.efficiency",
         "cli-analytics/efficiency",
         Takes::All,
         0,
-        &["page"],
+        &[],
     ),
     report(
         "ai.repositories",
@@ -305,6 +301,8 @@ struct Request {
     /// The server says “not found” for a thing that isn't there. Elsewhere it says so for a part of
     /// analytics that is off.
     one: bool,
+    /// It runs in one of the `PLACES`.
+    place: bool,
 }
 
 impl Request {
@@ -496,13 +494,14 @@ fn request(ask: Ask) -> Result<Request, Fail> {
             TIME
         },
         one: report.name == "ai.session",
+        place: true,
     })
 }
 
 // ------------------------------------------------------------------ running and kept
 
-/// An answer, as the text of `{data, meta, page}`: counted as it is, and shared.
-type Body = Arc<Vec<u8>>;
+/// An answer, as the text of `{data, meta, page}`: exactly as long as it is counted, and shared.
+type Body = Arc<[u8]>;
 
 /// The reports of one account.
 #[derive(Default)]
@@ -511,6 +510,8 @@ pub(super) struct Reports {
     running: HashMap<String, Running>,
     /// The oldest first.
     kept: VecDeque<Kept>,
+    /// Drops them when their time is over. None while nothing is kept.
+    clearing: Option<AbortHandle>,
 }
 
 struct Running {
@@ -522,9 +523,16 @@ struct Kept {
     key: String,
     body: Body,
     at: Instant,
+    /// The same moment on the clock that goes on while the computer sleeps.
+    day: SystemTime,
 }
 
 impl Kept {
+    /// By the clock that says more. One that was set back tells nothing: too old.
+    fn age(&self) -> Duration {
+        self.at.elapsed().max(self.day.elapsed().unwrap_or(LIFE))
+    }
+
     fn size(&self) -> usize {
         self.key.len() + self.body.len()
     }
@@ -533,23 +541,26 @@ impl Kept {
 impl Drop for Reports {
     /// The account is gone: nobody may see what still comes for it.
     fn drop(&mut self) {
-        for running in self.running.values() {
-            running.task.abort();
-        }
+        let running = self.running.values().map(|r| &r.task);
+        running.chain(&self.clearing).for_each(AbortHandle::abort);
     }
 }
 
 impl Reports {
     fn find(&self, key: &str) -> Option<Body> {
         let kept = self.kept.iter().find(|k| k.key == key)?;
-        (kept.at.elapsed() < LIFE).then(|| kept.body.clone())
+        (kept.age() < LIFE).then(|| kept.body.clone())
     }
 
     /// Keeps an answer in place of the one before, and drops the old and the oldest.
     fn keep(&mut self, key: String, body: Body) {
-        self.kept.retain(|k| k.key != key && k.at.elapsed() < LIFE);
-        let at = Instant::now();
-        let new = Kept { key, body, at };
+        self.kept.retain(|k| k.key != key && k.age() < LIFE);
+        let new = Kept {
+            key,
+            body,
+            at: Instant::now(),
+            day: SystemTime::now(),
+        };
         if new.size() > SIZE {
             return;
         }
@@ -557,6 +568,33 @@ impl Reports {
         while self.kept.len() > KEPT || self.kept.iter().map(Kept::size).sum::<usize>() > SIZE {
             self.kept.pop_front();
         }
+    }
+
+    /// Drops the old ones and says when to look again; `None`: nothing is kept any more.
+    fn clear(&mut self) -> Option<Duration> {
+        self.kept.retain(|k| k.age() < LIFE);
+        let next = self.kept.iter().map(|k| LIFE - k.age().min(LIFE)).min();
+        next.map(|next| next.min(LOOK))
+    }
+}
+
+/// Drops the answers of the account of `generation` as they get old, until none is left.
+async fn clearing(s: Weak<Services>, generation: u64) {
+    loop {
+        let next = {
+            let Some(s) = s.upgrade() else { return };
+            let mut held = s.codemie.held();
+            if held.generation != generation {
+                return;
+            }
+            let next = held.reports.clear();
+            if next.is_none() {
+                held.reports.clearing = None;
+            }
+            next
+        };
+        let Some(next) = next else { return };
+        tokio::time::sleep(next).await;
     }
 }
 
@@ -575,6 +613,8 @@ async fn answer_of(s: &Arc<Services>, request: Request, refresh: bool) -> Result
         if let Some(body) = reports.find(&key).filter(|_| !refresh) {
             return Ok(body);
         }
+        // One that broke tells nobody anything any more.
+        reports.running.retain(|_, r| r.done.has_changed().is_ok());
         let done = match reports.running.get(&key) {
             Some(running) => running.done.clone(),
             None if reports.running.len() >= QUEUE => return Err(Fail::of("limit")),
@@ -598,7 +638,8 @@ async fn answer_of(s: &Arc<Services>, request: Request, refresh: bool) -> Result
     answer.unwrap_or_else(|| Err(Fail::of("server")))
 }
 
-/// Asks the server once there is a place, keeps a good answer, and tells whoever waits.
+/// Asks the server, once there is a place if it needs one, keeps a good answer, and tells whoever
+/// waits.
 async fn run(
     s: Arc<Services>,
     generation: u64,
@@ -608,7 +649,10 @@ async fn run(
 ) {
     let c = &s.codemie;
     let answer = {
-        let _place = c.reports.acquire().await;
+        let _place = match request.place {
+            true => c.reports.acquire().await.ok(),
+            false => None,
+        };
         let mut path = vec!["v1", "analytics"];
         path.extend(request.path.split('/'));
         let call = Call {
@@ -631,6 +675,10 @@ async fn run(
         held.reports.running.remove(&key);
         if let Ok(body) = &answer {
             held.reports.keep(key, body.clone());
+            if held.reports.clearing.is_none() {
+                let clearing = tokio::spawn(clearing(Arc::downgrade(&s), generation));
+                held.reports.clearing = Some(clearing.abort_handle());
+            }
         }
     }
     tell.send_replace(Some(answer));
@@ -647,7 +695,7 @@ fn passed_on(answer: Value) -> Result<Body, Fail> {
         return Err(Fail::of("server"));
     }
     let whole = json!({"data": data, "meta": take("metadata"), "page": take("pagination")});
-    Ok(Arc::new(whole.to_string().into_bytes()))
+    Ok(whole.to_string().into_bytes().into())
 }
 
 /// `analytics.get`.
@@ -667,26 +715,35 @@ pub(super) struct People {
     period: Option<String>,
 }
 
-/// `analytics.people`.
+/// `analytics.people`. The server searches for those who see everybody, also by what it doesn't
+/// show, so what it finds is right. Anybody else gets all they may see, whatever is searched for:
+/// it is asked for once, and searched here.
 pub(super) async fn people(s: &Arc<Services>, ask: People) -> Result<Value, Fail> {
     let search = typed(Some(ask.search))?;
     let mut query = Query::new();
     query.extend(ask.period.map(period).transpose()?);
     query.extend(joined(ask.projects)?.map(|projects| ("projects", projects)));
-    query.extend(search.clone().map(|search| ("search", search)));
+    let everybody = s.codemie.sees_everybody().await;
+    let search = match search {
+        Some(search) if everybody => {
+            query.push(("search", search));
+            None
+        }
+        search => search.map(|search| search.to_lowercase()),
+    };
     let request = Request {
         path: "users".into(),
         query,
         time: TIME,
         one: false,
+        place: false,
     };
     let answer = api::parsed(&answer_of(s, request, false).await?)?;
     let users = &answer["data"]["users"];
     if !users.is_array() {
         return Err(Fail::of("server"));
     }
-    // The server searches for administrators only; anybody else gets all they may see.
-    let search = search.unwrap_or_default().to_lowercase();
+    let search = search.unwrap_or_default();
     let found = items(users)
         .filter_map(|u| Some((text(&u["id"])?, text(&u["name"]), text(&u["email"]))))
         .filter(|(id, name, email)| {

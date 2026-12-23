@@ -5,10 +5,12 @@
 //! people's keys, and the server doesn't mask them all. So every answer here is put together field
 //! by field, and of a tool only its name is taken.
 use super::*;
-use crate::plugins::services::cas::sha_hex;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::time::Instant;
+
+mod policy;
+pub use policy::{policy_of, AssistantPolicy, Policy};
 
 /// The two kinds of things with cards, as the server's addresses and its favourites name them.
 pub(super) const ASSISTANTS: &str = "assistants";
@@ -121,12 +123,17 @@ pub(super) async fn favorites_page(
         under: Some(under),
         ..Call::new(Method::GET, &["v1", "preferences", &me, "favorites", kind])
     };
-    let (v, categories) = tokio::join!(c.json(call), categories(c, kind));
+    let (v, categories) = tokio::join!(c.json(call), names_of(c, kind));
     let beside = Beside {
-        categories: categories.unwrap_or_default(),
+        categories,
         favorites: Favorites::All,
     };
-    paged(&v?, &beside, narrow.page, card)
+    let v = match v {
+        // Nobody wrote any yet.
+        Err(f) if f.code == "not_found" => json!({"data": [], "pages": 0, "total": 0}),
+        v => v?,
+    };
+    paged(&v, &beside, narrow.page, card)
 }
 
 fn paged(v: &Value, beside: &Beside, page: u32, card: Card) -> Result<Value, Fail> {
@@ -150,7 +157,8 @@ fn paged(v: &Value, beside: &Beside, page: u32, card: Card) -> Result<Value, Fai
 
 /// What a card shows that its list doesn't say. A list comes without what can't be read of it.
 pub(super) struct Beside {
-    categories: Arc<Vec<Category>>,
+    /// The names by their ids.
+    categories: HashMap<String, String>,
     favorites: Favorites,
 }
 
@@ -168,9 +176,9 @@ impl Beside {
             let (under, me) = c.me()?;
             preferences(c, under, &me).await
         };
-        let (categories, favorites) = tokio::join!(categories(c, kind), favorites);
+        let (categories, favorites) = tokio::join!(names_of(c, kind), favorites);
         Beside {
-            categories: categories.unwrap_or_default(),
+            categories,
             favorites: favorites.map_or(Favorites::Unknown, |all| {
                 let ids = all.get(kind).into_iter().flat_map(items);
                 Favorites::These(ids.filter_map(Value::as_str).map(str::to_string).collect())
@@ -191,11 +199,19 @@ impl Beside {
     pub fn categories(&self, v: &Value) -> Vec<String> {
         items(&v["categories"])
             .filter_map(|v| match v.as_str() {
-                Some(id) => self.categories.iter().find(|c| c.id == id)?.name.clone(),
+                Some(id) => self.categories.get(id).cloned(),
                 None => text(&v["name"]),
             })
             .collect()
     }
+}
+
+/// The names of the categories; none when they can't be read.
+async fn names_of(c: &Codemie, kind: &'static str) -> HashMap<String, String> {
+    let all = categories(c, kind).await.unwrap_or_default();
+    all.iter()
+        .filter_map(|c| Some((c.id.clone(), c.name.clone()?)))
+        .collect()
 }
 
 /// A category of assistants or of skills.
@@ -253,7 +269,7 @@ impl Codemie {
 }
 
 /// The `favorites` of the user's preferences: a list of ids for each kind. Who never wrote any has
-/// none.
+/// none, and only CodeMie's own “not found” says so: what is made of this replaces all there is.
 async fn preferences(c: &Codemie, under: u64, me: &str) -> Result<Map<String, Value>, Fail> {
     let call = Call {
         under: Some(under),
@@ -267,19 +283,19 @@ async fn preferences(c: &Codemie, under: u64, me: &str) -> Result<Map<String, Va
         Err(f) => return Err(f),
     };
     match all.remove("favorites") {
-        None | Some(Value::Null) => Ok(Map::new()),
         Some(Value::Object(favorites)) => Ok(favorites),
-        Some(_) => Err(Fail::of("server")),
+        _ => Err(Fail::of("server")),
     }
 }
 
 /// Makes `id` a favourite, or not. The server replaces all of `favorites` with what it is sent, so
 /// they are read, changed and written back, one call after the other, and nothing is written when
-/// they can't be read. What Connect doesn't know in them goes back as it came.
+/// they can't be read. What Connect doesn't know in them goes back as it came. One that waits for
+/// its turn stays with the account it was asked for.
 pub(super) async fn mark(c: &Codemie, kind: &str, id: &str, on: bool) -> Result<Value, Fail> {
     let id = api::id(id)?;
-    let _alone = c.marking.lock().await;
     let (under, me) = c.me()?;
+    let _alone = c.marking.lock().await;
     let mut all = preferences(c, under, &me).await?;
     for kind in [ASSISTANTS, "workflows", SKILLS] {
         let list = all.entry(kind).or_insert(Value::Null);
@@ -388,13 +404,12 @@ async fn by_ids(c: &Codemie, ids: Vec<String>) -> Result<Value, Fail> {
     if ids.len() > IDS {
         return Err(Fail::new("bad", format!("At most {IDS} ids at once")));
     }
-    let mut asked: Vec<&str> = Vec::new();
-    for id in &ids {
-        let id = api::id(id)?;
-        if !asked.contains(&id) {
-            asked.push(id);
-        }
-    }
+    let mut asked = ids
+        .iter()
+        .map(|id| api::id(id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut met = HashSet::new();
+    asked.retain(|id| met.insert(*id));
     let mut found = Vec::new();
     // An empty list of ids filters nothing: the server would answer everything it has.
     if !asked.is_empty() {
@@ -408,8 +423,10 @@ async fn by_ids(c: &Codemie, ids: Vec<String>) -> Result<Value, Fail> {
         if !v["data"].is_array() {
             return Err(Fail::of("server"));
         }
-        let named = |id: &str| items(&v["data"]).find(|a| a["id"] == id);
-        found.extend(asked.iter().filter_map(|id| card(named(id)?, &beside)));
+        let came: HashMap<_, _> = items(&v["data"])
+            .filter_map(|a| Some((id_of(a)?, a)))
+            .collect();
+        found.extend(asked.iter().filter_map(|id| card(came.get(id)?, &beside)));
     }
     Ok(json!({
         "page": 0,
@@ -439,32 +456,19 @@ fn card(a: &Value, beside: &Beside) -> Option<Value> {
     }))
 }
 
-/// One assistant and what the server has turned on, both read now. `id` is checked.
-async fn read(c: &Codemie, id: &str) -> Result<(Value, Value), Fail> {
-    let under = Some(c.generation());
-    let assistant = Call {
-        under,
-        ..Call::new(Method::GET, &["v1", ASSISTANTS, "id", id])
-    };
-    let config = Call {
-        under,
-        ..Call::new(Method::GET, &["v1", "config"])
-    };
-    let (assistant, config) = tokio::join!(c.json(assistant), c.json(config));
-    let (mut assistant, config) = (assistant?, config?);
-    if !assistant.is_object() || !config.is_array() {
-        return Err(Fail::of("server"));
-    }
-    assistant["id"] = json!(id);
-    Ok((assistant, config))
-}
-
 /// `assistants.get`.
 pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
     let id = api::id(&id)?;
-    let (read, beside) = tokio::join!(read(c, id), Beside::read(c, ASSISTANTS));
-    let (a, config) = read?;
-    let mut answer = card(&a, &beside).ok_or_else(|| Fail::of("server"))?;
+    let all = async {
+        let now = policy::Now::read(c, id).await?;
+        let helpers = now.helpers(c).await;
+        Ok((now, helpers))
+    };
+    let (all, beside) = tokio::join!(all, Beside::read(c, ASSISTANTS));
+    let (now, helpers) = all?;
+    c.still_under(now.under)?;
+    let a = &now.assistant;
+    let mut answer = card(a, &beside).ok_or_else(|| Fail::of("server"))?;
     let kits: Vec<Value> = items(&a["toolkits"])
         .map(|k| (text(&k["toolkit"]), names(&k["tools"], "name")))
         .filter(|(kit, tools)| kit.is_some() || !tools.is_empty())
@@ -476,7 +480,11 @@ pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
     let variables: Vec<Value> = items(&a["prompt_variables"])
         .filter_map(|v| Some(json!({"key": text(&v["key"])?, "about": prose(&v["description"])})))
         .collect();
-    let applied = Applied::of(&a, &config);
+    // Nothing is promised while its helpers can't be read.
+    let (policy, locked) = helpers.map_or((Policy::Auto, true), |helpers| {
+        let applied = now.applied(&helpers);
+        (applied.policy, applied.locked)
+    });
     // The first of these fields that holds a date.
     let when = |fields: [&str; 2]| fields.iter().find_map(|f| date(&a[*f]));
     let more = json!({
@@ -484,13 +492,13 @@ pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
         "model": text(&a["effective_llm_model"]).or_else(|| text(&a["llm_model_type"])),
         "starters": items(&a["conversation_starters"]).filter_map(prose).collect::<Vec<_>>(),
         "tools": kits,
-        "mcp": mcp_servers(&a),
+        "mcp": mcp_servers(a),
         "sources": sources,
         "skills": refs(&a["skills"]),
         "helpers": refs(&a["nested_assistants"]),
         "variables": variables,
-        "policy": applied.policy.word(),
-        "policyLocked": applied.locked,
+        "policy": policy.word(),
+        "policyLocked": locked,
         "hidesSteps": a["hide_tool_outputs"].as_bool(),
         // The server takes files unless it says that it doesn't.
         "takesFiles": a["file_attachment_enabled"] != json!(false),
@@ -503,222 +511,43 @@ pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
     Ok(answer)
 }
 
-// ------------------------------------------------------------------ what its tools may do
-
-/// Which tool calls wait for a yes. The later, the stricter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Policy {
-    /// None.
-    Auto,
-    /// Those the server doesn't know as safe.
-    Smart,
-    /// All.
-    Ask,
-}
-
-impl Policy {
-    /// The design's word for it.
-    pub fn word(self) -> &'static str {
-        match self {
-            Policy::Auto => "auto",
-            Policy::Smart => "smart",
-            Policy::Ask => "ask",
-        }
-    }
-
-    /// The server's.
-    pub fn wire(self) -> &'static str {
-        match self {
-            Policy::Auto => "auto_approve",
-            Policy::Smart => "approve_for_me",
-            Policy::Ask => "ask_for_approval",
-        }
-    }
-
-    fn of(v: &Value) -> Option<Policy> {
-        [Policy::Auto, Policy::Smart, Policy::Ask]
-            .into_iter()
-            .find(|p| v == p.wire())
-    }
-}
-
-/// The policy that really applies to a message Connect sends.
-struct Applied {
-    policy: Policy,
-    locked: bool,
-    floor: Policy,
-}
-
-impl Applied {
-    fn of(assistant: &Value, config: &Value) -> Applied {
-        let own = &assistant["tool_permissions"];
-        let locked = own["allow_override"] == json!(false);
-        let Some(approvals) = turned_on(config, "features:tool_permissions") else {
-            return Applied {
-                policy: Policy::Auto,
-                locked,
-                floor: Policy::Auto,
-            };
-        };
-        // A floor Connect doesn't know can't be counted on.
-        let floor =
-            Policy::of(&approvals["settings"]["min_tool_call_policy"]).unwrap_or(Policy::Auto);
-        let said = &own["tool_call_policy"];
-        let policy = match Policy::of(said) {
-            // The author's own; one Connect doesn't know may let every tool run.
-            own if locked => own.unwrap_or(Policy::Auto),
-            // Connect sends one itself, never a weaker one than “smart”.
-            Some(own) => own.max(Policy::Smart),
-            None if said.is_null() => Policy::Smart,
-            None => Policy::Ask,
-        };
-        Applied {
-            policy: policy.max(floor),
-            locked,
-            floor,
-        }
-    }
-}
-
-/// What an assistant may do when somebody writes to it, read from the server just now.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AssistantPolicy {
-    /// What really applies: the policy Connect sends when nothing stricter is asked for, or the
-    /// assistant's own when it is `locked`, or `Auto` when the server has no approvals.
-    pub policy: Policy,
-    /// The assistant keeps its own policy, whatever a message says.
-    pub locked: bool,
-    /// The least the server's administrator allows for every assistant.
-    pub floor: Policy,
-    /// Its name, or its id when it has none.
-    pub name: String,
-    /// All that can bring tools, in words for a dialog.
-    pub tools: Vec<String>,
-    /// Another one when something in that list comes, goes or is renamed; the same when only its
-    /// order changes.
-    pub fingerprint: String,
-}
-
-/// Reads an assistant and what its tools may do, afresh each time.
-pub async fn policy_of(c: &Codemie, assistant: &str) -> Result<AssistantPolicy, Fail> {
-    let id = api::id(assistant)?;
-    let (a, config) = read(c, id).await?;
-    let applied = Applied::of(&a, &config);
-    let mut tools = Tools::default();
-    tools.gather("", &a);
-    let (tools, fingerprint) = tools.done();
-    Ok(AssistantPolicy {
-        policy: applied.policy,
-        locked: applied.locked,
-        floor: applied.floor,
-        name: text(&a["name"]).unwrap_or_else(|| id.to_string()),
-        tools,
-        fingerprint,
-    })
-}
-
-/// What can bring tools to an answer: in words, and as marks that tell one list from another. A
-/// mark holds whole names and ids, never a setting.
-#[derive(Default)]
-struct Tools {
-    /// Kits and MCP servers.
-    tools: Vec<String>,
-    /// Skills and helpers.
-    others: Vec<String>,
-    marks: Vec<String>,
-}
-
-impl Tools {
-    fn mark(&mut self, owner: &str, kind: &str, names: &[&Value]) {
-        let names: Vec<_> = names.iter().map(|n| n.as_str()).collect();
-        self.marks.push(json!([owner, kind, names]).to_string());
-    }
-
-    /// Those of `a`; `owner` is its id when it is a helper.
-    fn gather(&mut self, owner: &str, a: &Value) {
-        for kit in items(&a["toolkits"]) {
-            let name = text(&kit["toolkit"]);
-            self.mark(owner, "kit", &[&kit["toolkit"]]);
-            let before = self.tools.len();
-            for tool in items(&kit["tools"]) {
-                self.mark(owner, "tool", &[&kit["toolkit"], &tool["name"]]);
-                self.tools.push(match (&name, text(&tool["name"])) {
-                    (Some(kit), Some(tool)) => format!("{kit}: {tool}"),
-                    (Some(kit), None) => format!("{kit}: a tool without a name"),
-                    (None, Some(tool)) => tool,
-                    (None, None) => "A tool without a name".into(),
-                });
-            }
-            if self.tools.len() == before {
-                self.tools
-                    .push(name.unwrap_or_else(|| "A tool kit without a name".into()));
-            }
-        }
-        for server in items(&a["mcp_servers"]).filter(|m| m["enabled"] != json!(false)) {
-            self.mark(owner, "mcp", &[&server["name"]]);
-            self.tools.push(match text(&server["name"]) {
-                Some(name) => format!("{name} (MCP server)"),
-                None => "An MCP server without a name".into(),
-            });
-        }
-        self.beside(owner, "skill", &a["skill_ids"], &a["skills"]);
-        let helpers = &a["nested_assistants"];
-        self.beside(owner, "assistant", &a["assistant_ids"], helpers);
-        for helper in items(helpers) {
-            self.gather(helper["id"].as_str().unwrap_or("?"), helper);
-        }
-    }
-
-    /// Skills or helpers: `list` has those the account can see, `ids` all of them.
-    fn beside(&mut self, owner: &str, kind: &str, ids: &Value, list: &Value) {
-        let one = if kind == "skill" {
-            "A skill"
-        } else {
-            "An assistant"
-        };
-        for v in items(list) {
-            self.mark(owner, kind, &[&v["id"]]);
-            self.others.push(match text(&v["name"]) {
-                Some(name) => format!("{name} ({kind})"),
-                None => format!("{one} without a name"),
-            });
-        }
-        for id in items(ids).filter(|id| items(list).all(|v| v["id"] != **id)) {
-            self.mark(owner, kind, &[id]);
-            self.others.push(format!("{one} your account can’t see"));
-        }
-    }
-
-    /// The words, each once, and the fingerprint.
-    fn done(mut self) -> (Vec<String>, String) {
-        self.marks.sort_unstable();
-        let mut words = self.tools;
-        words.extend(self.others);
-        let mut said = BTreeSet::new();
-        words.retain(|w| said.insert(w.clone()));
-        (words, sha_hex(self.marks.join("\n").as_bytes()))
-    }
-}
-
 // ------------------------------------------------------------------ models, sources, projects
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Models {
     project: Option<String>,
+    makes: Option<Makes>,
 }
 
-/// `models.list`: those a chat can use, of the project when one is named.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Makes {
+    Images,
+}
+
+/// `models.list`: those a chat can use, of the project when one is named, or those that make
+/// pictures.
 pub(super) async fn models(c: &Codemie, ask: Models) -> Result<Value, Fail> {
-    let mut query = vec![("include_all", "false".to_string())];
+    let mut query = Vec::new();
     if let Some(project) = ask.project {
         query.push(("project_id", named(project)?));
     }
+    let mut path = vec!["v1", "llm_models"];
+    match ask.makes {
+        Some(Makes::Images) => path.push("image_generation"),
+        None => query.push(("include_all", "false".into())),
+    }
     let call = Call {
         query,
-        ..Call::new(Method::GET, &["v1", "llm_models"])
+        ..Call::new(Method::GET, &path)
     };
-    let models = each(&c.json(call).await?, |m| {
+    let models = match c.json(call).await {
+        // A server without such models may not know the question.
+        Err(f) if f.code == "not_found" && ask.makes.is_some() => json!([]),
+        models => models?,
+    };
+    let models = each(&models, |m| {
         let id = text(&m["base_name"]).filter(|_| m["enabled"] != json!(false))?;
         Some(json!({
             "id": id,

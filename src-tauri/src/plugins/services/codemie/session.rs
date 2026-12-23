@@ -245,6 +245,8 @@ pub(super) struct Held {
     pub expired: bool,
     /// The last answer of `account.get`.
     pub known: Option<Value>,
+    /// Whether the server shows the account everybody's numbers; `None`: it didn't say yet.
+    pub everybody: Option<bool>,
     /// The categories of assistants and of skills, and when they were read.
     pub categories: HashMap<&'static str, (Instant, Arc<Vec<Category>>)>,
     pub reports: Reports,

@@ -234,29 +234,31 @@ async fn judged(response: Response) -> Result<Response, Fail> {
         return Ok(response);
     }
     let said = if status.is_success() || status.is_redirection() {
-        String::new()
+        None
     } else {
         said(&read(response, REFUSAL_LIMIT).await.unwrap_or_default())
     };
-    let code = refusal(status.as_u16(), html, &said);
+    let code = refusal(status.as_u16(), html, said.as_deref());
     log::info!("[codemie] the server answered {status}: {code}");
     Err(Fail::of(code))
 }
 
-/// A refusal's message: `{"error": {"message"}}` or `{"detail"}`.
-fn said(body: &[u8]) -> String {
-    let v: Value = serde_json::from_slice(body).unwrap_or_default();
-    v["error"]["message"]
+/// A refusal's message: `{"error": {"message"}}` or `{"detail"}`. `None`: these aren't CodeMie's
+/// words, but those of something in between.
+fn said(body: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    let said = v["error"]["message"]
         .as_str()
         .or_else(|| v["detail"].as_str())
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase()
+        .unwrap_or_default();
+    v.is_object().then(|| said.trim().to_ascii_lowercase())
 }
 
 /// The code of an answer that isn't one. An ended session shows as a redirect to a sign-in page,
 /// that page itself, or a 401 that isn't “Access denied”.
-fn refusal(status: u16, html: bool, said: &str) -> &'static str {
+fn refusal(status: u16, html: bool, said: Option<&str>) -> &'static str {
+    let ours = said.is_some();
+    let said = said.unwrap_or_default();
     let off = said.contains("feature") && said.contains("not available")
         || said.contains("not enabled for this");
     match status {
@@ -266,7 +268,7 @@ fn refusal(status: u16, html: bool, said: &str) -> &'static str {
         401 => "expired",
         403 | 404 if off => "unavailable",
         403 => "permission",
-        404 | 410 => "not_found",
+        404 | 410 if ours => "not_found",
         408 | 504 => "slow",
         409 => "busy",
         413 | 429 => "limit",
@@ -503,6 +505,12 @@ mod tests {
             "expired"
         );
         assert_eq!(code_of(Answer::raw(200, "not json")).await, "server");
+        // Only CodeMie knows what it doesn't have; a proxy's 404 is a problem.
+        for proxy in [typed(404), Answer::raw(404, ""), Answer::raw(410, "null")] {
+            assert_eq!(code_of(proxy).await, "server");
+        }
+        let detail = Answer::refused(404, json!({"detail": "Not Found"}));
+        assert_eq!(code_of(detail).await, "not_found");
     }
 
     #[tokio::test]

@@ -4,6 +4,8 @@ use super::*;
 use crate::plugins::services::testing::Env;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod people;
+
 const WEEK: &str = "last_7_days";
 
 /// A server whose every report says how many it gave before.
@@ -89,7 +91,7 @@ async fn reports_are_a_fixed_table() {
             hundred,
         ),
         ("cli.hours", &paged, "cli-insights-hourly-usage", hundred),
-        ("ai.overview", &paged, "cli-analytics/overview", &[]),
+        ("ai.overview", &none, "cli-analytics/overview", &[]),
         (
             "ai.people",
             &paged,
@@ -190,10 +192,10 @@ async fn reports_are_a_fixed_table() {
         call(&env, "analytics.get", of("cli.people", json!({"by": by})))
             .await
             .unwrap();
-        assert_eq!(
-            asked(&server).0,
-            format!("cli-insights-by-enriched-user-{path}")
-        );
+        let (at, query) = asked(&server);
+        assert_eq!(at, format!("cli-insights-by-enriched-user-{path}"));
+        // It can't be turned to a next page, so this one has all.
+        assert!(query.contains(&("per_page".into(), "1000".into())));
     }
     for (report, path) in [
         ("budgets", "budget_usage"),
@@ -238,6 +240,11 @@ async fn reports_are_a_fixed_table() {
         of("spend.people", json!({"page": -1})),
         of("spend.people", json!({"per_page": 5000})),
         of("ai.overview", json!({"zone": "UTC"})),
+        of("ai.overview", json!({"page": 1})),
+        of("ai.tools", json!({"page": 0})),
+        of("ai.activity", json!({"page": 1})),
+        of("ai.efficiency", json!({"page": 1})),
+        of("cli.people", json!({"by": "city", "page": 1})),
         of("ai.sessions", json!({"sort": "cost_usd"})),
         of("ai.sessions", json!({"search": "a".repeat(301)})),
         of("ai.sessions", json!({"session": "5e2f"})),
@@ -548,7 +555,7 @@ async fn a_failed_report_is_not_kept() {
 #[tokio::test]
 async fn the_kept_reports_stay_bounded() {
     let mut kept = Reports::default();
-    let body = |n: usize| Arc::new(vec![b' '; n]);
+    let body = |n: usize| Body::from(vec![b' '; n]);
     for i in 0..70 {
         kept.keep(format!("{i}"), body(10));
     }
@@ -573,6 +580,108 @@ async fn the_kept_reports_stay_bounded() {
     later(301).await;
     kept.keep("new".into(), body(1));
     assert_eq!(kept.kept.len(), 1);
+}
+
+/// How many answers are in memory, and whether something waits to drop them.
+fn kept(env: &Env) -> (usize, bool) {
+    let held = env.services.codemie.held();
+    (held.reports.kept.len(), held.reports.clearing.is_some())
+}
+
+#[tokio::test]
+async fn an_old_answer_does_not_wait_in_memory() {
+    let server = counting().await;
+    let env = signed_in(&server, "mira");
+    let one = |page: u32| of("spend.projects", json!({ "page": page }));
+    assert_eq!(kept(&env), (0, false));
+    ask(&env, one(0)).await.unwrap().unwrap();
+    later(200).await;
+    ask(&env, one(1)).await.unwrap().unwrap();
+    assert_eq!(kept(&env), (2, true));
+    // Each when its own time is over, and then nothing runs any more.
+    later(101).await;
+    assert_eq!(kept(&env), (1, true));
+    later(200).await;
+    assert_eq!(kept(&env), (0, false));
+    // The next one starts it again, and the account takes both with it.
+    ask(&env, one(0)).await.unwrap().unwrap();
+    assert_eq!(kept(&env), (1, true));
+    let clearing = env.services.codemie.held().reports.clearing.clone();
+    env.services.codemie.save(account(&server, "noor")).unwrap();
+    assert_eq!(kept(&env), (0, false));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(clearing.unwrap().is_finished());
+}
+
+/// While the Mac sleeps, the clock that waits stands still and the one on the wall doesn't.
+#[tokio::test]
+async fn an_answer_gets_old_while_the_mac_sleeps() {
+    let server = counting().await;
+    let env = signed_in(&server, "mira");
+    let one = || of("summary", json!({}));
+    let slept = |seconds: u64| {
+        let mut held = env.services.codemie.held();
+        held.reports.kept[0].day -= Duration::from_secs(seconds);
+    };
+    assert_eq!(ask(&env, one()).await.unwrap(), Ok(json!(0)));
+    slept(290);
+    assert_eq!(ask(&env, one()).await.unwrap(), Ok(json!(0)));
+    slept(20);
+    assert_eq!(ask(&env, one()).await.unwrap(), Ok(json!(1)));
+    // It goes soon after the Mac wakes up, not after five more minutes.
+    slept(3600);
+    later(61).await;
+    assert_eq!(kept(&env), (0, false));
+}
+
+/// A report whose task broke is asked for again.
+#[tokio::test]
+async fn a_report_nobody_works_on_is_replaced() {
+    let server = counting().await;
+    let env = signed_in(&server, "mira");
+    let args = of("summary", json!({}));
+    let key = request(serde_json::from_value(args.clone()).unwrap())
+        .unwrap()
+        .key();
+    let broken = || Running {
+        done: watch::channel(None).1,
+        task: tokio::spawn(async {}).abort_handle(),
+    };
+    {
+        let mut held = env.services.codemie.held();
+        let running = &mut held.reports.running;
+        running.insert(key, broken());
+        // They don't count as reports that run, either.
+        running.extend((0..QUEUE).map(|i| (format!("broken {i}"), broken())));
+    }
+    assert_eq!(ask(&env, args).await.unwrap(), Ok(json!(0)));
+    assert!(env.services.codemie.held().reports.running.is_empty());
+}
+
+/// What stands in the filters is nobody's business but the server's.
+#[tokio::test]
+async fn a_refusal_never_quotes_the_arguments() {
+    let server = counting().await;
+    let env = signed_in(&server, "mira");
+    for (op, args) in [
+        (
+            "analytics.get",
+            json!({"report": "summary", "filters": {"people": MARK}}),
+        ),
+        (
+            "analytics.get",
+            json!({"report": "summary", "filters": {MARK: 1}}),
+        ),
+        ("analytics.get", of("ai.sessions", json!({"sort": MARK}))),
+        ("analytics.get", of("ai.sessions", json!({"page": MARK}))),
+        ("analytics.people", json!({"search": "a", "projects": MARK})),
+        ("assistants.list", json!({"scope": MARK})),
+    ] {
+        let fail = call(&env, op, args).await.unwrap_err();
+        assert_eq!(fail.code, "bad");
+        assert!(fail.message.contains(op), "{}", fail.message);
+        assert!(!fail.message.contains(MARK), "{}", fail.message);
+    }
 }
 
 #[tokio::test]
@@ -751,58 +860,5 @@ async fn a_slow_report_frees_its_place() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(waited.await.unwrap().is_ok());
-    }
-}
-
-#[tokio::test]
-async fn people_are_found_by_name_or_address() {
-    let server = Server::codemie_with(|_| {
-        let mut users = vec![
-            json!({"id": "u-1", "name": "Mira Holt", "email": "mira.holt@example.com", "more": MARK}),
-            json!({"id": "u-2", "name": null, "email": "NOOR@example.com"}),
-            json!({"id": null, "name": "Nobody at example"}),
-        ];
-        users.extend((0..80).map(|i| json!({"id": format!("x-{i}"), "name": "Many", "email": null})));
-        Answer::json(json!({"data": {"users": users, "total_count": 83}, "metadata": {}}))
-    })
-    .await;
-    let env = signed_in(&server, "mira");
-    let people = |args: Value| call(&env, "analytics.people", args);
-    let args = json!({"search": " noor@EX ", "projects": ["harbor"], "period": WEEK});
-    assert_eq!(
-        people(args).await.unwrap(),
-        json!([{"id": "u-2", "name": null, "email": "NOOR@example.com"}])
-    );
-    let seen = server.seen().pop().unwrap();
-    assert_eq!(seen.path(), "/v1/analytics/users");
-    assert_eq!(seen.asked("search").as_deref(), Some("noor@EX"));
-    assert_eq!(seen.asked("projects").as_deref(), Some("harbor"));
-    assert_eq!(seen.asked("time_period").as_deref(), Some(WEEK));
-    // The server ignores the search for most accounts.
-    assert_eq!(
-        people(json!({"search": "holt"}))
-            .await
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        people(json!({"search": "many"}))
-            .await
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .len(),
-        50
-    );
-    assert_eq!(people(json!({"search": "zz"})).await.unwrap(), json!([]));
-    for args in [
-        json!({}),
-        json!({"search": "a", "period": "x"}),
-        json!({"search": "a", "people": []}),
-    ] {
-        assert_eq!(refused(&env, "analytics.people", args).await, "bad");
     }
 }

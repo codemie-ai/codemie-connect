@@ -325,10 +325,50 @@ fn a_script_is_known_by_its_name() {
         "Makefile",
         "bin/setup.command",
         "a.ps1",
+        "a.csh",
+        "a.tsx",
+        "a.swift",
+        "cmd/main.go",
+        "note.ipynb",
+        // What the system or a shell doesn't mind is no other ending.
+        "a.sh ",
+        "a.sh.",
+        "a.sh\u{a0}",
+        "a.sh\u{200b}",
+        "a.sh~",
+        // Without an ending it can be anything.
+        "run",
+        "bin/setup",
+        ".envrc",
+        "x.md/run",
+        "",
     ] {
         assert!(is_script(yes), "{yes}");
     }
-    for no in ["a.md", "sh", "x.sh/notes.txt", "data.json", "pic.png", ""] {
+    for no in [
+        "a.md",
+        "x.sh/notes.txt",
+        "data.json",
+        "pic.png",
+        "sh.txt",
+        "a.sh.md",
+    ] {
         assert!(!is_script(no), "{no}");
+    }
+}
+
+#[test]
+fn a_script_is_known_by_its_first_bytes() {
+    for yes in [&b"#!/bin/sh\nls"[..], b"#!", b"#! /usr/bin/env python3"] {
+        assert!(is_script_text(yes));
+    }
+    for no in [
+        &b""[..],
+        b"#",
+        b"# Notes",
+        b" #!/bin/sh",
+        b"text\n#!/bin/sh",
+    ] {
+        assert!(!is_script_text(no));
     }
 }

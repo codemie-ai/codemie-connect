@@ -1,12 +1,12 @@
 //! What plugins get of assistants, models, data sources and projects, on canned answers in the
 //! server's shapes.
 use super::super::date;
-use super::super::testing::{call, refused, signed_in, Answer, Seen, Server, MARK};
+use super::super::testing::{account, call, refused, signed_in, Answer, Seen, Server, MARK};
 use super::*;
 use std::sync::Mutex;
 
 /// An assistant as a list has it, with a marker wherever a plugin must not look.
-fn listed(id: &str) -> Value {
+pub(super) fn listed(id: &str) -> Value {
     json!({
         "id": id, "name": "Release Writer", "slug": MARK, "project": "harbor", "type": "codemie",
         "description": "Writes release notes", "icon_url": MARK,
@@ -19,7 +19,7 @@ fn listed(id: &str) -> Value {
 }
 
 /// The same assistant as `assistants.get` reads it.
-fn detailed() -> Value {
+pub(super) fn detailed() -> Value {
     let secret = json!({"credential_values": [{"key": MARK, "value": MARK}], "url": MARK});
     let mut a = listed("a-1");
     let more = json!({
@@ -49,6 +49,7 @@ fn detailed() -> Value {
         "skill_ids": ["s-1"], "skills": [{"id": "s-1", "name": "Changelog", "description": MARK}],
         "assistant_ids": ["a-2"],
         "nested_assistants": [{"id": "a-2", "name": "Ticket Reader", "slug": MARK, "description": MARK,
+            "type": "codemie",
             "toolkits": [{"toolkit": "Tracker", "settings": secret, "tools": [{"name": "create_issue", "settings": secret}]}],
             "mcp_servers": [{"name": "far", "config": {"url": MARK}}]}],
         "conversation_starters": ["Draft the notes", "", null],
@@ -91,6 +92,7 @@ async fn server(items: Value) -> Server {
             "data": items, "page": 0, "per_page": 24, "total": count, "pages": 1,
         })),
         "/v1/assistants/id/a-1" => Answer::json(detailed()),
+        "/v1/assistants/id/a-2" => Answer::json(listed("a-2")),
         "/v1/assistants/id/a-9" => Answer::error(401, "Access denied"),
         _ => Answer::error(404, "Not found"),
     })
@@ -429,6 +431,16 @@ async fn preferences_connect_cannot_read_are_not_overwritten() {
         (Answer::error(403, "Feature not available"), "unavailable"),
         (Answer::raw(200, ""), "server"),
         (Answer::json(json!([])), "server"),
+        // Only CodeMie itself can say that there are none yet.
+        (Answer::raw(404, ""), "server"),
+        (Answer::raw(404, "no route"), "server"),
+        (
+            Answer::raw(404, "<html>").with("content-type", "text/html"),
+            "server",
+        ),
+        (Answer::json(json!({})), "server"),
+        (Answer::json(json!({"user_id": "u-mira"})), "server"),
+        (Answer::json(json!({"favorites": null})), "server"),
         (Answer::json(json!({"favorites": "a-1"})), "server"),
         (
             Answer::json(json!({"favorites": {"assistants": {"a-1": true}}})),
@@ -443,6 +455,24 @@ async fn preferences_connect_cannot_read_are_not_overwritten() {
     }
 }
 
+/// A list nobody wrote yet is empty, whatever the server says about that.
+#[tokio::test]
+async fn no_favourites_yet_is_an_empty_page() {
+    let server = Server::codemie().await;
+    let env = signed_in(&server, "mira");
+    let args = json!({"scope": "favorites"});
+    let empty = json!({"items": [], "page": 0, "pages": 0, "total": 0});
+    for op in ["assistants.list", "skills.list"] {
+        assert_eq!(call(&env, op, args.clone()).await.unwrap(), empty, "{op}");
+        let mut next = args.clone();
+        next["page"] = json!(1);
+        assert_eq!(call(&env, op, next).await.unwrap()["page"], 1);
+    }
+    let server = Server::codemie_with(|_| Answer::error(503, "no")).await;
+    let env = signed_in(&server, "mira");
+    assert_eq!(refused(&env, "assistants.list", args).await, "server");
+}
+
 /// What an account's preferences say goes back to that account only.
 #[tokio::test]
 async fn a_favourite_is_never_written_to_another_account() {
@@ -453,214 +483,115 @@ async fn a_favourite_is_never_written_to_another_account() {
     let marking = tokio::spawn(async move { mark(&s.codemie, "assistants", "a-2", true).await });
     server.hears("/v1/preferences/u-mira", 0).await;
     // Signed in anew as the same person, on another server for all Connect knows.
-    env.services
-        .codemie
-        .save(super::super::testing::account(&server, "mira"))
-        .unwrap();
+    env.services.codemie.save(account(&server, "mira")).unwrap();
     go.notify_one();
     assert_eq!(marking.await.unwrap().unwrap_err().code, "cancelled");
     assert!(server.seen().iter().all(|r| r.method == "GET"));
 }
 
-/// `/v1/config` with this about tool approvals; `None`: the server doesn't have them.
-async fn policed(settings: Option<Value>, assistant: Value) -> Server {
-    Server::start(move |r| match r.path() {
-        "/v1/config" => Answer::json(match &settings {
-            Some(settings) => json!([{"id": "features:tool_permissions", "settings": settings}]),
-            None => json!([{"id": "features:favorites", "settings": {"enabled": true}}]),
-        }),
-        "/v1/assistants/id/a-1" => Answer::json(assistant.clone()),
-        _ => Answer::error(404, "Not found"),
-    })
-    .await
-}
-
+/// One that still waits for its turn belongs to the account it was asked for.
 #[tokio::test]
-async fn the_policy_is_what_really_applies() {
-    let on = || Some(json!({"enabled": true}));
-    let own = |word: Value, open: Value| json!({"tool_call_policy": word, "allow_override": open});
-    let floor = |word: &str| Some(json!({"enabled": true, "min_tool_call_policy": word}));
-    for (settings, permissions, policy, locked) in [
-        // Connect sends `smart`, or what the author wants when that is stricter.
-        (on(), Value::Null, Policy::Smart, false),
-        (
-            on(),
-            own(json!("auto_approve"), json!(true)),
-            Policy::Smart,
-            false,
-        ),
-        (
-            on(),
-            own(json!("approve_for_me"), Value::Null),
-            Policy::Smart,
-            false,
-        ),
-        (
-            on(),
-            own(json!("ask_for_approval"), json!(true)),
-            Policy::Ask,
-            false,
-        ),
-        (
-            on(),
-            own(json!("ask_twice"), json!(true)),
-            Policy::Ask,
-            false,
-        ),
-        (on(), own(Value::Null, json!(true)), Policy::Smart, false),
-        // Locked: the author's own. A word Connect doesn't know promises nothing.
-        (
-            on(),
-            own(json!("auto_approve"), json!(false)),
-            Policy::Auto,
-            true,
-        ),
-        (on(), own(Value::Null, json!(false)), Policy::Auto, true),
-        (
-            on(),
-            own(json!("approve_for_me"), json!(false)),
-            Policy::Smart,
-            true,
-        ),
-        (
-            on(),
-            own(json!("ask_for_approval"), json!(false)),
-            Policy::Ask,
-            true,
-        ),
-        (
-            on(),
-            own(json!("ask_twice"), json!(false)),
-            Policy::Auto,
-            true,
-        ),
-        // The server's own floor holds for every assistant.
-        (floor("ask_for_approval"), Value::Null, Policy::Ask, false),
-        (
-            floor("approve_for_me"),
-            own(json!("auto_approve"), json!(false)),
-            Policy::Smart,
-            true,
-        ),
-        (
-            floor("ask_twice"),
-            own(json!("auto_approve"), json!(false)),
-            Policy::Auto,
-            true,
-        ),
-        // Without the feature every tool runs.
-        (
-            None,
-            own(json!("ask_for_approval"), json!(true)),
-            Policy::Auto,
-            false,
-        ),
-        (
-            Some(json!({"enabled": false})),
-            Value::Null,
-            Policy::Auto,
-            false,
-        ),
-    ] {
-        let words = format!("{settings:?} {permissions}");
-        let mut a = listed("a-1");
-        a["tool_permissions"] = permissions;
-        let server = policed(settings, a).await;
-        let env = signed_in(&server, "mira");
-        let c = &env.services.codemie;
-        let got = policy_of(c, "a-1").await.unwrap();
-        assert_eq!((got.policy, got.locked), (policy, locked), "{words}");
-        let details = call(&env, "assistants.get", json!({"id": "a-1"}))
-            .await
-            .unwrap();
-        assert_eq!(details["policy"], policy.word(), "{words}");
-        assert_eq!(details["policyLocked"], locked, "{words}");
-    }
-    let server = policed(floor("approve_for_me"), listed("a-1")).await;
-    let env = signed_in(&server, "mira");
-    let c = &env.services.codemie;
-    assert_eq!(policy_of(c, "a-1").await.unwrap().floor, Policy::Smart);
-    // Read afresh each time.
-    policy_of(c, "a-1").await.unwrap();
-    assert_eq!(server.heard("/v1/assistants/id/a-1"), 2);
-    assert_eq!(server.heard("/v1/config"), 2);
-    assert_eq!(policy_of(c, "a/1").await.unwrap_err().code, "bad");
-    // Whether tools wait isn't known: no answer rather than a guess.
-    let server = Server::start(|r| match r.path() {
-        "/v1/config" => Answer::error(503, "no"),
-        _ => Answer::json(listed("a-1")),
+async fn a_waiting_favourite_stays_with_its_account() {
+    let server = Server::codemie_with(|r| match r.method.as_str() {
+        "GET" => Answer::json(preferences()),
+        _ => Answer::json(json!({})),
     })
     .await;
     let env = signed_in(&server, "mira");
-    let got = policy_of(&env.services.codemie, "a-1").await;
-    assert_eq!(got.err().unwrap().code, "server");
+    let go = server.hold("/v1/preferences/u-mira");
+    let mark = |id: &'static str| {
+        let s = env.services.clone();
+        tokio::spawn(async move { mark(&s.codemie, "assistants", id, true).await })
+    };
+    let first = mark("a-2");
+    server.hears("/v1/preferences/u-mira", 0).await;
+    let second = mark("a-3");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    env.services.codemie.save(account(&server, "noor")).unwrap();
+    go.notify_one();
+    for marking in [first, second] {
+        assert_eq!(marking.await.unwrap().unwrap_err().code, "cancelled");
+    }
+    assert_eq!(server.heard("/v1/preferences/u-noor"), 0);
+    assert!(server.seen().iter().all(|r| r.method == "GET"));
+}
+
+/// The lists of an answer can be long, and nothing here looks through one for each thing of another.
+#[tokio::test]
+async fn long_lists_take_a_moment() {
+    const MANY: usize = 30_000;
+    let id = |i: usize| format!("{i}");
+    let ids: Vec<String> = (0..MANY).map(id).collect();
+    let mut card = listed("a-1");
+    card["categories"] = json!(ids);
+    let named: Vec<Value> = (0..MANY)
+        .map(|i| json!({"id": id(MANY - i), "name": "One"}))
+        .collect();
+    let mut long = listed("a-2");
+    long["skill_ids"] = json!(ids);
+    long["skills"] = json!(named);
+    let server = Server::codemie_with(move |r| match r.path() {
+        "/v1/assistants" => Answer::json(json!({"data": [card]})),
+        "/v1/assistants/categories" => Answer::json(json!(named)),
+        "/v1/assistants/id/a-2" => Answer::json(long.clone()),
+        _ => Answer::error(404, "Not found"),
+    })
+    .await;
+    let env = signed_in(&server, "mira");
+    let before = std::time::Instant::now();
+    let got = call(&env, "assistants.list", json!({"scope": "mine"})).await;
+    let categories = got.unwrap()["items"][0]["categories"].clone();
+    assert_eq!(categories.as_array().unwrap().len(), MANY - 1);
+    policy_of(&env.services.codemie, "a-2").await.unwrap();
+    let took = before.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
 }
 
 #[tokio::test]
-async fn what_brings_tools_is_named_and_a_change_is_seen() {
-    let read = |a: Value| async move {
-        let server = policed(Some(json!({"enabled": true})), a).await;
-        let env = signed_in(&server, "mira");
-        policy_of(&env.services.codemie, "a-1").await.unwrap()
-    };
-    let first = read(detailed()).await;
-    assert_eq!(first.name, "Release Writer");
+async fn models_that_make_pictures_are_another_list() {
+    let server = Server::codemie_with(|r| match r.path() {
+        "/v1/llm_models/image_generation" => Answer::json(json!([
+            {"base_name": "painter", "label": "Painter", "enabled": true, "default": true,
+             "deployment_name": MARK, "supports_image_generation": true, "cost": {"input": 777}},
+            {"base_name": "sketcher", "multimodal": true}, {"base_name": "off", "enabled": false},
+        ])),
+        "/v1/llm_models" => Answer::json(json!([])),
+        _ => Answer::error(404, "Not found"),
+    })
+    .await;
+    let env = signed_in(&server, "mira");
+    let makes = json!({"makes": "images", "project": "harbor"});
     assert_eq!(
-        first.tools,
-        [
-            "Git: list_branches",
-            "Git: a tool without a name",
-            "read_page",
-            "A tool kit without a name",
-            "docs (MCP server)",
-            "An MCP server without a name",
-            "Tracker: create_issue",
-            "far (MCP server)",
-            "Changelog (skill)",
-            "Ticket Reader (assistant)",
-        ]
+        call(&env, "models.list", makes).await.unwrap(),
+        json!([
+            {"id": "painter", "name": "Painter", "default": true, "images": false},
+            {"id": "sketcher", "name": "sketcher", "default": false, "images": true},
+        ])
     );
-    let held = format!("{:?} {}", first.tools, first.fingerprint);
-    assert!(!held.contains(MARK));
-    // Names that aren't about tools, and the order, change nothing.
-    let mut same = detailed();
-    same["name"] = json!("Another name");
-    same["toolkits"].as_array_mut().unwrap().reverse();
-    same["toolkits"][2]["settings"] = json!({"url": "elsewhere"});
-    assert_eq!(read(same).await.fingerprint, first.fingerprint);
-    // Everything that can bring a tool does.
-    let changes: [fn(&mut Value); 9] = [
-        |a| a["toolkits"][0]["tools"][0]["name"] = json!("delete_branch"),
-        |a| a["toolkits"][0]["toolkit"] = json!("Other"),
-        |a| {
-            a["toolkits"][0]["tools"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"name": MARK}))
-        },
-        |a| a["mcp_servers"][2]["enabled"] = json!(true),
-        |a| a["mcp_servers"][0]["name"] = json!("docs2"),
-        |a| a["skills"][0]["id"] = json!("s-3"),
-        |a| a["nested_assistants"][0]["toolkits"][0]["tools"][0]["name"] = json!("drop"),
-        // One this account can't read is named by its id only.
-        |a| a["assistant_ids"] = json!(["a-2", "a-8"]),
-        |a| a["skill_ids"] = json!(["s-1", "s-8"]),
-    ];
-    for (i, change) in changes.into_iter().enumerate() {
-        let mut a = detailed();
-        change(&mut a);
-        assert_ne!(read(a).await.fingerprint, first.fingerprint, "{i}");
+    let asked = last(&server, "/v1/llm_models/image_generation");
+    assert_eq!(asked.asked("project_id").as_deref(), Some("harbor"));
+    assert_eq!(server.heard("/v1/llm_models"), 0);
+    // The chat models, as ever.
+    call(&env, "models.list", json!({"makes": null}))
+        .await
+        .unwrap();
+    assert_eq!(server.heard("/v1/llm_models"), 1);
+    for makes in [json!("sounds"), json!(true), json!("")] {
+        let args = json!({ "makes": makes });
+        assert_eq!(refused(&env, "models.list", args).await, "bad");
     }
-    let mut hidden = detailed();
-    hidden["assistant_ids"] = json!(["a-2", "a-8"]);
-    let hidden = read(hidden).await.tools;
-    assert!(
-        hidden.contains(&"An assistant your account can’t see".to_string()),
-        "{hidden:?}"
-    );
-    // Nothing at all.
-    let none = read(json!({"id": "a-1", "name": null})).await;
-    assert_eq!((none.name.as_str(), none.tools.len()), ("a-1", 0));
+    // A server that has none, or doesn't know the question.
+    for (answer, want) in [
+        (Answer::json(json!([])), Ok(json!([]))),
+        (Answer::error(404, "Not found"), Ok(json!([]))),
+        (Answer::error(500, "no"), Err("server")),
+        (Answer::json(json!({})), Err("server")),
+    ] {
+        let server = Server::codemie_with(move |_| answer.clone()).await;
+        let env = signed_in(&server, "mira");
+        let got = call(&env, "models.list", json!({"makes": "images"})).await;
+        assert_eq!(got.map_err(|f| f.code), want);
+    }
 }
 
 #[tokio::test]

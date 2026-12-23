@@ -57,7 +57,7 @@ use serde_json::{json, Map, Value};
 use session::{Account, Attempt};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tokio::sync::Semaphore;
 
 /// Requests to the server at once, streams aside.
@@ -243,7 +243,11 @@ impl Codemie {
             }
             // `/v1/config` answers anybody, so only `/v1/user` tells whether the session holds.
             match &user {
-                Ok(_) => held.expired = false,
+                Ok(user) => {
+                    held.expired = false;
+                    let roles = ["is_admin", "is_maintainer", "is_auditor"];
+                    held.everybody = Some(roles.iter().any(|role| user[role] == json!(true)));
+                }
                 Err(f) if f.code == "expired" => held.expired = true,
                 Err(_) => {}
             }
@@ -266,6 +270,16 @@ impl Codemie {
             };
         }
         Err(Fail::of("busy"))
+    }
+
+    /// Whether the server shows the account everybody's numbers; no while it doesn't say.
+    async fn sees_everybody(&self) -> bool {
+        let known = self.held().everybody;
+        if known.is_none() {
+            // Why it fails, the call this is for says too.
+            let _ = self.account().await;
+        }
+        known.or(self.held().everybody) == Some(true)
     }
 }
 
@@ -554,7 +568,8 @@ struct Mark {
     on: bool,
 }
 
-/// Exactly the arguments `op` knows, as an object (`null`: none).
+/// Exactly the arguments `op` knows, as an object (`null`: none). A refusal names the call only:
+/// `serde`'s own words would quote what stood there, somebody's e-mail for example.
 fn arguments<T: DeserializeOwned>(op: &str, args: Value) -> Result<T, Fail> {
     let args = match args {
         Value::Null => json!({}),
@@ -562,7 +577,7 @@ fn arguments<T: DeserializeOwned>(op: &str, args: Value) -> Result<T, Fail> {
         _ => return Err(Fail::new("bad", format!("{op} takes an object"))),
     };
     serde_json::from_value(args)
-        .map_err(|e| Fail::new("bad", format!("{op}: {}", cut(&e.to_string(), 200))))
+        .map_err(|_| Fail::new("bad", format!("{op} doesn't take these arguments")))
 }
 
 /// A yes to a dialog that asks nothing else is `true`.
@@ -682,8 +697,8 @@ fn date(v: &Value) -> Option<String> {
 
 /// What `/v1/config` says about the part `id` of the server; `None`: it is off.
 fn turned_on<'a>(config: &'a Value, id: &str) -> Option<&'a Value> {
-    // Only what is on is listed.
-    items(config).find(|c| c["id"] == id && c["settings"]["enabled"] != json!(false))
+    // Only what is on is listed, as a rule. Anything but a clear yes is a no.
+    items(config).find(|c| c["id"] == id && c["settings"]["enabled"] == json!(true))
 }
 
 /// What the server can have turned on: the service's name for it and the server's.

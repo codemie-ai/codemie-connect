@@ -1,4 +1,4 @@
-//! For the CodeMie tests: a small server on this computer that knows two invented people, the
+//! For the CodeMie tests: a small server on this computer that knows some invented people, the
 //! browser's side of a sign-in, and an account that is already signed in. Nothing here reaches
 //! the network.
 use super::session::Account;
@@ -166,7 +166,8 @@ impl Server {
         }
     }
 
-    /// A CodeMie server where the sessions `mira` and `noor` are good, as a cookie or a token;
+    /// A CodeMie server where the sessions `mira`, `noor`, `vera` (an administrator) and `otto` (an
+    /// auditor) are good, as a cookie or a token;
     /// `more` answers what isn't `/v1/user` or `/v1/config`.
     pub async fn codemie_with(more: impl Fn(&Seen) -> Answer + Send + Sync + 'static) -> Server {
         Server::start(move |r| {
@@ -270,6 +271,8 @@ fn person(session: &str) -> Option<Value> {
     let (id, name) = match session {
         "mira" => ("u-mira", "Mira Holt"),
         "noor" => ("u-noor", "Noor Vale"),
+        "vera" => ("u-vera", "Vera Lind"),
+        "otto" => ("u-otto", "Otto Berg"),
         _ => return None,
     };
     Some(json!({
@@ -279,7 +282,7 @@ fn person(session: &str) -> Option<Value> {
             {"name": "harbor", "display_name": "Harbor", "is_project_admin": session == "noor", "is_default": true},
             {"name": "lighthouse", "display_name": null, "is_project_admin": false},
         ],
-        "is_admin": false, "is_maintainer": false,
+        "is_admin": session == "vera", "is_maintainer": false, "is_auditor": session == "otto",
     }))
 }
 

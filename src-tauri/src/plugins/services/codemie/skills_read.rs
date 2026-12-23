@@ -229,44 +229,31 @@ pub async fn file(c: &Codemie, id: &str, path: &str) -> Result<Vec<u8>, Fail> {
     Ok(bytes)
 }
 
-/// Whether a file's name says that it can be run. One without such a name can be a script too.
+/// Files that something on a computer runs as they are.
+const ENDINGS: &str = "sh bash zsh fish ksh csh tcsh dash command tool terminal \
+    ps1 psm1 psd1 bat cmd com vbs vbe jse wsf wsh hta scr msi reg lnk exe dll \
+    js mjs cjs jsx ts mts cts tsx py pyw pyc pyz ipynb rb pl pm php lua tcl awk sed r jl \
+    swift go rs java jar kt kts scala groovy gradle clj cs csx fsx dart ex exs hs nim \
+    scpt scptd applescript workflow app pkg dmg dylib so bin run elf appimage deb rpm \
+    mk mak make cmake just desktop service";
+
+/// Whether a file's name says that it can be run. One without an ending can be anything, so it
+/// counts too. The name is only a hint: see `is_script_text`.
 pub fn is_script(path: &str) -> bool {
-    const ENDINGS: [&str; 29] = [
-        "sh",
-        "bash",
-        "zsh",
-        "fish",
-        "ksh",
-        "command",
-        "ps1",
-        "psm1",
-        "bat",
-        "cmd",
-        "vbs",
-        "js",
-        "mjs",
-        "cjs",
-        "ts",
-        "mts",
-        "py",
-        "pyw",
-        "rb",
-        "pl",
-        "php",
-        "lua",
-        "tcl",
-        "awk",
-        "r",
-        "scpt",
-        "applescript",
-        "exe",
-        "jar",
-    ];
-    let name = path.rsplit('/').next().unwrap_or_default().to_lowercase();
-    match name.rsplit_once('.') {
-        Some((_, ending)) => ENDINGS.contains(&ending),
-        None => name == "makefile",
-    }
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let ending = match name.rfind('.') {
+        None | Some(0) => "",
+        Some(dot) => &name[dot + 1..],
+    };
+    // A space, a dot or something invisible behind it doesn't stop a shell.
+    let ending: String = ending.chars().filter(|c| c.is_alphanumeric()).collect();
+    let ending = ending.to_lowercase();
+    ending.is_empty() || ENDINGS.split_whitespace().any(|e| e == ending)
+}
+
+/// Whether a file says in its first bytes that it is one, whatever its name.
+pub fn is_script_text(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"#!")
 }
 
 #[cfg(test)]
