@@ -290,23 +290,50 @@ test('a_name_is_checked_after_a_pause_in_typing_and_an_old_answer_is_dropped', a
   assert.equal(d.asked.length, 2);
 });
 
-test('the_form_doesnt_jump_while_the_folders_are_checked', async t => {
+test('what_is_below_a_choice_never_gets_lower_so_the_form_doesnt_jump', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const d = install();
-  const folders = d.dialog.querySelector('[data-part="folders"]');
+  // Scrolled to its end, a form that gets lower moves under the pointer. So what it has below its
+  // choices keeps the place it took once.
+  let answer = fine;
+  const d = install({}, ask => answer(ask));
+  const part = name => d.dialog.querySelector(`[data-part="${name}"]`);
+  const kept = name => part(name).style.minHeight;
+  /** As a browser has it: what is in it, but no less than it keeps. */
+  const high = (name, px) => { part(name).offsetHeight = Math.max(px, parseInt(kept(name), 10) || 0); };
   await d.tick('Claude Code');
+  await d.tick('One project');
+  await d.press('Choose folder…');
+  high('folders', 90);
+  high('project', 48);
+  // Another choice: the folder's row isn't needed, and there is less to say about the folders.
   await d.tick('All projects');
-  folders.offsetHeight = 49;
+  assert.equal(kept('folders'), '90px');
+  assert.equal(part('project').hidden, false);
+  assert.equal(part('project').style.visibility, 'hidden', 'its place stays, and nobody can press what is in it');
+  high('folders', 49);
   nameOf(d).type_('h');
-  assert.equal(folders.textContent, '');
-  assert.equal(folders.style.minHeight, '49px', 'its place stays');
-  folders.offsetHeight = 49;
-  nameOf(d).type_('ha');
-  assert.equal(folders.style.minHeight, '49px');
+  assert.equal(part('folders').textContent, '');
   t.mock.timers.tick(1000);
   await settle();
-  assert.match(folders.textContent, /skills\/ha/);
-  assert.equal(folders.style.minHeight, '', 'and is as high as what is in it');
+  assert.match(part('folders').textContent, /skills\/h/);
+  assert.equal(kept('folders'), '90px', 'also when the next ones are there');
+  // A line that says what is wrong, and goes with the next choice.
+  answer = () => { throw failed('bad', 'Choose another name.'); };
+  await d.tick('GitHub Copilot');
+  high('name-bad', 16);
+  answer = () => { throw failed('unavailable', 'Try again.'); };
+  await d.tick('GitHub Copilot');
+  high('failed', 16);
+  assert.equal(kept('name-bad'), '16px');
+  answer = ask => (ask.folder ? answer.folder() : fine(ask));
+  await d.tick('One project');
+  assert.equal(kept('failed'), '16px');
+  assert.equal(part('project').style.visibility, '');
+  // The same for the folder: its path, and why it can't be used.
+  high('project', 64);
+  answer.folder = () => ({ folder: null });
+  await d.press('Choose folder…');
+  assert.equal(kept('project'), '64px');
   d.close();
 });
 
@@ -445,6 +472,25 @@ test('folders_below_the_edge_are_shown_before_a_yes_to_them', async t => {
   await next.tick('GitHub Copilot');
   await next.submit();
   assert.deepEqual((await next.choice).folders, [HOME], 'in sight, so one press is enough');
+});
+
+test('a_slow_double_click_is_no_yes_to_folders_it_brought_into_sight', async t => {
+  let time = 5000;
+  t.mock.method(performance, 'now', () => time);
+  const d = install();
+  d.dialog.querySelector('.ws-modal-body').getBoundingClientRect = () => ({ top: 100, bottom: 600 });
+  d.dialog.querySelector('[data-part="folders"]').getBoundingClientRect = () => ({ top: 620, bottom: 660 });
+  const press = async detail => { d.main.fire('mousedown', { detail }); d.main.fire('mouseup', { detail }); d.main.click(detail); await settle(); };
+  for (const words of ['Claude Code', 'All projects']) await d.tick(words);
+  time += 1000;
+  await press(1);
+  assert.equal(why(d), 'Press Install again to write it there.');
+  time += 460;
+  await press(2);
+  assert.equal(d.dialog.open, true);
+  time += 460;
+  await press(1);
+  assert.deepEqual((await d.choice).folders, [HOME]);
 });
 
 test('a_click_on_its_way_when_the_folders_come_is_no_yes', async () => {

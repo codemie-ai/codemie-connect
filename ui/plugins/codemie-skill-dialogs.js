@@ -182,20 +182,23 @@ function install(f, peek) {
       let picking = false;
       /** Said once, not again with each letter. */
       const say = (el, words) => { if (el.textContent !== words) el.textContent = words; };
+      /** What is below the choices keeps the most place it took: a form that is scrolled to its end
+       *  would jump when it gets lower, and the next click hit something else. */
+      const keepPlace = () => { for (const el of ['project', 'name-bad', 'folders', 'failed'].map(part)) el.style.minHeight = `${el.offsetHeight}px`; };
 
       function check(pause = 0) {
         const mine = ++asked;
         clearTimeout(timer);
         ready = null;
         main.disabled = true;
-        // Their place stays until the next ones come, or the form would jump with each letter.
-        part('folders').style.minHeight = `${part('folders').offsetHeight}px`;
+        keepPlace();
         part('folders').innerHTML = '';
         for (const el of ['name-bad', 'failed']) say(part(el), '');
         name.removeAttribute('aria-invalid');
         const agents = [...dialog.querySelectorAll('[data-agent]:checked')].map(box => box.dataset.agent);
         const scope = dialog.querySelector('[name=scope]:checked')?.value;
-        part('project').hidden = scope !== 'project';
+        if (scope === 'project') part('project').hidden = false;
+        part('project').style.visibility = scope === 'project' ? '' : 'hidden';
         const missing = picking ? 'Choose the project’s folder.' : !agents.length ? 'Choose an agent.' : !scope ? 'Choose for which projects.'
           : scope === 'project' && project === null ? 'Choose the project’s folder.' : !name.value ? 'Type a name.' : '';
         say(part('off'), missing || 'Checking the name and the folders…');
@@ -208,7 +211,6 @@ function install(f, peek) {
             if (mine !== asked) return;
             if (!Array.isArray(folders) || !folders.length || !folders.every(p => typeof p === 'string') || (takes !== null && typeof takes !== 'string')) throw unreadable();
             part('folders').innerHTML = `${listed('It is written to:', folders.map(pathed))}${takes ? warning(`This name takes the place of ${named(takes)}.`) : ''}`;
-            part('folders').style.minHeight = '';
             // A click that was on its way before they came is no yes to them.
             dialog.arm();
             ready = { ...ask, folders };
@@ -230,6 +232,7 @@ function install(f, peek) {
       pick.onclick = async () => {
         picking = true;
         pick.disabled = true;
+        keepPlace();
         say(part('folder-bad'), '');
         check();
         try {
