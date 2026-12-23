@@ -230,7 +230,16 @@ export async function workflowSetupChecks({ open, check, assert, settled, OUT, c
       await page.waitForSelector(`${PANEL} #auto-test-run-m-t1`);
       assert((await fits(page)).length === 0, `overflow: ${await fits(page)}`);
       await page.screenshot({ path: join(OUT, `workflow-setup-mail-${name}.png`) });
-      await page.click(`${PANEL} #auto-test-run-m-t1`);
+      const scrolled = () => page.evaluate(() => document.querySelector('#auto-setup-scroll').scrollTop);
+      await page.evaluate(() => { const el = document.querySelector('#auto-setup-scroll'); el.scrollTop = el.scrollHeight; });
+      const at = await scrolled();
+      await page.evaluate(() => document.querySelector('#auto-say-do').click());
+      await page.waitForSelector(`${PANEL} #auto-step-do:not([hidden])`);
+      assert(Math.abs(await scrolled() - at) < 200 || width < 1000, `picking a part moved the page from ${at} to ${await scrolled()}`);
+      const before = await scrolled();
+      await page.evaluate(() => document.querySelector('#auto-test-run-m-t1').click());
+      await page.waitForSelector(`${PANEL} #auto-test-stop`);
+      assert(Math.abs(await scrolled() - before) < 60, `starting a test moved the page from ${before} to ${await scrolled()}`);
       await page.waitForSelector(`${PANEL} #auto-test-result`);
       assert(/nothing was sent or saved/.test(await page.textContent(`${PANEL} #auto-test-result`)), 'says it was a test');
       assert((await calls(page, 'automation_save')).length === 0, 'nothing is saved');

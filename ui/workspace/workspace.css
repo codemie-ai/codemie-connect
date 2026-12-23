@@ -1786,6 +1786,7 @@ button.ws-auto-setup-person:hover{background:var(--ws-hover)}
 .ws-auto-draft>h3{margin:0}
 .ws-auto-say{margin:0;font-size:15px;line-height:34px;color:var(--ws-text-2);text-wrap:pretty;overflow-wrap:anywhere}
 .ws-auto-say-keep{white-space:nowrap}
+.ws-auto-say-keep>.ws-auto-say-part{max-width:calc(100% - 14px)}
 .ws-auto-say-part{padding:1px 7px;line-height:24px;white-space:normal;vertical-align:baseline;border:1px solid var(--ws-border-strong);border-radius:6px;background:var(--ws-raised);color:var(--ws-text);font-family:inherit;font-size:inherit;font-weight:600;text-align:left}
 .ws-auto-say-part:hover{background:var(--ws-hover);border-color:var(--ws-muted)}
 .ws-auto-say-part[aria-expanded=true]{border-color:var(--ws-text);background:var(--ws-selected)}

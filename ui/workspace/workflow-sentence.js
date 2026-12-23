@@ -144,8 +144,8 @@ export const matchesNoChannel = (a, catalog) => a.enabled && isChannelTracking(a
 /** One highlighted part of the draft: a button that opens what it says. `attrs` name what. */
 const sayButton = (text, { key, attrs, open, bad }) => `<button type="button" class="ws-auto-say-part" id="auto-say-${key}" ${attrs} aria-expanded="${!!open}"${bad ? ' data-bad="true"' : ''}>${e(text)}</button>`;
 
-/** A short part and the stop or comma after it stay on one line. */
-const keepStops = html => html.replace(/(<button\b[^>]*>[^<]{1,44}<\/button>)([.,:])/g, '<span class="ws-auto-say-keep">$1$2</span>');
+/** A part and the stop or comma after it stay on one line, also when the part itself wraps. */
+const keepStops = html => html.replace(/(<button\b[^>]*>[^<]*<\/button>)([.,:])/g, '<span class="ws-auto-say-keep">$1$2</span>');
 
 /** The draft of a channel workflow: its sentences with each setting's words highlighted. */
 function channelSay(record, ctx) {
@@ -408,7 +408,7 @@ export function setupView(draft, record, ctx) {
   const blank = !!editor?.blank;
   const settings = !blank && !kind ? ctx.stepHtml : kind ? kind.sections.map(key => sectionHtml(key, record, ctx)).join('')
     : '<section class="ws-auto-setup-section"><h3 class="ws-field-label">Settings</h3><small class="ws-field-hint">They appear here once they are filled in from your words, for you to check and change.</small></section>';
-  return `<div class="ws-auto-setup"${kind || blank ? '' : ' data-steps="true"'}><div class="ws-auto-setup-scroll"><div class="ws-auto-setup-grid">
+  return `<div class="ws-auto-setup"${kind || blank ? '' : ' data-steps="true"'}><div class="ws-auto-setup-scroll" id="auto-setup-scroll" data-keep-scroll><div class="ws-auto-setup-grid">
     <section class="ws-auto-setup-main">
       <label class="ws-field-label" for="auto-describe">What should it do?</label>
       ${textArea(draft.describe || '', { id: 'auto-describe', name: 'auto-describe', rows: 5, maxlength: DESCRIPTION_MAX, readonly: busy, placeholder: `In your own words: ${kind && !blank ? 'which channels, who answers there, and when it is late' : 'what starts it, what it looks at and what you want back'}. For example: watch every channel that ends with “support” and show me clients nobody has answered for 4 hours. My team is Mira and Tom.` })}
@@ -421,7 +421,7 @@ export function setupView(draft, record, ctx) {
       ${openQuestions(editor)}
       ${blank ? '' : `<div class="ws-auto-draft"><h3 class="ws-field-label" id="auto-say-label">What it will do</h3><p class="ws-auto-say" id="auto-say" aria-labelledby="auto-say-label">${ctx.sayHtml}</p><small class="ws-field-hint">Click a highlighted part to change it.</small></div>`}
     </section>
-    <aside class="ws-auto-setup-side" aria-label="Settings"><fieldset class="ws-auto-setup-fields"${busy ? ' disabled' : ''}>
+    <aside class="ws-auto-setup-side" id="auto-setup-side" data-keep-scroll aria-label="Settings"><fieldset class="ws-auto-setup-fields"${busy ? ' disabled' : ''}>
       ${settings}
       ${button(blank ? 'Set it up step by step' : 'Advanced', { action: 'automation-view', iconName: 'sliders', size: 'sm', variant: 'ghost', title: 'Every step and option of this workflow', attrs: { 'data-view': 'steps', id: 'auto-setup-advanced' } })}
     </fieldset></aside>

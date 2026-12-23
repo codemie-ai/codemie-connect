@@ -439,8 +439,8 @@ export function createAutomationsController({
     const es = editorState;
     const rail = body.querySelector?.('.ws-auto-rail');
     const pane = body.querySelector?.('.ws-auto-pane');
-    // The setup screen's own scrollers, by id, and the lists inside its settings.
-    const scrolled = [...(body.querySelectorAll?.('[data-keep-scroll]') || [])].map(el => [el.id, el.scrollTop]);
+    // The setup screen's own scrollers, by id, and the lists inside its settings. A step or setting picked opens at its top.
+    const scrolled = [...(body.querySelectorAll?.('[data-keep-scroll]') || [])].filter(el => keepPane || el.id !== 'auto-setup-side').map(el => [el.id, el.scrollTop]);
     if (rail) es.railTop = rail.scrollTop;
     if (!keepPane) es.paneTop = 0;
     else if (pane) es.paneTop = pane.scrollTop;
@@ -634,7 +634,10 @@ export function createAutomationsController({
     if (!pane || !inSetup()) return;
     const focused = form.ownerDocument?.activeElement;
     const selector = focused && pane.contains?.(focused) ? controlSelector(focused) : null;
+    const scroll = form.querySelector('#auto-setup-scroll');
+    const top = scroll?.scrollTop;
     pane.innerHTML = testPane(editorDraft(formDataOf(form)), editorState, snap().settings.timeZone);
+    if (scroll) scroll.scrollTop = top;
     if (selector) (soleMatch(pane, selector) || form.querySelector('#auto-test-title'))?.focus?.({ preventScroll: true });
   }
 
