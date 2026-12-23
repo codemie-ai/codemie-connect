@@ -102,13 +102,13 @@ impl Codemie {
         let mut open = lock(&self.asked);
         free(open.as_ref())?;
         if matches!(then, Then::Skill(_)) {
-            self.no_window()?;
+            self.windows.none_open()?;
         }
         Ok(opened(&mut open, plugin, kind, facts, then))
     }
 
     /// Fails while a dialog is open: what a next one would need isn't worth fetching.
-    pub(super) fn may_ask(&self) -> Result<(), Fail> {
+    pub(in super::super) fn may_ask(&self) -> Result<(), Fail> {
         free(lock(&self.asked).as_ref())
     }
 

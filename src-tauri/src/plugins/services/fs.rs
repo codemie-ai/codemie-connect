@@ -649,7 +649,7 @@ pub(super) fn window_title(p: &Granted, prompt: &str) -> String {
 pub async fn pick_folder(s: &Services, p: &Granted, args: &Value) -> Result<Value, HostError> {
     p.needs("folders", "read folders you pick")?;
     let prompt = at(args, 0).as_str().unwrap_or("Choose a folder");
-    let _turn = s.codemie.window().map_err(|f| bad(f.message))?;
+    let _turn = s.window().map_err(|f| bad(f.message))?;
     match s.outside.picker.pick(window_title(p, prompt)).await {
         Some(dir) => Ok(json!(grant(s, &p.id, &dir)?)),
         None => Ok(Value::Null),

@@ -409,12 +409,12 @@ async fn a_file_that_cannot_be_read_is_named() {
     let long = write(&env, "tides\u{202e}.csv", vec![b'x'; 200_000]);
     pick(&env, &[write(&env, "a.md", "1"), long.clone()]);
     let c = &env.services.codemie;
-    let places = c.desk.moving.acquire_many(PLACES as u32).await.unwrap();
+    let places = c.moving.acquire_many(PLACES as u32).await.unwrap();
     let services = env.services.clone();
     let picking = tokio::spawn(async move {
         super::super::request(&services, "codemie", "files.pick", json!({}), true).await
     });
-    while lock(&env.picker.1).len() > 0 || c.desk.dialog.available_permits() == 0 {
+    while lock(&env.picker.1).len() > 0 || c.windows.none_open().is_err() {
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     }
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;

@@ -223,7 +223,7 @@ fn missing() -> Fail {
 /// The turn to fetch something for a dialog, when none is open, nor a window of the system.
 fn turn(c: &Codemie) -> Result<tokio::sync::MutexGuard<'_, ()>, Fail> {
     c.may_ask()?;
-    c.no_window()?;
+    c.windows.none_open()?;
     c.install.fetching.try_lock().map_err(|_| {
         Fail::new(
             "busy",
@@ -453,7 +453,7 @@ pub(super) async fn peek(s: &Arc<Services>, then: Then, ask: Value) -> Result<Va
 /// that was chosen before.
 async fn choose(s: &Arc<Services>, project: &Mutex<Option<PathBuf>>) -> Result<Value, Fail> {
     let title = "Connect: Choose the project's folder for the skill".to_string();
-    let picked = files::asking(&s.codemie, s.outside.picker.pick(title)).await?;
+    let picked = s.windows.asking(s.outside.picker.pick(title)).await?;
     if let Some(picked) = picked {
         let home = s.codemie.wire.home.clone();
         let real = api::aside(move || project_of(&picked, &home)).await??;

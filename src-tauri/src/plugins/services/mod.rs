@@ -37,6 +37,7 @@ pub mod signin;
 pub mod skills;
 pub mod snapshot;
 pub mod store;
+mod system_windows;
 pub mod tasks;
 pub mod threads;
 pub mod today;
@@ -313,13 +314,17 @@ pub struct Services {
     pub scripts: scripts::ScriptRuns,
     /// The addresses the user typed for plugins (`http.askAddress`), each good for one read.
     pub(crate) asked: Mutex<web::Asked>,
+    /// The windows of the system for files and folders that are open.
+    windows: Arc<system_windows::SystemWindows>,
     /// The user's CodeMie account and the calls plugins make with it (`ctx.codemie`).
     pub codemie: codemie::Codemie,
 }
 
 impl Services {
     pub fn new(paths: PluginPaths, core: Option<Arc<Core>>, outside: Outside) -> Arc<Services> {
-        let codemie = codemie::Codemie::new(paths.clone(), outside.codemie.clone());
+        let windows: Arc<system_windows::SystemWindows> = Arc::default();
+        let codemie =
+            codemie::Codemie::new(paths.clone(), outside.codemie.clone(), windows.clone());
         Arc::new_cyclic(|me| Services {
             me: me.clone(),
             paths,
@@ -337,6 +342,7 @@ impl Services {
             runs: Mutex::default(),
             scripts: scripts::ScriptRuns::default(),
             asked: Mutex::default(),
+            windows,
             codemie,
         })
     }

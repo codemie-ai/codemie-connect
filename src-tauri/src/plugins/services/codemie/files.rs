@@ -11,10 +11,8 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use futures_util::stream;
 use std::collections::{HashSet, VecDeque};
-use std::future::Future;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::SemaphorePermit;
 use tokio::time::Instant;
 
 const FILES: &str = "files";
@@ -30,9 +28,7 @@ const MOST_SAVED: u64 = if cfg!(test) { 1 } else { 1024 } * 1024 * 1024;
 /// How much of a file is held at once.
 const PIECE: usize = 64 * 1024;
 /// Uploads and downloads at once; they don't take the places of other calls.
-const PLACES: usize = 3;
-/// So many windows of the system plugins can have open.
-const WINDOWS: u32 = 64;
+pub(super) const PLACES: usize = 3;
 /// The longest name of a file on the server, in bytes: a disk takes 255.
 const LONGEST_NAME: usize = 254;
 /// The longest way up or down.
@@ -41,23 +37,6 @@ const LONGEST: Duration = Duration::from_secs(60 * 60);
 const BEGIN: Duration = Duration::from_secs(60);
 const MAKING: Duration = Duration::from_secs(5 * 60);
 const NEXT: Duration = Duration::from_secs(60);
-
-/// What goes on with files just now.
-pub(super) struct Desk {
-    moving: Semaphore,
-    /// Windows of the system for files and folders. One of Connect's takes all places, and one of a
-    /// plugin's own a single one: so they are never open side by side.
-    dialog: Semaphore,
-}
-
-impl Default for Desk {
-    fn default() -> Desk {
-        Desk {
-            moving: Semaphore::new(PLACES),
-            dialog: Semaphore::new(WINDOWS as usize),
-        }
-    }
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,7 +83,10 @@ pub(super) async fn run(
             let name = disk::told(&who.p.name);
             let title = format!("Connect: Choose files that “{name}” sends to CodeMie");
             let picker = &s.outside.picker;
-            let picked = asking(c, picker.pick_files(title, true, Vec::new())).await?;
+            let picked = c
+                .windows
+                .asking(picker.pick_files(title, true, Vec::new()))
+                .await?;
             if picked.is_empty() {
                 return Err(Fail::of("cancelled"));
             }
@@ -165,43 +147,6 @@ pub(super) async fn run(
             save(s, who, name.unwrap_or_default(), call, under).await
         }
         _ => Err(Fail::of("bad")),
-    }
-}
-
-/// The answer of a dialog of the system. While one is open, a plugin's too, there is no other.
-pub(super) async fn asking<T>(c: &Codemie, dialog: impl Future<Output = T>) -> Result<T, Fail> {
-    let _only = c
-        .desk
-        .dialog
-        .try_acquire_many(WINDOWS)
-        .map_err(|_| busy())?;
-    Ok(dialog.await)
-}
-
-fn busy() -> Fail {
-    Fail::new(
-        "busy",
-        "Another window of your computer waits for you to choose a file or folder",
-    )
-}
-
-impl Codemie {
-    /// The turn of a window of the system that a plugin opens for itself. None while Connect asks
-    /// something about CodeMie: the user would take it for a part of that question.
-    pub fn window(&self) -> Result<SemaphorePermit<'_>, Fail> {
-        // Taken first: a question that comes just now sees it, or is seen.
-        let turn = self.desk.dialog.try_acquire().map_err(|_| busy())?;
-        self.may_ask()?;
-        Ok(turn)
-    }
-
-    /// Fails while a window of the system is open, and a plugin's own can be titled like a part of
-    /// Connect's question.
-    pub(super) fn no_window(&self) -> Result<(), Fail> {
-        match self.desk.dialog.available_permits() < WINDOWS as usize {
-            true => Err(busy()),
-            false => Ok(()),
-        }
     }
 }
 
@@ -500,7 +445,7 @@ async fn upload(files: Vec<PathBuf>, owner: Owner) -> Result<Value, Fail> {
 async fn sent(upload: Upload) -> Result<Value, Fail> {
     let owner = &upload.owner;
     let c = &owner.s.codemie;
-    let _place = c.desk.moving.acquire().await;
+    let _place = c.moving.acquire().await;
     let call = Call {
         under: Some(owner.under),
         upload: Some(&upload),
@@ -696,11 +641,14 @@ async fn save(
         "Connect: Save from CodeMie for “{}”",
         disk::told(&who.p.name)
     );
-    let to = asking(c, s.outside.picker.save_as(title, name)).await?;
+    let to = c
+        .windows
+        .asking(s.outside.picker.save_as(title, name))
+        .await?;
     let to = to.ok_or_else(|| Fail::of("cancelled"))?;
     let saved = to.file_name().ok_or_else(unsaved)?;
     let saved = saved.to_string_lossy().into_owned();
-    let _place = c.desk.moving.acquire().await;
+    let _place = c.moving.acquire().await;
     let mut response = c.open(call).await?;
     if response.content_length().is_some_and(|n| n > MOST_SAVED) {
         return Err(Fail::of("limit"));

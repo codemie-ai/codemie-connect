@@ -84,7 +84,9 @@ pub(crate) mod testing;
 
 pub use api::{Call, Fail};
 pub use icons::outside::Web;
+pub use session::forget_account;
 
+use super::system_windows::SystemWindows;
 use super::{lock, Granted, Services};
 use crate::commands::codemie_server::{api_base, codemie_org_defaults, valid_origin};
 use crate::plugins::registry::PluginPaths;
@@ -248,7 +250,9 @@ pub struct Codemie {
     reports: Semaphore,
     background: host_half::Places,
     icons: icons::Fetch,
-    desk: files::Desk,
+    /// Files on their way up or down.
+    moving: Semaphore,
+    windows: Arc<SystemWindows>,
     install: install::Turns,
     /// Held while favourites are read, changed and written back.
     marking: tokio::sync::Mutex<()>,
@@ -276,7 +280,7 @@ struct Caller {
 }
 
 impl Codemie {
-    pub fn new(paths: PluginPaths, wire: Wire) -> Codemie {
+    pub(super) fn new(paths: PluginPaths, wire: Wire, windows: Arc<SystemWindows>) -> Codemie {
         Codemie {
             icons: icons::Fetch::new(wire.web.clone()),
             wire,
@@ -286,7 +290,8 @@ impl Codemie {
             places: Semaphore::new(PLACES),
             reports: Semaphore::new(analytics::PLACES),
             background: host_half::Places::default(),
-            desk: files::Desk::default(),
+            moving: Semaphore::new(files::PLACES),
+            windows,
             install: install::Turns::default(),
             marking: tokio::sync::Mutex::default(),
             held: Mutex::default(),

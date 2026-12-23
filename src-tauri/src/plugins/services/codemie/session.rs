@@ -20,9 +20,11 @@ use super::chat;
 use super::icons::Icons;
 use super::Codemie;
 use crate::commands::codemie_server::valid_origin;
+use crate::plugins::registry::PluginPaths;
 use crate::plugins::services::cas::sha_hex;
 use crate::plugins::services::lock;
 use crate::plugins::services::settings::write_private;
+use crate::plugins::tree::delete_path;
 use base64::Engine;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, COOKIE};
 use reqwest::Client;
@@ -203,6 +205,12 @@ pub(super) fn stored(file: &Path) -> Option<Account> {
         && !(account.cookies.is_empty() && account.token.is_none())
         && !account.user.id.is_empty();
     good.then_some(account)
+}
+
+/// Deletes the sign-in, if there is one.
+pub fn forget_account(paths: &PluginPaths) -> std::io::Result<()> {
+    let file = paths.codemie_account();
+    delete_path(file.parent().unwrap_or(&file))
 }
 
 // ------------------------------------------------------------------ the account in use
@@ -388,8 +396,8 @@ impl Codemie {
     fn remove(&self, held: &mut Held) -> Result<(), Fail> {
         held.change(None);
         let tools = self.forget_tools();
-        crate::plugins::install::forget_codemie_account(&self.paths).map_err(|e| {
-            log::warn!("[codemie] {}", e.message);
+        forget_account(&self.paths).map_err(|e| {
+            log::warn!("[codemie] the sign-in stays: {e}");
             Fail::new("server", "Connect can't delete your CodeMie sign-in")
         })?;
         tools

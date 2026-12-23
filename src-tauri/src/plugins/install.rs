@@ -777,8 +777,8 @@ pub fn remove(paths: &PluginPaths, id: &str, delete_data: bool) -> Result<()> {
         }
         if !may_use_codemie(&locked.reg) {
             // Tried again when the plugin is unloaded (`Codemie::forget`).
-            if let Err(e) = forget_codemie_account(paths) {
-                log::warn!("plugin {id}: {}", e.message);
+            if let Err(e) = super::services::codemie::forget_account(paths) {
+                log::warn!("plugin {id}: the CodeMie sign-in stays: {e}");
             }
         }
     } else if !(delete_data && data.iter().any(|d| fs::symlink_metadata(d).is_ok())) {
@@ -804,13 +804,6 @@ fn may_use_codemie(reg: &Registry) -> bool {
 /// folder, counts as a yes.
 pub(crate) fn codemie_in_use(paths: &PluginPaths) -> bool {
     !paths.registry().is_file() || Registry::load(paths).map_or(true, |reg| may_use_codemie(&reg))
-}
-
-/// Deletes Connect's CodeMie sign-in, if there is one.
-pub(crate) fn forget_codemie_account(paths: &PluginPaths) -> Result<()> {
-    let file = paths.codemie_account();
-    delete_path(file.parent().unwrap_or(&file))
-        .map_err(|e| io_error("delete the CodeMie sign-in", &e))
 }
 
 /// The manifest of an installed plugin's files.

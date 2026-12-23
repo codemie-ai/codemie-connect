@@ -117,7 +117,7 @@ pub async fn pick(s: &Services, p: &Granted, args: &Value) -> Result<Value, Host
     {
         return Err(bad("ext lists up to 20 extensions of letters and digits"));
     }
-    let _turn = s.codemie.window().map_err(|f| bad(f.message))?;
+    let _turn = s.window().map_err(|f| bad(f.message))?;
     let title = window_title(p, prompt);
     let multiple = o["multiple"] == true;
     let mut picked = s.outside.picker.pick_files(title, multiple, exts).await;
