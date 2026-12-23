@@ -276,6 +276,7 @@ export function createPluginHost({
       ? await invoke('plugins_request', { op: 'frame_skill_check', data })
       : { name: m.name, path: `~/.claude/skills/${m.name}/SKILL.md` };
     const yes = await confirmSkill({ op: m.op, plugin: rec.name, ...shown });
+    if (yes === null) throw Object.assign(new Error(`Connect couldn’t ask you about /${m.name}: another question is open. Answer it, then try again.`), { code: 'busy' });
     if (!yes) throw Object.assign(new Error(m.op === 'install' ? `You chose not to add /${m.name}.` : `You chose to keep /${m.name}.`), { code: 'cancelled' });
     return invoke('plugins_request', { op: m.op === 'install' ? 'frame_skill_install' : 'frame_skill_remove', data });
   }

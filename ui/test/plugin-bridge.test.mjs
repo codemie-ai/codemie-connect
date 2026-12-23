@@ -821,6 +821,12 @@ test('a_skill_is_added_only_after_connects_own_confirmation', async () => {
   await assert.rejects(ctx.claude.installSkill('twin-me', 'x'), /You chose not to add \/twin-me/);
   await assert.rejects(ctx.claude.removeSkill('twin-me'), /You chose to keep/);
   assert.deepEqual(ops(), ['frame_skill_check', 'frame_skill_install', 'frame_skill_check']);
+  // Nobody was asked, because another question is open: that is no answer of the user's.
+  yes = null;
+  for (const ask of [() => ctx.claude.installSkill('twin-me', 'x'), () => ctx.claude.removeSkill('twin-me')]) {
+    await assert.rejects(ask(), e => e.code === 'busy' && e.message === 'Connect couldn’t ask you about /twin-me: another question is open. Answer it, then try again.');
+  }
+  assert.equal(ops().includes('frame_skill_remove'), false);
   yes = true;
   assert.deepEqual(await ctx.claude.removeSkill('twin-me'), { removed: true });
   // Only on the user's click, in Echo's words; never a name that isn't a skill's.

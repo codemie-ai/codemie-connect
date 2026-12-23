@@ -1061,11 +1061,12 @@ function terminalLayout() {
 }
 
 /** A plugin's page asks to add a skill to the user's own Claude Code (or take out one it added):
- *  Connect asks first, showing the skill's name, description and place. Resolves to the answer:
- *  no while another dialog is open, as for a link. */
+ *  Connect asks first, showing the skill's name, description and place. Resolves to the answer,
+ *  or to null while another dialog is open: nobody is asked then, as for a link. */
 function confirmPluginSkill({ op, plugin, name, description = '', path = '', replaces = false }) {
   return new Promise(resolve => {
-    if (modalOpen() || recovering) return resolve(false);
+    if (modalOpen()) return resolve(null);
+    if (recovering) return resolve(false);
     let answered = false;
     const done = yes => { if (!answered) { answered = true; resolve(yes); } };
     const adding = op === 'install';
