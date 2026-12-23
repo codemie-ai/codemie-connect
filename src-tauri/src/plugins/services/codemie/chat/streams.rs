@@ -83,6 +83,8 @@ struct Run {
     count: usize,
     /// The user let all later calls of this answer run.
     whole: bool,
+    /// The policy that its chat was given while this answer was on its way.
+    keeps: Option<Policy>,
     spot: Spot,
 }
 
@@ -126,6 +128,7 @@ impl Stream {
                 stops: Vec::new(),
                 count: 0,
                 whole: false,
+                keeps: None,
                 spot: Spot::new(&about),
             }),
             told: Notify::new(),
@@ -377,6 +380,19 @@ impl Stream {
 
     pub fn is_whole(&self) -> bool {
         lock(&self.run).whole
+    }
+
+    /// The chat has this policy from now on.
+    pub fn keeps(&self, policy: Option<Policy>) {
+        lock(&self.run).keeps = policy;
+    }
+
+    /// The same when `chat`, where this answer is stored, doesn't have it any more: the server
+    /// writes an answer with all of its chat, and what changed there since it read that is gone.
+    /// Said once.
+    pub fn unkept(&self, chat: &Chat) -> Option<Policy> {
+        let policy = lock(&self.run).keeps.take();
+        policy.filter(|policy| strictly(&chat.policy) < *policy)
     }
 
     fn since(&self) -> Instant {

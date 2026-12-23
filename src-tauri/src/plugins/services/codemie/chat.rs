@@ -357,8 +357,10 @@ async fn read(c: &Codemie, id: &str, under: u64) -> Result<Arc<Chat>, Fail> {
     Ok(chat)
 }
 
-/// Reads a chat with no more than the end of its history, to see how it goes. The server sorts that
-/// by date, so a question doesn't always stand right in front of its answer.
+/// Reads no more than the end of a chat, to see how its answers go. The server sorts that by date,
+/// so a question doesn't always stand right in front of its answer. It leaves out the chat's policy
+/// there, and can name the chat after its last words, so nothing else of a page is handed on, and a
+/// policy that wasn't read counts as the strictest.
 async fn head(c: &Codemie, id: &str, under: u64) -> Result<Chat, Fail> {
     let call = Call {
         under: Some(under),
@@ -376,6 +378,8 @@ async fn head(c: &Codemie, id: &str, under: u64) -> Result<Chat, Fail> {
         // An older server gives a question and its answer the same date.
         end.sort_by_key(|e| (moment(&e["date"]), e["role"] == "Assistant"));
     }
+    let of = "is_workflow_conversation";
+    let v = json!({"history": v["history"].take(), of: v[of], "tool_call_policy": "unread"});
     let own = id.to_string();
     let chat = api::aside(move || Chat::of(&own, &v)).await?;
     chat.ok_or_else(|| Fail::of("not_found"))
@@ -758,7 +762,7 @@ async fn delete(c: &Codemie, doomed: Doomed) -> Result<Value, Fail> {
 async fn share(c: &Codemie, who: &Caller, chat: String) -> Result<Reply, Fail> {
     let session = c.session()?;
     let under = session.generation;
-    let found = head(c, &chat, under).await?;
+    let found = read(c, api::id(&chat)?, under).await?;
     let facts = json!({
         "plugin": who.p.name, "name": found.name, "server": session.account.origin,
     });

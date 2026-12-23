@@ -148,6 +148,9 @@ async fn to_the_end(c: &Codemie, stream: &Arc<Stream>, mut begin: Begin) {
             };
         }
         stream.name(&chat);
+        if let Some(policy) = stream.unkept(&chat) {
+            let _ = keep(c, &chat.id, stream.under, policy).await;
+        }
         if stream.end_as_stored(&chat).await {
             return;
         }

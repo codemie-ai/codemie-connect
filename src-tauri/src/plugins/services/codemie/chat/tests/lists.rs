@@ -408,6 +408,16 @@ async fn a_chat_is_shared_with_a_yes() {
         w.posts("/v1/share/conversations"),
         [json!({"chat_id": "c-1"})]
     );
+    // One without a name is called as everywhere else, by its first words and not by its last.
+    w.set(|k| k.chats.get_mut("c-1").unwrap()["conversation_name"] = json!(""));
+    let (_, facts) = asked(
+        w.ask("chat.share", json!({"chat": "c-1"})).await,
+        "chat_share",
+    );
+    assert_eq!(
+        (&facts["name"], &w.get("c-1").await["name"]),
+        (&json!("one"), &json!("one"))
+    );
 }
 
 #[tokio::test]

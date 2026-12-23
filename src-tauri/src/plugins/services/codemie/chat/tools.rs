@@ -588,7 +588,7 @@ impl Change {
     ) -> Result<Reply, Fail> {
         let under = self.under;
         let (chat, crew) = tokio::join!(
-            super::head(c, &self.chat, under),
+            super::read(c, &self.chat, under),
             Crew::read(c, &self.assistant, under)
         );
         let (chat, crew) = (chat?, crew?);
@@ -619,7 +619,12 @@ impl Change {
         let is_more = self.policy > strictly(&chat.policy)
             && (self.policy == Policy::Ask || !chat.policy.is_null());
         if choice.is_none() && is_more {
-            keep(c, &self.chat, under, self.policy).await?;
+            let going = c.held().chats.streams.going_in(&self.chat);
+            going.iter().for_each(|s| s.keeps(Some(self.policy)));
+            if let Err(f) = keep(c, &self.chat, under, self.policy).await {
+                going.iter().for_each(|s| s.keeps(None));
+                return Err(f);
+            }
         }
         c.note(who, under, &self.chat, &self.assistant, choice)?;
         c.held().chats.histories.forget(&self.chat);

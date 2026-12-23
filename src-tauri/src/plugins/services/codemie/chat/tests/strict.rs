@@ -8,6 +8,14 @@ fn new() -> Value {
     json!({"assistant": "a-1", "text": "x", "ask": true})
 }
 
+fn text() -> Value {
+    json!({"chat": "c-1", "assistant": "a-1", "text": "x"})
+}
+
+fn it() -> Value {
+    json!({"chat": "c-1"})
+}
+
 fn set(policy: &str) -> Value {
     json!({"chat": "c-1", "assistant": "a-1", "policy": policy})
 }
@@ -170,6 +178,91 @@ async fn a_chat_says_whether_it_asks_by_itself() {
     ] {
         w.chat_wants(policy.clone());
         assert_eq!(w.get("c-1").await["asks"], asks, "{policy}");
+    }
+}
+
+/// The end of a chat, which is all that most looks are at, doesn't say what the chat wants.
+#[tokio::test]
+async fn calls_are_decided_on_where_the_chat_has_a_policy_of_its_own() {
+    let waits = |id: &str| pausing(&[(id, "Send Mail", "{}")]);
+    for policy in ["ask_for_approval", "approve_for_me"] {
+        let w = World::new().await;
+        w.chat_wants(json!(policy));
+        w.next(waits("t-1"));
+        let s = w.send(text()).await;
+        soon(w.follow(&s, &["waiting"])).await;
+        w.next(waits("t-2"));
+        w.allow_all(false).await;
+        w.hears(&s, |now| now["steps"][1]["state"] == "waiting")
+            .await;
+        w.next(saying("ok"));
+        value(w.ask("chat.deny", it()).await);
+        assert_eq!(soon(w.over(&s)).await["state"], "done");
+        let actions = w.decisions().into_iter();
+        let actions: Vec<_> = actions
+            .map(|d| d["decisions"][0]["action"].clone())
+            .collect();
+        assert_eq!(actions, ["allow", "deny"], "{policy}");
+    }
+    // A yes to all later ones too.
+    let w = World::new().await;
+    w.chat_wants(json!("approve_for_me"));
+    w.next(waits("t-1"));
+    let s = w.send(text()).await;
+    soon(w.follow(&s, &["waiting"])).await;
+    w.next(waits("t-2"));
+    w.next(saying("ok"));
+    w.allow_all(true).await;
+    assert_eq!(soon(w.over(&s)).await["state"], "done");
+    assert_eq!(w.decisions().len(), 2);
+}
+
+#[tokio::test]
+async fn a_policy_is_compared_with_the_chats_own() {
+    let w = World::new().await;
+    w.chat_wants(json!("ask_for_approval"));
+    // Less than there: a yes, that names it.
+    let (_, facts) = asked(w.ask("chat.policy", set("smart")).await, "policy");
+    assert_eq!(facts["now"], "ask");
+    // The same: nothing to do.
+    assert_eq!(
+        value(w.ask("chat.policy", set("ask")).await)["policy"],
+        "ask"
+    );
+    assert!(w.kept_policies().is_empty());
+}
+
+/// The server stores an answer with all of its chat, as that was when the answer began.
+#[tokio::test]
+async fn a_policy_that_an_answer_took_away_is_kept_again() {
+    for pauses in [false, true] {
+        let w = World::new().await;
+        let (says, feed) = feeding();
+        w.next(says);
+        let s = w.send(text()).await;
+        let done = value(w.ask("chat.policy", set("ask")).await);
+        assert_eq!(done, json!({"policy": "ask", "running": true}));
+        w.chat_wants(json!(null));
+        let step = waiting_step("t-1", "Send Mail", "{}");
+        let (last, stored) = match pauses {
+            true => (json!({"thought": step, "last": true}), json!([step])),
+            false => (closing("ok"), json!([])),
+        };
+        w.store("c-1", json!({"inProgress": false, "thoughts": stored}));
+        feed.chunks(&[last]);
+        drop(feed);
+        soon(w.follow(&s, &OVER)).await;
+        assert_eq!(w.kept_policies(), ["ask_for_approval"; 2]);
+        assert_eq!(w.get("c-1").await["asks"], true);
+        if pauses {
+            continue;
+        }
+        // Once: whoever changes it later means it.
+        w.chat_wants(json!(null));
+        w.next(saying("ok"));
+        let s = w.send(text()).await;
+        soon(w.over(&s)).await;
+        assert_eq!(w.kept_policies().len(), 2);
     }
 }
 

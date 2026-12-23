@@ -149,11 +149,11 @@ impl Pause {
     }
 
     /// The last look before a decision: whether the same calls wait, and `chat` wants what it did.
+    /// Only the whole chat says that.
     async fn is_still(&self, c: &Codemie, chat: &Chat) -> Result<bool, Fail> {
-        let end = super::head(c, &self.chat, self.under).await?;
-        let now = Pause::of(&end, self.under);
-        let same = now.is_ok_and(|p| p.assistant == self.assistant && p.calls == self.calls);
-        Ok(same && end.policy == chat.policy && end.model == chat.model)
+        let now = super::read(c, &self.chat, self.under).await?;
+        let same = Pause::of(&now, self.under).is_ok_and(|p| p.is_same(self));
+        Ok(same && now.policy == chat.policy && now.model == chat.model)
     }
 
     fn ids(&self) -> Vec<String> {

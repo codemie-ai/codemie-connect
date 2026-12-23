@@ -236,6 +236,15 @@ fn given(kept: &Kept, id: &str, r: &Seen) -> Option<Value> {
         history.sort_by_key(|e| std::cmp::Reverse(e["date"].as_str().map(String::from)));
         history.truncate(many.parse().unwrap());
     }
+    // A chat without a name has the words of the first entry that is given with it.
+    let first = history.first().map(|e| e["message"].clone());
+    if c["conversation_name"] == "" {
+        c["conversation_name"] = first.unwrap_or(json!(""));
+    }
+    if page.is_some() {
+        // A page is read without it, and says so as if there were none.
+        c["tool_call_policy"] = json!(null);
+    }
     Some(c)
 }
 
