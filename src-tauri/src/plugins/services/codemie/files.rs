@@ -177,8 +177,19 @@ impl Codemie {
     /// The turn of a window of the system that a plugin opens for itself. None while Connect asks
     /// something about CodeMie: the user would take it for a part of that question.
     pub fn window(&self) -> Result<SemaphorePermit<'_>, Fail> {
+        // Taken first: a question that comes just now sees it, or is seen.
+        let turn = self.desk.dialog.try_acquire().map_err(|_| busy())?;
         self.may_ask()?;
-        self.desk.dialog.try_acquire().map_err(|_| busy())
+        Ok(turn)
+    }
+
+    /// Fails while a window of the system is open, and a plugin's own can be titled like a part of
+    /// Connect's question.
+    pub(super) fn no_window(&self) -> Result<(), Fail> {
+        match self.desk.dialog.available_permits() < WINDOWS as usize {
+            true => Err(busy()),
+            false => Ok(()),
+        }
     }
 }
 

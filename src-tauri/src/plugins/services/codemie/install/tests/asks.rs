@@ -426,11 +426,14 @@ async fn only_connect_asks_while_its_dialog_is_open() {
     );
 }
 
-/// And Connect's doesn't come while a plugin's is still there.
+/// And Connect's question doesn't come while a plugin's window is still there.
 #[tokio::test]
 async fn connect_waits_for_the_window_of_a_plugin() {
     let w = world().await;
     w.tides();
+    w.puts("s-1", "tides", "claude", "user").await.unwrap();
+    w.has("s-1", "tides", "New.\n", &[]);
+    let key = w.key().await;
     w.env.plugin("sly", json!({"folders": {}}), json!([]));
     let go = w.env.picker.hold();
     let services = w.env.services.clone();
@@ -442,10 +445,20 @@ async fn connect_waits_for_the_window_of_a_plugin() {
     while w.env.picker.titles().is_empty() {
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
-    let (token, _) = w.opened(json!({"id": "s-1"})).await;
-    let f = w.peeks(&token, json!({"folder": true})).await.unwrap_err();
-    assert_eq!(f.code, "busy");
+    let asked = w.server.seen().len();
+    for (op, args) in [
+        ("skills.install", json!({"id": "s-1"})),
+        ("skills.update", key.clone()),
+        ("skills.remove", key),
+    ] {
+        let f = w.asks(op, args).await.unwrap_err();
+        assert_eq!(f.code, "busy", "{op}");
+        assert!(f.message.contains("Another window"), "{}", f.message);
+    }
+    // Nothing was fetched for them.
+    assert_eq!(w.server.seen().len(), asked);
     go.notify_one();
     open.await.unwrap().unwrap();
+    let (token, _) = w.opened(json!({"id": "s-1"})).await;
     w.peeks(&token, json!({"folder": true})).await.unwrap();
 }

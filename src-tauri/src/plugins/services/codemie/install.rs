@@ -218,9 +218,10 @@ fn missing() -> Fail {
     )
 }
 
-/// The turn to fetch something for a dialog, when none is open.
+/// The turn to fetch something for a dialog, when none is open, nor a window of the system.
 fn turn(c: &Codemie) -> Result<tokio::sync::MutexGuard<'_, ()>, Fail> {
     c.may_ask()?;
+    c.no_window()?;
     c.install.fetching.try_lock().map_err(|_| {
         Fail::new(
             "busy",

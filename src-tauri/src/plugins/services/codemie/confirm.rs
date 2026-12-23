@@ -100,6 +100,9 @@ impl Codemie {
     ) -> Result<Reply, Fail> {
         let mut open = lock(&self.asked);
         free(open.as_ref())?;
+        if matches!(then, Then::Skill(_)) {
+            self.no_window()?;
+        }
         Ok(opened(&mut open, plugin, kind, facts, then))
     }
 
