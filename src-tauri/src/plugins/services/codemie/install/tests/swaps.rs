@@ -14,6 +14,8 @@ use std::sync::atomic::AtomicUsize;
 const SECRET: &str = "nobody in the project knows this";
 const OWN: &str = "my own words";
 const EDITED: &str = "my words in the author's page";
+/// The place of the second agent.
+const SECOND: &str = ".github/skills/tides";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Does {
@@ -22,6 +24,9 @@ enum Does {
     /// Connect was ended after the step of an update with this number, and looks at the list again. A
     /// step that fails is taken back in the same way.
     Settle(usize),
+    /// An update for both agents. The old folder of the second place has made room when it fails, so
+    /// both go back.
+    GoBack,
     Remove,
 }
 
@@ -155,12 +160,16 @@ fn swap_at(moment: usize, what: What, project: &Path, outside: &Path) -> Rc<RefC
     was
 }
 
-/// What can be swapped before each thing that `work` does.
+/// What can be swapped before each thing that `work` does. With two places it is only from when the
+/// second one is empty until the old folder is back there: the rest is as with one.
 fn moments(project: &Path, work: impl FnOnce()) -> Vec<Vec<What>> {
     let all: Rc<RefCell<Vec<Vec<What>>>> = Rc::default();
     let (seen, project, mut last) = (all.clone(), project.to_path_buf(), None);
     BEFORE.set(Some(Box::new(move |held: &Held, name: &OsStr| {
         let way = way(&project, held);
+        if project.join(SECOND).exists() {
+            return seen.borrow_mut().push(Vec::new());
+        }
         let folder = way.first().map(|_| What::Folder);
         let file = way.first().map(|at| at.join(name));
         let file = file.filter(|at| at.symlink_metadata().is_ok_and(|m| m.is_file()));
@@ -203,7 +212,11 @@ impl Set {
         if does == Does::Install {
             return set;
         }
-        set.installs(Scope::Project).unwrap();
+        let agent = match does {
+            Does::GoBack => Agent::Both,
+            _ => Agent::Claude,
+        };
+        set.installs(agent, Scope::Project).unwrap();
         let docs = set.project.join(".claude/skills/tides/docs");
         fs::write(docs.join("own.md"), OWN).unwrap();
         if does.words().contains(&EDITED) {
@@ -224,17 +237,24 @@ impl Set {
         set
     }
 
-    fn installs(&mut self, scope: Scope) -> Result<Value, Fail> {
-        let folder = self.project.join(".claude/skills/tides");
-        let folder = match scope {
-            Scope::User => "~/.claude/skills/tides".into(),
-            Scope::Project => folder.display().to_string(),
+    /// For both agents only in the project.
+    fn installs(&mut self, agent: Agent, scope: Scope) -> Result<Value, Fail> {
+        let folder = |way: &str| match scope {
+            Scope::User => format!("~/{way}/skills/tides"),
+            Scope::Project => {
+                let folder = self.project.join(way).join("skills/tides");
+                folder.display().to_string()
+            }
+        };
+        let folders = match agent {
+            Agent::Both => vec![folder(".claude"), folder(".github")],
+            _ => vec![folder(".claude")],
         };
         let choice = Choice {
             name: "tides".into(),
-            agent: Agent::Claude,
+            agent,
             scope,
-            folders: vec![folder],
+            folders,
         };
         let (from, project) = ("https://codemie.example.com", self.project.clone());
         put(
@@ -255,6 +275,16 @@ impl Set {
                 let stand = record.stand(home, Some(&new.prints("tides")));
                 Box::new(move |set| renew(&mut set.shelf, &new, &record, &stand))
             }
+            (Does::GoBack, _) => {
+                let update = self.asked(Does::Update);
+                let second = self.project.join(SECOND);
+                Box::new(move |set| {
+                    set.shelf.steps = Some(Arc::new(move || second.exists()));
+                    let done = update(set);
+                    set.shelf.steps = None;
+                    done
+                })
+            }
             (Does::Remove, Some(record)) => {
                 let (facts, stand) = record.leaving(home, "harbor").unwrap();
                 Box::new(move |set| {
@@ -267,7 +297,7 @@ impl Set {
                 set.shelf.settle();
                 Ok(Value::Null)
             }),
-            _ => Box::new(|set| set.installs(Scope::Project)),
+            _ => Box::new(|set| set.installs(Agent::Claude, Scope::Project)),
         }
     }
 }
@@ -281,7 +311,8 @@ fn nothing_goes_outside(does: Does) {
     let mut calm = Set::before(does);
     let (project, asked) = (calm.project.clone(), calm.asked(does));
     let mut moments = moments(&project, || {
-        asked(&mut calm).unwrap();
+        let done = asked(&mut calm);
+        assert_eq!(done.is_err(), does == Does::GoBack, "{does:?}");
     });
     // A folder is opened, looked into, and changed.
     assert!(moments.len() > 20, "{does:?}: {}", moments.len());
@@ -290,7 +321,9 @@ fn nothing_goes_outside(does: Does) {
         let only = |what: &What| matches!(what, What::Folder);
         moments.iter_mut().for_each(|all| all.retain(only));
     }
-    println!("RUNS {does:?}: {}", moments.iter().flatten().count());
+    let runs = moments.iter().flatten().count();
+    println!("RUNS {does:?}: {runs}");
+    assert!(runs > 10, "{does:?}: {runs}");
     for (moment, what) in moments.into_iter().enumerate() {
         for what in what {
             let at = format!("{does:?}, {what:?} at {moment}");
@@ -327,6 +360,12 @@ fn an_update_never_leaves_the_project() {
 fn a_look_after_the_end_never_leaves_the_project() {
     nothing_goes_outside(Does::Settle(1));
     nothing_goes_outside(Does::Settle(4));
+}
+
+/// The first of two places was taken already when the second one fails.
+#[test]
+fn an_update_that_goes_back_never_leaves_the_project() {
+    nothing_goes_outside(Does::GoBack);
 }
 
 #[test]
@@ -413,7 +452,7 @@ fn a_link_takes_no_other_skill_off_the_list() {
     let project = calm.project.clone();
     let last = moments(&project, || calm.shelf.settle()).len() - 1;
     let mut set = Set::before(Does::Settle(5));
-    set.installs(Scope::User).unwrap();
+    set.installs(Agent::Claude, Scope::User).unwrap();
     let (own, theirs) = (set.shelf.home.join(".claude"), set.project.join(".claude"));
     let mut now = 0;
     BEFORE.set(Some(Box::new(move |_: &Held, _: &OsStr| {
