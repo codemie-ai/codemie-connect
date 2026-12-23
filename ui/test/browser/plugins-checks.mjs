@@ -11,6 +11,175 @@ const submit = `${dialog} .ws-modal-footer button[type=submit]`;
 const FRAME = 'iframe[data-plugin-frame="hello"]';
 const HOSTILE = '<img src=x onerror="window.__pwned=1">';
 
+/** What opens from the header and the sidebar lies above an open plugin page, takes its own clicks
+ *  and stays in the window; it closes on a click in the page, on Escape and with the page. */
+async function headerChecks({ open, check, assert, shot, theme, width, height }) {
+  const tag = `${theme}-${width}`;
+  const { page, context, errors } = await open({ theme, width, height, hash: '#/settings/plugins', localPrefs: { 'codemie.recording.setup': '1' } });
+  const frame = page.frameLocator(FRAME);
+  const record = '.rec-mic-menu > summary';
+  const greets = () => page.evaluate(() => window.__pluginCalls.filter(c => c.command === 'greet').length);
+  const isOpen = menu => page.evaluate(menu => !!document.querySelector(`details[data-menu="${menu}"]`)?.open, menu);
+  const openRecord = async () => {
+    await page.click(record);
+    await page.waitForFunction(() => document.querySelector('.rec-mic-menu')?.open);
+  };
+  /** Waits until `fn(arg)` holds in the window, and says what didn't come. */
+  const comes = async (what, fn, arg = null) => {
+    const ok = await page.waitForFunction(fn, arg, { timeout: 2000 }).then(() => true, () => false);
+    assert(ok, `${what}: ${JSON.stringify(await page.evaluate(() => ({ menu: !!document.querySelector('.rec-mic-menu')?.open, keyboard: document.activeElement?.outerHTML.slice(0, 80), greets: window.__pluginCalls.filter(c => c.command === 'greet').length })))}`);
+  };
+  /** Each of `sel` is what a click at its middle and corners hits, inside the window; `over` lies
+   *  over the plugin's frame, or this would prove nothing. */
+  const onTop = async (sel, over, what) => {
+    const seen = await page.evaluate(([sel, over, FRAME]) => {
+      const f = document.querySelector(FRAME).getBoundingClientRect();
+      const o = document.querySelector(over).getBoundingClientRect();
+      const all = [...document.querySelectorAll(sel)];
+      return {
+        n: all.length,
+        over: Math.min(f.right, o.right) - Math.max(f.left, o.left) > 0 && Math.min(f.bottom, o.bottom) - Math.max(f.top, o.top) > 0,
+        inside: o.left >= 0 && o.top >= 0 && o.right <= window.innerWidth && o.bottom <= window.innerHeight,
+        covered: all.flatMap(el => {
+          const r = el.getBoundingClientRect();
+          return [[r.left + r.width / 2, r.top + r.height / 2], [r.left + 3, r.top + 3], [r.right - 3, r.top + 3], [r.left + 3, r.bottom - 3], [r.right - 3, r.bottom - 3]]
+            .map(([x, y]) => document.elementFromPoint(x, y)).filter(at => !at || !el.contains(at)).map(at => `${el.textContent.trim().slice(0, 24)} is under ${at?.tagName}`);
+        }),
+      };
+    }, [sel, over, FRAME]);
+    assert(seen.n > 0 && seen.over && seen.inside && seen.covered.length === 0, `${what}: ${JSON.stringify(seen)}`);
+  };
+
+  await check(`${tag}: plugins: the header’s menus lie above an open plugin page, and work`, async () => {
+    await installHello(page, () => page.waitForTimeout(600));
+    await page.click('.ws-plugin-nav [data-action="plugin-page"][data-plugin-id="hello"]');
+    await frame.locator('h1:text("Hello page")').waitFor();
+    // The hint under Record; the page beside it can still be used.
+    await page.evaluate(() => window.__recorder({ state: 'idle' }, null));
+    await page.waitForSelector('.rec-hint');
+    await onTop('.rec-hint, .rec-hint button', '.rec-hint', 'the hint');
+    await shot(page, `plugins-${tag}-header-hint`);
+    const before = await greets();
+    await frame.locator('[data-hello-greet]').click();
+    await frame.locator('#hello-out .set-ok').waitFor();
+    assert(await greets() === before + 1, 'the page takes a click while the hint is there');
+    // The Record menu.
+    await openRecord();
+    await onTop('.rec-mic-panel, .rec-mic-panel button', '.rec-mic-panel', 'the Record menu');
+    await shot(page, `plugins-${tag}-header-record`);
+    await page.click('.rec-mic-panel [data-action="rec-record-any"]');
+    await page.waitForFunction(() => window.__bridgeCalls.some(([op, d]) => op === 'recording_act' && d.action === 'record_any'));
+    // The red pill's popover, and the Record menu while it records.
+    await page.waitForSelector('.rec-pop > summary');
+    await page.click('.rec-pop > summary');
+    await page.waitForSelector('.rec-pop[open]');
+    await onTop('.rec-pop-panel, .rec-pop-panel button', '.rec-pop-panel', 'the recording popover');
+    await shot(page, `plugins-${tag}-header-recording`);
+    await openRecord();
+    assert(!(await isOpen('rec-pop')), 'one menu at a time');
+    await onTop('.rec-mic-panel, .rec-mic-panel button', '.rec-mic-panel', 'the Record menu while it records');
+    await page.click('.rec-mic-panel [data-action="rec-stop"]');
+    await page.waitForSelector('.rec-pop', { state: 'detached' });
+  });
+
+  await check(`${tag}: plugins: a click in the plugin page, Escape and another page close the header’s menu`, async () => {
+    // What Stop changed is read and drawn first.
+    await page.waitForTimeout(600);
+    const greet = await frame.locator('[data-hello-greet]').boundingBox();
+    const clickPage = () => page.mouse.click(greet.x + greet.width / 2, greet.y + greet.height / 2);
+    const before = await greets();
+    await openRecord();
+    await clickPage();
+    await comes('a click in the page closes the menu', () => !document.querySelector('.rec-mic-menu')?.open);
+    assert(await greets() === before, 'the click that closes the menu does nothing in the page');
+    // The browser takes a moment to send the pointer to the frame again.
+    await page.waitForTimeout(100);
+    await clickPage();
+    await comes('the next click is the page’s', n => window.__pluginCalls.filter(c => c.command === 'greet').length === n + 1, before);
+    // The page has the keyboard now; the menu that opens gets it, and keeps it from a page that
+    // takes it by script.
+    assert(await page.evaluate(() => document.activeElement?.matches('iframe[data-plugin-frame]')), 'the page has the keyboard');
+    await openRecord();
+    await page.keyboard.press('Escape');
+    assert(!(await isOpen('rec-mic')), 'Escape closes the menu');
+    await openRecord();
+    await page.evaluate(() => { window.__readCalls = []; window.__recordReads = true; });
+    await frame.locator('[data-hello-greet]').evaluate(el => { window.focus(); el.focus(); });
+    await comes('the page gives the keyboard back', () => document.activeElement?.matches('.rec-mic-menu > summary'));
+    assert(await isOpen('rec-mic'), 'a page that takes the keyboard doesn’t close the menu');
+    await page.waitForTimeout(300);
+    const reads = await page.evaluate(() => { window.__recordReads = false; return window.__readCalls; });
+    assert(reads.length === 0, `the keyboard coming back reads the workspace again: ${reads}`);
+    await comes('no redraw takes the keyboard from the menu', () => document.activeElement?.matches('.rec-mic-menu > summary'));
+    // A redraw in the background leaves the menu open, and the keyboard with the window.
+    await page.evaluate(() => window.__recorder({ state: 'idle', call: { stamp: '2026-12-13_140000', started: Math.floor(Date.now() / 1000) - 60, title: 'Weekly sync', people: [] } }, null));
+    await page.waitForSelector('.ws-topbar > .rec-ctl');
+    assert(await isOpen('rec-mic'), 'a redraw closes the menu');
+    await page.keyboard.press('Escape');
+    assert(!(await isOpen('rec-mic')), 'Escape closes the menu after the page took the keyboard');
+    // Tab, past the header’s last button into the page.
+    await openRecord();
+    for (let i = 0; i < 20 && await isOpen('rec-mic'); i++) {
+      await page.keyboard.press('Tab');
+      await page.waitForTimeout(50);
+    }
+    await comes('Tab into the page closes the menu', () => document.activeElement?.matches('iframe[data-plugin-frame]') && !document.querySelector('.rec-mic-menu').open);
+    // Another page that no click opened.
+    await openRecord();
+    await page.evaluate(() => { location.hash = '#/calendar'; });
+    await page.waitForSelector('#workspace-app[data-route=calendar]');
+    assert(!(await isOpen('rec-mic')), 'the menu closes with the page');
+  });
+
+  await check(`${tag}: plugins: the header over a plugin’s Settings section, the sidebar’s names and edge, and a plugin’s sheet`, async () => {
+    await page.evaluate(() => { location.hash = '#/settings/plugins/hello/main'; });
+    await frame.locator('h2:text("Hello settings")').waitFor();
+    await openRecord();
+    await onTop('.rec-mic-panel, .rec-mic-panel button', '.rec-mic-panel', 'the Record menu over a section');
+    await page.keyboard.press('Escape');
+    await page.click('.ws-plugin-nav [data-action="plugin-page"][data-plugin-id="hello"]');
+    await frame.locator('h1:text("Hello page")').waitFor();
+    // The menu’s edge reaches 3 px over the page.
+    const edge = await page.evaluate(() => {
+      const r = document.querySelector('.ws-sidebar-edge').getBoundingClientRect();
+      return document.elementFromPoint(r.right - 1, r.top + r.height / 2)?.className;
+    });
+    assert(edge === 'ws-sidebar-edge', `the edge is under ${edge}`);
+    if (width <= 1050) {
+      await page.hover('.ws-main-nav [data-route=calendar]');
+      await page.waitForSelector('.ws-tooltip');
+      // It takes no pointer, so for a moment it does.
+      const name = await page.evaluate(() => {
+        const tip = document.querySelector('.ws-tooltip');
+        tip.style.pointerEvents = 'auto';
+        const r = tip.getBoundingClientRect();
+        const at = document.elementFromPoint(r.right - 4, r.top + r.height / 2);
+        tip.style.pointerEvents = '';
+        return at === tip;
+      });
+      assert(name, 'the icon’s name is behind the page');
+    }
+    // A plugin’s sheet over the whole window is a modal: it covers the header too.
+    const sheet = await page.evaluate(FRAME => {
+      const el = document.querySelector(FRAME);
+      const was = [el.className, el.getAttribute('style')];
+      el.className = 'ws-plugin-frame ws-plugin-sheet';
+      Object.assign(el.style, { left: '0px', top: '0px', width: '100%', height: '100%', clipPath: '' });
+      const at = ['.rec-mic-menu > summary', '.ws-main-nav button', '.ws-bell'].map(sel => {
+        const r = document.querySelector(sel).getBoundingClientRect();
+        return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el;
+      });
+      el.className = was[0];
+      el.setAttribute('style', was[1]);
+      return at;
+    }, FRAME);
+    assert(sheet.every(Boolean), `the sheet is under the header: ${sheet}`);
+    const own = errors.filter(e => !/404/.test(e));
+    assert(own.length === 0, own.join(' | '));
+  });
+  await context.close().catch(() => {});
+}
+
 /** Records a plugin has put on Today before: a widget, an Inbox item, a delivery held as mail. */
 export function pluginRecords(nowMs) {
   const at = Math.floor(nowMs / 1000) - 600;
@@ -357,6 +526,8 @@ export async function pluginChecks({ open, check, assert, shot, quiet, armed }) 
     await c?.close().catch(() => {});
     await context.close().catch(() => {});
   }
+
+  for (const [theme, width, height] of [['dark', 1440, 900], ['light', 1440, 900], ['dark', 1000, 700]]) await headerChecks({ open, check, assert, shot, theme, width, height });
 
   // Long 9-line permission sheet (`Knowledge` 1.3.0 from folder marketplace): `.ws-modal-body`
   // never clips `#plugin-consent`, scrolls via real mouse wheel events, updates the footer count,

@@ -208,6 +208,9 @@ function claudeProfileReady() {
 }
 let legacyModule;
 let ready = false;
+// Focus that only moved into a plugin's frame and back never left Connect: refreshing then would
+// redraw the page between a click's mousedown and mouseup, and the click would be lost.
+let focusInPluginFrame = false;
 let deferredNotification;
 let calendarScrollKey = '';
 let noteTimer;
@@ -488,6 +491,8 @@ function announce(text) {
   setTimeout(() => { live.textContent = text; }, 30);
 }
 
+// The page the last render drew.
+let drawnPage = '';
 async function render() {
   if (layoutDrag) {
     heldRender = true;
@@ -509,7 +514,10 @@ async function render() {
   heldRender = false;
   // A ⋯ menu or a folding section the user opened stays open through an update (a minute tick,
   // a new snapshot, a button clicked inside it).
-  const openMenus = [...root.querySelectorAll('details[open][data-menu]')].map(d => d.dataset.menu);
+  // On another page none does: the header's menus are there too.
+  const page = JSON.stringify([state.route, state.settingsTab, state.pluginPath, state.pluginPage?.id, state.pluginPage?.activity, state.pluginBoard]);
+  const openMenus = page === drawnPage ? [...root.querySelectorAll('details[open][data-menu]')].map(d => d.dataset.menu) : [];
+  drawnPage = page;
   const saved = captureScroll();
   const s = snap();
   applyTheme(s.settings.theme);
@@ -3228,6 +3236,7 @@ document.addEventListener('toggle', ev => {
   for (const other of document.querySelectorAll('details.ws-menu[open]')) if (other !== menu) other.removeAttribute('open');
   // The Record menu opened: its one-time hint goes, now and for good.
   if (menu.dataset.menu === 'rec-mic' && recordingUi?.menuOpened()) for (const el of document.querySelectorAll('.rec-hint')) el.remove();
+  keepMenuKeys();
 }, true);
 document.addEventListener('click', ev => {
   for (const menu of document.querySelectorAll('details.ws-menu[open]')) if (!menu.contains(ev.target)) menu.removeAttribute('open');
@@ -3247,6 +3256,18 @@ document.addEventListener('keydown', ev => {
   menu.removeAttribute('open');
   menu.querySelector('summary')?.focus();
 }, true);
+// Over a plugin's page an open menu has the keyboard, or Escape would go to the page: a frame that
+// had it, or takes it by script, gives it back (heard on the window's `blur`, below). Tab out of the
+// menu into the page closes the menu.
+let tabbedAt = -Infinity;
+document.addEventListener('keydown', ev => { if (ev.key === 'Tab') tabbedAt = performance.now(); }, true);
+function keepMenuKeys() {
+  const menu = root.querySelector('details.ws-menu[open]');
+  if (!menu || modalOpen() || sheetOpen() || !document.activeElement?.matches?.('iframe[data-plugin-frame]')) return;
+  if (performance.now() - tabbedAt < 1000) return menu.removeAttribute('open');
+  focusInPluginFrame = document.hasFocus();
+  menu.querySelector('summary')?.focus({ preventScroll: true });
+}
 
 // Tasks: Escape closes quick add, then the drawer; Enter adds a quick task or leaves the drawer's
 // title or typed due date (which then saves).
@@ -3874,11 +3895,9 @@ async function boot() {
       .then(files => { if (pluginHost?.shown()?.id === shown.id) pluginHost.dropFiles(shown.id, files); })
       .catch(fail);
   });
-  // Focus that only moved into a plugin's frame and back never left Connect: refreshing then would
-  // redraw the page between a click's mousedown and mouseup, and the click would be lost.
-  let focusInPluginFrame = false;
   window.addEventListener('blur', () => setTimeout(() => {
     focusInPluginFrame = document.hasFocus() && !!document.activeElement?.matches?.('iframe[data-plugin-frame]');
+    keepMenuKeys();
   }));
   window.addEventListener('focus', () => {
     if (focusInPluginFrame) {

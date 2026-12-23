@@ -1882,6 +1882,17 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 /* A plugin's sheet opened from a meeting's page: its frame over the whole window, a modal (the
    scrim is the frame's own); toasts stay above it. */
 .ws-plugin-layer:has(.ws-plugin-sheet:not([hidden])){z-index:950}
+/* The header and the sidebar lie above a plugin's page, with all that opens from them (the Record
+   menu and its hint, the recording popover, the sidebar's edge). #workspace-app is one stacking
+   context under the frames, so while a frame is over its page it is none: those two go above the
+   frames, and what the page itself draws stays below them. */
+:root:has(.ws-plugin-frame:not([hidden],.ws-plugin-sheet)) #workspace-app{isolation:auto;z-index:auto}
+:root:has(.ws-plugin-frame:not([hidden],.ws-plugin-sheet)) #workspace-app::before{z-index:auto}
+:root:has(.ws-plugin-frame:not([hidden],.ws-plugin-sheet)) :is(.ws-topbar,.ws-sidebar){z-index:4}
+:root:has(.ws-plugin-frame:not([hidden],.ws-plugin-sheet)) .ws-main{isolation:isolate}
+/* A click in a frame never reaches the window. While a menu of the window's is open it goes past
+   the frame to the page under it, and closes the menu as a click anywhere else does. */
+:root:has(#workspace-app .ws-menu[open]) .ws-plugin-frame:not(.ws-plugin-sheet){pointer-events:none}
 /* What plugins' meeting slots say (text only): a chip by the title, a line while notes run. */
 .ws-mtg-plugin-chip{display:inline-flex;align-items:center;gap:4px;max-width:280px;height:24px;padding:0 8px;border:1px solid var(--ws-border);border-radius:12px;color:var(--ws-muted);font-size:12px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-mtg-plugin-chip svg{flex:none;width:12px;height:12px}
