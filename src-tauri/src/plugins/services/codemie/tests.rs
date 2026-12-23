@@ -122,6 +122,45 @@ async fn changing_ops_need_the_page_on_screen() {
 }
 
 #[tokio::test]
+async fn the_host_half_makes_four_calls_and_no_other() {
+    let server = Server::codemie().await;
+    let env = signed_in(&server, "mira");
+    let four = ["account.get", "chat.list", "chat.running", "analytics.get"];
+    let refused = |id: &'static str, op: &'static str, args: Value| {
+        let made = env.call_async(id, "codemie.call", json!([op, args]));
+        async move { made.await.unwrap_err().code }
+    };
+    let others = OPS.iter().map(|o| o.name).filter(|op| !four.contains(op));
+    for op in others.chain(["account.password"]) {
+        let code = refused("codemie", op, json!({})).await;
+        assert_eq!(code, ErrorCode::Permission, "{op}");
+    }
+    // The four need the same part of the grant as from the plugin's page. An argument nobody
+    // knows, so nothing runs: `plugin_error` says that the grant was enough.
+    let parts = ["chat", "files", "skills", "analytics"];
+    env.plugin("none", json!({}), json!([]));
+    for part in parts {
+        env.plugin(part, json!({"codemie": {part: true}}), json!([]));
+    }
+    for (op, part) in four
+        .into_iter()
+        .zip([None, Some("chat"), Some("chat"), Some("analytics")])
+    {
+        for id in parts.into_iter().chain(["none"]) {
+            let enough = id != "none" && part.is_none_or(|part| part == id);
+            let code = refused(id, op, json!({"nobody": 1})).await;
+            let wanted = if enough {
+                ErrorCode::PluginError
+            } else {
+                ErrorCode::Permission
+            };
+            assert_eq!(code, wanted, "{id} {op}");
+        }
+    }
+    assert!(server.seen().is_empty(), "nothing left Connect");
+}
+
+#[tokio::test]
 async fn unknown_arguments_are_refused() {
     let env = Env::new();
     env.plugin("codemie", all(), json!([]));

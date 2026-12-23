@@ -7,6 +7,9 @@
 //! (for calls that change something), the arguments, and for some a yes in Connect's own dialog
 //! (`confirm`). Its answer holds only the fields the design lists.
 //!
+//! A plugin's host half (`main.js`) has the same call for the ops of `HOST_HALF`, which only read,
+//! with the same check of the grant. It hears the host half's own six codes (`From<Fail>`).
+//!
 //! - `session`: the account, its file, and the browser sign-in.
 //! - `api`: requests to the server, and what its refusals mean.
 //! - `confirm`: dialogs and their tokens.
@@ -164,6 +167,9 @@ const OPS: &[Op] = &[
     op("analytics.get", Some("analytics"), false),
     op("analytics.people", Some("analytics"), false),
 ];
+
+/// The calls a plugin's host half may make too.
+const HOST_HALF: [&str; 4] = ["account.get", "chat.list", "chat.running", "analytics.get"];
 
 /// Opens an address in the user's browser, or says why it can't.
 pub type OpenBrowser = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
@@ -395,6 +401,26 @@ pub async fn request(
     }
     let reply = run(s, &who, known.name, args).await;
     current(s, &who, reply)
+}
+
+/// Runs `op` for the host half of plugin `p`, which has no page. Any call but those of `HOST_HALF`
+/// is `permission`, also one Connect doesn't have.
+pub async fn host_half(
+    s: &Arc<Services>,
+    p: &Granted,
+    op: &str,
+    args: Value,
+) -> Result<Value, Fail> {
+    if !HOST_HALF.contains(&op) {
+        let (name, op) = (&p.name, cut(op, 40));
+        let why = format!("{name} can't make the CodeMie call “{op}” in the background");
+        return Err(Fail::new("permission", why));
+    }
+    match request(s, &p.id, op, args, false).await? {
+        Reply::Value(value) => Ok(value),
+        // Only calls that need the page on screen ask.
+        Reply::Confirm { .. } => Err(Fail::of("permission")),
+    }
 }
 
 async fn run(

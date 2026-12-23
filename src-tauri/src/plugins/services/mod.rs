@@ -515,6 +515,12 @@ impl HostServices for Services {
                 "store.walk" => store::walk(me, p, args).await,
                 "web.read" => web::read(&me, &p, &args).await,
                 n if n.starts_with("m365.") => m365::call(&me, &p, n, &args).await,
+                "codemie.call" => {
+                    let op = text(&args, 0, "a CodeMie call's name")?;
+                    codemie::host_half(&me, &p, op, at(&args, 1).clone())
+                        .await
+                        .map_err(HostError::from)
+                }
                 "http.askAddress" => web::ask_address(&me, &p).await,
                 n if n.starts_with("git.") => git(me, p, n, args).await,
                 "system.pickFolder" => fs::pick_folder(&me, &p, &args).await,
