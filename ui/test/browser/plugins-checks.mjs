@@ -515,6 +515,12 @@ async function codemieChecks({ open, check, assert, shot, theme }) {
     const { x, y, width, height } = await el.boundingBox();
     return [Math.round(x + width / 2), Math.round(y + height / 2)];
   };
+  /** The `n`-th click of a quick row on one spot, as a browser counts them. */
+  const again = async ([x, y], n) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down({ clickCount: n });
+    await page.mouse.up({ clickCount: n });
+  };
   const nothingTicked = async what => {
     const ticked = await page.locator(`${dialog} .ws-check input`).evaluateAll(all => all.filter(el => el.checked).map(el => el.closest('label').innerText));
     assert(ticked.length === 0, `${what} ticked ${ticked.join(', ')}`);
@@ -615,6 +621,10 @@ async function codemieChecks({ open, check, assert, shot, theme }) {
       const [seen, high] = await inSight('[data-part=folders]');
       assert(high > 40 && seen >= high - 1, `${width}x${height}: ${seen} of ${high} px of the folders are in sight`);
       if (width === 480) await shot(page, `plugins-${theme}-480-skill-folders`);
+      // Nor is the second half of a slow double click a yes.
+      await page.waitForTimeout(460);
+      await again(await spot('[type=submit]'), 2);
+      assert(await page.locator(dialog).count() === 1, `${width}x${height}: a slow double click installed it`);
       await page.waitForTimeout(450);
       const before = await page.evaluate(() => window.__codemieSent.length);
       await page.click(submit);
@@ -624,6 +634,117 @@ async function codemieChecks({ open, check, assert, shot, theme }) {
       const [, { choice }] = await answer.jsonValue();
       assert(JSON.stringify(choice) === JSON.stringify({ name: 'harbor-review', agent: 'both', scope: 'user', folders: FOLDERS }), `${width}x${height}: the answer is ${JSON.stringify(choice)}`);
     }
+  });
+
+  await check(`${theme}: plugins: the install form stands still at its end`, async () => {
+    assert(page, 'no page from the check before');
+    const facts = { ...FACTS.skill_install, files: FACTS.skill_install.files.slice(0, 1) };
+    await ask('skill_install', facts, { folder: '~/code/harbor', folders: ['~/code/harbor/.claude/skills/harbor-review', '~/code/harbor/.copilot/skills/harbor-review'], takes: 'your command /harbor-review' });
+    await page.setViewportSize({ width: 1000, height: 560 });
+    const drawn = () => page.waitForFunction(() => !document.querySelector('.ws-modal[open] [type=submit]').disabled);
+    for (const choice of ['[data-agent=claude]', '[data-agent=copilot]', '[value=project]', '[data-folder]']) await page.mouse.click(...await spot(choice));
+    await drawn();
+    await page.evaluate(() => {
+      const body = document.querySelector('.ws-modal[open] .ws-modal-body');
+      body.scrollTop = body.scrollHeight;
+      window.__codemieLook = { folders: ['~/.claude/skills/harbor-review'], takes: null };
+    });
+    const at = () => page.locator(`${dialog} [value=user]`).evaluate(el => {
+      const [r, b] = [el.closest('label'), el.closest('.ws-modal-body')].map(x => x.getBoundingClientRect());
+      return [r.left + 8, r.top + r.height / 2, b.top].map(Math.round);
+    });
+    const before = await at();
+    assert(before[1] > before[2] + 8, `“All projects” is out of sight: ${before}`);
+    await page.mouse.click(before[0], before[1]);
+    await drawn();
+    assert(JSON.stringify(await at()) === JSON.stringify(before), `the form went from ${before} to ${await at()}`);
+    await shot(page, `plugins-${theme}-1000-skill-still`);
+    await page.click(`${dialog} .ws-modal-footer [data-modal-close]`);
+    await page.waitForSelector(dialog, { state: 'detached' });
+  });
+
+  await check(`${theme}: plugins: clicks that go on from before a dialog say no yes`, async () => {
+    assert(page, 'no page from the check before');
+    const frame = page.frameLocator(FRAME);
+    const count = n => page.waitForFunction(n => document.querySelectorAll('.ws-modal[open]').length === n, n);
+    /** How many yeses went to Rust, for CodeMie's question and for the skill. */
+    const yeses = () => page.evaluate(() => [window.__codemieSent.filter(([what, { choice }]) => what === 'answer' && choice).length, window.__pluginSaid.filter(([what]) => what === 'skill').length]);
+    const said = async (expected, what) => {
+      // An answer is on its way when its dialog goes.
+      await page.waitForTimeout(150);
+      const got = await yeses();
+      assert(JSON.stringify(got) === JSON.stringify(expected), `${what}: ${got} yeses, not ${expected}`);
+    };
+    let [codemie, skill] = await yeses();
+    // The check before ended with a no: a question within two seconds of it is a no, too.
+    await page.waitForTimeout(2100);
+
+    // Somebody who waits and clicks once.
+    await ask('policy', FACTS.policy);
+    const main = await spot('[type=submit]');
+    await page.waitForTimeout(450);
+    await page.mouse.click(...main);
+    await count(0);
+    await said([++codemie, skill], 'one click');
+
+    // The page puts its button where the dialog's will be, and gets clicks in a steady beat.
+    for (const every of [200, 460]) {
+      const at = await page.locator(FRAME).boundingBox();
+      await frame.locator('[data-hello-review]').evaluate((el, [x, y]) => Object.assign(el.style, { position: 'fixed', zIndex: 9, left: `${x - 30}px`, top: `${y - 10}px` }), [main[0] - at.x, main[1] - at.y]);
+      await page.mouse.click(...main);
+      await count(1);
+      for (let n = 2; n < 10; n++) {
+        await page.waitForTimeout(every);
+        await again(main, n);
+      }
+      assert(await page.locator(dialog).count() === 1, `a click every ${every} ms closed the dialog`);
+      await said([codemie, skill], `a click every ${every} ms`);
+      await page.waitForTimeout(450);
+      await page.mouse.click(...main);
+      await count(0);
+      await said([++codemie, skill], 'one click after a moment');
+    }
+
+    // No other question of a plugin comes over the one on screen.
+    await frame.locator('[data-hello-twice=review]').click();
+    await count(1);
+    await frame.locator('#hello-out:has-text("You chose not to add /hello-notes.")').waitFor();
+    await page.evaluate(() => window.__emitNative('plugins:ask-address', { ask: 'a-1', plugin: 'Hello' }));
+    await page.waitForFunction(() => window.__pluginSaid.some(([what, { ask, url }]) => what === 'address' && ask === 'a-1' && url === null));
+    await count(1);
+    await page.waitForTimeout(450);
+    await page.mouse.click(...await spot('[type=submit]'));
+    await count(0);
+    await said([++codemie, skill], 'the one on screen');
+
+    // CodeMie's may come over another: a double click on it is no yes to the one below.
+    await frame.locator('[data-hello-twice=skill]').click();
+    await count(2);
+    await page.waitForTimeout(450);
+    const [below, above] = await page.evaluate(() => [...document.querySelectorAll('.ws-modal[open] [type=submit]')].map(el => {
+      const r = el.getBoundingClientRect();
+      return [r.x + r.width / 2, r.y + r.height / 2];
+    }));
+    await page.mouse.click(...above);
+    await count(1);
+    await again(below, 2);
+    await page.waitForTimeout(100);
+    await count(1);
+    await said([++codemie, skill], 'a double click on the upper one');
+    await page.waitForTimeout(450);
+    await page.mouse.click(...below);
+    await count(0);
+    await said([codemie, ++skill], 'one click on the lower one');
+    await frame.locator('#hello-out:has-text("Added /hello-notes")').waitFor();
+
+    // An address, typed and sent with Enter.
+    await page.evaluate(() => window.__emitNative('plugins:ask-address', { ask: 'a-2', plugin: 'Hello' }));
+    await count(1);
+    await page.keyboard.type('https://example.com/notes');
+    await page.waitForTimeout(450);
+    await page.keyboard.press('Enter');
+    await count(0);
+    await page.waitForFunction(() => window.__pluginSaid.some(([what, { ask, url }]) => what === 'address' && ask === 'a-2' && url === 'https://example.com/notes'));
   });
 
   await check(`${theme}: plugins: a text that was opened is in sight, and stays where it is read`, async () => {

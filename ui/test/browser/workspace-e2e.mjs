@@ -1640,6 +1640,11 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       if (d.items) pl.storage[d.id] = clone(d.items);
       return { items: clone(pl.storage[d.id] || {}) };
     },
+    // A skill for the user's own Claude Code, and the address of a page a plugin may read once;
+    // `__pluginSaid` records what the user said to either.
+    frame_skill_check: d => ({ name: d.name, description: 'Notes of Hello', path: `~/.claude/skills/${d.name}/SKILL.md`, replaces: false }),
+    frame_skill_install: d => { window.__pluginSaid.push(['skill', clone(d)]); return { installed: true }; },
+    address_answer: d => { window.__pluginSaid.push(['address', clone(d)]); return null; },
     // `ctx.codemie`: any call finds two tools that wait for a yes, the second one cut short, or what
     // a check put into `__codemieAsk` (`{kind, facts}`); a look at more of it gives `__codemieLook`,
     // after `__codemieWait` ms.
@@ -1658,6 +1663,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
   };
   const codemieMail = `{\n  "to": "mira@example.com",\n  "text": "${'The harbor release is out. '.repeat(200)}Bye"\n}`;
   window.__codemieSent = [];
+  window.__pluginSaid = [];
   // A native event, as when the user clicks a notification.
   window.__emitNative = (name, payload) => {
     // Live lines pushed to the window are also what a later read of the meeting answers.

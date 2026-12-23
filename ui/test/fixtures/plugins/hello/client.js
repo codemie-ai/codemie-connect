@@ -27,6 +27,16 @@ export function apply(ctx) {
     }
     ctx.render();
   };
+  const skill = async () => {
+    try {
+      await ctx.claude.installSkill('hello-notes', '---\nname: hello-notes\ndescription: Notes of Hello\n---\nWrite it down.\n');
+      greeting = 'Added /hello-notes';
+      error = '';
+    } catch (e) {
+      error = e.message;
+    }
+    ctx.render();
+  };
   ctx.ui.style('.hello-page h1 { letter-spacing: .01em } .hello-out { margin-top: 12px }');
   ctx.activities.add({
     id: 'home',
@@ -35,7 +45,8 @@ export function apply(ctx) {
       const route = ctx.where().route;
       return `<div class="hello-page"><h1>Hello page</h1>
         <p class="set-sub">Route: <code>${esc(route || '(none)')}</code> · Host: ${esc(ctx.host.name)}</p>
-        <p><button class="btn primary" data-hello-greet>Say hello</button> <button class="btn" data-hello-settings>Open its settings</button> <button class="btn" data-hello-review>Review tools</button></p>
+        <p><button class="btn primary" data-hello-greet>Say hello</button> <button class="btn" data-hello-settings>Open its settings</button> <button class="btn" data-hello-review>Review tools</button>
+          <button class="btn" data-hello-twice="review">Review, then a skill</button> <button class="btn" data-hello-twice="skill">A skill, then review</button></p>
         <p class="set-sub"><a data-ext data-hello-link href="https://example.com/hello?from=connect&amp;x=1">Open example.com ↗</a> · <a data-hello-http href="http://example.com/insecure">An insecure link</a></p>
         <div class="hello-out" id="hello-out">${greeting ? `<p class="set-ok">${esc(greeting)}</p>` : ''}${error ? `<p class="error">${esc(error)}</p>` : ''}</div>
         <p class="set-sub">Clicks: <span id="hello-clicks">${clicks}</span></p></div>`;
@@ -62,6 +73,12 @@ export function apply(ctx) {
     clicks += 1;
     if ('helloGreet' in el.dataset) greet();
     else if ('helloReview' in el.dataset) review();
+    else if ('helloTwice' in el.dataset) {
+      // Two questions on one click: the second comes while the first is on screen.
+      const [first, next] = el.dataset.helloTwice === 'skill' ? [skill, review] : [review, skill];
+      first();
+      setTimeout(next, 300);
+    }
     else if ('helloSettings' in el.dataset) ctx.go('settings/hello:main');
     else if ('helloOpen' in el.dataset) ctx.go('hello:home/from-card');
     else if (el.dataset.set === 'loud') { loud = el.dataset.val === 'true'; }
