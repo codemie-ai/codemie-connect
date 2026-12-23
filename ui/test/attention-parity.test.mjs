@@ -26,3 +26,16 @@ test('a kept FYI row counts nothing and its row names every flow, unless tracked
   assert.equal(keptBadge({ ...row.data, trackedItemId: 'chat:c-k' }), '');
   assert.equal(keptBadge({ lane: 'fyi' }), '');
 });
+
+test('attentionSplit splits the shared parity fixture into critical and needs reply', () => {
+  const { critical, reply } = fixture.split;
+  assert.deepEqual(attentionSplit({ records: fixture.records }), { critical, reply, total: critical + reply });
+  assert.equal(critical + reply, fixture.expected);
+});
+
+for (const c of fixture.cases) {
+  test(`attentionSplit: ${c.name}`, () => {
+    const { critical, reply } = c.split;
+    assert.deepEqual(attentionSplit({ records: c.records }), { critical, reply, total: critical + reply });
+  });
+}

@@ -14,6 +14,7 @@ import {
 import { draftProblems } from './automation-problems.js';
 import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
 import { records } from './selectors.js';
+import { saveTask } from './tasks-controller.js';
 import { controlSelector, soleMatch, openPanel as uiOpenPanel } from './ui.js';
 import { unfinishedParts } from './draft-state.js';
 import { approvalOutcome, autopilotArmed, commRules, reportRuns, reportTasks, ruleForConversation } from './twin-model.js';

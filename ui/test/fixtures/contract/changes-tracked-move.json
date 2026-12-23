@@ -252,6 +252,7 @@
           "root": null,
           "skipShort": true,
           "tagsFile": null,
+          "taskList": "provider",
           "waitMin": 15,
           "weMe": true
         },
@@ -270,6 +271,7 @@
         "theme": "system",
         "timeZone": "UTC"
       },
+      "taskProvider": null,
       "workspaces": [
         {
           "accessRevision": 1,
@@ -557,6 +559,7 @@
           "root": null,
           "skipShort": true,
           "tagsFile": null,
+          "taskList": "provider",
           "waitMin": 15,
           "weMe": true
         },
@@ -575,6 +578,7 @@
         "theme": "system",
         "timeZone": "UTC"
       },
+      "taskProvider": null,
       "workspaces": [
         {
           "accessRevision": 1,
@@ -840,6 +844,7 @@
         "root": null,
         "skipShort": true,
         "tagsFile": null,
+        "taskList": "provider",
         "waitMin": 15,
         "weMe": true
       },
@@ -858,6 +863,7 @@
       "theme": "system",
       "timeZone": "UTC"
     },
+    "taskProvider": null,
     "workspaces": [
       {
         "accessRevision": 1,

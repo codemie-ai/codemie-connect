@@ -5,7 +5,7 @@
 //! card already use) in its workspace. Its body: `{text, owner, ownerName, due, done, status, notes,
 //! meetingId, line, quote, quoteAt, speaker, confidence, order, history, sourceId, sourceRevision,
 //! conversationKey, automationId}`
-//! plus `doneAt`, `createdAt`, and while it is done `archivedAt` (archived by hand) and
+//! plus `doneAt`, `createdAt`, `acceptedAt` (when it left To review), and while it is done `archivedAt` (archived by hand) and
 //! `restoredAt` (back from the archive). Which done tasks are in the Archive is the window's rule
 //! (`tasks-model.js` `isArchived`). `owner` is the person's e-mail when known, otherwise free text
 //! (older commitments say `"You"`); `ownerName` is the name to show. `done` always equals

@@ -3,7 +3,7 @@ import { escapeHtml as e } from './store.js';
 import { icon, microsoftLogo, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, button, card, emptyState, badge } from './ui.js';
 import { eventsOnDay, layoutColumns, freeSlots, visibleEvents, calendarColors } from './calendar-model.js';
-import { attentionMessages, trackedFlowName, trackedDeadline, trackedItems, records, active, connectionState, messageTitle, messageText, decisions, draftKeyOf } from './selectors.js';
+import { attentionMessages, attentionSplit, trackedFlowName, trackedDeadline, trackedItems, records, active, connectionState, messageTitle, messageText, decisions, draftKeyOf } from './selectors.js';
 import { claudeAvailable } from './draft-state.js';
 import { decisionCount } from './updates-model.js';
 import { dayKey, addDaysToKey, dateFromKey, formatDate, formatTime, durationLabel, countdownLabel, greeting, firstName, zonedParts, relativeAge, hourLabel } from './format.js';
@@ -369,7 +369,7 @@ function glanceCard(s, m, connected, o, updates = 0) {
     left: () => stat(`${m.remaining.length}/${m.timed.length}`, 'Meetings left', 'calendar', 'route', { 'data-route': 'calendar' }),
     busy: () => stat(durationLabel(m.busyMinutes), 'In meetings', 'users'),
     free: () => stat(m.nowMin >= m.workEnd ? '—' : durationLabel(m.freeMinutes), m.nowMin >= m.workEnd ? 'Workday over' : `Until ${formatTime(endOfWorkday(m), m.zone)}`, 'coffee'),
-    reply: () => stat(String(m.attention.length), 'Need reply', 'reply', 'route', { 'data-route': 'inbox', 'data-lane': 'reply' }),
+    reply: () => stat(String(m.split.total), 'Needs you', 'reply', 'route', { title: 'Critical and needs reply', 'data-route': 'inbox', 'data-lane': attentionLane(m) }),
     tasks: () => stat(String(openCommitments), 'Open tasks', 'check-circle'),
   };
   const stats = connected
@@ -477,11 +477,14 @@ function attentionCard(s, m, connected, ai, o) {
   const trackedSection = trackedTodaySection(s, shown.filter(tracked), flagged, m.zone, m.nowMs);
   const canDraft = claudeAvailable(ai);
   return card({
-    title: 'Needs your reply', iconName: 'reply', className: 'ws-attention',
-    actions: button(m.attention.length ? `Inbox · ${m.attention.length}` : 'Inbox', { action: 'route', variant: 'ghost', iconRight: 'arrow', attrs: { 'data-route': 'inbox', 'data-lane': 'reply' } }),
-    body: (items.length ? `<div class="ws-msg-list">${items.map(msg => messageRow(s, msg, m.zone, canDraft)).join('')}</div>` : trackedSection ? '' : emptyState({ iconName: 'check-circle', title: "You're all caught up", text: 'Nothing in Outlook or Teams is waiting for your reply.' })) + trackedSection,
+    title: 'Needs you', iconName: 'reply', className: 'ws-attention',
+    actions: button(m.split.total ? `Inbox · ${m.split.total}` : 'Inbox', { action: 'route', variant: 'ghost', iconRight: 'arrow', attrs: { 'data-route': 'inbox', 'data-lane': attentionLane(m) } }),
+    body: '<p class="ws-description">Critical and needs reply</p>' + (items.length ? `<div class="ws-msg-list">${items.map(msg => messageRow(s, msg, m.zone, canDraft)).join('')}</div>` : trackedSection ? '' : emptyState({ iconName: 'check-circle', title: "You're all caught up", text: 'Nothing in Outlook or Teams is critical or waiting for your reply.' })) + trackedSection,
   });
 }
+
+/** Where "Needs you" leads: Critical while it has unseen items, otherwise Needs reply. */
+const attentionLane = m => (m.split.critical > 0 ? 'critical' : 'reply');
 
 /** A tracked row's response-limit chip (`trackedDeadline`): red once overdue, amber under 30
  *  minutes left. None for a row without a limit, or one that does not need us. */

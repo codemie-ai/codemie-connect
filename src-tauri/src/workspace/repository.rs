@@ -870,6 +870,7 @@ impl Repository {
                 features: Vec::new(),
                 recorder: Default::default(),
                 meaning_use: None,
+                task_provider: Value::Null,
             },
             hash,
         ))

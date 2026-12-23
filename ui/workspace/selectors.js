@@ -165,16 +165,18 @@ export function collapseChats(messages) {
 /**
  * Messages that ask something of the user: unacknowledged critical first, then replies, one row
  * per Teams chat. A chat with a critical message is represented by that message, never hidden
- * behind a newer reply in the same chat.
+ * behind a newer reply in the same chat. `messages` narrows them to a filtered list, tracked items
+ * included; without it, every visible message.
  */
-export function attentionMessages(s) {
-  const all = visibleMessages(s).filter(m => !m.data.trackedItemId || m.data.trackedHidden);
+export function attentionMessages(s, messages) {
+  const all = (messages || visibleMessages(s)).filter(m => !m.data.trackedItemId || m.data.trackedHidden);
   const critical = collapseChats(all.filter(m => m.data.lane === 'critical' && !m.data.acknowledgedAt)).items;
   const taken = new Set(critical.map(messageKey));
   const replies = collapseChats(all.filter(m => m.data.lane === 'reply' && !taken.has(messageKey(m)))).items;
   // A tracked item that needs us counts once, by its stage kind: whoever wrote last, an
   // acknowledgement or a thread you answered change nothing (native `attention_count`).
-  const tracked = trackedNeedsUs(s);
+  const listed = messages && new Set(messages.map(m => m.data.trackedItemId));
+  const tracked = trackedNeedsUs(s).filter(m => !listed || listed.has(m.data.trackedItemId));
   const byAge = (a, b) => (b.data.at || 0) - (a.data.at || 0);
   return [
     ...[...critical, ...tracked.filter(m => m.data.lane === 'critical')].sort(byAge),
@@ -201,7 +203,7 @@ function trackedNeedsUs(s) {
  * critical (a conversation with an unacknowledged critical message) or needs reply. `messages`
  * defaults to the unfiltered visible messages; the Inbox tabs pass their filtered list.
  */
-export function attentionSplit(s, messages = visibleMessages(s)) {
+export function attentionSplit(s, messages) {
   const rows = attentionMessages(s, messages);
   const critical = rows.filter(m => m.data.lane === 'critical').length;
   return { critical, reply: rows.length - critical, total: rows.length };

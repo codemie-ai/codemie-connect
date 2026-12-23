@@ -73,3 +73,11 @@ test('applyChanges drops a cleared flag from the re-sent rows', () => {
   assert.equal(row(flagged.before, 'm3').trackedFlag, 'unapproved');
   assert.ok(!('trackedFlag' in row(next, 'm3')), 'the chip goes with the clear');
 });
+
+test('taskProvider is replaced whole, and null clears it', () => {
+  const view = { plugin: 'todo', name: 'todo', state: 'read', inUse: true, tasks: [{ id: 'p1' }] };
+  const set = applyChanges(fixture.before, { ...fixture.delta, taskProvider: view });
+  assert.deepEqual(set.snapshot.taskProvider, view);
+  const cleared = applyChanges(set, { ...fixture.delta, taskProvider: null });
+  assert.equal(cleared.snapshot.taskProvider, null);
+});

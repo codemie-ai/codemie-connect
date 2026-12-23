@@ -1725,7 +1725,7 @@ fn tasks_due(
     tz: Tz,
     now: i64,
 ) -> Result<(Vec<Block>, usize)> {
-    let due_list = due_tasks(repo, w, tz, now)?;
+    let due_list = due_tasks(repo, w, shown, tz, now)?;
     let blocks = due_list
         .iter()
         .take(MAX_COMMITMENTS)
@@ -1736,7 +1736,13 @@ fn tasks_due(
 }
 
 /// Open tasks due up to and including tomorrow in `tz`, earliest due date first.
-fn due_tasks(repo: &Repository, w: &Workspace, tz: Tz, now: i64) -> Result<Vec<Record>> {
+fn due_tasks(
+    repo: &Repository,
+    w: &Workspace,
+    shown: Option<&[Record]>,
+    tz: Tz,
+    now: i64,
+) -> Result<Vec<Record>> {
     let tomorrow = tz
         .timestamp_opt(now, 0)
         .earliest()
@@ -1763,10 +1769,11 @@ fn due_tasks(repo: &Repository, w: &Workspace, tz: Tz, now: i64) -> Result<Vec<R
 pub(super) fn select_tasks_due(
     repo: &Repository,
     w: &Workspace,
+    shown: Option<&[Record]>,
     tz: Tz,
     now: i64,
 ) -> Result<(Vec<Record>, bool)> {
-    Ok(capped(due_tasks(repo, w, tz, now)?, MAX_COMMITMENTS))
+    Ok(capped(due_tasks(repo, w, shown, tz, now)?, MAX_COMMITMENTS))
 }
 
 /// Completed tasks (`status == "done"`) finished at or after `since`, newest completion first.
@@ -2332,6 +2339,7 @@ mod tests {
                 me: &me,
                 chats: &chats,
                 covered: Some(&covered),
+                tasks: None,
             };
             let built = build(&r, &run, &reading).unwrap();
             nothing_new(&run, &built)

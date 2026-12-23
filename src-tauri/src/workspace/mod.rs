@@ -1436,6 +1436,7 @@ impl Core {
             snapshot.features = self.features().into_iter().collect();
             snapshot.recorder = self.recorder_state();
             snapshot.meaning_use = automations::meaning_use(&*self.repo()?, now());
+            snapshot.task_provider = self.provider_view();
             return Ok(
                 json!({"snapshot":snapshot,"scope":scope,"authPending":self.auth_attempt.lock().await.is_some(),"authError":self.auth_error.lock().await.clone()}),
             );
@@ -2366,7 +2367,16 @@ impl Core {
         };
         let mut writes = vec![r];
         writes.extend(siblings);
-        self.repo()?.put_records(&writes)?;
+        {
+            let mut repo = self.repo()?;
+            if action == "archive" {
+                // Done acknowledges the Critical messages it closes, in the same write.
+                let incidents = archive_incidents(&items, &writes);
+                repo.put_records_acknowledging(&writes, &c.id, &incidents, now())?;
+            } else {
+                repo.put_records(&writes)?;
+            }
+        }
         let tracked_kind = match (action, req.data["lane"].as_str()) {
             ("archive", _) => Some(automations::StageKind::Done),
             ("lane", Some("waiting")) => Some(automations::StageKind::Waiting),
@@ -2439,10 +2449,6 @@ impl Core {
             };
             if let Err(e) = inbox_source_check(source, &c, &w) {
                 skipped.push(json!({"id":rid,"code":e.code}));
-                continue;
-            }
-            if lifecycle == "archived" && inbox::raises_alerts(source) {
-                skipped.push(json!({"id":rid,"code":"review_required"}));
                 continue;
             }
             threads.insert(prompts::conversation_key(source));
@@ -3735,7 +3741,6 @@ fn thread_lifecycle(
                 && inbox::thread_key(m) == thread
                 && inbox_source_check(m, c, w).is_ok()
                 && (m.data["lifecycle"] == "archived") != archive
-                && !(archive && keep_critical && inbox::raises_alerts(m))
         })
         .collect();
     siblings

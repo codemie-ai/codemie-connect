@@ -697,15 +697,30 @@ pub fn raises_alerts(m: &Record) -> bool {
             .is_some_and(|r| r.starts_with("tracked:"))
 }
 
-/// The Inbox "needs you" count: a port of `attentionMessages` (ui/workspace/selectors.js), kept
+/// The Inbox "needs you" count, split by lane. A conversation in both counts once, under
+/// `critical`; `reply` holds only Needs reply conversations with no unacknowledged critical message.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Attention {
+    pub critical: u32,
+    pub reply: u32,
+}
+
+impl Attention {
+    pub fn total(&self) -> u32 {
+        self.critical + self.reply
+    }
+}
+
+/// The Inbox "needs you" count: a port of `attentionSplit` (ui/workspace/selectors.js), kept
 /// equal by `ui/test/fixtures/attention-parity.json`. Unacknowledged critical messages plus
-/// replies, one per Teams chat, a chat with a critical message counted once. Your own messages
-/// and threads you answered last never count. `messages` must be projected already (`data.lane`
-/// and `data.threadAnswered` set). A tracked row (`trackedItemId`) counts by its stage kind,
-/// once per item, whatever `isMine`, `threadAnswered` and `acknowledgedAt` say. A
-/// `trackedHidden` row (its flow switched off, done over a week, or quiet) hides only the
-/// tracking: it counts as an untracked row, by its lane.
-pub fn attention_count(messages: &[Record], now: i64) -> u32 {
+/// replies, one per Teams chat, a chat with a critical message counted once, under critical.
+/// Your own messages and threads you answered last never count. `messages` must be projected
+/// already (`data.lane` and `data.threadAnswered` set). A tracked row (`trackedItemId`) counts by
+/// its stage kind, once per item, under the lane of the item's newest listed row, whatever
+/// `isMine`, `threadAnswered` and `acknowledgedAt` say. A `trackedHidden` row (its flow switched
+/// off, done over a week, or quiet) hides only the tracking: it counts as an untracked row, by
+/// its lane.
+pub fn attention_count(messages: &[Record], now: i64) -> Attention {
     // JavaScript truthiness, as the window reads these fields.
     fn truthy(v: &Value) -> bool {
         match v {
@@ -739,13 +754,20 @@ pub fn attention_count(messages: &[Record], now: i64) -> u32 {
     };
     let is_tracked =
         |m: &Record| truthy(&m.data["trackedItemId"]) && !truthy(&m.data["trackedHidden"]);
-    let tracked: HashSet<&str> = messages
-        .iter()
-        .filter(listed)
-        .filter(|m| is_tracked(m))
-        .filter(|m| m.data["trackedKind"] == "needs_us")
-        .filter_map(|m| m.data["trackedItemId"].as_str())
-        .collect();
+    let mut tracked: HashMap<&str, &Record> = HashMap::new();
+    for m in messages.iter().filter(listed).filter(|m| is_tracked(m)) {
+        let Some(item) = m.data["trackedItemId"].as_str() else {
+            continue;
+        };
+        if m.data["trackedKind"] != "needs_us" {
+            continue;
+        }
+        let at = |r: &Record| r.data["at"].as_f64().unwrap_or(0.0);
+        let newest = tracked.entry(item).or_insert(m);
+        if at(m) > at(newest) {
+            *newest = m;
+        }
+    }
     let visible = messages.iter().filter(listed).filter(|m| {
         !is_tracked(m) && !truthy(&m.data["isMine"]) && !truthy(&m.data["threadAnswered"])
     });
@@ -762,7 +784,14 @@ pub fn attention_count(messages: &[Record], now: i64) -> u32 {
             _ => {}
         }
     }
-    (critical.len() + reply.difference(&critical).count() + tracked.len()) as u32
+    let tracked_critical = tracked
+        .values()
+        .filter(|m| m.data["lane"] == "critical")
+        .count();
+    Attention {
+        critical: (critical.len() + tracked_critical) as u32,
+        reply: (reply.difference(&critical).count() + tracked.len() - tracked_critical) as u32,
+    }
 }
 
 /// "Kept by <flow>, <flow>": the Inbox reason of a post relevance flows kept (`keptBy`), in the
@@ -1436,7 +1465,11 @@ mod tests {
             assert_eq!(d["trackedKind"], "needs_us");
             assert!(d.get("trackedHidden").is_none() && d.get("trackedQuiet").is_none());
         }
-        assert_eq!(attention_count(&rows, NOW), 1, "once per conversation");
+        assert_eq!(
+            attention_count(&rows, NOW).total(),
+            1,
+            "once per conversation"
+        );
     }
 
     #[test]
@@ -1463,7 +1496,7 @@ mod tests {
             "reply",
             "an older row keeps today's lane"
         );
-        assert_eq!(attention_count(&rows, NOW), 0, "done never counts");
+        assert_eq!(attention_count(&rows, NOW).total(), 0, "done never counts");
     }
 
     #[test]
@@ -1700,7 +1733,7 @@ mod tests {
         assert!(d.get("trackedQuiet").is_none());
         assert_eq!(d["lane"], "reply", "no stage lane: today's chain");
         assert_eq!(
-            attention_count(&rows, NOW),
+            attention_count(&rows, NOW).total(),
             1,
             "a switched-off flow hides only its tracking: the reply counts as untracked"
         );
@@ -1828,8 +1861,8 @@ mod tests {
             assert_eq!(e[k], l[k], "{k}");
         }
         assert_eq!(
-            attention_count(&early, NOW),
-            attention_count(&late, NOW),
+            attention_count(&early, NOW).total(),
+            attention_count(&late, NOW).total(),
             "overdue does not change the count"
         );
     }

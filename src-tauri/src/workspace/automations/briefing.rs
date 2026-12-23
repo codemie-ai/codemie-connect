@@ -30,6 +30,8 @@ const LINE_CHARS: usize = 200;
 pub struct Window<'a> {
     pub last: Option<&'a Covered>,
     pub now: i64,
+    /// The task provider's list while it is in use (`context::Run::tasks`), else Connect's own.
+    pub tasks: Option<&'a [Record]>,
 }
 
 impl Window<'_> {
@@ -424,7 +426,7 @@ pub fn compose(
             SectionSource::Read {
                 read: BriefRead::TasksDue,
             } => {
-                let (due, cut) = select_tasks_due(repo, w, tz, win.now)?;
+                let (due, cut) = select_tasks_due(repo, w, win.tasks, tz, win.now)?;
                 let shown = due.len();
                 (
                     due.into_iter()
@@ -807,7 +809,18 @@ mod tests {
         last: Option<&Covered>,
         now: i64,
     ) -> Composed {
-        compose(r, w, Some(c), a, &Window { last, now }).unwrap()
+        compose(
+            r,
+            w,
+            Some(c),
+            a,
+            &Window {
+                last,
+                now,
+                tasks: None,
+            },
+        )
+        .unwrap()
     }
 
     fn ids(c: &Composed, section: &str) -> Vec<String> {

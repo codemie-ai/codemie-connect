@@ -151,7 +151,10 @@ fn program_candidates(
         .iter()
         .map(|d| home.join(d)),
     );
-    dirs.extend(SYSTEM_BINS.iter().map(PathBuf::from));
+    // On Windows these would be folders any account can make at the drive's root.
+    if !cfg!(windows) {
+        dirs.extend(SYSTEM_BINS.iter().map(PathBuf::from));
+    }
     dirs.extend(nvm_bins(home));
     dirs.extend(extra.iter().cloned());
     if cfg!(windows) {

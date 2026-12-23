@@ -5,7 +5,7 @@ import { normalizeDock } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import { icon, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, badge, button, emptyState, segmented, checkbox, select, textArea } from './ui.js';
-import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, messageKey, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable, trackedItems, trackedBadgeText, trackedStages, keptByText } from './selectors.js';
+import { LANES, laneLabel, attentionSplit, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, messageKey, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable, trackedItems, trackedBadgeText, trackedStages, keptByText } from './selectors.js';
 import { formatDateTime, relativeAge } from './format.js';
 import { deadlineChip, flagChip, listTitle } from './view-today.js';
 import { decisionCount } from './updates-model.js';
@@ -179,9 +179,12 @@ export function inboxSections(s, ctx) {
   // Updates (updates-model.js) lead Decisions; a quiet one ("updated") is shown, not counted.
   const updates = ctx.updates?.items || [];
   const rows = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length + decisionCount(updates) : collapseChats(inLane(base, key)).items.length]));
-  // The Critical badge counts only unacknowledged alerts, the same rule as the Inbox badge and the
-  // menu bar; hiding an empty tab and the bulk bar go by the rows the list holds.
-  const counts = { ...rows, critical: collapseChats(inLane(base, 'critical').filter(m => !m.data.acknowledgedAt)).items.length };
+  // Critical and Needs reply are counted: they show the attention split, the same rule as the
+  // Inbox badge and the menu bar, as "x of y" (filtered of unfiltered) under a filter. Show
+  // archived is the archive view: nothing in it is counted, so every tab shows its plain rows.
+  // Hiding an empty tab and the bulk bar go by the rows the list holds.
+  const counted = state.showArchived ? [] : COUNTED;
+  const counts = { ...rows, ...(state.showArchived ? {} : countedBadges(s, state, base)) };
   // The Tracked filter: one entry per tracked item, grouped by flow, instead of a lane's rows.
   const tracked = trackedItems(s, state);
   const trackedOn = !!state.tracked;
@@ -220,7 +223,7 @@ export function inboxSections(s, ctx) {
         </div>
         <div class="ws-lanes-strip">
           <button type="button" class="ws-lanes-edge ws-lanes-prev" data-action="lanes-scroll" data-dir="-1" aria-label="Earlier lanes" tabindex="-1">${icon('chevron-left')}</button>
-          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${visibleLanes(state.lanePrefs, rows, state.lane).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${!trackedOn && state.lane === key}" class="ws-lane ws-lane-${key}">${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
+          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${visibleLanes(state.lanePrefs, rows, state.lane).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${!trackedOn && state.lane === key}" class="ws-lane ws-lane-${key}${counted.includes(key) ? ' ws-tab-counted' : ''}"${counted.includes(key) ? ` title="${COUNTED_TITLE}"` : ''}>${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
           <button type="button" class="ws-lanes-edge ws-lanes-next" data-action="lanes-scroll" data-dir="1" aria-label="More lanes" tabindex="-1">${icon('chevron-right')}</button>
         </div>
         ${state.showArchived ? `<p class="ws-lanes-legend">${ARCHIVED_LEGEND}</p>` : ''}

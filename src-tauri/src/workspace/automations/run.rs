@@ -1211,6 +1211,7 @@ struct BriefingRead<'a> {
     c: Option<&'a Connection>,
     covered: Option<&'a Covered>,
     chats: &'a [ConversationRead],
+    tasks: Option<&'a [Record]>,
     built: &'a context::RunInput,
     generated_at: i64,
 }
@@ -1409,7 +1410,13 @@ impl Core {
             }
             _ => (FullTexts::new(), Vec::new()),
         };
-        let zone = self.repo()?.settings()?.time_zone;
+        let (zone, shown_tasks) = {
+            let repo = self.repo()?;
+            let shown = (w.id == PERSONAL)
+                .then(|| self.provider_task_records(&repo))
+                .flatten();
+            (repo.settings()?.time_zone, shown)
+        };
         // One shared character budget: what it drops is cut, not given and not covered.
         context::fit_chats_budget(&mut chats, prompts::time_zone(&zone));
         log.read_cuts = chats
@@ -1456,6 +1463,7 @@ impl Core {
                 c: account.as_ref(),
                 covered: covered.as_ref(),
                 chats: &chats,
+                tasks: shown_tasks.as_deref(),
                 built: &built,
                 generated_at,
             };
@@ -2112,6 +2120,7 @@ impl Core {
             &briefing::Window {
                 last: read.covered,
                 now: read.generated_at,
+                tasks: read.tasks,
             },
         )?;
         let mut duration_ms = None;

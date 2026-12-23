@@ -17,6 +17,7 @@ import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './do
 import { attachDock, markTabOverflow } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
 import { inbox, trackedMove, trackedFlagClear, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread, keepSelection, openMessageState } from './view-inbox.js';
+import { markDone } from './inbox-done.js';
 import { createMessageTexts, frameHtml, textKey } from './message-text.js';
 import { fillMailFrames, refitMailFrames } from './mail-frame.js';
 import {
