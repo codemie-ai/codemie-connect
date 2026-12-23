@@ -5,7 +5,9 @@ use super::super::{answer, peek, request};
 use super::*;
 use crate::plugins::services::testing::Env;
 use std::collections::VecDeque;
+use std::future::Future;
 
+mod ends;
 mod lists;
 mod models;
 mod streams;
@@ -24,6 +26,8 @@ struct Kept {
     models: Option<Answer>,
     /// The next answers to somebody who joins a running answer; none: an empty body.
     joins: VecDeque<Answer>,
+    /// The server fails where a path ends like this.
+    broken: Vec<&'static str>,
 }
 
 type Shared = Arc<Mutex<Kept>>;
@@ -138,6 +142,23 @@ fn pausing(calls: &[(&str, &str, &str)]) -> (Answer, Value) {
 }
 
 /// One that the test gives itself; until it stores another entry it is on its way.
+/// Fails where something may never end.
+async fn soon<T>(what: impl Future<Output = T>) -> T {
+    let done = tokio::time::timeout(Duration::from_secs(15), what).await;
+    done.expect("it never ended")
+}
+
+/// Connect doesn't listen any more.
+async fn closes(feed: &Feed) {
+    let closing = async {
+        while feed.is_heard() {
+            feed.say(" ");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    soon(closing).await;
+}
+
 fn feeding() -> ((Answer, Value), Feed) {
     let (answer, feed) = Answer::streamed();
     ((answer, json!({"inProgress": true})), feed)
@@ -148,6 +169,9 @@ fn body(r: &Seen) -> Value {
 }
 
 fn respond(kept: &mut Kept, r: &Seen) -> Answer {
+    if kept.broken.iter().any(|end| r.path().ends_with(end)) {
+        return Answer::error(500, "no");
+    }
     let path: Vec<&str> = r.path().split('/').skip(2).collect();
     let one = |found: Option<&Value>| match found {
         Some(v) => Answer::json(v.clone()),
@@ -484,7 +508,7 @@ async fn a_message_carries_the_earlier_turns() {
         (&message["text"], &message["content_raw"]),
         (&json!("three"), &json!("three"))
     );
-    assert!(message.get("history_index").is_none(), "{message}");
+    assert_eq!(message["history_index"], 2);
     // Answering again tells only what came before that turn.
     w.next(saying("better"));
     let args = json!({"chat": "c-1", "assistant": "a-1", "text": "two!", "turn": 1});
@@ -582,6 +606,7 @@ async fn a_model_or_folder_is_sent_only_when_set() {
         "conversation_id",
         "file_names",
         "history",
+        "history_index",
         "stream",
         "text",
         "tool_call_policy",

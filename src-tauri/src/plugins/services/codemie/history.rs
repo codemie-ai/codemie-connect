@@ -274,15 +274,18 @@ impl Answer {
         }
     }
 
-    /// From an entry of the server's list. `last`: it was written last, so it may be waiting.
+    /// From an entry of the server's list. `last`: it was written last, so it may be on its way, or
+    /// waiting. An older one is over, even when the server never noted its end.
     fn of(e: &Value, at: usize, last: bool, asked: Arc<str>) -> Answer {
-        let running = e["inProgress"] == json!(true);
+        let unended = e["inProgress"] == json!(true);
+        let running = unended && last;
         let mut steps = Vec::new();
         flat(&e["thoughts"], None, &mut steps);
         let waits = last && !running && steps.iter().any(|s| s.state == State::Waiting);
         let state = match &e["status"] {
             _ if running => State::Running,
             _ if waits => State::Waiting,
+            _ if unended => State::Stopped,
             Value::Null => State::Done,
             said if said == "success" => State::Done,
             said if said == "error" => State::Error,
@@ -604,8 +607,7 @@ impl Chat {
 
     /// Whether an answer is on its way in it.
     pub fn is_running(&self) -> bool {
-        let mut answers = self.turns.iter().flat_map(|t| &t.answers);
-        answers.any(|a| a.state == State::Running)
+        self.last().is_some_and(|(_, a)| a.state == State::Running)
     }
 
     /// How many entries the server's list has up to its last answer.

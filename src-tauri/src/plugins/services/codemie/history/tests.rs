@@ -271,6 +271,16 @@ fn only_the_last_answer_can_wait_or_run() {
     assert_eq!(turns[0].answers[0].steps[0].state, State::Stopped);
     assert_eq!(turns[0].answers[0].waiting().count(), 0);
     assert_eq!(turns[1].answers[0].state, State::Running);
+    // An older one whose end the server never noted: it was restarted, say.
+    let mut lost = answers(0, "so far");
+    lost["inProgress"] = json!(true);
+    lost["thoughts"] = json!([{"id": "t-1", "author_name": "Search", "in_progress": true}]);
+    let chat = json!({"history": [asks(0, "x"), lost, asks(1, "y"), answers(1, "b")]});
+    let chat = Chat::of("c-1", &chat).unwrap();
+    let first = &chat.turns[0].answers[0];
+    let states = (first.state, first.steps[0].state);
+    assert_eq!(states, (State::Stopped, State::Stopped));
+    assert!(!chat.is_running());
     // Written last, whatever its number.
     let turns = super::turns(&json!([
         asks(0, "x"),

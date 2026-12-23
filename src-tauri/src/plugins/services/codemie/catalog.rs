@@ -14,7 +14,7 @@ mod brings;
 pub(super) mod models;
 mod policy;
 pub use brings::line;
-pub use policy::{strictly, Applied, Crew, Policy, Tree};
+pub use policy::{strictly, Applied, Crew, Ground, Policy, Tree};
 
 /// The two kinds of things with cards, as the server's addresses and its favourites name them.
 pub(super) const ASSISTANTS: &str = "assistants";

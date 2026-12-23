@@ -9,6 +9,7 @@ use super::super::stream::{failed, Live, SIZE};
 use super::tools::Sent;
 use super::*;
 use rand::RngCore;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{watch, Notify};
 use tokio::task::AbortHandle;
 
@@ -17,6 +18,8 @@ pub(super) const RUNNING: usize = 6;
 /// All that are kept, how much they may take together, and how long one that ended stays.
 const MANY: usize = 32;
 const TOGETHER: usize = RUNNING * SIZE;
+/// The most chats whose last answer was given up.
+const CHATS: usize = 500;
 pub(super) const KEPT: Duration = Duration::from_secs(5 * 60);
 /// How long a page waits for something new, and how long what is new gathers.
 const WAIT: Duration = Duration::from_secs(25);
@@ -40,6 +43,9 @@ pub(super) struct Stream {
     pub chat: String,
     pub under: u64,
     pub about: About,
+    /// What `about` takes in memory, and the answer.
+    weight: usize,
+    size: AtomicUsize,
     /// The chat's name, once it has one.
     name: Mutex<Option<String>>,
     live: Mutex<Live>,
@@ -49,9 +55,11 @@ pub(super) struct Stream {
     pub stop: Notify,
 }
 
+/// What others ask of a stream, without waiting for those who read or change the answer.
 #[derive(Clone, Copy)]
 struct News {
     version: u64,
+    state: State,
     /// It isn't kept any more: the code of why.
     gone: Option<&'static str>,
 }
@@ -61,13 +69,40 @@ struct Run {
     /// When it came to a pause or its end.
     since: Instant,
     stopping: bool,
+    /// The server didn't take the stop: the answer may go on there.
+    unheard: bool,
     /// The user let all later calls of this answer run.
     whole: bool,
-    /// The answer's place in the server's list, once it was seen there. Another answer of the same
-    /// turn, given in CodeMie's own window, has another one.
+    spot: Spot,
+}
+
+/// Where an answer stands in its chat.
+#[derive(Clone)]
+struct Spot {
+    turn: usize,
+    /// What was asked, and the first place in the server's list that the answer can have.
+    asked: Arc<str>,
+    from: usize,
+    /// Its place, once it was seen there. Another answer of the same turn, given in CodeMie's own
+    /// window, has another one.
     place: Option<usize>,
     /// Nobody can say that the message of this answer is the one Connect sent.
     foreign: bool,
+}
+
+impl Spot {
+    fn find<'a>(&mut self, chat: &'a Chat) -> Option<&'a Answer> {
+        let answers = &chat.turn(self.turn)?.answers;
+        if self.place.is_none() {
+            let mut new = answers.iter().filter(|a| a.at >= Some(self.from));
+            let first = new.clone().next()?;
+            // Somebody else may have asked something in this very moment.
+            let own = new.find(|a| a.asked == self.asked);
+            self.foreign |= own.is_none();
+            self.place = own.unwrap_or(first).at;
+        }
+        answers.iter().find(|a| a.at == self.place)
+    }
 }
 
 impl Stream {
@@ -83,14 +118,23 @@ impl Stream {
         rand::rngs::OsRng.fill_bytes(&mut random);
         let news = News {
             version: live.version(),
+            state: live.state(),
             gone: None,
         };
-        let place = about.sent.is_none().then_some(about.from);
+        let spot = Spot {
+            turn: about.turn.index,
+            asked: about.turn.user.text.clone(),
+            from: about.from,
+            place: about.sent.is_none().then_some(about.from),
+            foreign: false,
+        };
         Arc::new(Stream {
             id: random.iter().map(|b| format!("{b:02x}")).collect(),
             plugin: who.p.id.clone(),
             chat: chat.into(),
             under,
+            weight: about.turn.size(),
+            size: AtomicUsize::new(live.size()),
             about,
             name: Mutex::new(name),
             live: Mutex::new(live),
@@ -99,9 +143,9 @@ impl Stream {
                 task: None,
                 since: Instant::now(),
                 stopping: false,
+                unheard: false,
                 whole: false,
-                place,
-                foreign: false,
+                spot,
             }),
             stop: Notify::new(),
         })
@@ -113,25 +157,28 @@ impl Stream {
 
     /// Changes what is known of the answer, and tells those who wait for it.
     pub fn change<T>(&self, change: impl FnOnce(&mut Live) -> T) -> T {
-        let (done, version) = {
+        let (done, version, state) = {
             let mut live = lock(&self.live);
             let done = change(&mut live);
-            (done, live.version())
+            self.size.store(live.size(), Ordering::Relaxed);
+            (done, live.version(), live.state())
         };
         self.news.send_if_modified(|news| {
             let more = version > news.version;
-            news.version = news.version.max(version);
+            if more {
+                (news.version, news.state) = (version, state);
+            }
             more
         });
         done
     }
 
     pub fn state(&self) -> State {
-        self.look(Live::state)
+        self.news.borrow().state
     }
 
     fn size(&self) -> usize {
-        self.look(Live::size) + self.about.turn.size()
+        self.size.load(Ordering::Relaxed) + self.weight
     }
 
     /// Some calls wait for the user. `false`: they stopped the answer meanwhile.
@@ -146,7 +193,7 @@ impl Stream {
 
     /// Brings a stream that waits in line with its chat, which was read since `began`. `false`:
     /// the answer goes on elsewhere, or is gone, so there is nothing to show here.
-    fn agree(&self, chat: &Chat, began: Instant) -> bool {
+    async fn agree(self: &Arc<Self>, chat: &Arc<Chat>, began: Instant) -> bool {
         if self.state() != State::Waiting || self.since() >= began {
             return true;
         }
@@ -161,7 +208,7 @@ impl Stream {
                 });
                 true
             }
-            _ => self.finish_as_stored(chat),
+            _ => self.end_as_stored(chat).await,
         }
     }
 
@@ -169,6 +216,14 @@ impl Stream {
     pub fn finish(&self, state: State, error: Option<Fail>, turn: Value) {
         lock(&self.run).since = Instant::now();
         self.change(|live| live.finish(state, error, turn));
+    }
+
+    /// `finish_as_stored`, where a long answer holds nobody up.
+    pub async fn end_as_stored(self: &Arc<Self>, chat: &Arc<Chat>) -> bool {
+        let (own, chat) = (self.clone(), chat.clone());
+        let size = self.size() + chat.size();
+        let done = apart(size, move || own.finish_as_stored(&chat)).await;
+        done.unwrap_or(false)
     }
 
     /// Over as the stored chat has it. `false`: there it isn't over, or isn't at all.
@@ -211,35 +266,25 @@ impl Stream {
 
     /// This answer as the stored chat has it.
     pub fn stored<'a>(&self, chat: &'a Chat) -> Option<&'a Answer> {
-        let answers = &chat.turn(self.about.turn.index)?.answers;
-        let mut run = lock(&self.run);
-        if run.place.is_none() {
-            let mut new = answers.iter().filter(|a| a.at >= Some(self.about.from));
-            let first = new.clone().next()?;
-            // Somebody else may have asked something in this very moment.
-            let own = new.find(|a| a.asked == self.about.turn.user.text);
-            run.foreign |= own.is_none();
-            run.place = own.unwrap_or(first).at;
-        }
-        answers.iter().find(|a| a.at == run.place)
+        lock(&self.run).spot.find(chat)
     }
 
     /// How its message was sent; `None`: Connect doesn't know.
     pub fn sent(&self) -> Option<Sent> {
-        let is_foreign = lock(&self.run).foreign;
+        let is_foreign = lock(&self.run).spot.foreign;
         self.about.sent.clone().filter(|_| !is_foreign)
     }
 
     /// The same for the answer at this place.
     pub fn sent_at(&self, place: usize) -> Option<Sent> {
-        let is_there = lock(&self.run).place == Some(place);
+        let is_there = lock(&self.run).spot.place == Some(place);
         self.sent().filter(|_| is_there)
     }
 
     /// What is stored isn't what was heard.
     pub fn is_foreign(&self) {
         let mut run = lock(&self.run);
-        (run.foreign, run.whole) = (true, false);
+        (run.spot.foreign, run.whole) = (true, false);
     }
 
     pub fn name(&self, chat: &Chat) {
@@ -282,6 +327,17 @@ impl Stream {
 
     pub fn is_stopping(&self) -> bool {
         lock(&self.run).stopping
+    }
+
+    /// The server didn't take the stop.
+    pub fn goes_on_there(&self) {
+        lock(&self.run).unheard = true;
+    }
+
+    /// It was stopped, as far as anybody here knows.
+    pub fn is_stopped(&self) -> bool {
+        let run = lock(&self.run);
+        run.stopping && !run.unheard
     }
 
     pub fn allow_whole(&self) {
@@ -334,6 +390,9 @@ pub(in super::super) struct Streams {
     /// Where something is about to begin.
     taken: Vec<Taken>,
     count: u64,
+    /// By their chats: the answers that Connect stopped following because they are too much for it.
+    /// Whoever joined them again would hear all of that once more.
+    given_up: HashMap<String, Spot>,
 }
 
 struct Taken {
@@ -415,6 +474,25 @@ impl Streams {
         all.find(|s| s.plugin == plugin)
     }
 
+    /// The answer of this stream is more than Connect can follow.
+    pub(super) fn give_up(&mut self, stream: &Stream) {
+        if self.given_up.len() >= CHATS {
+            self.given_up.clear();
+        }
+        let spot = lock(&stream.run).spot.clone();
+        self.given_up.insert(stream.chat.clone(), spot);
+    }
+
+    /// Whether what is on its way in this chat, read as a whole, was given up.
+    pub fn is_given_up(&mut self, chat: &Chat) -> bool {
+        let running = chat.last().filter(|(_, a)| a.state == State::Running);
+        let spot = self.given_up.get_mut(&chat.id);
+        let (Some((_, last)), Some(spot)) = (running, spot) else {
+            return false;
+        };
+        spot.find(chat).is_some_and(|own| own.at == last.at)
+    }
+
     /// What is about to begin in this chat doesn't.
     pub fn stop_taken(&mut self, chat: &str) {
         let here = self.taken.iter_mut();
@@ -468,6 +546,7 @@ impl Streams {
     }
 
     pub fn end_chat(&mut self, chat: &str) {
+        self.given_up.remove(chat);
         self.end("not_found", |s| s.chat == chat);
     }
 
@@ -517,6 +596,7 @@ impl Slot<'_> {
         if let Some(own) = own.filter(|_| join) {
             return Ok(own);
         }
+        streams.given_up.remove(&stream.chat);
         streams.all.push(stream.clone());
         streams.clear();
         Ok(stream)
@@ -572,7 +652,7 @@ impl Codemie {
 
 /// Brings the streams that wait in line with their chat, read since `began`: a pause can be decided
 /// on in CodeMie's own window too.
-pub(super) fn agree(c: &Codemie, chat: &Chat, under: u64, began: Instant) {
+pub(super) async fn agree(c: &Codemie, chat: &Arc<Chat>, under: u64, began: Instant) {
     let going = {
         let held = c.held();
         if held.generation != under {
@@ -581,7 +661,7 @@ pub(super) fn agree(c: &Codemie, chat: &Chat, under: u64, began: Instant) {
         held.chats.streams.going_in(&chat.id)
     };
     for stream in going {
-        if !stream.agree(chat, began) {
+        if !stream.agree(chat, began).await {
             c.drop_stream(&stream);
         }
     }
@@ -589,10 +669,10 @@ pub(super) fn agree(c: &Codemie, chat: &Chat, under: u64, began: Instant) {
 
 /// The plugin's stream that has the last answer of a chat, read since `began`: one that isn't over,
 /// or that ended after the chat was read.
-pub(super) fn shown(
+pub(super) async fn shown(
     c: &Codemie,
     who: &Caller,
-    chat: &Chat,
+    chat: &Arc<Chat>,
     under: u64,
     began: Instant,
 ) -> Option<Arc<Stream>> {
@@ -602,7 +682,7 @@ pub(super) fn shown(
     };
     // While a decision is on its way there, the chat can look like anything.
     if !is_taken {
-        agree(c, chat, under, began);
+        agree(c, chat, under, began).await;
     }
     let held = c.held();
     if held.generation != under {
@@ -656,8 +736,12 @@ pub(super) async fn next(c: &Codemie, plugin: &str, ask: Next) -> Result<Value, 
         tokio::time::sleep(GATHER).await;
     }
     let gone = stream.news.borrow().gone;
+    let size = stream.size();
     match gone {
         Some(why) => Err(Fail::of(why)),
-        None => Ok(stream.look(|live| live.since(ask.after, ask.epoch, ask.length))),
+        None => {
+            let news = move || stream.look(|live| live.since(ask.after, ask.epoch, ask.length));
+            apart(size, news).await
+        }
     }
 }

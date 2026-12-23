@@ -8,6 +8,7 @@
 use super::brings::Brings;
 use super::models::{loose, List, Loose};
 use super::*;
+use std::future::Future;
 
 /// The most helpers that are read, and how many levels of them.
 const HELPERS: usize = 20;
@@ -74,6 +75,18 @@ pub struct Applied {
     pub floor: Policy,
 }
 
+/// What is turned on at the server, read just now for several assistants.
+pub struct Ground(Arc<Value>);
+
+impl Ground {
+    /// With the list of models, which is kept for all of them.
+    pub async fn read(c: &Codemie, under: u64) -> Result<Ground, Fail> {
+        let (config, models) = tokio::join!(config(c, under), c.models(None, under, TIME));
+        models?;
+        config.map(Ground)
+    }
+}
+
 /// An assistant and all its helpers, read from the server just now. What they may do is known only
 /// `with` the models a message and its chat ask for.
 pub struct Crew {
@@ -94,6 +107,13 @@ impl Crew {
     /// Reads them afresh, as the account of `under`.
     pub async fn read(c: &Codemie, id: &str, under: u64) -> Result<Crew, Fail> {
         let now = Now::read(c, api::id(id)?, under).await?;
+        Crew::of(c, Arc::new(now)).await
+    }
+
+    /// The same for one of several.
+    pub async fn on(c: &Codemie, id: &str, under: u64, ground: &Ground) -> Result<Crew, Fail> {
+        let config = async { Ok(ground.0.clone()) };
+        let now = Now::with(c, api::id(id)?, under, config).await?;
         Crew::of(c, Arc::new(now)).await
     }
 
@@ -165,11 +185,24 @@ impl Tree {
 /// One assistant and what the server has turned on, both read now.
 pub(super) struct Now {
     pub(super) assistant: Value,
-    config: Value,
+    config: Arc<Value>,
     /// The account they were read as.
     pub(super) under: u64,
     /// When the time for its helpers is over.
     until: Instant,
+}
+
+async fn config(c: &Codemie, under: u64) -> Result<Arc<Value>, Fail> {
+    let call = Call {
+        under: Some(under),
+        timeout: TIME,
+        ..Call::new(Method::GET, &["v1", "config"])
+    };
+    let config = c.json(call).await?;
+    match config.is_array() {
+        true => Ok(Arc::new(config)),
+        false => Err(Fail::of("server")),
+    }
 }
 
 /// The helpers of an assistant and theirs, each once.
@@ -202,24 +235,24 @@ pub(super) struct Skills {
 impl Now {
     /// `id` is checked. `under`: the account to read them as.
     pub(super) async fn read(c: &Codemie, id: &str, under: u64) -> Result<Now, Fail> {
-        let until = Instant::now() + TIME;
-        let config = Call {
-            under: Some(under),
-            timeout: TIME,
-            ..Call::new(Method::GET, &["v1", "config"])
-        };
+        Now::with(c, id, under, config(c, under)).await
+    }
+
+    async fn with(
+        c: &Codemie,
+        id: &str,
+        under: u64,
+        config: impl Future<Output = Result<Arc<Value>, Fail>>,
+    ) -> Result<Now, Fail> {
         let mut now = Now {
             assistant: Value::Null,
-            config: Value::Null,
+            config: Arc::default(),
             under,
-            until,
+            until: Instant::now() + TIME,
         };
         let path = ["v1", ASSISTANTS, "id", id];
-        let (assistant, config) = tokio::join!(now.one(c, &path, id), c.json(config));
+        let (assistant, config) = tokio::join!(now.one(c, &path, id), config);
         (now.assistant, now.config) = (assistant?, config?);
-        if !now.config.is_array() {
-            return Err(Fail::of("server"));
-        }
         Ok(now)
     }
 

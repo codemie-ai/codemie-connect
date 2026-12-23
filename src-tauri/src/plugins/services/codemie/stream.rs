@@ -45,10 +45,15 @@ enum Inside {
 }
 
 impl Splitter {
-    /// The values that are whole now. After a failure nothing more can be read.
-    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Value>, Fail> {
-        self.tail.extend_from_slice(bytes);
+    /// The values that are whole now, and why nothing more can be read after them.
+    pub fn read(&mut self, bytes: &[u8]) -> (Vec<Value>, Option<Fail>) {
         let mut values = Vec::new();
+        let broke = self.find(bytes, &mut values).err();
+        (values, broke)
+    }
+
+    fn find(&mut self, bytes: &[u8], values: &mut Vec<Value>) -> Result<(), Fail> {
+        self.tail.extend_from_slice(bytes);
         let mut start = 0;
         while let Some(&b) = self.tail.get(self.seen) {
             if self.inside == Inside::Nothing && !may_begin(b) {
@@ -71,10 +76,10 @@ impl Splitter {
         }
         self.tail.drain(..start);
         self.seen -= start;
-        if self.tail.len() > VALUE {
-            return Err(Fail::of("limit"));
+        match self.tail.len() > VALUE {
+            true => Err(Fail::of("limit")),
+            false => Ok(()),
         }
-        Ok(values)
     }
 
     /// How much of a value waits for its end.
@@ -215,8 +220,9 @@ pub(super) struct Live {
     good: bool,
     seconds: Option<Value>,
     cost: Option<Value>,
-    /// The bytes of the steps.
+    /// The bytes of the steps, and of what isn't whole yet.
     size: usize,
+    tail: usize,
 }
 
 impl Default for Live {
@@ -237,6 +243,7 @@ impl Default for Live {
             seconds: None,
             cost: None,
             size: 0,
+            tail: 0,
         }
     }
 }
@@ -331,9 +338,12 @@ impl Live {
         // After a failure this can be the reason once more, which isn't an answer.
         let why = chunk["agent_error"]["message"].as_str().unwrap_or_default();
         let is_why = self.error.is_some() && said.trim() == why.trim();
-        if !said.trim().is_empty() && !is_why && said != self.text.said {
+        if !said.trim().is_empty() && !is_why {
+            // Whatever comes now, this is the answer and no remark.
             self.source = Source::Pieces;
-            self.replace(said);
+            if said != self.text.said {
+                self.replace(said);
+            }
         }
         for (field, kept) in [
             ("time_elapsed", &mut self.seconds),
@@ -349,24 +359,22 @@ impl Live {
     /// What a step says, and those under it.
     fn think(&mut self, t: &Value, parent: Option<&str>) {
         let known = t["id"].as_str().and_then(|id| self.places.get(id).copied());
-        let at = match known {
-            Some(at) => at,
-            None => {
-                let parent = parent.or_else(|| t["parent_id"].as_str());
-                let parent = parent.filter(|p| self.places.contains_key(*p));
-                let Some(mut step) = Step::of(t, parent) else {
-                    return;
-                };
-                // Its words are added below, as those of one that is known.
-                step.output.clear();
-                step.over.1 = false;
-                self.add(step)
-            }
-        };
-        self.hear(at, t);
-        let id = self.steps[at].step.id.clone();
+        let at = known.or_else(|| {
+            let above = parent.or_else(|| t["parent_id"].as_str());
+            let above = above.filter(|p| self.places.contains_key(*p));
+            let mut step = Step::of(t, above)?;
+            // Its words are added below, as those of one that is known.
+            step.output.clear();
+            step.over.1 = false;
+            Some(self.add(step))
+        });
+        let id = at.map(|at| {
+            self.hear(at, t);
+            self.steps[at].step.id.clone()
+        });
+        // One without an id isn't shown; those under it are.
         for child in items(&t["children"]) {
-            self.think(child, Some(&id));
+            self.think(child, id.as_deref().or(parent));
         }
     }
 
@@ -472,7 +480,12 @@ impl Live {
     }
 
     pub fn size(&self) -> usize {
-        self.size + self.text.said.len()
+        self.size + self.text.said.len() + self.tail
+    }
+
+    /// So many bytes wait for the rest of what they say.
+    pub fn holds(&mut self, tail: usize) {
+        self.tail = tail;
     }
 
     /// The body is over.
@@ -529,6 +542,7 @@ impl Live {
         self.state = state;
         self.error = error;
         self.size += weight(&turn);
+        self.tail = 0;
         self.turn = Some(turn);
         self.version += 1;
     }

@@ -316,9 +316,12 @@ async fn an_empty_rejoin_polls_the_chat() {
             .filter(|r| r.path() == "/v1/conversations/c-1" && r.asked("per_page").is_some())
             .count()
     };
-    while polls(&w) < 3 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    let polling = async {
+        while polls(&w) < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    soon(polling).await;
     assert_eq!(
         call(&w.env, "chat.next", from_start(&s)).await.unwrap()["state"],
         "running"
@@ -435,10 +438,7 @@ async fn a_stream_over_its_limit_ends_with_words() {
         (&json!("error"), &json!("limit"))
     );
     // The connections are closed.
-    while feed.is_heard() {
-        feed.say("x");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    closes(&feed).await;
 }
 
 #[tokio::test]
@@ -500,10 +500,7 @@ async fn sign_out_ends_every_stream() {
         call(&w.env, "chat.running", json!({})).await.unwrap(),
         json!([])
     );
-    while feed.is_heard() {
-        feed.say(" ");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    closes(&feed).await;
 }
 
 #[tokio::test]
@@ -516,10 +513,7 @@ async fn an_unloaded_plugin_loses_its_streams() {
         refused(&w.env, "chat.next", from_start(&s)).await,
         "not_found"
     );
-    while feed.is_heard() {
-        feed.say(" ");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    closes(&feed).await;
     // Unloaded while a message is on its way: nothing is left either.
     w.store("c-1", json!({"inProgress": false}));
     let hold = w.server.hold("/v1/assistants/a-1/model");
@@ -586,10 +580,12 @@ async fn a_stop_that_meets_a_pause_ends_it() {
     let w = World::new().await;
     let (s, feed) = w.begins().await;
     // The answer came to a pause, and the server hasn't stored it when the user stops.
+    let of = "/v1/conversations/c-1";
+    let (before, hold) = (w.server.heard(of), w.server.hold(of));
     let step = waiting_step("t-1", "Send Mail", "{}");
     feed.chunks(&[json!({"thought": step, "last": true})]);
     drop(feed);
-    w.hears(&s, |now| now["steps"][0].is_object()).await;
+    w.server.hears(of, before).await;
     call(&w.env, "chat.stop", json!({"chat": "c-1"}))
         .await
         .unwrap();
@@ -597,6 +593,8 @@ async fn a_stop_that_meets_a_pause_ends_it() {
         "c-1",
         json!({"inProgress": false, "status": "success", "thoughts": [step]}),
     );
+    w.server.hold("/nothing/more");
+    hold.notify_one();
     let end = w.follow(&s, &OVER).await;
     assert_eq!((&end["state"], w.decisions().len()), (&json!("stopped"), 0));
     assert_eq!(
@@ -628,7 +626,8 @@ async fn a_silent_server_is_asked_how_it_goes() {
         (&end["state"], &end["turn"]["answers"][0]["text"]),
         (&json!("done"), &json!("So far, so good."))
     );
-    assert!(feed.is_heard() || w.messages().len() == 1);
+    assert_eq!(w.messages().len(), 1);
+    closes(&feed).await;
     // One that was stopped doesn't keep anybody waiting either.
     let (s, feed) = w.begins().await;
     feed.chunks(&[says("m-1", "Half")]);
@@ -658,7 +657,7 @@ async fn an_old_history_says_nothing_about_a_new_pause() {
     // The page asks for earlier turns, which come from what was read before the message.
     let c = &w.env.services.codemie;
     let began = tokio::time::Instant::now() - Duration::from_secs(60);
-    super::super::streams::agree(c, &old, c.generation(), began);
+    super::super::streams::agree(c, &old, c.generation(), began).await;
     let args = json!({"chat": "c-1", "before": 10});
     let got = call(&w.env, "chat.get", args).await.unwrap();
     assert_eq!(got["running"], json!(s));

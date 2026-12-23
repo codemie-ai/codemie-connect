@@ -1,6 +1,14 @@
 use super::super::history::{turns, State};
 use super::*;
 
+impl Splitter {
+    /// The values that are whole now, when all of it makes sense.
+    fn push(&mut self, bytes: &[u8]) -> Result<Vec<Value>, Fail> {
+        let (values, broke) = self.read(bytes);
+        broke.map_or(Ok(values), Err)
+    }
+}
+
 /// What the server sends about a step, with all the fields it has.
 fn thought(id: &str, name: &str, message: &str, running: bool) -> Value {
     json!({
@@ -591,4 +599,57 @@ fn an_answer_from_the_stored_chat_goes_on() {
         (&json!("stopped"), "")
     );
     assert_eq!(page.steps[1]["state"], "stopped");
+}
+
+#[test]
+fn a_finished_answer_never_becomes_a_remark() {
+    // Its closing text is just what was heard, and something else follows.
+    let mut live = heard(&[says("m-1", "All done."), closing("All done.")]);
+    live.apply(&tool("t-1", "Send Mail", "{}"));
+    let mut page = Page::default();
+    page.look(&live);
+    assert_eq!(page.text(), "All done.");
+    assert_eq!(page.steps.len(), 1, "{:?}", page.steps);
+}
+
+#[test]
+fn a_thought_without_an_id_keeps_those_under_it() {
+    let mut child = thought("t-1", "Search", "found", false);
+    child["input_text"] = json!("tide");
+    for id in [json!(null), json!("")] {
+        let mut above = thought("x", "Codemie Thoughts", "", true);
+        above["id"] = id;
+        above["children"] = json!([child]);
+        let live = heard(&[chunk(above.clone())]);
+        assert!(live.step("t-1").is_some(), "{above}");
+        // The stored chat has it the same way.
+        let stored = turns(&json!([{"role": "Assistant", "historyIndex": 0, "thoughts": [above]}]));
+        assert_eq!(stored[0].answers[0].steps.len(), 1);
+    }
+}
+
+#[test]
+fn what_came_before_nonsense_is_kept() {
+    let mut s = Splitter::default();
+    let (values, broke) = s.read(b"{\"a\":1}{\"b\":2}<html>");
+    assert_eq!(values, [json!({"a": 1}), json!({"b": 2})]);
+    assert_eq!(broke.unwrap().code, "server");
+    let (values, broke) = Splitter::default().read(b"{\"a\":1}{\"b\" 2}{\"c\":3}");
+    assert_eq!(
+        (values, broke.unwrap().code),
+        (vec![json!({"a": 1})], "server")
+    );
+}
+
+#[test]
+fn a_value_that_isnt_whole_counts_for_the_size() {
+    let mut live = Live::default();
+    let before = live.size();
+    live.holds(VALUE);
+    assert_eq!(live.size(), before + VALUE);
+    assert!(live.over().is_none());
+    live.holds(SIZE + 1);
+    assert_eq!(live.over().unwrap().code, "limit");
+    live.holds(0);
+    assert!(live.over().is_none());
 }

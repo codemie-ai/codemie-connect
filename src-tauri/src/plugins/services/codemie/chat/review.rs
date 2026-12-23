@@ -127,7 +127,7 @@ impl Pause {
     async fn read(c: &Codemie, chat: &str, under: u64) -> Result<(Arc<Chat>, Pause), Fail> {
         let began = Instant::now();
         let chat = super::read(c, api::id(chat)?, under).await?;
-        streams::agree(c, &chat, under, began);
+        streams::agree(c, &chat, under, began).await;
         let pause = Pause::of(&chat, under)?;
         if c.held().chats.tools.is_stopped(&chat) {
             return Err(nothing());

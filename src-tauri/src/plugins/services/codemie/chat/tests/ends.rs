@@ -1,0 +1,460 @@
+//! Answers that don't end as they should: a stop that isn't heard, a limit, a body that is no
+//! answer, a pause that was decided on elsewhere; and what the reading of a chat costs.
+use super::super::Histories;
+use super::*;
+use std::time::Duration;
+
+fn text() -> Value {
+    json!({"chat": "c-1", "assistant": "a-1", "text": "x"})
+}
+
+fn it() -> Value {
+    json!({"chat": "c-1"})
+}
+
+const CALL: [(&str, &str, &str); 1] = [("t-1", "Send Mail", "{}")];
+
+/// One word after the other, as long as somebody listens.
+async fn talks(feed: &Feed) {
+    while feed.is_heard() {
+        feed.chunks(&[says("m-1", "x ")]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+impl World {
+    /// A message whose answer the test gives.
+    async fn opens(&self) -> (String, Feed) {
+        let (says, feed) = feeding();
+        self.next(says);
+        (self.send(text()).await, feed)
+    }
+
+    /// A message whose answer waits for the user.
+    async fn pauses(&self) -> String {
+        self.next(pausing(&CALL));
+        let s = self.send(text()).await;
+        soon(self.follow(&s, &["waiting"])).await;
+        s
+    }
+
+    /// How often the chat was read: with its whole history, and just its end.
+    fn reads(&self) -> (usize, usize) {
+        let seen = self.server.seen();
+        let of = seen
+            .iter()
+            .filter(|r| r.path() == "/v1/conversations/c-1" && r.method == "GET");
+        let (ends, whole): (Vec<_>, Vec<_>) = of.partition(|r| r.asked("per_page").is_some());
+        (whole.len(), ends.len())
+    }
+
+    fn aborts(&self) -> usize {
+        self.posts("/v1/conversations/c-1/abort").len()
+    }
+}
+
+// ------------------------------------------------------------------ stopping
+
+#[tokio::test]
+async fn a_stop_ends_an_answer_whose_words_keep_coming() {
+    // A server of several processes says yes to a stop that doesn't reach the one that answers.
+    for reached in [true, false] {
+        let w = World::new().await;
+        let (s, feed) = w.opens().await;
+        feed.chunks(&[says("m-1", "a ")]);
+        w.hears(&s, |now| now["text"] != "").await;
+        call(&w.env, "chat.stop", it()).await.unwrap();
+        if !reached {
+            w.store("c-1", json!({"inProgress": true, "status": "success"}));
+        }
+        let ((), end) = tokio::join!(soon(talks(&feed)), soon(w.over(&s)));
+        if reached {
+            assert_eq!(
+                (&end["state"], &end["error"]),
+                (&json!("stopped"), &json!(null))
+            );
+            continue;
+        }
+        // It goes on there, and that is what the page hears.
+        assert_eq!(
+            (&end["state"], &end["error"]["code"]),
+            (&json!("error"), &json!("server"))
+        );
+        let why = end["error"]["message"].as_str().unwrap();
+        assert!(why.contains("stop"), "{why}");
+        assert_eq!(w.get("c-1").await["busy"], true);
+    }
+}
+
+#[tokio::test]
+async fn a_stop_that_failed_isnt_said_to_have_worked() {
+    for fails in [false, true] {
+        let w = World::new().await;
+        let model = "/v1/assistants/a-1/model";
+        let hold = w.server.hold(model);
+        let (says, feed) = feeding();
+        w.next(says);
+        let stopping = async {
+            w.server.hears(model, 0).await;
+            // Too early: there was nothing to stop yet, so it is asked once more.
+            call(&w.env, "chat.stop", it()).await.unwrap();
+            let broken: &[&str] = if fails {
+                &["/abort", "/c-1"]
+            } else {
+                &["/c-1"]
+            };
+            w.set(|k| k.broken = broken.to_vec());
+            hold.notify_one();
+            w.server.hears("/v1/conversations/c-1/abort", 1).await;
+            drop(feed);
+        };
+        let (sent, ()) = tokio::join!(w.ask("chat.send", text()), stopping);
+        let end = soon(w.over(value(sent)["stream"].as_str().unwrap())).await;
+        let state = if fails { "error" } else { "stopped" };
+        assert_eq!(end["state"], state, "{end}");
+    }
+}
+
+#[tokio::test]
+async fn a_stop_ends_what_was_decided_on_elsewhere() {
+    let w = World::new().await;
+    // Allowed in CodeMie's own window, and the answer goes on there.
+    let s = w.pauses().await;
+    w.store(
+        "c-1",
+        json!({"inProgress": true, "status": "success", "thoughts": []}),
+    );
+    call(&w.env, "chat.stop", it()).await.unwrap();
+    assert_eq!(w.aborts(), 1);
+    assert_eq!(soon(w.over(&s)).await["state"], "stopped");
+    // It ended there already.
+    let s = w.pauses().await;
+    w.store("c-1", json!({"thoughts": [], "message": "Done there."}));
+    call(&w.env, "chat.stop", it()).await.unwrap();
+    let end = soon(w.over(&s)).await;
+    let answer = &end["turn"]["answers"][0];
+    assert_eq!(
+        (&end["state"], &answer["text"]),
+        (&json!("done"), &json!("Done there."))
+    );
+    // The server never stored the pause.
+    let (s, feed) = w.opens().await;
+    feed.chunks(&[json!({"thought": waiting_step("t-1", "Send Mail", "{}"), "last": true})]);
+    drop(feed);
+    soon(w.follow(&s, &["waiting"])).await;
+    call(&w.env, "chat.stop", it()).await.unwrap();
+    assert_eq!(soon(w.over(&s)).await["state"], "stopped");
+}
+
+// ------------------------------------------------------------------ what can't be followed
+
+#[tokio::test]
+async fn a_body_that_stops_making_sense_is_over_there() {
+    let w = World::new().await;
+    let (s, feed) = w.opens().await;
+    let mut piece = joined(&[says("m-1", "Half")]);
+    piece.extend(b"<html>");
+    feed.say(piece);
+    // What came before counts, and the stored chat says how it goes.
+    let now = soon(w.hears(&s, |now| now["text"] == "Half")).await;
+    assert_eq!(now["state"], "running");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    w.store(
+        "c-1",
+        json!({"inProgress": false, "message": "Half, and the rest."}),
+    );
+    let end = soon(w.over(&s)).await;
+    let answer = &end["turn"]["answers"][0];
+    assert_eq!(
+        (&end["state"], &answer["text"]),
+        (&json!("done"), &json!("Half, and the rest."))
+    );
+    // Nobody listens again to a body like that.
+    assert_eq!(w.server.heard("/v1/conversations/c-1/stream"), 0);
+}
+
+#[tokio::test]
+async fn an_answer_over_a_limit_isnt_followed_again() {
+    let w = World::new().await;
+    w.env.plugin("other", all(), json!([]));
+    let (s, feed) = w.opens().await;
+    let piece = "x".repeat(1024 * 1024);
+    for _ in 0..5 {
+        feed.chunks(&[says("m-1", &piece)]);
+    }
+    assert_eq!(soon(w.over(&s)).await["error"]["code"], "limit");
+    // The server goes on with it, for a page that reads the chat again and asks to join.
+    let now = w.get("c-1").await;
+    assert_eq!(
+        (&now["running"], &now["busy"]),
+        (&json!(null), &json!(false))
+    );
+    let last = items(&now["turns"]).last().unwrap();
+    assert_eq!(last["answers"][0]["state"], "error");
+    let e = call(&w.env, "chat.join", it()).await.unwrap_err();
+    assert_eq!(e.code, "limit");
+    assert!(e.message.contains("CodeMie"), "{}", e.message);
+    assert_eq!(w.server.heard("/v1/conversations/c-1/stream"), 0);
+    // It is on its way all the same: nothing is sent in between, and it can be stopped.
+    assert_eq!(refused(&w.env, "chat.send", text()).await, "busy");
+    call(&w.env, "chat.stop", it()).await.unwrap();
+    assert_eq!(w.aborts(), 1);
+    // That was about this answer, not about the next one there.
+    w.set(|k| {
+        let history = &mut k.chats.get_mut("c-1").unwrap()["history"];
+        let mut next = answers(2, "");
+        next["inProgress"] = json!(true);
+        history.as_array_mut().unwrap().extend([asks(2, "x"), next]);
+    });
+    assert_eq!(w.get("c-1").await["busy"], true);
+    call(&w.env, "chat.join", it()).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_old_answer_that_never_ended_blocks_nothing() {
+    let w = World::new().await;
+    // The server was restarted in the middle of it, and the user went on.
+    w.set(|k| k.chats.get_mut("c-1").unwrap()["history"][1]["inProgress"] = json!(true));
+    let now = w.get("c-1").await;
+    assert_eq!(
+        (&now["running"], &now["busy"]),
+        (&json!(null), &json!(false))
+    );
+    assert_eq!(now["turns"][0]["answers"][0]["state"], "stopped");
+    w.next(saying("ok"));
+    let s = w.send(text()).await;
+    assert_eq!(soon(w.over(&s)).await["state"], "done");
+    asked(w.ask("chat.clear", it()).await, "chat_clear");
+}
+
+// ------------------------------------------------------------------ what a chat says
+
+#[tokio::test]
+async fn a_new_turn_has_its_number_in_a_chat_without_numbers() {
+    let w = World::new().await;
+    w.set(|k| {
+        let history = k.chats.get_mut("c-1").unwrap()["history"]
+            .as_array_mut()
+            .unwrap();
+        *history = vec![
+            asks(0, "one"),
+            answers(0, "first"),
+            asks(1, "two"),
+            answers(1, "other"),
+        ];
+        history
+            .iter_mut()
+            .for_each(|e| drop(e.as_object_mut().unwrap().remove("historyIndex")));
+    });
+    w.next(saying("third"));
+    let s = w.send(text()).await;
+    let end = soon(w.over(&s)).await;
+    assert_eq!(
+        (&end["state"], &end["turn"]["index"]),
+        (&json!("done"), &json!(2))
+    );
+    assert_eq!(w.messages()[0]["history_index"], 2);
+    let now = w.get("c-1").await;
+    let texts: Vec<_> = items(&now["turns"])
+        .map(|t| t["answers"][0]["text"].clone())
+        .collect();
+    assert_eq!(texts, ["first", "other", "third"]);
+}
+
+#[tokio::test]
+async fn an_answer_that_is_stored_late_costs_one_whole_reading() {
+    let w = World::new().await;
+    let (s, feed) = w.opens().await;
+    let (whole, ends) = w.reads();
+    feed.chunks(&[closing("ok")]);
+    drop(feed);
+    let looks = async {
+        while w.reads().1 < ends + 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    soon(looks).await;
+    assert_eq!(w.reads().0, whole);
+    w.store("c-1", json!({"inProgress": false, "message": "ok"}));
+    assert_eq!(soon(w.over(&s)).await["state"], "done");
+    assert_eq!(w.reads().0, whole + 1);
+}
+
+#[tokio::test]
+async fn a_chat_is_shown_while_its_policies_arent_known() {
+    let w = World::new().await;
+    for (id, name) in [("a-2", "Courier"), ("a-3", "Archivist")] {
+        w.assistant(id, name, json!({}));
+    }
+    w.set(|k| {
+        k.chats.get_mut("c-1").unwrap()["assistant_ids"] = json!(["a-1", "a-2", "a-3"]);
+    });
+    let policies = |now: &Value| -> Vec<Value> {
+        let all = items(&now["assistants"]);
+        all.map(|a| json!([a["policy"], a["policyLocked"]]))
+            .collect()
+    };
+    let now = w.get("c-1").await;
+    assert_eq!(policies(&now), vec![json!(["smart", false]); 3]);
+    // What they share is read once.
+    let seen = w.server.seen();
+    let heard = |path: &str| seen.iter().filter(|r| r.path() == path).count();
+    assert_eq!((heard("/v1/config"), heard("/v1/llm_models")), (1, 1));
+    // One of them says nothing.
+    let _hold = w.server.hold("/v1/assistants/id/a-2");
+    let now = soon(w.get("c-1")).await;
+    let smart = json!(["smart", false]);
+    assert_eq!(
+        policies(&now),
+        [smart.clone(), json!(["auto", true]), smart]
+    );
+}
+
+#[test]
+fn an_older_reading_never_replaces_a_newer_one() {
+    let read = |name: &str| {
+        let v = json!({"conversation_name": name, "history": []});
+        Arc::new(Chat::of("c-1", &v).unwrap())
+    };
+    let first = tokio::time::Instant::now() - Duration::from_secs(1);
+    let then = |s: u64| first + Duration::from_millis(s);
+    let mut kept = Histories::default();
+    let name = |kept: &Histories| kept.of("c-1").and_then(|h| h.chat.name.clone());
+    kept.keep(&read("new"), then(2));
+    kept.keep(&read("old"), then(1));
+    assert_eq!(name(&kept).as_deref(), Some("new"));
+    kept.keep(&read("newer"), then(3));
+    assert_eq!(name(&kept).as_deref(), Some("newer"));
+    // Nor does one that began before the chat was changed.
+    kept.forget("c-1");
+    kept.keep(&read("before"), then(3));
+    assert_eq!(name(&kept), None);
+    kept.keep(&read("after"), tokio::time::Instant::now());
+    assert_eq!(name(&kept).as_deref(), Some("after"));
+}
+
+#[tokio::test]
+async fn what_an_old_reading_doesnt_have_is_read_again() {
+    let w = World::new().await;
+    w.get("c-1").await;
+    // A turn that came in CodeMie's own window since.
+    let step = json!({"id": "t-7", "author_name": "Search", "author_type": "Tool",
+        "input_text": "tide", "message": "low at noon", "in_progress": false});
+    w.set(|k| {
+        let mut answer = answers(2, "Low at noon.");
+        answer["thoughts"] = json!([step]);
+        let history = &mut k.chats.get_mut("c-1").unwrap()["history"];
+        history
+            .as_array_mut()
+            .unwrap()
+            .extend([asks(2, "Tide?"), answer]);
+    });
+    let one = json!({"chat": "c-1", "turn": 2, "answer": 0, "step": "t-7"});
+    let whole = json!({"input": "tide", "output": "low at noon"});
+    assert_eq!(call(&w.env, "chat.step", one.clone()).await.unwrap(), whole);
+    w.set(|k| {
+        let history = &mut k.chats.get_mut("c-1").unwrap()["history"];
+        history
+            .as_array_mut()
+            .unwrap()
+            .extend([asks(3, "And?"), answers(3, "High at six.")]);
+    });
+    let rating = json!({"chat": "c-1", "turn": 3, "answer": 0, "mark": "up"});
+    call(&w.env, "chat.rate", rating).await.unwrap();
+    assert_eq!(w.posts("/v1/feedback")[0]["messageIndex"], 9);
+    // What isn't there at all costs one more reading, and no more.
+    let before = w.reads().0;
+    let none = json!({"chat": "c-1", "turn": 9, "answer": 0, "step": "t-7"});
+    call(&w.env, "chat.step", one).await.unwrap();
+    assert_eq!(refused(&w.env, "chat.step", none).await, "not_found");
+    assert!(w.reads().0 <= before + 2, "{} {before}", w.reads().0);
+}
+
+// ------------------------------------------------------------------ who listens
+
+#[tokio::test]
+async fn two_who_listen_hear_the_same() {
+    let w = World::new().await;
+    let (s, feed) = w.opens().await;
+    feed.chunks(&[says("m-1", "a")]);
+    let now = w.hears(&s, |now| now["text"] == "a").await;
+    let args = json!({"stream": s, "after": now["version"], "epoch": now["epoch"], "length": 1});
+    let saying = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        feed.chunks(&[says("m-1", "b")]);
+    };
+    let one = call(&w.env, "chat.next", args.clone());
+    let two = call(&w.env, "chat.next", args);
+    let (one, two, ()) = soon(async { tokio::join!(one, two, saying) }).await;
+    assert_eq!(one.as_ref().unwrap()["text"], "b");
+    assert_eq!(one.unwrap(), two.unwrap());
+}
+
+#[tokio::test]
+async fn a_long_look_at_one_answer_doesnt_hold_up_the_others() {
+    let w = World::new().await;
+    let (s, feed) = w.opens().await;
+    feed.chunks(&[says("m-1", "a")]);
+    w.hears(&s, |now| now["text"] == "a").await;
+    let busy = w.env.services.codemie.held().chats.streams.going_in("c-1");
+    let (looks, looked) = std::sync::mpsc::channel();
+    let looking = std::thread::spawn(move || {
+        busy[0].look(|_| {
+            looks.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+        });
+    });
+    looked.recv().unwrap();
+    let began = std::time::Instant::now();
+    call(&w.env, "chat.running", json!({})).await.unwrap();
+    call(&w.env, "chat.list", json!({})).await.unwrap();
+    let other = json!({"stream": "no-such", "after": 0, "epoch": 0, "length": 0});
+    assert_eq!(refused(&w.env, "chat.next", other).await, "not_found");
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
+    looking.join().unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_that_goes_on_after_a_pause_can_be_joined_again() {
+    let w = World::new().await;
+    let s = w.pauses().await;
+    let (says_, feed) = feeding();
+    w.next(says_);
+    assert_eq!(w.allow_all(false).await, s);
+    let mut done = waiting_step("t-1", "Send Mail", "{}");
+    done["interrupted"] = json!(false);
+    done["message"] = json!("Sent.");
+    feed.chunks(&[json!({"thought": done}), says("m-2", "One ")]);
+    w.hears(&s, |now| now["text"] == "One ").await;
+    let (joins, more) = Answer::streamed();
+    w.set(|k| k.joins.push_back(joins));
+    drop(feed);
+    more.chunks(&[
+        json!({"thought": done}),
+        says("m-2", "One "),
+        says("m-2", "two"),
+    ]);
+    let now = soon(w.hears(&s, |now| now["text"] == "One two")).await;
+    assert_eq!(items(&now["steps"]).count(), 1, "{now}");
+    let step = &now["steps"][0];
+    assert_eq!(
+        (&step["state"], &step["output"]),
+        (&json!("done"), &json!("Sent."))
+    );
+    w.store(
+        "c-1",
+        json!({"inProgress": false, "thoughts": [done], "message": "One two"}),
+    );
+    more.chunks(&[closing("One two")]);
+    drop(more);
+    let end = soon(w.over(&s)).await;
+    assert_eq!(
+        (&end["state"], &end["text"]),
+        (&json!("done"), &json!("One two"))
+    );
+    assert_eq!((w.messages().len(), w.decisions().len()), (1, 1));
+}

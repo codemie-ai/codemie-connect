@@ -9,7 +9,7 @@
 //! chat and assistant as they are read just before, never on the plugin's word. The calls that
 //! belong together (reading a policy, sending the message) go to one account: `under` is the
 //! generation they began with, and none of them reaches another one.
-use super::catalog::{line, strictly, Crew, Policy, Tree, BESIDE};
+use super::catalog::{line, strictly, Crew, Ground, Policy, Tree, BESIDE};
 use super::history::{settle, window, Answer, Chat, State, Turn};
 use super::*;
 use futures_util::future::join_all;
@@ -36,8 +36,13 @@ const HISTORY_TIME: Duration = Duration::from_secs(60);
 const HISTORIES: usize = 3;
 const TOGETHER: usize = 32 * 1024 * 1024;
 const FRESH: Duration = Duration::from_secs(5 * 60);
-/// The most assistants of a chat whose policy is looked at.
+/// The most assistants of a chat whose policy is looked at, and how long a chat waits for them.
 const MEMBERS: usize = 10;
+const POLICIES: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    BESIDE
+};
 
 /// What Connect keeps of the account's chats, in memory.
 #[derive(Default)]
@@ -265,7 +270,11 @@ async fn new_folder(c: &Codemie, ask: Folder) -> Result<Value, Fail> {
 /// The histories that were read last, for what follows the reading: earlier turns, a step in full,
 /// a rating.
 #[derive(Default)]
-pub(super) struct Histories(VecDeque<History>);
+pub(super) struct Histories {
+    all: VecDeque<History>,
+    /// When a chat was changed last. What was read since before that can be old.
+    changed: Option<Instant>,
+}
 
 struct History {
     chat: Arc<Chat>,
@@ -277,28 +286,45 @@ struct History {
 
 impl Histories {
     fn keep(&mut self, chat: &Arc<Chat>, at: Instant) {
-        self.forget(&chat.id);
-        self.0.push_back(History {
+        let newer = |h: &History| h.chat.id == chat.id && h.at > at;
+        if self.changed.is_some_and(|then| at < then) || self.all.iter().any(newer) {
+            return;
+        }
+        self.all.retain(|h| h.chat.id != chat.id);
+        self.all.push_back(History {
             chat: chat.clone(),
             at,
             beside: None,
         });
-        while self.0.len() > HISTORIES || self.size() > TOGETHER {
-            self.0.pop_front();
+        while self.all.len() > HISTORIES || self.size() > TOGETHER {
+            self.all.pop_front();
         }
     }
 
     fn of(&self, chat: &str) -> Option<&History> {
         let fresh = |h: &&History| h.chat.id == chat && h.at.elapsed() < FRESH;
-        self.0.iter().find(fresh)
+        self.all.iter().find(fresh)
     }
 
+    /// The chat isn't any more as it was read.
     fn forget(&mut self, chat: &str) {
-        self.0.retain(|h| h.chat.id != chat);
+        self.changed = Some(Instant::now());
+        self.all.retain(|h| h.chat.id != chat);
     }
 
     pub(super) fn size(&self) -> usize {
-        self.0.iter().map(|h| h.chat.size()).sum()
+        self.all.iter().map(|h| h.chat.size()).sum()
+    }
+}
+
+/// What handles `size` bytes at once has a thread that may take its time, when that is much.
+async fn apart<T: Send + 'static>(
+    size: usize,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Fail> {
+    match size > api::LONG {
+        true => api::aside(work).await,
+        false => Ok(work()),
     }
 }
 
@@ -344,17 +370,23 @@ async fn head(c: &Codemie, id: &str, under: u64) -> Result<Chat, Fail> {
     chat.ok_or_else(|| Fail::of("not_found"))
 }
 
-/// The chat as it was read a moment ago, or now.
-async fn recent(c: &Codemie, id: &str, under: u64) -> Result<Arc<Chat>, Fail> {
+/// Something in the chat as it was read a moment ago; else as it is now.
+async fn find<T>(
+    c: &Codemie,
+    id: &str,
+    under: u64,
+    find: impl Fn(&Chat) -> Option<T>,
+) -> Result<T, Fail> {
     let kept = {
         let held = c.held();
         let kept = held.chats.histories.of(id).map(|h| h.chat.clone());
         kept.filter(|_| held.generation == under)
     };
-    match kept {
-        Some(chat) => Ok(chat),
-        None => read(c, id, under).await,
+    if let Some(found) = kept.and_then(|chat| find(&chat)) {
+        return Ok(found);
     }
+    let chat = read(c, id, under).await?;
+    find(&chat).ok_or_else(|| Fail::of("not_found"))
 }
 
 #[derive(Deserialize)]
@@ -382,24 +414,35 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
             let beside = Arc::new((members(c, who, &chat, under).await, totals));
             c.still_under(under)?;
             let histories = &mut c.held().chats.histories;
-            if let Some(h) = histories.0.iter_mut().find(|h| Arc::ptr_eq(&h.chat, &chat)) {
+            if let Some(h) = histories
+                .all
+                .iter_mut()
+                .find(|h| Arc::ptr_eq(&h.chat, &chat))
+            {
                 h.beside = Some(beside.clone());
             }
             (chat, beside, began)
         }
     };
-    let stream = streams::shown(c, who, &chat, under, began);
-    let busy = stream.is_none() && chat.is_running();
-    let stopped = c.held().chats.tools.is_stopped(&chat);
+    let stream = streams::shown(c, who, &chat, under, began).await;
+    // What Connect knows of the last answer, and the server doesn't.
+    let over = {
+        let mut held = c.held();
+        match held.chats.streams.is_given_up(&chat) {
+            true => Some(State::Error),
+            false => held.chats.tools.is_stopped(&chat).then_some(State::Stopped),
+        }
+    };
+    let busy = stream.is_none() && chat.is_running() && over.is_none();
     // A long chat takes a while to write down.
     api::aside(move || {
         let (part, earlier) = window(&chat.turns, ask.before);
         let last = chat.last().map(|(turn, _)| turn.index);
         let mut turns: Vec<Value> = part
             .iter()
-            .map(|turn| match stopped && last == Some(turn.index) {
-                true => as_stopped(turn).json(),
-                false => turn.json(),
+            .map(|turn| match over.filter(|_| last == Some(turn.index)) {
+                Some(state) => ended(turn, state).json(),
+                None => turn.json(),
             })
             .collect();
         if let (Some(stream), None) = (&stream, ask.before) {
@@ -416,11 +459,11 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
     .await
 }
 
-/// The turn whose last answer waited for the user until they stopped it. The server doesn't know.
-fn as_stopped(turn: &Turn) -> Turn {
+/// The turn whose last answer waited until the user stopped it, or is more than Connect can follow.
+fn ended(turn: &Turn, state: State) -> Turn {
     let mut turn = turn.clone();
     if let Some(answer) = turn.answers.last_mut() {
-        answer.state = State::Stopped;
+        answer.state = state;
         settle(&mut answer.steps, false);
     }
     turn
@@ -436,24 +479,32 @@ async fn tree(
     Crew::read(c, assistant, under).await?.with(c, picks).await
 }
 
-/// The assistants of a chat with the policy that applies to each. One that can't be read, or isn't
-/// looked at because they are many, may do anything.
+/// The assistants of a chat with the policy that applies to each. One that can't be read in time, or
+/// isn't looked at because they are many, may do anything.
 async fn members(c: &Codemie, who: &Caller, chat: &Chat, under: u64) -> Value {
+    let until = Instant::now() + POLICIES;
+    let ground = tokio::time::timeout_at(until, Ground::read(c, under)).await;
+    let ground = ground.ok().and_then(Result::ok);
+    let policy = async |assistant: &str| {
+        let crew = Crew::on(c, assistant, under, ground.as_ref()?);
+        let tree = async { crew.await?.with(c, [chat.model.as_deref(), None]).await };
+        let tree = tokio::time::timeout_at(until, tree).await.ok()?.ok()?;
+        let own = tree.own();
+        Some(tree.applied(tools::wanted(
+            c,
+            &who.p.id,
+            under,
+            Some(chat),
+            assistant,
+            own,
+        )))
+    };
     let all = chat.assistants.iter().enumerate().map(async |(n, a)| {
-        let tree = match n < MEMBERS {
-            true => tree(c, &a.id, under, [chat.model.as_deref(), None])
-                .await
-                .ok(),
+        let applied = match n < MEMBERS {
+            true => policy(&a.id).await,
             false => None,
         };
-        let (policy, locked) = match tree {
-            Some(tree) => {
-                let wanted = tools::wanted(c, &who.p.id, under, Some(chat), &a.id, tree.own());
-                let applied = tree.applied(wanted);
-                (applied.policy, applied.locked)
-            }
-            None => (Policy::Auto, true),
-        };
+        let (policy, locked) = applied.map_or((Policy::Auto, true), |a| (a.policy, a.locked));
         json!({
             "id": a.id, "name": a.name, "hidesSteps": a.hides_steps, "starters": a.starters,
             "policy": policy.word(), "policyLocked": locked,
@@ -500,10 +551,12 @@ async fn step(c: &Codemie, who: &Caller, ask: OneStep) -> Result<Value, Fail> {
     if let Some(found) = live.and_then(|stream| stream.step(&ask.step)) {
         return Ok(found);
     }
-    let chat = recent(c, id, under).await?;
-    let answer = chat.answer(ask.turn, ask.answer);
-    let step = answer.and_then(|a| a.steps.iter().find(|s| s.id == ask.step));
-    step.map(|s| s.whole()).ok_or_else(|| Fail::of("not_found"))
+    find(c, id, under, |chat| {
+        let answer = chat.answer(ask.turn, ask.answer)?;
+        let step = answer.steps.iter().find(|s| s.id == ask.step)?;
+        Some(step.whole())
+    })
+    .await
 }
 
 // ------------------------------------------------------------------ changes
@@ -574,12 +627,11 @@ async fn rate(c: &Codemie, ask: Rate) -> Result<Value, Fail> {
         return Err(Fail::new("limit", "This comment is too long"));
     }
     let under = c.session()?.generation;
-    let chat = recent(c, id, under).await?;
-    let answer = chat.answer(ask.turn, ask.answer);
-    let answer = answer.ok_or_else(|| Fail::of("not_found"))?;
-    let (Some(at), Some(assistant)) = (answer.at, &answer.assistant) else {
-        return Err(Fail::of("not_found"));
-    };
+    let answer = find(c, id, under, |chat| {
+        let answer = chat.answer(ask.turn, ask.answer)?;
+        Some((answer.at?, answer.assistant.clone()?, answer.clone()))
+    });
+    let (at, assistant, answer) = answer.await?;
     let mut body = json!({
         "conversationId": id, "messageIndex": at, "assistant_id": assistant, "author": "user",
     });
