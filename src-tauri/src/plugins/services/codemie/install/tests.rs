@@ -10,6 +10,7 @@ use tokio::sync::Notify;
 
 mod ends;
 mod later;
+mod pages;
 mod spots;
 mod what;
 
@@ -196,6 +197,11 @@ impl World {
     fn copilot(&self, name: &str) -> PathBuf {
         self.home.join(".copilot/skills").join(name)
     }
+}
+
+/// The page of a dialog that is all of a short text.
+fn page_of(text: &str) -> Value {
+    json!({"text": text, "from": 0, "next": null, "size": text.len(), "odd": false, "binary": false})
 }
 
 /// Every file and link below a folder, by its path; none when there is no folder.

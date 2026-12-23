@@ -3,12 +3,12 @@
 //! In a project everything below the project's folder can be changed by whoever changes the
 //! project, so each part of the way has to be a real folder, and that is looked at again each time:
 //! a link there, or a junction, and Connect keeps away.
-use super::disk::{is_folder, told};
+use super::disk::{self, is_folder, told, Looks};
 use super::*;
 use crate::plugins::tree::open_plain;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 
 /// The coding agents a skill is for.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -267,9 +267,33 @@ pub(super) fn whole_sha(file: &Path) -> Option<String> {
 pub(super) fn print(file: &Path) -> String {
     match file.symlink_metadata() {
         Ok(m) if m.len() <= skills_read::LIMIT as u64 => whole_sha(file).unwrap_or_default(),
-        Ok(m) => format!("{} bytes, {:?}", m.len(), m.modified().ok()),
+        Ok(m) => print_of_long(&m),
         Err(_) => String::new(),
     }
+}
+
+fn print_of_long(file: &fs::Metadata) -> String {
+    format!("{} bytes, {:?}", file.len(), file.modified().ok())
+}
+
+/// A page of a file in a skill's folder, with what `print` says of the very bytes it is made of.
+pub(super) fn page(folder: &Path, path: &str, from: u64) -> Option<(String, Value)> {
+    let mut file = open_plain(&plain(folder, path)?).ok()?;
+    let seen = file.metadata().ok()?;
+    let mut bytes = Vec::new();
+    if seen.len() <= skills_read::LIMIT as u64 {
+        file.take(skills_read::LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        return Some((sha(&bytes), disk::page(&bytes, from)));
+    }
+    // With the rest of a character that begins at the end of the page.
+    file.seek(SeekFrom::Start(from)).ok()?;
+    file.take(disk::PAGE as u64 + 4)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let page = disk::page_of(&bytes, from, seen.len(), Looks::of(&bytes));
+    Some((print_of_long(&seen), page))
 }
 
 /// The file at this path of `root`, when it is one and no part of the way is a link.

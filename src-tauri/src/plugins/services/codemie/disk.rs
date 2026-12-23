@@ -170,20 +170,68 @@ fn is_unsupported(_e: &io::Error) -> bool {
     false
 }
 
-/// A file for a dialog: its text (`more`: how many bytes of it aren't shown), or that it is none.
-pub(super) fn page(bytes: &[u8]) -> serde_json::Value {
-    /// The most text one look brings.
-    const PAGE: usize = 1024 * 1024;
-    match std::str::from_utf8(bytes) {
-        Ok(text) if !text.contains('\0') => {
-            let mut end = text.len().min(PAGE);
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            serde_json::json!({"text": &text[..end], "more": text.len() - end})
+/// What is to be said of a file by somebody else before its text. Text it always is: a shell or an
+/// agent reads one with an odd byte in it too.
+#[derive(Clone, Copy)]
+pub(super) struct Looks {
+    /// Bytes are in it that aren't text, or control characters: a program may read it in another
+    /// way than a person.
+    pub odd: bool,
+    /// So many of them that it is probably a picture or a program.
+    pub binary: bool,
+}
+
+impl Looks {
+    pub(super) fn of(bytes: &[u8]) -> Looks {
+        let is_odd = |c: &char| c.is_control() && !matches!(c, '\n' | '\r' | '\t');
+        let chunks = bytes.utf8_chunks();
+        let odd = chunks.map(|c| c.invalid().len() + c.valid().chars().filter(is_odd).count());
+        let odd: usize = odd.sum();
+        // Python begins a new line there, a shell doesn't.
+        let mut pairs = bytes.windows(2);
+        let bare = pairs.any(|w| w[0] == b'\r' && w[1] != b'\n') || bytes.ends_with(b"\r");
+        Looks {
+            odd: odd > 0 || bare,
+            binary: odd * 10 > bytes.len() * 3,
         }
-        _ => serde_json::json!({"binary": true}),
     }
+}
+
+/// The most bytes of a file that one look brings.
+pub(super) const PAGE: usize = 1024 * 1024;
+
+/// A page of a file for a dialog: its text from the byte `from` on.
+pub(super) fn page(bytes: &[u8], from: u64) -> serde_json::Value {
+    let start = usize::try_from(from).unwrap_or(usize::MAX);
+    let rest = &bytes[start.min(bytes.len())..];
+    page_of(rest, from, bytes.len() as u64, Looks::of(bytes))
+}
+
+/// The same of a file of `size` bytes, when only the bytes from there on are known, or some more of
+/// them than a page has.
+pub(super) fn page_of(rest: &[u8], from: u64, size: u64, looks: Looks) -> serde_json::Value {
+    let mut end = rest.len().min(PAGE);
+    // Not in the middle of a character: a first byte says how many belong to it.
+    if end < rest.len() {
+        let is_first = |back: &usize| rest[end - back] & 0xc0 != 0x80;
+        if let Some(back) = (1..=3).find(is_first) {
+            let long = rest[end - back].leading_ones() as usize;
+            end -= if (2..=4).contains(&long) && long > back {
+                back
+            } else {
+                0
+            };
+        }
+    }
+    let next = Some(from + end as u64).filter(|next| end > 0 && *next < size);
+    serde_json::json!({
+        "text": String::from_utf8_lossy(&rest[..end]),
+        "from": from,
+        "next": next,
+        "size": size,
+        "odd": looks.odd,
+        "binary": looks.binary,
+    })
 }
 
 #[cfg(test)]

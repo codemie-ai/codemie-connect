@@ -124,9 +124,9 @@ pub(super) struct File {
 /// `skills.file`: a companion file to look at.
 pub(super) async fn show(c: &Codemie, ask: File) -> Result<Value, Fail> {
     let bytes = file(c, &ask.id, &ask.path).await?;
-    Ok(match String::from_utf8(bytes) {
-        Ok(text) if !text.contains('\0') => json!({ "text": text }),
-        _ => json!({"binary": true}),
+    Ok(match disk::Looks::of(&bytes).binary {
+        false => json!({ "text": String::from_utf8_lossy(&bytes) }),
+        true => json!({"binary": true}),
     })
 }
 
@@ -265,9 +265,22 @@ pub fn is_script(path: &str) -> bool {
     ending.is_empty() || ENDINGS.split_whitespace().any(|e| e == ending)
 }
 
-/// Whether a file says in its first bytes that it is one, whatever its name.
+/// Whether a file says in its first bytes that it is a script or a program, whatever its name.
 pub fn is_script_text(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"#!")
+    /// Of a script, of Linux, of Windows, and of a Mac: for one kind of processor, either way
+    /// round, and for several.
+    const FIRST: [&[u8]; 9] = [
+        b"#!",
+        b"\x7fELF",
+        b"MZ",
+        b"\xfe\xed\xfa\xce",
+        b"\xfe\xed\xfa\xcf",
+        b"\xce\xfa\xed\xfe",
+        b"\xcf\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe",
+        b"\xca\xfe\xba\xbf",
+    ];
+    FIRST.iter().any(|first| bytes.starts_with(first))
 }
 
 #[cfg(test)]

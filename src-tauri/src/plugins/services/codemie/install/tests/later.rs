@@ -65,19 +65,18 @@ async fn an_update_names_what_the_author_changed() {
     #[cfg(unix)]
     assert_eq!(facts["folders"], json!(["~/.claude/skills/tides"]));
     let look = async |path: &str| w.peeks(&token, json!({ "file": path })).await;
-    let page = |text: &str| json!({"text": text, "more": 0});
     let both = |text: Value, was: Value| json!({"now": text, "was": was});
     assert_eq!(
         look("docs/guide.md").await.unwrap(),
-        both(page("# New guide\n"), page("# Guide\n"))
+        both(page_of("# New guide\n"), page_of("# Guide\n"))
     );
     assert_eq!(
         look("old.md").await.unwrap(),
-        both(Value::Null, page("old words"))
+        both(Value::Null, page_of("old words"))
     );
     assert_eq!(
         look("scripts/run.sh").await.unwrap(),
-        both(page("#!/bin/sh\necho hi\n"), Value::Null)
+        both(page_of("#!/bin/sh\necho hi\n"), Value::Null)
     );
     assert_eq!(look("none.md").await.unwrap_err().code, "not_found");
     // The server changes again: what was shown is what is written.

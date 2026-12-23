@@ -279,12 +279,13 @@ async fn a_file_comes_byte_for_byte() {
     }
     assert_eq!(super::file(c, "s-1/..", "a").await.unwrap_err().code, "bad");
 
-    // On the page, only what is text is shown as text.
+    // On the page, only what is probably no text isn't shown as one.
     let show = |path: &'static str| call(&env, "skills.file", json!({"id": "s-1", "path": path}));
     assert_eq!(show("text.txt").await.unwrap(), json!({"text": "plain ü"}));
     assert_eq!(show("empty").await.unwrap(), json!({"text": ""}));
     assert_eq!(show("pic.png").await.unwrap(), json!({"binary": true}));
-    assert_eq!(show("a b/ü&.md").await.unwrap(), json!({"binary": true}));
+    let odd = json!({"text": "\u{feff}a\r\n\0 \n"});
+    assert_eq!(show("a b/ü&.md").await.unwrap(), odd);
 }
 
 #[tokio::test]

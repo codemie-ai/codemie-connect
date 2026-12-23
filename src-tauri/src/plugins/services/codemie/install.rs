@@ -18,7 +18,7 @@ use super::*;
 use change::{take_out, written, Next};
 use futures_util::StreamExt;
 use package::{check_name, Kind, Package};
-use place::{holds, Agent, Scope, Spot};
+use place::{Agent, Scope, Spot};
 use record::{Record, Shelf, Stand};
 use serde::Serialize;
 use std::borrow::Cow;
@@ -126,6 +126,8 @@ struct OfFolder {
 #[serde(deny_unknown_fields)]
 struct OfFile {
     file: String,
+    /// The byte its page begins with.
+    from: Option<u64>,
 }
 
 /// Does `work` with the list and the folders, where it holds nobody up and nobody else changes
@@ -369,8 +371,9 @@ pub(super) async fn peek(
         (Then::Install { project, .. }, Look::Folder(OfFolder { folder: true })) => {
             choose(s, who, &project).await
         }
-        (Then::Install { package, .. }, Look::File(OfFile { file })) => {
-            let page = api::aside(move || package.shows(&package.name(), &file)).await?;
+        (Then::Install { package, .. }, Look::File(OfFile { file, from })) => {
+            let from = from.unwrap_or_default();
+            let page = api::aside(move || package.shows(&package.name(), &file, from)).await?;
             page.ok_or_else(none)
         }
         (
@@ -393,24 +396,34 @@ pub(super) async fn peek(
         }
         (
             Then::Update {
-                package, record, ..
+                package,
+                record,
+                stand,
+                ..
             },
-            Look::File(OfFile { file }),
+            Look::File(OfFile { file, from }),
         ) => {
+            let from = from.unwrap_or_default();
             let both = move |shelf: &mut Shelf| {
-                let now = package.shows(&record.name, &file);
+                let now = package.shows(&record.name, &file, from);
                 let print = record.files.get(&file);
                 if now.is_none() && print.is_none() {
                     return Err(none());
                 }
-                // What stands there: of two copies the one the user changed.
-                let there = record.there(&shelf.home);
-                let mut was: Vec<Vec<u8>> = Vec::new();
-                if print.is_some() {
-                    was.extend(there.iter().filter_map(|folder| holds(folder, &file)));
-                }
-                let edited = was.iter().find(|bytes| Some(&place::sha(bytes)) != print);
-                let was = edited.or(was.first()).map(|bytes| disk::page(bytes));
+                // What stood there when the dialog opened: of two copies the one the user changed.
+                let there = stand.files.iter();
+                let there = there.filter_map(|(folder, files)| Some((folder, files.get(&file)?)));
+                let there: Vec<(&PathBuf, &String)> = there.collect();
+                let edited = there.iter().find(|(_, shown)| Some(*shown) != print);
+                let was = match edited.or(there.first()) {
+                    None => None,
+                    Some((folder, shown)) => {
+                        let is_there = record.there(&shelf.home).contains(folder);
+                        let page = place::page(folder, &file, from).filter(|_| is_there);
+                        let page = page.filter(|(print, _)| print == *shown);
+                        Some(page.ok_or_else(moved)?.1)
+                    }
+                };
                 Ok(json!({"now": now, "was": was}))
             };
             with(s, both).await

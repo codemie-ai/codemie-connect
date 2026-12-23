@@ -526,10 +526,10 @@ async fn what_was_shown_is_what_is_written() {
         .as_str()
         .unwrap()
         .ends_with("---\n\nRead the table.\n"));
-    assert_eq!(shown["more"], 0);
+    assert_eq!(shown, page_of(shown["text"].as_str().unwrap()));
     assert_eq!(
         look("scripts/run.sh").await.unwrap(),
-        json!({"text": "#!/bin/sh\necho hi\n", "more": 0})
+        page_of("#!/bin/sh\necho hi\n")
     );
     for bad in ["../SKILL.md", "/etc/hosts", "none.md", ""] {
         assert_eq!(look(bad).await.unwrap_err().code, "not_found", "{bad}");
@@ -559,24 +559,6 @@ async fn what_was_shown_is_what_is_written() {
         }])
     );
     assert!(chrono::DateTime::parse_from_rfc3339(one["installed"].as_str().unwrap()).is_ok());
-}
-
-#[tokio::test]
-async fn a_file_is_shown_as_far_as_it_can_be_read() {
-    let w = world().await;
-    let long = "ü".repeat(600 * 1024);
-    let files = [
-        ("a.png", b"\x89PNG\0".as_slice()),
-        ("long.md", long.as_bytes()),
-    ];
-    w.has("s-1", "tides", "x", &files);
-    let (token, _) = w.opened(json!({"id": "s-1"})).await;
-    let picture = w.peeks(&token, json!({"file": "a.png"})).await.unwrap();
-    assert_eq!(picture, json!({"binary": true}));
-    let text = w.peeks(&token, json!({"file": "long.md"})).await.unwrap();
-    let shown = text["text"].as_str().unwrap().len();
-    assert_eq!(shown, 1024 * 1024);
-    assert_eq!(text["more"], long.len() - shown);
 }
 
 #[tokio::test]

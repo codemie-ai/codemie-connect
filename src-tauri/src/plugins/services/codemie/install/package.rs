@@ -383,9 +383,9 @@ impl Package {
     }
 
     /// What a dialog shows of one.
-    pub(super) fn shows(&self, name: &str, path: &str) -> Option<Value> {
+    pub(super) fn shows(&self, name: &str, path: &str, from: u64) -> Option<Value> {
         let files = self.files(name);
         let file = files.iter().find(|(at, _)| *at == path);
-        file.map(|(_, bytes)| page(bytes))
+        file.map(|(_, bytes)| page(bytes, from))
     }
 }
