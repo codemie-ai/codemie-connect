@@ -168,13 +168,17 @@ async fn a_later_stop_counts_as_much_as_the_first() {
 
 #[tokio::test]
 async fn a_stop_just_before_a_decision_ends_the_pause() {
-    for deny in [false, true] {
+    // Also when it would have been asked about once more, since its tools don't wait any more.
+    for (deny, asks_again) in [(false, false), (true, false), (false, true), (true, true)] {
         let w = World::new().await;
         let s = w.pauses().await;
         let token = match deny {
             true => None,
             false => Some(asked(w.ask("chat.review", it()).await, "tools").0),
         };
+        if asks_again {
+            w.assistant("a-1", "Release Writer", locked("auto_approve"));
+        }
         let of = "/v1/assistants/id/a-1";
         let (before, hold) = (w.server.heard(of), w.server.hold(of));
         let deciding = async {
@@ -198,6 +202,7 @@ async fn a_stop_just_before_a_decision_ends_the_pause() {
         assert_eq!(last["answers"][0]["state"], "stopped");
         // So the next message goes.
         drop(w.server.hold("nothing"));
+        w.assistant("a-1", "Release Writer", json!({}));
         w.next(saying("ok"));
         let s = w.send(text()).await;
         soon(w.over(&s)).await;
