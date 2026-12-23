@@ -6,9 +6,9 @@ use super::*;
 /// The calls it may make.
 const HOST_HALF: [&str; 4] = ["account.get", "chat.list", "chat.running", "analytics.get"];
 
-/// How many of one plugin run at once. All plugins share the places at the server and the queue of
-/// reports.
-const AT_ONCE: usize = 8;
+/// How many of one plugin run at once: half of the places at the server (`PLACES`), so that its own
+/// page and the others keep some.
+const AT_ONCE: usize = 4;
 
 /// The places of each plugin's host half: a call has one until it is answered or dropped.
 #[derive(Default)]
@@ -45,7 +45,7 @@ pub async fn call(s: &Arc<Services>, p: &Granted, op: &str, args: Value) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{self, all, signed_in, Server};
+    use super::super::testing::{self, all, signed_in, Answer, Server};
     use super::*;
     use crate::plugins::host::{ErrorCode, HostServices};
     use futures_util::FutureExt;
@@ -90,30 +90,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn eight_calls_of_one_plugin_run_at_once() {
-        let server = Server::codemie().await;
+    async fn four_calls_of_one_plugin_run_at_once() {
+        let server = Server::codemie_with(|_| Answer::json(json!([]))).await;
         let env = signed_in(&server, "mira");
         env.plugin("other", all(), json!([]));
         let running = |id: &'static str| {
             let args = json!(["chat.running"]);
             env.call_async(id, "codemie.call", args)
         };
-        // Each is begun and not looked at again, so it stays open whatever the server says.
+        // The server doesn't answer them.
+        let lists = "/v1/conversations";
+        let _never = server.hold(lists);
         let mut open = Vec::new();
-        for page in 0..8 {
+        for page in 0..4 {
             let args = json!(["chat.list", { "page": page }]);
             let mut call = env.services.spawn_async("codemie", "codemie.call", args);
             assert!(call.as_mut().now_or_never().is_none());
             open.push(call);
         }
+        let mut open: Vec<_> = open.into_iter().map(tokio::spawn).collect();
+        server.hears(lists, 3).await;
         let e = running("codemie").await.unwrap_err();
         assert_eq!(e.code, ErrorCode::Limit);
-        // Neither another plugin nor the plugin's own page is held by them.
+        // Neither another plugin nor the plugin's own page is held by them, at the server too.
         assert_eq!(running("other").await, Ok(json!([])));
-        let page = testing::call(&env, "chat.running", json!({})).await;
-        assert_eq!(page, Ok(json!([])));
+        let page = testing::call(&env, "chat.folders", json!({}));
+        let page = tokio::time::timeout(std::time::Duration::from_secs(10), page).await;
+        assert_eq!(page.expect("it has no place"), Ok(json!([])));
         // A dropped call frees its place, and so does each that is answered.
-        drop(open.pop());
+        let dropped = open.pop().unwrap();
+        dropped.abort();
+        assert!(dropped.await.is_err());
         for _ in 0..2 {
             assert_eq!(running("codemie").await, Ok(json!([])));
         }
