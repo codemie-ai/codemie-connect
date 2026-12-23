@@ -6,9 +6,10 @@ The description of this skill names an assistant on the user's CodeMie server. S
 
 1. Write a message that stands on its own. Leave out passwords, keys and whatever the question doesn't need.
 2. Make an end marker, `END-` with 20 random letters and digits behind it: a new one for each message, never one you have seen. Make sure that it is no line of the message.
-3. Run this in bash or zsh, with your marker in both places of `END-MARKER`. Put the message in the place of `MESSAGE` as it is: nothing in it needs a quote or a backslash.
+3. Run this in bash or zsh, with your marker in all three places of `END-MARKER`. Put the message in the place of `MESSAGE` as it is: nothing in it needs a quote or a backslash.
 
 ```sh
+[ 'END-MARKER' != 'END-''MARKER' ] || { echo 'Put your own end marker in first' >&2; exit 1; }
 IFS= read -r -d '' message <<'END-MARKER' || true
 MESSAGE
 END-MARKER

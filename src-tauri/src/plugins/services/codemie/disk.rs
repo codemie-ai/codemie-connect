@@ -8,13 +8,15 @@ use std::path::Path;
 const NAME: usize = 200;
 
 /// A character that shows nothing, or turns the words around it, so that a name can look like
-/// another one.
+/// another one: controls, and all that Unicode calls default-ignorable.
 pub(super) fn is_unseen(c: char) -> bool {
     c.is_control()
         || matches!(c,
-            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+            | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// A name that is a device on Windows, whatever its ending: a file can't have it there.
@@ -67,19 +69,26 @@ pub(super) fn told(words: &str) -> String {
 }
 
 /// What a file is offered as: the last part of its name, with nothing in it that leads elsewhere,
-/// hides the file or its ending, or that a system can't store.
+/// hides the file or its ending, or that a system can't store. Many spaces would push the ending out
+/// of sight: one stays of them.
 pub(super) fn clean_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let seen = last.chars().filter(|c| !is_unseen(*c));
-    let seen: String = seen
-        .map(|c| if r#":*?"<>|"#.contains(c) { '_' } else { c })
-        .collect();
+    let mut plain = String::new();
+    for c in seen {
+        match c {
+            c if c.is_whitespace() && plain.ends_with(' ') => {}
+            c if c.is_whitespace() => plain.push(' '),
+            ':' | '*' | '?' | '"' | '<' | '>' | '|' => plain.push('_'),
+            c => plain.push(c),
+        }
+    }
     let bare = |text: &str| -> String {
         let text = text.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
         text.trim_end_matches(|c: char| c == '.' || c.is_whitespace())
             .into()
     };
-    let (stem, ending) = shorter(&bare(&seen), NAME);
+    let (stem, ending) = shorter(&bare(&plain), NAME);
     let name = match ending.is_empty() {
         true => bare(&stem),
         false => format!("{}{ending}", bare(&stem)),
@@ -107,6 +116,38 @@ pub(super) fn write_new(at: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     drop(file);
     mark(at)
+}
+
+/// Puts what is in `from` into the file at `to`, which can be there already, as one by somebody else.
+/// Never through a link: what that leads to isn't what the user chose.
+pub(super) fn write_into(from: &Path, to: &Path) -> io::Result<()> {
+    let is_new = match to.symlink_metadata() {
+        Ok(there) if there.is_file() => false,
+        Ok(_) => return Err(io::ErrorKind::InvalidInput.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        Err(e) => return Err(e),
+    };
+    let mut from = File::open(from)?;
+    let mut file = match is_new {
+        true => create(to)?,
+        false => OpenOptions::new().write(true).open(to)?,
+    };
+    let done = (|| {
+        mark(to)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = file.metadata()?.permissions().mode() & !0o111;
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        }
+        file.set_len(0)?;
+        io::copy(&mut from, &mut file)?;
+        file.sync_all()
+    })();
+    if done.is_err() && is_new {
+        let _ = std::fs::remove_file(to);
+    }
+    done
 }
 
 /// Marks a file as one from the internet, so that the system asks before it runs it. On a disk that
@@ -259,6 +300,21 @@ mod tests {
             "console", "com", "COM10", "comma.md", "lpt", "null", "a.con", "",
         ] {
             assert!(!is_reserved(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_shows_nothing_is_unseen() {
+        // All that Unicode calls default-ignorable, by the ends of its ranges.
+        for c in [
+            0xad, 0x34f, 0x61c, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180b, 0x180f, 0x200b, 0x200f,
+            0x202a, 0x202e, 0x2060, 0x206f, 0x3164, 0xfe00, 0xfe0f, 0xfeff, 0xffa0, 0xfff0, 0xfff8,
+            0x1bca0, 0x1bca3, 0x1d173, 0x1d17a, 0xe0000, 0xe0100, 0xe01ef, 0xe0fff,
+        ] {
+            assert!(is_unseen(char::from_u32(c).unwrap()), "{c:x}");
+        }
+        for c in "a é ї 日 가 ᄀ ㅤ ﾡ ☀ 𝅘𝅥".chars().filter(|c| *c != '\u{3164}') {
+            assert!(!is_unseen(c), "{c:?}");
         }
     }
 

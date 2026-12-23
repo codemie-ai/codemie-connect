@@ -1,7 +1,7 @@
 //! Files of chats on their way to CodeMie and back, and chats saved as documents.
 //!
 //! A plugin names a file by a handle of its own or by CodeMie's token, and never learns a path. What
-//! goes up is read from the disk piece by piece while it goes. What comes down is written beside the
+//! goes up is read from the disk piece by piece while it goes. What comes down is written apart from the
 //! place the user chose in the system's dialog and takes that place only when it is whole, marked
 //! as downloaded. The name a file is offered with is somebody else's (`disk::clean_name`), and so is
 //! what the server says a picture is: its first bytes decide.
@@ -569,18 +569,35 @@ fn drawn(bytes: &[u8]) -> Option<&'static str> {
     })
 }
 
-/// A file that isn't whole yet, beside the place it will take. It is gone when this is dropped.
+/// A file that isn't whole yet. It is gone when this is dropped.
 struct Partial {
     at: PathBuf,
+    is_beside: bool,
 }
 
 impl Partial {
-    /// `None`: there is no folder for it, or nothing can be made there.
-    fn beside(target: &Path) -> Option<(Partial, tokio::fs::File)> {
+    /// Beside its place, so that one step brings it there whole. macOS can let Connect make the file
+    /// the user chose and no other one there: then among the system's temporary files. `None`:
+    /// neither can be made.
+    fn of(target: &Path) -> Option<(Partial, tokio::fs::File)> {
         let name = format!(".{}.part", uuid::Uuid::new_v4().simple());
-        let at = target.parent()?.join(name);
-        let file = disk::create(&at).ok()?;
-        Some((Partial { at }, tokio::fs::File::from_std(file)))
+        let beside = target.parent().map(|folder| folder.join(&name));
+        let made = |at: PathBuf, is_beside| {
+            let file = tokio::fs::File::from_std(disk::create(&at).ok()?);
+            Some((Partial { at, is_beside }, file))
+        };
+        beside
+            .and_then(|at| made(at, true))
+            .or_else(|| made(std::env::temp_dir().join(name), false))
+    }
+
+    /// Brings it to its place.
+    fn place(&self, target: &Path) -> std::io::Result<()> {
+        if !self.is_beside {
+            return disk::write_into(&self.at, target);
+        }
+        disk::mark(&self.at)?;
+        std::fs::rename(&self.at, target)
     }
 }
 
@@ -617,7 +634,7 @@ async fn save(
     if response.content_length().is_some_and(|n| n > MOST_SAVED) {
         return Err(Fail::of("limit"));
     }
-    let (partial, mut file) = Partial::beside(&to).ok_or_else(unsaved)?;
+    let (partial, mut file) = Partial::of(&to).ok_or_else(unsaved)?;
     let (mut size, until) = (0, Instant::now() + LONGEST);
     loop {
         let next = until.min(Instant::now() + NEXT);
@@ -636,10 +653,7 @@ async fn save(
     file.flush().await.map_err(|_| unsaved())?;
     file.sync_all().await.map_err(|_| unsaved())?;
     drop(file);
-    let done = move || {
-        disk::mark(&partial.at)?;
-        std::fs::rename(&partial.at, &to)
-    };
+    let done = move || partial.place(&to);
     api::aside(done).await?.map_err(|_| unsaved())?;
     Ok(json!({ "saved": saved }))
 }

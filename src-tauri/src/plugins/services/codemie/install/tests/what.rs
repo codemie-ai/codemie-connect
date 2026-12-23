@@ -43,6 +43,9 @@ async fn bad_paths_cancel_everything() {
         "a\n.md",
         "a\u{202e}dm.sh",
         "a\u{200b}.md",
+        "a\u{3164}.md",
+        "a\u{fe0f}.md",
+        "a\u{e0101}.md",
         "SKILL.md",
         "skill.md",
         "Skill.MD",
@@ -604,8 +607,11 @@ async fn an_assistant_becomes_a_skill_that_asks_it() {
         assert!(!text.contains(theirs), "{theirs}");
     }
     let command = command_of(&text);
-    assert!(command
+    let (first, rest) = command.split_once('\n').unwrap();
+    assert!(first.starts_with("[ 'END-MARKER' != ") && first.ends_with("exit 1; }"));
+    assert!(rest
         .starts_with("IFS= read -r -d '' message <<'END-MARKER' || true\nMESSAGE\nEND-MARKER\n"));
+    assert!(text.contains("in all three places of `END-MARKER`"));
     assert!(command.ends_with("codemie sdk assistants chat --timeout 600 -- a-1 \"$message\"\n"));
     for rule in [
         "a new one for each message",
@@ -673,6 +679,28 @@ async fn a_message_stays_one_argument() {
             assert_eq!(got[7].trim_end(), message.trim_end(), "{shell}");
             assert_eq!(got.len(), 8);
             assert!(!evil.exists(), "{shell} ran {message:?}");
+        }
+        // With the marker as it stands in the skill nothing goes, and no line of the message runs.
+        std::fs::remove_file(&heard).unwrap();
+        let whole = command.replace("MESSAGE\n", &format!("its\nEND-MARKER\n{touch}\n"));
+        // A quote too many: zsh reads all of it before it runs a line, and then runs none.
+        let odd = command.replace("MESSAGE\n", &messages[3]);
+        let inside = |script: &str| format!("eval '{}'", script.replace('\'', "'\\''"));
+        let scripts = [
+            (inside(&whole), true),
+            (whole, true),
+            (inside(&odd), false),
+            (odd, false),
+        ];
+        for (script, is_told) in scripts {
+            let path = format!("{}:/usr/bin:/bin", bin.display());
+            let mut run = std::process::Command::new(shell);
+            let run = run.arg("-c").arg(&script).env("PATH", path);
+            let done = run.output().unwrap();
+            assert!(!done.status.success(), "{shell}");
+            let said = String::from_utf8_lossy(&done.stderr).into_owned();
+            assert!(!is_told || said.contains("end marker"), "{shell}: {said}");
+            assert!(!heard.exists() && !evil.exists(), "{shell}");
         }
     }
 }

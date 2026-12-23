@@ -617,6 +617,7 @@ async fn a_saved_name_has_no_path() {
     let env = signed_in(&server, "mira");
     let folder = env.dir.path().join("saved");
     std::fs::create_dir_all(&folder).unwrap();
+    let pushed = format!("report.pdf{}x.command", " ".repeat(120));
     for (name, offered) in [
         ("notes.md", "notes.md"),
         ("../../x", "x"),
@@ -633,6 +634,11 @@ async fn a_saved_name_has_no_path() {
         ("report. . ", "report"),
         ("7d0a8f6e-1c2b-4d3e-8f90-a1b2c3d4e5f6_notes.md", "notes.md"),
         ("Звіт.pdf", "Звіт.pdf"),
+        // Nothing pushes its ending out of sight.
+        (&pushed, "report.pdf x.command"),
+        ("report.pdf   .command", "report.pdf.command"),
+        ("a\u{a0}\u{3000}\u{200b} \u{2003}b.txt", "a b.txt"),
+        ("a\u{3164}\u{3164}.txt", "a.txt"),
     ] {
         env.picker.next_save(&folder);
         let answer = call(
@@ -729,6 +735,75 @@ async fn a_half_download_leaves_nothing() {
         (done, now.as_str()),
         (Ok(json!({"saved": "tides.csv"})), "all of it")
     );
+}
+
+/// macOS can let Connect write the file the user chose, and make none beside it. A folder that takes
+/// no new files is like that.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_is_saved_where_none_can_be_made_beside_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let may = |at: &Path, mode| {
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let words = format!("tides {}", uuid::Uuid::new_v4());
+    let left = || {
+        let all = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
+        let mut parts = all.filter(|e| e.file_name().to_string_lossy().ends_with(".part"));
+        parts.any(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t.starts_with(&words)))
+    };
+    let whole = Answer::raw(200, words.clone());
+    let cut = Answer::raw(200, words.clone())
+        .unsized_body()
+        .with("content-length", "1000");
+    for (what, answer, code) in [
+        ("a file", whole.clone(), None),
+        ("a file", cut, Some("offline")),
+        ("a link", whole.clone(), Some("server")),
+        ("nothing", whole, Some("server")),
+    ] {
+        let server = having(answer).await;
+        let env = signed_in(&server, "mira");
+        let folder = env.dir.path().join("saved");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (to, other) = (
+            folder.join("tides.csv"),
+            write(&env, "own.txt", "the user's"),
+        );
+        match what {
+            "a file" => {
+                std::fs::write(&to, "what was there, and it was longer than what comes now")
+                    .unwrap();
+                may(&to, 0o755);
+            }
+            "a link" => std::os::unix::fs::symlink(&other, &to).unwrap(),
+            _ => {}
+        }
+        may(&folder, 0o555);
+        env.picker.next_save(&to);
+        let file = json!({"file": token("text/csv", "tides.csv")});
+        let done = call(&env, "files.save", file).await;
+        may(&folder, 0o755);
+        assert_eq!(
+            done.as_ref().err().map(|f| f.code),
+            code,
+            "{what}: {done:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "the user's");
+        assert!(!left(), "{what}");
+        if what == "a file" {
+            let now = std::fs::read_to_string(&to).unwrap();
+            assert_eq!(now == words, code.is_none(), "{now}");
+            assert_eq!(now.starts_with("what was there"), code.is_some(), "{now}");
+        }
+        if code.is_none() {
+            // Nobody may run it, though the one before could be run.
+            let mode = std::fs::metadata(&to).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0);
+            #[cfg(target_os = "macos")]
+            assert!(is_marked(&to));
+        }
+    }
 }
 
 /// The sign-in and the file both stay with the server Connect is signed in to.
