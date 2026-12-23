@@ -1513,13 +1513,14 @@ export const templateDraft = template => ({ ...draftFromAutomation(template.auto
  * last (`lastProblem`), whether a Save was tried (`saveAttempted`), the rail and form-pane scroll
  * (`railTop`, `paneTop`), the pre-check's and the core's problems (`problems`, `core`), a save in
  * flight (`saving`) and the draft as first drawn (`snapshot`). `view` is the step editor or the
- * setup screen (`sentence`), whose `open` setting shows its editor. `refreshEditor` keeps them across
+ * setup screen (`sentence`), whose `open` setting shows its editor; `find` is the name typed over
+ * the team's cards and `teamError` why a person was not added. `refreshEditor` keeps them across
  * a redraw.
  */
 export const newEditorState = () => ({
   added: new Set(), unresolved: [], suggestion: null, busy: null, generation: 0, people: [], teamsPeople: [], buildError: '', editingSet: null,
   selected: null, openMore: new Set(), lastProblem: null, saveAttempted: false, railTop: 0, paneTop: 0, problems: [], core: [], saving: false, snapshot: null,
-  view: 'steps', open: '',
+  view: 'steps', open: '', find: '', teamError: '',
 });
 
 /** An outcome id the workflow doesn't use yet, as native mints them (`outcome-1..n`). */

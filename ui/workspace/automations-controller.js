@@ -11,7 +11,7 @@ import {
   conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, withStageMoved, withSectionAdded, withSectionMoved, automationList, triggerContext, PROMPT_MAX, channelRulePreviewAt,
   automationEditorParts, tracksOnly, editorLayout, selectedStep, setupRecord, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts, unresolvedId,
 } from './view-automations.js';
-import { channelsText, isChannelTracking, sentenceHtml } from './workflow-sentence.js';
+import { channelsText, isChannelTracking, sentenceHtml, teamListHtml, withTeamToggled } from './workflow-sentence.js';
 import { draftProblems } from './automation-problems.js';
 import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
 import { records } from './selectors.js';
@@ -505,6 +505,12 @@ export function createAutomationsController({
   function onEditorInput(form, target = null) {
     if (!form?.querySelector('#automation-editor')) return false;
     const es = editorState;
+    if (target?.id === 'auto-setup-find') {
+      es.find = target.value;
+      const list = form.querySelector('#auto-setup-people');
+      if (list) list.innerHTML = teamListHtml(setupRecord(editorDraft(formDataOf(form))), es);
+      return true;
+    }
     // While Build runs the steps are disabled, so the form does not hold them.
     if (inSetup() && es.busy) return true;
     const touches = at => !!target && (target.id === at || target.name === at || !!form.querySelector(`#${at}`)?.contains?.(target));
@@ -549,8 +555,19 @@ export function createAutomationsController({
   /** A change made with a control of the setup screen, which holds no field of its own. */
   const changeTrack = (form, change) => {
     const { track } = editorDraft(formDataOf(form));
+    editorState.teamError = '';
     return track && !editorState.busy ? refreshEditor(form, { track: { ...track, ...change } }) : null;
   };
+
+  /** A person's card or chip: on the team or off it. A refused one says why at the list. */
+  function togglePerson(form, person) {
+    const { track } = editorDraft(formDataOf(form));
+    if (!track || editorState.busy) return null;
+    const next = withTeamToggled(track, person);
+    if (next.track) return changeTrack(form, { ourSide: next.track.ourSide });
+    editorState.teamError = next.refused;
+    return refreshEditor(form);
+  }
 
   /**
    * Shows the setup screen (`sentence`) or the steps over the same draft. A setting still missing
@@ -1615,11 +1632,19 @@ export function createAutomationsController({
       case 'automation-setup-open': {
         const form = el.closest('form');
         const { part } = el.dataset;
-        editorState.open = editorState.open === part ? '' : part;
+        Object.assign(editorState, { open: editorState.open === part ? '' : part, find: '', teamError: '' });
         refreshEditor(form);
         return form.querySelector(`#auto-setup-${part}-open`)?.focus?.({ preventScroll: true });
       }
       case 'automation-setup-limit': return changeTrack(el.closest('form'), { limitMins: el.dataset.mins });
+      case 'automation-setup-person': {
+        const form = el.closest('form');
+        const { id: userId, address, card } = el.dataset;
+        const body = togglePerson(form, userId ? { userId, name: el.dataset.name } : { address });
+        // A chip goes with its person: the focus moves to the button that adds them.
+        if (!card) form.querySelector('#auto-setup-team-open')?.focus?.({ preventScroll: true });
+        return body;
+      }
       case 'automation-setup-alerts': return changeTrack(el.closest('form'), { alertsOff: !el.checked });
       // The panel's rail and Previous / Next under the form.
       // The rail's arrow keys focus the option before they pick it (`openPanel`): focus-visible.

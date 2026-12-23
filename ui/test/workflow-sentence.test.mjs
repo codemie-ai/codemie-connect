@@ -140,3 +140,63 @@ test('what Fill in the settings could not work out is said on the setup screen',
   assert.match(side, /Which people did you mean\?/);
   assert.match(side, /No team called Delivery\./);
 });
+
+// ---------------------------------------------------------------- the team
+
+const people = [
+  { userId: 'u-tom', name: 'Tom Team', address: '', channels: 5 },
+  { userId: 'u-ann2', name: 'Ann Lee', address: 'ann@example.test', channels: 2 },
+  { userId: 'u-ann1', name: 'Ann Lee', address: '', channels: 2 },
+  { userId: 'u-lena', name: 'Lena Other', address: '', channels: 0 },
+];
+
+test('one card a person, those who reply here first; two of one name stay apart', () => {
+  const cards = S.teamCards(people, [{ name: 'Tom Team', userId: 'u-tom' }], '');
+  assert.deepEqual(cards.replying.map(p => [p.userId, p.on]), [['u-tom', true], ['u-ann2', false], ['u-ann1', false]]);
+  assert.deepEqual(cards.others.map(p => p.userId), ['u-lena']);
+  const [, one, two] = cards.replying;
+  assert.notEqual(one.note, two.note, 'told apart');
+  assert.match(one.note, /ann@example\.test/);
+  assert.equal(cards.replying[0].note, 'Replies in 5 channels');
+  const twins = S.teamCards([{ userId: 'id-1111', name: 'Kim', address: '', channels: 1 }, { userId: 'id-2222', name: 'Kim', address: '', channels: 1 }], [], '').replying;
+  assert.notEqual(twins[0].note, twins[1].note);
+});
+
+test('a person is found by name or address, and a saved one always shows', () => {
+  const found = find => { const c = S.teamCards(people, [], find); return [...c.replying, ...c.others].map(p => p.userId); };
+  assert.deepEqual(found('ANN@ex'), ['u-ann2']);
+  assert.deepEqual(found('lena'), ['u-lena']);
+  assert.deepEqual(found('nobody'), []);
+  const gone = S.teamCards(people, [{ name: 'Max Former', userId: 'u-max' }, { name: 'Olga', address: 'olga@example.test' }], '');
+  assert.deepEqual(gone.others.map(p => [p.userId, p.on]), [['u-lena', false], ['u-max', true]]);
+  assert.deepEqual(gone.byMail.map(p => p.address), ['olga@example.test'], 'an address alone cannot match a Teams post');
+  const many = S.teamCards(Array.from({ length: 300 }, (_, i) => ({ userId: `u${i}`, name: `Person ${i}`, address: '', channels: 0 })), [], '');
+  assert.equal(many.others.length + many.more, 300);
+  assert.ok(many.more > 200, 'the rest are found by name');
+});
+
+test('a click adds or removes a person; a 21st is refused and changes nothing', () => {
+  const track = { stages: [], ourSide: [{ name: 'Tom Team', userId: 'u-tom' }] };
+  const added = S.withTeamToggled(track, { userId: 'u-ann', name: 'Ann Lee' });
+  assert.deepEqual(added.track.ourSide, [{ name: 'Tom Team', userId: 'u-tom' }, { name: 'Ann Lee', userId: 'u-ann' }]);
+  assert.deepEqual(S.withTeamToggled(added.track, { userId: 'u-tom' }).track.ourSide, [{ name: 'Ann Lee', userId: 'u-ann' }]);
+  const full = { ourSide: Array.from({ length: 20 }, (_, i) => ({ name: `P${i}`, userId: `u${i}` })) };
+  assert.deepEqual(S.withTeamToggled(full, { userId: 'u-x', name: 'X' }), { refused: 'Use up to 20 people for our side.' });
+  assert.equal(S.withTeamToggled(full, { userId: 'u3' }).track.ourSide.length, 19, 'removing still works');
+  const mail = { ourSide: [{ name: 'Olga', address: 'olga@example.test' }] };
+  assert.deepEqual(S.withTeamToggled(mail, { address: 'olga@example.test' }).track.ourSide, []);
+});
+
+test('the team setting shows who is on it, says whose list it is, and opens the cards', () => {
+  const draft = draftFromAutomation(tracked({ ourSide: [{ name: 'Tom Team', userId: 'u-tom' }, { name: 'Olga', address: 'olga@example.test' }] }));
+  const closed = setupHtml(draft);
+  assert.match(closed, /data-action="automation-setup-person"[^>]*aria-label="Remove Tom Team"/);
+  assert.match(closed, /This list belongs to this workflow only/);
+  const html = setupHtml(draft, { open: 'team', preview: { data: { people }, loading: false } });
+  assert.match(html, /<button[^>]*data-id="u-tom"[^>]*aria-pressed="true"/);
+  assert.match(html, /<button[^>]*data-id="u-lena"[^>]*aria-pressed="false"/);
+  assert.match(html, /Replies in these channels[^]*Other people you know/);
+  assert.match(html, /Added by email; can’t be matched in Teams channels/);
+  assert.match(setupHtml(draftFromAutomation(tracked({ ourSide: [] }))), /Nobody yet/);
+  assert.doesNotMatch(setupHtml(draftFromAutomation(tracked({ ourSide: [{ name: '<b>x', userId: 'u"1' }] })), { open: 'team' }), /<b>x/);
+});

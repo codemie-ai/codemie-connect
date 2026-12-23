@@ -5,7 +5,7 @@
 // which stay in the form, hidden. Pure: no DOM, no store.
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
-import { avatar, button, spinner, textArea, toggle } from './ui.js';
+import { avatar, button, spinner, textArea, textInput, toggle } from './ui.js';
 import { resolveChannels } from './channel-picker.js';
 
 export const DESCRIPTION_MAX = 4000;
@@ -115,6 +115,65 @@ export function sentenceParts(record, ctx = {}) {
   return parts;
 }
 
+// ---------------------------------------------------------------- the team
+
+const TEAM_MAX = 20;
+/** Cards of people who don't reply in these channels, at most, until a name is typed. */
+const OTHERS_SHOWN = 40;
+const lower = v => String(v ?? '').trim().toLowerCase();
+
+/**
+ * The people cards: `people` as the preview answers them, those who reply in the channels
+ * (`replying`) apart from the rest (`others`, `more` of them not shown), then saved people it does
+ * not name. Each has `on` and a `note` that tells two people of one name apart. `byMail`: saved
+ * people with an address alone, which no Teams post matches.
+ */
+export function teamCards(people, ourSide, find = '') {
+  const onTeam = new Set((ourSide || []).map(p => p.userId).filter(Boolean));
+  const seen = new Set((people || []).map(p => p.userId));
+  const saved = (ourSide || []).filter(p => p.userId && !seen.has(p.userId)).map(p => ({ userId: p.userId, name: p.name || p.userId, address: '', channels: 0 }));
+  const all = [...(people || []), ...saved];
+  const named = new Map();
+  for (const p of all) named.set(lower(p.name), [...(named.get(lower(p.name)) || []), p]);
+  const note = p => {
+    const base = p.channels ? `Replies in ${count(p.channels, 'channel')}` : p.address || 'No replies here lately';
+    const twins = named.get(lower(p.name));
+    if (twins.length < 2) return base;
+    const same = twins.some(x => x !== p && x.channels === p.channels && x.address === p.address);
+    return [base, p.channels ? p.address : '', same ? `Teams id …${p.userId.slice(-4)}` : ''].filter(Boolean).join(' · ');
+  };
+  const q = lower(find);
+  const cards = all.filter(p => !q || lower(p.name).includes(q) || lower(p.address).includes(q)).map(p => ({ ...p, on: onTeam.has(p.userId), note: note(p) }));
+  const others = cards.filter(p => !p.channels);
+  const shown = q ? others : others.filter((p, i) => i < OTHERS_SHOWN || p.on);
+  return { replying: cards.filter(p => p.channels), others: shown, more: others.length - shown.length, byMail: (ourSide || []).filter(p => !p.userId) };
+}
+
+const samePerson = (a, b) => (b.userId ? a.userId === b.userId : !a.userId && lower(a.address) === lower(b.address));
+
+/** `track` with `person` added to our side, or taken off it; `{refused}` for one too many. */
+export function withTeamToggled(track, person) {
+  const team = track.ourSide || [];
+  const rest = team.filter(p => !samePerson(p, person));
+  if (rest.length < team.length) return { track: { ...track, ourSide: rest } };
+  if (team.length >= TEAM_MAX) return { refused: `Use up to ${TEAM_MAX} people for our side.` };
+  return { track: { ...track, ourSide: [...team, { name: person.name || person.userId, userId: person.userId }] } };
+}
+
+/** The cards themselves, redrawn alone while a name is typed. */
+export function teamListHtml(record, editor) {
+  const { data, loading } = editor?.preview || {};
+  const { replying, others, more, byMail } = teamCards(data?.people, record.track.ourSide, editor?.find);
+  const cardHtml = p => `<button type="button" class="ws-auto-setup-person" data-action="automation-setup-person" data-card="1" data-id="${e(p.userId)}" data-name="${e(p.name)}" aria-pressed="${p.on}">${avatar({ name: p.name, size: 32, seed: p.userId })}<span><b>${e(p.name)}</b><small>${e(p.note)}</small></span>${icon('check')}</button>`;
+  const group = (title, cards) => (cards.length ? `<h4>${title}</h4>${cards.map(cardHtml).join('')}` : '');
+  const empty = editor?.find ? 'Nobody by that name.' : 'Nobody to show yet. People appear once Connect has read these channels.';
+  return `${loading && !data ? `<p class="ws-muted ws-hint">${spinner('Reading the channels')} Reading who answers here…</p>` : ''}
+    ${group('Replies in these channels', replying)}${group('Other people you know', others)}
+    ${more ? `<p class="ws-muted ws-hint">${count(more, 'more person').replace('persons', 'people')}. Type a name to find them.</p>` : ''}
+    ${!replying.length && !others.length && !(loading && !data) ? `<p class="ws-muted ws-hint">${empty}</p>` : ''}
+    ${byMail.length ? `<h4>Added by email; can’t be matched in Teams channels</h4>${byMail.map(p => `<div class="ws-auto-setup-person">${avatar({ name: p.name, size: 32 })}<span><b>${e(p.name)}</b><small>${e(p.address)}</small></span>${button('Remove', { action: 'automation-setup-person', size: 'sm', variant: 'ghost', attrs: { 'data-address': p.address } })}</div>`).join('')}` : ''}`;
+}
+
 // ---------------------------------------------------------------- the settings
 
 const LIMITS = [60, 120, 240, 480, 960];
@@ -143,10 +202,18 @@ const SECTIONS = {
   },
   team: {
     label: 'My team',
-    body(record) {
+    body(record, { editor }) {
       const team = record.track.ourSide || [];
-      return `<div class="ws-auto-setup-chips">${team.map(p => `<span class="ws-auto-setup-chip">${avatar({ name: p.name, size: 20 })}<span>${e(p.name)}</span></span>`).join('')}</div>
-        <small class="ws-field-hint">A reply from anyone here, or from you, counts as an answer.</small>`;
+      const open = editor?.open === 'team';
+      const chip = p => `<button type="button" class="ws-auto-setup-chip" data-action="automation-setup-person" ${p.userId ? `data-id="${e(p.userId)}"` : `data-address="${e(p.address)}"`} aria-label="Remove ${e(p.name)}" title="Remove ${e(p.name)}">${avatar({ name: p.name, size: 20, seed: p.userId })}<span>${e(p.name)}</span>${icon('close')}</button>`;
+      return `<div class="ws-auto-setup-chips">${team.map(chip).join('')}${button(open ? 'Done' : 'Add people', { action: 'automation-setup-open', iconName: open ? 'check' : 'plus', size: 'sm', attrs: { id: 'auto-setup-team-open', 'data-part': 'team', 'aria-expanded': String(open) } })}</div>
+        ${team.length ? '' : '<p class="ws-auto-setup-bad">Nobody yet. Choose who answers clients besides you.</p>'}
+        ${editor?.teamError ? `<p class="ws-field-error" role="alert">${e(editor.teamError)}</p>` : ''}
+        ${open ? `<div class="ws-auto-setup-editor">
+          ${textInput({ type: 'search', id: 'auto-setup-find', value: editor.find, placeholder: 'Find a person by name or email', 'aria-label': 'Find a person', autocomplete: 'off', 'aria-controls': 'auto-setup-people' })}
+          <div class="ws-auto-setup-people" id="auto-setup-people" data-keep-scroll role="group" aria-label="People">${teamListHtml(record, editor)}</div>
+        </div>` : ''}
+        <small class="ws-field-hint">A reply from anyone here counts as an answer. You always count. This list belongs to this workflow only.</small>`;
     },
   },
   time: {

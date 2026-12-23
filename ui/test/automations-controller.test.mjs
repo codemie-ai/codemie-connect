@@ -2207,3 +2207,18 @@ test('a problem in a field the setup screen does not hold opens the steps', asyn
   assert.equal(await channels.panel.onSubmit(channels.form), false);
   assert.deepEqual([channels.ctl.editor().view, channels.ctl.editor().open], ['sentence', 'channels']);
 });
+
+test('a person card adds and removes them, a 21st is refused at the list, and the list belongs to this workflow', async () => {
+  const h = await openedSetup();
+  await h.act('automation-setup-open', { part: 'team' });
+  await h.act('automation-setup-person', { id: 'u-ann', name: 'Ann Lee', card: '1' });
+  assert.deepEqual(toAutomation(editorDraft(h.form)).track.ourSide, [{ name: 'Tom Team', userId: 'u-tom' }, { name: 'Ann Lee', userId: 'u-ann' }]);
+  await h.act('automation-setup-person', { id: 'u-tom' });
+  for (let i = 0; i < 19; i++) await h.act('automation-setup-person', { id: `u${i}`, name: `P${i}`, card: '1' });
+  await h.act('automation-setup-person', { id: 'u-x', name: 'X', card: '1' });
+  assert.equal(editorDraft(h.form).track.ourSide.length, 20);
+  assert.match(h.form.body.innerHTML, /role="alert">Use up to 20 people for our side\./);
+  await h.panel.onSubmit(h.form);
+  assert.equal(savedOf(h).track.ourSide[0].userId, 'u-ann');
+  assert.equal(h.calls.mutate.filter(([op]) => op === 'automation_save').length, 1, 'no other record changes');
+});

@@ -1738,6 +1738,21 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-auto-setup-section .ws-auto-kind button{flex:1 1 0;padding:0 4px;justify-content:center;white-space:nowrap}
 .ws-auto-setup-chips{display:flex;flex-wrap:wrap;gap:6px}
 .ws-auto-setup-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-height:28px;box-sizing:border-box;padding:3px 10px 3px 4px;border:1px solid var(--ws-border-strong);border-radius:14px;background:var(--ws-raised);color:var(--ws-text);font-size:12.5px;line-height:18px}
+button.ws-auto-setup-chip:hover{background:var(--ws-hover);border-color:var(--ws-muted)}
+.ws-auto-setup-chip>span:not(.ws-avatar){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-auto-setup-chip .ws-icon{width:12px;height:12px;flex:none;color:var(--ws-muted)}
+.ws-auto-setup-bad{margin:0;font-size:12.5px;line-height:18px;color:var(--ws-red)}
+.ws-auto-setup-people{display:grid;gap:6px;max-height:min(360px,46vh);overflow-y:auto;overscroll-behavior:contain;padding:2px}
+.ws-auto-setup-people h4{margin:6px 0 0;font-size:12px;line-height:16px;font-weight:600;color:var(--ws-muted)}
+.ws-auto-setup-person{display:flex;align-items:center;gap:10px;width:100%;min-width:0;box-sizing:border-box;min-height:46px;padding:5px 10px;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-raised);color:var(--ws-text);text-align:left}
+button.ws-auto-setup-person:hover{background:var(--ws-hover)}
+.ws-auto-setup-person>span:not(.ws-avatar){flex:1;min-width:0;display:grid}
+.ws-auto-setup-person b,.ws-auto-setup-person small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-auto-setup-person b{font-size:13px;line-height:18px;font-weight:600}
+.ws-auto-setup-person small{font-size:12px;line-height:16px;color:var(--ws-muted)}
+.ws-auto-setup-person>.ws-icon{width:16px;height:16px;flex:none;visibility:hidden}
+.ws-auto-setup-person[aria-pressed=true]{border-color:var(--ws-border-strong);background:var(--ws-selected)}
+.ws-auto-setup-person[aria-pressed=true]>.ws-icon{visibility:visible}
 .ws-auto-setup-asks{display:grid;gap:6px;margin:0;padding:0;list-style:none}
 .ws-auto-setup-asks .ws-auto-unresolved{margin:0}
 .ws-auto-setup-sentence{margin:0;font-size:12.5px;line-height:18px;color:var(--ws-text-2);text-wrap:pretty}
