@@ -419,7 +419,7 @@ fn parse_timeout(opts: &Value, declared_timeout: u64) -> Result<u64, HostError> 
 
 const MAX_CHECK_VALUE_CHARS: usize = 200;
 
-/// Parses the Connect-only `checkValue` option: a string of at most 200 bytes with no NUL. It
+/// Parses the Connect-only `checkValue` option: a string of at most 200 characters with no NUL. It
 /// never reaches argv; `run_with_env` folds it into the stripped env as `CONNECT_CHECK_VALUE`.
 fn parse_check_value(opts: &Value) -> Result<Option<String>, HostError> {
     match opts {
@@ -1791,6 +1791,9 @@ mod tests {
             json!([{"skill": "check", "script": "scripts/noop.sh", "readonly": true, "timeout": 30}]),
             &[("agent/skills/check/scripts/noop.sh", "#!/bin/sh\nexit 0\n")],
         );
+        // 200 characters of more than one byte each are within the limit.
+        let wide = json!({"checkValue": "ж".repeat(200)});
+        assert!(super::parse_check_value(&wide).is_ok());
         let long = "x".repeat(201);
         let e = env
             .call_async(

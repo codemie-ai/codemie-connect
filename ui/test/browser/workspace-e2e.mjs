@@ -19,8 +19,6 @@ import { automationsV2Checks } from './automations-v2-checks.mjs';
 import { workflowEditorChecks } from './workflow-editor-checks.mjs';
 import { updateChecks } from './updates-checks.mjs';
 
-/** Most cards on Today, as native `MAX_WIDGETS` (`src-tauri/src/workspace/mod.rs`). */
-const MAX_WIDGETS = 16;
 const UI = fileURLToPath(new URL('../../', import.meta.url));
 const OUT = fileURLToPath(new URL('../../../output/playwright/workspace-e2e/', import.meta.url));
 const core = process.env.PLAYWRIGHT_CORE;
@@ -70,6 +68,8 @@ await mkdir(OUT, { recursive: true });
 // ---------------------------------------------------------------- mocked native bridge
 
 function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFail, draft: mailDraft, draftChat: chatDraft, jobFailed: jobTemplate, summary: summaryTemplate, storage, unavailable, location: locationInit, checks, automation: automationTemplates, plugins: pluginInit, frameBase, codemie = 'ready', folders: folderInit = {}, notesJob = null, glossaryText = '', analytics = null, twin, updates = null, updatesStatus = null, voiceLayers = null }) {
+  // Most cards on Today, as native `MAX_WIDGETS` (`src-tauri/src/workspace/mod.rs`).
+  const MAX_WIDGETS = 16;
   // Connect's window only: a plugin frame gets nothing of the native bridge.
   if (window.top !== window) return;
   // ---- CodeMie CLI, mocked by scenario: 'fresh' (nothing set up), 'ready', 'expired' (signed out).

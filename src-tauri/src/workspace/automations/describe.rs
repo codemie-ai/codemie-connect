@@ -1104,6 +1104,21 @@ mod tests {
         assert_eq!(out.iter().filter(|u| u.field == "checks").count(), 1);
     }
 
+    #[tokio::test]
+    async fn a_too_long_description_is_refused_with_its_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let core = core_with(fake.clone(), dir.path());
+        let long = "x".repeat(DESCRIPTION_MAX + 1);
+        let err = core
+            .automation_describe(&describe(json!({"description": long})))
+            .await
+            .unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("description"));
+        assert!(err.message.contains("4001"), "{}", err.message);
+        assert!(fake.calls().is_empty());
+    }
+
     /// Claude saw ids cleaned up; its answer still finds the real one.
     #[test]
     fn grounding_maps_a_cleaned_id_back() {
