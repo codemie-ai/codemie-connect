@@ -638,12 +638,19 @@ fn stat(root: &Path, rel: &str, o: &Value) -> Result<Value, HostError> {
     Ok(out)
 }
 
+/// The title of a window of the system that a plugin opens. Connect's own begin with “Connect:”, so
+/// no plugin's name gives one that does.
+pub(super) fn window_title(p: &Granted, prompt: &str) -> String {
+    let title = format!("{} — {prompt}", p.name.replace(':', ""));
+    title.chars().take(200).collect()
+}
+
 /// `system.pickFolder(prompt)`: the user's choice is granted to the plugin.
 pub async fn pick_folder(s: &Services, p: &Granted, args: &Value) -> Result<Value, HostError> {
     p.needs("folders", "read folders you pick")?;
     let prompt = at(args, 0).as_str().unwrap_or("Choose a folder");
-    let title: String = format!("{} — {prompt}", p.name).chars().take(200).collect();
-    match s.outside.picker.pick(title).await {
+    let _turn = s.codemie.window().map_err(|f| bad(f.message))?;
+    match s.outside.picker.pick(window_title(p, prompt)).await {
         Some(dir) => Ok(json!(grant(s, &p.id, &dir)?)),
         None => Ok(Value::Null),
     }

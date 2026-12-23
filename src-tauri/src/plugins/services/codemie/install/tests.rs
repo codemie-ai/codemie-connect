@@ -8,10 +8,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
+mod asks;
 mod ends;
 mod later;
 mod pages;
 mod spots;
+mod states;
 mod what;
 
 /// What the server has.
@@ -168,8 +170,22 @@ impl World {
             self.env.picker.next(&self.project);
             self.peeks(&token, json!({"folder": true})).await?;
         }
-        let choice = json!({"name": name, "agent": agent, "scope": scope});
-        self.says(&token, choice).await
+        let target = json!({"name": name, "agent": agent, "scope": scope});
+        self.takes(&token, target).await
+    }
+
+    /// Says yes to this target, with the folders the dialog shows for it.
+    async fn takes(&self, token: &str, target: Value) -> Result<Value, Fail> {
+        let named = match self.peeks(token, target.clone()).await {
+            Ok(named) => named,
+            Err(f) => {
+                let _ = self.says(token, Value::Null).await;
+                return Err(f);
+            }
+        };
+        let mut choice = target;
+        choice["folders"] = named["folders"].clone();
+        self.says(token, choice).await
     }
 
     async fn installed(&self) -> Vec<Value> {

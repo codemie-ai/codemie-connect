@@ -2,6 +2,7 @@
 //! (`onFileDrop`). A plugin gets a handle `{file, name, size}`, never the path: `file` is an opaque
 //! id of that plugin's alone, kept in memory for an hour (1,000 at most). `fs.copyIn` copies a
 //! handle's bytes into a folder the plugin was given, checked as `fs.write`.
+use super::fs::window_title;
 use super::{at, bad, io_failed, lock, text, Granted, Services};
 use crate::plugins::host::{ErrorCode, HostError};
 use serde_json::{json, Value};
@@ -116,7 +117,8 @@ pub async fn pick(s: &Services, p: &Granted, args: &Value) -> Result<Value, Host
     {
         return Err(bad("ext lists up to 20 extensions of letters and digits"));
     }
-    let title: String = format!("{} — {prompt}", p.name).chars().take(200).collect();
+    let _turn = s.codemie.window().map_err(|f| bad(f.message))?;
+    let title = window_title(p, prompt);
     let multiple = o["multiple"] == true;
     let mut picked = s.outside.picker.pick_files(title, multiple, exts).await;
     if !multiple {

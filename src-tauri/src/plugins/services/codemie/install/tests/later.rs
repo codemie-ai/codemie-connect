@@ -351,7 +351,7 @@ async fn an_assistants_skill_follows_its_name_and_description() {
     w.assistant("a-1", json!({}));
     let (token, _) = w.opened(json!({"assistant": "a-1"})).await;
     let choice = json!({"name": "tide-helper", "agent": "claude", "scope": "user"});
-    w.says(&token, choice).await.unwrap();
+    w.takes(&token, choice).await.unwrap();
     let check = async || {
         let list = call(&w.env, "skills.installed", json!({"check": true})).await;
         list.unwrap()[0]["state"].as_str().unwrap().to_string()
@@ -567,65 +567,6 @@ async fn what_python_leaves_behind_holds_nobody_back() {
     assert_eq!(facts["others"], json!(["scripts/__pycache__"]));
     w.says(&token, json!(true)).await.unwrap();
     assert_eq!(text_of(cache.join("mine.py")), "mine");
-}
-
-/// A folder Connect may not look into isn't gone.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_folder_that_is_shut_is_not_missing() {
-    use std::os::unix::fs::PermissionsExt;
-    for shut in [".claude", ".claude/skills", ".claude/skills/tides"] {
-        let w = world().await;
-        w.tides();
-        w.puts("s-1", "tides", "both", "project").await.unwrap();
-        let key = w.key().await;
-        let at = w.project.join(shut);
-        let set = |mode| std::fs::set_permissions(&at, PermissionsExt::from_mode(mode)).unwrap();
-        w.has("s-1", "tides", "New.\n", &[]);
-        set(0o000);
-        let state = w.state().await;
-        let mut said = Vec::new();
-        for op in ["skills.update", "skills.remove", "skills.reveal"] {
-            let f = w.asks(op, key.clone()).await.unwrap_err();
-            assert!(f.message.contains("may not look"), "{}", f.message);
-            said.push(f.code);
-        }
-        let taken = w.puts("s-1", "tides", "claude", "project").await;
-        set(0o755);
-        assert_eq!(state, "denied", "{shut}");
-        assert_eq!(said, ["permission"; 3], "{shut}");
-        let f = taken.unwrap_err();
-        assert_eq!(f.code, "bad");
-        assert!(f.message.contains("may not look"), "{}", f.message);
-        assert_eq!(w.state().await, "ok", "{shut}");
-        assert_eq!(w.installed().await.len(), 1);
-    }
-}
-
-/// A skill that isn't there for the account any more has no update.
-#[tokio::test]
-async fn an_update_that_is_gone_is_none() {
-    let w = world().await;
-    let check = async || {
-        let list = call(&w.env, "skills.installed", json!({"check": true})).await;
-        list.unwrap()[0]["state"].as_str().unwrap().to_string()
-    };
-    w.tides();
-    w.puts("s-1", "tides", "claude", "user").await.unwrap();
-    for hidden in [false, true] {
-        w.has("s-1", "tides", "New.\n", &[GUIDE, RUN]);
-        assert_eq!(check().await, "update");
-        let was = lock(&w.kept).skills.remove("s-1").unwrap();
-        lock(&w.kept).hidden = hidden;
-        assert_eq!(check().await, "ok", "{hidden}");
-        // When the server is only unwell, what is known stays.
-        lock(&w.kept).hidden = false;
-        lock(&w.kept).skills.insert("s-1".into(), was);
-        assert_eq!(check().await, "update");
-        w.down.store(true, Ordering::SeqCst);
-        assert_eq!(check().await, "update");
-        w.down.store(false, Ordering::SeqCst);
-    }
 }
 
 /// The skill was shown to one account, and another one said yes.

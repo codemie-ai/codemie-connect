@@ -538,7 +538,7 @@ pub async fn peek(s: &Arc<Services>, id: &str, token: &str, ask: Value) -> Resul
         _ => None,
     })?;
     if let Some(then) = skill {
-        let more = install::peek(s, &who, then, ask).await?;
+        let more = install::peek(s, then, ask).await?;
         // Answered or closed while the user looked for a folder.
         c.look(id, token, |_| ())?;
         return current(s, &who, Ok(Reply::Value(more)));

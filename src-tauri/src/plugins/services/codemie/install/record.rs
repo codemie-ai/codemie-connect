@@ -8,7 +8,7 @@
 use super::change::{Next, Own};
 use super::disk::{is_reserved, told};
 use super::package::{is_safe, Kind, Package, MAIN};
-use super::place::{denied, others, prints, words_of, Agent, Found, Scope, Spot};
+use super::place::{others, prints, words_of, Agent, Found, Scope, Spot};
 use super::*;
 use crate::plugins::services::hidden::skill_name;
 use crate::plugins::services::settings::write_private;
@@ -72,6 +72,8 @@ pub(super) struct Shelf {
     file: PathBuf,
     pub home: PathBuf,
     pub items: Vec<Record>,
+    /// The keys of those that were compared with their server since Connect started.
+    pub compared: HashSet<String>,
     /// Records that Connect didn't write like this.
     odd: Vec<Value>,
     #[cfg(test)]
@@ -127,6 +129,7 @@ impl Shelf {
             file,
             home,
             items,
+            compared: HashSet::new(),
             odd,
             #[cfg(test)]
             steps: None,
@@ -180,7 +183,8 @@ impl Shelf {
 
     /// `[Installed]` of the design.
     pub(super) fn listed(&self) -> Value {
-        let all = self.items.iter().map(|r| r.json(&self.home));
+        let is_known = |r: &Record| self.compared.contains(&r.key);
+        let all = self.items.iter().map(|r| r.json(&self.home, is_known(r)));
         Value::Array(all.collect())
     }
 
@@ -195,7 +199,7 @@ impl Shelf {
             let found = spot.found();
             match found {
                 Found::Other => return Err(spot.in_the_way()),
-                Found::Denied => return Err(Fail::new("bad", denied().message)),
+                Found::Denied => return Err(Fail::new("bad", spot.denied().message)),
                 _ => {}
             }
             let owner = self.items.iter().find(|r| {
@@ -265,9 +269,9 @@ impl Record {
     /// The same, or a failure when Connect may not look into one of them: that one isn't gone.
     pub(super) fn reach(&self, home: &Path) -> Result<Vec<PathBuf>, Fail> {
         let mut spots = self.spots(home).into_iter();
-        match spots.any(|spot| spot.found() == Found::Denied) {
-            true => Err(denied()),
-            false => Ok(self.there(home)),
+        match spots.find(|spot| spot.found() == Found::Denied) {
+            Some(spot) => Err(spot.denied()),
+            None => Ok(self.there(home)),
         }
     }
 
@@ -311,9 +315,10 @@ impl Record {
         stand
     }
 
-    fn state(&self, home: &Path) -> &'static str {
+    /// `is_known`: it was compared with its server, so that Connect can say that it is up to date.
+    fn state(&self, home: &Path, is_known: bool) -> &'static str {
         let Ok(there) = self.reach(home) else {
-            return "denied";
+            return "unreadable";
         };
         if there.is_empty() {
             return "missing";
@@ -323,13 +328,14 @@ impl Record {
         }
         let stand = self.stand(home, None);
         match stand.whole && stand.edited.is_empty() && stand.gone.is_empty() {
-            true => "ok",
+            true if is_known => "ok",
+            true => "unknown",
             false => "edited",
         }
     }
 
     /// `Installed` of the design.
-    fn json(&self, home: &Path) -> Value {
+    fn json(&self, home: &Path, is_known: bool) -> Value {
         let folder = self.project.as_deref().and_then(Path::file_name);
         json!({
             "key": self.key,
@@ -340,7 +346,7 @@ impl Record {
             "scope": self.scope,
             "folder": folder.map(|name| name.to_string_lossy()),
             "installed": self.installed,
-            "state": self.state(home),
+            "state": self.state(home, is_known),
         })
     }
 
@@ -375,7 +381,7 @@ impl Record {
 
     /// Its folders, as a dialog names them.
     pub(super) fn shown(&self, home: &Path) -> Vec<String> {
-        self.spots(home).iter().map(Spot::shown).collect()
+        super::shown(&self.spots(home))
     }
 
     /// The copy on the disk is the one on the server, whatever its date and its title.

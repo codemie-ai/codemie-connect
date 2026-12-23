@@ -3,8 +3,8 @@
 //! token (`answer`), or asks for more to show (`peek`). The plugin sees none of it.
 //!
 //! What a yes will do is kept here with its checked arguments (`Then`), so a token is worth
-//! exactly that. It works once, for the plugin that asked, for ten minutes. One dialog is open at
-//! a time, whichever plugin asked, and its place stays taken while an answer is carried out
+//! exactly that. It works once, for the plugin that asked, for ten minutes; whoever reads a skill in
+//! its dialog gets ten more with each look, for an hour in all. One dialog is open at a time, whichever plugin asked, and its place stays taken while an answer is carried out
 //! (`Place`), so that the next step of a dialog can't lose it to another call.
 use super::session::{Account, Attempt};
 use super::{chat, install, Codemie, Fail, Reply};
@@ -17,6 +17,8 @@ use tokio::time::Instant;
 
 /// How long a dialog may stay open.
 const LIFE: Duration = Duration::from_secs(10 * 60);
+/// How long it can stay open in all when somebody reads in it.
+const READING: Duration = Duration::from_secs(60 * 60);
 
 /// What an open dialog is about, and all that its yes needs.
 pub(super) enum Then {
@@ -52,6 +54,7 @@ pub(super) struct Ask {
     /// `None` while its answer is carried out.
     then: Option<Then>,
     until: Instant,
+    began: Instant,
 }
 
 /// The place of a dialog whose answer is carried out. The next dialog may take it (`ask`); else it
@@ -139,21 +142,24 @@ impl Codemie {
         Ok((then, place))
     }
 
-    /// Looks at an open dialog's business; its token stays good.
+    /// Looks at an open dialog's business; its token stays good, and that of a skill's longer: it
+    /// can be a long text.
     pub(super) fn look<T>(
         &self,
         plugin: &str,
         token: &str,
         see: impl FnOnce(&Then) -> T,
     ) -> Result<T, Fail> {
-        let open = lock(&self.asked);
+        let mut open = lock(&self.asked);
         if !is_open(open.as_ref(), plugin, token) {
             return Err(gone());
         }
-        open.as_ref()
-            .and_then(|a| a.then.as_ref())
-            .map(see)
-            .ok_or_else(gone)
+        let ask = open.as_mut().ok_or_else(gone)?;
+        let then = ask.then.as_ref().ok_or_else(gone)?;
+        if matches!(then, Then::Skill(_)) {
+            ask.until = (Instant::now() + LIFE).min(ask.began + READING);
+        }
+        Ok(see(then))
     }
 
     /// Closes the dialog this reply asks with, when nobody will show it.
@@ -201,12 +207,13 @@ fn opened(
     facts: Value,
     then: Then,
 ) -> Reply {
-    let token = fresh();
+    let (token, began) = (fresh(), Instant::now());
     *open = Some(Ask {
         token: token.clone(),
         plugin: plugin.into(),
         then: Some(then),
-        until: Instant::now() + LIFE,
+        until: began + LIFE,
+        began,
     });
     Reply::Confirm { token, kind, facts }
 }

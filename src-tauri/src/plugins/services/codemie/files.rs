@@ -14,6 +14,7 @@ use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::SemaphorePermit;
 use tokio::time::Instant;
 
 const FILES: &str = "files";
@@ -28,6 +29,8 @@ const MOST_SAVED: u64 = if cfg!(test) { 1 } else { 1024 } * 1024 * 1024;
 const PIECE: usize = 64 * 1024;
 /// Uploads and downloads at once; they don't take the places of other calls.
 const PLACES: usize = 3;
+/// So many windows of the system plugins can have open.
+const WINDOWS: u32 = 64;
 /// The longest name of a file on the server, in bytes: a disk takes 255.
 const LONGEST_NAME: usize = 254;
 /// The longest way up or down.
@@ -40,7 +43,8 @@ const NEXT: Duration = Duration::from_secs(60);
 /// What goes on with files just now.
 pub(super) struct Desk {
     moving: Semaphore,
-    /// One dialog of the system at a time.
+    /// Windows of the system for files and folders. One of Connect's takes all places, and one of a
+    /// plugin's own a single one: so they are never open side by side.
     dialog: Semaphore,
 }
 
@@ -48,7 +52,7 @@ impl Default for Desk {
     fn default() -> Desk {
         Desk {
             moving: Semaphore::new(PLACES),
-            dialog: Semaphore::new(1),
+            dialog: Semaphore::new(WINDOWS as usize),
         }
     }
 }
@@ -88,7 +92,9 @@ pub(super) async fn run(
             let NoArgs {} = arguments(op, args)?;
             // Said before the user looks for a file.
             let owner = Owner::now(s, who)?;
-            let title = format!("{} — Choose files for CodeMie", who.p.name);
+            c.may_ask()?;
+            let name = disk::told(&who.p.name);
+            let title = format!("Connect: Choose files that “{name}” sends to CodeMie");
             let picker = &s.outside.picker;
             let picked = asking(c, picker.pick_files(title, true, Vec::new())).await?;
             if picked.is_empty() {
@@ -150,15 +156,30 @@ pub(super) async fn run(
     }
 }
 
-/// The answer of a dialog of the system. While one is open there is no other.
+/// The answer of a dialog of the system. While one is open, a plugin's too, there is no other.
 pub(super) async fn asking<T>(c: &Codemie, dialog: impl Future<Output = T>) -> Result<T, Fail> {
-    let _only = c.desk.dialog.try_acquire().map_err(|_| {
-        Fail::new(
-            "busy",
-            "Another window of your computer waits for you to choose a file or folder",
-        )
-    })?;
+    let _only = c
+        .desk
+        .dialog
+        .try_acquire_many(WINDOWS)
+        .map_err(|_| busy())?;
     Ok(dialog.await)
+}
+
+fn busy() -> Fail {
+    Fail::new(
+        "busy",
+        "Another window of your computer waits for you to choose a file or folder",
+    )
+}
+
+impl Codemie {
+    /// The turn of a window of the system that a plugin opens for itself. None while Connect asks
+    /// something about CodeMie: the user would take it for a part of that question.
+    pub fn window(&self) -> Result<SemaphorePermit<'_>, Fail> {
+        self.may_ask()?;
+        self.desk.dialog.try_acquire().map_err(|_| busy())
+    }
 }
 
 // ------------------------------------------------------------------ to CodeMie
@@ -582,7 +603,11 @@ async fn save(
     under: u64,
 ) -> Result<Value, Fail> {
     let c = &s.codemie;
-    let title = format!("{} — Save from CodeMie", who.p.name);
+    c.may_ask()?;
+    let title = format!(
+        "Connect: Save from CodeMie for “{}”",
+        disk::told(&who.p.name)
+    );
     let to = asking(c, s.outside.picker.save_as(title, name)).await?;
     let to = to.ok_or_else(|| Fail::of("cancelled"))?;
     let saved = to.file_name().ok_or_else(unsaved)?;

@@ -8,6 +8,7 @@
 //!
 //! - `package`: what may be installed, and the skill that asks an assistant.
 //! - `loads`: what an agent does with a skill's text before it follows it.
+//! - `takes`: what its name takes the place of.
 //! - `place`: where it goes, and what stands there.
 //! - `change`: how a folder gets there, changes and goes.
 //! - `record`: what is installed.
@@ -22,7 +23,7 @@ use place::{Agent, Scope, Spot};
 use record::{Record, Shelf, Stand};
 use serde::Serialize;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -31,6 +32,7 @@ mod loads;
 mod package;
 mod place;
 mod record;
+mod takes;
 
 /// Files of one skill that are asked for at once.
 const AT_ONCE: usize = 4;
@@ -47,6 +49,8 @@ pub(super) struct Turns {
     checking: tokio::sync::Mutex<()>,
     /// Held while the list and the folders on it are looked at or changed.
     disk: Mutex<()>,
+    /// The keys of those that were compared with their server since Connect started.
+    compared: Mutex<HashSet<String>>,
     #[cfg(test)]
     steps: Mutex<record::Steps>,
 }
@@ -107,6 +111,16 @@ struct Target {
     scope: Scope,
 }
 
+/// The same as a yes, with the folders the dialog showed for it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choice {
+    name: String,
+    agent: Agent,
+    scope: Scope,
+    folders: Vec<String>,
+}
+
 /// What a dialog asks to be shown.
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -145,7 +159,10 @@ async fn with<T: Send + 'static>(
         #[cfg(test)]
         shelf.steps.clone_from(&lock(&c.install.steps));
         shelf.settle();
-        work(&mut shelf)
+        shelf.compared.clone_from(&lock(&c.install.compared));
+        let done = work(&mut shelf);
+        *lock(&c.install.compared) = shelf.compared;
+        done
     };
     api::aside(done).await?
 }
@@ -310,6 +327,7 @@ async fn update(s: &Arc<Services>, who: &Caller, Key { key }: Key) -> Result<Rep
             if shelf.items[at].files == new {
                 shelf.items[at].renew(&package);
                 shelf.save()?;
+                shelf.compared.insert(record.key);
             }
             Ok(shelf.listed())
         };
@@ -359,17 +377,12 @@ async fn printed(
 }
 
 /// More for an open dialog to show.
-pub(super) async fn peek(
-    s: &Arc<Services>,
-    who: &Caller,
-    then: Then,
-    ask: Value,
-) -> Result<Value, Fail> {
+pub(super) async fn peek(s: &Arc<Services>, then: Then, ask: Value) -> Result<Value, Fail> {
     let look: Look = arguments("this dialog", ask)?;
     let none = || Fail::new("not_found", "This skill has no such file");
     match (then, look) {
         (Then::Install { project, .. }, Look::Folder(OfFolder { folder: true })) => {
-            choose(s, who, &project).await
+            choose(s, &project).await
         }
         (Then::Install { package, .. }, Look::File(OfFile { file, from })) => {
             let from = from.unwrap_or_default();
@@ -389,8 +402,8 @@ pub(super) async fn peek(
             let named = move |shelf: &mut Shelf| {
                 let spots = target.spots(project.as_deref(), &shelf.home)?;
                 shelf.vacant(&spots, (package.kind, &package.id, &origin))?;
-                let folders: Vec<String> = spots.iter().map(Spot::shown).collect();
-                Ok(json!({ "folders": folders }))
+                let takes = takes::takes(shelf, &target, project.as_deref());
+                Ok(json!({"folders": shown(&spots), "takes": takes}))
             };
             with(s, named).await
         }
@@ -434,12 +447,8 @@ pub(super) async fn peek(
 
 /// `peek {folder: true}`: the project, from the system's own dialog. Closing that keeps the one
 /// that was chosen before.
-async fn choose(
-    s: &Arc<Services>,
-    who: &Caller,
-    project: &Mutex<Option<PathBuf>>,
-) -> Result<Value, Fail> {
-    let title = format!("{} — Choose the project's folder", who.p.name);
+async fn choose(s: &Arc<Services>, project: &Mutex<Option<PathBuf>>) -> Result<Value, Fail> {
+    let title = "Connect: Choose the project's folder for the skill".to_string();
     let picked = files::asking(&s.codemie, s.outside.picker.pick(title)).await?;
     if let Some(picked) = picked {
         let home = s.codemie.wire.home.clone();
@@ -480,6 +489,11 @@ impl Target {
     }
 }
 
+/// These folders, as a dialog names them.
+fn shown(spots: &[Spot]) -> Vec<String> {
+    spots.iter().map(Spot::shown).collect()
+}
+
 /// The user's choice in one of these dialogs.
 pub(super) async fn answer(
     s: &Arc<Services>,
@@ -498,10 +512,10 @@ pub(super) async fn answer(
             origin,
             project,
         } => {
-            let target: Target = arguments("this dialog", choice)?;
+            let choice: Choice = arguments("this dialog", choice)?;
             s.codemie.still_under(under)?;
             let project = lock(&project).clone();
-            let put = move |shelf: &mut Shelf| put(shelf, &package, &origin, target, project);
+            let put = move |shelf: &mut Shelf| put(shelf, &package, &origin, choice, project);
             with(s, put).await.map(Reply::Value)
         }
         Then::Update {
@@ -543,10 +557,21 @@ fn put(
     shelf: &mut Shelf,
     package: &Package,
     origin: &str,
-    target: Target,
+    choice: Choice,
     project: Option<PathBuf>,
 ) -> Result<Value, Fail> {
+    let target = Target {
+        name: choice.name,
+        agent: choice.agent,
+        scope: choice.scope,
+    };
     let spots = target.spots(project.as_deref(), &shelf.home)?;
+    if shown(&spots) != choice.folders {
+        return Err(Fail::new(
+            "bad",
+            "The skill would go to other folders by now than the ones that were shown. Nothing was changed. Start again",
+        ));
+    }
     shelf.vacant(&spots, (package.kind, &package.id, origin))?;
     shelf.items.push(Record {
         key: uuid::Uuid::new_v4().simple().to_string(),
@@ -564,7 +589,10 @@ fn put(
         newer: false,
         files: BTreeMap::new(),
     });
+    let key = shelf.items.last().map(|r| r.key.clone());
     written(shelf, shelf.items.len() - 1, package)?;
+    // It came from there just now.
+    shelf.compared.extend(key);
     Ok(shelf.listed())
 }
 
@@ -586,6 +614,7 @@ fn renew(
     }
     shelf.items[at].next = Some(next);
     written(shelf, at, package)?;
+    shelf.compared.insert(shown.key.clone());
     Ok(shelf.listed())
 }
 
@@ -640,6 +669,8 @@ struct Verdict {
     files: BTreeMap<String, String>,
     seen: Option<String>,
     newer: bool,
+    /// `false`: there is nothing to compare it with.
+    compared: bool,
 }
 
 /// `skills.installed {check: true}`: notes which of them are another now on the server they came
@@ -667,7 +698,7 @@ async fn compare(s: &Arc<Services>) {
         }
         let (key, files) = (record.key.clone(), record.files.clone());
         match judge(c, record, under).await {
-            Ok(verdict) => lock(&verdicts).extend(verdict),
+            Ok(verdict) => lock(&verdicts).push(verdict),
             // Nobody can have an update of a skill that this account doesn't see any more. Without
             // the date it is compared again when it comes back.
             Err(f) if ["not_found", "permission"].contains(&f.code) => {
@@ -676,6 +707,7 @@ async fn compare(s: &Arc<Services>) {
                     files,
                     seen: None,
                     newer: false,
+                    compared: false,
                 })
             }
             // The others would fare no better.
@@ -698,6 +730,10 @@ async fn compare(s: &Arc<Services>) {
             let same = |r: &&mut Record| r.key == v.key && r.files == v.files;
             if let Some(record) = shelf.items.iter_mut().find(same) {
                 (record.seen, record.newer) = (v.seen, v.newer);
+                match v.compared {
+                    true => shelf.compared.insert(v.key),
+                    false => shelf.compared.remove(&v.key),
+                };
             }
         }
         shelf.save()
@@ -705,14 +741,22 @@ async fn compare(s: &Arc<Services>) {
     let _ = with(s, noted).await;
 }
 
-/// Compares one with the server, by one request at a time. `None`: it says what it said last.
-async fn judge(c: &Codemie, record: Record, under: u64) -> Result<Option<Verdict>, Fail> {
+/// Compares one with the server, by one request at a time.
+async fn judge(c: &Codemie, record: Record, under: u64) -> Result<Verdict, Fail> {
     let id = record.id.as_str();
     let package = match record.kind {
         Kind::Skill => {
             let body = skills_read::fetch(c, id).await?;
             if body.updated.is_some() && body.updated == record.seen {
-                return Ok(None);
+                c.still_under(under)?;
+                // The copy that was compared last.
+                return Ok(Verdict {
+                    key: record.key,
+                    files: record.files,
+                    seen: record.seen,
+                    newer: record.newer,
+                    compared: true,
+                });
             }
             Package::of_skill(c, body, 1).await?
         }
@@ -729,12 +773,13 @@ async fn judge(c: &Codemie, record: Record, under: u64) -> Result<Option<Verdict
     package.check()?;
     let (package, new) = printed(package, &record.name).await?;
     let newer = new != record.files;
-    Ok(Some(Verdict {
+    Ok(Verdict {
         key: record.key,
         files: record.files,
         seen: package.updated,
         newer,
-    }))
+        compared: true,
+    })
 }
 
 #[cfg(test)]

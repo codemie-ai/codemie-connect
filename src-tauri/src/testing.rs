@@ -112,6 +112,10 @@ pub struct Picked(
     pub Mutex<Option<PathBuf>>,
     /// The names Connect offered for saved files.
     pub Mutex<Vec<String>>,
+    /// The titles of all of them.
+    pub Mutex<Vec<String>>,
+    /// The next folder picker stays open until this is told.
+    pub Mutex<Option<Arc<tokio::sync::Notify>>>,
 );
 
 impl Picked {
@@ -134,20 +138,40 @@ impl Picked {
     pub fn offered(&self) -> Vec<String> {
         self.4.lock().unwrap().clone()
     }
+
+    /// The titles of all that were opened, in order.
+    pub fn titles(&self) -> Vec<String> {
+        self.5.lock().unwrap().clone()
+    }
+
+    /// Keeps the next folder picker open until it is told to go.
+    pub fn hold(&self) -> Arc<tokio::sync::Notify> {
+        let go = Arc::new(tokio::sync::Notify::new());
+        *self.6.lock().unwrap() = Some(go.clone());
+        go
+    }
 }
 
 impl FolderPicker for Picked {
-    fn pick(&self, _title: String) -> BoxFuture<'static, Option<PathBuf>> {
+    fn pick(&self, title: String) -> BoxFuture<'static, Option<PathBuf>> {
+        self.5.lock().unwrap().push(title);
         let picked = self.0.lock().unwrap().take();
-        Box::pin(async move { picked })
+        let held = self.6.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(go) = held {
+                go.notified().await;
+            }
+            picked
+        })
     }
 
     fn pick_files(
         &self,
-        _title: String,
+        title: String,
         _multiple: bool,
         _exts: Vec<String>,
     ) -> BoxFuture<'static, Vec<PathBuf>> {
+        self.5.lock().unwrap().push(title);
         let picked = std::mem::take(&mut *self.1.lock().unwrap());
         Box::pin(async move { picked })
     }
@@ -157,7 +181,8 @@ impl FolderPicker for Picked {
         Box::pin(async move { typed })
     }
 
-    fn save_as(&self, _title: String, name: String) -> BoxFuture<'static, Option<PathBuf>> {
+    fn save_as(&self, title: String, name: String) -> BoxFuture<'static, Option<PathBuf>> {
+        self.5.lock().unwrap().push(title);
         let to = self.3.lock().unwrap().take();
         let to = to.map(|to| if to.is_dir() { to.join(&name) } else { to });
         self.4.lock().unwrap().push(name);

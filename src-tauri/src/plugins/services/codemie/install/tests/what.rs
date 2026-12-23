@@ -342,7 +342,8 @@ async fn the_name_is_checked_too() {
         let ask = json!({"name": bad, "agent": "claude", "scope": "user"});
         assert_eq!(w.peeks(&token, ask).await.unwrap_err().code, "bad", "{bad}");
     }
-    let choice = json!({"name": "../../x", "agent": "claude", "scope": "user"});
+    let folders = json!(["~/.claude/skills/../../x"]);
+    let choice = json!({"name": "../../x", "agent": "claude", "scope": "user", "folders": folders});
     assert_eq!(w.says(&token, choice).await.unwrap_err().code, "bad");
     assert!(tree(&w.home).is_empty());
     // A name that can't be a folder's is turned into one, or the user has to say one.
@@ -535,7 +536,7 @@ async fn what_was_shown_is_what_is_written() {
         assert_eq!(look(bad).await.unwrap_err().code, "not_found", "{bad}");
     }
     let choice = json!({"name": "tides", "agent": "claude", "scope": "user"});
-    let list = w.says(&token, choice).await.unwrap();
+    let list = w.takes(&token, choice).await.unwrap();
     assert_eq!(w.server.seen().len(), asked);
     let folder = w.claude("tides");
     assert_eq!(
@@ -585,7 +586,7 @@ async fn an_assistant_becomes_a_skill_that_asks_it() {
     assert_eq!(facts["files"].as_array().unwrap().len(), 1);
     assert_eq!(facts["asks"], false);
     let choice = json!({"name": "tide-helper", "agent": "both", "scope": "user"});
-    let list = w.says(&token, choice).await.unwrap();
+    let list = w.takes(&token, choice).await.unwrap();
     assert_eq!(list[0]["kind"], "assistant");
     let file = w.claude("tide-helper").join("SKILL.md");
     assert_eq!(
@@ -732,7 +733,8 @@ async fn one_install_at_a_time_and_none_without_a_yes() {
     }
     assert_eq!(w.server.seen().len(), before);
     // Another plugin can't answer it, or look into it.
-    let choice = json!({"name": "tides", "agent": "claude", "scope": "user"});
+    let folders = json!(["~/.claude/skills/tides"]);
+    let choice = json!({"name": "tides", "agent": "claude", "scope": "user", "folders": folders});
     let s = &w.env.services;
     let e = answer(s, "other", &token, choice.clone()).await;
     assert_eq!(e.unwrap_err().code, "not_found");
@@ -741,10 +743,10 @@ async fn one_install_at_a_time_and_none_without_a_yes() {
     for no in [
         json!(true),
         json!({"name": "tides"}),
-        json!({"name": "tides", "agent": "cursor", "scope": "user"}),
-        json!({"name": "tides", "agent": "claude", "scope": "user", "folder": "/tmp"}),
+        json!({"name": "tides", "agent": "cursor", "scope": "user", "folders": folders}),
+        json!({"name": "tides", "agent": "claude", "scope": "user", "folders": folders, "folder": "/tmp"}),
         // Without a project from the system's own dialog.
-        json!({"name": "tides", "agent": "claude", "scope": "project"}),
+        json!({"name": "tides", "agent": "claude", "scope": "project", "folders": folders}),
         Value::Null,
     ] {
         let (token, _) = match no.is_boolean() {

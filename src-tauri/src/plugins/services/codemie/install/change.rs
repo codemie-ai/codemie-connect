@@ -15,7 +15,6 @@ use super::*;
 use crate::plugins::services::hidden::skill_md_problem;
 use crate::plugins::tree::open_plain;
 use std::cell::OnceCell;
-use std::collections::HashSet;
 use std::fs;
 use std::io::{self, ErrorKind};
 
@@ -349,7 +348,7 @@ fn bring(
         Found::Folder if old.is_empty() => return Err(taken()),
         Found::Folder => {}
         Found::Nothing => return Ok(()),
-        Found::Denied => return Err(place::denied()),
+        Found::Denied => return Err(spot.denied()),
         Found::Other => return Err(spot.in_the_way()),
     }
     let own = Own::of(&folder, old, new);
@@ -466,7 +465,7 @@ fn leave(spot: &Spot, id: &str, over: bool) -> Result<(), Fail> {
             fs::rename(spot.folder(), aside).map_err(|e| unwritten(&e))
         }
         Found::Folder => Err(taken()),
-        Found::Denied => Err(place::denied()),
+        Found::Denied => Err(spot.denied()),
         Found::Other => Err(spot.in_the_way()),
     }
 }

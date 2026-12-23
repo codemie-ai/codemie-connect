@@ -55,11 +55,15 @@ async fn where_a_skill_goes() {
         });
         let shown: Vec<String> = shown.collect();
         #[cfg(unix)]
-        assert_eq!(named, json!({ "folders": shown }), "{agent} {scope}");
+        assert_eq!(
+            named,
+            json!({"folders": shown, "takes": null}),
+            "{agent} {scope}"
+        );
         let _ = (named, shown);
         assert!(tree(&w.home).is_empty() && tree(&w.project).is_empty());
 
-        let list = w.says(&token, ask).await.unwrap();
+        let list = w.takes(&token, ask).await.unwrap();
         assert_eq!(list[0]["agent"], agent);
         assert_eq!(list[0]["scope"], scope);
         let folder = match scope {
@@ -121,26 +125,33 @@ async fn a_folder_that_is_there_is_never_replaced() {
     w.tides();
     let own = w.claude("tides").join("SKILL.md");
     write(&own, "the user's");
-    let ask = json!({"name": "tides", "agent": "both", "scope": "user"});
+    let mut ask = json!({"name": "tides", "agent": "both", "scope": "user"});
     let (token, _) = w.opened(json!({"id": "s-1"})).await;
     let f = w.peeks(&token, ask.clone()).await.unwrap_err();
     assert_eq!(f.code, "bad");
     assert!(f.message.contains("Choose another name"), "{}", f.message);
     let other = json!({"name": "tides-2", "agent": "both", "scope": "user"});
     assert!(w.peeks(&token, other).await.is_ok());
-    assert_eq!(w.says(&token, ask).await.unwrap_err().code, "bad");
+    ask["folders"] = json!(["~/.claude/skills/tides", "~/.copilot/skills/tides"]);
+    let f = w.says(&token, ask).await.unwrap_err();
+    assert_eq!(f.code, "bad");
+    assert!(f.message.contains("Choose another name"), "{}", f.message);
     // An empty folder is somebody's too, and a file; and one that comes while the dialog is open.
     std::fs::create_dir_all(w.claude("empty")).unwrap();
     write(w.claude("file"), "x");
     for name in ["empty", "file", "late"] {
         let (token, _) = w.opened(json!({"id": "s-1"})).await;
-        let ask = json!({"name": name, "agent": "claude", "scope": "user"});
+        let mut ask = json!({"name": name, "agent": "claude", "scope": "user"});
         let free = w.peeks(&token, ask.clone()).await.is_ok();
         assert_eq!(free, name == "late");
         if free {
             write(w.claude("late/mine.md"), "mine");
         }
-        assert_eq!(w.says(&token, ask).await.unwrap_err().code, "bad", "{name}");
+        let folder = format!("~/.claude/skills/{name}");
+        ask["folders"] = json!([folder]);
+        let f = w.says(&token, ask).await.unwrap_err();
+        assert_eq!(f.code, "bad", "{name}");
+        assert!(f.message.contains(&folder), "{}", f.message);
     }
     assert_eq!(
         tree(&w.home.join(".claude")),
@@ -186,10 +197,13 @@ async fn links_in_a_project_are_refused() {
         let (token, _) = w.opened(json!({"id": "s-1"})).await;
         w.env.picker.next(&w.project);
         w.peeks(&token, json!({"folder": true})).await.unwrap();
-        let ask = json!({"name": "tides", "agent": agent, "scope": "project"});
-        assert!(w.peeks(&token, ask.clone()).await.is_ok());
+        let mut ask = json!({"name": "tides", "agent": agent, "scope": "project"});
+        let named = w.peeks(&token, ask.clone()).await.unwrap();
+        ask["folders"] = named["folders"].clone();
         link(&away, &w.project.join(at));
-        assert_eq!(w.says(&token, ask).await.unwrap_err().code, "bad", "{at}");
+        let f = w.says(&token, ask).await.unwrap_err();
+        assert_eq!(f.code, "bad", "{at}");
+        assert!(f.message.contains("in the way"), "{}", f.message);
         assert!(tree(&away).is_empty(), "{at}");
     }
     // The user's own `~/.claude` may be a link: that is how some keep their settings.
@@ -393,6 +407,6 @@ async fn a_project_comes_from_the_systems_dialog() {
         assert_eq!(w.peeks(&token, odd).await.unwrap_err().code, "bad");
     }
     let choice = json!({"name": "tides", "agent": "copilot", "scope": "project"});
-    w.says(&token, choice).await.unwrap();
+    w.takes(&token, choice).await.unwrap();
     assert_eq!(tree(&w.project.join(".github/skills/tides")).len(), 3);
 }

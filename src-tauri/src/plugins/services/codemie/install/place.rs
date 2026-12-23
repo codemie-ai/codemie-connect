@@ -61,14 +61,6 @@ pub(super) enum Beside {
     Old,
 }
 
-/// What Connect says when it may not look into a skill's folder.
-pub(super) fn denied() -> Fail {
-    Fail::new(
-        "permission",
-        "Connect may not look into the folder of this skill. Allow it in the privacy settings of your computer, then try again",
-    )
-}
-
 impl Spot {
     /// The places for a skill `name`; `base` is the project's folder, or the user's home. Two that
     /// somebody made one with a link count once, and by the way that has no link.
@@ -174,6 +166,17 @@ impl Spot {
             format!(
                 "“{}” is in the way: it isn't a folder but a link or a file. Connect puts skills into real folders only",
                 told(&what)
+            ),
+        )
+    }
+
+    /// What Connect says when it may not look into it.
+    pub(super) fn denied(&self) -> Fail {
+        Fail::new(
+            "permission",
+            format!(
+                "Connect may not look into “{}”. Allow it in the privacy settings of your computer, then try again",
+                told(&self.shown())
             ),
         )
     }
