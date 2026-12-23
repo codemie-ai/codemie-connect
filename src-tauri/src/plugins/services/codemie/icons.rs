@@ -5,13 +5,12 @@
 //! server, asked for by its token under the signed-in address, or it lies somewhere on the web, where
 //! the assistant's author wrote it to be (`outside`).
 //!
-//! What came is known by its first bytes, and never decoded here. One of them can be an SVG, which
-//! is a document: it can hold scripts, styles and the addresses of more. In an `<img>` it is safe,
-//! since a browser runs no script there and loads nothing. So the plugin may set what it gets as the
-//! `src` of an `<img>`, and must not put it into its page as markup, nor into an `<object>`,
-//! `<embed>`, `<iframe>` or page of its own. The policy of its frame (`plugins/protocol.rs`) stops
-//! most of what would happen there; this rule is what keeps it from mattering. A small file can also
-//! be a huge picture: the plugin draws it small once and keeps that.
+//! What came is known by its first bytes and never decoded here. Whoever draws it has to, so it must
+//! not be more than its size lets one think (`size`). An SVG is no icon: a kilobyte of it can hold a
+//! picture that takes a browser hours to draw.
+//!
+//! Which icon a plugin asks for, and when, can tell something to an author who works with it. So a
+//! plugin asks only while it is on screen, and an author's address that fails is asked twice at most.
 //!
 //! No failure is told: the plugin draws letters instead.
 use super::*;
@@ -24,6 +23,7 @@ use tokio::time::Instant;
 use url::Url;
 
 pub mod outside;
+mod size;
 
 /// Stands in front of a file's token in the server's addresses.
 const MARKER: &str = "/v1/files/";
@@ -35,7 +35,7 @@ const TIME: Duration = Duration::from_secs(10);
 /// How much of them is kept, and how long it counts that there was none.
 const KEPT: usize = if cfg!(test) { 3 } else { 32 } * 1024 * 1024;
 const NONE: Duration = Duration::from_secs(5 * 60);
-/// Assistants whose place is known.
+/// Assistants whose place is known, and places of which it is known what came.
 const KNOWN: usize = 2000;
 
 /// What fetches icons, for all accounts.
@@ -94,6 +94,23 @@ struct Came {
 /// Empty while somebody asks: others who want the same wait for that.
 type Cell = Arc<OnceCell<Came>>;
 
+/// What is known of a place that was asked.
+struct Kept {
+    place: Place,
+    cell: Cell,
+    /// Nothing came the first time.
+    again: bool,
+}
+
+impl Kept {
+    /// Whether nothing came, and that is long enough ago to ask once more.
+    fn is_due(&self) -> bool {
+        let is_over = self.again && matches!(self.place, Place::Outside(_));
+        let failed = self.cell.get().filter(|came| came.picture.is_none());
+        !is_over && failed.is_some_and(|came| came.at.elapsed() >= NONE)
+    }
+}
+
 /// The icons of one account.
 #[derive(Default)]
 pub(super) struct Icons {
@@ -101,7 +118,7 @@ pub(super) struct Icons {
     places: HashMap<String, (u64, Place)>,
     readings: u64,
     /// The one that was wanted last stands at the end.
-    kept: VecDeque<(Place, Cell)>,
+    kept: VecDeque<Kept>,
 }
 
 impl Icons {
@@ -119,16 +136,19 @@ impl Icons {
 
     /// The cell for what is at `place`.
     fn cell(&mut self, place: &Place) -> Cell {
-        let is_old = |cell: &Cell| {
-            let came = cell.get();
-            came.is_some_and(|came| came.picture.is_none() && came.at.elapsed() >= NONE)
-        };
-        self.kept.retain(|(_, cell)| !is_old(cell));
-        let at = self.kept.iter().position(|(p, _)| p == place);
+        let at = self.kept.iter().position(|one| one.place == *place);
         let found = at.and_then(|at| self.kept.remove(at));
-        let found = found.unwrap_or_else(|| (place.clone(), Cell::default()));
-        let cell = found.1.clone();
-        self.kept.push_back(found);
+        let mut one = found.unwrap_or_else(|| Kept {
+            place: place.clone(),
+            cell: Cell::default(),
+            again: false,
+        });
+        if one.is_due() {
+            one.cell = Cell::default();
+            one.again = true;
+        }
+        let cell = one.cell.clone();
+        self.kept.push_back(one);
         cell
     }
 
@@ -138,14 +158,16 @@ impl Icons {
             let picture = cell.get().and_then(|came| came.picture.as_ref());
             picture.map_or(0, |picture| picture.bytes.len())
         };
-        let all: usize = self.kept.iter().map(|(_, cell)| size(cell)).sum();
+        let all: usize = self.kept.iter().map(|one| size(&one.cell)).sum();
         let mut over = all.saturating_sub(KEPT);
-        self.kept.retain(|(_, cell)| {
-            let size = size(cell);
+        self.kept.retain(|one| {
+            let size = size(&one.cell);
             let goes = over > 0 && size > 0;
             over -= if goes { size.min(over) } else { 0 };
             !goes
         });
+        let more = self.kept.len().saturating_sub(KNOWN);
+        self.kept.drain(..more);
     }
 }
 
@@ -247,53 +269,13 @@ async fn fetched(c: &Codemie, under: u64, own: &str, place: &Place) -> Option<Pi
     let picture = bytes
         .unwrap_or_else(|_| Err(Fail::of("slow")))
         .and_then(|bytes| {
-            let kind = files::drawn(&bytes).or_else(|| is_svg(&bytes).then_some("image/svg+xml"));
+            let kind = files::drawn(&bytes).filter(|kind| size::is_fair(kind, &bytes));
             let kind = kind.ok_or_else(|| Fail::of("bad"))?;
             Ok(Picture { kind, bytes })
         });
     picture
         .inspect_err(|f| log::info!("[codemie] an assistant's icon didn't come: {}", f.code))
         .ok()
-}
-
-/// Whether this is an SVG as pictures are written: text in UTF-8 that begins with its element. In
-/// front of that there may be an XML declaration, comments and a document type, and nowhere an
-/// entity: a few of those can unfold into a picture without end.
-fn is_svg(bytes: &[u8]) -> bool {
-    const ENTITY: &[u8] = b"<!ENTITY";
-    let is_entity = |part: &[u8]| part.eq_ignore_ascii_case(ENTITY);
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    if bytes.windows(ENTITY.len()).any(is_entity) {
-        return false;
-    }
-    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if let Some((declared, after)) = rest.strip_prefix("<?xml ").and_then(|r| r.split_once("?>")) {
-        // Read in another encoding, the rest could be another text than the one looked at here.
-        let declared = declared.to_ascii_lowercase();
-        if declared.contains("encoding") && !declared.contains("utf-8") {
-            return false;
-        }
-        rest = after;
-    }
-    loop {
-        rest = rest.trim_ascii_start();
-        let after = if let Some(comment) = rest.strip_prefix("<!--") {
-            comment.split_once("-->")
-        } else if let Some(doctype) = rest.strip_prefix("<!DOCTYPE svg") {
-            // Declarations of its own would stand in brackets.
-            let whole = doctype.split_once('>');
-            whole.filter(|(doctype, _)| !doctype.contains('['))
-        } else {
-            let after = rest.strip_prefix("<svg");
-            return after.is_some_and(|r| r.starts_with([' ', '\t', '\r', '\n', '/', '>']));
-        };
-        let Some((_, after)) = after else {
-            return false;
-        };
-        rest = after;
-    }
 }
 
 #[cfg(test)]

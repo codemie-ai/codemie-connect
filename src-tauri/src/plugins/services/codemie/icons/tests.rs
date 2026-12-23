@@ -5,7 +5,8 @@ use super::*;
 use crate::plugins::services::testing::Env;
 use tokio::sync::Notify;
 
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n rest";
+/// 96 by 96, as far as its head says.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0`\0\0\0`rest";
 const SITE: &str = "icons.example.net";
 
 fn data(kind: &str, bytes: &[u8]) -> Value {
@@ -115,24 +116,20 @@ async fn a_token_leads_to_no_other_address() {
 
 #[tokio::test]
 async fn another_site_learns_nothing_of_who_asks() {
-    let at = "https://icons.example.net/set/compass.svg?size=2#mira";
+    let at = "https://icons.example.net/set/compass.png?size=2#mira";
     let names: [(&str, &[&str]); 1] = [(SITE, &["93.184.216.34"])];
-    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
-    let (got, asked, _) = elsewhere(at, &names, move |_| Answer::raw(200, svg)).await;
-    assert_eq!(got, data("image/svg+xml", svg));
+    let (got, asked, _) = elsewhere(at, &names, |_| Answer::raw(200, PNG)).await;
+    assert_eq!(got, data("image/png", PNG));
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].method, "GET");
-    assert_eq!(asked[0].target, "/set/compass.svg?size=2");
+    assert_eq!(asked[0].target, "/set/compass.png?size=2");
     let mut headers = asked[0].headers.clone();
     headers.sort();
     let headers: Vec<_> = headers.iter().map(|(k, v)| (&k[..], &v[..])).collect();
     assert_eq!(
         headers,
         [
-            (
-                "accept",
-                "image/png, image/jpeg, image/webp, image/gif, image/svg+xml"
-            ),
+            ("accept", "image/png, image/jpeg, image/webp, image/gif"),
             ("host", SITE),
             ("user-agent", "CodeMie-Connect"),
         ]
@@ -235,58 +232,19 @@ async fn a_redirect_is_an_address_like_the_first() {
     }
 }
 
-#[test]
-fn an_svg_is_known_by_how_it_begins() {
-    for good in [
-        "<svg/>",
-        "<svg>",
-        "\u{feff}<svg xmlns='http://www.w3.org/2000/svg'></svg>",
-        "\n <svg\n width='1'/>",
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n<!-- Compass > --><svg/>",
-        "<?xml version='1.0'?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg/>",
-    ] {
-        assert!(is_svg(good.as_bytes()), "{good}");
-    }
-    for bad in [
-        "",
-        "svg",
-        "<svgx/>",
-        "<svg",
-        "<html><svg/></html>",
-        "<!DOCTYPE html><svg/>x<html>",
-        "text <svg/>",
-        "<!-- <svg/>",
-        "<?xml version='1.0' <svg/>",
-        "<?xml-stylesheet href='https://icons.example.net/a.css'?><svg/>",
-        "<?xml version='1.0' encoding='utf-16'?><svg/>",
-        "<!DOCTYPE svg [<!ELEMENT a ANY>]><svg/>",
-        "<!DOCTYPE svg [<!ENTITY a 'b'>]><svg>&a;</svg>",
-        "<svg/><!entity a 'b'>",
-    ] {
-        assert!(!is_svg(bad.as_bytes()), "{bad}");
-    }
-    assert!(!is_svg(b"<svg/>\xff"));
-    let wide: Vec<u8> = "\u{feff}<svg/>"
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    assert!(!is_svg(&wide));
-}
-
 #[tokio::test]
 async fn only_a_picture_of_a_fair_size_is_one() {
     let mut fits = PNG.to_vec();
     fits.resize(LARGEST, 0);
     let long = [&fits[..], b"0"].concat();
+    // Few bytes, and 4,097 points wide.
+    let mut wide = PNG.to_vec();
+    wide[16..20].copy_from_slice(&[0, 0, 0x10, 1]);
+    let gif = b"GIF89a`\0`\0\0\0\0,\0\0\0\0`\0`\0\0rest";
+    let jpeg = b"\xff\xd8\xff\xc0\0\x0b\x08\0`\0`\x01\x01\x11\0rest";
     let answers = [
-        (
-            Answer::raw(200, b"\xff\xd8\xff\xe0rest"),
-            Some(("image/jpeg", b"\xff\xd8\xff\xe0rest".to_vec())),
-        ),
-        (
-            Answer::raw(200, b"GIF89arest"),
-            Some(("image/gif", b"GIF89arest".to_vec())),
-        ),
+        (Answer::raw(200, jpeg), Some(("image/jpeg", jpeg.to_vec()))),
+        (Answer::raw(200, gif), Some(("image/gif", gif.to_vec()))),
         (
             Answer::raw(200, fits.clone()).unsized_body(),
             Some(("image/png", fits)),
@@ -299,6 +257,14 @@ async fn only_a_picture_of_a_fair_size_is_one() {
             Answer::raw(200, b"\0\0\x01\0rest").with("content-type", "image/x-icon"),
             None,
         ),
+        // It can take a browser hours to draw.
+        (
+            Answer::raw(200, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+                .with("content-type", "image/svg+xml"),
+            None,
+        ),
+        (Answer::raw(200, wide), None),
+        (Answer::raw(200, &PNG[..20]), None),
         (Answer::raw(200, ""), None),
         (Answer::raw(200, long.clone()), None),
         // It doesn't say how long it is.
@@ -354,6 +320,41 @@ async fn an_icon_is_fetched_once() {
     assert_eq!(icon(&env, "a-2").await, Value::Null);
     assert_eq!(icon(&env, "a-0").await, want);
     assert_eq!((server.heard(gone), server.heard(path)), (2, 1));
+}
+
+/// Which of them a plugin asks for again could be a message to who has the site.
+#[tokio::test]
+async fn an_author_is_asked_twice_when_nothing_comes() {
+    let (own, theirs) = ("/v1/files/gone", "https://icons.example.net/gone.png");
+    let server = server(&[own, theirs], |_| Answer::error(404, "Not found")).await;
+    let played = Server::start(|_| Answer::raw(404, "")).await;
+    let env = signed_in(&server, "mira");
+    let sites = &env.opened.sites;
+    sites.play(played.origin.rsplit(':').next().unwrap().parse().unwrap());
+    sites.lead(SITE, &["93.184.216.34"]);
+    listed(&env).await;
+    for (minutes, asked) in [(0, 1), (4, 1), (2, 2), (6, 2), (600, 2)] {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(minutes * 60)).await;
+        tokio::time::resume();
+        assert_eq!(icon(&env, "a-1").await, Value::Null);
+        assert_eq!(played.seen().len(), asked, "{minutes}");
+        // Read again, it is the same one.
+        listed(&env).await;
+    }
+    // The user's own server is asked again and again.
+    for times in 1..4 {
+        assert_eq!(icon(&env, "a-0").await, Value::Null);
+        assert_eq!(server.heard(own), times);
+        tokio::time::pause();
+        tokio::time::advance(NONE).await;
+        tokio::time::resume();
+    }
+    // With the account goes what is known.
+    env.services.codemie.save(account(&server, "mira")).unwrap();
+    listed(&env).await;
+    assert_eq!(icon(&env, "a-1").await, Value::Null);
+    assert_eq!(played.seen().len(), 3);
 }
 
 /// One that asks and goes away leaves the turn to the next.
@@ -495,9 +496,9 @@ async fn an_icon_needs_the_chat_part_and_an_id() {
     let args = json!({"assistant": "a-0"});
     let no = request(s, "reports", "assistants.icon", args.clone(), true).await;
     assert_eq!(no.unwrap_err().code, "permission");
-    // It changes nothing, so the page needn't be on screen.
+    // Asking for one can tell something to who has the site.
     let away = request(s, "codemie", "assistants.icon", args, false).await;
-    assert_eq!(away.unwrap(), Reply::Value(data("image/png", PNG)));
+    assert_eq!(away.unwrap_err().code, "permission");
     for args in [
         json!({}),
         json!({"assistant": "../user"}),
@@ -544,8 +545,13 @@ fn what_is_kept_has_an_end() {
     // One that is still on its way takes no room and stays.
     icons.cell(&place(5));
     icons.trim();
-    let kept: Vec<_> = icons.kept.iter().map(|(p, _)| p.clone()).collect();
+    let kept: Vec<_> = icons.kept.iter().map(|one| one.place.clone()).collect();
     assert!(kept == [2, 3, 0, 4, 5].map(place));
+    for n in 0..KNOWN + 9 {
+        icons.cell(&place(n));
+    }
+    icons.trim();
+    assert_eq!(icons.kept.len(), KNOWN);
 }
 
 /// Wherever an answer names an assistant, it says whether there is an icon.

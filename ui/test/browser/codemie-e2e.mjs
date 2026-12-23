@@ -370,9 +370,9 @@ try {
       // The plugin's page may show it, and nothing else of it.
       if (value) assert(await inFrame(async src => { const i = new Image(); i.src = src; await i.decode(); return i.naturalWidth === 96; }, value.data), `${id} can’t be drawn`);
     }
-    const [png, svg] = [[true, 'data:image/png'], [true, 'data:image/svg+xml']];
-    // One is gone from the server, and one lies in somebody's own network.
-    const want = { 'tide-desk': png, 'harbor-office': svg, 'berth-clerk': png, 'notice-board': [true, null], 'pilot-line': [false, null], 'quiet-clerk': [false, null] };
+    const [png, none] = [[true, 'data:image/png'], [true, null]];
+    // One is an SVG, one is gone from the server, and one lies in somebody's own network.
+    const want = { 'tide-desk': png, 'harbor-office': none, 'berth-clerk': png, 'notice-board': none, 'pilot-line': [false, null], 'quiet-clerk': [false, null] };
     same(Object.fromEntries(Object.keys(want).map(id => [id, icons[id]])), want, 'the icons');
     const told = sites.log.flatMap(r => Object.keys(r.headers)).filter(name => !['accept', 'host', 'user-agent'].includes(name));
     same([sites.log.length, told], [3, []], 'what the other sites hear');

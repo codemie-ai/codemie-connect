@@ -29,7 +29,7 @@
 //! | `account.signOut` | any part, on screen, a yes | the same, signed out |
 //! | `projects.search` | any part | projects by name |
 //! | `assistants.list`, `.categories`, `.get` | `chat` | cards, a page at a time, and one with its details |
-//! | `assistants.icon` | `chat` | its picture as a `data:` address, or `null` |
+//! | `assistants.icon` | `chat`, on screen | its picture as a `data:` address, or `null` |
 //! | `assistants.favorite` | `chat`, on screen | whether it is one now |
 //! | `models.list`, `sources.list` | `chat` | what a chat can use |
 //! | `chat.list`, `.search`, `.folders` | `chat` | chats, and the folders they are in |
@@ -130,7 +130,8 @@ const OPS: &[Op] = &[
     op("assistants.list", Some("chat"), false),
     op("assistants.categories", Some("chat"), false),
     op("assistants.get", Some("chat"), false),
-    op("assistants.icon", Some("chat"), false),
+    // Which one is asked for can tell its author something.
+    op("assistants.icon", Some("chat"), true),
     op("assistants.favorite", Some("chat"), true),
     op("models.list", Some("chat"), false),
     op("sources.list", Some("chat"), false),

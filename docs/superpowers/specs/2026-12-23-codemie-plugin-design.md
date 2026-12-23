@@ -90,7 +90,7 @@ The grant in a manifest, each part optional but at least one `true`: `"uses": {"
 | `assistants.list` | `{scope: 'project'\|'marketplace'\|'favorites'\|'mine', search?, project?, category?, sort?: 'usage'\|'name', page?}` or `{ids: [≤50]}` | `{items: [Assistant], page, pages, total}`, 24 a page. `sort` works in the marketplace only; `category` is an id |
 | `assistants.categories` | | `[{id, name}]` |
 | `assistants.get` | `{id}` | `Assistant` + `{instructions, model, starters: [], tools: [{kit, tools: []}], mcp: [], sources: [{name, kind}], skills: [{id, name}], helpers: [{id, name, icon}], variables: [{key, about}], policy: 'ask'\|'smart'\|'auto', policyLocked, hidesSteps, takesFiles, created, updated}` |
-| `assistants.icon` | `{assistant: id}` | `{data: 'data:image/…;base64,…'}` or `null`: PNG, JPEG, GIF, WebP or SVG by content, ≤ 1 MB. See “Icons” |
+| `assistants.icon` **S** | `{assistant: id}` | `{data: 'data:image/…;base64,…'}` or `null`: PNG, JPEG, GIF or WebP by content, ≤ 1 MB and at most 4,096 points on a side. See “Icons” |
 | `assistants.favorite` **S** | `{id, on}` | `{on}` |
 | `models.list` | `{project?, makes?: 'images'}` | `[{id, name, default, images, waits}]`; `images`: the model reads pictures; `waits`: its tools can be made to wait. With `makes` the models that make pictures, `[]` when the server has none |
 | `sources.list` | `{project}` | `[{id, name, kind}]` |
@@ -100,11 +100,11 @@ The grant in a manifest, each part optional but at least one `true`: `"uses": {"
 **Icons.** `icon: true` says that Connect knows a picture of that assistant which it may ask for; `false`, that it knows none. It is never `null` and never an address. It stands wherever an answer names an assistant with its name: on `Assistant`, in `helpers`, in `chat.list` (`assistant: {id, name, icon}`), in the `assistants` of `chat.get`, and in the `assistants` of `skills.get`. An `Answer` has the id only: look in the chat's `assistants`. In `chat.list` a row can say `false` for an assistant whose card says `true` later, since CodeMie gives there the icon of the assistant a chat began with.
 
 - `assistants.icon` goes by what Connect read of that assistant since the sign-in (the last 2,000 of them). An id it hasn't read is `null`, without a request. So ask only after an answer said `icon: true`.
-- `null` is every failure too: no such picture, too big, too slow, not a picture, no network. A picture and a `null` are both kept, the `null` for 5 minutes: asking again sooner changes nothing. Its codes are only `bad` (the arguments), `permission` (no grant), `signed_out`, and `cancelled` (another account signed in meanwhile).
+- `null` is every failure too: no such picture, too big, too slow, not a picture, an SVG, no network. A picture and a `null` are both kept: asking again soon changes nothing. The `null` is kept for 5 minutes; at an address outside, a second one is kept until the sign-out. Its codes are only `bad` (the arguments), `permission` (no grant, or the plugin's page isn't on screen), `signed_out`, and `cancelled` (another account signed in meanwhile).
 - At most 4 are fetched at once, on places of their own, each in 10 s; more calls wait. Asking twice for one picture is one request. Up to 32 MB of them stay in memory until the sign-out, none on disk.
 - An address with `/v1/files/` in it, on whatever host, is a file of the server signed in to. Its token is checked and asked for there; the address itself is never opened.
 - Any other address was written by the assistant's author. Connect asks it over `https` on the usual port only, without the sign-in, cookies or where it comes from, and never the CodeMie server's own host. It connects to public addresses only, and to those it has checked itself. It follows at most 3 redirects, each checked the same way. With a system proxy the proxy looks the names up, so there Connect can only refuse names that are plainly local and addresses that aren't public.
-- Connect knows a picture by its first bytes and never decodes it. **The plugin may put `data` into the `src` of an `<img>` and nowhere else**: an SVG there runs no script and loads nothing; as markup, or in an `<object>`, `<iframe>` or a page of its own, it could. A small file can hold a huge picture: shrink it once and keep only that.
+- Connect knows a picture by its first bytes, reads its width and height from its head, and never decodes it. An SVG is never one: one kilobyte of it can hold a picture that keeps a browser busy for hours. Put `data` into the `src` of an `<img>`. A picture can still be 4,096 points on a side: shrink it once and keep only that.
 
 ### Chat (grant `chat`)
 
@@ -237,7 +237,8 @@ Where it goes:
 
 - A replaced plugin with these grants can read what the account can read in CodeMie and send messages as the user. It has no network of its own, but a message can carry what it knows (a meeting's notes too) to an assistant somebody else made, and an assistant's read-only tools run without asking. The permission sheet says so.
 - Which tools count as read-only is the server's judgement.
-- The author of an assistant whose icon lies on a server of theirs learns that somebody at this network address looked at it, and when. Which icons a plugin asks for could tell its accomplice there a few bits. The permission sheet says that such addresses are loaded.
+- The author of an assistant whose icon lies on a server of theirs learns that somebody at this network address looked at it, and when. The permission sheet says that such addresses are loaded.
+- A plugin with the part `chat` can send something out through the icons it asks for, without a dialog, when it has an accomplice who publishes assistants with addresses of their own: which of them are asked, and in which order, is the message. One round of that is about 27 bytes for 50 such assistants, 470 for 500 and 2.4 KB for 2,000. It works only while the plugin's page is on screen. An address that fails is asked twice until the sign-out, so there are two rounds, and one that gives a picture once; both begin anew when Connect starts again, when more than 2,000 other places were asked since, and, for a picture, when 32 MB of others pushed it out. New addresses can be asked as before, so an accomplice who keeps changing them can go on.
 - A program already running as the user can read the account file, as with other command-line tools.
 - Connect cannot judge a script inside a skill. It shows it, marks it and never runs it.
 

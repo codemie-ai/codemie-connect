@@ -29,7 +29,7 @@ use url::{Host, Url};
 const LONGEST: usize = 2000;
 const REDIRECTS: usize = 3;
 /// The pictures Connect knows. Some sites make another kind for who takes any.
-const KINDS: &str = "image/png, image/jpeg, image/webp, image/gif, image/svg+xml";
+const KINDS: &str = "image/png, image/jpeg, image/webp, image/gif";
 /// Ends of names that the public network doesn't have.
 const LOCAL: [&str; 10] = [
     "localhost",

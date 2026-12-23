@@ -83,6 +83,7 @@ async fn changing_ops_need_the_page_on_screen() {
         [
             "account.signIn",
             "account.signOut",
+            "assistants.icon",
             "assistants.favorite",
             "chat.newFolder",
             "chat.send",
