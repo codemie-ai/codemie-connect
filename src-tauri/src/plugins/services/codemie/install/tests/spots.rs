@@ -119,6 +119,39 @@ async fn one_copy_where_one_folder_of_a_project_leads_to_the_other() {
     assert_eq!(tree(&w.claude("tides")).len(), 3);
 }
 
+/// The two places were one, and are two by now: only the folder Connect wrote is the skill's.
+#[tokio::test]
+async fn a_place_that_is_there_since_then_is_not_the_skills() {
+    let w = world().await;
+    w.tides();
+    let way = w.home.join(".copilot");
+    std::fs::create_dir_all(w.home.join(".claude")).unwrap();
+    link(&w.home.join(".claude"), &way);
+    w.puts("s-1", "tides", "both", "user").await.unwrap();
+    std::fs::remove_file(&way)
+        .or_else(|_| std::fs::remove_dir(&way))
+        .unwrap();
+    // A copy the user made.
+    let own = w.copilot("tides");
+    for file in tree(&w.claude("tides")) {
+        write(own.join(&file), &text_of(w.claude("tides").join(&file)));
+    }
+    let before = tree(&own);
+    assert_eq!(before.len(), 3);
+    assert_eq!(w.state().await, "ok");
+    w.has("s-1", "tides", "New.\n", &[]);
+    let (token, facts) = asked(w.asks("skills.update", w.key().await).await, "skill_update");
+    assert_eq!(facts["folders"], json!(["~/.claude/skills/tides"]));
+    w.says(&token, json!(true)).await.unwrap();
+    assert_eq!(tree(&w.claude("tides")), ["SKILL.md"]);
+    assert_eq!(tree(&own), before);
+    let (token, _) = asked(w.asks("skills.remove", w.key().await).await, "skill_remove");
+    w.says(&token, json!(true)).await.unwrap();
+    assert!(!w.claude("tides").exists());
+    assert_eq!(tree(&own), before);
+    assert!(text_of(own.join("SKILL.md")).ends_with("Read the table.\n"));
+}
+
 #[tokio::test]
 async fn a_folder_that_is_there_is_never_replaced() {
     let w = world().await;

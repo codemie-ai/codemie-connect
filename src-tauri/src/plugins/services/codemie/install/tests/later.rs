@@ -457,6 +457,9 @@ async fn an_odd_record_is_left_alone() {
         json!({"name": "../../x"}),
         json!({"key": 7}),
         json!({"project": "/tmp"}),
+        json!({"ways": []}),
+        json!({"ways": [".claude/skills", ".copilot/skills"]}),
+        json!({"ways": ["../x"]}),
         json!({"next": {"id": "../x", "stage": "ready", "title": "x", "seen": null, "files": {}}}),
     ] {
         let mut now = good.clone();

@@ -27,16 +27,44 @@ pub enum Scope {
     Project,
 }
 
-const CLAUDE: [&str; 2] = [".claude", "skills"];
-const COPILOT: [&str; 2] = [".copilot", "skills"];
-const GITHUB: [&str; 2] = [".github", "skills"];
+/// The two folders on the way to a skill, from the project's folder or the user's home.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Way {
+    #[serde(rename = ".claude/skills")]
+    Claude,
+    #[serde(rename = ".copilot/skills")]
+    Copilot,
+    #[serde(rename = ".github/skills")]
+    Github,
+}
+
+impl Way {
+    /// All that a skill for this agent can go.
+    pub(super) fn all(agent: Agent, scope: Scope) -> &'static [Way] {
+        match (agent, scope) {
+            (Agent::Both, Scope::User) => &[Way::Claude, Way::Copilot],
+            // Some Copilot apps read the first one of a project too, but not all.
+            (Agent::Both, Scope::Project) => &[Way::Claude, Way::Github],
+            (Agent::Claude, _) => &[Way::Claude],
+            (Agent::Copilot, Scope::User) => &[Way::Copilot],
+            (Agent::Copilot, Scope::Project) => &[Way::Github],
+        }
+    }
+
+    fn parts(self) -> [&'static str; 2] {
+        match self {
+            Way::Claude => [".claude", "skills"],
+            Way::Copilot => [".copilot", "skills"],
+            Way::Github => [".github", "skills"],
+        }
+    }
+}
 
 /// The place of one skill's folder.
 pub(super) struct Spot {
     /// The project's folder, or the user's home.
     base: PathBuf,
-    /// The two folders on the way to it.
-    way: [&'static str; 2],
+    pub way: Way,
     name: String,
     /// Whether it is in a project, where no part of the way may be a link. The user's own
     /// `~/.claude` can be one.
@@ -62,17 +90,10 @@ pub(super) enum Beside {
 }
 
 impl Spot {
-    /// The places for a skill `name`; `base` is the project's folder, or the user's home. Two that
-    /// somebody made one with a link count once, and by the way that has no link.
-    pub(super) fn all(agent: Agent, scope: Scope, base: &Path, name: &str) -> Vec<Spot> {
-        let ways: &[[&'static str; 2]] = match (agent, scope) {
-            (Agent::Both, Scope::User) => &[CLAUDE, COPILOT],
-            // Some Copilot apps read the first one of a project too, but not all.
-            (Agent::Both, Scope::Project) => &[CLAUDE, GITHUB],
-            (Agent::Claude, _) => &[CLAUDE],
-            (Agent::Copilot, Scope::User) => &[COPILOT],
-            (Agent::Copilot, Scope::Project) => &[GITHUB],
-        };
+    /// The places for a skill `name` at the end of these ways; `base` is the project's folder, or the
+    /// user's home. Two that somebody made one with a link count once, and by the way that has no
+    /// link.
+    pub(super) fn all(ways: &[Way], scope: Scope, base: &Path, name: &str) -> Vec<Spot> {
         let mut spots: Vec<Spot> = Vec::new();
         for way in ways {
             let spot = Spot {
@@ -91,7 +112,8 @@ impl Spot {
     }
 
     fn holder(&self) -> PathBuf {
-        self.base.join(self.way[0]).join(self.way[1])
+        let [top, skills] = self.way.parts();
+        self.base.join(top).join(skills)
     }
 
     pub(super) fn folder(&self) -> PathBuf {
@@ -101,7 +123,7 @@ impl Spot {
     /// The same with the links to its holder followed, to tell whether two are one.
     pub(super) fn real(&self) -> PathBuf {
         let mut at = fs::canonicalize(&self.base).unwrap_or_else(|_| self.base.clone());
-        for part in self.way {
+        for part in self.way.parts() {
             at.push(part);
             // One that isn't there yet leads nowhere else.
             at = fs::canonicalize(&at).unwrap_or(at);
@@ -111,7 +133,13 @@ impl Spot {
 
     /// The folder as a dialog names it.
     pub(super) fn shown(&self) -> String {
-        self.words(&[self.way[0], self.way[1], &self.name])
+        self.beside_it(&self.name)
+    }
+
+    /// What has this name in the folder that holds it, as a dialog names it.
+    fn beside_it(&self, name: &str) -> String {
+        let [top, skills] = self.way.parts();
+        self.words(&[top, skills, name])
     }
 
     /// A path below the project's folder or the user's home as a dialog names it.
@@ -127,7 +155,8 @@ impl Spot {
 
     /// The first part of the way where no real folder is, and what is there; `None`: all are.
     fn first_other(&self) -> Option<(Vec<&str>, Found)> {
-        let parts = [self.way[0], self.way[1], self.name.as_str()];
+        let [top, skills] = self.way.parts();
+        let parts = [top, skills, self.name.as_str()];
         (0..=parts.len()).find_map(|n| {
             let mut at = self.base.clone();
             at.extend(&parts[..n]);
@@ -189,7 +218,8 @@ impl Spot {
             return Ok(self.holder());
         }
         let mut at = self.base.clone();
-        for part in [None, Some(self.way[0]), Some(self.way[1])] {
+        let [top, skills] = self.way.parts();
+        for part in [None, Some(top), Some(skills)] {
             if let Some(part) = part {
                 at.push(part);
                 match fs::create_dir(&at) {
@@ -217,7 +247,7 @@ impl Spot {
 
     /// The same as a dialog names it.
     pub(super) fn shown_beside(&self, which: Beside, id: &str) -> String {
-        self.words(&[self.way[0], self.way[1], &self.called(which, id)])
+        self.beside_it(&self.called(which, id))
     }
 
     fn called(&self, which: Beside, id: &str) -> String {
@@ -248,7 +278,7 @@ impl Spot {
         let names = names.map(|e| e.file_name().to_string_lossy().into_owned());
         names
             .filter(|name| is_left(name))
-            .map(|name| self.words(&[self.way[0], self.way[1], &name]))
+            .map(|name| self.beside_it(&name))
             .collect()
     }
 }
@@ -419,7 +449,8 @@ mod tests {
     #[test]
     fn two_places_that_are_one_get_one_copy() {
         let dir = tempfile::tempdir().unwrap();
-        let both = || Spot::all(Agent::Both, Scope::User, dir.path(), "tides");
+        let ways = Way::all(Agent::Both, Scope::User);
+        let both = || Spot::all(ways, Scope::User, dir.path(), "tides");
         assert_eq!(both().len(), 2);
         fs::create_dir_all(dir.path().join(".claude/skills")).unwrap();
         std::os::unix::fs::symlink(".claude", dir.path().join(".copilot")).unwrap();

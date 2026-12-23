@@ -8,7 +8,7 @@
 use super::change::{Next, Own};
 use super::disk::{is_reserved, told};
 use super::package::{is_safe, Kind, Package, MAIN};
-use super::place::{others, prints, words_of, Agent, Found, Scope, Spot};
+use super::place::{others, prints, words_of, Agent, Found, Scope, Spot, Way};
 use super::*;
 use crate::plugins::services::hidden::skill_name;
 use crate::plugins::services::settings::write_private;
@@ -18,7 +18,7 @@ use std::io::{ErrorKind, Read};
 const LONGEST: u64 = 32 * 1024 * 1024;
 const VERSION: u32 = 1;
 
-/// One installed skill. `Both` has two folders, and one record.
+/// One installed skill. `Both` has two folders, or one that a link made of them, and one record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub key: String,
@@ -33,6 +33,8 @@ pub struct Record {
     pub scope: Scope,
     /// The project's folder.
     pub project: Option<PathBuf>,
+    /// The ways to the folders that Connect wrote. A place that is there only since then isn't one.
+    pub ways: Vec<Way>,
     /// When it was installed.
     pub installed: String,
     /// The date the server gave the copy that was compared last.
@@ -242,9 +244,12 @@ impl Record {
             files.contains_key(MAIN)
                 && all.all(|(path, print)| (path == MAIN || is_safe(path)) && is_print(print))
         };
+        let ways = Way::all(self.agent, self.scope);
+        let ways = !self.ways.is_empty() && self.ways.iter().all(|way| ways.contains(way));
         let next = self.next.as_ref();
         let is_id = |id: &str| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
         project
+            && ways
             && api::id(&self.key).is_ok()
             && api::id(&self.id).is_ok()
             // Not `check_name`: a name an agent keeps for itself since then is still this skill's.
@@ -256,7 +261,7 @@ impl Record {
 
     pub(super) fn spots(&self, home: &Path) -> Vec<Spot> {
         let base = self.project.as_deref().unwrap_or(home);
-        Spot::all(self.agent, self.scope, base, &self.name)
+        Spot::all(&self.ways, self.scope, base, &self.name)
     }
 
     /// Its folders that are there, each a real one.

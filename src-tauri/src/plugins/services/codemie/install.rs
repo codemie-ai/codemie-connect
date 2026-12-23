@@ -19,7 +19,7 @@ use super::*;
 use change::{take_out, written, Next};
 use futures_util::StreamExt;
 use package::{check_name, Kind, Package};
-use place::{Agent, Scope, Spot};
+use place::{Agent, Scope, Spot, Way};
 use record::{Record, Shelf, Stand};
 use serde::Serialize;
 use std::borrow::Cow;
@@ -485,7 +485,8 @@ impl Target {
                 project.ok_or_else(|| Fail::new("bad", "Choose the project's folder first"))?
             }
         };
-        Ok(Spot::all(self.agent, self.scope, base, &self.name))
+        let ways = Way::all(self.agent, self.scope);
+        Ok(Spot::all(ways, self.scope, base, &self.name))
     }
 }
 
@@ -584,6 +585,7 @@ fn put(
         agent: target.agent,
         scope: target.scope,
         project: project.filter(|_| target.scope == Scope::Project),
+        ways: spots.iter().map(|spot| spot.way).collect(),
         installed: chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         seen: None,
         newer: false,
