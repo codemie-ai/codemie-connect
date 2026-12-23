@@ -4,8 +4,8 @@
 //! A call comes from the plugin's page through Connect's window (`plugins_request`'s
 //! `frame_codemie`), which names the plugin itself and says whether that page is on screen. Here
 //! it is checked in this order: the grant the user agreed to (`uses.codemie.<part>`), on screen
-//! (for calls that change something), the arguments, and for some a yes in Connect's own dialog
-//! (`confirm`). Its answer holds only the fields the design lists.
+//! (for a call that changes something, or tells somebody something), the arguments, and for some a
+//! yes in Connect's own dialog (`confirm`). Its answer holds only the fields the design lists.
 //!
 //! - `session`: the account, its file, and the browser sign-in; `account`: what plugins hear of it.
 //! - `api`: requests to the server, and what its refusals mean.
@@ -112,7 +112,8 @@ struct Op {
     name: &'static str,
     /// The part of the grant it needs; `None`: any.
     part: Option<&'static str>,
-    /// It changes something, so it works only while the plugin's page is on screen.
+    /// It changes something, or tells somebody something, so it works only while the plugin's page is
+    /// on screen.
     on_screen: bool,
 }
 
@@ -334,8 +335,8 @@ impl Codemie {
     }
 }
 
-/// Whether `op` changes something, so that it works only while the plugin's page is on screen.
-pub fn changes(op: &str) -> bool {
+/// Whether `op` works only while the plugin's page is on screen.
+pub fn needs_page(op: &str) -> bool {
     OPS.iter().any(|o| o.name == op && o.on_screen)
 }
 

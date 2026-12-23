@@ -7,7 +7,7 @@ import { EVERYBODY, picture, save } from './files.mjs';
 export const SITES = ['icons.harbor.example', 'go.harbor.example'];
 
 /** The server writes the host it has behind its proxy. */
-const file = (token) => `http://codemie-api:8080/v1/files/${token}`;
+const file = (token) => `http://backend.internal:8080/v1/files/${token}`;
 
 /** Gives the assistants of a server their icons. Those that aren't named here have none. */
 export function hang(w) {

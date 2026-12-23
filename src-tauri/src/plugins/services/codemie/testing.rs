@@ -464,8 +464,8 @@ fn names_in(object: &str) -> (BTreeMap<String, String>, Vec<String>) {
     (names, others)
 }
 
-/// The facts the window wants for a dialog, and how it checks each: with one missing, one too many
-/// or a word it doesn't know, it shows no dialog at all.
+/// The facts the window wants for a dialog, and how it checks each: with one missing or a word it
+/// doesn't know, it shows no dialog at all.
 fn wanted_by_the_window(kind: &str) -> BTreeMap<String, String> {
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),

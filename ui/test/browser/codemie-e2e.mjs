@@ -773,7 +773,7 @@ try {
     for (const [where, text] of Object.entries(all)) {
       const found = [...secrets].filter(s => text.includes(s) || text.includes(encodeURIComponent(s))).length;
       same(found, 0, `secrets in ${where}`);
-      const said = [`${fake.url}/v1/`, '_oauth2_proxy', 'token=', native.token, 'harbor.example', 'codemie-api', 'printer.local'].filter(s => text.includes(s));
+      const said = [`${fake.url}/v1/`, '_oauth2_proxy', 'token=', native.token, 'harbor.example', 'backend.internal', 'printer.local'].filter(s => text.includes(s));
       same(said, [], `addresses in ${where}`);
     }
     // An answer names its files (`sandbox:/v1/files/…`), and the page needs that. The log doesn't.

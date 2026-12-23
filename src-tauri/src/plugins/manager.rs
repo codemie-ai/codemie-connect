@@ -459,8 +459,8 @@ impl PluginManager {
         }
     }
 
-    /// A page's `ctx.codemie.call`. One that changes something never waits for its plugin to load:
-    /// by then the page may be off screen, or its window gone.
+    /// A page's `ctx.codemie.call`. One that needs the page on screen never waits for its plugin to
+    /// load: by then the page may be off it, or its window gone.
     pub async fn codemie(
         &self,
         id: &str,
@@ -468,7 +468,7 @@ impl PluginManager {
         args: Value,
         on_screen: bool,
     ) -> Result<codemie::Reply, codemie::Fail> {
-        if !codemie::changes(op) {
+        if !codemie::needs_page(op) {
             self.loading(id).await;
         }
         codemie::request(&self.services, id, op, args, on_screen).await
