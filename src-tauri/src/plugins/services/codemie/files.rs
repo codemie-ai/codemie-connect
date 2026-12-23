@@ -240,7 +240,8 @@ pub(super) struct Upload {
 
 /// A piece of a request that is still to come.
 enum Next {
-    Words(Vec<u8>),
+    /// These bytes, from this one on.
+    Words(Vec<u8>, usize),
     File {
         name: String,
         path: PathBuf,
@@ -347,17 +348,17 @@ impl Upload {
     fn going(&self) -> Going {
         let mut next = VecDeque::new();
         for (n, part) in self.parts.iter().enumerate() {
-            next.push_back(Next::Words(self.head(part, n == 0)));
+            next.push_back(Next::Words(self.head(part, n == 0), 0));
             next.push_back(match &part.source {
                 Source::Disk(path) => Next::File {
                     name: part.name.clone(),
                     path: path.clone(),
                     size: part.size,
                 },
-                Source::Memory(bytes) => Next::Words(bytes.clone()),
+                Source::Memory(bytes) => Next::Words(bytes.clone(), 0),
             });
         }
-        next.push_back(Next::Words(self.end()));
+        next.push_back(Next::Words(self.end(), 0));
         *lock(&self.moved) = (Instant::now(), false);
         Going {
             next,
@@ -413,8 +414,15 @@ impl Going {
             self.file = None;
             match self.next.pop_front() {
                 None => return Ok(None),
-                Some(Next::Words(words)) if words.is_empty() => {}
-                Some(Next::Words(words)) => return Ok(Some(words)),
+                Some(Next::Words(words, from)) if from >= words.len() => {}
+                Some(Next::Words(words, from)) => {
+                    let end = words.len().min(from + PIECE);
+                    let piece = words[from..end].to_vec();
+                    if end < words.len() {
+                        self.next.push_front(Next::Words(words, end));
+                    }
+                    return Ok(Some(piece));
+                }
                 Some(Next::File { name, path, size }) => {
                     self.name = name;
                     self.file = Some((tokio::fs::File::open(path).await?, size));

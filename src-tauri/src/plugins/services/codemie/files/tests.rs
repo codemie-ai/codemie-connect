@@ -187,6 +187,22 @@ async fn an_upload_is_read_piece_by_piece() {
         total += piece.len() as u64;
     }
     assert_eq!(total, upload.length());
+    // A pasted one too: on a slow line each piece shows that it goes.
+    let bytes: Vec<u8> = (0..1_000_000u32).map(|n| n as u8).collect();
+    let pasted = Upload::of(
+        vec![("image.png".into(), Source::Memory(bytes.clone()))],
+        owner(&env),
+    );
+    let mut going = pasted.going();
+    let mut all = Vec::new();
+    while let Some(piece) = going.next().await.unwrap() {
+        assert!(piece.len() <= 64 * 1024, "{}", piece.len());
+        all.extend(piece);
+        let is_all = all.len() as u64 == pasted.length();
+        assert_eq!(lock(&pasted.moved).1, is_all);
+    }
+    assert_eq!(all.len() as u64, pasted.length());
+    assert!(all.windows(bytes.len()).any(|part| part == bytes));
     // One that got shorter meanwhile isn't filled up with something else.
     std::fs::write(&file, "short").unwrap();
     let mut going = upload.going();
