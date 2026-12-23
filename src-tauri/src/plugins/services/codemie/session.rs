@@ -307,6 +307,7 @@ impl Codemie {
         let account = held.account.clone().ok_or_else(|| Fail::of("signed_out"))?;
         Ok(Session {
             generation: held.generation,
+            by_token: held.by_token || account.cookies.is_empty(),
             account,
             ended: held.ended.clone(),
         })
@@ -459,8 +460,9 @@ struct Login {
 
 impl Login {
     /// Reads `token=<base64 of JSON>`. The server writes `+`, `/` and `=` as they are, so this
-    /// reads the raw text: a form parser would make spaces of the `+`. A cookie value that can't
-    /// be one spoils the whole answer.
+    /// reads the raw text: a form parser would make spaces of the `+`. A proxy can have cookies
+    /// beside the session's, so one whose name has other signs is left out; a value that can't be
+    /// one spoils the whole answer.
     fn read(query: &str) -> Option<Login> {
         let raw = query.split('&').find_map(|p| p.strip_prefix("token="))?;
         let text = percent_decoded(raw)?;
@@ -470,12 +472,9 @@ impl Login {
         let v: Value = serde_json::from_slice(&bytes).ok()?;
         let mut cookies = BTreeMap::new();
         for (name, value) in v["cookies"].as_object().into_iter().flatten() {
-            let named = name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-            if name.starts_with("_oauth2_proxy") {
-                if !named {
-                    return None;
-                }
-            } else if name != "codemie_access_token" {
+            let is_named = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
+            let is_proxys = name.starts_with("_oauth2_proxy") && name.bytes().all(is_named);
+            if !is_proxys && name != "codemie_access_token" {
                 continue;
             }
             cookies.insert(name.clone(), Secret::checked(value.as_str()?)?);

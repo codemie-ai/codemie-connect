@@ -81,7 +81,18 @@ fn only_the_expected_cookies_are_kept() {
             "{bad:?}"
         );
     }
-    assert!(read(json!({"_oauth2_proxy": "good", "_oauth2_proxy;x": "y"})).is_none());
+    // A name with other signs isn't the session's. Proxies have some for each sign-in.
+    let odd = json!({"_oauth2_proxy;x": "y", "_oauth2_proxy=": "y", "_oauth2_proxyü": 1});
+    assert!(read(odd.clone()).is_none());
+    let mut all = odd;
+    for name in ["_oauth2_proxy", "_oauth2_proxy-1", "_oauth2_proxy_csrf.x"] {
+        all[name] = json!("good");
+    }
+    let got = read(all).unwrap();
+    assert_eq!(
+        got.cookies.keys().collect::<Vec<_>>(),
+        ["_oauth2_proxy", "_oauth2_proxy-1", "_oauth2_proxy_csrf.x"]
+    );
     assert!(read(json!({"_oauth2_proxy": 1})).is_none());
     assert!(read(json!({"session": "x"})).is_none());
 }
