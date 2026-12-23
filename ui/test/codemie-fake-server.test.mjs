@@ -210,6 +210,18 @@ test('a question keeps the form it was written in, until a decision', async () =
   assert.equal(await raw(), 'two tools\n&lt;now&gt; it&#x27;s');
 });
 
+test('a message can wait before it is taken', async () => {
+  const chat = await newChat();
+  const had = fake.state.said.length;
+  fake.control.hold({ early: true });
+  const sent = send(chat, 'Good morning');
+  assert.deepEqual((await mira.get(`/v1/conversations/${chat}`)).history, []);
+  assert.equal(fake.state.said.length, had);
+  fake.control.goOn();
+  assert.ok((await (await sent).objects()).at(-1).last);
+  assert.equal(fake.state.said.length, had + 1);
+});
+
 test('an answer can fail, be long, be refused, and be given again', async () => {
   const chat = await newChat();
   assert.equal((await said(chat, 'error')).at(-1).success, false);

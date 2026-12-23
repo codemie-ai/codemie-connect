@@ -131,7 +131,7 @@ export async function startFake({ port = 0, seed = 'full', pace = 10 } = {}) {
     assistants: byId(assistants()), skills: byId(skills()), chats: new Map(), folders: new Map(), files: new Map(), shares: new Map(),
     preferences: new Map([['u-mira', { user_id: 'u-mira', pinned_assistants: [], favorites: { assistants: ['tide-desk', 'lighthouse-keeper'], workflows: [], skills: ['s-tide-report'] } }]]),
     features: features(), figures: analytics.figures(), reports: analytics.usual(), sessions: [], running: new Map(), said: [],
-    pace, held: null, breaksAfter: Infinity, older: false, draws: true, over: 'json',
+    pace, held: null, shut: null, breaksAfter: Infinity, older: false, draws: true, over: 'json',
   };
   hang(state);
   if (seed !== 'empty') chats.fill(state);
@@ -161,7 +161,7 @@ export async function startFake({ port = 0, seed = 'full', pace = 10 } = {}) {
   });
   await new Promise((done, fail) => server.once('error', fail).listen(port, '127.0.0.1', done));
 
-  let go;
+  const waiting = [];
   const control = {
     /** Ends all sessions. Who comes with one gets a 401 (`json`), the sign-in page (`page`) or the way to it (`redirect`). */
     endSessions(how = 'json') {
@@ -178,13 +178,13 @@ export async function startFake({ port = 0, seed = 'full', pace = 10 } = {}) {
     /** Whether it can draw diagrams. */
     draws: (is) => { state.draws = is; },
     pace: (ms) => { state.pace = ms; },
-    /** Answers stand still, until `goOn`. */
-    hold() {
-      state.held ??= new Promise((done) => { go = done; });
+    /** Answers stand still, or `early`: messages wait before the server takes them. Until `goOn`. */
+    hold({ early = false } = {}) {
+      state[early ? 'shut' : 'held'] ??= new Promise((done) => { waiting.push(done); });
     },
     goOn() {
-      state.held = null;
-      go?.();
+      Object.assign(state, { held: null, shut: null });
+      waiting.splice(0).forEach((done) => done());
     },
     /** The connection of the next answer breaks in its middle, or `early`: before its first word. */
     breakNext: ({ early = false } = {}) => { state.breaksAfter = early ? 0 : 3; },

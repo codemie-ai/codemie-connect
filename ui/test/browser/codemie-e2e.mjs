@@ -385,6 +385,51 @@ try {
     same([await draw('graph TD; A-->B'), await draw('Good morning'), off], ['data:image/png', 'bad', 'server'], 'diagrams');
   });
 
+  await scene('an icon and a diagram are seen in a chat', async () => {
+    await newChat();
+    await send('draw it');
+    await answered('The way of a ship');
+    const isDrawn = selector => until(() => cm(`${last} >> ${selector}`).evaluate(el => getComputedStyle(el).backgroundImage.startsWith('url("data:image/png;')), `${selector} has its picture`);
+    await isDrawn('.face[data-icon="tide-desk"]');
+    await isDrawn('.diagram .drawing');
+    await page.screenshot({ path: join(OUT, 'diagram-light.png') });
+    await cm(`${last} >> .diagram`).getByText('Show code').click();
+    await cm(`${last} >> .diagram code`).getByText('Lock --> Berth').waitFor();
+  });
+
+  await scene('the list of chats has sections, and a folder with old chats only', async () => {
+    const own = [...fake.state.chats.values()].filter(c => c.owner === 'u-mira').sort((a, b) => a.update_date - b.update_date);
+    assert(own.length > 200, 'all chats are on the first page');
+    own[0].folder = 'Last winter';
+    fake.state.folders.get('u-mira').push('Last winter');
+    await page.reload();
+    await cm('.rail-folders [data-act=rail-part]').click();
+    await cm('.rail-folders [data-name="Last winter"]').click();
+    await cm(`.rail-in .rail-chat[data-id="${own[0].id}"]`).waitFor();
+    same(await cm('.rail-list h2 .rail-part').allTextContents(), ['Pinned', 'Recent assistants', 'Recent chats', 'Folders'], 'the sections');
+    await page.screenshot({ path: join(OUT, 'folders-light.png') });
+  });
+
+  await scene('a message is in the chat before CodeMie has it, and back in its box after a refusal', async () => {
+    await newChat();
+    const had = fake.state.said.length;
+    fake.control.hold({ early: true });
+    try {
+      await cm(box).fill('Good morning');
+      await cm(box).press('Enter');
+      await cm('.turns article.user .bubble').getByText('Good morning').waitFor();
+      same([await cm(box).inputValue(), fake.state.said.length], ['', had], 'the box, and the messages at CodeMie');
+    } finally {
+      fake.control.goOn();
+    }
+    await answered('');
+    same([await cm('.turns article.user').count(), fake.state.said.length], [1, had + 1], 'the message is there once');
+    await cm(box).fill('blocked, I think');
+    await cm(box).press('Enter');
+    await cm('.cmx').getByText('Not sent.').waitFor();
+    same([await cm(box).inputValue(), await cm('.turns article.user').count()], ['blocked, I think', 1], 'the box, and the messages in the chat');
+  });
+
   await scene('a message with a file', async () => {
     const file = join(native.home, 'berths.csv');
     await writeFile(file, 'berth,ship\n1,Corvina\n');

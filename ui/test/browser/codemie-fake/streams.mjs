@@ -289,6 +289,7 @@ export const WORDS = [
   ['slow', 'an answer that takes its time: stop it, reload, or write in another chat', (n) => [{ do: 'say', text: chatter(n), beats: 8 }, { do: 'wait', beats: 80 }, say(chatter(n + 1))]],
   ['break', 'the connection breaks in the middle; the answer goes on without you', (n) => [{ do: 'say', text: 'First the lamps, then the ladders – I begin with' }, { do: 'cut' }, { do: 'wait', beats: 40 }, say(chatter(n))]],
   ['error', 'an answer that ends with an error', () => [{ do: 'say', text: 'I start with the plan of' }, { do: 'fail', text: 'I start with the plan of' }]],
+  ['draw it', 'an answer with a diagram', () => [say('The way of a ship:\n\n```mermaid\ngraph TD\n  Sea --> Lock\n  Lock --> Berth\n```')]],
   ['blocked', 'refused before it begins', null],
   ['no sign-in', 'a tool of the assistant refuses its own sign-in, and yours still holds', null],
   ['make a file', 'an answer with a picture to look at and to save', () => [{ do: 'file' }, say((turn) => `Here are the tides of December:\n\n![Tides](sandbox:/v1/files/${turn.files.at(-1)})\n\nYou can [save the picture](sandbox:/v1/files/${turn.files.at(-1)}) too.`)]],

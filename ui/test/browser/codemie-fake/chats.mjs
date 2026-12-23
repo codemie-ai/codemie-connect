@@ -165,7 +165,8 @@ function begin(w, { res, open }, chat, turn) {
 /** Both ways to write a field are fine. */
 const either = (body) => Object.fromEntries(Object.entries(body ?? {}).map(([k, v]) => [k.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`), v]));
 
-function send(w, { me, params: [id], body: said, ...conn }) {
+async function send(w, { me, params: [id], body: said, ...conn }) {
+  await w.shut;
   const body = either(said);
   const assistant = readable(w, me, id);
   if (body.file_names?.length && assistant.file_attachment_enabled === false) throw refuse(403, 'This assistant takes no files');
