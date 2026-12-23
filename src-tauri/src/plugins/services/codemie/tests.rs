@@ -78,7 +78,12 @@ async fn changing_ops_need_the_page_on_screen() {
             .filter(|o| o.on_screen)
             .map(|o| o.name)
             .collect::<Vec<_>>(),
-        ["account.signIn", "account.signOut"]
+        [
+            "account.signIn",
+            "account.signOut",
+            "assistants.favorite",
+            "skills.favorite"
+        ]
     );
     for op in OPS {
         let got = code(&env, "codemie", op.name, json!({"nobody": 1}), false).await;

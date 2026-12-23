@@ -10,22 +10,36 @@
 //! - `session`: the account, its file, and the browser sign-in.
 //! - `api`: requests to the server, and what its refusals mean.
 //! - `confirm`: dialogs and their tokens.
+//! - `catalog`: assistants, models, data sources, projects and favourites.
+//! - `skills_read`: skills and their files.
+//! - `analytics`: reports, kept for a while.
 //!
 //! | op | needs | answer |
 //! |---|---|---|
 //! | `account.get` | any part | the account, its projects and what the server has turned on |
 //! | `account.signIn` | any part, on screen, a yes | the same, after the browser signed in |
 //! | `account.signOut` | any part, on screen, a yes | the same, signed out |
+//! | `projects.search` | any part | projects by name |
+//! | `assistants.list`, `.categories`, `.get` | `chat` | cards, a page at a time, and one with its details |
+//! | `assistants.favorite` | `chat`, on screen | whether it is one now |
+//! | `models.list`, `sources.list` | `chat` | what a chat can use |
+//! | `skills.list`, `.categories`, `.get`, `.file` | `skills` | cards, one with its text, and one of its files |
+//! | `skills.favorite` | `skills`, on screen | whether it is one now |
+//! | `analytics.get` | `analytics` | one report, as the server sent it |
+//! | `analytics.people` | `analytics` | people to choose from |
 //!
-//! To add one: a row in `OPS`, an arm in `run`, and for a dialog a `confirm::Then` with its arm in
-//! `answer` (and in `peek`, when the dialog asks for more).
+//! To add one: a row in `OPS` and an arm in `read`; for one with a dialog the arm is in `run`, with
+//! a `confirm::Then` and its arm in `answer` (and in `peek`, when the dialog asks for more).
 //!
 //! A call belongs to one load of its plugin, and its dialog to one load of Connect's window
 //! (`Caller`): when either ends first, the answer is dropped and the dialog closed. Another plugin
 //! that comes, goes or changes ends nothing.
+pub mod analytics;
 pub mod api;
+pub mod catalog;
 mod confirm;
 mod session;
+pub mod skills_read;
 #[cfg(test)]
 pub(crate) mod testing;
 
@@ -34,6 +48,7 @@ pub use api::{Call, Fail};
 use super::{lock, Granted, Services};
 use crate::commands::codemie_server::{api_base, codemie_org_defaults, valid_origin};
 use crate::plugins::registry::PluginPaths;
+use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat};
 use confirm::{Place, Then};
 use reqwest::{Client, Method};
 use serde::de::DeserializeOwned;
@@ -61,22 +76,32 @@ struct Op {
     on_screen: bool,
 }
 
+const fn op(name: &'static str, part: Option<&'static str>, on_screen: bool) -> Op {
+    Op {
+        name,
+        part,
+        on_screen,
+    }
+}
+
 const OPS: &[Op] = &[
-    Op {
-        name: "account.get",
-        part: None,
-        on_screen: false,
-    },
-    Op {
-        name: "account.signIn",
-        part: None,
-        on_screen: true,
-    },
-    Op {
-        name: "account.signOut",
-        part: None,
-        on_screen: true,
-    },
+    op("account.get", None, false),
+    op("account.signIn", None, true),
+    op("account.signOut", None, true),
+    op("projects.search", None, false),
+    op("assistants.list", Some("chat"), false),
+    op("assistants.categories", Some("chat"), false),
+    op("assistants.get", Some("chat"), false),
+    op("assistants.favorite", Some("chat"), true),
+    op("models.list", Some("chat"), false),
+    op("sources.list", Some("chat"), false),
+    op("skills.list", Some("skills"), false),
+    op("skills.categories", Some("skills"), false),
+    op("skills.get", Some("skills"), false),
+    op("skills.file", Some("skills"), false),
+    op("skills.favorite", Some("skills"), true),
+    op("analytics.get", Some("analytics"), false),
+    op("analytics.people", Some("analytics"), false),
 ];
 
 /// Opens an address in the user's browser, or says why it can't.
@@ -137,6 +162,10 @@ pub struct Codemie {
     near: OnceLock<Client>,
     far: OnceLock<Client>,
     places: Semaphore,
+    /// Reports that run at once.
+    reports: Semaphore,
+    /// Held while favourites are read, changed and written back.
+    marking: tokio::sync::Mutex<()>,
     held: Mutex<session::Held>,
     asked: Mutex<Option<confirm::Ask>>,
     ends: Mutex<Ends>,
@@ -165,6 +194,8 @@ impl Codemie {
             near: OnceLock::new(),
             far: OnceLock::new(),
             places: Semaphore::new(PLACES),
+            reports: Semaphore::new(analytics::PLACES),
+            marking: tokio::sync::Mutex::default(),
             held: Mutex::default(),
             asked: Mutex::default(),
             ends: Mutex::default(),
@@ -294,6 +325,40 @@ async fn run(s: &Arc<Services>, p: &Granted, op: &'static str, args: Value) -> R
             });
             c.ask(&p.id, "sign_out", facts, Then::SignOut)
         }
+        _ => Ok(Reply::Value(read(s, op, args).await?)),
+    }
+}
+
+/// The calls that ask nothing.
+async fn read(s: &Arc<Services>, op: &'static str, args: Value) -> Result<Value, Fail> {
+    let c = &s.codemie;
+    match op {
+        "projects.search" => catalog::projects(c, arguments(op, args)?).await,
+        "assistants.list" => catalog::list(c, arguments(op, args)?).await,
+        "assistants.categories" => {
+            let NoArgs {} = arguments(op, args)?;
+            Ok(json!(*catalog::categories(c, catalog::ASSISTANTS).await?))
+        }
+        "assistants.get" => catalog::get(c, arguments(op, args)?).await,
+        "assistants.favorite" => {
+            let Mark { id, on } = arguments(op, args)?;
+            catalog::mark(c, catalog::ASSISTANTS, &id, on).await
+        }
+        "models.list" => catalog::models(c, arguments(op, args)?).await,
+        "sources.list" => catalog::sources(c, arguments(op, args)?).await,
+        "skills.list" => skills_read::list(c, arguments(op, args)?).await,
+        "skills.categories" => {
+            let NoArgs {} = arguments(op, args)?;
+            Ok(json!(*catalog::categories(c, catalog::SKILLS).await?))
+        }
+        "skills.get" => skills_read::get(c, arguments(op, args)?).await,
+        "skills.file" => skills_read::show(c, arguments(op, args)?).await,
+        "skills.favorite" => {
+            let Mark { id, on } = arguments(op, args)?;
+            catalog::mark(c, catalog::SKILLS, &id, on).await
+        }
+        "analytics.get" => analytics::get(s, arguments(op, args)?).await,
+        "analytics.people" => analytics::people(s, arguments(op, args)?).await,
         _ => Err(Fail::of("bad")),
     }
 }
@@ -476,6 +541,19 @@ struct Address {
     address: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ById {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mark {
+    id: String,
+    on: bool,
+}
+
 /// Exactly the arguments `op` knows, as an object (`null`: none).
 fn arguments<T: DeserializeOwned>(op: &str, args: Value) -> Result<T, Fail> {
     let args = match args {
@@ -512,6 +590,22 @@ fn origin_of(typed: &str) -> Result<String, Fail> {
     })
 }
 
+/// What somebody typed to search for; blank is nothing.
+fn typed(text: Option<String>) -> Result<Option<String>, Fail> {
+    match text.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(text) => named(text.into()).map(Some),
+    }
+}
+
+/// A name of the server that a plugin gives back: as it is, but not blank and not endless.
+fn named(text: String) -> Result<String, Fail> {
+    if text.trim().is_empty() || cut(&text, 300) != text {
+        return Err(Fail::new("bad", "A name or a search is empty or too long"));
+    }
+    Ok(text)
+}
+
 /// The first `max` characters.
 fn cut(text: &str, max: usize) -> &str {
     text.char_indices()
@@ -525,6 +619,71 @@ fn cut(text: &str, max: usize) -> &str {
 fn text(v: &Value) -> Option<String> {
     let text = v.as_str()?.trim();
     (!text.is_empty()).then(|| cut(text, 300).to_string())
+}
+
+/// A description of the server, or another text of more than a line.
+fn prose(v: &Value) -> Option<String> {
+    let text = v.as_str()?.trim();
+    (!text.is_empty()).then(|| cut(text, 10_000).to_string())
+}
+
+/// A figure; `None` when there is none, never 0.
+fn figure(v: &Value) -> Option<&Value> {
+    Some(v).filter(|v| v.is_number())
+}
+
+/// The things of a list; none when it isn't one.
+fn items(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+
+/// The id of a thing, when it can be asked for again.
+fn id_of(v: &Value) -> Option<&str> {
+    api::id(v["id"].as_str()?).ok()
+}
+
+/// The names under `field`, without the things that have none.
+fn names(list: &Value, field: &str) -> Vec<String> {
+    items(list).filter_map(|v| text(&v[field])).collect()
+}
+
+/// Ids with their names.
+fn refs(list: &Value) -> Vec<Value> {
+    items(list)
+        .filter_map(|v| Some(json!({"id": id_of(v)?, "name": text(&v["name"])})))
+        .collect()
+}
+
+/// The names of the MCP servers that are on. What else stands with them (an address, arguments,
+/// headers) can hold somebody's key.
+fn mcp_servers(v: &Value) -> Vec<String> {
+    items(&v["mcp_servers"])
+        .filter(|m| m["enabled"] != json!(false))
+        .filter_map(|m| text(&m["name"]))
+        .collect()
+}
+
+/// A date of the server, in UTC. One without a zone is UTC already.
+fn date(v: &Value) -> Option<String> {
+    let said = v.as_str()?.trim();
+    let bare = |format| NaiveDateTime::parse_from_str(said, format).ok();
+    let day = || {
+        let day = NaiveDate::parse_from_str(said, "%Y-%m-%d").ok()?;
+        day.and_hms_opt(0, 0, 0)
+    };
+    let at = DateTime::parse_from_rfc3339(said)
+        .map(|at| at.naive_utc())
+        .ok()
+        .or_else(|| bare("%Y-%m-%dT%H:%M:%S%.f"))
+        .or_else(|| bare("%Y-%m-%d %H:%M:%S%.f"))
+        .or_else(day)?;
+    Some(at.and_utc().to_rfc3339_opts(SecondsFormat::AutoSi, true))
+}
+
+/// What `/v1/config` says about the part `id` of the server; `None`: it is off.
+fn turned_on<'a>(config: &'a Value, id: &str) -> Option<&'a Value> {
+    // Only what is on is listed.
+    items(config).find(|c| c["id"] == id && c["settings"]["enabled"] != json!(false))
 }
 
 /// What the server can have turned on: the service's name for it and the server's.
@@ -542,22 +701,15 @@ const FEATURES: [(&str, &str); 10] = [
 ];
 
 fn signed_in(account: &Account, user: &Value, config: &Value) -> Result<Value, Fail> {
-    let config = config.as_array().ok_or_else(|| Fail::of("server"))?;
-    // Only what is on is listed.
-    let on = |id: &str| {
-        config
-            .iter()
-            .any(|c| c["id"] == id && c["settings"]["enabled"] != json!(false))
-    };
+    if !config.is_array() {
+        return Err(Fail::of("server"));
+    }
     let features: Map<String, Value> = FEATURES
         .iter()
-        .map(|(name, id)| (name.to_string(), json!(on(id))))
+        .map(|(name, id)| (name.to_string(), json!(turned_on(config, id).is_some())))
         .collect();
     let yes = |v: &Value| v == &json!(true);
-    let projects: Vec<Value> = user["projects"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let projects: Vec<Value> = items(&user["projects"])
         .filter_map(|p| {
             Some(json!({
                 "name": text(&p["name"])?,

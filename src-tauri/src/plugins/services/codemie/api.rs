@@ -89,6 +89,9 @@ pub struct Call<'a> {
     pub query: Vec<(&'a str, String)>,
     /// Sent as JSON.
     pub body: Option<Value>,
+    /// The `generation()` this call belongs to, when it uses what an earlier one brought: under any
+    /// other account it isn't sent. `None`: whichever account is in use.
+    pub under: Option<u64>,
     /// The longest answer `json` reads, in bytes. `open` leaves the reading, and the limit, to
     /// its caller.
     pub limit: usize,
@@ -105,6 +108,7 @@ impl<'a> Call<'a> {
             path: path.to_vec(),
             query: Vec::new(),
             body: None,
+            under: None,
             limit: 4 * 1024 * 1024,
             timeout: Duration::from_secs(30),
         }
@@ -308,7 +312,7 @@ impl Codemie {
     pub async fn json(&self, call: Call<'_>) -> Result<Value, Fail> {
         let work = async {
             let _place = self.places.acquire().await;
-            let session = self.session()?;
+            let session = self.session_for(&call)?;
             let response = self.sent(&session, &call).await?;
             let body = read(response, call.limit).await;
             self.still(&session)?;
@@ -325,10 +329,19 @@ impl Codemie {
     /// caller reads the body, with a limit and a time of its own, and stops when `generation()`
     /// is no longer what it was before the call.
     pub async fn open(&self, call: Call<'_>) -> Result<Response, Fail> {
-        let session = self.session()?;
+        let session = self.session_for(&call)?;
         tokio::time::timeout(call.timeout, self.sent(&session, &call))
             .await
             .unwrap_or_else(|_| Err(Fail::of("slow")))
+    }
+
+    /// The account in use, when `call` may be sent as it.
+    fn session_for(&self, call: &Call<'_>) -> Result<Session, Fail> {
+        let session = self.session()?;
+        match call.under {
+            Some(under) if under != session.generation => Err(Fail::of("cancelled")),
+            _ => Ok(session),
+        }
     }
 
     async fn sent(&self, session: &Session, call: &Call<'_>) -> Result<Response, Fail> {
@@ -346,7 +359,7 @@ impl Codemie {
 mod tests {
     use super::super::session::Account;
     use super::super::testing::{signed_in, Answer, Server};
-    use super::super::{answer, peek};
+    use super::super::{answer, peek, request};
     use super::*;
     use crate::plugins::services::testing::Env;
     use serde_json::json;
@@ -602,6 +615,29 @@ mod tests {
         assert_eq!(server.seen().len(), 5);
     }
 
+    /// What one account's answer said isn't sent as another one.
+    #[tokio::test]
+    async fn a_call_for_another_account_is_not_sent() {
+        let server = Server::codemie_with(|_| Answer::json(json!({"ok": true}))).await;
+        let env = signed_in(&server, "mira");
+        let c = &env.services.codemie;
+        let call = |under| Call {
+            under: Some(under),
+            ..get(&["v1", "thing"])
+        };
+        let mira = c.generation();
+        assert!(c.json(call(mira)).await.is_ok());
+        assert!(c.open(call(mira)).await.is_ok());
+        let sent = server.seen().len();
+        c.save(super::super::testing::account(&server, "noor"))
+            .unwrap();
+        assert_eq!(c.json(call(mira)).await.unwrap_err().code, "cancelled");
+        assert_eq!(c.open(call(mira)).await.unwrap_err().code, "cancelled");
+        c.sign_out().unwrap();
+        assert_eq!(c.json(call(mira)).await.unwrap_err().code, "signed_out");
+        assert_eq!(server.seen().len(), sent);
+    }
+
     #[tokio::test]
     async fn a_server_on_this_computer_needs_no_proxy() {
         let proxy = Server::start(|_| Answer::json(json!("the proxy"))).await;
@@ -623,6 +659,8 @@ mod tests {
 
     /// Everything of an account that must stay inside Connect.
     const SECRETS: [&str; 2] = ["c00kie-value", "jwt.secret-value"];
+    /// Of a report and its filters: whose it is, and what they asked an agent.
+    const PRIVATE: [&str; 3] = ["ada.quill@example.com", "pr0mpt-text", "s3cret-project"];
 
     fn secretive(origin: &str) -> Account {
         Account::sample(
@@ -666,7 +704,14 @@ mod tests {
         crate::plugins::host::tests::capture_logs();
         log::set_max_level(log::LevelFilter::Trace);
         log::info!("[codemie-test] the logger listens");
-        let server = Server::codemie_with(|_| Answer::error(500, "c00kie-value")).await;
+        let server = Server::codemie_with(|r| match r.path() {
+            "/v1/analytics/cli-analytics/projects" => {
+                Answer::json(json!({"data": PRIVATE, "metadata": {}}))
+            }
+            path if path.starts_with("/v1/analytics") => Answer::error(500, &PRIVATE.join(" ")),
+            _ => Answer::error(500, "c00kie-value"),
+        })
+        .await;
         let env = signed_in(&server, "mira");
         let s = &env.services;
         let c = &s.codemie;
@@ -685,6 +730,26 @@ mod tests {
             "identity",
         );
         answer(s, "codemie", &token, json!(true)).await.unwrap();
+
+        // Reports, failed and good: they hold people's addresses and what they asked, and so do the
+        // filters.
+        let report = |name: &str| {
+            let args = json!({
+                "report": name, "search": "pr0mpt-text",
+                "filters": {"people": ["ada.quill@example.com"], "projects": ["s3cret-project"]},
+            });
+            request(s, "codemie", "analytics.get", args, true)
+        };
+        let failed = report("ai.sessions").await.unwrap_err();
+        assert_eq!(failed.code, "server");
+        report("ai.projects").await.unwrap();
+        let people = json!({"search": "ada.quill@example.com"});
+        let none = request(s, "codemie", "analytics.people", people, true).await;
+        for f in [failed, none.unwrap_err()] {
+            for private in PRIVATE {
+                assert!(!format!("{f:?}").contains(private), "{f:?}");
+            }
+        }
 
         // Failed calls: the server's own trouble, a refused sign-in, nobody there.
         assert_eq!(
@@ -714,10 +779,12 @@ mod tests {
             .split(' ')
             .next()
             .unwrap();
-        for secret in SECRETS
-            .iter()
-            .chain(&[wrong.as_str(), back, "/auth?token", "_oauth2_proxy="])
-        {
+        for secret in SECRETS.iter().chain(&PRIVATE).chain(&[
+            wrong.as_str(),
+            back,
+            "/auth?token",
+            "_oauth2_proxy=",
+        ]) {
             assert!(!lines.iter().any(|l| l.contains(secret)), "{secret}");
         }
     }

@@ -11,7 +11,9 @@
 //! browser's own navigation to that address counts, a wrong one leaves the listener waiting, the
 //! server is asked whose session it is, and only the user's yes to that name saves it. The request
 //! line is a credential and is never logged.
+use super::analytics::Reports;
 use super::api::{self, Call, Fail, Sent};
+use super::catalog::Category;
 use super::Codemie;
 use crate::commands::codemie_server::valid_origin;
 use crate::plugins::services::cas::sha_hex;
@@ -22,7 +24,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, COOKIE,
 use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
@@ -32,6 +34,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::Instant;
 
 /// How long the listener waits for the browser.
 pub(super) const LIFE: Duration = Duration::from_secs(120);
@@ -90,6 +93,11 @@ impl User {
             username: super::text(&v["username"]),
             email: super::text(&v["email"]),
         })
+    }
+
+    /// Their id on the server.
+    pub(super) fn id(&self) -> &str {
+        &self.id
     }
 
     /// What to call them.
@@ -237,11 +245,18 @@ pub(super) struct Held {
     pub expired: bool,
     /// The last answer of `account.get`.
     pub known: Option<Value>,
+    /// The categories of assistants and of skills, and when they were read.
+    pub categories: HashMap<&'static str, (Instant, Arc<Vec<Category>>)>,
+    pub reports: Reports,
 }
 
 impl Held {
+    pub(super) fn signed_in(&self) -> bool {
+        self.account.is_some()
+    }
+
     /// Another account, or none. Everything kept for the old one goes; what a later feature keeps
-    /// for an account (streams, reports, allowed tools) must go here too.
+    /// for an account (streams, allowed tools) must go here too.
     fn change(&mut self, account: Option<Account>) {
         *self = Held {
             loaded: true,
@@ -287,8 +302,13 @@ impl Codemie {
 
     /// Fails when `session`'s account isn't the one in use any more.
     pub(super) fn still(&self, session: &Session) -> Result<(), Fail> {
+        self.still_under(session.generation)
+    }
+
+    /// The same for the account that `generation` was read with.
+    pub(super) fn still_under(&self, generation: u64) -> Result<(), Fail> {
         let held = self.held();
-        if held.generation == session.generation {
+        if held.generation == generation {
             return Ok(());
         }
         Err(Fail::of(if held.account.is_some() {

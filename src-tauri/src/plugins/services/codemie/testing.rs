@@ -31,6 +31,25 @@ impl Seen {
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
+
+    /// The query, decoded, in its order.
+    pub fn query(&self) -> Vec<(String, String)> {
+        let query = self.target.split_once('?').map_or("", |(_, q)| q);
+        url::form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect()
+    }
+
+    /// The query's first `name`.
+    pub fn asked(&self, name: &str) -> Option<String> {
+        let mut all = self.query().into_iter();
+        all.find(|(k, _)| k == name).map(|(_, v)| v)
+    }
+
+    /// The JSON object in the query's `filters`.
+    pub fn filters(&self) -> Value {
+        serde_json::from_str(&self.asked("filters").expect("filters are always sent")).unwrap()
+    }
 }
 
 /// What the server answers.
@@ -199,7 +218,9 @@ impl Server {
 
     /// Waits until the server heard one more request to `path` than `before`.
     pub async fn hears(&self, path: &str, before: usize) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while self.heard(path) <= before {
+            assert!(std::time::Instant::now() < until, "nobody asked {path}");
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
     }
@@ -308,6 +329,25 @@ pub(crate) fn signed_in(server: &Server, session: &str) -> Env {
     env.plugin("codemie", all(), json!([]));
     env.services.codemie.save(account(server, session)).unwrap();
     env
+}
+
+/// Stands in every field of the canned answers that a plugin must not get.
+pub(crate) const MARK: &str = "m4rker";
+
+/// What plugin `codemie` hears when it calls `op` from its page on screen.
+pub(crate) async fn call(env: &Env, op: &str, args: Value) -> Result<Value, Fail> {
+    match request(&env.services, "codemie", op, args, true).await? {
+        Reply::Value(v) => Ok(v),
+        Reply::Confirm { kind, .. } => panic!("asked {kind} instead of answering"),
+    }
+}
+
+/// The code `op` fails with.
+pub(crate) async fn refused(env: &Env, op: &str, args: Value) -> &'static str {
+    match call(env, op, args.clone()).await {
+        Ok(v) => panic!("{op} {args} answered {v}"),
+        Err(f) => f.code,
+    }
 }
 
 /// The value of a reply; anything else fails the test.
