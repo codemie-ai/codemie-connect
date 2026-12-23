@@ -521,3 +521,75 @@ async fn three_histories_are_kept() {
     w.env.services.codemie.sign_out().unwrap();
     assert_eq!(w.env.services.codemie.held().chats.histories.size(), 0);
 }
+
+/// An answer with this many steps, each with 4.5 KB of input and of output.
+fn working(index: usize, steps: usize) -> Value {
+    let long = "x".repeat(4608);
+    let step = |i| {
+        json!({"id": format!("t-{index}-{i}"), "author_name": "Read", "author_type": "Tool",
+            "input_text": long, "message": long, "in_progress": false})
+    };
+    let mut answer = answers(index, "done");
+    answer["thoughts"] = (0..steps).map(step).collect();
+    answer
+}
+
+/// The most of an answer that Connect's window hands on to a page, as that counts it.
+const WINDOW: usize = 16 * 1024 * 1024;
+
+fn length(v: &Value) -> usize {
+    v.to_string().encode_utf16().count()
+}
+
+#[tokio::test]
+async fn a_chat_whose_tools_said_a_lot_opens() {
+    let w = World::new().await;
+    let turns = (0..32).flat_map(|i| [asks(i, "q"), working(i, 70)]);
+    let long = chat("c-1", turns.collect());
+    w.set(|k| k.chats.insert("c-1".into(), long));
+    // From the end, and all of them in the end.
+    let (mut indexes, mut before) = (Vec::new(), json!(null));
+    loop {
+        let args = json!({"chat": "c-1", "before": before});
+        let got = call(&w.env, "chat.get", args).await.unwrap();
+        assert!(length(&got) < WINDOW, "{}", length(&got));
+        let here: Vec<_> = items(&got["turns"]).map(|t| t["index"].clone()).collect();
+        assert!(here.len() > 1, "{here:?}");
+        // As much of each step as ever.
+        let step = &got["turns"][0]["answers"][0]["steps"][69];
+        assert_eq!(step["output"].as_str().unwrap().len(), 4096);
+        indexes = [here, indexes].concat();
+        before = got["earlier"].clone();
+        if before.is_null() {
+            break;
+        }
+        assert_eq!(before, indexes[0]);
+    }
+    assert_eq!(json!(indexes), (0..32).collect::<Value>());
+}
+
+#[tokio::test]
+async fn a_turn_that_is_too_much_by_itself_opens() {
+    let w = World::new().await;
+    let long = json!([
+        asks(0, "q"),
+        answers(0, "a"),
+        asks(1, "r"),
+        working(1, 2500)
+    ]);
+    w.set(|k| k.chats.insert("c-1".into(), chat("c-1", long)));
+    let got = w.get("c-1").await;
+    assert!(length(&got) < WINDOW, "{}", length(&got));
+    assert_eq!(got["earlier"], json!(null));
+    let answer = &got["turns"][1]["answers"][0];
+    assert_eq!(
+        (&got["turns"][0]["index"], &answer["text"]),
+        (&json!(0), &json!("done"))
+    );
+    // All its steps are there, with less of each, and one by one there is more.
+    assert_eq!(items(&answer["steps"]).count(), 2500);
+    assert!(items(&answer["steps"]).all(|s| s["cut"] == true && s["output"] != ""));
+    let one = json!({"chat": "c-1", "turn": 1, "answer": 0, "step": "t-1-7"});
+    let step = call(&w.env, "chat.step", one).await.unwrap();
+    assert_eq!(step["output"].as_str().unwrap().len(), 4608);
+}

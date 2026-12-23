@@ -14,11 +14,81 @@ use std::time::Duration;
 
 /// Turns in one answer of `chat.get`.
 pub(super) const TURNS: usize = 30;
+/// The most of its turns that a page gets at once, in bytes of JSON. Connect's window hands on 16 MB.
+const ROOM: usize = 8 * 1024 * 1024;
 /// The most of a step's input or output that is shown at once, and that is kept, in bytes.
 const SHOWN: usize = 4 * 1024;
 pub(super) const WHOLE: usize = 512 * 1024;
+/// The longest message, in bytes.
+pub(super) const MESSAGE: usize = 1024 * 1024;
 /// What a string costs besides its bytes, roughly.
 const OVERHEAD: usize = 64;
+
+/// How much is shown of each input and output of a step, and of any other text, in bytes.
+#[derive(Clone, Copy)]
+pub(super) struct Cut {
+    pub step: usize,
+    text: usize,
+}
+
+/// As ever, and then shorter and shorter, until nearly anything fits.
+const CUTS: [Cut; 4] = [
+    Cut {
+        step: SHOWN,
+        text: usize::MAX,
+    },
+    Cut {
+        step: 1024,
+        text: usize::MAX,
+    },
+    Cut {
+        step: 128,
+        text: usize::MAX,
+    },
+    Cut {
+        step: 128,
+        text: 64 * 1024,
+    },
+];
+
+/// What `write` gives with as much of the long texts as `room` bytes of JSON hold.
+pub(super) fn fitting(room: usize, write: impl Fn(Cut) -> Value) -> Value {
+    let [usual, shorter @ ..] = CUTS;
+    let mut v = write(usual);
+    for cut in shorter {
+        if length(&v) <= room {
+            break;
+        }
+        v = write(cut);
+    }
+    v
+}
+
+/// The bytes of a value as JSON: at least as many as the window counts.
+fn length(v: &Value) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, v).map_or(usize::MAX, |()| count.0)
+}
+
+/// A text that is shown in full or says that it isn't.
+fn short(text: &str, most: usize) -> Cow<'_, str> {
+    match up_to(text, most) {
+        (_, false) => text.into(),
+        (start, true) => {
+            format!("{start}…\n\nThis text is too long for Connect. Read it in CodeMie.").into()
+        }
+    }
+}
 
 /// What became of an answer or a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,10 +209,10 @@ impl Step {
         }
     }
 
-    /// `Step` of the design, its long texts cut.
-    pub fn json(&self) -> Value {
-        let (input, long_input) = up_to(self.input.as_deref().unwrap_or_default(), SHOWN);
-        let (output, long_output) = up_to(&self.output, SHOWN);
+    /// `Step` of the design, with no more than `most` of its input and of its output.
+    pub fn json(&self, most: usize) -> Value {
+        let (input, long_input) = up_to(self.input.as_deref().unwrap_or_default(), most);
+        let (output, long_output) = up_to(&self.output, most);
         let there = |text: &str| (!text.is_empty()).then(|| text.to_string());
         json!({
             "id": self.id,
@@ -366,10 +436,11 @@ impl Answer {
     }
 
     /// `Answer` of the design, in a turn whose question is `now`.
-    fn json(&self, now: &str, names: &Names) -> Value {
+    fn json(&self, now: &str, names: &Names, cut: Cut) -> Value {
+        let asked = Some(&*self.asked).filter(|asked| *asked != now);
         json!({
-            "text": names.plain(&self.text),
-            "steps": self.steps.iter().map(Step::json).collect::<Vec<_>>(),
+            "text": short(&names.plain(&self.text), cut.text),
+            "steps": self.steps.iter().map(|step| step.json(cut.step)).collect::<Vec<_>>(),
             "files": self.files.iter().map(|token| file(token)).collect::<Vec<_>>(),
             "assistant": self.assistant,
             "state": self.state.word(),
@@ -381,7 +452,7 @@ impl Answer {
             "costPending": self.cost_pending,
             "mark": self.mark,
             "error": self.error.as_ref().map(|f| json!({"code": f.code, "message": f.message})),
-            "asked": Some(&*self.asked).filter(|asked| *asked != now),
+            "asked": asked.map(|asked| short(asked, cut.text)),
         })
     }
 
@@ -469,16 +540,22 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-    /// `Turn` of the design, of a chat with these files.
+    /// `Turn` of the design, of a chat with these files. One that is too much for a page shows less
+    /// of its steps, which can be read one by one, and then of its texts.
     pub fn json(&self, names: &Names) -> Value {
-        json!({
-            "index": self.index,
-            "user": {
-                "text": *self.user.text,
-                "files": self.user.files.iter().map(|token| file(token)).collect::<Vec<_>>(),
-                "date": self.user.date,
-            },
-            "answers": self.answers.iter().map(|a| a.json(&self.user.text, names)).collect::<Vec<_>>(),
+        // A question that isn't there in full is still too long to be sent again like that.
+        let asked = |cut: Cut| short(&self.user.text, cut.text.max(MESSAGE));
+        let now = &self.user.text;
+        fitting(ROOM, |cut| {
+            json!({
+                "index": self.index,
+                "user": {
+                    "text": asked(cut),
+                    "files": self.user.files.iter().map(|token| file(token)).collect::<Vec<_>>(),
+                    "date": self.user.date,
+                },
+                "answers": self.answers.iter().map(|a| a.json(now, names, cut)).collect::<Vec<_>>(),
+            })
         })
     }
 
@@ -542,6 +619,22 @@ pub(super) fn window(turns: &[Turn], before: Option<usize>) -> (&[Turn], Option<
     let start = end.saturating_sub(TURNS);
     let part = &turns[start..end];
     (part, part.first().filter(|_| start > 0).map(|t| t.index))
+}
+
+/// The last of these turns for a page: as many as it gets at once, and always one.
+pub(super) fn fit(turns: &[Cow<'_, Turn>], names: &Names) -> Vec<Value> {
+    let mut room = Some(ROOM);
+    let mut fit = Vec::new();
+    for turn in turns.iter().rev() {
+        let turn = turn.json(names);
+        room = room.and_then(|room| room.checked_sub(length(&turn)));
+        if room.is_none() && !fit.is_empty() {
+            break;
+        }
+        fit.push(turn);
+    }
+    fit.reverse();
+    fit
 }
 
 /// What the model has to be told of the turns before the one numbered `before` (`None`: of all),

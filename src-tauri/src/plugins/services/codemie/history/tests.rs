@@ -322,13 +322,13 @@ fn long_output_is_cut_and_marked() {
         Step::of(&t, None).unwrap()
     };
     let long = format!("a{}", "🙂".repeat(300 * 1024));
-    let one = step("{}", &long).json();
+    let one = step("{}", &long).json(SHOWN);
     assert_eq!(one["cut"], true);
     let shown = one["output"].as_str().unwrap();
     assert!((4093..=4096).contains(&shown.len()), "{}", shown.len());
     assert!(long.starts_with(shown));
-    assert_eq!(step(&long, "x").json()["cut"], true);
-    assert_eq!(step("{}", &"x".repeat(4096)).json()["cut"], false);
+    assert_eq!(step(&long, "x").json(SHOWN)["cut"], true);
+    assert_eq!(step("{}", &"x".repeat(4096)).json(SHOWN)["cut"], false);
     // 512 KB are kept.
     let kept = step(&long, &long);
     let input = kept.input.as_deref().unwrap();
@@ -337,7 +337,10 @@ fn long_output_is_cut_and_marked() {
     assert_eq!(kept.over, (true, true));
     // What isn't text is shown as it was sent.
     let t = json!({"id": "t-1", "author_name": "Read", "input_text": {"a": 1}});
-    assert_eq!(Step::of(&t, None).unwrap().json()["input"], "{\"a\":1}");
+    assert_eq!(
+        Step::of(&t, None).unwrap().json(SHOWN)["input"],
+        "{\"a\":1}"
+    );
 }
 
 #[test]
@@ -354,6 +357,51 @@ fn the_last_thirty_turns_come_first() {
     assert_eq!(window(&turns, Some(0)), (&[] as &[Turn], None));
     assert_eq!(window(&long(30), None).1, None);
     assert_eq!(window(&[], None), (&[] as &[Turn], None));
+}
+
+#[test]
+fn a_page_gets_so_many_turns_at_once_and_always_one() {
+    let shown = |turns: &[Turn]| {
+        let all: Vec<_> = turns.iter().map(Cow::Borrowed).collect();
+        fit(&all, &Names::of(turns))
+    };
+    let long = |many: usize| "é".repeat(many * 512 * 1024);
+    let turns = |sizes: &[usize]| {
+        let pair = |(i, size): (usize, &usize)| [asks(i, "q"), answers(i, &long(*size))];
+        super::turns(&sizes.iter().enumerate().flat_map(pair).collect())
+    };
+    for (sizes, wanted) in [
+        (&[3, 3, 3, 3][..], &[2, 3][..]),
+        (&[1, 1, 7], &[2]),
+        (&[1, 9], &[0, 1]),
+        (&[1, 1, 1], &[0, 1, 2]),
+        (&[], &[]),
+    ] {
+        let got = shown(&turns(sizes));
+        let got: Vec<_> = got.iter().map(|turn| turn["index"].clone()).collect();
+        assert_eq!(json!(got), json!(wanted), "{sizes:?}");
+    }
+    // One that stays too long is there all the same.
+    let mut busy = answers(1, "a");
+    let said = "x".repeat(128);
+    let step = |i| {
+        json!({"id": format!("t-{i}"), "author_name": "Read", "input_text": said, "message": said,
+            "in_progress": false})
+    };
+    busy["thoughts"] = (0..30_000).map(step).collect();
+    let all = super::turns(&json!([asks(0, "q"), answers(0, "a"), asks(1, "r"), busy]));
+    let got = shown(&all);
+    assert_eq!((got.len(), &got[0]["index"]), (1, &json!(1)));
+    // One with too long texts says that they aren't all.
+    let all = super::turns(&json!([asks(0, &long(9)), answers(0, &long(9))]));
+    let turn = &shown(&all)[0];
+    let texts = [&turn["user"]["text"], &turn["answers"][0]["text"]].map(|t| t.as_str().unwrap());
+    for text in texts {
+        assert!(text.ends_with("Read it in CodeMie."));
+        assert!(text.len() < 2 * 1024 * 1024);
+    }
+    // Such a question can't be sent again as if that were all of it.
+    assert!(texts[0].len() > MESSAGE);
 }
 
 #[test]

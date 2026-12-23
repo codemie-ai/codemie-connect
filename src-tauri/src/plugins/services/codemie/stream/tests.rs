@@ -568,6 +568,27 @@ fn what_is_kept_has_a_limit() {
     assert!(live.size() < SIZE + 2 * 1024 * 1024);
 }
 
+/// Connect's window hands on 16 MB, and the text and the whole turn can be in the same answer.
+#[test]
+fn a_page_that_comes_late_gets_all_steps_at_once() {
+    let mut live = Live::default();
+    let long = "x".repeat(8 * 1024);
+    for i in 0..3000 {
+        live.apply(&tool_ends(&format!("t-{i}"), "Read", &long));
+    }
+    assert!(!live.over());
+    let news = live.since(0, 0, 0);
+    assert!(news.to_string().len() < 4 * 1024 * 1024);
+    let steps = news["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3000);
+    assert!(steps.iter().all(|s| s["cut"] == true && s["output"] != ""));
+    // One that was there all the time gets as much of the next as ever.
+    let after = live.version;
+    live.apply(&tool_ends("t-x", "Read", &long));
+    let news = live.since(after, live.epoch, 0);
+    assert_eq!(news["steps"][0]["output"].as_str().unwrap().len(), 4096);
+}
+
 #[test]
 fn an_answer_from_the_stored_chat_goes_on() {
     let stored = turns(&json!([

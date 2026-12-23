@@ -5,8 +5,7 @@ use super::streams::{About, Stream};
 use super::tools::{self, Adds, Go, Paused, Sent, Where};
 use super::*;
 
-/// The longest message, in bytes, and the most that goes with it.
-const TEXT: usize = 1024 * 1024;
+/// The most that goes with a message.
 const FILES: usize = 20;
 const SKILLS: usize = 10;
 const SOURCES: usize = 20;
@@ -65,7 +64,10 @@ impl Message {
         files
             .iter()
             .try_for_each(|f| api::file_token(f).map(drop))?;
-        if text.as_ref().is_some_and(|text| text.len() > TEXT) {
+        if text
+            .as_ref()
+            .is_some_and(|text| text.len() > history::MESSAGE)
+        {
             return Err(Fail::new("limit", "This message is too long"));
         }
         if files.len() > FILES {

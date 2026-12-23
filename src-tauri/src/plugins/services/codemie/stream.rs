@@ -9,7 +9,7 @@
 //! The server rarely sends the text as such. It comes as steps named “… Thoughts”, one for each time
 //! the model speaks, and once in full at the end. The newest of those steps is the text; when
 //! something else follows it, it was a remark and becomes a step.
-use super::history::{settle, Answer, State, Step};
+use super::history::{fitting, settle, Answer, State, Step};
 use super::*;
 use std::collections::BTreeMap;
 
@@ -18,6 +18,9 @@ const VALUE: usize = 8 * 1024 * 1024;
 /// The longest text of an answer, and the most one answer may take in memory, in bytes.
 pub(super) const TEXT: usize = 4 * 1024 * 1024;
 pub(super) const SIZE: usize = 32 * 1024 * 1024;
+/// The most of its steps that a page gets at once, in bytes of JSON: the text and the whole turn can
+/// come with them.
+const STEPS: usize = 3 * 1024 * 1024;
 
 // ------------------------------------------------------------------ objects back to back
 
@@ -637,10 +640,10 @@ impl Live {
         let (from, text) = self.text.from(known);
         let mut steps: Vec<usize> = self.changed.range(after + 1..).map(|(_, at)| *at).collect();
         steps.sort_unstable();
-        let steps: Vec<Value> = steps
-            .into_iter()
-            .map(|at| self.steps[at].step.json())
-            .collect();
+        let steps = fitting(STEPS, |cut| {
+            let steps = steps.iter().map(|at| self.steps[*at].step.json(cut.step));
+            steps.collect()
+        });
         let error = self.error.as_ref().filter(|_| self.state.is_over());
         json!({
             "version": self.version,

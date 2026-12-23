@@ -11,7 +11,7 @@
 //! belong together (reading a policy, sending the message) go to one account: `under` is the
 //! generation they began with, and none of them reaches another one.
 use super::catalog::{line, strictly, Crew, Ground, Policy, Tree, BESIDE};
-use super::history::{settle, window, Answer, Chat, Names, State, Turn};
+use super::history::{fit, settle, window, Answer, Chat, Names, State, Turn};
 use super::*;
 use futures_util::future::join_all;
 use std::borrow::Cow;
@@ -469,12 +469,16 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
     let busy = stream.is_none() && chat.is_running() && !is_over;
     // A long chat takes a while to write down.
     api::aside(move || {
-        let (part, earlier) = window(&chat.turns, ask.before);
-        let mut turns: Vec<_> = part.iter().map(|turn| ended(turn, &known)).collect();
+        let (part, mut earlier) = window(&chat.turns, ask.before);
+        let mut all: Vec<_> = part.iter().map(|turn| ended(turn, &known)).collect();
         let own = stream.as_ref().filter(|_| ask.before.is_none());
-        let own = own.map(|stream| (stream.join_in(&chat, &mut turns), &stream.id));
+        let own = own.map(|stream| (stream.join_in(&chat, &mut all), &stream.id));
         let names = Names::of(&chat.turns);
-        let mut turns: Vec<Value> = turns.iter().map(|turn| turn.json(&names)).collect();
+        let mut turns = fit(&all, &names);
+        // Those that didn't fit come with the next ones.
+        if let Some(last) = all.len().checked_sub(turns.len() + 1) {
+            earlier = Some(all[last].index + 1);
+        }
         if let Some((index, id)) = own {
             let its = turns.iter_mut().find(|turn| turn["index"] == index);
             its.into_iter().for_each(|turn| turn["stream"] = json!(id));
