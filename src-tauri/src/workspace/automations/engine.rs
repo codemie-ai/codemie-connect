@@ -310,6 +310,51 @@ fn me_aliases(
     }
 }
 
+/// The connected account of the personal workspace, with that workspace.
+fn personal_account(r: &Repository) -> Result<Option<(Connection, Workspace)>> {
+    let Some(c) = r
+        .settings()?
+        .active_connection
+        .and_then(|id| r.connection(&id).ok())
+        .filter(|c| c.status == "connected")
+    else {
+        return Ok(None);
+    };
+    let w = r.workspace(PERSONAL)?;
+    Ok((!w.archived && w.connection_id.as_deref() == Some(&c.id)).then_some((c, w)))
+}
+
+/// After `a` was saved over `old` (`None`: it is new): when it tracks channels, is on, and was
+/// turned on or changed what it watches or how it tracks, the posts already stored go through it
+/// (`tracked::replay_stored`). A flow that matches by meaning waits for Claude's judgment instead.
+fn track_stored_posts(r: &mut Repository, a: &Automation, old: Option<&Automation>) -> Result<()> {
+    let channels = matches!(
+        a.trigger,
+        Trigger::Event {
+            event: EventKind::ChannelMessage,
+            ..
+        }
+    );
+    let same = old.is_some_and(|o| {
+        o.enabled && o.trigger == a.trigger && o.track == a.track && o.meaning.is_none()
+    });
+    if !a.enabled || !channels || a.track.is_none() || a.meaning.is_some() || same {
+        return Ok(());
+    }
+    let Some((c, _)) = personal_account(r)?.filter(|(c, _)| graph::permitted(c, "channels")) else {
+        return Ok(());
+    };
+    let flows = std::slice::from_ref(a);
+    let aliases = me_aliases(r, Some(&c), flows)?;
+    let batch = EventBatch {
+        me_aliases: &aliases,
+        ..EventBatch::default()
+    };
+    let move_to = super::approval::ApprovalIndex::load(r, PERSONAL)?.move_to(flows);
+    let since = graph::teams_window_start(r.settings()?.sync_days, now());
+    tracked::replay_stored(r, &c.id, PERSONAL, a, &batch, since, &move_to)
+}
+
 fn invalid_form() -> WorkspaceError {
     invalid(
         "Some automation fields are missing or have the wrong type. Check the form and try again.",
@@ -798,18 +843,9 @@ impl Core {
         let _folders = self.meeting_lock();
         let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut r = self.repo()?;
-        let Some(c) = r
-            .settings()?
-            .active_connection
-            .and_then(|id| r.connection(&id).ok())
-            .filter(|c| c.status == "connected")
-        else {
+        let Some((c, w)) = personal_account(&r)? else {
             return Ok(());
         };
-        let w = r.workspace(PERSONAL)?;
-        if w.archived || w.connection_id.as_deref() != Some(&c.id) {
-            return Ok(());
-        }
         let jobs = r.jobs()?;
         let mut state = load_state(&r, &jobs);
         let before = serde_json::to_value(&state).unwrap_or(Value::Null);
@@ -1214,9 +1250,13 @@ impl Core {
     /// `automation_save`, `automation_delete`, `automation_toggle` `automation_run_now`,
     /// `tracked_move` and `tracked_flag_clear`.
     pub(in crate::workspace) fn automation_op(&self, req: &Request) -> Result<Value> {
-        // Same order as the background rounds (meeting lock for a tracked move, which may
-        // complete a task, then the state lock, then the repository).
-        let _folders = (req.op == Operation::TrackedMove).then(|| self.meeting_lock());
+        // Same order as the background rounds (meeting lock for what may complete a task: a
+        // tracked move, or a save that moves items; then the state lock, then the repository).
+        let _folders = matches!(
+            req.op,
+            Operation::TrackedMove | Operation::AutomationSave | Operation::AutomationToggle
+        )
+        .then(|| self.meeting_lock());
         let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // `active_workspace` reads the repository itself, so it runs before this call holds it.
         let account = if matches!(req.op, Operation::TrackedMove | Operation::TrackedFlagClear) {
@@ -1297,6 +1337,8 @@ impl Core {
                         tracked::reconcile_for_flow(&mut r, &a, before.as_ref(), now())?;
                     }
                 }
+                let old = previous.and_then(|p| serde_json::from_value(p.data).ok());
+                track_stored_posts(&mut r, &a, old.as_ref())?;
                 if sends_changed {
                     bump_send_revision(&mut r, PERSONAL)?;
                 }
@@ -1408,9 +1450,12 @@ impl Core {
                 let Some(enabled) = req.data["enabled"].as_bool() else {
                     return Err(invalid("Choose whether the automation is on or off."));
                 };
-                let mut a = stored(&r, aid)?;
-                let switched = a.enabled != enabled;
-                a.enabled = enabled;
+                let old = stored(&r, aid)?;
+                let switched = old.enabled != enabled;
+                let a = Automation {
+                    enabled,
+                    ..old.clone()
+                };
                 let card = if switched && enabled {
                     place_today_card(&r, &a)?
                 } else {
@@ -1418,6 +1463,7 @@ impl Core {
                 };
                 let record = automation_record(&a)?;
                 r.save_automation(&record, card.as_ref())?;
+                track_stored_posts(&mut r, &a, Some(&old))?;
                 if switched {
                     bump_send_revision(&mut r, PERSONAL)?;
                 }
@@ -1647,9 +1693,12 @@ fn automation_record(a: &Automation) -> Result<Record> {
 /// none while focus or quiet hours are on, and no "near" once the item is overdue. A moment
 /// already queued keeps its key, so `enqueue` makes a repeat a no-op; a changed limit moves the
 /// due moment and so the key. The jobs carry no policy: the caller sets it.
+///
+/// `flows` come with when each was last saved. A limit that had passed by then sends nothing:
+/// turning a flow on, or changing it, must not announce every conversation that is already late.
 pub(in crate::workspace) fn deadline_jobs(
     items: &[TrackedItem],
-    flows: &[Automation],
+    flows: &[(i64, Automation)],
     s: &Settings,
     conn: &str,
     now: i64,
@@ -1660,11 +1709,16 @@ pub(in crate::workspace) fn deadline_jobs(
     let zone = prompts::time_zone(&s.time_zone);
     let mut jobs = Vec::new();
     for item in items {
-        let flow = flows.iter().find(|f| f.id == item.automation_id);
-        let Some((_, d)) = tracked_deadline(item, flow, &s.working_hours, zone, now) else {
+        let Some((saved_at, flow)) = flows.iter().find(|(_, f)| f.id == item.automation_id) else {
             continue;
         };
-        let Some(track) = flow.and_then(|f| f.track.as_ref()) else {
+        let Some((_, d)) = tracked_deadline(item, Some(flow), &s.working_hours, zone, now) else {
+            continue;
+        };
+        if d.due_at <= *saved_at {
+            continue;
+        }
+        let Some(track) = &flow.track else {
             continue;
         };
         let hours = hours_in_effect(track, &s.working_hours);
@@ -1717,7 +1771,10 @@ impl Core {
         if items.is_empty() {
             return Ok(());
         }
-        let flows: Vec<Automation> = load_automations(&r)?.into_iter().map(|(_, a)| a).collect();
+        let flows: Vec<(i64, Automation)> = load_automations(&r)?
+            .into_iter()
+            .map(|(rec, a)| (rec.updated_at, a))
+            .collect();
         let jobs = deadline_jobs(&items, &flows, &s, &c.id, now);
         if jobs.is_empty() {
             return Ok(());
@@ -5221,6 +5278,15 @@ mod engine_tests {
             .unwrap();
         // Monday 2026-12-21 10:00 UTC, the default hours: due at 11:00.
         let since = ts("2026-12-21T10:00:00Z");
+        {
+            // Saved before the limit passed.
+            let mut r = core.repo().unwrap();
+            let mut rec = r
+                .record("automation", "auto-event", None, Some(PERSONAL))
+                .unwrap();
+            rec.updated_at = since;
+            r.put_record(&rec).unwrap();
+        }
         let item = super::super::tracked::TrackedItem {
             automation_id: "auto-event".into(),
             conversation_key: "mail:c-x".into(),
@@ -5585,6 +5651,317 @@ mod engine_tests {
         core.automations_after_sync().unwrap();
         assert_eq!(jobs_of(&core).len(), 1);
     }
+
+    fn stored_thread(core: &Core, name: &str) -> super::super::tracked::TrackedItem {
+        let key = format!("chat:channel:{THREADS}:{name}");
+        items(core)
+            .into_iter()
+            .find(|i| i.conversation_key == key)
+            .unwrap_or_else(|| panic!("no item for {name}"))
+    }
+    /// The conversations that need us now, by thread name.
+    fn needing_us(core: &Core) -> Vec<String> {
+        let r = core.repo().unwrap();
+        let flows = load_automations(&r).unwrap();
+        let mut names: Vec<String> = tracked::list_tracked(&r, "acct", PERSONAL)
+            .iter()
+            .filter(|i| {
+                let flow = flows.iter().find(|(_, a)| a.id == i.automation_id);
+                let cur = tracked::current_stage(i, flow.map(|(_, a)| a), now());
+                cur.kind == StageKind::NeedsUs && !cur.hidden
+            })
+            .map(|i| i.conversation_key.rsplit(':').next().unwrap().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+    async fn toggle(core: &Arc<Core>, enabled: bool) {
+        core.request(mutation(
+            core,
+            Operation::AutomationToggle,
+            json!({"id": "auto-clients", "enabled": enabled}),
+        ))
+        .await
+        .unwrap();
+    }
+    /// Threads as they come in client channels; only `open`, `still` and `outsider` wait for us.
+    fn client_threads(start: i64) -> Vec<Record> {
+        let ask = (CLIENT, "The export page is empty, can you check?");
+        [
+            thread("open", start, &[ask]),
+            thread(
+                "thanks",
+                start,
+                &[
+                    ask,
+                    (TEAMMATE, "Please open it again"),
+                    (CLIENT, "Thank you Ann Lee! 🙂"),
+                ],
+            ),
+            thread(
+                "solved",
+                start,
+                &[
+                    ask,
+                    (OUTSIDER, "Try again"),
+                    (CLIENT, "Casey Moss now I have access, thanks for the help."),
+                ],
+            ),
+            thread("answered", start, &[ask, (TEAMMATE, "Fixed, sorry")]),
+            thread("outsider", start, &[ask, (OUTSIDER, "Same for me")]),
+            thread(
+                "notice",
+                start,
+                &[
+                    (TEAMMATE, "Maintenance tonight at 22:00"),
+                    (CLIENT, "Thanks!"),
+                ],
+            ),
+            thread(
+                "still",
+                start,
+                &[
+                    ask,
+                    (TEAMMATE, "Please open it again"),
+                    (CLIENT, "Thanks, but it is still empty"),
+                ],
+            ),
+        ]
+        .concat()
+    }
+    /// The channel posts of [`client_threads`], read before any flow tracked them.
+    fn read_before(core: &Core) {
+        seed_channels(core);
+        core.automations_after_sync().unwrap();
+        put_all(core, &client_threads(now() - 7_200));
+        core.automations_after_sync().unwrap();
+        assert!(items(core).is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_open_client_threads_need_us() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed_channels(&core);
+        save_flow(&core, client_flow(&[TEAMMATE])).await;
+        core.automations_after_sync().unwrap();
+        put_all(&core, &client_threads(now() - 7_200));
+        core.automations_after_sync().unwrap();
+        assert_eq!(needing_us(&core), ["open", "outsider", "still"]);
+    }
+
+    #[tokio::test]
+    async fn turning_on_tracks_channels_already_read() {
+        for saved_off in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let core = core(dir.path());
+            read_before(&core);
+            let mut flow = client_flow(&[TEAMMATE]);
+            flow["enabled"] = (!saved_off).into();
+            save_flow(&core, flow).await;
+            if saved_off {
+                assert!(items(&core).is_empty(), "a flow that is off tracks nothing");
+                toggle(&core, true).await;
+            }
+            assert_eq!(needing_us(&core), ["open", "outsider", "still"]);
+            let before = items(&core);
+            core.automations_after_sync().unwrap();
+            assert_eq!(
+                items(&core),
+                before,
+                "the next round finds them as they are"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn turning_on_reads_only_covered_recent_posts() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed_channels(&core);
+        let day = 86_400;
+        let ask = (CLIENT, "Is the report late?");
+        let mut elsewhere = thread("elsewhere", now() - 60, &[ask]);
+        elsewhere[0].source = "channel:team-1:chan-2".into();
+        let mut deleted = thread("deleted", now() - 60, &[ask]);
+        deleted[0].data["deleted"] = true.into();
+        put_all(&core, &thread("old", now() - 20 * day, &[ask]));
+        put_all(&core, &elsewhere);
+        put_all(&core, &deleted);
+        // An old thread with a recent reply is read from its first post.
+        let mut woken = thread("woken", now() - 20 * day, &[ask, (OUTSIDER, "Same for me")]);
+        woken[1].data["at"] = (now() - day).into();
+        put_all(&core, &woken);
+        save_flow(&core, client_flow(&[TEAMMATE])).await;
+        assert_eq!(needing_us(&core), ["woken"]);
+        assert_eq!(
+            stored_thread(&core, "woken").needs_us_since,
+            woken[0].data["at"].as_i64()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_team_change_moves_open_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed_channels(&core);
+        save_flow(&core, client_flow(&[])).await;
+        core.automations_after_sync().unwrap();
+        put_all(&core, &client_threads(now() - 7_200));
+        core.automations_after_sync().unwrap();
+        assert_eq!(
+            needing_us(&core),
+            ["answered", "notice", "open", "outsider", "still", "thanks"]
+        );
+        // The notice was opened by the teammate's own post: once they are on our side, nobody
+        // is left waiting in it.
+        save_flow(&core, client_flow(&[TEAMMATE])).await;
+        assert_eq!(needing_us(&core), ["open", "outsider", "still"]);
+        save_flow(&core, client_flow(&[TEAMMATE, OUTSIDER])).await;
+        assert_eq!(needing_us(&core), ["open", "still"]);
+        // Taken off again: their answer is no longer ours.
+        save_flow(&core, client_flow(&[TEAMMATE])).await;
+        assert_eq!(needing_us(&core), ["open", "outsider", "still"]);
+    }
+
+    #[tokio::test]
+    async fn an_item_whose_first_post_is_gone_stays_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed_channels(&core);
+        save_flow(&core, client_flow(&[])).await;
+        core.automations_after_sync().unwrap();
+        let posts = thread(
+            "t",
+            now() - 3_600,
+            &[
+                (CLIENT, "Is it late?"),
+                (OUTSIDER, "Yes"),
+                (CLIENT, "Since when?"),
+            ],
+        );
+        put_all(&core, &posts);
+        core.automations_after_sync().unwrap();
+        let before = stored_thread(&core, "t");
+        core.repo()
+            .unwrap()
+            .delete_record("message", "t-0", "acct", "")
+            .unwrap();
+        save_flow(&core, client_flow(&[TEAMMATE])).await;
+        assert_eq!(stored_thread(&core, "t"), before);
+    }
+
+    #[tokio::test]
+    async fn a_manual_stage_survives_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        read_before(&core);
+        save_flow(&core, client_flow(&[])).await;
+        for (name, stage) in [("open", "wait"), ("answered", "needs")] {
+            tracked_move(
+                &core,
+                json!({"itemId": format!("chat:channel:{THREADS}:{name}"), "stageId": stage}),
+            )
+            .await
+            .unwrap();
+        }
+        let before = (
+            stored_thread(&core, "open"),
+            stored_thread(&core, "answered"),
+        );
+        save_flow(&core, client_flow(&[TEAMMATE])).await;
+        toggle(&core, false).await;
+        toggle(&core, true).await;
+        assert_eq!(
+            (
+                stored_thread(&core, "open"),
+                stored_thread(&core, "answered")
+            ),
+            before
+        );
+        assert_eq!(needing_us(&core), ["answered", "outsider", "still"]);
+    }
+
+    #[tokio::test]
+    async fn another_flows_conversation_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        read_before(&core);
+        save_flow(&core, client_flow(&[])).await;
+        let before = items(&core);
+        let mut other = client_flow(&[TEAMMATE]);
+        other["id"] = "auto-other".into();
+        other["name"] = "A second look".into();
+        save_flow(&core, other).await;
+        assert_eq!(items(&core), before);
+    }
+
+    #[tokio::test]
+    async fn turning_on_queues_no_claude_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Arc::new(FakeRunner::new(vec![]));
+        let core = test_core(dir.path(), runner.clone(), ready());
+        read_before(&core);
+        let mut flow = client_flow(&[TEAMMATE]);
+        flow["prompt"] = "Summarize the question.".into();
+        flow["deliver"] = json!({"today": true});
+        save_flow(&core, flow.clone()).await;
+        assert_eq!(needing_us(&core), ["open", "outsider", "still"]);
+        core.automations_after_sync().unwrap();
+        assert!(jobs_of(&core).is_empty());
+        assert!(runner.calls().is_empty());
+        // Matching by meaning needs Claude's judgment, so such a flow opens nothing by itself.
+        flow["id"] = "auto-meaning".into();
+        flow["meaning"] = json!({"description": "Questions about exports"});
+        core.request(mutation(
+            &core,
+            Operation::AutomationDelete,
+            json!({"id": "auto-clients"}),
+        ))
+        .await
+        .unwrap();
+        save_flow(&core, flow).await;
+        assert!(items(&core).is_empty());
+    }
+
+    #[tokio::test]
+    async fn conversations_already_late_when_a_flow_is_saved_send_no_overdue() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed_channels(&core);
+        {
+            // Working hours around the clock, so the test does not depend on when it runs.
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.quiet_start = "00:00".into();
+            s.quiet_end = "00:00".into();
+            r.settings_update(&s).unwrap();
+        }
+        let mut flow = client_flow(&[TEAMMATE]);
+        flow["track"]["limitMins"] = 60.into();
+        flow["track"]["workingHours"] =
+            json!({"days": [1, 2, 3, 4, 5, 6, 7], "start": "00:00", "end": "23:59"});
+        put_all(&core, &client_threads(now() - 6 * 3_600));
+        put_all(&core, &thread("fresh", now(), &[(CLIENT, "Is it down?")]));
+        save_flow(&core, flow.clone()).await;
+        let sent = |core: &Core| {
+            let r = core.repo().unwrap();
+            let mut keys: Vec<String> = r.jobs().unwrap().into_iter().map(|j| j.key).collect();
+            keys.retain(|k| k.starts_with("tracked:"));
+            keys
+        };
+        core.tracked_deadlines_round(now()).unwrap();
+        assert!(sent(&core).is_empty(), "{:?}", sent(&core));
+        flow["track"]["limitMins"] = 90.into();
+        save_flow(&core, flow).await;
+        core.tracked_deadlines_round(now()).unwrap();
+        assert!(sent(&core).is_empty(), "{:?}", sent(&core));
+        // One that becomes late after the save is still announced.
+        core.tracked_deadlines_round(now() + 2 * 3_600).unwrap();
+        let keys = sent(&core);
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        assert!(keys[0].contains(":fresh:") && keys[0].ends_with(":over"));
+    }
 }
 
 #[cfg(test)]
@@ -5649,13 +6026,7 @@ mod deadline_tests {
         jobs.iter().map(|j| j.key.clone()).collect()
     }
     fn run_jobs(i: &TrackedItem, f: &Automation, s: &Settings, now: i64) -> Vec<Job> {
-        deadline_jobs(
-            std::slice::from_ref(i),
-            std::slice::from_ref(f),
-            s,
-            "acct",
-            now,
-        )
+        deadline_jobs(std::slice::from_ref(i), &[(0, f.clone())], s, "acct", now)
     }
     fn run(i: &TrackedItem, f: &Automation, s: &Settings, now: i64) -> Vec<String> {
         keys(&run_jobs(i, f, s, now))

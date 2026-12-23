@@ -29,6 +29,10 @@ const PROFILE_PATH: &str = "/me?$select=id,displayName,givenName,surname,mail,us
 const PHOTO_LIMIT: usize = 256 * 1024;
 const CALENDAR_REFRESH_SECONDS: i64 = 300;
 const CHAT_WINDOW_MAX_DAYS: i64 = 14;
+/// When the period that Teams chats and channels are read for starts.
+pub(in crate::workspace) fn teams_window_start(sync_days: i64, now: i64) -> i64 {
+    now - 86400 * sync_days.clamp(1, CHAT_WINDOW_MAX_DAYS)
+}
 const CHAT_SYNC_LIMIT: usize = 40;
 /// Newest messages kept per Teams chat: enough for the Inbox thread and reply detection without
 /// shipping every group-chat message to the window on each refresh.
@@ -828,7 +832,7 @@ impl Core {
             }
         }
         if permitted(&c, "chats") {
-            let window_start = now() - 86400 * sync_days.clamp(1, CHAT_WINDOW_MAX_DAYS);
+            let window_start = teams_window_start(sync_days, now());
             let catalog = self
                 .repo()?
                 .record("catalog", "chats", Some(&c.id), None)
@@ -864,7 +868,7 @@ impl Core {
         if permitted(&c, "channels") {
             let watched = self.channels_to_watch(&c, force).await?.pairs;
             if !watched.is_empty() {
-                let window_start = now() - 86400 * sync_days.clamp(1, CHAT_WINDOW_MAX_DAYS);
+                let window_start = teams_window_start(sync_days, now());
                 let since_iso = rfc3339(window_start)?;
                 if let Err(e) = self.sync_watched_channels(&c, &watched, &since_iso).await {
                     failures.push(e.message);

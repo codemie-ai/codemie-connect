@@ -2,19 +2,19 @@
 //! may carry, its validation and where each event moves an item. The classifier, the stored
 //! item and the projection arrive in later tasks beside this model.
 use super::rules::{
-    conversation_or_id, invalid_at, opens_tracked, Automation, EventBatch, EventKind, MessageIn,
-    Trigger,
+    conversation_or_id, invalid_at, opens_tracked, Automation, ChannelSelector, EventBatch,
+    EventKind, MessageIn, Trigger,
 };
 use super::settled::{said, text_is_all, Said};
 use crate::workspace::models::{Record, Result};
-use crate::workspace::repository::Repository;
+use crate::workspace::repository::{record_selected, source_available, Repository};
 use crate::workspace::tasks;
 use crate::workspace::twin::triage::is_pure_ack;
 use crate::workspace::working_hours::{self, WorkingHours};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub const STAGES_MIN: usize = 2;
 pub const STAGES_MAX: usize = 8;
@@ -381,7 +381,6 @@ pub(super) fn opener<'m, 'a>(
 
 /// The item `flow` would hold after reading one conversation's messages from its start, as the
 /// sync rounds build it. `None` when none of them opens one. No store.
-#[allow(dead_code)] // Called when a workflow is turned on, in the task after next.
 pub(super) fn replay(
     flow: &Automation,
     batch: &EventBatch<'_>,
@@ -395,6 +394,75 @@ pub(super) fn replay(
     item.channel = first.channel.clone();
     apply_messages(&mut item, flow, msgs, batch.me_aliases, move_to);
     Some(item)
+}
+
+/// Applies a flow that was turned on or changed to the channel threads already stored, those with
+/// a post at or after `since`: a thread no flow owns opens, and the flow's own items take the
+/// stage and clock the flow gives them now. Left as they are: another flow's items, an item in a
+/// stage set by hand, and one whose first post is no longer stored. Queues nothing. Callers hold
+/// [`Core::meeting_lock`](crate::workspace::Core), then the state lock.
+pub(super) fn replay_stored(
+    repo: &mut Repository,
+    conn: &str,
+    ws: &str,
+    flow: &Automation,
+    batch: &EventBatch<'_>,
+    since: i64,
+    move_to: &MoveTo,
+) -> Result<()> {
+    let Some(track) = &flow.track else {
+        return Ok(());
+    };
+    let channels = ChannelSelector::from_trigger(&flow.trigger);
+    let workspace = repo.workspace(ws)?;
+    let mut threads: BTreeMap<String, Vec<MessageIn>> = BTreeMap::new();
+    for rec in repo.channel_threads_since(conn, since)? {
+        let m = MessageIn::from_record(&rec);
+        let (team, channel) = m.channel_ref.split_once(':').unwrap_or(("", ""));
+        if record_selected(&rec, &workspace)
+            && source_available(&rec)
+            && channels.covers(team, channel, &m.channel_name, &m.title)
+        {
+            let key = conversation_or_id(&m).to_string();
+            threads.entry(key).or_default().push(m);
+        }
+    }
+    let now = crate::workspace::models::now();
+    let stored = list_tracked(repo, conn, ws);
+    for (key, mut msgs) in threads {
+        let next = replay(flow, batch, &mut msgs, move_to);
+        let old = stored.iter().find(|i| i.conversation_key == key);
+        let item = match (old, next) {
+            (None, Some(new)) if !current_stage(&new, Some(flow), now).hidden => new,
+            (Some(old), _) if old.automation_id != flow.id || old.manual_stage_id.is_some() => {
+                continue
+            }
+            (Some(old), _) if !msgs.iter().any(|m| m.at == old.opened_at) => continue,
+            (Some(old), Some(new)) if new.last_message_at >= old.last_message_at => TrackedItem {
+                manual_at: old.manual_at,
+                flag_cleared_at: old.flag_cleared_at,
+                ..new
+            },
+            // Only our side wrote here, or only thanks: nobody waits for an answer.
+            (Some(old), None)
+                if shown_kind(old, track) == Some(StageKind::NeedsUs)
+                    && msgs.iter().all(|m| passes_over(flow, m)) =>
+            {
+                let stage = track.target(Event::OurSide, None);
+                TrackedItem {
+                    stage_id: stage.id.clone(),
+                    stage_since: old.last_message_at,
+                    done_at: (stage.kind == StageKind::Done).then_some(old.last_message_at),
+                    ..old.clone()
+                }
+            }
+            _ => continue,
+        };
+        if old != Some(&item) {
+            save_tracked_completing(repo, conn, ws, &item, Some(flow))?;
+        }
+    }
+    Ok(())
 }
 
 /// `m` with a mail's own text when it was read (`Core::read_tracked_mail_texts`), else as is:

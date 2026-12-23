@@ -1851,6 +1851,16 @@ impl Repository {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+    /// Every stored post of the Teams channel threads with a post at or after `since`.
+    pub fn channel_threads_since(&self, cid: &str, since: i64) -> Result<Vec<Record>> {
+        let mut stmt = self.db.prepare(
+            "SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND kind='message' AND workspace_id='' AND source LIKE 'channel:%' AND json_extract(body,'$.conversationId') IN (SELECT json_extract(body,'$.conversationId') FROM records WHERE connection_id=?1 AND kind='message' AND workspace_id='' AND source LIKE 'channel:%' AND json_extract(body,'$.at')>=?2)",
+        )?;
+        let rows = stmt
+            .query_map(params![cid, since], record_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
     /// All human `decision` overrides for `(cid, wid)`.
     pub fn workspace_decisions(&self, cid: &str, wid: &str) -> Result<Vec<Record>> {
         let mut stmt = self.db.prepare(
