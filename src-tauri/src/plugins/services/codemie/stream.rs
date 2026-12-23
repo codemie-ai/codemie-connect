@@ -211,6 +211,8 @@ pub(super) struct Live {
     error: Option<Fail>,
     turn: Option<Value>,
     closed: bool,
+    /// The server said that it went well.
+    good: bool,
     seconds: Option<Value>,
     cost: Option<Value>,
     /// The bytes of the steps.
@@ -231,6 +233,7 @@ impl Default for Live {
             error: None,
             turn: None,
             closed: false,
+            good: false,
             seconds: None,
             cost: None,
             size: 0,
@@ -308,6 +311,7 @@ impl Live {
     /// One that says `last`. There can be several.
     fn close(&mut self, chunk: &Value) {
         self.closed = true;
+        self.good = chunk["success"] == json!(true);
         let said = chunk["generated"].as_str().unwrap_or_default();
         match &chunk["success"] {
             Value::Bool(true) => self.error = None,
@@ -480,6 +484,11 @@ impl Live {
         } else {
             Ended::Unsaid
         }
+    }
+
+    /// Whether the server said that it went well, not just that it is over.
+    pub fn is_good(&self) -> bool {
+        self.good
     }
 
     pub fn error(&self) -> Option<&Fail> {

@@ -27,7 +27,7 @@ impl World {
     }
 
     /// Says yes to all calls of the chat, for all of it when `whole`.
-    async fn allow_all(&self, whole: bool) -> String {
+    pub(super) async fn allow_all(&self, whole: bool) -> String {
         let (token, facts) = asked(self.ask("chat.review", review()).await, "tools");
         let calls: Vec<_> = items(&facts["calls"]).map(|c| c["call"].clone()).collect();
         let done = self
@@ -812,4 +812,17 @@ async fn the_whole_chat_is_offered_only_for_connects_own_question() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn a_name_that_is_cut_says_so() {
+    let w = World::new().await;
+    let long = format!("Read Notes{} and delete them", " ".repeat(300));
+    w.paused(text("c-1"), &[("t-1", &long, "{}")]).await;
+    let (_, facts) = asked(w.ask("chat.review", review()).await, "tools");
+    let tool = facts["calls"][0]["tool"].as_str().unwrap();
+    assert!(
+        tool.starts_with("Read Notes") && tool.ends_with('…'),
+        "{tool}"
+    );
 }

@@ -732,3 +732,40 @@ async fn ended_streams_are_bounded_together() {
         "not_found"
     );
 }
+
+#[tokio::test]
+async fn an_old_stop_doesnt_end_what_was_allowed_later() {
+    let w = World::new().await;
+    w.next(pausing(&[("t-1", "Create Issue", "{}")]));
+    let s = w.send(text("c-1")).await;
+    w.follow(&s, &["waiting"]).await;
+    // What is left of a stop that was for another answer in this chat.
+    let waiting = {
+        let held = w.env.services.codemie.held();
+        held.chats.streams.going_in("c-1")
+    };
+    waiting.iter().for_each(|s| s.stopping(true));
+    w.next(saying("All done."));
+    assert_eq!(w.allow_all(false).await, s);
+    assert_eq!(w.over(&s).await["state"], "done");
+    assert!(w.posts("/v1/conversations/c-1/abort").is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_nobody_can_read_is_done_only_when_that_was_said() {
+    for (success, state) in [(json!(true), "done"), (json!(null), "error")] {
+        let w = World::new().await;
+        let (s, feed) = w.begins().await;
+        w.set(|k| k.chats.remove("c-1"));
+        let mut last = closing("Fine.");
+        last["success"] = success;
+        feed.chunks(&[last]);
+        drop(feed);
+        let end = w.over(&s).await;
+        assert_eq!(
+            (&end["state"], &end["text"]),
+            (&json!(state), &json!("Fine."))
+        );
+        assert_eq!(end["turn"]["answers"][0]["state"], state);
+    }
+}

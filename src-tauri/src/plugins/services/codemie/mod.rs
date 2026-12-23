@@ -40,8 +40,9 @@
 //! | `analytics.get` | `analytics` | one report, as the server sent it |
 //! | `analytics.people` | `analytics` | people to choose from |
 //!
-//! To add one: a row in `OPS` and an arm in `read` (`chat::run` for chats); for one with a dialog the arm is in `run`, with
-//! a `confirm::Then` and its arm in `answer` (and in `peek`, when the dialog asks for more).
+//! To add one: a row in `OPS` and an arm in `read` (`chat::run` for chats); for one with a dialog
+//! the arm is in `run`, with a `confirm::Then` and its arm in `answer` (and in `peek`, when the
+//! dialog asks for more).
 //!
 //! A call belongs to one load of its plugin, and its dialog to one load of Connect's window
 //! (`Caller`): when either ends first, the answer is dropped and the dialog closed. Another plugin
@@ -685,10 +686,12 @@ fn cut(text: &str, max: usize) -> &str {
 
 // ------------------------------------------------------------------ answers
 
-/// A name of the server; an empty one is missing.
+/// A name of the server; an empty one is missing, and one that is cut says so.
 fn text(v: &Value) -> Option<String> {
     let text = v.as_str()?.trim();
-    (!text.is_empty()).then(|| cut(text, 300).to_string())
+    let short = cut(text, 300);
+    let more = if short.len() < text.len() { "…" } else { "" };
+    (!text.is_empty()).then(|| format!("{short}{more}"))
 }
 
 /// A description of the server, or another text of more than a line.

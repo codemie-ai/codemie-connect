@@ -424,6 +424,8 @@ async fn go_on(
             slot.keep(who, stream, false)?
         }
     };
+    // A stop from before was for something else. One that comes from here on marks the place too.
+    stream.stopping(false);
     let decided = match slot.still() {
         Ok(()) => pause.decide(c, allowed).await,
         Err(f) => Err(f),

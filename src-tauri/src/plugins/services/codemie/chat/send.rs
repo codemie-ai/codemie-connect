@@ -511,14 +511,14 @@ async fn to_the_end(c: &Codemie, stream: &Stream, begin: Begin) {
 
 /// Ends an answer whose chat can't be read (`why`): what was heard to its end is known all the same.
 fn finish_unread(stream: &Stream, ended: Ended, why: Fail) {
-    let failed = stream.look(|live| live.error().cloned());
+    let (failed, good) = stream.look(|live| (live.error().cloned(), live.is_good()));
     let (state, error) = match (ended, failed) {
         (Ended::Waiting, _) if stream.wait() => return,
         (Ended::Waiting, _) => (State::Stopped, None),
         (_, Some(failed)) => (State::Error, Some(failed)),
         _ if stream.is_stopping() => (State::Stopped, None),
-        (Ended::Closed, None) => (State::Done, None),
-        (Ended::Unsaid, None) => (State::Error, Some(why)),
+        (Ended::Closed, None) if good => (State::Done, None),
+        (_, None) => (State::Error, Some(why)),
     };
     stream.finish_as_heard(state, error);
 }
