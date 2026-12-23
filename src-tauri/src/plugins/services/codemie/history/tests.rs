@@ -65,7 +65,7 @@ fn only_listed_fields_come_through() {
             "answers": [{
                 "text": "Here is a draft.", "files": [], "assistant": "a-1", "state": "done",
                 "date": "2026-12-20T09:00:12Z", "seconds": 11.8, "input": 812, "output": 96,
-                "cost": 0.004, "costPending": true, "mark": "up",
+                "cost": 0.004, "costPending": true, "mark": "up", "error": null,
                 "steps": [{"id": "t-1", "parent": null, "kind": "tool", "name": "Search",
                     "input": "{\"q\":\"notes\"}", "output": "3 results", "state": "done",
                     "cut": false}],

@@ -27,6 +27,9 @@ pub(super) struct List {
     all: HashMap<String, Model>,
     /// Those that take the place of one that can't be used.
     defaults: Vec<String>,
+    /// Those that nobody can pick any more. One can still be the default of a project, which no
+    /// list says.
+    retired: Vec<String>,
 }
 
 impl List {
@@ -50,6 +53,8 @@ impl List {
             of || m["default"] == json!(true)
         };
         list.defaults = items(v).filter(is_default).filter_map(named).collect();
+        let retired = items(v).filter(|m| !m["status"].is_null() && m["status"] != "enabled");
+        list.retired = retired.filter_map(named).collect();
         if list.defaults.is_empty() {
             let first = items(v).find(|m| m["enabled"] != json!(false));
             list.defaults.extend(first.and_then(named));
@@ -142,9 +147,14 @@ impl Codemie {
     }
 }
 
+/// Whether nothing is said here: the server takes an empty name for none.
+fn is_unset(model: &Value) -> bool {
+    model.is_null() || model == ""
+}
+
 /// The models on which nothing waits, among those that may run these assistants. `picks`: what a
 /// message or its chat asks for. The server takes it where the project of an assistant allows it,
-/// else the assistant's own, else a default.
+/// else the assistant's own, else the default of the project, else its own.
 pub(super) async fn loose(
     c: &Codemie,
     under: u64,
@@ -158,24 +168,38 @@ pub(super) async fn loose(
     names.extend(picks.iter().map(|pick| Some(pick.to_string())));
     names.extend(assistants.iter().filter_map(|a| {
         let own = [&a["effective_llm_model"], &a["llm_model_type"]];
-        let own = own.into_iter().find(|m| !m.is_null())?;
+        let own = own.into_iter().find(|m| !is_unset(m))?;
         Some(own.as_str().map(String::from))
     }));
-    if !picks.is_empty() {
-        // Where the pick can't be used, a project's own default can take its place.
-        let here = assistants.iter().filter(|a| a["is_global"] != json!(true));
-        let projects: BTreeSet<&str> = here.filter_map(|a| a["project"].as_str()).collect();
-        let read = projects.iter().map(|p| c.models(Some(p), under, timeout));
-        for read in join_all(read).await {
-            match read {
-                Ok(list) => names.extend(list.defaults.iter().cloned().map(Some)),
-                // It has no settings of its own.
-                Err(f) if f.code == "not_found" => {}
-                Err(f) if f.code == "permission" => {
+    // The projects whose default may run: where a pick can't be used, or an assistant is there
+    // (`true`) for which the server doesn't say what runs.
+    let mut projects: BTreeMap<&str, bool> = BTreeMap::new();
+    for a in assistants.iter().filter(|a| a["is_global"] != json!(true)) {
+        let unsaid = is_unset(&a["effective_llm_model"]);
+        let project = a["project"].as_str();
+        if let Some(project) = project.filter(|_| unsaid || !picks.is_empty()) {
+            *projects.entry(project).or_default() |= unsaid;
+        }
+    }
+    let read = projects.keys().map(|p| c.models(Some(p), under, timeout));
+    for (read, unsaid) in join_all(read).await.into_iter().zip(projects.values()) {
+        match read {
+            Ok(here) => {
+                names.extend(here.defaults.iter().cloned().map(Some));
+                if *unsaid {
+                    names.extend(here.retired.iter().cloned().map(Some));
+                }
+                // One that isn't offered there is replaced, not always by a default.
+                if picks.iter().any(|pick| !here.all.contains_key(*pick)) {
                     names.insert(None);
                 }
-                Err(f) => return Err(f),
             }
+            // It has no settings of its own.
+            Err(f) if f.code == "not_found" => {}
+            Err(f) if f.code == "permission" => {
+                names.insert(None);
+            }
+            Err(f) => return Err(f),
         }
     }
     let loose = names.into_iter().filter(|name| match name {

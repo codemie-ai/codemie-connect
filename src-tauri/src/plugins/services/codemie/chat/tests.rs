@@ -8,8 +8,10 @@ use std::collections::VecDeque;
 use std::future::Future;
 
 mod ends;
+mod guard;
 mod lists;
 mod models;
+mod places;
 mod streams;
 mod tools;
 mod yes;
@@ -24,10 +26,14 @@ struct Kept {
     says: VecDeque<(Answer, Value)>,
     /// The answer about the models, when it isn't the usual one.
     models: Option<Answer>,
+    /// The same about those of a project, when it has settings of its own.
+    offers: Option<Answer>,
     /// The next answers to somebody who joins a running answer; none: an empty body.
     joins: VecDeque<Answer>,
     /// The server fails where a path ends like this.
     broken: Vec<&'static str>,
+    /// A stop is taken with a yes and reaches nobody, as on a server of several processes.
+    deaf: bool,
 }
 
 type Shared = Arc<Mutex<Kept>>;
@@ -141,7 +147,6 @@ fn pausing(calls: &[(&str, &str, &str)]) -> (Answer, Value) {
     )
 }
 
-/// One that the test gives itself; until it stores another entry it is on its way.
 /// Fails where something may never end.
 async fn soon<T>(what: impl Future<Output = T>) -> T {
     let done = tokio::time::timeout(Duration::from_secs(15), what).await;
@@ -159,6 +164,7 @@ async fn closes(feed: &Feed) {
     soon(closing).await;
 }
 
+/// One that the test gives itself; until it stores another entry it is on its way.
 fn feeding() -> ((Answer, Value), Feed) {
     let (answer, feed) = Answer::streamed();
     ((answer, json!({"inProgress": true})), feed)
@@ -206,7 +212,8 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
         ("GET", ["skills", id]) => one(kept.skills.get(*id)),
         ("GET", ["llm_models"]) => {
             let usual = || Answer::error(404, "Not found");
-            kept.models.clone().unwrap_or_else(usual)
+            let of_project = r.asked("project_id").and(kept.offers.clone());
+            of_project.or(kept.models.clone()).unwrap_or_else(usual)
         }
         ("GET", ["assistants", "metrics", _]) => Answer::json(json!({
             "total_input_tokens": 1200, "total_output_tokens": 300, "total_money_spent": 0.02,
@@ -227,7 +234,7 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
                 return Answer::error(404, "Conversation not found");
             };
             if let Some(last) = c["history"].as_array_mut().unwrap().last_mut() {
-                if last["inProgress"] == json!(true) {
+                if last["inProgress"] == json!(true) && !kept.deaf {
                     last["inProgress"] = json!(false);
                     last["status"] = json!("interrupted");
                 }

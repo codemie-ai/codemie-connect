@@ -763,7 +763,9 @@ async fn an_old_stop_doesnt_end_what_was_allowed_later() {
         let held = w.env.services.codemie.held();
         held.chats.streams.going_in("c-1")
     };
-    waiting.iter().for_each(|s| s.stopping(true));
+    for s in &waiting {
+        s.stopping(true);
+    }
     w.next(saying("All done."));
     assert_eq!(w.allow_all(false).await, s);
     assert_eq!(w.over(&s).await["state"], "done");

@@ -153,6 +153,31 @@ async fn a_model_without_a_gate_is_asked_about_wherever_it_comes_from() {
 }
 
 #[tokio::test]
+async fn an_assistant_without_a_model_is_known_by_its_project() {
+    let w = World::of_models().await;
+    let of = json!({"project": "harbor", "effective_llm_model": null, "llm_model_type": null});
+    w.assistant("a-1", "Release Writer", of.clone());
+    w.just_sends(text("c-1")).await;
+    // The project gets a default on which nothing waits.
+    w.set(|k| {
+        let mut all = models();
+        all[0]["default"] = json!(false);
+        all[2]["default"] = json!(true);
+        k.offers = Some(Answer::json(all));
+    });
+    a_minute_later().await;
+    let small = json!(["Model Small"]);
+    assert_eq!(json!(w.asks_first(text("c-1")).await), small);
+    let page = call(&w.env, "assistants.get", json!({"id": "a-1"}));
+    assert_eq!(page.await.unwrap()["policy"], "auto");
+    // Also when it is a helper that has none.
+    w.assistant("a-2", "Courier", of);
+    let writer = json!({"assistant_ids": ["a-2"], "effective_llm_model": "model-large"});
+    w.assistant("a-1", "Release Writer", writer);
+    assert_eq!(json!(w.asks_first(text("c-1")).await), small);
+}
+
+#[tokio::test]
 async fn a_yes_to_one_model_isnt_one_to_another() {
     let w = World::of_models().await;
     let (token, _) = asked(
@@ -182,19 +207,19 @@ async fn without_the_list_of_models_nothing_is_sent() {
         w.set(|k| k.models = Some(answer));
         assert_eq!(refused(&w.env, "chat.send", text("c-1")).await, code);
         assert_eq!(w.messages().len(), 0);
-        // The pages still get the rest, with nothing promised.
+        // The pages still get the rest, and that nobody knows.
         let now = w.get("c-1").await;
         let a = &now["assistants"][0];
         assert_eq!(
             (&a["policy"], &a["policyLocked"]),
-            (&json!("auto"), &json!(true))
+            (&json!(null), &json!(false))
         );
         let a = call(&w.env, "assistants.get", json!({"id": "a-1"}))
             .await
             .unwrap();
         assert_eq!(
             (&a["policy"], &a["policyLocked"]),
-            (&json!("auto"), &json!(true))
+            (&json!(null), &json!(false))
         );
     }
 }

@@ -216,6 +216,10 @@ pub(super) struct Live {
     error: Option<Fail>,
     turn: Option<Value>,
     closed: bool,
+    /// Some call waited for the user, or was decided on.
+    asked: bool,
+    /// A tool ran before that.
+    ran: bool,
     /// The server said that it went well.
     good: bool,
     seconds: Option<Value>,
@@ -239,6 +243,8 @@ impl Default for Live {
             error: None,
             turn: None,
             closed: false,
+            asked: false,
+            ran: false,
             good: false,
             seconds: None,
             cost: None,
@@ -262,6 +268,8 @@ impl Live {
         *self = Live {
             version: self.version + 1,
             epoch: self.epoch + 1,
+            asked: self.asked,
+            ran: self.ran,
             ..Live::default()
         };
         self.begin_with(answer);
@@ -269,6 +277,7 @@ impl Live {
 
     fn begin_with(&mut self, answer: &Answer) {
         for step in &answer.steps {
+            self.asked |= matches!(step.state, State::Waiting | State::Denied);
             let at = self.add(step.clone());
             self.steps[at].stale = true;
             self.show(at);
@@ -358,6 +367,8 @@ impl Live {
 
     /// What a step says, and those under it.
     fn think(&mut self, t: &Value, parent: Option<&str>) {
+        self.asked |= t["interrupted"] == json!(true);
+        self.ran |= !self.asked && has_run(t);
         let known = t["id"].as_str().and_then(|id| self.places.get(id).copied());
         let at = known.or_else(|| {
             let above = parent.or_else(|| t["parent_id"].as_str());
@@ -499,6 +510,11 @@ impl Live {
         }
     }
 
+    /// Whether a tool ran before anybody was asked about one.
+    pub fn ran_unasked(&self) -> bool {
+        self.ran
+    }
+
     /// Whether the server said that it went well, not just that it is over.
     pub fn is_good(&self) -> bool {
         self.good
@@ -527,6 +543,7 @@ impl Live {
         }
         self.state = State::Running;
         self.closed = false;
+        self.asked = true;
         self.version += 1;
     }
 
@@ -605,6 +622,16 @@ impl Live {
             "turn": self.turn,
         })
     }
+}
+
+/// Whether a step says that a tool has run. The server says these two words of a tool's result
+/// only: not of the model's own words, a call that waits, or one that was refused.
+fn has_run(t: &Value) -> bool {
+    let yes = |field: &str| t[field] == json!(true);
+    matches!(t["event_type"].as_str(), Some("tool_end" | "tool_error"))
+        && t["in_progress"] == json!(false)
+        && !yes("aborted")
+        && !yes("interrupted")
 }
 
 /// Roughly what a value takes in memory, in bytes.

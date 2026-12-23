@@ -235,6 +235,36 @@ async fn a_refusal_rests_on_the_chat_as_it_is_then() {
 }
 
 #[tokio::test]
+async fn a_yes_to_all_later_calls_rests_on_the_chat_as_it_is_then() {
+    // Somebody makes the chat stricter, or gives it another model, while Connect looks at the
+    // assistant.
+    for (field, now) in [
+        ("tool_call_policy", json!("ask_for_approval")),
+        ("llm_model", json!("small")),
+    ] {
+        let w = World::new().await;
+        w.next(pausing(&CALL));
+        let s = w.send(text("c-1")).await;
+        w.follow(&s, &["waiting"]).await;
+        let (says, feed) = feeding();
+        w.next(says);
+        w.allow_all(true).await;
+        let step = waiting_step("t-2", "Send Mail", "{}");
+        w.store("c-1", json!({"inProgress": false, "thoughts": [step]}));
+        let of = "/v1/assistants/id/a-1";
+        let (before, hold) = (w.server.heard(of), w.server.hold(of));
+        feed.chunks(&[json!({"thought": step, "last": true})]);
+        drop(feed);
+        soon(w.server.hears(of, before)).await;
+        w.set(|k| k.chats.get_mut("c-1").unwrap()[field] = now);
+        hold.notify_one();
+        let end = soon(w.follow(&s, &OVER)).await;
+        let sent = w.decisions().len();
+        assert_eq!((&end["state"], sent), (&json!("waiting"), 1), "{field}");
+    }
+}
+
+#[tokio::test]
 async fn after_a_restart_nobody_knows_how_an_answer_was_sent() {
     let w = World::new().await;
     w.next(pausing(&CALL));
@@ -365,10 +395,49 @@ async fn a_yes_that_meets_the_end_of_its_plugin_is_dropped() {
 #[tokio::test]
 async fn a_cleared_chat_forgets_that_its_tools_may_run() {
     let w = World::new().await;
+    let clears = async || {
+        let (token, _) = asked(w.ask("chat.clear", review()).await, "chat_clear");
+        value(w.choose(&token, json!(true)).await);
+    };
     w.chooses("auto").await;
-    let (token, _) = asked(w.ask("chat.clear", review()).await, "chat_clear");
-    value(w.choose(&token, json!(true)).await);
+    clears().await;
     assert_eq!(w.get("c-1").await["assistants"][0]["policy"], "smart");
+    // The yes to what a message adds there, too.
+    let adds = || with(json!({"web": true}));
+    let says_yes = async |args: Value| {
+        let (token, _) = asked(w.ask("chat.send", args).await, "tools_unasked");
+        w.next(saying("ok"));
+        let done = value(w.choose(&token, json!(true)).await);
+        w.over(done["stream"].as_str().unwrap()).await;
+    };
+    w.chooses("auto").await;
+    says_yes(adds()).await;
+    w.sends(adds()).await;
+    clears().await;
+    w.chooses("auto").await;
+    says_yes(adds()).await;
+    // And the one to an answer nobody knows, whose place the next one can have.
+    let elsewhere = async || {
+        w.set(|k| {
+            let mut answer = answers(0, "");
+            answer["thoughts"] = json!([waiting_step("t-1", "Send Mail", "{}")]);
+            k.chats.get_mut("c-1").unwrap()["history"] = json!([asks(0, "x"), answer]);
+        });
+        let denied = w.ask("chat.deny", review()).await;
+        let (token, facts) = asked(denied, "tools_unasked");
+        assert_eq!(facts["why"], "elsewhere");
+        w.next(saying("ok"));
+        let done = value(w.choose(&token, json!(true)).await);
+        w.over(done["stream"].as_str().unwrap()).await;
+    };
+    elsewhere().await;
+    clears().await;
+    elsewhere().await;
+    // What was said about an assistant in any chat stays.
+    w.assistant("a-1", "Release Writer", locked("auto_approve"));
+    says_yes(text("c-1")).await;
+    clears().await;
+    w.sends(text("c-1")).await;
 }
 
 // ------------------------------------------------------------------ which message

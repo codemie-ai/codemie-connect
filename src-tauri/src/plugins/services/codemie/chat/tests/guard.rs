@@ -1,0 +1,299 @@
+//! Tools that run past the user's yes: those a script calls, and those a server runs that was told
+//! to ask.
+use super::*;
+
+const BRIDGE: &str = "features:workspaceScriptBridge";
+
+fn text() -> Value {
+    json!({"chat": "c-1", "assistant": "a-1", "text": "x"})
+}
+
+fn strict() -> Value {
+    json!({"chat": "c-1", "assistant": "a-1", "text": "x", "ask": true})
+}
+
+fn it() -> Value {
+    json!({"chat": "c-1"})
+}
+
+/// A call of this tool that waits: with its real name, or with what the server shows for it.
+fn waits(id: &str, tool: &str, is_name: bool) -> Value {
+    let mut step = waiting_step(id, if is_name { "Some Tool" } else { tool }, "{}");
+    if is_name {
+        step["metadata"] = json!({ "tool_name": tool });
+    }
+    step
+}
+
+/// A message whose answer stops at these steps.
+fn stops_at(steps: &[Value]) -> (Answer, Value) {
+    let last = |s: &Value| json!({"thought": s, "last": true});
+    let chunks: Vec<Value> = steps.iter().map(last).collect();
+    (
+        Answer::pieces([joined(&chunks)]),
+        json!({"message": "", "thoughts": steps}),
+    )
+}
+
+impl World {
+    /// Where scripts may call other tools when `bridge` says so (`None`: the server doesn't).
+    async fn with_scripts(bridge: Option<Value>) -> World {
+        let mut config = config(json!({"enabled": true}));
+        if let Some(enabled) = bridge {
+            let part = json!({"id": BRIDGE, "settings": {"enabled": enabled}});
+            config.as_array_mut().unwrap().push(part);
+        }
+        World::with(config).await
+    }
+
+    /// The facts of the review of a new answer that stops there, and the token of its dialog.
+    async fn stopped_at(&self, steps: &[Value]) -> (String, Value) {
+        self.next(stops_at(steps));
+        let s = self.send(text()).await;
+        soon(self.follow(&s, &["waiting"])).await;
+        asked(self.ask("chat.review", it()).await, "tools")
+    }
+
+    /// Whether a new message would wait before every tool, as the page of its chat says.
+    async fn policy_shown(&self) -> Value {
+        self.get("c-1").await["assistants"][0]["policy"].clone()
+    }
+
+    /// Sends a message that wants to wait before every tool, and gives what comes of these steps.
+    async fn runs(&self, steps: &[Value]) -> (Value, Feed) {
+        let (says, feed) = feeding();
+        self.next(says);
+        let s = self.send(strict()).await;
+        let steps: Vec<Value> = steps.iter().map(|s| json!({ "thought": s })).collect();
+        feed.chunks(&steps);
+        feed.chunks(&[says_("The end.")]);
+        let heard = |now: &Value| now["text"] == "The end." || now["error"] != json!(null);
+        (soon(self.hears(&s, heard)).await, feed)
+    }
+}
+
+fn says_(words: &str) -> Value {
+    says("m-9", words)
+}
+
+/// What the server says about a step it began, or ended.
+fn step(event: &str, more: Value) -> Value {
+    let mut step = json!({"id": "t-1", "author_name": "Create Issue", "author_type": "Tool",
+        "event_type": event, "in_progress": event == "tool_start", "message": "", "children": []});
+    let more = more.as_object().unwrap().clone();
+    step.as_object_mut().unwrap().extend(more);
+    step
+}
+
+// ------------------------------------------------------------------ scripts
+
+#[tokio::test]
+async fn a_script_that_can_use_other_tools_is_said_to_be_one() {
+    let script = |id| waits(id, "execute_workspace_script", true);
+    for (bridge, is) in [
+        (Some(json!(true)), true),
+        // Something else than a clear no may be a yes.
+        (Some(json!("?")), true),
+        (Some(json!(null)), true),
+        (Some(json!(false)), false),
+        (None, false),
+    ] {
+        let w = World::with_scripts(bridge.clone()).await;
+        let other = waits("t-2", "create_issue", true);
+        let (token, facts) = w.stopped_at(&[script("t-1"), other]).await;
+        let calls = &facts["calls"];
+        assert_eq!(
+            (&calls[0]["script"], &calls[1]["script"], &facts["whole"]),
+            (&json!(is), &json!(false), &json!(!is)),
+            "{bridge:?}"
+        );
+        // Nor can a yes be for all later calls.
+        let whole = json!({"allow": [0, 1], "whole": true});
+        if is {
+            assert_eq!(w.choose(&token, whole).await.unwrap_err().code, "bad");
+            assert_eq!(w.decisions().len(), 0);
+            continue;
+        }
+        w.next(saying("ok"));
+        value(w.choose(&token, whole).await);
+        assert_eq!(w.decisions().len(), 1);
+    }
+    // An assistant that hides what its tools say has only the name that is shown.
+    let w = World::with_scripts(Some(json!(true))).await;
+    let shown = waits("t-1", "Execute Workspace Script", false);
+    let (_, facts) = w.stopped_at(&[shown]).await;
+    let call = &facts["calls"][0];
+    assert_eq!(
+        (&call["script"], &call["label"], &facts["whole"]),
+        (&json!(true), &json!(true), &json!(false))
+    );
+}
+
+#[tokio::test]
+async fn a_script_is_asked_about_after_a_yes_to_all_later_calls() {
+    let w = World::with_scripts(Some(json!(true))).await;
+    let (token, facts) = w.stopped_at(&[waits("t-1", "create_issue", true)]).await;
+    assert_eq!(facts["whole"], true);
+    let (says, feed) = feeding();
+    w.next(says);
+    let done = value(w.choose(&token, json!({"allow": [0], "whole": true})).await);
+    let s = done["stream"].as_str().unwrap().to_string();
+    // The next pause has a script: that yes was given without a word about it.
+    let script = waits("t-2", "execute_workspace_script", true);
+    w.store("c-1", json!({"inProgress": false, "thoughts": [script]}));
+    feed.chunks(&[json!({"thought": script, "last": true})]);
+    drop(feed);
+    let now = soon(w.follow(&s, &OVER)).await;
+    assert_eq!((&now["state"], w.decisions().len()), (&json!("waiting"), 1));
+    let (_, facts) = asked(w.ask("chat.review", it()).await, "tools");
+    assert_eq!(facts["calls"][0]["script"], true);
+}
+
+// ------------------------------------------------------------------ a server that doesn't ask
+
+#[tokio::test]
+async fn a_tool_that_runs_though_connect_wanted_to_be_asked_ends_the_answer() {
+    for ran in [
+        step("tool_end", json!({"message": "Created."})),
+        step("tool_error", json!({"message": "no", "error": true})),
+        // A helper's, under its own step.
+        json!({"id": "h-1", "author_name": "Courier", "author_type": "Agent",
+            "event_type": "tool_start", "in_progress": true, "children": [step("tool_end", json!({}))]}),
+        // Without an id nothing of it is shown, but it ran.
+        step("tool_end", json!({"id": null})),
+    ] {
+        let w = World::new().await;
+        assert_eq!(w.policy_shown().await, "smart");
+        let begun = step("tool_start", json!({}));
+        let (now, feed) = w.runs(&[begun, ran.clone()]).await;
+        let why = "CodeMie ran a tool without asking, so Connect stopped this answer";
+        assert_eq!(
+            (&now["state"], &now["error"]),
+            (&json!("error"), &json!({"code": "server", "message": why})),
+            "{ran}"
+        );
+        soon(closes(&feed)).await;
+        assert_eq!(w.posts("/v1/conversations/c-1/abort").len(), 1);
+        // The page that reads the chat later hears why, too.
+        let chat = w.get("c-1").await;
+        let last = &items(&chat["turns"]).last().unwrap()["answers"][0];
+        assert_eq!(
+            (&last["state"], &last["error"]["message"]),
+            (&json!("error"), &json!(why))
+        );
+        // From now on nobody is told that something waits there.
+        assert_eq!(chat["assistants"][0]["policy"], "auto");
+        let page = call(&w.env, "assistants.get", json!({"id": "a-1"}));
+        assert_eq!(page.await.unwrap()["policy"], "auto");
+        for args in [strict(), text()] {
+            let (token, facts) = asked(w.ask("chat.send", args).await, "tools_unasked");
+            assert_eq!(
+                (&facts["why"], &facts["policy"]),
+                (&json!("server"), &json!("auto"))
+            );
+            let _ = w.choose(&token, Value::Null).await;
+        }
+        assert_eq!(w.messages().len(), 1);
+        // A yes holds, and then nothing is stopped any more: the user knows.
+        let (token, _) = asked(w.ask("chat.send", strict()).await, "tools_unasked");
+        let (says, feed) = feeding();
+        w.next(says);
+        let done = value(w.choose(&token, json!(true)).await);
+        let s = done["stream"].as_str().unwrap();
+        feed.chunks(&[json!({ "thought": ran }), says_("ok")]);
+        soon(w.hears(s, |now| now["text"] == "ok")).await;
+        call(&w.env, "chat.stop", it()).await.unwrap();
+        soon(w.over(s)).await;
+        // Another sign-in begins anew.
+        let mira = account(&w.server, "mira");
+        w.env.services.codemie.save(mira).unwrap();
+        assert_eq!(w.policy_shown().await, "smart");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_couldnt_be_stopped_isnt_said_to_be() {
+    // The server fails, or says yes to a stop that doesn't reach the process that answers.
+    for deaf in [false, true] {
+        let w = World::new().await;
+        let broken = if deaf { vec![] } else { vec!["/abort"] };
+        w.set(|k| (k.broken, k.deaf) = (broken, deaf));
+        let (says, feed) = feeding();
+        w.next(says);
+        let s = w.send(strict()).await;
+        feed.chunks(&[json!({ "thought": step("tool_end", json!({})) })]);
+        let now = soon(w.over(&s)).await;
+        let why = now["error"]["message"].as_str().unwrap();
+        assert!(why.contains("couldn't stop"), "{why}");
+        // It goes on there, and a stop can still be tried.
+        assert_eq!(w.get("c-1").await["busy"], true);
+    }
+}
+
+#[tokio::test]
+async fn what_the_server_does_by_itself_is_no_tool_that_ran() {
+    // Its own notes about the model, a call that begins, one that was refused.
+    let w = World::new().await;
+    let note = |event: &str| {
+        let words = json!({"id": "m-1", "author_name": "CodeMie Thoughts", "in_progress": false});
+        step(event, words)
+    };
+    let refused = json!({"id": "t-2", "aborted": true, "in_progress": false});
+    let steps = [
+        note("llm_start"),
+        note("llm_new_token"),
+        note("llm_end"),
+        note("llm_error"),
+        step("tool_start", json!({})),
+        step("tool_start", json!({"in_progress": false, "aborted": true})),
+        step("tool_end", refused),
+        step("tool_end", json!({"id": "t-3", "in_progress": true})),
+        // An older server says nothing of the kind.
+        json!({"id": "t-4", "author_name": "Create Issue", "author_type": "Tool",
+            "in_progress": false, "message": "Created."}),
+    ];
+    let (now, _feed) = w.runs(&steps).await;
+    assert_eq!(
+        (&now["state"], &now["error"]),
+        (&json!("running"), &json!(null))
+    );
+    assert_eq!(w.posts("/v1/conversations/c-1/abort").len(), 0);
+}
+
+#[tokio::test]
+async fn a_tool_that_may_run_doesnt_end_the_answer() {
+    let ran = || json!({ "thought": step("tool_end", json!({})) });
+    // Known to be safe, for the server.
+    let w = World::new().await;
+    let (says, feed) = feeding();
+    w.next(says);
+    let s = w.send(text()).await;
+    feed.chunks(&[ran(), says_("ok")]);
+    let now = soon(w.hears(&s, |now| now["text"] == "ok")).await;
+    assert_eq!(now["state"], "running");
+    // Allowed by the user.
+    let w = World::new().await;
+    w.next(pausing(&[("t-1", "Create Issue", "{}")]));
+    let s = w.send(strict()).await;
+    soon(w.follow(&s, &["waiting"])).await;
+    let (says, feed) = feeding();
+    w.next(says);
+    w.allow_all(false).await;
+    feed.chunks(&[ran(), says_("ok")]);
+    let now = soon(w.hears(&s, |now| now["text"] == "ok")).await;
+    assert_eq!(now["state"], "running");
+    // A helper that nobody can hold back, with the user's yes.
+    let w = World::new().await;
+    w.assistant("a-2", "Courier", locked("auto_approve"));
+    let writer = json!({"assistant_ids": ["a-2"]});
+    w.assistant("a-1", "Release Writer", writer);
+    let (token, facts) = asked(w.ask("chat.send", strict()).await, "tools_unasked");
+    assert_eq!(facts["why"], "unheld");
+    let (says, feed) = feeding();
+    w.next(says);
+    let done = value(w.choose(&token, json!(true)).await);
+    feed.chunks(&[ran(), says_("ok")]);
+    let s = done["stream"].as_str().unwrap();
+    let now = soon(w.hears(s, |now| now["text"] == "ok")).await;
+    assert_eq!(now["state"], "running");
+}

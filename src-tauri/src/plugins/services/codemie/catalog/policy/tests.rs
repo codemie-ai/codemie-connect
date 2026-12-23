@@ -141,15 +141,18 @@ fn env() -> Env {
 async fn known(env: &Env, server: &Server) -> AssistantPolicy {
     env.services.codemie.save(account(server, "mira")).unwrap();
     let got = policy_of(&env.services.codemie, "a-1", &[]).await.unwrap();
-    assert_eq!(page(env).await, (got.policy.word().into(), got.locked));
+    assert_eq!(
+        page(env).await,
+        (Some(got.policy.word().into()), got.locked)
+    );
     got
 }
 
 /// `policy` and `policyLocked` of `assistants.get`.
-async fn page(env: &Env) -> (String, bool) {
+async fn page(env: &Env) -> (Option<String>, bool) {
     let details = call(env, "assistants.get", json!({"id": "a-1"}));
     let details = details.await.unwrap();
-    let policy = details["policy"].as_str().unwrap().to_string();
+    let policy = details["policy"].as_str().map(String::from);
     (policy, details["policyLocked"].as_bool().unwrap())
 }
 
@@ -444,8 +447,8 @@ async fn a_helper_that_cannot_be_read_now_is_no_answer() {
         let env = signed_in(&server, "mira");
         let got = policy_of(&env.services.codemie, "a-1", &[]).await;
         assert_eq!(got.unwrap_err().code, code);
-        // The page still gets the rest, with nothing promised.
-        assert_eq!(page(&env).await, ("auto".into(), true));
+        // The page still gets the rest, and that nobody knows.
+        assert_eq!(page(&env).await, (None, false));
     }
 }
 
@@ -495,8 +498,8 @@ async fn more_helpers_than_connect_checks_may_do_anything() {
             assert_eq!(applied(&got), ODD);
         }
         assert_eq!(got.tools.iter().any(|t| t == LINE), !held, "{n}");
-        // The assistant, the settings, the models and the helpers.
-        assert_eq!(server.seen().len(), 3 + asked, "{n}");
+        // The assistant, the settings, the models (all, and those of the project) and the helpers.
+        assert_eq!(server.seen().len(), 4 + asked, "{n}");
     }
     // Three levels are looked at, and a fourth isn't.
     let mut all = vec![
@@ -808,6 +811,6 @@ async fn more_skills_than_connect_checks_are_said() {
         let got = policy_of(&env.services.codemie, "a-1", &[]).await.unwrap();
         let line = "More skills than Connect can check".to_string();
         assert_eq!(got.tools.contains(&line), n > 20, "{n}");
-        assert_eq!(server.seen().len(), 3 + 20, "{n}");
+        assert_eq!(server.seen().len(), 4 + 20, "{n}");
     }
 }

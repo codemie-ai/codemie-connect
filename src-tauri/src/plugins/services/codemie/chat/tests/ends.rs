@@ -134,6 +134,77 @@ async fn an_answer_goes_on_after_a_stop_that_failed() {
 }
 
 #[tokio::test]
+async fn a_later_stop_counts_as_much_as_the_first() {
+    // The first one failed, the second one was heard; and the other way round.
+    for first in [false, true] {
+        let w = World::new().await;
+        let model = "/v1/assistants/a-1/model";
+        let hold = w.server.hold(model);
+        let (says, feed) = feeding();
+        w.next(says);
+        let stopping = async {
+            w.server.hears(model, 0).await;
+            call(&w.env, "chat.stop", it()).await.unwrap();
+            // What is asked once more, when there is something to stop.
+            w.set(|k| k.broken = if first { vec![] } else { vec!["/abort"] });
+            hold.notify_one();
+            w.server.hears("/v1/conversations/c-1/abort", 1).await;
+        };
+        let (sent, ()) = tokio::join!(w.ask("chat.send", text()), stopping);
+        let s = value(sent)["stream"].as_str().unwrap().to_string();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if first {
+            w.set(|k| k.broken = vec!["/abort", "/c-1"]);
+            assert_eq!(refused(&w.env, "chat.stop", it()).await, "server");
+        } else {
+            w.set(|k| k.broken = vec!["/c-1"]);
+            call(&w.env, "chat.stop", it()).await.unwrap();
+        }
+        drop(feed);
+        let end = soon(w.over(&s)).await;
+        assert_eq!(end["state"], "stopped", "{first} {end}");
+    }
+}
+
+#[tokio::test]
+async fn a_stop_just_before_a_decision_ends_the_pause() {
+    for deny in [false, true] {
+        let w = World::new().await;
+        let s = w.pauses().await;
+        let token = match deny {
+            true => None,
+            false => Some(asked(w.ask("chat.review", it()).await, "tools").0),
+        };
+        let of = "/v1/assistants/id/a-1";
+        let (before, hold) = (w.server.heard(of), w.server.hold(of));
+        let deciding = async {
+            match &token {
+                Some(token) => w.choose(token, json!({"allow": [0]})).await,
+                None => w.ask("chat.deny", it()).await,
+            }
+        };
+        let stopping = async {
+            w.server.hears(of, before).await;
+            call(&w.env, "chat.stop", it()).await.unwrap();
+            hold.notify_one();
+        };
+        let (decided, ()) = soon(async { tokio::join!(deciding, stopping) }).await;
+        assert_eq!(decided.unwrap_err().code, "cancelled");
+        assert_eq!(w.decisions().len(), 0);
+        // It isn't as before: the user stopped it.
+        assert_eq!(soon(w.over(&s)).await["state"], "stopped");
+        assert_eq!(refused(&w.env, "chat.review", it()).await, "not_found");
+        let last = items(&w.get("c-1").await["turns"]).last().unwrap().clone();
+        assert_eq!(last["answers"][0]["state"], "stopped");
+        // So the next message goes.
+        drop(w.server.hold("nothing"));
+        w.next(saying("ok"));
+        let s = w.send(text()).await;
+        soon(w.over(&s)).await;
+    }
+}
+
+#[tokio::test]
 async fn a_stop_ends_what_was_decided_on_elsewhere() {
     let w = World::new().await;
     // Allowed in CodeMie's own window, and the answer goes on there.
@@ -212,6 +283,12 @@ async fn an_answer_over_a_limit_isnt_followed_again() {
     let e = call(&w.env, "chat.join", it()).await.unwrap_err();
     assert_eq!(e.code, "limit");
     assert!(e.message.contains("CodeMie"), "{}", e.message);
+    // In the same words wherever it is said.
+    let why = json!({"code": "limit", "message": e.message});
+    assert_eq!(last["answers"][0]["error"], why);
+    let end = w.over(&s).await;
+    let kept = &end["turn"]["answers"][0]["error"];
+    assert_eq!((&end["error"], kept), (&why, &why));
     assert_eq!(w.server.heard("/v1/conversations/c-1/stream"), 0);
     // It is on its way all the same: nothing is sent in between, and it can be stopped.
     assert_eq!(refused(&w.env, "chat.send", text()).await, "busy");
@@ -226,6 +303,56 @@ async fn an_answer_over_a_limit_isnt_followed_again() {
     });
     assert_eq!(w.get("c-1").await["busy"], true);
     call(&w.env, "chat.join", it()).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_that_was_given_up_leaves_no_text_behind() {
+    let w = World::new().await;
+    let (s, feed) = w.opens().await;
+    let question = {
+        let held = w.env.services.codemie.held();
+        let own = held.chats.streams.going_in("c-1").remove(0);
+        Arc::downgrade(&own.about.turn.user.text)
+    };
+    for _ in 0..5 {
+        feed.chunks(&[says("m-1", &"x".repeat(1024 * 1024))]);
+    }
+    assert_eq!(soon(w.over(&s)).await["error"]["code"], "limit");
+    w.env.services.codemie.held().chats.streams.end_one(&s);
+    // The answer is still known, by less than the question was.
+    let last = items(&w.get("c-1").await["turns"]).last().unwrap().clone();
+    assert_eq!(last["answers"][0]["error"]["code"], "limit");
+    assert!(question.upgrade().is_none());
+}
+
+#[tokio::test]
+async fn an_answer_says_why_it_failed_while_that_is_known() {
+    let w = World::new().await;
+    // One from before: the server doesn't keep why.
+    w.store("c-1", json!({"status": "error", "message": ""}));
+    let answer = async |turn: usize| {
+        let now = w.get("c-1").await;
+        let mut turns = items(&now["turns"]);
+        let turn = turns.find(|t| t["index"] == turn).unwrap();
+        let last = items(&turn["answers"]).last().unwrap().clone();
+        (last["state"].clone(), last["error"].clone())
+    };
+    assert_eq!(answer(0).await, (json!("error"), json!(null)));
+    // All others say that there is nothing to say.
+    let now = w.get("c-1").await;
+    assert!(now["turns"][1]["answers"][0].get("error") == Some(&json!(null)));
+    let failed = json!({"execution_error": "budget_exceeded", "last": true, "success": false});
+    let stored = json!({"status": "error", "message": ""});
+    w.next((Answer::pieces([joined(&[failed])]), stored));
+    let s = w.send(text()).await;
+    let end = soon(w.over(&s)).await;
+    let why = end["error"].clone();
+    assert_eq!(why["code"], "limit");
+    assert_eq!(end["turn"]["answers"][0]["error"], why);
+    assert_eq!(answer(2).await, (json!("error"), why));
+    // Nobody remembers it for longer than the stream.
+    w.env.services.codemie.held().chats.streams.end_one(&s);
+    assert_eq!(answer(2).await, (json!("error"), json!(null)));
 }
 
 #[tokio::test]
@@ -352,7 +479,8 @@ async fn a_chat_is_shown_while_its_policies_arent_known() {
     let smart = json!(["smart", false]);
     assert_eq!(
         policies(&now),
-        [smart.clone(), json!(["auto", true]), smart]
+        // Nobody knows, which isn't what its author wants.
+        [smart.clone(), json!([null, false]), smart]
     );
 }
 
@@ -461,6 +589,42 @@ async fn a_long_look_at_one_answer_doesnt_hold_up_the_others() {
         "{:?}",
         began.elapsed()
     );
+    looking.join().unwrap();
+}
+
+#[tokio::test]
+async fn the_end_of_a_long_answer_doesnt_hold_up_the_others() {
+    let w = World::new().await;
+    let (s, feed) = w.opens().await;
+    feed.chunks(&[says("m-1", &"x".repeat(1024 * 1024))]);
+    let step = waiting_step("t-1", "Send Mail", "{}");
+    w.store("c-1", json!({"inProgress": false, "thoughts": [step]}));
+    feed.chunks(&[json!({"thought": step, "last": true})]);
+    drop(feed);
+    soon(w.follow(&s, &["waiting"])).await;
+    // Somebody looks at it for a while, and it is stopped then.
+    let own = w.env.services.codemie.held().chats.streams.going_in("c-1");
+    let (looks, looked) = std::sync::mpsc::channel();
+    let looking = std::thread::spawn(move || {
+        own[0].look(|_| {
+            looks.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+        });
+    });
+    looked.recv().unwrap();
+    let longest = async {
+        let (began, mut last, mut longest) = (Instant::now(), Instant::now(), Duration::ZERO);
+        while began.elapsed() < Duration::from_secs(2) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            longest = longest.max(last.elapsed());
+            last = Instant::now();
+        }
+        longest
+    };
+    let (stopped, longest) = tokio::join!(call(&w.env, "chat.stop", it()), longest);
+    stopped.unwrap();
+    assert!(longest < Duration::from_secs(1), "{longest:?}");
+    assert_eq!(soon(w.over(&s)).await["state"], "stopped");
     looking.join().unwrap();
 }
 

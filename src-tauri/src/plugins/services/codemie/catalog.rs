@@ -485,12 +485,9 @@ pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
     let variables: Vec<Value> = items(&a["prompt_variables"])
         .filter_map(|v| Some(json!({"key": text(&v["key"])?, "about": prose(&v["description"])})))
         .collect();
-    // Nothing is promised while its helpers or the models can't be read.
+    // Nobody knows while its helpers or the models can't be read.
     let sent = strictly(policy::own(a)).max(Policy::Smart);
-    let (policy, locked) = tree.map_or((Policy::Auto, true), |tree| {
-        let applied = tree.applied(sent);
-        (applied.policy, applied.locked)
-    });
+    let applied = tree.ok().map(|tree| tree.applied(sent));
     // The first of these fields that holds a date.
     let when = |fields: [&str; 2]| fields.iter().find_map(|f| date(&a[*f]));
     let more = json!({
@@ -503,8 +500,8 @@ pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
         "skills": refs(&a["skills"]),
         "helpers": refs(&a["nested_assistants"]),
         "variables": variables,
-        "policy": policy.word(),
-        "policyLocked": locked,
+        "policy": applied.map(|a| a.policy.word()),
+        "policyLocked": applied.is_some_and(|a| a.locked),
         "hidesSteps": a["hide_tool_outputs"].as_bool(),
         // The server takes files unless it says that it doesn't.
         "takesFiles": a["file_attachment_enabled"] != json!(false),

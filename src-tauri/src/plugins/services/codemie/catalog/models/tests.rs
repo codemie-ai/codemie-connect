@@ -108,22 +108,82 @@ fn the_default_is_the_marked_one_or_the_first() {
     assert!(list(json!([])).defaults.is_empty());
 }
 
-/// Where a pick isn't allowed, a project's default can take its place.
-#[tokio::test]
-async fn a_pick_brings_the_defaults_of_the_projects() {
+/// A server with projects of their own models.
+async fn with_projects() -> Server {
     let whole = json!([
-        {"base_name": "large", "default": true}, {"base_name": "small", "react_agent": true},
+        {"base_name": "large", "deployment_name": "large-1", "default": true},
+        {"base_name": "small", "react_agent": true}, {"base_name": "other"},
+        {"base_name": "old", "react_agent": true, "status": "deprecated"},
     ]);
     let of_pier = json!([{"base_name": "large"}, {"base_name": "small", "default": true}]);
-    let server = Server::codemie_with(move |r| match r.asked("project_id").as_deref() {
+    // Its own default is one that nobody can pick any more, so another one is marked.
+    let of_quay = json!([
+        {"base_name": "large", "default": true, "status": "enabled"},
+        {"base_name": "old", "react_agent": true, "status": "deprecated"},
+    ]);
+    let of_cove = json!([{"base_name": "other", "default": true}]);
+    let fresh = json!([{"base_name": "large", "default": true}, {"base_name": "small"}]);
+    Server::codemie_with(move |r| match r.asked("project_id").as_deref() {
         None => Answer::json(whole.clone()),
         Some("pier") => Answer::json(of_pier.clone()),
+        Some("quay") => Answer::json(of_quay.clone()),
+        Some("cove") => Answer::json(of_cove.clone()),
         Some("closed") => Answer::error(403, "No access"),
         Some("broken") => Answer::error(500, "no"),
         // The usual answer of a test server to a 404 about models is a list.
-        Some(_) => Answer::json(whole.clone()),
+        Some(_) => Answer::json(fresh.clone()),
     })
-    .await;
+    .await
+}
+
+/// An assistant of a project runs on the project's default when it has no model of its own.
+#[tokio::test]
+async fn one_without_a_model_brings_the_default_of_its_project() {
+    let server = with_projects().await;
+    let env = signed_in(&server, "mira");
+    let c = &env.services.codemie;
+    let (time, under) = (Duration::from_secs(10), c.generation());
+    let all = c.models(None, under, time).await;
+    let all = all.unwrap_or_else(|_| panic!("no list"));
+    let found = async |project: &str, more: Value| {
+        let mut a = json!({"project": project, "is_global": false});
+        let own = a.as_object_mut().unwrap();
+        own.extend(more.as_object().unwrap().clone());
+        let found = loose(c, under, time, &all, &[&a], &[]).await;
+        found.map(|l| l.into_iter().map(|l| l.id).collect::<Vec<_>>())
+    };
+    let small = [Some("small".to_string())];
+    // Nobody picked one, and the server doesn't say which will run.
+    for none in [
+        json!({}),
+        json!({"effective_llm_model": null, "llm_model_type": null}),
+        json!({"effective_llm_model": "", "llm_model_type": ""}),
+        // What its author wrote down can't be used there.
+        json!({"effective_llm_model": null, "llm_model_type": "large"}),
+    ] {
+        assert_eq!(found("pier", none.clone()).await.unwrap(), small, "{none}");
+        assert_eq!(found("harbor", none.clone()).await.unwrap(), [], "{none}");
+        // One for everybody goes by the server's default.
+        let mut shared = none.clone();
+        shared["is_global"] = json!(true);
+        assert_eq!(found("pier", shared).await.unwrap(), [], "{none}");
+    }
+    // A default nobody can pick any more runs all the same, and no list marks it.
+    let old = [Some("old".to_string())];
+    assert_eq!(found("quay", json!({})).await.unwrap(), old);
+    let known = json!({"effective_llm_model": "large"});
+    assert_eq!(found("quay", known.clone()).await.unwrap(), []);
+    // Settings the account may not see could name any.
+    assert_eq!(found("closed", json!({})).await.unwrap(), [None]);
+    assert_eq!(found("broken", json!({})).await.unwrap_err().code, "server");
+    // Where the server says which one runs, no project is read.
+    assert_eq!(found("broken", known).await.unwrap(), []);
+}
+
+/// Where a pick isn't allowed, a project's default can take its place.
+#[tokio::test]
+async fn a_pick_brings_the_defaults_of_the_projects() {
+    let server = with_projects().await;
     let env = signed_in(&server, "mira");
     let c = &env.services.codemie;
     let time = Duration::from_secs(10);
@@ -166,6 +226,12 @@ async fn a_pick_brings_the_defaults_of_the_projects() {
     );
     let failed = found(&[json!(["broken", false])], &["large"]).await;
     assert_eq!(failed.unwrap_err().code, "server");
+    // One that a project doesn't offer is replaced there, and its list needn't mark with which.
+    let cove = [json!(["cove", false])];
+    assert_eq!(found(&cove, &["large"]).await.unwrap(), [None]);
+    assert_eq!(found(&cove, &["other"]).await.unwrap(), []);
+    let everywhere = [json!(["cove", true])];
+    assert_eq!(found(&everywhere, &["large"]).await.unwrap(), []);
 }
 
 #[tokio::test]

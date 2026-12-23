@@ -141,12 +141,12 @@ async fn a_chat_is_read_with_its_last_turns() {
         (items(&got["turns"]).count(), &got["turns"][0]["index"]),
         (30, &json!(40))
     );
-    // What applies to each, the one that answers now first. One that can't be read may do anything.
+    // What applies to each, the one that answers now first; of one that can't be read nobody knows.
     let all = json!([
         {"id": "a-2", "name": null, "hidesSteps": null, "starters": [], "policy": "ask", "policyLocked": true},
         {"id": "a-1", "name": "Release Writer", "hidesSteps": false, "starters": ["Draft the notes"],
          "policy": "smart", "policyLocked": false},
-        {"id": "a-9", "name": null, "hidesSteps": null, "starters": [], "policy": "auto", "policyLocked": true},
+        {"id": "a-9", "name": null, "hidesSteps": null, "starters": [], "policy": null, "policyLocked": false},
     ]);
     assert_eq!(got["assistants"], all);
     // Earlier ones come from memory.

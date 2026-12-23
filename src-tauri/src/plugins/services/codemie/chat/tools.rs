@@ -79,6 +79,8 @@ pub(super) struct Sent {
     pub adds: Adds,
     /// The model it asked for.
     pub model: Option<String>,
+    /// Every tool waits, of its assistant and of all helpers, by all that the server says.
+    pub strict: bool,
 }
 
 // ------------------------------------------------------------------ what the user chose
@@ -122,11 +124,19 @@ pub(in super::super) struct Choices {
     /// The file was read.
     loaded: bool,
     chosen: Vec<Choice>,
-    /// The questions that were answered with yes, by their keys, and the plugins that asked.
-    agreed: HashMap<String, String>,
+    /// The questions that were answered with yes, by their keys.
+    agreed: HashMap<String, Yes>,
     /// The pauses the user ended by stopping the answer. The server lets the calls wait until the
     /// next message.
     stopped: HashMap<String, Paused>,
+}
+
+/// How long a yes to a question is good.
+struct Yes {
+    /// As long as the plugin is there whose dialog it was.
+    plugin: String,
+    /// And, when it was about one chat, until that is cleared or deleted.
+    chat: Option<String>,
 }
 
 /// Where an answer waits for the user: its place on the server, and the ids of the calls.
@@ -243,7 +253,10 @@ impl Codemie {
     /// by its name.
     pub(in super::super) fn forget_plugin(&self, plugin: &str) {
         let mut held = self.held();
-        held.chats.tools.agreed.retain(|_, p| p != plugin);
+        held.chats
+            .tools
+            .agreed
+            .retain(|_, yes| yes.plugin != plugin);
         let others = |all: &mut Vec<Choice>| all.retain(|c| c.plugin != plugin);
         if self.choose(&mut held, others).is_err() {
             // Better none than one too many.
@@ -254,7 +267,10 @@ impl Codemie {
 
     /// The chat is gone, or all that was said in it.
     pub(super) fn forget_choices(&self, held: &mut Held, chat: &str) {
-        held.chats.tools.stopped.remove(chat);
+        let tools = &mut held.chats.tools;
+        tools.stopped.remove(chat);
+        let is_its = |yes: &Yes| yes.chat.as_deref() == Some(chat);
+        tools.agreed.retain(|_, yes| !is_its(yes));
         let others = |all: &mut Vec<Choice>| all.retain(|c| c.chat != chat);
         if self.choose(held, others).is_err() {
             others(&mut held.chats.tools.chosen);
@@ -317,6 +333,8 @@ pub(super) fn ask(
 enum Why {
     /// Nobody can hold them back as far as that. True for every chat.
     Unheld,
+    /// The same, because this server ran one that it was told to ask about.
+    Server,
     /// The user lets all tools run in this chat, and this message brings more of them.
     Adds,
     /// The answer goes on with the policy its message was sent with.
@@ -329,6 +347,7 @@ impl Why {
     fn word(self) -> &'static str {
         match self {
             Why::Unheld => "unheld",
+            Why::Server => "server",
             Why::Adds => "adds",
             Why::Before => "before",
             Why::Elsewhere => "elsewhere",
@@ -341,6 +360,8 @@ impl Why {
 pub(in super::super) struct Question {
     /// One plugin, one assistant, one reason and one list of what brings tools.
     pub key: String,
+    /// The chat, when a yes is for that one only.
+    chat: Option<String>,
     under: u64,
     facts: Value,
 }
@@ -410,7 +431,11 @@ impl Question {
         if agreed.len() >= AGREED {
             agreed.clear();
         }
-        agreed.insert(self.key, who.p.id.clone());
+        let yes = Yes {
+            plugin: who.p.id.clone(),
+            chat: self.chat,
+        };
+        agreed.insert(self.key, yes);
         Ok(self.under)
     }
 }
@@ -436,7 +461,9 @@ pub(super) async fn unheld(
     let applies = at.tree.applied(sent.policy).policy;
     // Where the user lets all tools run, that was about tools that could be held back.
     let can_wait = at.tree.applied(Policy::Smart).policy > Policy::Auto;
-    let (why, of) = if !can_wait || applies < sent.policy {
+    let (why, of) = if at.tree.is_unguarded() {
+        (Why::Server, Value::Null)
+    } else if !can_wait || applies < sent.policy {
         (Why::Unheld, Value::Null)
     } else if applies == Policy::Auto && sent.adds.brings_tools() {
         (Why::Adds, json!(at.chat))
@@ -506,8 +533,11 @@ async fn question(
         "plugin": plugin.name, "assistant": at.tree.name(), "why": why.word(),
         "policy": applies.word(), "tools": tools, "more": left_out,
     });
+    let is_general = matches!(why, Why::Unheld | Why::Server);
+    let chat = at.chat.filter(|_| !is_general);
     Ok(Some(Question {
         key,
+        chat: chat.map(String::from),
         under: at.under,
         facts,
     }))

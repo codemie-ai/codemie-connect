@@ -35,6 +35,13 @@ impl Waits {
     fn is_missing(&self) -> bool {
         self.input.trim().is_empty()
     }
+
+    /// It starts a script in the workspace: by the tool's name, or by what is shown for it.
+    fn is_script(&self) -> bool {
+        let letters = self.tool.chars().filter(char::is_ascii_alphanumeric);
+        let name: String = letters.map(|ch| ch.to_ascii_lowercase()).collect();
+        name.contains("executeworkspacescript")
+    }
 }
 
 /// The calls of a chat that wait for the user: read from the server, nothing of it from a plugin
@@ -148,6 +155,24 @@ impl Pause {
         Ok(same && end.policy == chat.policy && end.model == chat.model)
     }
 
+    /// Fails when the user stopped this since it was begun (`slot`), or the account changed. After a
+    /// stop nobody decides on these calls any more, as when it comes while they wait.
+    async fn is_wanted(&self, s: &Arc<Services>, slot: &Slot<'_>) -> Result<(), Fail> {
+        let Err(f) = slot.still() else {
+            return Ok(());
+        };
+        if slot.is_stopped() {
+            let ids = self.calls.iter().map(|call| call.id.clone()).collect();
+            let mut going = Vec::new();
+            s.codemie.held_under(self.under, |held| {
+                held.chats.tools.stop(&self.chat, (Some(self.from), ids));
+                going = held.chats.streams.going_in(&self.chat);
+            });
+            send::end_pause(s, &going).await;
+        }
+        Err(f)
+    }
+
     /// Sends the decisions on all its calls at once, and gives the answer that goes on.
     async fn decide(&self, c: &Codemie, allowed: &HashSet<&str>) -> Result<Response, Fail> {
         let decisions = self.calls.iter().map(|call| {
@@ -190,6 +215,8 @@ impl Pause {
 struct Terms {
     /// The user may let the later calls run too.
     whole: bool,
+    /// A script that is started here can use the assistant's other tools, and nobody is asked.
+    scripts: bool,
     /// Tools that run unasked once the answer goes on.
     unasked: Option<Question>,
     /// What the assistant's author wants.
@@ -206,9 +233,9 @@ impl Terms {
         let tree = tree(c, &pause.assistant, pause.under, models(&sent, chat)).await?;
         let own = tree.own();
         let now = wanted(c, &who.p.id, pause.under, Some(chat), &pause.assistant, own);
-        let whole = sent
-            .as_ref()
-            .is_some_and(|sent| goes_on_alone(&tree, sent, now));
+        let scripts = tree.has_script_tools() && pause.calls.iter().any(Waits::is_script);
+        let alone = |sent: &Sent| goes_on_alone(&tree, sent, now);
+        let whole = !scripts && sent.as_ref().is_some_and(alone);
         let at = Where {
             who,
             assistant: &pause.assistant,
@@ -219,6 +246,7 @@ impl Terms {
         let unasked = goes_on(c, at, pause.from, sent.as_ref(), now).await?;
         Ok(Terms {
             whole,
+            scripts,
             unasked,
             own,
         })
@@ -226,7 +254,8 @@ impl Terms {
 
     fn is_same(&self, other: &Terms) -> bool {
         let key = |t: &Terms| t.unasked.as_ref().map(|q| q.key.clone());
-        self.whole == other.whole && key(self) == key(other)
+        let of = |t: &Terms| (t.whole, t.scripts, key(t));
+        of(self) == of(other)
     }
 }
 
@@ -275,13 +304,15 @@ struct Allow {
 }
 
 impl Review {
+    /// `again`: where the dialog before this one was, and what its answer had reserved.
     async fn ask(
-        c: &Codemie,
+        s: &Arc<Services>,
         who: &Caller,
-        place: Option<&Place<'_>>,
+        again: Option<(&Place<'_>, &Slot<'_>)>,
         (chat, pause): (Arc<Chat>, Pause),
         terms: Option<Terms>,
     ) -> Result<Reply, Fail> {
+        let c = &s.codemie;
         if pause.calls.len() > CALLS {
             return Err(Fail::new(
                 "limit",
@@ -292,12 +323,15 @@ impl Review {
             Some(terms) => terms,
             None => Terms::read(c, who, &chat, &pause).await?,
         };
+        if let Some((_, slot)) = again {
+            pause.is_wanted(s, slot).await?;
+        }
         let calls = pause.calls.iter().enumerate().map(|(n, call)| {
             let (input, is_cut) = part(&call.input);
             json!({
                 "call": n, "tool": call.tool, "label": call.label, "assistant": call.assistant,
                 "input": input, "cut": is_cut, "tooLong": call.too_long,
-                "missing": call.is_missing(),
+                "missing": call.is_missing(), "script": terms.scripts && call.is_script(),
             })
         });
         let calls: Vec<Value> = calls.collect();
@@ -314,7 +348,7 @@ impl Review {
         ask(
             c,
             who,
-            place,
+            again.map(|(place, _)| place),
             "tools",
             facts,
             Then::Review(Box::new(review)),
@@ -366,11 +400,11 @@ impl Review {
         let (chat, now) = Pause::read(c, &self.pause.chat, self.pause.under).await?;
         let terms = Terms::read(c, who, &chat, &now).await?;
         if !now.is_same(&self.pause) || !terms.is_same(&self.terms) {
-            return Review::ask(c, who, Some(place), (chat, now), Some(terms)).await;
+            return Review::ask(s, who, Some((place, &slot)), (chat, now), Some(terms)).await;
         }
         if !now.is_still(c, &chat).await? {
             let found = Pause::read(c, &now.chat, now.under).await?;
-            return Review::ask(c, who, Some(place), found, None).await;
+            return Review::ask(s, who, Some((place, &slot)), found, None).await;
         }
         place.free();
         let whole = choice.whole.then(|| Choice {
@@ -393,7 +427,7 @@ pub(super) async fn review(s: &Arc<Services>, who: &Caller, chat: String) -> Res
         return Err(Fail::of("busy"));
     }
     let found = Pause::read(c, &chat, under).await?;
-    Review::ask(c, who, None, found, None).await
+    Review::ask(s, who, None, found, None).await
 }
 
 /// `chat.deny`.
@@ -418,6 +452,7 @@ pub(super) async fn refuse(
         let (found, pause) = Pause::read(c, chat, under).await?;
         let terms = Terms::read(c, who, &found, &pause).await?;
         if let Some(question) = terms.unasked {
+            pause.is_wanted(s, &slot).await?;
             return question.ask(c, who, place, Go::Deny(pause.chat));
         }
         if !pause.is_still(c, &found).await? {
@@ -453,6 +488,7 @@ async fn go_on(
         None => {
             let about = About {
                 assistant: pause.assistant.clone(),
+                asked: pause.answer.asked.clone(),
                 turn: pause.turn.clone(),
                 from: pause.from,
                 sent: None,
@@ -460,12 +496,18 @@ async fn go_on(
             let live = Live::stored(&pause.answer);
             let name = pause.name.clone();
             let stream = Stream::new(who, &pause.chat, name, pause.under, about, live);
-            slot.keep(who, stream, false)?
+            match slot.keep(who, stream, false) {
+                Ok(stream) => stream,
+                Err(f) => {
+                    pause.is_wanted(s, &slot).await?;
+                    return Err(f);
+                }
+            }
         }
     };
     // A stop from before was for something else. One that comes from here on marks the place too.
     stream.stopping(false);
-    let decided = match slot.still() {
+    let decided = match pause.is_wanted(s, &slot).await {
         Ok(()) => pause.decide(c, allowed).await,
         Err(f) => Err(f),
     };
@@ -511,10 +553,13 @@ pub(super) async fn allow_alone(c: &Codemie, stream: &Stream, chat: &Chat) -> Op
         && ids == stream.look(Live::waiting);
     let tree = tree(c, &pause.assistant, stream.under, models(&sent, chat));
     let tree = tree.await.ok()?;
+    let still = pause.is_still(c, chat).await.ok()?;
+    // Nothing is waited for from here on: this is what holds when the decision goes.
     let (plugin, own) = (&stream.plugin, tree.own());
     let now = wanted(c, plugin, stream.under, Some(chat), &pause.assistant, own);
-    let alone = now == Policy::Auto && goes_on_alone(&tree, known, now);
-    if !is_its || !alone || stream.is_stopping() {
+    let scripts = tree.has_script_tools() && pause.calls.iter().any(Waits::is_script);
+    let alone = now == Policy::Auto && !scripts && goes_on_alone(&tree, known, now);
+    if !is_its || !still || !alone || stream.is_stopping() {
         return None;
     }
     let all: HashSet<&str> = ids.iter().map(String::as_str).collect();

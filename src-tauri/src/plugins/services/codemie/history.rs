@@ -237,6 +237,10 @@ pub(super) struct Answer {
     /// The id of the assistant that gave it.
     pub assistant: Option<String>,
     pub state: State,
+    /// The server never noted an end of it, whatever was stored since.
+    pub unended: bool,
+    /// Why it failed, when Connect knows. The server doesn't keep it.
+    pub error: Option<Fail>,
     pub date: Option<String>,
     pub seconds: Option<Value>,
     pub input: Option<Value>,
@@ -264,6 +268,8 @@ impl Answer {
             files: Vec::new(),
             assistant: Some(assistant.into()),
             state: State::Running,
+            unended: false,
+            error: None,
             date: None,
             seconds: None,
             input: None,
@@ -311,6 +317,8 @@ impl Answer {
                 .and_then(|id| api::id(id).ok())
                 .map(String::from),
             state,
+            unended,
+            error: None,
             date: date(&e["date"]),
             seconds: figure("responseTime"),
             input: figure("inputTokens"),
@@ -326,6 +334,15 @@ impl Answer {
             pair: None,
             rating: e["userMark"]["feedback_id"].as_str().map(String::from),
             asked,
+        }
+    }
+
+    /// How it goes by its own entry alone: one without an end is on its way. That is for who knows
+    /// whose it is; for all others an old one like that was left behind.
+    pub fn goes(&self) -> State {
+        match self.unended {
+            true => State::Running,
+            false => self.state,
         }
     }
 
@@ -351,6 +368,7 @@ impl Answer {
             "cost": self.cost,
             "costPending": self.cost_pending,
             "mark": self.mark,
+            "error": self.error.as_ref().map(|f| json!({"code": f.code, "message": f.message})),
         })
     }
 

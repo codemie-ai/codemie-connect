@@ -101,6 +101,8 @@ pub struct Tree {
     helpers: Helpers,
     /// The models on which nothing waits.
     loose: Vec<Loose>,
+    /// The server ran a tool that it was told to ask about, so nothing waits there at all.
+    unguarded: bool,
 }
 
 impl Crew {
@@ -137,6 +139,7 @@ impl Crew {
             now,
             helpers,
             loose,
+            unguarded: c.held().chats.unguarded,
         })
     }
 }
@@ -159,8 +162,7 @@ impl Tree {
     pub(in super::super) fn unsaid(&self) -> Option<Policy> {
         let approvals = turned_on(&self.now.config, "features:tool_permissions");
         let all = || self.helpers.read.iter().chain([&self.now.assistant]);
-        let waits = self.loose.is_empty() && self.now.quick().is_none() && all().all(is_inside);
-        let Some(approvals) = approvals.filter(|_| waits) else {
+        let Some(approvals) = approvals.filter(|_| self.waits() && all().all(is_inside)) else {
             return Some(Policy::Auto);
         };
         let known = |word: &Value| Policy::of(word).unwrap_or(Policy::Auto);
@@ -177,8 +179,22 @@ impl Tree {
 
     /// What applies when a message is sent with this policy.
     pub fn applied(&self, sent: Policy) -> Applied {
-        let waits = self.loose.is_empty() && self.now.quick().is_none();
-        self.now.applied(&self.helpers, waits, sent)
+        self.now.applied(&self.helpers, self.waits(), sent)
+    }
+
+    /// Whether no tool is started past all policies, as far as anybody knows.
+    fn waits(&self) -> bool {
+        self.loose.is_empty() && self.now.quick().is_none() && !self.unguarded
+    }
+
+    pub fn is_unguarded(&self) -> bool {
+        self.unguarded
+    }
+
+    /// Whether a script in the workspace may use the other tools of its assistant. Those calls
+    /// never come to a policy: only the start of the script does.
+    pub fn has_script_tools(&self) -> bool {
+        self.now.may_have("features:workspaceScriptBridge")
     }
 
     /// All that can bring tools, as lines for a dialog, first what Connect can't know; and a
@@ -287,10 +303,14 @@ impl Now {
     /// Only the assistant that is written to has one, not its helpers.
     pub(super) fn quick(&self) -> Option<&Value> {
         let own = &self.assistant["hedging_config"];
-        let mut parts = items(&self.config).filter(|c| c["id"] == "features:requestHedging");
-        // Here a doubt is a yes.
-        let is_on = parts.any(|c| c["settings"]["enabled"] != json!(false));
-        Some(own).filter(|own| is_on && !own.is_null())
+        Some(own).filter(|own| self.may_have("features:requestHedging") && !own.is_null())
+    }
+
+    /// Whether something is turned on that runs tools without asking. Here a doubt is a yes; what
+    /// the server doesn't list is off.
+    fn may_have(&self, part: &str) -> bool {
+        let mut parts = items(&self.config).filter(|c| c["id"] == part);
+        parts.any(|c| c["settings"]["enabled"] != json!(false))
     }
 
     /// The details of the thing `id` at `path`. `id` is checked.

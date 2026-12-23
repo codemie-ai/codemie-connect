@@ -273,9 +273,10 @@ async fn review_shows_the_calls_the_server_sent_not_the_plugins() {
             "calls": [
                 {"call": 0, "tool": "delete_everything", "label": false,
                  "assistant": "Release Writer", "input": input, "cut": false, "tooLong": false,
-                 "missing": false},
+                 "missing": false, "script": false},
                 {"call": 1, "tool": "Send Mail", "label": true, "assistant": "Courier",
-                 "input": "{\"to\":\"all\"}", "cut": false, "tooLong": false, "missing": false},
+                 "input": "{\"to\":\"all\"}", "cut": false, "tooLong": false, "missing": false,
+                 "script": false},
             ],
             "whole": true, "unasked": null,
         })

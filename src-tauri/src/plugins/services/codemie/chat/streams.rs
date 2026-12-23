@@ -8,6 +8,7 @@ use super::super::session::Held;
 use super::super::stream::{failed, Live, SIZE};
 use super::tools::Sent;
 use super::*;
+use crate::plugins::services::cas::sha_hex;
 use rand::RngCore;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{watch, Notify};
@@ -31,6 +32,8 @@ pub(super) struct About {
     pub assistant: String,
     /// The question, with the answers it had before.
     pub turn: Turn,
+    /// The question alone. A turn can have others, and only this one tells its answer.
+    pub asked: Arc<str>,
     /// Its place in the server's list; when Connect sent the message (`sent`), the first it can have.
     pub from: usize,
     /// How the message was sent; `None`: not from here, or before Connect was started.
@@ -68,20 +71,51 @@ struct Run {
     task: Option<AbortHandle>,
     /// When it came to a pause or its end.
     since: Instant,
-    stopping: bool,
-    /// The server didn't take the stop: the answer may go on there.
-    unheard: bool,
+    stopping: Stopping,
     /// The user let all later calls of this answer run.
     whole: bool,
     spot: Spot,
 }
 
-/// Where an answer stands in its chat.
+/// Whether the user wants an answer to stop.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Stopping {
+    No,
+    Asked,
+    /// The server didn't take the stop: the answer may go on there.
+    Unheard,
+}
+
+/// A question: its words, or for an answer that is only remembered what tells them from others.
+#[derive(Clone)]
+enum Asked {
+    Words(Arc<str>),
+    Mark(String),
+}
+
+impl Asked {
+    fn is(&self, words: &str) -> bool {
+        match self {
+            Asked::Words(own) => **own == *words,
+            Asked::Mark(mark) => *mark == sha_hex(words.as_bytes()),
+        }
+    }
+
+    fn mark(&self) -> Asked {
+        match self {
+            Asked::Words(words) => Asked::Mark(sha_hex(words.as_bytes())),
+            Asked::Mark(mark) => Asked::Mark(mark.clone()),
+        }
+    }
+}
+
+/// Where an answer stands in its chat. The server gives it no name: when one ends, the last pair of
+/// its turn goes, whoever's that is, and the finished one comes to the end of the list.
 #[derive(Clone)]
 struct Spot {
     turn: usize,
     /// What was asked, and the first place in the server's list that the answer can have.
-    asked: Arc<str>,
+    asked: Asked,
     from: usize,
     /// Its place, once it was seen there. Another answer of the same turn, given in CodeMie's own
     /// window, has another one.
@@ -91,17 +125,30 @@ struct Spot {
 }
 
 impl Spot {
+    /// This answer in its chat, read as a whole.
     fn find<'a>(&mut self, chat: &'a Chat) -> Option<&'a Answer> {
-        let answers = &chat.turn(self.turn)?.answers;
-        if self.place.is_none() {
-            let mut new = answers.iter().filter(|a| a.at >= Some(self.from));
-            let first = new.clone().next()?;
-            // Somebody else may have asked something in this very moment.
-            let own = new.find(|a| a.asked == self.asked);
-            self.foreign |= own.is_none();
-            self.place = own.unwrap_or(first).at;
+        let answers = chat.turn(self.turn)?.answers.iter();
+        // Somebody else may have asked something in this very moment: that is never the own one.
+        let own = answers.filter(|a| a.at >= Some(self.from) && self.asked.is(&a.asked));
+        let own: Vec<&Answer> = own.collect();
+        let last = *own.last()?;
+        // It stays where it was seen. An entry that was left behind there has no end.
+        let is_there = |a: &&&Answer| a.at == self.place && (!a.unended || a.at == last.at);
+        if let Some(there) = own.iter().find(is_there) {
+            return Some(there);
         }
-        answers.iter().find(|a| a.at == self.place)
+        // Another one has the same words, or its place: nobody can say any more whose is whose.
+        self.foreign |= self.place.is_some() || own.len() > 1;
+        self.place = last.at;
+        Some(last)
+    }
+
+    /// How this answer goes, by no more than the end of its chat, where places say nothing.
+    fn glimpse(&self, end: &Chat) -> Option<State> {
+        let turn = end.turn(self.turn);
+        let own = turn.and_then(|t| t.answers.iter().rfind(|a| self.asked.is(&a.asked)));
+        own.map(Answer::goes)
+            .or_else(|| end.last().map(|(_, a)| a.state))
     }
 }
 
@@ -121,11 +168,15 @@ impl Stream {
             state: live.state(),
             gone: None,
         };
+        // One that was there already can move forward too, as far as the last one like it.
+        let same = about.turn.answers.iter().filter(|a| a.asked == about.asked);
+        let behind = same.filter_map(|a| a.at).max().map_or(0, |at| at + 1);
+        let known = about.sent.is_none();
         let spot = Spot {
             turn: about.turn.index,
-            asked: about.turn.user.text.clone(),
-            from: about.from,
-            place: about.sent.is_none().then_some(about.from),
+            asked: Asked::Words(about.asked.clone()),
+            from: if known { behind } else { about.from },
+            place: known.then_some(about.from),
             foreign: false,
         };
         Arc::new(Stream {
@@ -142,8 +193,7 @@ impl Stream {
             run: Mutex::new(Run {
                 task: None,
                 since: Instant::now(),
-                stopping: false,
-                unheard: false,
+                stopping: Stopping::No,
                 whole: false,
                 spot,
             }),
@@ -184,11 +234,12 @@ impl Stream {
     /// Some calls wait for the user. `false`: they stopped the answer meanwhile.
     pub fn wait(&self) -> bool {
         let mut run = lock(&self.run);
-        if !run.stopping {
+        let waits = run.stopping == Stopping::No;
+        if waits {
             run.since = Instant::now();
             self.change(Live::wait);
         }
-        !run.stopping
+        waits
     }
 
     /// Brings a stream that waits in line with its chat, which was read since `began`. `false`:
@@ -228,10 +279,14 @@ impl Stream {
 
     /// Over as the stored chat has it. `false`: there it isn't over, or isn't at all.
     pub fn finish_as_stored(&self, chat: &Chat) -> bool {
-        let Some(answer) = self.stored(chat).filter(|a| a.state.is_over()) else {
+        let Some(answer) = self.stored(chat).filter(|a| a.goes().is_over()) else {
             return false;
         };
         let state = answer.state;
+        let error = (state == State::Error).then(|| {
+            let known = self.look(|live| live.error().cloned());
+            known.unwrap_or_else(|| failed(""))
+        });
         let mut turn = chat
             .turn(self.about.turn.index)
             .cloned()
@@ -245,28 +300,49 @@ impl Stream {
             if last.steps.is_empty() {
                 last.steps = heard.steps;
             }
+            last.error = error.clone();
         }
-        let error = (state == State::Error).then(|| {
-            let known = self.look(|live| live.error().cloned());
-            known.unwrap_or_else(|| failed(""))
-        });
         self.name(chat);
         self.finish(state, error, turn.json());
         true
     }
 
-    /// Over with what was heard of it here, when the server has nothing better.
-    pub fn finish_as_heard(&self, state: State, error: Option<Fail>) {
-        let begun = Answer::begun(&self.about.assistant);
-        let answer = self.look(|live| live.answer(state, begun));
-        let mut turn = self.about.turn.clone();
-        turn.answers.push(answer);
-        self.finish(state, error, turn.json());
+    /// Over with what was heard of it here, when the server has nothing better. A long answer holds
+    /// nobody up here either.
+    pub async fn finish_as_heard(self: &Arc<Self>, state: State, error: Option<Fail>) {
+        let own = self.clone();
+        let finish = move || {
+            let begun = Answer {
+                error: error.clone(),
+                ..Answer::begun(&own.about.assistant)
+            };
+            let answer = own.look(|live| live.answer(state, begun));
+            let mut turn = own.about.turn.clone();
+            turn.answers.push(answer);
+            own.finish(state, error, turn.json());
+        };
+        let _ = apart(self.size(), finish).await;
     }
 
     /// This answer as the stored chat has it.
     pub fn stored<'a>(&self, chat: &'a Chat) -> Option<&'a Answer> {
         lock(&self.run).spot.find(chat)
+    }
+
+    /// How it goes, by the end of its chat.
+    pub fn glimpse(&self, end: &Chat) -> Option<State> {
+        lock(&self.run).spot.glimpse(end)
+    }
+
+    /// Why it failed, when the server has it as failed too (`state`), or as stopped, and it was
+    /// Connect that stopped it.
+    pub fn why(&self, state: State) -> Option<Fail> {
+        let strict = self.about.sent.as_ref().is_some_and(|sent| sent.strict);
+        self.look(|live| {
+            let own_stop = state == State::Stopped && strict && live.ran_unasked();
+            let known = live.error().filter(|_| state == State::Error || own_stop);
+            known.cloned()
+        })
     }
 
     /// How its message was sent; `None`: Connect doesn't know.
@@ -317,27 +393,39 @@ impl Stream {
         self.abort();
     }
 
-    /// The user wants it to stop, or changed their mind.
-    pub fn stopping(&self, yes: bool) {
-        lock(&self.run).stopping = yes;
+    /// The user wants it to stop, or changed their mind. How it was before.
+    pub fn stopping(&self, yes: bool) -> Stopping {
+        let now = if yes { Stopping::Asked } else { Stopping::No };
+        let before = std::mem::replace(&mut lock(&self.run).stopping, now);
         if yes {
             self.stop.notify_one();
+        }
+        before
+    }
+
+    /// The server didn't take the last stop, so an earlier one counts as it did (`before`).
+    pub fn stops_as(&self, before: Stopping) {
+        let mut run = lock(&self.run);
+        if run.stopping == Stopping::Asked {
+            run.stopping = before;
         }
     }
 
     pub fn is_stopping(&self) -> bool {
-        lock(&self.run).stopping
+        lock(&self.run).stopping != Stopping::No
     }
 
     /// The server didn't take the stop.
     pub fn goes_on_there(&self) {
-        lock(&self.run).unheard = true;
+        let mut run = lock(&self.run);
+        if run.stopping == Stopping::Asked {
+            run.stopping = Stopping::Unheard;
+        }
     }
 
     /// It was stopped, as far as anybody here knows.
     pub fn is_stopped(&self) -> bool {
-        let run = lock(&self.run);
-        run.stopping && !run.unheard
+        lock(&self.run).stopping == Stopping::Asked
     }
 
     pub fn allow_whole(&self) {
@@ -361,7 +449,16 @@ impl Stream {
     /// marks its turn.
     pub fn join_in(&self, chat: &Chat, turns: &mut Vec<Value>) {
         let index = self.about.turn.index;
-        if self.stored(chat).is_none() {
+        let own = self.stored(chat);
+        if let Some(own) = own.filter(|own| own.unended) {
+            // On its way, though something was stored after it.
+            let mut answers = chat.turn(index).into_iter().flat_map(|t| &t.answers);
+            let n = answers.position(|a| a.at == own.at).unwrap_or_default();
+            if let Some(turn) = turns.iter_mut().find(|t| t["index"] == index) {
+                turn["answers"][n]["state"] = json!(self.state().word());
+            }
+        }
+        if own.is_none() {
             let begun = Answer::begun(&self.about.assistant).json();
             match turns.iter_mut().find(|t| t["index"] == index) {
                 Some(turn) => {
@@ -479,8 +576,20 @@ impl Streams {
         if self.given_up.len() >= CHATS {
             self.given_up.clear();
         }
-        let spot = lock(&stream.run).spot.clone();
+        let mut spot = lock(&stream.run).spot.clone();
+        spot.asked = spot.asked.mark();
         self.given_up.insert(stream.chat.clone(), spot);
+    }
+
+    /// The plugin's stream of the last answer in this chat, when it failed.
+    pub(super) fn failed(&self, plugin: &str, chat: &Chat) -> Option<Arc<Stream>> {
+        let (_, last) = chat.last()?;
+        let is = |s: &&Arc<Stream>| {
+            let is_its = || s.stored(chat).is_some_and(|a| a.at == last.at);
+            let of = (s.plugin.as_str(), s.chat.as_str(), s.state());
+            of == (plugin, chat.id.as_str(), State::Error) && is_its()
+        };
+        self.all.iter().rev().find(is).cloned()
     }
 
     /// Whether what is on its way in this chat, read as a whole, was given up.
@@ -577,12 +686,20 @@ impl Slot<'_> {
     }
 
     fn still_in(&self, held: &Held) -> Result<(), Fail> {
-        let mut taken = held.chats.streams.taken.iter();
-        let mine = taken.find(|t| held.generation == self.under && t.n == self.n);
-        match mine {
+        match self.mine(held) {
             Some(taken) if !taken.stopped => Ok(()),
             _ => Err(Fail::of("cancelled")),
         }
+    }
+
+    fn mine<'a>(&self, held: &'a Held) -> Option<&'a Taken> {
+        let mut taken = held.chats.streams.taken.iter();
+        taken.find(|t| held.generation == self.under && t.n == self.n)
+    }
+
+    /// The user stopped this before it began.
+    pub fn is_stopped(&self) -> bool {
+        self.mine(&self.c.held()).is_some_and(|taken| taken.stopped)
     }
 
     /// Keeps a stream, unless its account or its plugin went while it was made, or it was stopped
@@ -692,7 +809,7 @@ pub(super) async fn shown(
     let going = streams.going(&who.p.id, &chat.id);
     let ended = || {
         let is_newer = |s: &&Arc<Stream>| {
-            let running = || s.stored(chat).is_none_or(|a| !a.state.is_over());
+            let running = || s.stored(chat).is_none_or(|a| !a.goes().is_over());
             s.plugin == who.p.id && s.chat == chat.id && s.since() >= began && running()
         };
         streams.all.iter().rev().find(is_newer).cloned()

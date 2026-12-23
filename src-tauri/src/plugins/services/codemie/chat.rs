@@ -50,6 +50,9 @@ pub(super) struct Kept {
     pub streams: Streams,
     pub histories: Histories,
     pub tools: tools::Choices,
+    /// The server ran a tool without asking, though Connect had told it to ask before each. An
+    /// administrator can turn off what asks, and no client is told.
+    pub unguarded: bool,
 }
 
 /// A yes that is waited for.
@@ -426,13 +429,19 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
     };
     let stream = streams::shown(c, who, &chat, under, began).await;
     // What Connect knows of the last answer, and the server doesn't.
-    let over = {
+    let (over, failed) = {
         let mut held = c.held();
-        match held.chats.streams.is_given_up(&chat) {
-            true => Some(State::Error),
-            false => held.chats.tools.is_stopped(&chat).then_some(State::Stopped),
-        }
+        let over = match held.chats.streams.is_given_up(&chat) {
+            true => Some((State::Error, Some(send::too_long()))),
+            false => {
+                let stopped = held.chats.tools.is_stopped(&chat);
+                stopped.then_some((State::Stopped, None))
+            }
+        };
+        (over, held.chats.streams.failed(&who.p.id, &chat))
     };
+    let why = failed.and_then(|s| s.why(chat.last()?.1.state));
+    let over = over.or(why.map(|why| (State::Error, Some(why))));
     let busy = stream.is_none() && chat.is_running() && over.is_none();
     // A long chat takes a while to write down.
     api::aside(move || {
@@ -440,9 +449,9 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
         let last = chat.last().map(|(turn, _)| turn.index);
         let mut turns: Vec<Value> = part
             .iter()
-            .map(|turn| match over.filter(|_| last == Some(turn.index)) {
-                Some(state) => ended(turn, state).json(),
-                None => turn.json(),
+            .map(|turn| match &over {
+                Some(over) if last == Some(turn.index) => ended(turn, over).json(),
+                _ => turn.json(),
             })
             .collect();
         if let (Some(stream), None) = (&stream, ask.before) {
@@ -451,7 +460,8 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
         let (members, totals) = &*beside;
         json!({
             "id": chat.id, "name": chat.name, "folder": chat.folder, "pinned": chat.pinned,
-            "project": chat.project, "model": chat.model, "assistants": members, "turns": turns,
+            "project": chat.project, "model": chat.model,
+            "assistants": members, "turns": turns,
             "earlier": earlier, "totals": totals, "running": stream.map(|s| s.id.clone()),
             "busy": busy,
         })
@@ -459,11 +469,12 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
     .await
 }
 
-/// The turn whose last answer waited until the user stopped it, or is more than Connect can follow.
-fn ended(turn: &Turn, state: State) -> Turn {
+/// The turn whose last answer waited until the user stopped it, or failed for a reason that only
+/// Connect knows.
+fn ended(turn: &Turn, (state, why): &(State, Option<Fail>)) -> Turn {
     let mut turn = turn.clone();
     if let Some(answer) = turn.answers.last_mut() {
-        answer.state = state;
+        (answer.state, answer.error) = (*state, why.clone());
         settle(&mut answer.steps, false);
     }
     turn
@@ -479,8 +490,8 @@ async fn tree(
     Crew::read(c, assistant, under).await?.with(c, picks).await
 }
 
-/// The assistants of a chat with the policy that applies to each. One that can't be read in time, or
-/// isn't looked at because they are many, may do anything.
+/// The assistants of a chat with the policy that applies to each: `null` for one that can't be read
+/// in time, or isn't looked at because they are many. A message to it is asked about as ever.
 async fn members(c: &Codemie, who: &Caller, chat: &Chat, under: u64) -> Value {
     let until = Instant::now() + POLICIES;
     let ground = tokio::time::timeout_at(until, Ground::read(c, under)).await;
@@ -504,10 +515,10 @@ async fn members(c: &Codemie, who: &Caller, chat: &Chat, under: u64) -> Value {
             true => policy(&a.id).await,
             false => None,
         };
-        let (policy, locked) = applied.map_or((Policy::Auto, true), |a| (a.policy, a.locked));
         json!({
             "id": a.id, "name": a.name, "hidesSteps": a.hides_steps, "starters": a.starters,
-            "policy": policy.word(), "policyLocked": locked,
+            "policy": applied.map(|a| a.policy.word()),
+            "policyLocked": applied.is_some_and(|a| a.locked),
         })
     });
     json!(join_all(all).await)
