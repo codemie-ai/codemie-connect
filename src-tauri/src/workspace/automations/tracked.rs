@@ -24,6 +24,9 @@ pub const PHRASE_MAX: usize = 100;
 pub const OUR_SIDE_MAX: usize = 20;
 pub const LIMIT_MIN: i64 = 15;
 pub const LIMIT_MAX: i64 = 2400;
+/// "Not a client question" marks a flow keeps, the newest, and for how long.
+pub const SET_ASIDE_MAX: usize = 200;
+const SET_ASIDE_SECS: i64 = 30 * DAY;
 
 /// What a stage means to the lanes and the counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +54,15 @@ pub struct Person {
     pub address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
+}
+
+/// `track.setAside[i]`: a conversation the user marked "Not a client question", whose last
+/// message was at `at`. It stays done until a newer one comes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetAside {
+    pub conversation: String,
+    pub at: i64,
 }
 
 /// What a new message in a tracked conversation is, once sorted (`classify`).
@@ -97,6 +109,11 @@ pub struct Track {
     /// A mention counts as a reply to us at once (chat and channel flows only).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mentions_at_once: bool,
+    /// No "30 min left" and "Overdue" notifications; a passed limit still shows as late.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub alerts_off: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub set_aside: Vec<SetAside>,
 }
 
 /// The working hours that apply to `t`'s limit: its own override, else the workspace's.
@@ -134,6 +151,25 @@ impl Track {
             })
             .or_else(|| self.stages.first())
             .expect("a validated track has stages")
+    }
+
+    /// The mark that sets `item` aside: one made at or after its latest message.
+    pub(super) fn mark_for(&self, item: &TrackedItem) -> Option<&SetAside> {
+        self.set_aside
+            .iter()
+            .find(|m| m.conversation == item.conversation_key && m.at >= item.last_message_at)
+    }
+
+    /// Drops the marks of conversations quiet for long, and all but the newest.
+    pub(super) fn prune_marks(&mut self, now: i64) {
+        self.set_aside.retain(|m| now - m.at <= SET_ASIDE_SECS);
+        if self.set_aside.len() > SET_ASIDE_MAX {
+            let mut newest: Vec<i64> = self.set_aside.iter().map(|m| m.at).collect();
+            newest.sort_unstable_by(|a, b| b.cmp(a));
+            let oldest_kept = newest[SET_ASIDE_MAX - 1];
+            self.set_aside.retain(|m| m.at >= oldest_kept);
+            self.set_aside.truncate(SET_ASIDE_MAX);
+        }
     }
 
     pub fn normalize(&mut self) {
@@ -301,6 +337,20 @@ fn new_item(flow: &Automation, key: &str, at: i64, source_id: &str) -> Option<Tr
     })
 }
 
+/// Puts an item the user set aside (`track.setAside`) in the first done stage, as a move by hand
+/// that the next message ends. One already moved by hand, or done, stays. Whether it moved.
+pub(super) fn keep_aside(item: &mut TrackedItem, flow: &Automation) -> bool {
+    let Some(track) = &flow.track else {
+        return false;
+    };
+    let Some(mark) = track.mark_for(item) else {
+        return false;
+    };
+    item.manual_stage_id.is_none()
+        && shown_kind(item, track) != Some(StageKind::Done)
+        && set_manual_first(item, flow, StageKind::Done, mark.at)
+}
+
 /// Opens an item for `key` in `flow`'s first needs-us stage, unless a flow owns the
 /// conversation already (then `None`, and nothing changes). `title` and `channel` are filled
 /// by the first `apply_messages`.
@@ -393,6 +443,7 @@ pub(super) fn replay(
     item.title = first.title.clone();
     item.channel = first.channel.clone();
     apply_messages(&mut item, flow, msgs, batch.me_aliases, move_to);
+    keep_aside(&mut item, flow);
     Some(item)
 }
 
@@ -798,6 +849,22 @@ pub fn reconcile_for_flow(
             item.manual_stage_id = None;
             changed = true;
         }
+        // Newly set aside, or taken back: only what a mark did is undone.
+        let marked_before = before.and_then(|t| t.mark_for(&item));
+        let marked = track.mark_for(&item);
+        let aside = match (marked_before, marked) {
+            (None, Some(m)) if shown_kind(&item, track) != Some(StageKind::Done) => {
+                set_manual_first(&mut item, flow, StageKind::Done, m.at)
+            }
+            (Some(m), None) if item.manual_at == Some(m.at) => {
+                undo_manual_done(&mut item, flow, now)
+            }
+            _ => false,
+        };
+        if aside {
+            save_tracked_completing(repo, conn, ws, &item, Some(flow))?;
+            continue;
+        }
         // A stage the edit turned into a done stage: the item is done from now. One that was
         // done before the edit (a legacy item without `doneAt`) keeps its age.
         let done_before = before.is_some_and(|t| shown_kind(&item, t) == Some(StageKind::Done));
@@ -1013,6 +1080,15 @@ pub(super) fn validate(a: &Automation) -> Result<()> {
     }
     if let Some(h) = &t.working_hours {
         working_hours::validate(h, "track.workingHours")?;
+    }
+    if t.set_aside
+        .iter()
+        .any(|m| !(1..=2000).contains(&m.conversation.trim().chars().count()))
+    {
+        return Err(invalid_at(
+            "track.setAside",
+            "A conversation that was set aside could not be read. Open the workflow again.",
+        ));
     }
     if t.mentions_at_once
         && matches!(
@@ -1233,6 +1309,13 @@ mod tests {
         assert_eq!(field_of(&a).as_deref(), Some("track.mentionsAtOnce"));
         let a = limit_flow(EventKind::ChatFrom, |t| t.mentions_at_once = true);
         assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn a_mark_names_a_conversation() {
+        let mut a = limit_flow(EventKind::ChannelMessage, |_| {});
+        a.track.as_mut().unwrap().set_aside = vec![SetAside::default()];
+        assert_eq!(field_of(&a).as_deref(), Some("track.setAside"));
     }
 
     #[test]

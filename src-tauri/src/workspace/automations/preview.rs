@@ -51,6 +51,8 @@ struct Channel {
 enum State {
     Waiting,
     Answered,
+    /// Would wait, but the user marked it "Not a client question".
+    SetAside,
     /// Another workflow follows it.
     Elsewhere,
 }
@@ -328,15 +330,20 @@ impl Core {
             me_aliases: &aliases,
             ..EventBatch::default()
         };
+        let saved: Vec<Automation> = super::engine::load_automations(&r)?
+            .into_iter()
+            .map(|(_, a)| a)
+            .collect();
         let see = Seen {
+            before: saved
+                .iter()
+                .find(|a| a.id == flow.id)
+                .and_then(|a| a.track.clone()),
             flow,
             batch,
             move_to: super::approval::ApprovalIndex::load(&r, PERSONAL)?.move_to(flows),
             stored: tracked::list_tracked(&r, &c.id, PERSONAL),
-            names: super::engine::load_automations(&r)?
-                .into_iter()
-                .map(|(_, a)| (a.id, a.name))
-                .collect(),
+            names: saved.into_iter().map(|a| (a.id, a.name)).collect(),
             hours: settings.working_hours,
             zone: prompts::time_zone(&settings.time_zone),
             now,
@@ -463,6 +470,8 @@ struct Seen<'a> {
     batch: EventBatch<'a>,
     move_to: MoveTo,
     stored: Vec<TrackedItem>,
+    /// How the saved workflow tracks: what its marks set aside is not a stage set by hand.
+    before: Option<tracked::Track>,
     names: HashMap<String, String>,
     hours: working_hours::WorkingHours,
     zone: chrono_tz::Tz,
@@ -480,17 +489,25 @@ impl Seen<'_> {
         let mut item = tracked::replay(self.flow, &self.batch, &mut msgs, &self.move_to)?;
         let stored = self.stored.iter().find(|i| i.conversation_key == key);
         let owner = stored.filter(|i| i.automation_id != self.flow.id);
-        // A stage set by hand holds until someone writes again.
+        let mut marked = track.mark_for(&item).is_some() && item.manual_stage_id.is_some();
+        // A stage set by hand holds until someone writes again. One a saved mark set follows the
+        // draft's marks instead, and a mark not saved yet moves the item whatever its stage.
         if let Some(i) = stored.filter(|i| {
             i.automation_id == self.flow.id
                 && i.manual_stage_id.is_some()
                 && i.last_message_at >= item.last_message_at
         }) {
-            item = i.clone();
+            let saved_mark = self.before.as_ref().and_then(|t| t.mark_for(i));
+            let by_mark = saved_mark.is_some_and(|m| i.manual_at == Some(m.at));
+            if !by_mark && !(marked && saved_mark.is_none()) {
+                item = i.clone();
+                marked = false;
+            }
         }
         let Current { kind, .. } = tracked::current_stage(&item, Some(self.flow), self.now);
         let state = match (owner, kind) {
             (Some(_), _) => State::Elsewhere,
+            (None, _) if marked => State::SetAside,
             (None, StageKind::NeedsUs) => State::Waiting,
             _ => State::Answered,
         };
@@ -1073,6 +1090,58 @@ mod tests {
             .unwrap();
         assert_eq!(other["state"], "elsewhere");
         assert_eq!(other["trackedBy"], "Escalations");
+    }
+
+    #[tokio::test]
+    async fn not_a_client_question_before_and_after_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, graph) = setup(dir.path(), 1);
+        let start = now() - 3_600;
+        answer(&graph, 1, &[thread("chat", start, &[(ANA, "Lunch?")])]);
+        let state = |shown: &Value| shown["conversations"][0]["state"].clone();
+        let shown = ask(&core, &flow(&[TOM]), true).await.unwrap();
+        assert_eq!(state(&shown), "waiting");
+        let (key, at) = (
+            &shown["conversations"][0]["key"],
+            &shown["conversations"][0]["at"],
+        );
+        let mut marked = flow(&[TOM]);
+        marked["track"]["setAside"] = json!([{"conversation": key, "at": at}]);
+        let shown = ask(&core, &marked, false).await.unwrap();
+        assert_eq!(state(&shown), "set_aside");
+
+        // Saved and followed live, then undone in the draft: it waits again before that save.
+        let mut item = TrackedItem {
+            automation_id: "auto-clients".into(),
+            conversation_key: key.as_str().unwrap().into(),
+            stage_id: "needs".into(),
+            opened_at: start,
+            last_message_at: at.as_i64().unwrap(),
+            ..Default::default()
+        };
+        core.request(mutation(&core, Operation::AutomationSave, marked.clone()))
+            .await
+            .unwrap();
+        item.manual_stage_id = Some("done".into());
+        item.manual_at = at.as_i64();
+        tracked::save_tracked(&mut core.repo().unwrap(), "acct", PERSONAL, &item).unwrap();
+        let shown = ask(&core, &marked, false).await.unwrap();
+        assert_eq!(state(&shown), "set_aside");
+        let shown = ask(&core, &flow(&[TOM]), false).await.unwrap();
+        assert_eq!(state(&shown), "waiting");
+
+        // Moved back by hand since: the saved mark no longer holds it.
+        item.manual_stage_id = Some("needs".into());
+        item.manual_at = Some(now());
+        tracked::save_tracked(&mut core.repo().unwrap(), "acct", PERSONAL, &item).unwrap();
+        let shown = ask(&core, &marked, false).await.unwrap();
+        assert_eq!(state(&shown), "waiting");
+
+        // A new message brings it back.
+        let asked = [(ANA, "Lunch?"), (ANA, "And is the export down?")];
+        answer(&graph, 1, &[thread("chat", start, &asked)]);
+        let shown = ask(&core, &marked, true).await.unwrap();
+        assert_eq!(state(&shown), "waiting");
     }
 
     #[tokio::test]

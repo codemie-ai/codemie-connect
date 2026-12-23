@@ -132,8 +132,8 @@ fn track_round(
         let Some(flow) = flows.iter().find(|f| f.id == item.automation_id) else {
             continue;
         };
-        if tracked::apply_messages(&mut item, flow, &mut msgs, batch.me_aliases, &move_to) || opened
-        {
+        let moved = tracked::apply_messages(&mut item, flow, &mut msgs, batch.me_aliases, &move_to);
+        if tracked::keep_aside(&mut item, flow) || moved || opened {
             tracked::save_tracked_completing(r, conn, PERSONAL, &item, Some(flow))?;
         }
     }
@@ -1270,6 +1270,9 @@ impl Core {
                 let mut a: Automation =
                     serde_json::from_value(req.data.clone()).map_err(|_| invalid_form())?;
                 a.normalize();
+                if let Some(t) = &mut a.track {
+                    t.prune_marks(now());
+                }
                 validate(&a)?;
                 super::library::validate_saved(&r, &a)?;
                 if a.id.is_empty() {
@@ -1690,7 +1693,7 @@ fn automation_record(a: &Automation) -> Result<Record> {
 
 /// The "30 min left" and "Overdue" notifications due now for the tracked `items` of `conn`:
 /// one per moment that has come and may be sent now (working hours, or the grace after it),
-/// none while focus or quiet hours are on, and no "near" once the item is overdue. A moment
+/// none while focus or quiet hours are on or the flow's alerts are off, and no "near" once the item is overdue. A moment
 /// already queued keeps its key, so `enqueue` makes a repeat a no-op; a changed limit moves the
 /// due moment and so the key. The jobs carry no policy: the caller sets it.
 ///
@@ -1718,7 +1721,7 @@ pub(in crate::workspace) fn deadline_jobs(
         if d.due_at <= *saved_at {
             continue;
         }
-        let Some(track) = &flow.track else {
+        let Some(track) = flow.track.as_ref().filter(|t| !t.alerts_off) else {
             continue;
         };
         let hours = hours_in_effect(track, &s.working_hours);
@@ -5825,6 +5828,98 @@ mod engine_tests {
     }
 
     #[tokio::test]
+    async fn set_aside_until_a_new_message() {
+        let start = now() - 3_600;
+        let ask = (CLIENT, "Lunch at noon?");
+        let posts = thread("t", start, &[ask, (OUTSIDER, "Count me in")]);
+        let later = thread(
+            "t",
+            start,
+            &[
+                ask,
+                (OUTSIDER, "Count me in"),
+                (CLIENT, "Is the export down?"),
+            ],
+        );
+        let mut flow = client_flow(&[TEAMMATE]);
+        assert_eq!(replayed(&flow, &posts).unwrap().stage_id, "needs");
+        flow["track"]["setAside"] =
+            json!([{"conversation": format!("chat:channel:{THREADS}:t"), "at": start + 60}]);
+        let marked = replayed(&flow, &posts).unwrap();
+        assert_eq!(marked.manual_stage_id.as_deref(), Some("set"));
+        // Followed live, the mark works the same.
+        assert_eq!(synced(&flow, &posts, false).await, Some(marked));
+        for item in [
+            replayed(&flow, &later).unwrap(),
+            synced(&flow, &later, false).await.unwrap(),
+            synced(&flow, &later, true).await.unwrap(),
+        ] {
+            assert_eq!(
+                (item.manual_stage_id, item.stage_id),
+                (None, "needs".into())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn setting_aside_moves_the_live_item_on_save_and_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        read_before(&core);
+        save_flow(&core, client_flow(&[TEAMMATE])).await;
+        assert_eq!(needing_us(&core), ["open", "outsider", "still"]);
+        let at = stored_thread(&core, "outsider").last_message_at;
+        let mut flow = client_flow(&[TEAMMATE]);
+        flow["track"]["setAside"] =
+            json!([{"conversation": format!("chat:channel:{THREADS}:outsider"), "at": at}]);
+        save_flow(&core, flow.clone()).await;
+        assert_eq!(needing_us(&core), ["open", "still"]);
+        core.automations_after_sync().unwrap();
+        // Moved back by hand in the Inbox: a later save leaves it there.
+        core.request(mutation(
+            &core,
+            Operation::TrackedMove,
+            json!({"itemId": format!("chat:channel:{THREADS}:outsider"), "stageId": "needs"}),
+        ))
+        .await
+        .unwrap();
+        save_flow(&core, flow).await;
+        assert_eq!(needing_us(&core), ["open", "outsider", "still"]);
+
+        let mut flow = client_flow(&[TEAMMATE]);
+        let at = stored_thread(&core, "open").last_message_at;
+        flow["track"]["setAside"] =
+            json!([{"conversation": format!("chat:channel:{THREADS}:open"), "at": at}]);
+        save_flow(&core, flow).await;
+        assert_eq!(needing_us(&core), ["outsider", "still"]);
+        save_flow(&core, client_flow(&[TEAMMATE])).await;
+        assert_eq!(needing_us(&core), ["open", "outsider", "still"], "Undo");
+    }
+
+    #[tokio::test]
+    async fn old_marks_are_dropped_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed_channels(&core);
+        let mut flow = client_flow(&[TEAMMATE]);
+        let mark = |n: i64, at: i64| json!({"conversation": format!("chat:c{n}"), "at": at});
+        let recent = now() - 86_400;
+        let mut marks: Vec<Value> = (0..210).map(|n| mark(n, recent + n)).collect();
+        marks.push(mark(999, now() - 31 * 86_400));
+        flow["track"]["setAside"] = marks.into();
+        save_flow(&core, flow).await;
+        let stored = core
+            .repo()
+            .unwrap()
+            .record("automation", "auto-clients", None, Some(PERSONAL))
+            .unwrap();
+        let kept = stored.data["track"]["setAside"].as_array().unwrap();
+        assert_eq!(kept.len(), 200);
+        assert_eq!(kept[0], mark(10, recent + 10));
+        assert_eq!(kept[199], mark(209, recent + 209));
+    }
+
+    #[tokio::test]
     async fn an_item_whose_first_post_is_gone_stays_as_it_is() {
         let dir = tempfile::tempdir().unwrap();
         let core = core(dir.path());
@@ -6030,6 +6125,16 @@ mod deadline_tests {
     }
     fn run(i: &TrackedItem, f: &Automation, s: &Settings, now: i64) -> Vec<String> {
         keys(&run_jobs(i, f, s, now))
+    }
+
+    #[test]
+    fn alerts_switched_off_send_none() {
+        let (i, mut f, s) = (item(at(0, 10, 0)), flow(60), settings());
+        assert_eq!(run(&i, &f, &s, at(0, 11, 1)).len(), 1);
+        f.track.as_mut().unwrap().alerts_off = true;
+        for now in [at(0, 10, 31), at(0, 11, 1)] {
+            assert!(run(&i, &f, &s, now).is_empty());
+        }
     }
 
     #[test]
