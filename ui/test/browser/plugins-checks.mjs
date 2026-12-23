@@ -187,6 +187,10 @@ async function headerChecks({ open, check, assert, shot, theme, width, height })
       await page.waitForSelector(sel);
     };
     await recorder({ state: 'idle' }, '.rec-mic-label');
+    // The Record menu lists the Teams meetings still to come today. Without one, as late in the
+    // evening, it ends above a high terminal; one that starts now is listed at any hour.
+    await page.evaluate(() => { const at = Date.now(); window.__eventData('ev-next', { start: new Date(at).toISOString(), end: new Date(at + 30 * 60_000).toISOString() }); });
+    await page.waitForSelector('.rec-mic-panel .rec-menu-meeting small:text("now")', { state: 'attached' });
     await page.evaluate(() => window.__emitNative('terminal:opened', { info: { id: 't1', key: 'plugin:hello:/Users/qa/vault', title: 'vault', detail: 'Hello', program: 'Claude Code', folder: '/Users/qa/vault', running: true, code: null, resumable: true, generation: 1, theme: 'dark' } }));
     await page.waitForSelector('.ws-term .xterm-helper-textarea', { state: 'attached' });
     for (const size of ['open', 'max']) {
