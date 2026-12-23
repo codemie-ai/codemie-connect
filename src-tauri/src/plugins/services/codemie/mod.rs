@@ -13,6 +13,8 @@
 //! - `catalog`: assistants, models, data sources, projects and favourites.
 //! - `skills_read`: skills and their files.
 //! - `analytics`: reports, kept for a while.
+//! - `chat`: chats, their answers while they come, and which tools may run; with `history` (a
+//!   stored chat, read into turns) and `stream` (an answer on its way).
 //!
 //! | op | needs | answer |
 //! |---|---|---|
@@ -23,12 +25,22 @@
 //! | `assistants.list`, `.categories`, `.get` | `chat` | cards, a page at a time, and one with its details |
 //! | `assistants.favorite` | `chat`, on screen | whether it is one now |
 //! | `models.list`, `sources.list` | `chat` | what a chat can use |
+//! | `chat.list`, `.search`, `.folders` | `chat` | chats, and the folders they are in |
+//! | `chat.get`, `.step` | `chat` | one chat with its last turns, and a step in full |
+//! | `chat.send` | `chat`, on screen, a yes when tools can't be held back | the chat and the stream of the answer |
+//! | `chat.next`, `.join`, `.running` | `chat` | what is new in a stream, one for an answer on its way, and all of the plugin's |
+//! | `chat.stop` | `chat` | nothing; the answer ends |
+//! | `chat.review` | `chat`, on screen, a yes | the stream that goes on with the allowed calls |
+//! | `chat.deny` | `chat`, on screen, a yes like `chat.send` | the stream that goes on without them |
+//! | `chat.policy` | `chat`, on screen, a yes to fewer questions | what applies now |
+//! | `chat.newFolder`, `.rename`, `.pin`, `.move`, `.rate` | `chat`, on screen | nothing |
+//! | `chat.clear`, `.remove`, `.share` | `chat`, on screen, a yes | nothing, or the address of the shared chat |
 //! | `skills.list`, `.categories`, `.get`, `.file` | `skills` | cards, one with its text, and one of its files |
 //! | `skills.favorite` | `skills`, on screen | whether it is one now |
 //! | `analytics.get` | `analytics` | one report, as the server sent it |
 //! | `analytics.people` | `analytics` | people to choose from |
 //!
-//! To add one: a row in `OPS` and an arm in `read`; for one with a dialog the arm is in `run`, with
+//! To add one: a row in `OPS` and an arm in `read` (`chat::run` for chats); for one with a dialog the arm is in `run`, with
 //! a `confirm::Then` and its arm in `answer` (and in `peek`, when the dialog asks for more).
 //!
 //! A call belongs to one load of its plugin, and its dialog to one load of Connect's window
@@ -37,9 +49,12 @@
 pub mod analytics;
 pub mod api;
 pub mod catalog;
+mod chat;
 mod confirm;
+mod history;
 mod session;
 pub mod skills_read;
+mod stream;
 #[cfg(test)]
 pub(crate) mod testing;
 
@@ -95,6 +110,27 @@ const OPS: &[Op] = &[
     op("assistants.favorite", Some("chat"), true),
     op("models.list", Some("chat"), false),
     op("sources.list", Some("chat"), false),
+    op("chat.list", Some("chat"), false),
+    op("chat.search", Some("chat"), false),
+    op("chat.folders", Some("chat"), false),
+    op("chat.newFolder", Some("chat"), true),
+    op("chat.get", Some("chat"), false),
+    op("chat.step", Some("chat"), false),
+    op("chat.send", Some("chat"), true),
+    op("chat.next", Some("chat"), false),
+    op("chat.join", Some("chat"), false),
+    op("chat.running", Some("chat"), false),
+    op("chat.stop", Some("chat"), false),
+    op("chat.review", Some("chat"), true),
+    op("chat.deny", Some("chat"), true),
+    op("chat.policy", Some("chat"), true),
+    op("chat.rename", Some("chat"), true),
+    op("chat.pin", Some("chat"), true),
+    op("chat.move", Some("chat"), true),
+    op("chat.rate", Some("chat"), true),
+    op("chat.clear", Some("chat"), true),
+    op("chat.remove", Some("chat"), true),
+    op("chat.share", Some("chat"), true),
     op("skills.list", Some("skills"), false),
     op("skills.categories", Some("skills"), false),
     op("skills.get", Some("skills"), false),
@@ -212,10 +248,11 @@ impl Codemie {
         Ok(kept.get_or_init(|| client).clone())
     }
 
-    /// The plugin was unloaded (turned off, updated or removed): its dialog goes. When no installed
+    /// The plugin was unloaded (turned off, updated or removed): its dialog and streams go. When no installed
     /// plugin has the grant any more, so does the account.
     pub fn forget(&self, id: &str) {
         *lock(&self.ends).unloads.entry(id.into()).or_default() += 1;
+        lock(&self.held).chats.streams.end_plugin(id);
         self.close(|a| a.plugin == id);
         self.sign_out_unused();
     }
@@ -314,12 +351,17 @@ pub async fn request(
             format!("{} can do this only while its page is open", who.p.name),
         ));
     }
-    let reply = run(s, &who.p, known.name, args).await;
+    let reply = run(s, &who, known.name, args).await;
     current(s, &who, reply)
 }
 
-async fn run(s: &Arc<Services>, p: &Granted, op: &'static str, args: Value) -> Result<Reply, Fail> {
-    let c = &s.codemie;
+async fn run(
+    s: &Arc<Services>,
+    who: &Caller,
+    op: &'static str,
+    args: Value,
+) -> Result<Reply, Fail> {
+    let (c, p) = (&s.codemie, &who.p);
     match op {
         "account.get" => {
             let NoArgs {} = arguments(op, args)?;
@@ -343,6 +385,7 @@ async fn run(s: &Arc<Services>, p: &Granted, op: &'static str, args: Value) -> R
             });
             c.ask(&p.id, "sign_out", facts, Then::SignOut)
         }
+        _ if op.starts_with("chat.") => chat::run(s, who, op, args).await,
         _ => Ok(Reply::Value(read(s, op, args).await?)),
     }
 }
@@ -427,6 +470,7 @@ pub async fn answer(
             c.sign_out()?;
             Ok(Reply::Value(signed_out()))
         }
+        Then::Chat(then) => chat::answer(s, &who, &place, then, choice).await,
     };
     current(s, &who, reply)
 }
@@ -435,10 +479,17 @@ pub async fn answer(
 pub async fn peek(s: &Arc<Services>, id: &str, token: &str, ask: Value) -> Result<Reply, Fail> {
     let who = caller(s, id)?;
     let c = &s.codemie;
+    let more = c.look(id, token, |then| match then {
+        Then::Chat(then) => Some(chat::peek(then, ask.clone())),
+        _ => None,
+    })?;
+    if let Some(more) = more {
+        return current(s, &who, more.map(Reply::Value));
+    }
     let attempt = c.look(id, token, |then| match then {
         Then::SignIn => Ok(None),
         Then::Wait(attempt) => Ok(Some(attempt.clone())),
-        Then::Identity { .. } | Then::SignOut => Err(Fail::of("bad")),
+        _ => Err(Fail::of("bad")),
     })??;
     let Some(attempt) = attempt else {
         // Is this an address to sign in to? Said while it can still be corrected.

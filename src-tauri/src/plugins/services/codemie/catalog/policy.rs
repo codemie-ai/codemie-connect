@@ -47,26 +47,24 @@ impl Policy {
         }
     }
 
+    const ALL: [Policy; 3] = [Policy::Auto, Policy::Smart, Policy::Ask];
+
+    /// By the design's word.
+    pub fn called(word: &str) -> Option<Policy> {
+        Policy::ALL.into_iter().find(|p| p.word() == word)
+    }
+
     fn of(v: &Value) -> Option<Policy> {
-        [Policy::Auto, Policy::Smart, Policy::Ask]
-            .into_iter()
-            .find(|p| v == p.wire())
+        Policy::ALL.into_iter().find(|p| v == p.wire())
     }
 }
 
 /// The policy that really applies to a message Connect sends.
-pub(super) struct Applied {
-    pub(super) policy: Policy,
-    pub(super) locked: bool,
-    floor: Policy,
-}
-
-/// What an assistant may do when somebody writes to it, read from the server just now.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AssistantPolicy {
-    /// What really applies to the assistant and all its helpers when nothing stricter is asked
-    /// for: the least strict of them. `Auto`: some or all tools run unasked, whatever a message
-    /// says. Connect sends this also when it is `locked`: it reaches the helpers that aren't.
+#[derive(Clone, Copy)]
+pub struct Applied {
+    /// The least strict of the assistant and all its helpers. `Auto`: some or all tools run
+    /// unasked, whatever a message says. What is sent reaches those that aren't locked, so it is
+    /// sent also when this is something else.
     pub policy: Policy,
     /// No message makes all of them stricter than `policy`.
     pub locked: bool,
@@ -74,43 +72,54 @@ pub struct AssistantPolicy {
     /// all, or the author of a locked one. `Ask` too when Connect can't look at one of them, or
     /// doesn't know the word. Anything but `Auto` keeps every pause a question to the user.
     pub floor: Policy,
-    /// Its name, or its id when it has none.
-    pub name: String,
-    /// All that can bring tools, in words for a dialog; first what Connect can't know.
-    pub tools: Vec<String>,
-    /// Another one when something in that list comes, goes or is renamed, or an MCP server is
-    /// pointed elsewhere; the same when only the order changes. While tools wait (`policy` isn't
-    /// `Auto`) no skill is read, so it doesn't say what those bring.
-    pub fingerprint: String,
 }
 
-/// Reads an assistant with its helpers and what their tools may do, afresh each time. `skills`:
-/// those a message adds.
-pub async fn policy_of(
-    c: &Codemie,
-    assistant: &str,
-    skills: &[String],
-) -> Result<AssistantPolicy, Fail> {
-    for skill in skills {
-        api::id(skill)?;
+/// An assistant and all its helpers, read from the server just now: what they may do when somebody
+/// writes to it.
+pub struct Tree {
+    now: Now,
+    helpers: Helpers,
+}
+
+impl Tree {
+    /// Reads them afresh, as the account of `under`.
+    pub async fn read(c: &Codemie, id: &str, under: u64) -> Result<Tree, Fail> {
+        let id = api::id(id)?;
+        let now = Now::read(c, id, under).await?;
+        let helpers = now.helpers(c).await?;
+        Ok(Tree { now, helpers })
     }
-    let now = Now::read(c, api::id(assistant)?).await?;
-    let helpers = now.helpers(c).await?;
-    let applied = now.applied(&helpers);
-    // What they bring matters only to a yes for tools that run unasked.
-    let read = match applied.policy {
-        Policy::Auto => now.skills(c, &helpers, skills).await?,
-        _ => Skills::default(),
-    };
-    let (tools, fingerprint) = Tools::of(&now.assistant, &helpers, skills, &read);
-    Ok(AssistantPolicy {
-        policy: applied.policy,
-        locked: applied.locked,
-        floor: applied.floor,
-        name: called(&now.assistant),
-        tools,
-        fingerprint,
-    })
+
+    /// Its name, or its id when it has none.
+    pub fn name(&self) -> String {
+        called(&self.now.assistant)
+    }
+
+    /// How strict its author wants it.
+    pub fn own(&self) -> Policy {
+        strictly(own(&self.now.assistant))
+    }
+
+    /// What applies when a message is sent with this policy.
+    pub fn applied(&self, sent: Policy) -> Applied {
+        self.now.applied(&self.helpers, sent)
+    }
+
+    /// All that can bring tools, in words for a dialog, first what Connect can't know; and a
+    /// fingerprint, which is another one when something in that list comes, goes or is renamed, or
+    /// an MCP server is pointed elsewhere, and the same when only the order changes. `skills`:
+    /// those a message adds. All of them are read for this.
+    pub async fn brings(
+        &self,
+        c: &Codemie,
+        skills: &[String],
+    ) -> Result<(Vec<String>, String), Fail> {
+        for skill in skills {
+            api::id(skill)?;
+        }
+        let read = self.now.skills(c, &self.helpers, skills).await?;
+        Ok(Tools::of(&self.now.assistant, &self.helpers, skills, &read))
+    }
 }
 
 // ------------------------------------------------------------------ an assistant and its helpers
@@ -153,9 +162,8 @@ struct Skills {
 }
 
 impl Now {
-    /// `id` is checked.
-    pub(super) async fn read(c: &Codemie, id: &str) -> Result<Now, Fail> {
-        let under = c.generation();
+    /// `id` is checked. `under`: the account to read them as.
+    pub(super) async fn read(c: &Codemie, id: &str, under: u64) -> Result<Now, Fail> {
         let until = Instant::now() + TIME;
         let config = Call {
             under: Some(under),
@@ -269,7 +277,8 @@ impl Now {
         Ok(all)
     }
 
-    pub(super) fn applied(&self, helpers: &Helpers) -> Applied {
+    /// What applies to a message that is sent with this policy.
+    pub(super) fn applied(&self, helpers: &Helpers, sent: Policy) -> Applied {
         let a = &self.assistant;
         let known = helpers.hidden.is_empty()
             && helpers.more.is_empty()
@@ -302,8 +311,6 @@ impl Now {
             let theirs = Policy::of(own(a)).unwrap_or(Policy::Auto);
             is_locked(a).then(|| theirs.max(floor))
         };
-        // Connect sends one itself, never a weaker one than “smart”.
-        let sent = strictly(own(a)).max(Policy::Smart);
         let policy = locked(a).unwrap_or(sent.max(floor));
         // What is sent reaches a helper that isn't locked.
         let weakest = helpers.read.iter().filter_map(locked).min();
@@ -316,12 +323,13 @@ impl Now {
 }
 
 /// The policy an assistant's author gave it.
-fn own(a: &Value) -> &Value {
+pub(super) fn own(a: &Value) -> &Value {
     &a["tool_permissions"]["tool_call_policy"]
 }
 
-/// How strict somebody wants it with this word. One that Connect doesn't know may be the strictest.
-fn strictly(word: &Value) -> Policy {
+/// How strict somebody wants it with this word of the server; `null`: they didn't say. One that
+/// Connect doesn't know may be the strictest.
+pub fn strictly(word: &Value) -> Policy {
     match Policy::of(word) {
         Some(policy) => policy,
         None if word.is_null() => Policy::Auto,
@@ -551,4 +559,4 @@ fn sorted<'a>(names: impl Iterator<Item = Option<&'a str>>) -> Vec<Option<&'a st
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

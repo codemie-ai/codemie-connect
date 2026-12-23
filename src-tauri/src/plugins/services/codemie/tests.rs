@@ -82,6 +82,18 @@ async fn changing_ops_need_the_page_on_screen() {
             "account.signIn",
             "account.signOut",
             "assistants.favorite",
+            "chat.newFolder",
+            "chat.send",
+            "chat.review",
+            "chat.deny",
+            "chat.policy",
+            "chat.rename",
+            "chat.pin",
+            "chat.move",
+            "chat.rate",
+            "chat.clear",
+            "chat.remove",
+            "chat.share",
             "skills.favorite"
         ]
     );

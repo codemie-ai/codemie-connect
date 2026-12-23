@@ -14,6 +14,7 @@
 use super::analytics::Reports;
 use super::api::{self, Call, Fail, Sent};
 use super::catalog::Category;
+use super::chat;
 use super::Codemie;
 use crate::commands::codemie_server::valid_origin;
 use crate::plugins::services::cas::sha_hex;
@@ -167,7 +168,7 @@ impl Account {
     }
 
     /// What tells this account from another one later, naming neither.
-    fn mark(&self) -> String {
+    pub(super) fn mark(&self) -> String {
         sha_hex(format!("{}\n{}", self.origin, self.user.id).as_bytes())
     }
 
@@ -213,7 +214,7 @@ fn deletes(attributes: &str) -> bool {
 }
 
 /// Reads a small file of Connect's private folder, never through a link.
-fn private_file(file: &Path) -> Option<Value> {
+pub(super) fn private_file(file: &Path) -> Option<Value> {
     let m = std::fs::symlink_metadata(file).ok()?;
     if !m.is_file() || m.len() > FILE_LIMIT {
         return None;
@@ -238,7 +239,7 @@ pub(super) struct Held {
     /// The file was read (at the first call, not at the start of Connect).
     loaded: bool,
     pub generation: u64,
-    account: Option<Arc<Account>>,
+    pub account: Option<Arc<Account>>,
     /// The server refuses the cookies and takes the token.
     by_token: bool,
     /// The last answer said that the session has ended.
@@ -250,6 +251,8 @@ pub(super) struct Held {
     /// The categories of assistants and of skills, and when they were read.
     pub categories: HashMap<&'static str, (Instant, Arc<Vec<Category>>)>,
     pub reports: Reports,
+    /// Its chats: answers on their way, histories, and which tools may run.
+    pub chats: chat::Kept,
 }
 
 impl Held {
@@ -260,6 +263,12 @@ impl Held {
     /// Another account, or none. Everything kept for the old one goes; what a later feature keeps
     /// for an account (streams, allowed tools) must go here too.
     fn change(&mut self, account: Option<Account>) {
+        let why = if account.is_some() {
+            "cancelled"
+        } else {
+            "signed_out"
+        };
+        self.chats.streams.end_all(why);
         *self = Held {
             loaded: true,
             generation: self.generation + 1,
@@ -370,6 +379,8 @@ impl Codemie {
     /// Signs in as this account, in place of the one before.
     pub(super) fn save(&self, account: Account) -> Result<(), Fail> {
         let mut held = self.held();
+        // What the user allowed in the chats of before isn't allowed in anybody's now.
+        self.forget_tools()?;
         self.write(&account)?;
         let last = json!({"origin": account.origin, "account": account.mark()});
         if let Err(e) = write_private(&self.last_file(), &last) {
@@ -396,10 +407,12 @@ impl Codemie {
 
     fn remove(&self, held: &mut Held) -> Result<(), Fail> {
         held.change(None);
+        let tools = self.forget_tools();
         crate::plugins::install::forget_codemie_account(&self.paths).map_err(|e| {
             log::warn!("[codemie] {}", e.message);
             Fail::new("server", "Connect can't delete your CodeMie sign-in")
-        })
+        })?;
+        tools
     }
 
     /// Signs out when no installed plugin may use CodeMie any more, and says whether it did.

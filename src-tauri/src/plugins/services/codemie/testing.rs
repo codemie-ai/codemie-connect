@@ -8,7 +8,7 @@ use crate::plugins::services::testing::Env;
 use base64::Engine;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Notify;
+use tokio::sync::{mpsc, Notify};
 
 /// A request the server heard.
 #[derive(Clone, Debug)]
@@ -60,6 +60,30 @@ pub(crate) struct Answer {
     body: Vec<u8>,
     sized: bool,
     after: Option<Arc<Notify>>,
+    /// What follows the body, as the test sends it.
+    more: Option<Pieces>,
+}
+
+type Pieces = Arc<Mutex<Option<mpsc::UnboundedReceiver<Vec<u8>>>>>;
+
+/// The rest of a streamed answer: what is said arrives at once, and when this is dropped the
+/// connection closes.
+pub(crate) struct Feed(mpsc::UnboundedSender<Vec<u8>>);
+
+impl Feed {
+    pub fn say(&self, bytes: impl Into<Vec<u8>>) {
+        let _ = self.0.send(bytes.into());
+    }
+
+    /// JSON objects back to back, as the server writes them.
+    pub fn chunks(&self, chunks: &[Value]) {
+        self.say(chunks.iter().map(Value::to_string).collect::<String>());
+    }
+
+    /// Whether the client still listens, as far as the last piece showed.
+    pub fn is_heard(&self) -> bool {
+        !self.0.is_closed()
+    }
 }
 
 impl Answer {
@@ -70,7 +94,24 @@ impl Answer {
             body: body.into(),
             sized: true,
             after: None,
+            more: None,
         }
+    }
+
+    /// An answer that comes piece by piece. For one request: a second one gets nothing more.
+    pub fn streamed() -> (Answer, Feed) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut answer = Answer::raw(200, "").with("content-type", "application/x-ndjson");
+        answer.sized = false;
+        answer.more = Some(Arc::new(Mutex::new(Some(rx))));
+        (answer, Feed(tx))
+    }
+
+    /// The same with all its pieces at hand.
+    pub fn pieces(pieces: impl IntoIterator<Item = Vec<u8>>) -> Answer {
+        let (answer, feed) = Answer::streamed();
+        pieces.into_iter().for_each(|piece| feed.say(piece));
+        answer
     }
 
     pub fn json(value: Value) -> Answer {
@@ -134,13 +175,14 @@ impl Server {
                     let Some(request) = read_request(&mut stream).await else {
                         return;
                     };
+                    // Noted first, so that one nobody expects is seen too.
+                    lock(&heard).push(request.clone());
                     let mut a = answer(&request);
                     if let Some((path, go)) = &*lock(&holds) {
                         if path == request.path() {
                             a = a.after(go);
                         }
                     }
-                    lock(&heard).push(request);
                     if let Some(go) = &a.after {
                         go.notified().await;
                     }
@@ -154,6 +196,15 @@ impl Server {
                     head.push_str("\r\n");
                     let _ = stream.write_all(head.as_bytes()).await;
                     let _ = stream.write_all(&a.body).await;
+                    let more = a.more.and_then(|more| lock(&more).take());
+                    if let Some(mut more) = more {
+                        while let Some(piece) = more.recv().await {
+                            if stream.write_all(&piece).await.is_err() {
+                                break;
+                            }
+                            let _ = stream.flush().await;
+                        }
+                    }
                     let _ = stream.shutdown().await;
                 });
             }

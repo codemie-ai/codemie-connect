@@ -7,6 +7,45 @@ use crate::plugins::services::codemie::testing::{
 use crate::plugins::services::testing::Env;
 use std::collections::HashMap;
 
+/// What Connect finds out about an assistant before a message to it.
+#[derive(Clone, Debug, PartialEq)]
+pub(in super::super) struct AssistantPolicy {
+    policy: Policy,
+    locked: bool,
+    floor: Policy,
+    name: String,
+    tools: Vec<String>,
+    fingerprint: String,
+}
+
+/// Reads all of it, for a message that asks for nothing stricter than usual and adds `skills`.
+/// Where tools wait nobody asks what brings them; here that is known without what the skills bring.
+pub(in super::super) async fn policy_of(
+    c: &Codemie,
+    assistant: &str,
+    skills: &[String],
+) -> Result<AssistantPolicy, Fail> {
+    let tree = Tree::read(c, assistant, c.generation()).await?;
+    let applied = tree.applied(tree.own().max(Policy::Smart));
+    let (tools, fingerprint) = match applied.policy {
+        Policy::Auto => tree.brings(c, skills).await?,
+        _ => Tools::of(
+            &tree.now.assistant,
+            &tree.helpers,
+            skills,
+            &Skills::default(),
+        ),
+    };
+    Ok(AssistantPolicy {
+        policy: applied.policy,
+        locked: applied.locked,
+        floor: applied.floor,
+        name: tree.name(),
+        tools,
+        fingerprint,
+    })
+}
+
 /// `/v1/config` with this about tool approvals; `Null`: the server doesn't have them.
 fn config(settings: &Value) -> Answer {
     Answer::json(match settings {
@@ -721,16 +760,6 @@ async fn a_skill_brings_its_own_tools() {
     assert_eq!(broken.unwrap_err().code, "server");
     let odd = again(root.clone(), here, Answer::json(json!([]))).await;
     assert_eq!(odd.unwrap_err().code, "server");
-    // Tools that wait need none of it.
-    root["tool_permissions"] = Value::Null;
-    let server = serve(root, here, denied()).await;
-    let env = signed_in(&server, "mira");
-    let got = policy_of(&env.services.codemie, "a-1", &[]).await.unwrap();
-    assert_eq!(got.policy, Policy::Smart);
-    assert!(server
-        .seen()
-        .iter()
-        .all(|r| !r.path().starts_with("/v1/skills")));
 }
 
 #[tokio::test]

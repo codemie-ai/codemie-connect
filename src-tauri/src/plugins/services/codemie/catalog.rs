@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 mod policy;
-pub use policy::{policy_of, AssistantPolicy, Policy};
+pub use policy::{strictly, Applied, Policy, Tree};
 
 /// The two kinds of things with cards, as the server's addresses and its favourites name them.
 pub(super) const ASSISTANTS: &str = "assistants";
@@ -460,7 +460,7 @@ fn card(a: &Value, beside: &Beside) -> Option<Value> {
 pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
     let id = api::id(&id)?;
     let all = async {
-        let now = policy::Now::read(c, id).await?;
+        let now = policy::Now::read(c, id, c.generation()).await?;
         let helpers = now.helpers(c).await;
         Ok((now, helpers))
     };
@@ -481,8 +481,9 @@ pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
         .filter_map(|v| Some(json!({"key": text(&v["key"])?, "about": prose(&v["description"])})))
         .collect();
     // Nothing is promised while its helpers can't be read.
+    let sent = strictly(policy::own(a)).max(Policy::Smart);
     let (policy, locked) = helpers.map_or((Policy::Auto, true), |helpers| {
-        let applied = now.applied(&helpers);
+        let applied = now.applied(&helpers, sent);
         (applied.policy, applied.locked)
     });
     // The first of these fields that holds a date.

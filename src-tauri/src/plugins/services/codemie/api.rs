@@ -12,7 +12,7 @@ use crate::commands::codemie_server::{api_base, is_loopback};
 use crate::plugins::host::{ErrorCode, HostError};
 use crate::workspace::models::WorkspaceError;
 use reqwest::header::CONTENT_TYPE;
-use reqwest::{Client, ClientBuilder, Method, Response};
+use reqwest::{Client, ClientBuilder, Method, Response, StatusCode};
 use serde_json::Value;
 use std::time::Duration;
 use url::Url;
@@ -20,6 +20,8 @@ use url::Url;
 /// The most of a refusal's body that is read, to tell one refusal from another.
 const REFUSAL_LIMIT: usize = 64 * 1024;
 const CONNECT_TIME: Duration = Duration::from_secs(15);
+/// A longer JSON answer is read by a thread that may take its time.
+pub(super) const LONG: usize = 256 * 1024;
 
 /// Why a call failed. `code` is one of `signed_out`, `expired`, `offline`, `permission`,
 /// `not_found`, `unavailable`, `slow`, `limit`, `busy`, `cancelled`, `bad`, `server`.
@@ -233,14 +235,31 @@ async fn judged(response: Response) -> Result<Response, Fail> {
     if status.is_success() && !html {
         return Ok(response);
     }
-    let said = if status.is_success() || status.is_redirection() {
-        None
+    let elsewhere = response.headers().contains_key("x-user-mcp-auth-location");
+    let body = if status.is_success() || status.is_redirection() {
+        Vec::new()
     } else {
-        said(&read(response, REFUSAL_LIMIT).await.unwrap_or_default())
+        read(response, REFUSAL_LIMIT).await.unwrap_or_default()
     };
+    if status == StatusCode::UNAUTHORIZED && !html && (elsewhere || wants_integration(&body)) {
+        log::info!("[codemie] an integration needs a sign-in of its own");
+        return Err(Fail::new(
+            "permission",
+            "This needs an integration you aren't signed in to. Sign in to it in CodeMie, then try again",
+        ));
+    }
+    let said = said(&body);
     let code = refusal(status.as_u16(), html, said.as_deref());
     log::info!("[codemie] the server answered {status}: {code}");
     Err(Fail::of(code))
+}
+
+/// Whether a 401 is about an integration (an MCP server, a tracker) and not about the user's
+/// session: `{"error": "…_required"}`, or the address to sign in to it at.
+fn wants_integration(body: &[u8]) -> bool {
+    let v: Value = serde_json::from_slice(body).unwrap_or_default();
+    let what = v["error"].as_str().unwrap_or_default();
+    what.ends_with("_required") || v["error"]["login_url"].is_string()
 }
 
 /// A refusal's message: `{"error": {"message"}}` or `{"detail"}`. `None`: these aren't CodeMie's
@@ -307,6 +326,14 @@ pub(super) fn parsed(body: &[u8]) -> Result<Value, Fail> {
     })
 }
 
+/// Does long work where it holds nobody up.
+pub(super) async fn aside<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Fail> {
+    let done = tokio::task::spawn_blocking(work).await;
+    done.map_err(|_| Fail::of("server"))
+}
+
 impl Codemie {
     /// Sends a call as the signed-in account and reads its JSON answer. At most 8 run at once.
     /// When the account changes meanwhile, whatever came is dropped: `signed_out`, or `cancelled`
@@ -318,7 +345,11 @@ impl Codemie {
             let response = self.sent(&session, &call).await?;
             let body = read(response, call.limit).await;
             self.still(&session)?;
-            let answer = parsed(&body?);
+            let body = body?;
+            let answer = match body.len() > LONG {
+                true => aside(move || parsed(&body)).await?,
+                false => parsed(&body),
+            };
             self.heard(&session, answer.as_ref().err());
             answer
         };

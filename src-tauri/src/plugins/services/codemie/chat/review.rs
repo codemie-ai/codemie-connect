@@ -1,0 +1,476 @@
+//! The calls of a chat that wait for the user, and what becomes of them.
+//!
+//! What a dialog shows is the server's stored pause, read for it. A yes is worth exactly the calls
+//! that were shown: with the chat reserved everything is read once more, and when a call, its
+//! arguments or what the yes rests on changed, it is asked again. All calls of a pause are decided
+//! on at once, those the user didn't pick with a no.
+use super::super::catalog::Applied;
+use super::super::stream::Live;
+use super::streams::{About, Slot, Stream};
+use super::tools::{ask, unheld, wanted, Adds, Choice, Go, Question, Sent};
+use super::*;
+use reqwest::Response;
+use std::collections::HashSet;
+
+/// The most calls that are looked at in one dialog.
+const CALLS: usize = 50;
+/// How much of a call's arguments is shown before it is opened: characters and lines.
+const PART: (usize, usize) = (2000, 30);
+
+/// A call that waits, as the stored chat has it.
+#[derive(Clone, Debug, PartialEq)]
+struct Waits {
+    id: String,
+    tool: String,
+    assistant: String,
+    input: String,
+    /// More than Connect keeps, so nobody can see what it would do.
+    too_long: bool,
+}
+
+/// The calls of a chat that wait for the user: read from the server, nothing of it from a plugin
+/// or from the answer that was heard.
+pub(super) struct Pause {
+    chat: String,
+    name: Option<String>,
+    under: u64,
+    /// The assistant whose answer it is, and its name.
+    assistant: String,
+    called: String,
+    /// The question with the answers before this one; the answer, and its place.
+    turn: Turn,
+    answer: Answer,
+    from: usize,
+    calls: Vec<Waits>,
+}
+
+fn nothing() -> Fail {
+    Fail::new("not_found", "Nothing waits for you in this chat any more")
+}
+
+impl Pause {
+    /// `not_found` when nothing waits.
+    pub fn of(chat: &Chat, under: u64) -> Result<Pause, Fail> {
+        let (turn, answer) = chat.last().ok_or_else(nothing)?;
+        let from = answer.at.ok_or_else(nothing)?;
+        let assistant = answer
+            .assistant
+            .as_ref()
+            .or(chat.assistants.first().map(|a| &a.id));
+        let assistant = assistant.ok_or_else(nothing)?;
+        let called = chat.called(assistant);
+        // Whose call it is: the nearest helper above it.
+        let of = |step: &history::Step| {
+            let mut above = step.parent.as_deref();
+            for _ in 0..answer.steps.len() {
+                let Some(up) = answer.steps.iter().find(|s| Some(s.id.as_str()) == above) else {
+                    break;
+                };
+                if up.is_helper {
+                    return up
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| "A helper without a name".into());
+                }
+                above = up.parent.as_deref();
+            }
+            called.clone()
+        };
+        let calls: Vec<Waits> = answer
+            .waiting()
+            .map(|step| Waits {
+                id: step.id.clone(),
+                tool: step
+                    .tool
+                    .clone()
+                    .or_else(|| step.name.clone())
+                    .unwrap_or_else(|| "A tool without a name".into()),
+                assistant: of(step),
+                input: step.input.clone().unwrap_or_default(),
+                too_long: step.over.0,
+            })
+            .collect();
+        if calls.is_empty() {
+            return Err(nothing());
+        }
+        let ids: HashSet<&str> = calls.iter().map(|call| call.id.as_str()).collect();
+        if ids.len() < calls.len() {
+            // A yes to one of them would be one to another.
+            return Err(Fail::of("server"));
+        }
+        let mut turn = turn.clone();
+        turn.answers.pop();
+        Ok(Pause {
+            chat: chat.id.clone(),
+            name: chat.name.clone(),
+            under,
+            assistant: assistant.clone(),
+            called,
+            answer: answer.clone(),
+            turn,
+            from,
+            calls,
+        })
+    }
+
+    /// Reads it now. Streams that wait for what was decided already end with this.
+    async fn read(c: &Codemie, chat: &str, under: u64) -> Result<(Arc<Chat>, Pause), Fail> {
+        let began = Instant::now();
+        let chat = super::read(c, api::id(chat)?, under).await?;
+        streams::agree(c, &chat, under, began);
+        let pause = Pause::of(&chat, under)?;
+        if c.held().chats.tools.is_stopped(&chat) {
+            return Err(nothing());
+        }
+        Ok((chat, pause))
+    }
+
+    fn is_same(&self, other: &Pause) -> bool {
+        let of = |p: &Pause| (p.under, p.from, p.turn.index);
+        of(self) == of(other) && self.assistant == other.assistant && self.calls == other.calls
+    }
+
+    /// Sends the decisions on all its calls at once, and gives the answer that goes on.
+    async fn decide(&self, c: &Codemie, allowed: &HashSet<&str>) -> Result<Response, Fail> {
+        let decisions = self.calls.iter().map(|call| {
+            let action = if allowed.contains(call.id.as_str()) {
+                "allow"
+            } else {
+                "deny"
+            };
+            json!({"thought_id": call.id, "action": action})
+        });
+        let decisions: Vec<Value> = decisions.collect();
+        let path = [
+            "v1",
+            "assistants",
+            &self.assistant,
+            "model",
+            "tool-call",
+            "resume",
+        ];
+        let call = Call {
+            under: Some(self.under),
+            body: Some(json!({
+                "conversation_id": self.chat, "decisions": decisions, "stream": true,
+            })),
+            timeout: send::BEGIN,
+            ..Call::new(Method::POST, &path)
+        };
+        c.open(call).await.map_err(|f| match f.code {
+            // Somebody else decided, or other calls wait now: the chat has to be read again.
+            "busy" | "not_found" => {
+                Fail::new("not_found", "These calls don't wait for you any more")
+            }
+            _ => f,
+        })
+    }
+}
+
+/// What a yes to a pause rests on besides its calls.
+#[derive(Debug)]
+struct Terms {
+    /// The user may let the later calls run too.
+    whole: bool,
+    /// Tools that run unasked once the answer goes on.
+    unasked: Option<Question>,
+    /// What the assistant's author wants.
+    own: Policy,
+}
+
+impl Terms {
+    async fn read(c: &Codemie, who: &Caller, chat: &Chat, pause: &Pause) -> Result<Terms, Fail> {
+        let tree = Tree::read(c, &pause.assistant, pause.under).await?;
+        let stream = {
+            let held = c.held();
+            held.chats.streams.going(&who.p.id, &pause.chat)
+        };
+        let sent = stream.and_then(|s| s.about.sent.clone());
+        let whole = sent
+            .as_ref()
+            .is_some_and(|sent| goes_on_alone(c, &tree, chat, pause, sent));
+        let sent = sent.unwrap_or_else(|| Sent {
+            policy: wanted(c, pause.under, Some(chat), &pause.assistant, tree.own()),
+            ask: false,
+            adds: Adds::default(),
+        });
+        let unasked = unheld(c, who, &pause.assistant, &tree, &sent, pause.under).await?;
+        let own = tree.own();
+        Ok(Terms {
+            whole,
+            unasked,
+            own,
+        })
+    }
+
+    fn is_same(&self, other: &Terms) -> bool {
+        let key = |t: &Terms| t.unasked.as_ref().map(|q| q.key.clone());
+        self.whole == other.whole && key(self) == key(other)
+    }
+}
+
+/// Whether only Connect's own “ask me for unknown tools” is why the calls of an answer wait, so
+/// that the user can let all of them run at once.
+fn goes_on_alone(c: &Codemie, tree: &Tree, chat: &Chat, pause: &Pause, sent: &Sent) -> bool {
+    let Applied { policy, floor, .. } = tree.applied(Policy::Smart);
+    let now = wanted(c, pause.under, Some(chat), &pause.assistant, tree.own());
+    (sent.policy, sent.ask) == (Policy::Smart, false)
+        && (policy, floor) == (Policy::Smart, Policy::Auto)
+        && now <= Policy::Smart
+}
+
+/// The dialog about the calls that wait.
+pub(in super::super) struct Review {
+    pause: Pause,
+    terms: Terms,
+    /// The long calls the user looked at in full.
+    opened: Mutex<HashSet<usize>>,
+}
+
+/// The first lines of a call's arguments, and whether there are more.
+fn part(input: &str) -> (&str, bool) {
+    let lines = input.match_indices('\n').nth(PART.1 - 1);
+    let short = cut(lines.map_or(input, |(end, _)| &input[..end]), PART.0);
+    (short, short.len() < input.len())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Look {
+    call: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Allow {
+    allow: Vec<usize>,
+    #[serde(default)]
+    whole: bool,
+}
+
+impl Review {
+    async fn ask(
+        c: &Codemie,
+        who: &Caller,
+        place: Option<&Place<'_>>,
+        (chat, pause): (Arc<Chat>, Pause),
+        terms: Option<Terms>,
+    ) -> Result<Reply, Fail> {
+        if pause.calls.len() > CALLS {
+            return Err(Fail::new(
+                "limit",
+                "More tool calls wait here than Connect can show. Refuse them, or decide in CodeMie",
+            ));
+        }
+        let terms = match terms {
+            Some(terms) => terms,
+            None => Terms::read(c, who, &chat, &pause).await?,
+        };
+        let calls = pause.calls.iter().enumerate().map(|(n, call)| {
+            let (input, is_cut) = part(&call.input);
+            json!({
+                "call": n, "tool": call.tool, "assistant": call.assistant, "input": input,
+                "cut": is_cut, "tooLong": call.too_long,
+            })
+        });
+        let calls: Vec<Value> = calls.collect();
+        let facts = json!({
+            "plugin": who.p.name, "chat": pause.name, "assistant": pause.called, "calls": calls,
+            "whole": terms.whole,
+            "unasked": terms.unasked.as_ref().map(Question::lines),
+        });
+        let review = Review {
+            pause,
+            terms,
+            opened: Mutex::default(),
+        };
+        ask(
+            c,
+            who,
+            place,
+            "tools",
+            facts,
+            Then::Review(Box::new(review)),
+        )
+    }
+
+    /// `peek {call}`: all its arguments, which counts as looking at them.
+    pub fn open(&self, ask: Value) -> Result<Value, Fail> {
+        let Look { call } = arguments("tools", ask)?;
+        let one = self.pause.calls.get(call).ok_or_else(|| Fail::of("bad"))?;
+        lock(&self.opened).insert(call);
+        Ok(json!({ "input": one.input }))
+    }
+
+    /// The ids of the calls the user allowed, when that is something they could.
+    fn allowed(&self, choice: &Allow) -> Result<HashSet<&str>, Fail> {
+        let opened = lock(&self.opened);
+        let mut allowed = HashSet::new();
+        for n in &choice.allow {
+            let call = self.pause.calls.get(*n).ok_or_else(|| Fail::of("bad"))?;
+            let unseen = part(&call.input).1 && !opened.contains(n);
+            if call.too_long || unseen || !allowed.insert(call.id.as_str()) {
+                return Err(Fail::of("bad"));
+            }
+        }
+        let all = allowed.len() == self.pause.calls.len();
+        if choice.whole && !(self.terms.whole && all) {
+            return Err(Fail::of("bad"));
+        }
+        Ok(allowed)
+    }
+
+    pub async fn answered(
+        self,
+        s: &Arc<Services>,
+        who: &Caller,
+        place: &Place<'_>,
+        choice: Value,
+    ) -> Result<Reply, Fail> {
+        if choice.is_null() {
+            return Err(Fail::of("cancelled"));
+        }
+        let choice: Allow = arguments("tools", choice)?;
+        let allowed = self.allowed(&choice)?;
+        let c = &s.codemie;
+        // The yes was for the calls that were shown, as this account. From here on nobody else
+        // decides or sends there.
+        let slot = c.take_place(Some(&self.pause.chat), self.pause.under)?;
+        let (chat, now) = Pause::read(c, &self.pause.chat, self.pause.under).await?;
+        let terms = Terms::read(c, who, &chat, &now).await?;
+        if !now.is_same(&self.pause) || !terms.is_same(&self.terms) {
+            return Review::ask(c, who, Some(place), (chat, now), Some(terms)).await;
+        }
+        place.free();
+        let whole = choice.whole.then(|| Choice {
+            chat: now.chat.clone(),
+            assistant: now.assistant.clone(),
+            policy: Policy::Auto,
+            over: (strictly(&chat.policy), terms.own),
+        });
+        let stream = go_on(s, who, slot, &now, &allowed, whole).await?;
+        Ok(Reply::Value(json!({ "stream": stream.id })))
+    }
+}
+
+/// `chat.review`.
+pub(super) async fn review(s: &Arc<Services>, who: &Caller, chat: String) -> Result<Reply, Fail> {
+    let c = &s.codemie;
+    let under = c.session()?.generation;
+    if c.held().chats.streams.is_answering(&chat) {
+        return Err(Fail::of("busy"));
+    }
+    let found = Pause::read(c, &chat, under).await?;
+    Review::ask(c, who, None, found, None).await
+}
+
+/// `chat.deny`.
+pub(super) async fn deny(s: &Arc<Services>, who: &Caller, chat: String) -> Result<Reply, Fail> {
+    let under = s.codemie.session()?.generation;
+    refuse(s, who, &chat, under, None).await
+}
+
+/// Refuses all calls that wait. The assistant goes on without them, so tools that nobody can hold
+/// back are asked about first, as before a message.
+pub(super) async fn refuse(
+    s: &Arc<Services>,
+    who: &Caller,
+    chat: &str,
+    under: u64,
+    place: Option<&Place<'_>>,
+) -> Result<Reply, Fail> {
+    let c = &s.codemie;
+    let slot = c.take_place(Some(chat), under)?;
+    let (found, pause) = Pause::read(c, chat, under).await?;
+    let terms = Terms::read(c, who, &found, &pause).await?;
+    if let Some(question) = terms.unasked {
+        return question.ask(c, who, place, Go::Deny(pause.chat));
+    }
+    if let Some(place) = place {
+        place.free();
+    }
+    let stream = go_on(s, who, slot, &pause, &HashSet::new(), None).await?;
+    Ok(Reply::Value(json!({ "stream": stream.id })))
+}
+
+/// Sends the decisions on a pause and follows the answer that goes on: with the plugin's stream
+/// that came to it, or a new one. `whole`: the user's word on all later calls too.
+async fn go_on(
+    s: &Arc<Services>,
+    who: &Caller,
+    slot: Slot<'_>,
+    pause: &Pause,
+    allowed: &HashSet<&str>,
+    whole: Option<Choice>,
+) -> Result<Arc<Stream>, Fail> {
+    let c = &s.codemie;
+    let own = {
+        let held = c.held();
+        held.chats.streams.going(&who.p.id, &pause.chat)
+    };
+    let is_new = own.is_none();
+    let stream = match own {
+        Some(stream) => stream,
+        None => {
+            let about = About {
+                assistant: pause.assistant.clone(),
+                turn: pause.turn.clone(),
+                from: pause.from,
+                sent: None,
+            };
+            let live = Live::stored(&pause.answer);
+            let name = pause.name.clone();
+            let stream = Stream::new(who, &pause.chat, name, pause.under, about, live);
+            slot.keep(who, stream, false)?
+        }
+    };
+    let decided = match slot.still() {
+        Ok(()) => pause.decide(c, allowed).await,
+        Err(f) => Err(f),
+    };
+    let response = match decided {
+        Ok(response) => response,
+        Err(f) => {
+            // It waits as before.
+            stream.stopping(false);
+            if is_new {
+                c.drop_stream(&stream);
+            }
+            return Err(f);
+        }
+    };
+    // Noted before anything more is heard. When that fails, the next calls wait again.
+    if let Some(choice) = whole {
+        if c.note(pause.under, &pause.chat, &pause.assistant, Some(choice))
+            .is_ok()
+        {
+            stream.allow_whole();
+        }
+    }
+    stream.change(|live| live.decide(&|id| allowed.contains(id)));
+    drop(slot);
+    send::follow(s, &stream, send::Begin::Opened(response));
+    Ok(stream)
+}
+
+/// Lets the calls run at which an answer stopped, when the user said yes to all of its later ones,
+/// didn't take that back, and nothing got stricter since. `chat`: as it was stored with this pause.
+pub(super) async fn allow_alone(c: &Codemie, stream: &Stream, chat: &Chat) -> Option<Response> {
+    let sent = stream.about.sent.as_ref().filter(|_| stream.is_whole())?;
+    let pause = Pause::of(chat, stream.under).ok()?;
+    let ids: Vec<String> = pause.calls.iter().map(|call| call.id.clone()).collect();
+    let is_its = pause.turn.index == stream.about.turn.index
+        && pause.from >= stream.about.from
+        && pause.assistant == stream.about.assistant
+        && ids == stream.look(Live::waiting);
+    let tree = Tree::read(c, &pause.assistant, stream.under).await.ok()?;
+    let holds = wanted(c, stream.under, Some(chat), &pause.assistant, tree.own()) == Policy::Auto;
+    let alone = holds && goes_on_alone(c, &tree, chat, &pause, sent);
+    if !is_its || !alone || stream.is_stopping() {
+        return None;
+    }
+    let all: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let response = pause.decide(c, &all).await.ok()?;
+    stream.change(|live| live.decide(&|_| true));
+    Some(response)
+}

@@ -1,0 +1,684 @@
+//! Chats with CodeMie's assistants: the list, one chat with its turns, and what is done with it.
+//!
+//! - `streams`: answers on their way, kept here so that a page can go and come back.
+//! - `send`: a message, its answer until the end, joining and stopping one.
+//! - `tools`: which tools may run in a chat, and the user's choice.
+//! - `review`: the calls that wait, and the user's yes or no to them.
+//!
+//! A message can make an assistant run tools, so what the user agreed to rests on the server's
+//! chat and assistant as they are read just before, never on the plugin's word. The calls that
+//! belong together (reading a policy, sending the message) go to one account: `under` is the
+//! generation they began with, and none of them reaches another one.
+use super::catalog::{strictly, Policy, Tree, BESIDE};
+use super::history::{settle, window, Answer, Chat, State, Turn};
+use super::*;
+use futures_util::future::join_all;
+use std::collections::VecDeque;
+use std::time::Duration;
+use streams::Streams;
+use tokio::time::Instant;
+
+mod review;
+mod send;
+mod streams;
+mod tools;
+
+/// As the server's addresses name them.
+const CHATS: &str = "conversations";
+/// Chats on a page of the list.
+const PAGE: usize = 50;
+/// The shortest search the server takes, and the longest, in characters.
+const SEARCH: (usize, usize) = (3, 100);
+/// The longest history that is read, in bytes, and how long that may take.
+const HISTORY: usize = 32 * 1024 * 1024;
+const HISTORY_TIME: Duration = Duration::from_secs(60);
+/// The histories that are kept: how many, how much together, and how long they are good.
+const HISTORIES: usize = 3;
+const TOGETHER: usize = 32 * 1024 * 1024;
+const FRESH: Duration = Duration::from_secs(5 * 60);
+/// The most assistants of a chat whose policy is looked at.
+const MEMBERS: usize = 10;
+
+/// What Connect keeps of the account's chats, in memory.
+#[derive(Default)]
+pub(super) struct Kept {
+    pub streams: Streams,
+    pub histories: Histories,
+    pub tools: tools::Choices,
+}
+
+/// A yes that is waited for.
+pub(super) enum Then {
+    /// The user said that tools may run unasked: then the message, or the refusal, goes.
+    Unasked(tools::Question, tools::Go),
+    Review(Box<review::Review>),
+    Policy(tools::Change),
+    Delete(Doomed),
+    Share(One),
+}
+
+/// A chat of the account of `under`.
+pub(super) struct One {
+    chat: String,
+    under: u64,
+}
+
+pub(super) struct Doomed {
+    one: One,
+    /// Only its turns go.
+    clear: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfChat {
+    chat: String,
+}
+
+/// The calls of chats.
+pub(super) async fn run(
+    s: &Arc<Services>,
+    who: &Caller,
+    op: &'static str,
+    args: Value,
+) -> Result<Reply, Fail> {
+    let c = &s.codemie;
+    let chat = |args| arguments(op, args).map(|OfChat { chat }| chat);
+    let done = match op {
+        "chat.list" => list(c, arguments(op, args)?).await?,
+        "chat.search" => search(c, arguments(op, args)?).await?,
+        "chat.folders" => {
+            let NoArgs {} = arguments(op, args)?;
+            folders(c).await?
+        }
+        "chat.newFolder" => new_folder(c, arguments(op, args)?).await?,
+        "chat.get" => get(c, who, arguments(op, args)?).await?,
+        "chat.step" => step(c, who, arguments(op, args)?).await?,
+        "chat.rename" => {
+            let Rename { chat, name } = arguments(op, args)?;
+            change(c, &chat, json!({ "name": named(name)? })).await?
+        }
+        "chat.pin" => {
+            let Pin { chat, on } = arguments(op, args)?;
+            change(c, &chat, json!({ "pinned": on })).await?
+        }
+        "chat.move" => {
+            let Move { chat, folder } = arguments(op, args)?;
+            // The empty name is no folder.
+            let folder = match folder.as_str() {
+                "" => folder,
+                _ => named(folder)?,
+            };
+            change(c, &chat, json!({ "folder": folder })).await?
+        }
+        "chat.rate" => rate(c, arguments(op, args)?).await?,
+        "chat.clear" => return doom(c, who, chat(args)?, true).await,
+        "chat.remove" => return doom(c, who, chat(args)?, false).await,
+        "chat.share" => return share(c, who, chat(args)?).await,
+        "chat.next" => streams::next(c, &who.p.id, arguments(op, args)?).await?,
+        "chat.running" => {
+            let NoArgs {} = arguments(op, args)?;
+            c.held().chats.streams.of_plugin(&who.p.id)
+        }
+        "chat.send" => return send::send(s, who, arguments(op, args)?).await,
+        "chat.join" => send::join(s, who, chat(args)?).await?,
+        "chat.stop" => send::stop(s, chat(args)?).await?,
+        "chat.review" => return review::review(s, who, chat(args)?).await,
+        "chat.deny" => return review::deny(s, who, chat(args)?).await,
+        "chat.policy" => return tools::policy(c, who, arguments(op, args)?).await,
+        _ => return Err(Fail::of("bad")),
+    };
+    Ok(Reply::Value(done))
+}
+
+/// The user's choice in a dialog about a chat; `null`: they said no.
+pub(super) async fn answer(
+    s: &Arc<Services>,
+    who: &Caller,
+    place: &Place<'_>,
+    then: Then,
+    choice: Value,
+) -> Result<Reply, Fail> {
+    let c = &s.codemie;
+    match then {
+        Then::Unasked(question, go) => {
+            said_yes(&choice)?;
+            let under = question.agreed(c)?;
+            go.on(s, who, under, place).await
+        }
+        Then::Review(review) => review.answered(s, who, place, choice).await,
+        Then::Policy(change) => {
+            said_yes(&choice)?;
+            change.agreed(c, who, place).await
+        }
+        Then::Delete(doomed) => {
+            said_yes(&choice)?;
+            delete(c, doomed).await.map(Reply::Value)
+        }
+        Then::Share(one) => {
+            said_yes(&choice)?;
+            link(c, one).await.map(Reply::Value)
+        }
+    }
+}
+
+/// More of an open dialog about a chat.
+pub(super) fn peek(then: &Then, ask: Value) -> Result<Value, Fail> {
+    match then {
+        Then::Review(review) => review.open(ask),
+        _ => Err(Fail::of("bad")),
+    }
+}
+
+// ------------------------------------------------------------------ lists
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct List {
+    page: Option<u32>,
+}
+
+async fn list(c: &Codemie, ask: List) -> Result<Value, Fail> {
+    let call = Call {
+        query: vec![
+            ("page", ask.page.unwrap_or(0).to_string()),
+            ("per_page", PAGE.to_string()),
+        ],
+        ..Call::new(Method::GET, &["v1", CHATS])
+    };
+    let found = c.json(call).await?;
+    let all = found.as_array().ok_or_else(|| Fail::of("server"))?;
+    let chats = all.iter().filter(|v| v["is_workflow"] != json!(true));
+    let chats = chats.filter_map(|v| {
+        let assistant = v["assistant_ids"][0].as_str().or(v["initial_assistant_id"].as_str());
+        let assistant = assistant.and_then(|id| api::id(id).ok());
+        Some(json!({
+            "id": id_of(v)?,
+            "name": text(&v["name"]),
+            "folder": text(&v["folder"]),
+            "pinned": v["pinned"] == json!(true),
+            "updated": date(&v["update_date"]).or_else(|| date(&v["date"])),
+            "assistant": assistant.map(|id| json!({"id": id, "name": text(&v["assistant_names"][0])})),
+        }))
+    });
+    Ok(json!({"items": chats.collect::<Vec<_>>(), "more": all.len() >= PAGE}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Search {
+    query: String,
+}
+
+async fn search(c: &Codemie, ask: Search) -> Result<Value, Fail> {
+    let query = ask.query.trim();
+    if query.chars().count() < SEARCH.0 {
+        return Ok(json!([]));
+    }
+    let call = Call {
+        query: vec![("query", cut(query, SEARCH.1).into())],
+        ..Call::new(Method::GET, &["v1", CHATS, "search"])
+    };
+    let found = c.json(call).await?;
+    let chats = items(&found["items"]).filter(|v| v["type"] == "chat");
+    let chats = chats.filter_map(|v| {
+        Some(json!({
+            "id": id_of(v)?,
+            "name": text(&v["name"]),
+            "folder": text(&v["folder"]),
+            "pinned": null,
+            "updated": date(&v["updated_at"]),
+            "assistant": null,
+        }))
+    });
+    Ok(chats.collect())
+}
+
+async fn folders(c: &Codemie) -> Result<Value, Fail> {
+    let call = Call::new(Method::GET, &["v1", CHATS, "folders", "list"]);
+    Ok(json!(names(&c.json(call).await?, "folder_name")))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Folder {
+    name: String,
+}
+
+async fn new_folder(c: &Codemie, ask: Folder) -> Result<Value, Fail> {
+    let call = Call {
+        body: Some(json!({ "folder": named(ask.name)? })),
+        ..Call::new(Method::POST, &["v1", CHATS, "folder"])
+    };
+    c.json(call).await.map_err(|f| match f.code {
+        "bad" => Fail::new(
+            "bad",
+            "There is a folder with this name already, or CodeMie doesn't take the name",
+        ),
+        _ => f,
+    })?;
+    Ok(Value::Null)
+}
+
+// ------------------------------------------------------------------ one chat
+
+/// The histories that were read last, for what follows the reading: earlier turns, a step in full,
+/// a rating.
+#[derive(Default)]
+pub(super) struct Histories(VecDeque<History>);
+
+struct History {
+    chat: Arc<Chat>,
+    /// When its reading began.
+    at: Instant,
+    /// The assistants and totals that were shown with it.
+    beside: Option<Arc<(Value, Value)>>,
+}
+
+impl Histories {
+    fn keep(&mut self, chat: &Arc<Chat>, at: Instant) {
+        self.forget(&chat.id);
+        self.0.push_back(History {
+            chat: chat.clone(),
+            at,
+            beside: None,
+        });
+        while self.0.len() > HISTORIES || self.size() > TOGETHER {
+            self.0.pop_front();
+        }
+    }
+
+    fn of(&self, chat: &str) -> Option<&History> {
+        let fresh = |h: &&History| h.chat.id == chat && h.at.elapsed() < FRESH;
+        self.0.iter().find(fresh)
+    }
+
+    fn forget(&mut self, chat: &str) {
+        self.0.retain(|h| h.chat.id != chat);
+    }
+
+    pub(super) fn size(&self) -> usize {
+        self.0.iter().map(|h| h.chat.size()).sum()
+    }
+}
+
+/// Reads a chat with its whole history. `id` is checked.
+async fn read(c: &Codemie, id: &str, under: u64) -> Result<Arc<Chat>, Fail> {
+    let began = Instant::now();
+    let call = Call {
+        under: Some(under),
+        limit: HISTORY,
+        timeout: HISTORY_TIME,
+        ..Call::new(Method::GET, &["v1", CHATS, id])
+    };
+    let v = c.json(call).await?;
+    let own = id.to_string();
+    let chat = api::aside(move || Chat::of(&own, &v)).await?;
+    let chat = Arc::new(chat.ok_or_else(|| Fail::of("not_found"))?);
+    let mut held = c.held();
+    if held.generation == under {
+        held.chats.histories.keep(&chat, began);
+    }
+    Ok(chat)
+}
+
+/// Reads a chat with no more than the end of its history: how it goes, and what is set there.
+async fn head(c: &Codemie, id: &str, under: u64) -> Result<Chat, Fail> {
+    let call = Call {
+        under: Some(under),
+        query: vec![
+            ("page", "0".into()),
+            ("per_page", "4".into()),
+            ("sort_order", "desc".into()),
+        ],
+        limit: HISTORY,
+        timeout: HISTORY_TIME,
+        ..Call::new(Method::GET, &["v1", CHATS, api::id(id)?])
+    };
+    let mut v = c.json(call).await?;
+    if let Some(last_first) = v["history"].as_array_mut() {
+        last_first.reverse();
+    }
+    let own = id.to_string();
+    let chat = api::aside(move || Chat::of(&own, &v)).await?;
+    chat.ok_or_else(|| Fail::of("not_found"))
+}
+
+/// The chat as it was read a moment ago, or now.
+async fn recent(c: &Codemie, id: &str, under: u64) -> Result<Arc<Chat>, Fail> {
+    let kept = {
+        let held = c.held();
+        let kept = held.chats.histories.of(id).map(|h| h.chat.clone());
+        kept.filter(|_| held.generation == under)
+    };
+    match kept {
+        Some(chat) => Ok(chat),
+        None => read(c, id, under).await,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Get {
+    chat: String,
+    before: Option<usize>,
+}
+
+async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
+    let id = api::id(&ask.chat)?;
+    let under = c.session()?.generation;
+    let kept = ask.before.and_then(|_| {
+        let held = c.held();
+        let h = held.chats.histories.of(id)?;
+        let kept = (h.chat.clone(), h.beside.clone()?, h.at);
+        (held.generation == under).then_some(kept)
+    });
+    let (chat, beside, began) = match kept {
+        Some(kept) => kept,
+        None => {
+            let began = Instant::now();
+            let (chat, totals) = tokio::join!(read(c, id, under), totals(c, id, under));
+            let chat = chat?;
+            let beside = Arc::new((members(c, &chat, under).await, totals));
+            c.still_under(under)?;
+            let histories = &mut c.held().chats.histories;
+            if let Some(h) = histories.0.iter_mut().find(|h| Arc::ptr_eq(&h.chat, &chat)) {
+                h.beside = Some(beside.clone());
+            }
+            (chat, beside, began)
+        }
+    };
+    let stream = streams::shown(c, who, &chat, under, began);
+    let busy = stream.is_none() && chat.is_running();
+    let stopped = c.held().chats.tools.is_stopped(&chat);
+    // A long chat takes a while to write down.
+    api::aside(move || {
+        let (part, earlier) = window(&chat.turns, ask.before);
+        let last = chat.last().map(|(turn, _)| turn.index);
+        let mut turns: Vec<Value> = part
+            .iter()
+            .map(|turn| match stopped && last == Some(turn.index) {
+                true => as_stopped(turn).json(),
+                false => turn.json(),
+            })
+            .collect();
+        if let (Some(stream), None) = (&stream, ask.before) {
+            stream.join_in(&chat, &mut turns);
+        }
+        let (members, totals) = &*beside;
+        json!({
+            "id": chat.id, "name": chat.name, "folder": chat.folder, "pinned": chat.pinned,
+            "project": chat.project, "model": chat.model, "assistants": members, "turns": turns,
+            "earlier": earlier, "totals": totals, "running": stream.map(|s| s.id.clone()),
+            "busy": busy,
+        })
+    })
+    .await
+}
+
+/// The turn whose last answer waited for the user until they stopped it. The server doesn't know.
+fn as_stopped(turn: &Turn) -> Turn {
+    let mut turn = turn.clone();
+    if let Some(answer) = turn.answers.last_mut() {
+        answer.state = State::Stopped;
+        settle(&mut answer.steps, false);
+    }
+    turn
+}
+
+/// The assistants of a chat with the policy that applies to each. One that can't be read, or isn't
+/// looked at because they are many, may do anything.
+async fn members(c: &Codemie, chat: &Chat, under: u64) -> Value {
+    let all = chat.assistants.iter().enumerate().map(async |(n, a)| {
+        let tree = match n < MEMBERS {
+            true => Tree::read(c, &a.id, under).await.ok(),
+            false => None,
+        };
+        let (policy, locked) = match tree {
+            Some(tree) => {
+                let wanted = tools::wanted(c, under, Some(chat), &a.id, tree.own());
+                let applied = tree.applied(wanted);
+                (applied.policy, applied.locked)
+            }
+            None => (Policy::Auto, true),
+        };
+        json!({
+            "id": a.id, "name": a.name, "hidesSteps": a.hides_steps, "starters": a.starters,
+            "policy": policy.word(), "policyLocked": locked,
+        })
+    });
+    json!(join_all(all).await)
+}
+
+/// What a chat took so far; nulls when the server doesn't say.
+async fn totals(c: &Codemie, id: &str, under: u64) -> Value {
+    let call = Call {
+        under: Some(under),
+        timeout: BESIDE,
+        ..Call::new(Method::GET, &["v1", "assistants", "metrics", id])
+    };
+    let v = c.json(call).await.unwrap_or_default();
+    let partial = ["money_spent_pending", "money_spent_unavailable"];
+    json!({
+        "input": figure(&v["total_input_tokens"]),
+        "output": figure(&v["total_output_tokens"]),
+        "cost": figure(&v["total_money_spent"]),
+        "partial": partial.iter().any(|field| v[field] == json!(true)),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OneStep {
+    chat: String,
+    turn: usize,
+    answer: usize,
+    step: String,
+}
+
+/// A step with all that is kept of its input and output.
+async fn step(c: &Codemie, who: &Caller, ask: OneStep) -> Result<Value, Fail> {
+    let id = api::id(&ask.chat)?;
+    let under = c.session()?.generation;
+    let live = c
+        .held()
+        .chats
+        .streams
+        .of_answer(&who.p.id, id, ask.turn, ask.answer);
+    if let Some(found) = live.and_then(|stream| stream.step(&ask.step)) {
+        return Ok(found);
+    }
+    let chat = recent(c, id, under).await?;
+    let answer = chat.answer(ask.turn, ask.answer);
+    let step = answer.and_then(|a| a.steps.iter().find(|s| s.id == ask.step));
+    step.map(|s| s.whole()).ok_or_else(|| Fail::of("not_found"))
+}
+
+// ------------------------------------------------------------------ changes
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rename {
+    chat: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pin {
+    chat: String,
+    on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Move {
+    chat: String,
+    folder: String,
+}
+
+/// Changes fields of a chat. What isn't named stays as it is.
+async fn change(c: &Codemie, chat: &str, fields: Value) -> Result<Value, Fail> {
+    let under = c.session()?.generation;
+    put(c, api::id(chat)?, under, fields).await?;
+    Ok(Value::Null)
+}
+
+async fn put(c: &Codemie, chat: &str, under: u64, fields: Value) -> Result<(), Fail> {
+    let call = Call {
+        under: Some(under),
+        body: Some(fields),
+        // It answers with the whole chat.
+        limit: HISTORY,
+        timeout: HISTORY_TIME,
+        ..Call::new(Method::PUT, &["v1", CHATS, chat])
+    };
+    c.json(call).await?;
+    c.held().chats.histories.forget(chat);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rate {
+    chat: String,
+    turn: usize,
+    answer: usize,
+    /// `null` takes a rating back; it has to be said.
+    mark: Value,
+    comment: Option<String>,
+}
+
+async fn rate(c: &Codemie, ask: Rate) -> Result<Value, Fail> {
+    let id = api::id(&ask.chat)?;
+    let mark = match &ask.mark {
+        Value::Null => None,
+        Value::String(mark) if mark == "up" => Some("correct"),
+        Value::String(mark) if mark == "down" => Some("wrong"),
+        _ => return Err(Fail::new("bad", "chat.rate doesn't take these arguments")),
+    };
+    let comment = ask.comment.unwrap_or_default();
+    if cut(&comment, 10_000) != comment {
+        return Err(Fail::new("limit", "This comment is too long"));
+    }
+    let under = c.session()?.generation;
+    let chat = recent(c, id, under).await?;
+    let answer = chat.answer(ask.turn, ask.answer);
+    let answer = answer.ok_or_else(|| Fail::of("not_found"))?;
+    let (Some(at), Some(assistant)) = (answer.at, &answer.assistant) else {
+        return Err(Fail::of("not_found"));
+    };
+    let mut body = json!({
+        "conversationId": id, "messageIndex": at, "assistant_id": assistant, "author": "user",
+    });
+    let method = match (mark, &answer.rating) {
+        (Some(mark), _) => {
+            body["mark"] = json!(mark);
+            body["request"] = json!(*answer.asked);
+            body["response"] = json!(answer.text);
+            body["comments"] = json!(comment);
+            body["type"] = json!("Other");
+            Method::POST
+        }
+        (None, Some(rating)) => {
+            body["feedbackId"] = json!(rating);
+            Method::DELETE
+        }
+        (None, None) => return Ok(Value::Null),
+    };
+    let call = Call {
+        under: Some(under),
+        body: Some(body),
+        ..Call::new(method, &["v1", "feedback"])
+    };
+    c.json(call).await?;
+    // It has another rating now, whose id only the server knows.
+    c.held().chats.histories.forget(id);
+    Ok(Value::Null)
+}
+
+/// Asks before a chat, or all its turns, is deleted. What the dialog says is the server's.
+async fn doom(c: &Codemie, who: &Caller, chat: String, clear: bool) -> Result<Reply, Fail> {
+    let under = c.session()?.generation;
+    let found = quiet(c, api::id(&chat)?, under).await?;
+    let facts = json!({"plugin": who.p.name, "name": found.name, "turns": found.turns.len()});
+    let kind = if clear { "chat_clear" } else { "chat_delete" };
+    let one = One { chat, under };
+    c.ask(
+        &who.p.id,
+        kind,
+        facts,
+        confirm::Then::Chat(Then::Delete(Doomed { one, clear })),
+    )
+}
+
+/// A chat in which nothing is being answered. A chat deleted during an answer would come back with
+/// it.
+async fn quiet(c: &Codemie, id: &str, under: u64) -> Result<Arc<Chat>, Fail> {
+    let chat = read(c, id, under).await?;
+    if chat.is_running() || c.held().chats.streams.is_answering(id) {
+        return Err(Fail::new(
+            "busy",
+            "CodeMie is still answering in this chat. Stop it first",
+        ));
+    }
+    Ok(chat)
+}
+
+async fn delete(c: &Codemie, doomed: Doomed) -> Result<Value, Fail> {
+    let One { chat, under } = &doomed.one;
+    // Nothing is sent there from here until it is gone, and nobody else's answer goes with it.
+    let _taken = c.take_chat(chat, *under)?;
+    if head(c, chat, *under).await?.is_running() {
+        return Err(Fail::of("busy"));
+    }
+    let mut path = vec!["v1", CHATS, chat.as_str()];
+    if doomed.clear {
+        path.push("history");
+    }
+    let call = Call {
+        under: Some(*under),
+        limit: HISTORY,
+        ..Call::new(Method::DELETE, &path)
+    };
+    c.json(call).await?;
+    let mut held = c.held();
+    if held.generation == *under {
+        held.chats.histories.forget(chat);
+        held.chats.streams.end_chat(chat);
+        if !doomed.clear {
+            c.forget_choices(&mut held, chat);
+        }
+    }
+    Ok(Value::Null)
+}
+
+async fn share(c: &Codemie, who: &Caller, chat: String) -> Result<Reply, Fail> {
+    let session = c.session()?;
+    let under = session.generation;
+    let found = head(c, &chat, under).await?;
+    let facts = json!({
+        "plugin": who.p.name, "name": found.name, "server": session.account.origin,
+    });
+    let then = Then::Share(One { chat, under });
+    c.ask(&who.p.id, "chat_share", facts, confirm::Then::Chat(then))
+}
+
+/// Shares it, and gives the address where the others read it.
+async fn link(c: &Codemie, one: One) -> Result<Value, Fail> {
+    c.still_under(one.under)?;
+    let session = c.session()?;
+    let call = Call {
+        under: Some(one.under),
+        body: Some(json!({ "chat_id": one.chat })),
+        ..Call::new(Method::POST, &["v1", "share", CHATS])
+    };
+    let shared = c.json(call).await?;
+    let token = shared["token"].as_str().and_then(|t| api::id(t).ok());
+    let token = token.ok_or_else(|| Fail::of("server"))?;
+    let origin = &session.account.origin;
+    Ok(json!({ "url": format!("{origin}/share/conversations/{token}") }))
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,694 @@
+//! A chat as CodeMie keeps it, read into turns. Only what the design lists is taken: what a step
+//! carries besides its words (settings, pictures, traces) stays here.
+//!
+//! The server has one flat list. A question and its answer share a number (`historyIndex`); an
+//! answer that is given anew adds another such pair at the end, with the number of the old one. So
+//! the entry that was written last is the one that may still be on its way, whatever its number, and
+//! a rating needs an answer's place in that whole list (`Answer::at`).
+use super::*;
+use base64::Engine;
+use std::collections::BTreeMap;
+
+/// Turns in one answer of `chat.get`.
+pub(super) const TURNS: usize = 30;
+/// The most of a step's input or output that is shown at once, and that is kept, in bytes.
+const SHOWN: usize = 4 * 1024;
+pub(super) const WHOLE: usize = 512 * 1024;
+/// What a string costs besides its bytes, roughly.
+const OVERHEAD: usize = 64;
+
+/// What became of an answer or a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum State {
+    Running,
+    /// For the user: some tool calls need a yes or a no.
+    Waiting,
+    Done,
+    Stopped,
+    Error,
+    /// The user said no (steps only).
+    Denied,
+}
+
+impl State {
+    pub fn word(self) -> &'static str {
+        match self {
+            State::Running => "running",
+            State::Waiting => "waiting",
+            State::Done => "done",
+            State::Stopped => "stopped",
+            State::Error => "error",
+            State::Denied => "denied",
+        }
+    }
+
+    pub fn is_over(self) -> bool {
+        !matches!(self, State::Running | State::Waiting)
+    }
+}
+
+/// A tool call, a helper at work, or words between them.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Step {
+    pub id: String,
+    /// The helper's step it is a part of.
+    pub parent: Option<String>,
+    /// Words of the model, in `output`; else a tool or a helper.
+    pub is_text: bool,
+    /// A helper: the steps under it are its own.
+    pub is_helper: bool,
+    pub name: Option<String>,
+    /// The tool's own name, where the server says it.
+    pub tool: Option<String>,
+    pub input: Option<String>,
+    pub output: String,
+    /// More came than is kept: `input`, `output`.
+    pub over: (bool, bool),
+    pub state: State,
+}
+
+impl Step {
+    /// The step a thought of the server is about, without those under it. `None`: it has no id.
+    pub fn of(t: &Value, parent: Option<&str>) -> Option<Step> {
+        let id = t["id"].as_str().filter(|id| !id.is_empty())?;
+        let mut step = Step {
+            id: id.into(),
+            parent: parent.map(String::from),
+            is_text: false,
+            is_helper: false,
+            name: None,
+            tool: None,
+            input: None,
+            output: String::new(),
+            over: (false, false),
+            state: State::Running,
+        };
+        step.take(t);
+        Some(step)
+    }
+
+    /// Takes over what a thought says about this step. Its words are added to those it has, which is
+    /// how they stream.
+    pub fn take(&mut self, t: &Value) {
+        let was = self.state;
+        self.state = state_of(t);
+        if let Some(name) = text(&t["author_name"]) {
+            self.name = Some(name);
+        }
+        if let Some(kind) = t["author_type"].as_str() {
+            self.is_helper = kind == "Agent";
+        }
+        if let Some(tool) = text(&t["metadata"]["tool_name"]) {
+            self.tool = Some(tool);
+        }
+        // A call that waits is shown as one, whatever it calls itself.
+        let name = self.name.as_deref().unwrap_or_default();
+        self.is_text = name.ends_with(" Thoughts") && self.state != State::Waiting;
+        let input = match &t["input_text"] {
+            Value::Null => &t["metadata"]["tool_args_text"],
+            said => said,
+        };
+        if let Some(input) = said(input).filter(|input| !input.is_empty()) {
+            let (input, over) = up_to(&input, WHOLE);
+            self.input = Some(input.into());
+            self.over.0 = over;
+        }
+        match self.state {
+            // Nothing ran: the words there are the server's own, not a tool's.
+            State::Waiting | State::Denied | State::Stopped if !self.is_text => {
+                self.output.clear();
+            }
+            _ => {
+                if was == State::Waiting {
+                    self.output.clear();
+                }
+                self.add(t["message"].as_str().unwrap_or_default());
+            }
+        }
+    }
+
+    /// More of its words, as many as are kept.
+    pub fn add(&mut self, more: &str) {
+        let room = WHOLE.saturating_sub(self.output.len());
+        let (more, over) = up_to(more, room);
+        if !self.over.1 {
+            self.output.push_str(more);
+            self.over.1 = over;
+        }
+    }
+
+    /// `Step` of the design, its long texts cut.
+    pub fn json(&self) -> Value {
+        let (input, long_input) = up_to(self.input.as_deref().unwrap_or_default(), SHOWN);
+        let (output, long_output) = up_to(&self.output, SHOWN);
+        let there = |text: &str| (!text.is_empty()).then(|| text.to_string());
+        json!({
+            "id": self.id,
+            "parent": self.parent,
+            "kind": if self.is_text { "text" } else { "tool" },
+            "name": self.name,
+            "input": there(input).filter(|_| !self.is_text),
+            "output": there(output),
+            "state": self.state.word(),
+            "cut": (long_input && !self.is_text) || long_output,
+        })
+    }
+
+    /// All that is kept of its input and output: `chat.step`.
+    pub fn whole(&self) -> Value {
+        let input = self.input.as_deref().filter(|_| !self.is_text);
+        json!({"input": input, "output": Some(&self.output).filter(|o| !o.is_empty())})
+    }
+
+    pub fn size(&self) -> usize {
+        let texts = [&self.parent, &self.name, &self.tool, &self.input];
+        let texts = texts.into_iter().flatten().map(String::len);
+        texts.sum::<usize>() + self.id.len() + self.output.len() + 5 * OVERHEAD
+    }
+}
+
+/// What the server says about a step. It is done only when that is said; while nothing is said, it
+/// runs.
+fn state_of(t: &Value) -> State {
+    let yes = |field: &str| t[field] == json!(true);
+    let words = || t["message"].as_str().unwrap_or_default().to_lowercase();
+    if yes("aborted") {
+        return match words().contains("denied") {
+            true => State::Denied,
+            false => State::Stopped,
+        };
+    }
+    if yes("interrupted") {
+        return State::Waiting;
+    }
+    match &t["in_progress"] {
+        _ if yes("error") => State::Error,
+        Value::Bool(false) => State::Done,
+        _ => State::Running,
+    }
+}
+
+/// A text of the server as it is; something else as JSON.
+fn said(v: &Value) -> Option<std::borrow::Cow<'_, str>> {
+    match v {
+        Value::Null => None,
+        Value::String(text) => Some(text.into()),
+        other => Some(other.to_string().into()),
+    }
+}
+
+/// The beginning of a text, at most `max` bytes and never a part of a character; whether that isn't
+/// all.
+pub(super) fn up_to(text: &str, max: usize) -> (&str, bool) {
+    if text.len() <= max {
+        return (text, false);
+    }
+    let end = (0..=max).rev().find(|end| text.is_char_boundary(*end));
+    (&text[..end.unwrap_or(0)], true)
+}
+
+/// All steps of a list of thoughts, those under another one right behind it.
+fn flat(thoughts: &Value, parent: Option<&str>, all: &mut Vec<Step>) {
+    for t in items(thoughts) {
+        let id = Step::of(t, parent).map(|step| {
+            let id = step.id.clone();
+            all.push(step);
+            id
+        });
+        flat(&t["children"], id.as_deref().or(parent), all);
+    }
+}
+
+/// Ends the steps of an answer that is over: nothing goes on in it, and it waits for nobody unless
+/// `waits`.
+pub(super) fn settle(steps: &mut [Step], waits: bool) {
+    for step in steps {
+        if step.state == State::Running || (step.state == State::Waiting && !waits) {
+            step.state = State::Stopped;
+        }
+    }
+}
+
+/// An answer, one of those a question got.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Answer {
+    pub text: String,
+    pub steps: Vec<Step>,
+    pub files: Vec<String>,
+    /// The id of the assistant that gave it.
+    pub assistant: Option<String>,
+    pub state: State,
+    pub date: Option<String>,
+    pub seconds: Option<Value>,
+    pub input: Option<Value>,
+    pub output: Option<Value>,
+    pub cost: Option<Value>,
+    pub cost_pending: bool,
+    pub mark: Option<&'static str>,
+    /// Its place in the server's whole list; `None`: the server doesn't have it.
+    pub at: Option<usize>,
+    /// The id of its rating, to take it back.
+    pub rating: Option<String>,
+    /// The question it answers, which another answer of this turn may not share.
+    pub asked: Arc<str>,
+}
+
+impl Answer {
+    /// One that hasn't begun.
+    pub fn begun(assistant: &str) -> Answer {
+        Answer {
+            text: String::new(),
+            steps: Vec::new(),
+            files: Vec::new(),
+            assistant: Some(assistant.into()),
+            state: State::Running,
+            date: None,
+            seconds: None,
+            input: None,
+            output: None,
+            cost: None,
+            cost_pending: false,
+            mark: None,
+            at: None,
+            rating: None,
+            asked: "".into(),
+        }
+    }
+
+    /// From an entry of the server's list. `last`: it was written last, so it may be waiting.
+    fn of(e: &Value, at: usize, last: bool, asked: Arc<str>) -> Answer {
+        let running = e["inProgress"] == json!(true);
+        let mut steps = Vec::new();
+        flat(&e["thoughts"], None, &mut steps);
+        let waits = last && !running && steps.iter().any(|s| s.state == State::Waiting);
+        let state = match &e["status"] {
+            _ if running => State::Running,
+            _ if waits => State::Waiting,
+            Value::Null => State::Done,
+            said if said == "success" => State::Done,
+            said if said == "error" => State::Error,
+            _ => State::Stopped,
+        };
+        if !running {
+            settle(&mut steps, waits);
+        }
+        let mut text = e["message"].as_str().unwrap_or_default().to_string();
+        parted(&mut steps, &mut text, state);
+        let figure = |field: &str| figure(&e[field]).cloned();
+        let unavailable = e["moneySpentUnavailable"] == json!(true);
+        Answer {
+            text,
+            steps,
+            files: files_of(e),
+            assistant: e["assistantId"]
+                .as_str()
+                .and_then(|id| api::id(id).ok())
+                .map(String::from),
+            state,
+            date: date(&e["date"]),
+            seconds: figure("responseTime"),
+            input: figure("inputTokens"),
+            output: figure("outputTokens"),
+            cost: figure("moneySpent").filter(|_| !unavailable),
+            cost_pending: e["moneySpentPending"] == json!(true),
+            mark: match e["userMark"]["mark"].as_str() {
+                Some("correct") => Some("up"),
+                Some("wrong") => Some("down"),
+                _ => None,
+            },
+            at: Some(at),
+            rating: e["userMark"]["feedback_id"].as_str().map(String::from),
+            asked,
+        }
+    }
+
+    /// The calls that wait for the user.
+    pub fn waiting(&self) -> impl Iterator<Item = &Step> {
+        let waits = self.state == State::Waiting;
+        let steps = self.steps.iter().filter(move |_| waits);
+        steps.filter(|s| s.state == State::Waiting)
+    }
+
+    /// `Answer` of the design.
+    pub fn json(&self) -> Value {
+        json!({
+            "text": self.text,
+            "steps": self.steps.iter().map(Step::json).collect::<Vec<_>>(),
+            "files": self.files.iter().map(|token| file(token)).collect::<Vec<_>>(),
+            "assistant": self.assistant,
+            "state": self.state.word(),
+            "date": self.date,
+            "seconds": self.seconds,
+            "input": self.input,
+            "output": self.output,
+            "cost": self.cost,
+            "costPending": self.cost_pending,
+            "mark": self.mark,
+        })
+    }
+
+    fn size(&self) -> usize {
+        let steps = self.steps.iter().map(Step::size).sum::<usize>();
+        let files = self.files.iter().map(|f| f.len() + OVERHEAD).sum::<usize>();
+        self.text.len() + self.asked.len() + steps + files + 8 * OVERHEAD
+    }
+}
+
+/// Parts the model's words among the steps: what it said before something else happened is a remark
+/// and stays there; its last words are the answer itself, which stands in `text`, or belongs there
+/// when the server kept none.
+fn parted(steps: &mut Vec<Step>, text: &mut String, state: State) {
+    steps.retain(|s| !s.is_text || !s.output.trim().is_empty());
+    let last = steps.iter().rposition(|s| s.parent.is_none());
+    let Some(at) = last.filter(|at| steps[*at].is_text) else {
+        return;
+    };
+    let said = steps[at].output.trim();
+    if text.trim().is_empty() {
+        *text = steps.remove(at).output;
+    } else if state == State::Done || said == text.trim() {
+        steps.remove(at);
+    }
+}
+
+/// What the user asked, or added.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct User {
+    /// As they typed it.
+    pub text: Arc<str>,
+    /// As the server gave it to the model, when that differs.
+    pub sent: Option<String>,
+    pub files: Vec<String>,
+    pub date: Option<String>,
+}
+
+impl User {
+    pub fn none() -> User {
+        User {
+            text: "".into(),
+            sent: None,
+            files: Vec::new(),
+            date: None,
+        }
+    }
+
+    fn of(e: &Value) -> User {
+        let sent = e["message"].as_str().unwrap_or_default();
+        // What was typed; the server puts the message there itself when nobody said, made safe for
+        // HTML, which it isn't shown as here.
+        let raw = e["messageRaw"].as_str().unwrap_or_default();
+        let typed = match raw.is_empty() || raw == escaped(sent) {
+            true => sent,
+            false => raw,
+        };
+        User {
+            text: typed.into(),
+            sent: (typed != sent && !sent.is_empty()).then(|| sent.into()),
+            files: files_of(e),
+            date: date(&e["date"]),
+        }
+    }
+
+    /// What the model gets.
+    pub fn message(&self) -> &str {
+        self.sent.as_deref().unwrap_or(&self.text)
+    }
+
+    fn size(&self) -> usize {
+        let files = self.files.iter().map(|f| f.len() + OVERHEAD).sum::<usize>();
+        self.text.len() + self.sent.as_ref().map_or(0, String::len) + files + 3 * OVERHEAD
+    }
+}
+
+fn escaped(text: &str) -> String {
+    let text = text.replace('&', "&amp;").replace('<', "&lt;");
+    let text = text.replace('>', "&gt;").replace('"', "&quot;");
+    text.replace('\'', "&#x27;")
+}
+
+/// A question and all the answers it got; the last one counts.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Turn {
+    /// Its number on the server.
+    pub index: usize,
+    pub user: User,
+    pub answers: Vec<Answer>,
+}
+
+impl Turn {
+    /// `Turn` of the design.
+    pub fn json(&self) -> Value {
+        json!({
+            "index": self.index,
+            "user": {
+                "text": *self.user.text,
+                "files": self.user.files.iter().map(|token| file(token)).collect::<Vec<_>>(),
+                "date": self.user.date,
+            },
+            "answers": self.answers.iter().map(Answer::json).collect::<Vec<_>>(),
+        })
+    }
+
+    pub fn size(&self) -> usize {
+        self.user.size() + self.answers.iter().map(Answer::size).sum::<usize>()
+    }
+}
+
+/// The turns of a server's `history`, in the order of their numbers.
+pub(super) fn turns(history: &Value) -> Vec<Turn> {
+    let number = |e: &Value| u32::try_from(e["historyIndex"].as_u64()?).ok();
+    let is = |e: &Value, role: &str| e["role"] == role;
+    let last = items(history)
+        .enumerate()
+        .filter(|(_, e)| is(e, "Assistant"));
+    let last = last.last().map(|(at, _)| at);
+    let mut turns: BTreeMap<usize, Turn> = BTreeMap::new();
+    // The number of the next question, when the server doesn't say it.
+    let mut next = 0;
+    for (at, e) in items(history).enumerate() {
+        let asks = is(e, "User");
+        if !asks && !is(e, "Assistant") {
+            continue;
+        }
+        let index = match number(e) {
+            Some(index) => index as usize,
+            None if asks => next,
+            None => next.saturating_sub(1),
+        };
+        next = next.max(index + 1);
+        let turn = turns.entry(index).or_insert_with(|| Turn {
+            index,
+            user: User::none(),
+            answers: Vec::new(),
+        });
+        if asks {
+            turn.user = User::of(e);
+        } else {
+            let asked = turn.user.text.clone();
+            turn.answers
+                .push(Answer::of(e, at, last == Some(at), asked));
+        }
+    }
+    turns.into_values().collect()
+}
+
+/// The last turns, or the last ones before the turn numbered `before`; and what to pass as `before`
+/// for those in front of them.
+pub(super) fn window(turns: &[Turn], before: Option<usize>) -> (&[Turn], Option<usize>) {
+    let end = match before {
+        Some(before) => turns.partition_point(|t| t.index < before),
+        None => turns.len(),
+    };
+    let start = end.saturating_sub(TURNS);
+    let part = &turns[start..end];
+    (part, part.first().filter(|_| start > 0).map(|t| t.index))
+}
+
+/// What the model has to be told of the turns before the one numbered `before` (`None`: of all),
+/// the last answer of each. The server doesn't add them itself.
+pub(super) fn earlier(turns: &[Turn], before: Option<usize>) -> Vec<Value> {
+    let told = turns.iter().filter(|t| before.is_none_or(|b| t.index < b));
+    let lines = told.flat_map(|t| {
+        let answer = t.answers.last().map_or("", |a| a.text.as_str());
+        [("User", t.user.message()), ("Assistant", answer)]
+    });
+    let lines = lines.filter(|(_, text)| !text.trim().is_empty());
+    lines
+        .map(|(role, text)| json!({"role": role, "message": text}))
+        .collect()
+}
+
+/// A chat with everything Connect needs of it.
+pub(super) struct Chat {
+    pub id: String,
+    pub name: Option<String>,
+    pub folder: Option<String>,
+    pub pinned: bool,
+    pub project: Option<String>,
+    pub model: Option<String>,
+    /// The policy its owner gave it: the server's word, or something Connect doesn't know.
+    pub policy: Value,
+    /// Those that answer in it, the one that does now first: what the page shows of each.
+    pub assistants: Vec<Member>,
+    pub turns: Vec<Turn>,
+    /// Nothing can be added to it any more.
+    pub finished: bool,
+    size: usize,
+}
+
+/// An assistant of a chat.
+pub(super) struct Member {
+    pub id: String,
+    pub name: Option<String>,
+    pub hides_steps: Option<bool>,
+    pub starters: Vec<String>,
+}
+
+impl Chat {
+    /// `None`: it isn't a chat with assistants. `id` is checked.
+    pub fn of(id: &str, v: &Value) -> Option<Chat> {
+        if !v.is_object() || v["is_workflow_conversation"] == json!(true) {
+            return None;
+        }
+        let details: HashMap<_, _> = items(&v["assistant_data"])
+            .filter_map(|a| Some((a["assistant_id"].as_str()?, a)))
+            .collect();
+        let first = v["initial_assistant_id"].as_str();
+        let mut ids: Vec<&str> = items(&v["assistant_ids"])
+            .filter_map(Value::as_str)
+            .collect();
+        if ids.is_empty() {
+            ids.extend(first);
+        }
+        let mut chat = Chat {
+            id: id.into(),
+            name: text(&v["conversation_name"]),
+            folder: text(&v["folder"]),
+            pinned: v["pinned"] == json!(true),
+            project: text(&v["project"]),
+            model: text(&v["llm_model"]),
+            policy: v["tool_call_policy"].clone(),
+            assistants: ids
+                .into_iter()
+                .filter_map(|id| {
+                    let a = details.get(id).copied().unwrap_or(&Value::Null);
+                    Some(Member {
+                        id: api::id(id).ok()?.into(),
+                        name: text(&a["assistant_name"]),
+                        hides_steps: a["hide_tool_outputs"].as_bool(),
+                        starters: items(&a["conversation_starters"])
+                            .filter_map(prose)
+                            .collect(),
+                    })
+                })
+                .collect(),
+            turns: turns(&v["history"]),
+            finished: !v["finished_at"].is_null(),
+            size: 0,
+        };
+        chat.size = chat.turns.iter().map(Turn::size).sum::<usize>() + 4 * 1024;
+        Some(chat)
+    }
+
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// The answer that was written last: the only one that can be running or waiting.
+    pub fn last(&self) -> Option<(&Turn, &Answer)> {
+        let answers = self
+            .turns
+            .iter()
+            .flat_map(|t| t.answers.iter().map(move |a| (t, a)));
+        answers.max_by_key(|(_, a)| a.at)
+    }
+
+    /// Whether an answer is on its way in it.
+    pub fn is_running(&self) -> bool {
+        let mut answers = self.turns.iter().flat_map(|t| &t.answers);
+        answers.any(|a| a.state == State::Running)
+    }
+
+    /// How many entries the server's list has up to its last answer.
+    pub fn length(&self) -> usize {
+        self.last().and_then(|(_, a)| a.at).map_or(0, |at| at + 1)
+    }
+
+    pub fn turn(&self, index: usize) -> Option<&Turn> {
+        self.turns.iter().find(|t| t.index == index)
+    }
+
+    /// The answer a page means with the number of a turn and the place among its answers. `Answer::at`
+    /// is its place on the server.
+    pub fn answer(&self, turn: usize, answer: usize) -> Option<&Answer> {
+        self.turn(turn)?.answers.get(answer)
+    }
+
+    /// The name of one of its assistants, or its id.
+    pub fn called(&self, assistant: &str) -> String {
+        let one = self.assistants.iter().find(|a| a.id == assistant);
+        let name = one.and_then(|a| a.name.clone());
+        name.unwrap_or_else(|| assistant.into())
+    }
+}
+
+// ------------------------------------------------------------------ files
+
+/// The files an entry names, as tokens that may be asked for.
+fn files_of(e: &Value) -> Vec<String> {
+    let tokens = items(&e["fileNames"]).filter_map(Value::as_str);
+    let tokens = tokens.filter(|token| api::file_token(token).is_ok());
+    tokens.map(String::from).collect()
+}
+
+/// `File` of the design. The token says what the file is; when it can't be read, it is a file.
+pub(super) fn file(token: &str) -> Value {
+    let (kind, name) = read_token(token).unwrap_or_default();
+    let picture = matches!(
+        kind.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    );
+    json!({
+        "file": token,
+        "name": text(&json!(name)).unwrap_or_else(|| "File".into()),
+        "type": text(&json!(kind)),
+        "picture": picture,
+    })
+}
+
+/// The type and the name in a token: base64 of three texts (type, owner, name), each behind its
+/// length in characters and a `~`.
+fn read_token(token: &str) -> Option<(String, String)> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(token)
+        .ok()?;
+    let whole = String::from_utf8(bytes).ok()?;
+    let mut rest = whole.as_str();
+    let mut part = || {
+        let (length, behind) = rest.split_once('~')?;
+        let length: usize = length.parse().ok()?;
+        let part = cut(behind, length);
+        rest = &behind[part.len()..];
+        Some(part)
+    };
+    let (kind, _owner, name) = (part()?, part()?, part()?);
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    // The server puts an id in front of a name that isn't free.
+    let bare = name.split_once('_').filter(|(id, _)| is_uuid(id));
+    Some((kind.into(), bare.map_or(name, |(_, name)| name).into()))
+}
+
+fn is_uuid(text: &str) -> bool {
+    let dash = |at: usize| matches!(at, 8 | 13 | 18 | 23);
+    text.len() == 36
+        && text.bytes().enumerate().all(|(at, b)| {
+            if dash(at) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests;

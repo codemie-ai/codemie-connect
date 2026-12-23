@@ -7,7 +7,7 @@
 //! a time, whichever plugin asked, and its place stays taken while an answer is carried out
 //! (`Place`), so that the next step of a dialog can't lose it to another call.
 use super::session::{Account, Attempt};
-use super::{Codemie, Fail, Reply};
+use super::{chat, Codemie, Fail, Reply};
 use crate::plugins::services::lock;
 use rand::RngCore;
 use serde_json::Value;
@@ -30,6 +30,8 @@ pub(super) enum Then {
         found: Box<Account>,
     },
     SignOut,
+    /// Something in a chat.
+    Chat(chat::Then),
 }
 
 impl Then {
@@ -65,11 +67,16 @@ impl Place<'_> {
         self.codemie
             .ask_next(&self.plugin, &self.token, kind, facts, then)
     }
+
+    /// No other dialog follows: what is left to do can take a while, and holds nobody up.
+    pub(super) fn free(&self) {
+        self.codemie.close(|a| a.token == self.token);
+    }
 }
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
-        self.codemie.close(|a| a.token == self.token);
+        self.free();
     }
 }
 

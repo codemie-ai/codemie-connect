@@ -542,7 +542,9 @@ async fn long_lists_take_a_moment() {
     let got = call(&env, "assistants.list", json!({"scope": "mine"})).await;
     let categories = got.unwrap()["items"][0]["categories"].clone();
     assert_eq!(categories.as_array().unwrap().len(), MANY - 1);
-    policy_of(&env.services.codemie, "a-2", &[]).await.unwrap();
+    policy::tests::policy_of(&env.services.codemie, "a-2", &[])
+        .await
+        .unwrap();
     let took = before.elapsed();
     assert!(took < Duration::from_secs(10), "{took:?}");
 }
