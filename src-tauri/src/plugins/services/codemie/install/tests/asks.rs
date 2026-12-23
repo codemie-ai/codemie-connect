@@ -107,13 +107,13 @@ fn names_in(object: &str) -> (BTreeSet<String>, Vec<String>) {
     (names, others)
 }
 
-/// The window's own list, once it is here.
-fn listed_by_the_window(kind: &str) -> Option<BTreeSet<String>> {
+/// The window's own list.
+fn listed_by_the_window(kind: &str) -> BTreeSet<String> {
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../ui/plugins/codemie-facts.js"
     );
-    let text = std::fs::read_to_string(file).ok()?;
+    let text = std::fs::read_to_string(file).expect("the window's list of facts");
     let object = |begins: &str| {
         let at = text.find(begins).unwrap_or_else(|| panic!("{begins}"));
         names_in(&text[at + begins.len()..])
@@ -122,7 +122,7 @@ fn listed_by_the_window(kind: &str) -> Option<BTreeSet<String>> {
     for other in others {
         names.extend(object(&format!("const {other} = ")).0);
     }
-    Some(names)
+    names
 }
 
 fn is_whole(kind: &str, facts: &Value) {
@@ -137,10 +137,9 @@ fn is_whole(kind: &str, facts: &Value) {
     for (name, of) in &wanted {
         assert!(is_of(&facts[name], of), "{kind}.{name}: {}", facts[name]);
     }
-    if let Some(listed) = listed_by_the_window(kind) {
-        let listed: BTreeSet<&str> = listed.iter().map(String::as_str).collect();
-        assert_eq!(names, listed, "{kind} in the window");
-    }
+    let listed = listed_by_the_window(kind);
+    let listed: BTreeSet<&str> = listed.iter().map(String::as_str).collect();
+    assert_eq!(names, listed, "{kind} in the window");
 }
 
 #[tokio::test]
