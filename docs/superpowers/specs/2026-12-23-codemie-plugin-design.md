@@ -100,7 +100,7 @@ The grant in a manifest, each part optional but at least one `true`: `"uses": {"
 
 | Op | Args | Answer |
 |---|---|---|
-| `chat.list` **H** | `{page?}` | `{items: [{id, name, folder, pinned, updated, assistant: {id, name}}], more}`, 50 a page, newest first, no workflow chats |
+| `chat.list` **H** | `{page?}` | `{items: [{id, name, folder, pinned, updated, assistant: {id, name}}], more}`, 200 a page, newest first, no workflow chats |
 | `chat.search` | `{query}` | `[item]`, the same shape with `assistant` and `pinned` `null`; under 3 characters `[]` |
 | `chat.folders` | | `[name]` |
 | `chat.newFolder` **S** | `{name}` | `null` |
