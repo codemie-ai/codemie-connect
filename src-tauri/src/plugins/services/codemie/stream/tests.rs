@@ -525,10 +525,9 @@ fn a_long_answer_in_small_steps_stays_linear() {
 #[test]
 fn what_is_kept_has_a_limit() {
     let mut live = heard(&[says("m-1", &"x".repeat(TEXT))]);
-    assert!(live.over().is_none());
+    assert!(!live.over());
     live.apply(&says("m-1", "x"));
-    let e = live.over().unwrap();
-    assert_eq!(e.code, "limit");
+    assert!(live.over());
     // A step keeps 512 KB of what a tool says, and shows 4 of them.
     let mut live = heard(&[tool("t-0", "Read", "{}")]);
     for _ in 0..40 {
@@ -557,7 +556,7 @@ fn what_is_kept_has_a_limit() {
     let mut live = Live::default();
     // Many of them are too much all the same.
     let mut n = 0;
-    while live.over().is_none() {
+    while !live.over() {
         n += 1;
         assert!(n < 100, "{}", live.size());
         live.apply(&tool_ends(
@@ -658,9 +657,9 @@ fn a_value_that_isnt_whole_counts_for_the_size() {
     let before = live.size();
     live.holds(VALUE);
     assert_eq!(live.size(), before + VALUE);
-    assert!(live.over().is_none());
+    assert!(!live.over());
     live.holds(SIZE + 1);
-    assert_eq!(live.over().unwrap().code, "limit");
+    assert!(live.over());
     live.holds(0);
-    assert!(live.over().is_none());
+    assert!(!live.over());
 }

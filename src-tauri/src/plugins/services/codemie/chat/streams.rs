@@ -21,7 +21,7 @@ pub(super) const RUNNING: usize = 6;
 const MANY: usize = 32;
 const TOGETHER: usize = if cfg!(test) { SIZE / 2 } else { RUNNING * SIZE };
 /// The most chats whose last answer was given up.
-const CHATS: usize = 500;
+const GIVEN_UP: usize = 500;
 pub(super) const KEPT: Duration = Duration::from_secs(5 * 60);
 /// How long a page waits for something new, and how long what is new gathers.
 const WAIT: Duration = Duration::from_secs(25);
@@ -529,7 +529,7 @@ impl Streams {
 
     /// The answer of this stream is more than Connect can follow.
     pub(super) fn give_up(&mut self, stream: &Stream) {
-        if self.given_up.len() >= CHATS {
+        if self.given_up.len() >= GIVEN_UP {
             self.given_up.clear();
         }
         let spot = lock(&stream.run).spot.clone();
@@ -693,10 +693,9 @@ impl Codemie {
     /// Fails when the plugin was unloaded since the call began. `forget` counts that first and then
     /// drops what it had, so with `held` in hand nothing slips by.
     pub(super) fn still_loaded(&self, who: &Caller) -> Result<(), Fail> {
-        let unloads = lock(&self.ends).unloads.get(&who.p.id).copied();
-        match unloads.unwrap_or(0) == who.unloads {
-            true => Ok(()),
-            false => Err(Fail::of("cancelled")),
+        match self.has_unloaded(who) {
+            true => Err(Fail::of("cancelled")),
+            false => Ok(()),
         }
     }
 

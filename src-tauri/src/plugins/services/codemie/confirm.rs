@@ -4,8 +4,9 @@
 //!
 //! What a yes will do is kept here with its checked arguments (`Then`), so a token is worth
 //! exactly that. It works once, for the plugin that asked, for ten minutes; whoever reads a skill in
-//! its dialog gets ten more with each look, for an hour in all. One dialog is open at a time, whichever plugin asked, and its place stays taken while an answer is carried out
-//! (`Place`), so that the next step of a dialog can't lose it to another call.
+//! its dialog gets ten more with each look, for an hour in all. One dialog is open at a time,
+//! whichever plugin asked, and its place stays taken while an answer is carried out (`Place`), so
+//! that the next step of a dialog can't lose it to another call.
 use super::session::{Account, Attempt};
 use super::{chat, install, Codemie, Fail, Reply};
 use crate::plugins::services::lock;

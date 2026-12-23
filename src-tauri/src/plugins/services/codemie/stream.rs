@@ -508,15 +508,10 @@ impl Live {
         self.version += 1;
     }
 
-    /// Why the answer can't go on here, once it is more than Connect keeps.
-    pub fn over(&self) -> Option<Fail> {
+    /// Whether it is more than Connect keeps, so that it can't go on here.
+    pub fn over(&self) -> bool {
         let before = self.own.as_ref().map_or(0, |own| own.size());
-        (self.text.said.len() > TEXT || self.size() - before > SIZE).then(|| {
-            Fail::new(
-                "limit",
-                "This answer is longer than Connect can show. Read it in CodeMie",
-            )
-        })
+        self.text.said.len() > TEXT || self.size() - before > SIZE
     }
 
     pub fn size(&self) -> usize {

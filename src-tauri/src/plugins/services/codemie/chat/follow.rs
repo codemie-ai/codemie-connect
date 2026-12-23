@@ -449,7 +449,7 @@ async fn hear(
         if ran && stream.about.sent.as_ref().is_some_and(is_strict) {
             return End::Unasked;
         }
-        let too_much = over.is_some() || broke.as_ref().is_some_and(|f| f.code == "limit");
+        let too_much = over || broke.as_ref().is_some_and(|f| f.code == "limit");
         if too_much {
             return End::Failed(too_long());
         }
