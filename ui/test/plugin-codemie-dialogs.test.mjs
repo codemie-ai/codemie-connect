@@ -329,6 +329,45 @@ test('what_runs_without_waiting_after_the_answer_is_listed', () => {
   unknown.close();
 });
 
+test('clicks_that_go_on_from_before_the_dialog_tick_and_refuse_nothing', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let time = 5000;
+  t.mock.method(performance, 'now', () => time);
+  const pass = ms => { time += ms; t.mock.timers.tick(ms); };
+  const press = async (el, detail) => { el.fire('mousedown', { detail }); el.fire('mouseup', { detail }); el.click(detail); await settle(); };
+  const d = show('tools', facts('tools'), { early: true });
+  const looksOff = () => 'still' in d.dialog.dataset;
+  for (const [every, row] of [[200, false], [460, true]]) {
+    for (const el of [d.box('Allow call 1'), d.box('Let all tools run in this chat'), d.button('Refuse all')]) {
+      for (let i = 0; i < 8; i++) {
+        pass(every);
+        await press(el, row ? i + 2 : 1);
+        assert.equal(looksOff(), true, `every ${every} ms, click ${i}`);
+        assert.equal(!!el.checked, false);
+      }
+    }
+  }
+  assert.equal(d.dialog.open, true);
+  // Another dialog comes over it and goes: what is seen again now takes nothing at once, either.
+  pass(400);
+  assert.equal(looksOff(), false);
+  const over = openModal({ title: 'Add a skill?', guard: true, onSubmit: () => {} });
+  pass(400);
+  await press(over.querySelector('[type=submit]'), 1);
+  assert.equal(over.open, false);
+  assert.equal(looksOff(), true);
+  pass(200);
+  await press(d.box('Allow call 1'), 2);
+  assert.equal(d.box('Allow call 1').checked, false);
+  // One click after a moment without one.
+  pass(400);
+  assert.equal(looksOff(), false);
+  await press(d.box('Allow call 1'), 1);
+  assert.equal(d.box('Allow call 1').checked, true);
+  await press(d.main, 1);
+  assert.deepEqual(await d.choice, { allow: [0] });
+});
+
 test('the_bridge_sends_exactly_the_call_that_was_opened_and_ticked', async () => {
   // The browser check of plugins-checks.mjs, without a browser and its frame.
   const sent = [];

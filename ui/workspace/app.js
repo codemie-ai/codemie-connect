@@ -1061,10 +1061,11 @@ function terminalLayout() {
 }
 
 /** A plugin's page asks to add a skill to the user's own Claude Code (or take out one it added):
- *  Connect asks first, showing the skill's name, description and place. Resolves to the answer. */
+ *  Connect asks first, showing the skill's name, description and place. Resolves to the answer:
+ *  no while another dialog is open, as for a link. */
 function confirmPluginSkill({ op, plugin, name, description = '', path = '', replaces = false }) {
   return new Promise(resolve => {
-    if (recovering) return resolve(false);
+    if (modalOpen() || recovering) return resolve(false);
     let answered = false;
     const done = yes => { if (!answered) { answered = true; resolve(yes); } };
     const adding = op === 'install';
@@ -1082,7 +1083,8 @@ function confirmPluginSkill({ op, plugin, name, description = '', path = '', rep
 }
 
 /** A plugin asks for the address of one web page to read (`http.askAddress`): Connect's own box,
- *  never the plugin's page. The answer goes to Rust, which lets that one read through. */
+ *  never the plugin's page. The answer goes to Rust, which lets that one read through: none while
+ *  another dialog is open. */
 function askPluginAddress({ ask, plugin }) {
   let answered = false;
   const answer = url => {
@@ -1090,7 +1092,7 @@ function askPluginAddress({ ask, plugin }) {
     answered = true;
     invoke('plugins_request', { op: 'address_answer', data: { ask, url } }).catch(() => {});
   };
-  if (recovering) return answer(null);
+  if (modalOpen() || recovering) return answer(null);
   openModal({
     title: 'Read a web page', size: 'sm', submit: 'Read it', guard: true,
     body: `<p class="ws-modal-text">${e(plugin)} asks for the address of a web page to fetch once. Type or paste it:</p>

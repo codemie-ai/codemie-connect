@@ -225,8 +225,9 @@ const DIALOGS = {
 
 const cantShow = () => Promise.reject(Object.assign(new Error('This version of Connect can’t show what CodeMie asks.'), { code: 'server' }));
 
-/** For a moment after a dialog opened, or something in it came or moved, a click may be meant for what
- *  stood there before: what says yes takes none, and looks off as long (`data-still`). */
+/** For a moment after a dialog opened, came back into sight or was pressed too soon, or something in it
+ *  came or moved, a click may be meant for what stood there before: what says yes takes none, and
+ *  looks off as long (`data-still`). When that is: `openModal`. */
 const early = dialog => performance.now() - dialog.armedAt < COMMIT_GUARD_MS;
 function lookOffWhileEarly(dialog) {
   const { arm } = dialog;

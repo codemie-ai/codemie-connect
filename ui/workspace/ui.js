@@ -145,7 +145,7 @@ export function onModalClose(fn) {
   closeHook = fn;
 }
 
-/** A guarded dialog ignores a submit this soon after it opened or changed step. */
+/** A guarded dialog ignores a submit this soon after it opened, changed step or was pressed too soon. */
 export const COMMIT_GUARD_MS = 400;
 
 /**
@@ -156,7 +156,9 @@ export const COMMIT_GUARD_MS = 400;
  * For a dialog that commits something hard to undo (a restart, a deletion): `initialFocus:
  * 'cancel'` focuses Cancel, so Enter never commits by default, and `guard` ignores a submit within
  * `COMMIT_GUARD_MS` of opening or of `dialog.arm()` (a step change) and a held-down Enter, so a
- * double click or a repeated key can't commit.
+ * double click or a repeated key can't commit. A press in that moment begins it again, and so does
+ * each further click of a double click however slow: whoever goes on pressing from before the dialog
+ * says no yes. Any dialog, guarded or not, is armed when one that lay over it closes.
  */
 export function openModal({ title, subtitle = '', body = '', submit = 'Save', cancel = 'Cancel', onSubmit, size = 'md', variant = 'primary', workspaceId, onClose, footerExtra = '', initialFocus = 'auto', guard = false }) {
   const restore = document.activeElement;
@@ -182,21 +184,35 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
   });
   dialog.addEventListener('close', () => {
     dialog.remove();
+    // The one under it comes back into sight, maybe with its button where this one's was.
+    [...document.querySelectorAll('.ws-modal[open]')].at(-1)?.arm?.();
     restore?.focus?.({ preventScroll: true });
     onClose?.();
     closeHook?.();
   }, { once: true });
   const form = dialog.querySelector('form');
+  const early = () => performance.now() - dialog.armedAt < COMMIT_GUARD_MS;
+  dialog.armedAt = -Infinity;
   dialog.arm = () => { dialog.armedAt = performance.now(); };
-  dialog.arm();
-  if (guard) {
-    dialog.addEventListener('keydown', ev => {
-      if (ev.key === 'Enter' && ev.repeat) ev.preventDefault();
-    }, true);
-  }
+  if (guard) dialog.arm();
+  // A press that began too soon is so until it ends: a click comes with the button's way up.
+  let tooSoon = false;
+  const press = ev => {
+    tooSoon = early() || (guard && ev.detail > 1);
+    if (tooSoon) dialog.arm();
+  };
+  const release = () => { if (tooSoon) dialog.arm(); };
+  const isPress = ev => ev.key === 'Enter' || ev.key === ' ';
+  dialog.addEventListener('mousedown', press, true);
+  dialog.addEventListener('mouseup', release, true);
+  dialog.addEventListener('keydown', ev => {
+    if (guard && ev.key === 'Enter' && ev.repeat) ev.preventDefault();
+    if (isPress(ev)) press(ev);
+  }, true);
+  dialog.addEventListener('keyup', ev => { if (isPress(ev)) release(); }, true);
   form.onsubmit = async ev => {
     ev.preventDefault();
-    if (guard && performance.now() - dialog.armedAt < COMMIT_GUARD_MS) return;
+    if (early()) return;
     if (!onSubmit) return dialog.close();
     const invalid = [...form.elements].find(el => el.willValidate && !el.checkValidity());
     const error = dialog.querySelector('.ws-modal-error');
