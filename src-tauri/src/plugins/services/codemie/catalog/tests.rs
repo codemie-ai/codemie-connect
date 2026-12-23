@@ -672,6 +672,33 @@ async fn models_sources_and_projects_have_only_their_fields() {
     assert_eq!(refused(&env, "projects.search", json!({})).await, "bad");
 }
 
+/// A server without user management has no list of projects, but the user's own.
+#[tokio::test]
+async fn projects_are_found_without_user_management() {
+    let server = Server::codemie_with(|r| match r.path() {
+        "/v1/projects" => Answer::error(400, "It isn't managed here"),
+        _ => Answer::error(404, "Not found"),
+    })
+    .await;
+    let env = signed_in(&server, "mira");
+    let harbor = json!({"name": "harbor", "title": "Harbor"});
+    let house = json!({"name": "lighthouse", "title": null});
+    for (search, want) in [
+        ("", json!([harbor, house])),
+        ("HARB", json!([harbor])),
+        (" house ", json!([house])),
+        ("pier", json!([])),
+    ] {
+        let got = call(&env, "projects.search", json!({"search": search})).await;
+        assert_eq!(got.unwrap(), want, "{search}");
+    }
+    // Any other failure stays one.
+    let server = Server::codemie_with(|_| Answer::error(500, "no")).await;
+    let env = signed_in(&server, "mira");
+    let args = json!({"search": "h"});
+    assert_eq!(refused(&env, "projects.search", args).await, "server");
+}
+
 #[test]
 fn dates_without_a_zone_are_utc() {
     for (said, want) in [

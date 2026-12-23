@@ -18,14 +18,14 @@ fn one(id: usize) -> Value {
     json!({
         "id": format!("c-{id}"), "name": "Release notes", "folder": "Plans", "pinned": true,
         "date": "2026-12-20T09:00:00", "update_date": "2026-12-20T09:04:00", "user_id": MARK,
-        "assistant_ids": ["a-1", "a-2"], "initial_assistant_id": "a-2",
-        "assistant_names": ["Release Writer", "Courier"], "is_workflow": false, "import_source": MARK,
+        "assistant_ids": ["a-1"], "initial_assistant_id": "a-2",
+        "assistant_names": ["Release Writer"], "is_workflow": false, "import_source": MARK,
     })
 }
 
 #[tokio::test]
-async fn a_list_has_fifty_chats_and_no_workflows() {
-    let mut all: Vec<Value> = (0..50).map(one).collect();
+async fn a_list_has_many_chats_and_no_workflows() {
+    let mut all: Vec<Value> = (0..200).map(one).collect();
     all[1]["is_workflow"] = json!(true);
     all[2] = json!({"id": "c-2", "assistant_ids": []});
     all[3]["id"] = json!("../c");
@@ -34,7 +34,7 @@ async fn a_list_has_fifty_chats_and_no_workflows() {
     // A full page says that there can be more, whatever of it is shown.
     assert_eq!(
         (got["more"].clone(), items(&got["items"]).count()),
-        (json!(true), 48)
+        (json!(true), 198)
     );
     assert!(!got.to_string().contains(MARK));
     let first = json!({"id": "c-0", "name": "Release notes", "folder": "Plans", "pinned": true,
@@ -45,13 +45,50 @@ async fn a_list_has_fifty_chats_and_no_workflows() {
     let asked = server.seen().pop().unwrap();
     assert_eq!(
         (asked.asked("page"), asked.asked("per_page")),
-        (Some("2".into()), Some("50".into()))
+        (Some("2".into()), Some("200".into()))
     );
     let (env, _server) = listed(json!([one(1)])).await;
     assert_eq!(
         call(&env, "chat.list", json!({})).await.unwrap()["more"],
         false
     );
+}
+
+/// The server has the names in the order of the alphabet, and without assistants that are gone.
+#[tokio::test]
+async fn a_list_never_shows_another_assistants_name() {
+    let of = |id: usize, ids: Value, names: Value| {
+        let mut chat = one(id);
+        (chat["assistant_ids"], chat["assistant_names"]) = (ids, names);
+        chat
+    };
+    let all = json!([
+        of(
+            0,
+            json!(["a-1", "a-2"]),
+            json!(["Courier", "Release Writer"])
+        ),
+        // One of them is gone, and nobody knows which.
+        of(1, json!(["a-3", "a-2"]), json!(["Courier"])),
+        of(2, json!(["a-3"]), json!([])),
+        // Here it is certain, and there with it.
+        of(3, json!(["a-1"]), json!(["Release Writer"])),
+        of(4, json!(["a-2"]), json!(["Courier", "Harbor Guide"])),
+    ]);
+    let (env, _server) = listed(all).await;
+    let got = call(&env, "chat.list", json!({})).await.unwrap();
+    let shown: Vec<_> = items(&got["items"])
+        .map(|c| c["assistant"].clone())
+        .collect();
+    let is = |id: &str, name: Value| json!({"id": id, "name": name});
+    let want = [
+        is("a-1", json!("Release Writer")),
+        is("a-3", json!(null)),
+        is("a-3", json!(null)),
+        is("a-1", json!("Release Writer")),
+        is("a-2", json!(null)),
+    ];
+    assert_eq!(shown, want);
 }
 
 #[tokio::test]

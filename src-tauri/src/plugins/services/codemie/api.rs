@@ -263,7 +263,25 @@ async fn judged(response: Response) -> Result<Response, Fail> {
     let said = said(&body);
     let code = refusal(status.as_u16(), html, said.as_deref());
     log::info!("[codemie] the server answered {status}: {code}");
-    Err(Fail::of(code))
+    let known = said.and_then(|said| about(code, &said));
+    Err(known.map_or_else(|| Fail::of(code), |words| Fail::new(code, words)))
+}
+
+/// What a refusal is about, where that can be told: the code alone says less.
+fn about(code: &str, said: &str) -> Option<&'static str> {
+    let is = |words: &str| said.contains(words);
+    Some(match code {
+        "bad" if is("blocked by guardrails") => {
+            "The safety rules of your CodeMie server blocked this message. Change it and send it again"
+        }
+        "bad" | "permission" if is("file attachment") || is("file uploads") => {
+            "This assistant doesn't take files. Send the message without them"
+        }
+        "bad" if is("changing models") => {
+            "This assistant answers with its own model only. Send the message without another one"
+        }
+        _ => return None,
+    })
 }
 
 /// Whether a 401 is about an integration (an MCP server, a tracker) and not about the user's

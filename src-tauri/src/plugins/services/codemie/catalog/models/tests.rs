@@ -114,12 +114,14 @@ async fn with_projects() -> Server {
         {"base_name": "large", "deployment_name": "large-1", "default": true},
         {"base_name": "small", "react_agent": true}, {"base_name": "other"},
         {"base_name": "old", "react_agent": true, "status": "deprecated"},
+        {"base_name": "off", "react_agent": true, "status": "disabled"},
     ]);
     let of_pier = json!([{"base_name": "large"}, {"base_name": "small", "default": true}]);
     // Its own default is one that nobody can pick any more, so another one is marked.
     let of_quay = json!([
         {"base_name": "large", "default": true, "status": "enabled"},
         {"base_name": "old", "react_agent": true, "status": "deprecated"},
+        {"base_name": "off", "react_agent": true, "status": "disabled"},
     ]);
     let of_cove = json!([{"base_name": "other", "default": true}]);
     let fresh = json!([{"base_name": "large", "default": true}, {"base_name": "small"}]);
@@ -168,7 +170,8 @@ async fn one_without_a_model_brings_the_default_of_its_project() {
         shared["is_global"] = json!(true);
         assert_eq!(found("pier", shared).await.unwrap(), [], "{none}");
     }
-    // A default nobody can pick any more runs all the same, and no list marks it.
+    // A default nobody can pick any more runs all the same, and no list marks it. One that is turned
+    // off doesn't: the server takes another one.
     let old = [Some("old".to_string())];
     assert_eq!(found("quay", json!({})).await.unwrap(), old);
     let known = json!({"effective_llm_model": "large"});

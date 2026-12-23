@@ -30,7 +30,7 @@ mod tools;
 /// As the server's addresses name them.
 pub(super) const CHATS: &str = "conversations";
 /// Chats on a page of the list.
-const PAGE: usize = 50;
+const PAGE: usize = 200;
 /// The shortest search the server takes, and the longest, in characters.
 const SEARCH: (usize, usize) = (3, 100);
 /// The longest history that is read, in bytes, and how long that may take.
@@ -200,6 +200,18 @@ async fn list(c: &Codemie, ask: List) -> Result<Value, Fail> {
     };
     let found = c.json(call).await?;
     let all = found.as_array().ok_or_else(|| Fail::of("server"))?;
+    // The server has the names in the order of the alphabet, and none of an assistant that is gone:
+    // only one name beside one id is surely its own.
+    let certain = |v: &Value| match (
+        v["assistant_ids"].as_array(),
+        v["assistant_names"].as_array(),
+    ) {
+        (Some(ids), Some(names)) if ids.len() == 1 && names.len() == 1 => {
+            Some((ids[0].as_str()?.to_string(), text(&names[0])?))
+        }
+        _ => None,
+    };
+    let names: HashMap<_, _> = all.iter().filter_map(certain).collect();
     let chats = all.iter().filter(|v| v["is_workflow"] != json!(true));
     let chats = chats.filter_map(|v| {
         let assistant = v["assistant_ids"][0]
@@ -212,7 +224,7 @@ async fn list(c: &Codemie, ask: List) -> Result<Value, Fail> {
             "folder": text(&v["folder"]),
             "pinned": v["pinned"] == json!(true),
             "updated": date(&v["update_date"]).or_else(|| date(&v["date"])),
-            "assistant": assistant.map(|id| json!({"id": id, "name": text(&v["assistant_names"][0])})),
+            "assistant": assistant.map(|id| json!({"id": id, "name": names.get(id)})),
         }))
     });
     Ok(json!({"items": chats.collect::<Vec<_>>(), "more": all.len() >= PAGE}))

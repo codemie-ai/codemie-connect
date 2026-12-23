@@ -549,15 +549,31 @@ pub(super) struct Search {
 
 /// `projects.search`.
 pub(super) async fn projects(c: &Codemie, ask: Search) -> Result<Value, Fail> {
+    let search = typed(Some(ask.search))?;
     let mut query = vec![("page", "0".to_string()), ("per_page", FOUND.to_string())];
-    if let Some(search) = typed(Some(ask.search))? {
-        query.push(("search", search));
-    }
+    query.extend(search.clone().map(|search| ("search", search)));
     let call = Call {
         query,
         ..Call::new(Method::GET, &["v1", "projects"])
     };
-    let mut found = each(&c.json(call).await?["data"], |p| {
+    let list = match c.json(call).await {
+        // It has no such list when it doesn't manage its users, only each user's own projects.
+        Err(f) if f.code == "bad" => {
+            let mut user = c.json(Call::new(Method::GET, &["v1", "user"])).await?;
+            let mut own = user["projects"].take();
+            let search = search.unwrap_or_default().to_lowercase();
+            let has = |name: &Value| {
+                let name = name.as_str().unwrap_or_default();
+                name.to_lowercase().contains(&search)
+            };
+            if let Some(own) = own.as_array_mut() {
+                own.retain(|p| has(&p["name"]) || has(&p["display_name"]));
+            }
+            own
+        }
+        found => found?["data"].take(),
+    };
+    let mut found = each(&list, |p| {
         Some(json!({"name": text(&p["name"])?, "title": text(&p["display_name"])}))
     })?;
     found.truncate(FOUND);

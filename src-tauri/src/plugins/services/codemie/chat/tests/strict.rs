@@ -288,3 +288,25 @@ async fn a_chat_whose_first_message_was_refused_goes_again() {
         assert_eq!(is_there, stays, "{status} {stored}");
     }
 }
+
+#[tokio::test]
+async fn a_refused_message_says_why() {
+    for (status, said, code, word) in [
+        (422, "Blocked by guardrails", "bad", "safety"),
+        (403, "File attachment is off here", "permission", "files"),
+        (400, "No file uploads for this one", "bad", "files"),
+        (400, "No changing models for this one", "bad", "model"),
+        // Anything else as ever.
+        (422, "Something", "bad", "read this request"),
+        (403, "Something", "permission", "allowed"),
+        // It is the server's word for something else.
+        (500, "Blocked by guardrails", "server", "problem"),
+    ] {
+        let w = World::new().await;
+        w.next((Answer::error(status, said), Value::Null));
+        let e = w.ask("chat.send", text()).await.unwrap_err();
+        assert_eq!(e.code, code, "{said}");
+        assert!(e.message.contains(word), "{said}: {}", e.message);
+        assert!(!e.message.contains(said));
+    }
+}

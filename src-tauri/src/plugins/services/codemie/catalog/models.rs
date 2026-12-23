@@ -53,7 +53,9 @@ impl List {
             of || m["default"] == json!(true)
         };
         list.defaults = items(v).filter(is_default).filter_map(named).collect();
-        let retired = items(v).filter(|m| !m["status"].is_null() && m["status"] != "enabled");
+        // One that is turned off isn't among them: the server takes another one instead.
+        let known = [json!(null), json!("enabled"), json!("disabled")];
+        let retired = items(v).filter(|m| !known.contains(&m["status"]));
         list.retired = retired.filter_map(named).collect();
         if list.defaults.is_empty() {
             let first = items(v).find(|m| m["enabled"] != json!(false));
