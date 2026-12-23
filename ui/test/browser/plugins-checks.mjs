@@ -886,7 +886,7 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
     assert(await field.inputValue() === url, `after the plugin was stopped the field has “${await field.inputValue()}”`);
     await page.keyboard.press('Escape');
     await page.waitForSelector(dialog, { state: 'detached', timeout: 2000 });
-    await page.locator('.ws-plugin-missing', { hasText: 'kept taking the keyboard' }).waitFor({ timeout: 3000 });
+    await page.locator('.ws-plugin-missing', { hasText: 'Its plugin isn’t running: Connect stopped it, because it kept taking the keyboard from a dialog.' }).waitFor({ timeout: 3000 });
     await shot(page, `plugins-${theme}-stopped-for-the-keyboard`);
   });
   await context?.close().catch(() => {});

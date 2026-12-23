@@ -136,7 +136,9 @@ function wired({ invoke, confirmSkill, codemieDialogs } = {}) {
     querySelector: () => null,
   });
   const win = Object.assign(new EventTarget(), {
-    setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame: fn => setTimeout(fn, 0),
+    setTimeout, clearTimeout, clearInterval, requestAnimationFrame: fn => setTimeout(fn, 0),
+    // A test that fails under an open dialog leaves this running: node ends all the same.
+    setInterval: (fn, ms) => setInterval(fn, ms).unref(),
     focus() { doc.activeElement = null; focused.push('window'); },
   });
   // Told by the test, so three seconds pass at once.
@@ -170,13 +172,24 @@ function wired({ invoke, confirmSkill, codemieDialogs } = {}) {
   return { host, calls, fw, frames, events, clock, doc, win, focused, get shim() { return shim; } };
 }
 
-/** A dialog of Connect's over `w`'s window with two fields; the first has the keyboard. */
+/** A dialog of Connect's over `w`'s window with two fields; the first has the keyboard. `redraw`
+ *  puts others in their place; one that is gone, or `off`, can't have the keyboard. */
 function dialogOver(w) {
-  const field = name => ({ focus() { w.doc.activeElement = this; w.focused.push(name); w.doc.dispatchEvent(Object.defineProperty(new Event('focusin'), 'target', { value: this })); } });
-  const fields = [field('first'), field('second')];
+  const fields = [];
+  const field = name => ({
+    off: false,
+    focus() {
+      if (this.off || !fields.includes(this)) return;
+      w.doc.activeElement = this;
+      w.focused.push(name);
+      w.doc.dispatchEvent(Object.defineProperty(new Event('focusin'), 'target', { value: this }));
+    },
+  });
+  const redraw = (...names) => { fields.splice(0, fields.length, ...names.map(field)); };
+  redraw('first', 'second');
   fields[0].focus();
   w.focused.length = 0;
-  return { fields, contains: el => fields.includes(el) };
+  return { fields, redraw, contains: el => fields.includes(el), querySelectorAll: () => [...fields] };
 }
 
 /** Frame `el` takes the keyboard, as a browser tells the window. */
@@ -537,7 +550,7 @@ test('a_frame_that_takes_the_keyboard_from_a_dialog_gives_it_back_and_is_stopped
   assert.equal(w.el.removed, true, 'then it is stopped');
   const status = w.host.status('hello');
   assert.match(status.error, /taking the keyboard/);
-  assert.deepEqual([status.loaded, status.ready, status.activities], [false, false, []]);
+  assert.deepEqual([status.loaded, status.ready, status.stopped, status.activities], [false, false, true, []]);
   assert.ok(w.doc.activeElement !== w.el);
   // It stays stopped while it is the same plugin, and starts when it is turned off and on.
   w.host.sync([HELLO_INSTALLED]);
@@ -545,6 +558,55 @@ test('a_frame_that_takes_the_keyboard_from_a_dialog_gives_it_back_and_is_stopped
   w.host.sync([]);
   w.host.sync([HELLO_INSTALLED]);
   assert.equal(w.frames.length, 2);
+  assert.equal(w.host.status('hello').stopped, false);
+  w.host.cover(null);
+});
+
+test('a_dialog_whose_field_was_redrawn_gets_the_keyboard_back_all_the_same', async () => {
+  const w = await helloLoaded();
+  const dialog = dialogOver(w);
+  w.host.cover(dialog);
+  dialog.redraw('panel', 'other');
+  dialog.fields[0].off = true;
+  grab(w, w.el);
+  await settle();
+  assert.deepEqual(w.focused, ['window', 'other'], 'the first that can have it');
+  // It opened while a frame had the keyboard, and never had it itself.
+  w.host.cover(null);
+  const next = dialogOver(w);
+  w.doc.activeElement = w.el;
+  w.host.cover(next);
+  w.focused.length = 0;
+  grab(w, w.el);
+  await settle();
+  assert.deepEqual(w.focused, ['window', 'first']);
+  w.host.cover(null);
+});
+
+test('a_frame_is_stopped_for_what_it_takes_not_for_how_long_it_cannot_be_given_back', async () => {
+  const w = await helloLoaded();
+  // The window looks often here, so a second and a half pass at once.
+  w.win.setInterval = fn => setInterval(fn, 5).unref();
+  w.win.focus = () => {};
+  const dialog = dialogOver(w);
+  w.host.cover(dialog);
+  dialog.fields.forEach(f => { f.off = true; });
+  grab(w, w.el);
+  await settle(100);
+  assert.ok(w.doc.activeElement === w.el, 'nothing in the dialog could have it');
+  assert.equal(w.host.status('hello').stopped, false, 'it took the keyboard once');
+  // As soon as the dialog can have it, it has it; from then on each time counts again.
+  dialog.fields[1].off = false;
+  await settle(30);
+  assert.ok(w.doc.activeElement === dialog.fields[1]);
+  for (let i = 0; i < 4; i++) {
+    grab(w, w.el);
+    await settle(10);
+  }
+  assert.equal(w.host.status('hello').stopped, false, 'five times');
+  grab(w, w.el);
+  await settle(10);
+  assert.equal(w.host.status('hello').stopped, true);
   w.host.cover(null);
 });
 

@@ -36,6 +36,8 @@ const MAX_ERRORS = 20;
 const MAX_GRABS = 5;
 /** How often the window looks who has the keyboard while a dialog is open, besides its `blur`. */
 const WATCH_MS = 250;
+/** What in a dialog may have the keyboard: the setup sheet's panel, a dialog's close button first. */
+const FOCUSABLE = '[tabindex],a[href],button,input,select,textarea';
 const TOP_ROUTES = ['today', 'calendar', 'inbox', 'automations'];
 
 /**
@@ -102,7 +104,7 @@ export function createPluginHost({
   confirmSkill = async () => false, codemieDialogs = { open: async () => null }, onSlots = () => {}, onCall = () => {},
 }) {
   const codemie = createCodemieBridge({ send: (op, data) => invoke('plugins_request', { op, data }), dialogs: codemieDialogs, now });
-  /** plugin id → {id, name, version, client, key, el, port, contrib, calls, nextId, height, error, errors, ready, shown, paletteAt, sheet, sheetAsked, grabs} */
+  /** plugin id → {id, name, version, client, key, el, port, contrib, calls, nextId, height, error, errors, ready, shown, paletteAt, sheet, sheetAsked, grabs, stopped} */
   const frames = new Map();
   let target = null;
   let layer = null;
@@ -114,6 +116,8 @@ export function createPluginHost({
   let dialog = null;
   let field = null;
   let watch = 0;
+  /** The dialog had the keyboard since a frame last took it. */
+  let had = true;
 
   function mount(container) {
     layer = doc.createElement('div');
@@ -146,7 +150,7 @@ export function createPluginHost({
     const rec = {
       id: p.id, name: String(p.name || p.id), version: String(p.version || ''), client: String(p.client), key: keyOf(p),
       el: null, port: null, contrib: EMPTY, calls: new Map(), nextId: 1, height: 0, error: '', errors: [], ready: false, shown: false,
-      paletteAt: 0, generation: 0, slots: null, sheet: false, sheetAsked: false, grabs: 0,
+      paletteAt: 0, generation: 0, slots: null, sheet: false, sheetAsked: false, grabs: 0, stopped: false,
       storage: Promise.resolve(invoke('plugins_request', { op: 'client_storage', data: { id: p.id } }))
         .then(r => (r && r.items && typeof r.items === 'object' ? r.items : {}), () => ({})),
       // Its own phrases that name Echo, which its frame says in Connect's words.
@@ -242,6 +246,7 @@ export function createPluginHost({
     dialog = next || null;
     if (dialog !== was) field = dialog?.contains(doc.activeElement) ? doc.activeElement : null;
     if (!dialog === !was) return;
+    had = true;
     for (const rec of frames.values()) {
       rec.grabs = 0;
       send(rec, { kind: 'event', type: 'cover', on: !!dialog });
@@ -254,7 +259,9 @@ export function createPluginHost({
   }
 
   function keptBy(event) {
-    if (dialog?.contains(event.target)) field = event.target;
+    if (!dialog?.contains(event.target)) return;
+    field = event.target;
+    had = true;
   }
 
   /** Not in the event itself: the browser would go on and give the frame the keyboard after it. */
@@ -262,15 +269,22 @@ export function createPluginHost({
     win.setTimeout(keep);
   }
 
-  /** The keyboard goes back into the dialog, to the field it was in. A key pressed since the frame
-   *  took it went to the frame, so one that goes on taking it is stopped. */
+  /** The keyboard goes back into the dialog: to the field it was in or, when that is gone or off, to
+   *  the first that can have it. A key pressed since the frame took it went to the frame, so one that
+   *  goes on taking it is stopped; what can't be given back yet was still taken only once. */
   function keep() {
     const rec = dialog && [...frames.values()].find(r => r.el && r.el === doc.activeElement);
     if (!rec) return;
     // With another app in front this could bring the window there.
     if (doc.hasFocus()) win.focus();
-    field?.focus({ preventScroll: true });
-    if (++rec.grabs > MAX_GRABS) stop(rec);
+    const taken = had;
+    had = false;
+    for (const el of [field, ...dialog.querySelectorAll(FOCUSABLE)]) {
+      el?.focus({ preventScroll: true });
+      had = dialog.contains(doc.activeElement);
+      if (had) break;
+    }
+    if (taken && ++rec.grabs > MAX_GRABS) stop(rec);
   }
 
   /** Takes a frame away for what it did, until its plugin is turned off and on or updated. */
@@ -280,7 +294,7 @@ export function createPluginHost({
     codemie.end(rec);
     rec.el.remove();
     Object.assign(rec, {
-      el: null, contrib: EMPTY, ready: false, slots: null, sheet: false, sheetAsked: false,
+      el: null, contrib: EMPTY, ready: false, slots: null, sheet: false, sheetAsked: false, stopped: true,
       error: 'Connect stopped it, because it kept taking the keyboard from a dialog. Turn the plugin off and on to start it again.',
     });
     onChange();
@@ -607,12 +621,12 @@ export function createPluginHost({
     sections: () => list('sections'),
     /** Their scope profile slots (`thread.profile`): [{plugin, pluginName, id, label}]. */
     threadProfiles: () => list('threadProfiles'),
-    /** What one plugin's frame has: {loaded, ready, error (the last), errors (each page error it
-     *  reported), height, card, sections, palette, widgets, activities}. */
+    /** What one plugin's frame has: {loaded, ready, stopped (by Connect), error (the last), errors
+     *  (each page error it reported), height, card, sections, palette, widgets, activities}. */
     status(id) {
       const rec = frames.get(id);
       if (!rec) return null;
-      return { loaded: !!rec.el, ready: rec.ready, error: rec.error, errors: [...rec.errors], height: rec.height, ...rec.contrib };
+      return { loaded: !!rec.el, ready: rec.ready, stopped: rec.stopped, error: rec.error, errors: [...rec.errors], height: rec.height, ...rec.contrib };
     },
     shown: () => target,
   };

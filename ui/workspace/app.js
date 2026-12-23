@@ -972,7 +972,7 @@ function pluginPageHtml() {
   const status = pluginHost?.status(p.id);
   const page = (pluginHost?.activities() || []).find(a => a.plugin === p.id && a.id === p.activity);
   if (page || (status && status.loaded && !status.ready && !status.error)) return `<div class="ws-plugin-page" data-plugin-slot="${e(p.id)}"></div>`;
-  const why = !status ? 'Its plugin is off or not installed.' : status.error ? `Its plugin didn’t start: ${status.error}` : 'Its plugin doesn’t have this page any more.';
+  const why = !status ? 'Its plugin is off or not installed.' : status.error ? `Its plugin ${status.stopped ? 'isn’t running' : 'didn’t start'}: ${status.error}` : 'Its plugin doesn’t have this page any more.';
   return `<div class="ws-plugin-missing"><div class="ws-empty"><span class="ws-empty-icon">${icon('puzzle')}</span><strong>This page isn’t available</strong><p>${e(why)}</p><div class="ws-actions">${button('Settings → Plugins', { action: 'settings-tab', variant: 'primary', attrs: { 'data-tab': 'plugins' } })}</div></div></div>`;
 }
 
