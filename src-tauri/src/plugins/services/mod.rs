@@ -517,7 +517,7 @@ impl HostServices for Services {
                 n if n.starts_with("m365.") => m365::call(&me, &p, n, &args).await,
                 "codemie.call" => {
                     let op = text(&args, 0, "a CodeMie call's name")?;
-                    codemie::host_half(&me, &p, op, at(&args, 1).clone())
+                    codemie::host_half::call(&me, &p, op, at(&args, 1).clone())
                         .await
                         .map_err(HostError::from)
                 }
