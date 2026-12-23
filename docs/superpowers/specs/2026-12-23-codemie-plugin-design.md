@@ -113,7 +113,7 @@ The grant in a manifest, each part optional but at least one `true`: `"uses": {"
 | `chat.stop` | `{chat}` | `null` |
 | `chat.review` **S D** | `{chat}` | `{stream}`. The dialog lists every waiting call with the arguments from CodeMie; the user picks what may run, once or for the whole chat |
 | `chat.deny` **S** | `{chat}` | `{stream}`, all waiting calls refused. The assistant goes on after a no, so it is **D** where the calls that follow can't be held back |
-| `chat.policy` **S** | `{chat, assistant, policy}` | `{policy, running}`, for that assistant in that chat; one that asks more than the chat itself does is kept on the server for every assistant that answers there, also when this assistant asks that much by itself. Asking less than now is **D**. `running`: an answer under way goes on with the old one |
+| `chat.policy` **S** | `{chat, assistant, policy}` | `{policy, running}`, for that assistant in that chat; one that asks more than the chat itself does is kept on the server for every assistant that answers there, also when this assistant asks that much by itself. One exception: `smart` isn't kept in a chat that has no policy of its own, since CodeMie takes the chat's in place of the assistant's, and an assistant whose author wants `ask` would then ask less there; in Connect it applies all the same. Asking less than now is **D**. `running`: an answer under way goes on with the old one |
 | `chat.rename` · `chat.pin` · `chat.move` **S** | `{chat, name}` · `{chat, on}` · `{chat, folder: name\|''}` | `null` |
 | `chat.rate` **S** | `{chat, turn, answer, mark: 'up'\|'down'\|null, comment?}` | `null` |
 | `chat.clear` · `chat.remove` **S D** | `{chat}` | `null` |
