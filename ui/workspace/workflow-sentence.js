@@ -1,0 +1,214 @@
+// The setup screen of a workflow (story 2026-12-23-workflow-clarity): what it should do in the
+// user's own words, its settings beside it, a preview under it and one plain sentence in the
+// footer. A kind of workflow (`KINDS`) names the settings it shows; each (`SECTIONS`) says when it
+// applies and draws itself. Every setting edits the same `auto-*` inputs the step editor holds,
+// which stay in the form, hidden. Pure: no DOM, no store.
+import { escapeHtml as e } from './store.js';
+import { icon } from './icons.js';
+import { avatar, button, spinner, textArea, toggle } from './ui.js';
+import { resolveChannels } from './channel-picker.js';
+
+export const DESCRIPTION_MAX = 4000;
+const DEFAULT_HOURS = { days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00' };
+const DAY_NAMES = { 1: 'Mon', 2: 'Tue', 3: 'Wed', 4: 'Thu', 5: 'Fri', 6: 'Sat', 7: 'Sun' };
+
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+/** "a, b and c" (or with `or`). */
+const listed = (items, last = 'and') => (items.length > 1 ? `${items.slice(0, -1).join(', ')} ${last} ${items.at(-1)}` : items[0] || '');
+
+/** A saved workflow that follows Teams channels: a channel message trigger with a Track block. */
+export const isChannelTracking = a => a?.trigger?.kind === 'event' && a.trigger.event === 'channel_message' && !!a.track;
+
+/** The kinds of workflow that open on the setup screen, with the settings each shows, in order. */
+const KINDS = [{ is: isChannelTracking, sections: ['channels', 'team', 'time', 'alerts'] }];
+const kindOf = record => KINDS.find(k => k.is(record)) || null;
+
+// ---------------------------------------------------------------- the sentence
+
+const RULE_WORDS = { starts_with: t => `starting with “${t}”`, ends_with: t => `ending with “${t}”`, contains: t => `with “${t}” in the name`, is: t => `named “${t}”` };
+
+/** Whether the trigger names any channel at all; one that names none watches nothing here. */
+const namesChannels = t => (t?.channels || []).length > 0 || (t?.channelPatterns || []).length > 0;
+
+/** The trigger's channels in words, and whether there are none (`bad`). */
+export function channelsText(record, { catalog = [] } = {}) {
+  const t = record.trigger;
+  if (!namesChannels(t)) return { text: 'No channel chosen', bad: true };
+  const n = resolveChannels(t, catalog).length;
+  if (!n) return catalog.length ? { text: 'No channel matches', bad: true } : { text: 'Your channels are not listed yet', bad: true };
+  const [rule, ...more] = t.channelPatterns || [];
+  const words = rule && !more.length && !(t.channels || []).length ? ` ${RULE_WORDS[rule.match]?.(rule.text) || ''}` : '';
+  return { text: `${count(n, 'channel')}${words}`, bad: false };
+}
+
+/** Minutes of working time in words: "4 working hours", "3 h 30 min of working time". */
+function workingTime(mins) {
+  if (mins < 60) return `${mins} working minutes`;
+  return mins % 60 ? `${duration(mins)} of working time` : count(mins / 60, 'working hour');
+}
+/** "3 h 30 min", "45 min". */
+export function duration(mins) {
+  const [h, m] = [Math.floor(mins / 60), mins % 60];
+  return [h ? `${h} h` : '', m || !h ? `${m} min` : ''].filter(Boolean).join(' ');
+}
+
+function filterWords(record) {
+  const t = record.trigger;
+  const out = [];
+  if (t.senders?.length) out.push(`only from ${listed(t.senders, 'or')}`);
+  if (t.keywords?.length) out.push(`only when it mentions ${listed(t.keywords, 'or')}`);
+  if (t.patterns?.length) out.push(`only when ${count(t.patterns.length, 'pattern filter')} ${t.patterns.length === 1 ? 'passes' : 'pass'}`);
+  if (record.meaning) out.push(`only when it is about “${record.meaning.description}”`);
+  if (t.mentionOrName) out.push('only when it mentions you');
+  if (t.unansweredMins != null) out.push(`only after ${count(t.unansweredMins, 'minute')} without your answer`);
+  return out;
+}
+
+/** What it does with Claude beside tracking, and whether any of it may reach a client. */
+function claudeWords(record) {
+  const d = record.deliver || {};
+  const out = [];
+  let sends = false;
+  const outcomes = (record.outcomes || []).length;
+  if (outcomes) {
+    out.push(`picks one of ${count(outcomes, 'outcome')} and prepares its reply`);
+    sends = true;
+  }
+  if (d.report) out.push('publishes a report');
+  if (d.createTasks) out.push('adds tasks');
+  if (d.today) out.push('puts a card on Today');
+  if (d.notify) out.push('sends you a notification');
+  if (d.stageVaultNote) out.push('puts a note in the Knowledge vault');
+  const mode = d.writeReplyMode;
+  if (d.postTarget || mode === 'ask_approval' || mode === 'auto_confident') {
+    const what = d.postTarget ? 'post' : 'reply';
+    out.push(mode === 'auto_confident' ? `sends a ${what} on its own when it is sure` : `prepares a ${what} that is sent once you approve it`);
+    sends = true;
+  } else if (d.draftReply || mode === 'draft_only') out.push('drafts a reply for you');
+  const runs = out.length > 0 || !!String(record.prompt || '').trim();
+  return { runs, out, sends };
+}
+
+/**
+ * What the workflow will do, as plain sentences: `[{text, bad?}]`. Everything it would do beside
+ * tracking is named, asked for or not, and what is missing is `bad`. `ctx.catalog` holds the
+ * Teams channels Connect has listed.
+ */
+export function sentenceParts(record, ctx = {}) {
+  const track = record.track || {};
+  const channels = channelsText(record, ctx);
+  const team = (track.ourSide || []).length;
+  const who = team ? `that neither you nor your team of ${team} has answered` : 'that you haven’t answered';
+  const parts = [channels.bad
+    ? { text: `Watches no channel yet: ${channels.text[0].toLowerCase()}${channels.text.slice(1)}.`, bad: true }
+    : { text: `Watches ${channels.text} and shows you conversations ${who}${filterWords(record).map(w => `, ${w}`).join('')}.` }];
+  const limit = track.limitMins;
+  parts.push({ text: limit ? `One is late after ${workingTime(limit)}.` : 'Nothing counts as late.' });
+  if (limit) {
+    // Native sends "30 min left" only when the limit is longer than that.
+    parts.push({ text: track.alertsOff ? 'You get no notifications.' : limit > 30 ? 'You get “30 min left” and “Overdue” notifications.' : 'You get an “Overdue” notification.' });
+  }
+  if (track.critical) parts.push({ text: 'Its conversations are marked critical in the Inbox.' });
+  const claude = claudeWords(record);
+  if (claude.runs) parts.push({ text: `Claude also runs for each new question${claude.out.length ? ` and ${listed(claude.out)}` : ''}.` });
+  if (!claude.sends) parts.push({ text: 'Nothing is sent to clients.' });
+  return parts;
+}
+
+// ---------------------------------------------------------------- the settings
+
+const LIMITS = [60, 120, 240, 480, 960];
+
+/** "Mon to Fri, 09:00 to 18:00"; days that don't follow each other are listed. */
+function hoursText(h) {
+  const days = [...h.days].sort((a, b) => a - b);
+  const run = days.length > 2 && days.at(-1) - days[0] === days.length - 1;
+  return `${run ? `${DAY_NAMES[days[0]]} to ${DAY_NAMES[days.at(-1)]}` : listed(days.map(d => DAY_NAMES[d]))}, ${h.start} to ${h.end}`;
+}
+
+/** The button that opens a setting's own editor under it, or closes it. */
+function opener(key, { text, bad, open }) {
+  return `<button type="button" class="ws-auto-setup-pick" id="auto-setup-${key}-open" data-action="automation-setup-open" data-part="${key}" aria-expanded="${open}"${bad ? ' data-bad="true"' : ''}><span data-setup-text="${key}">${e(text)}</span>${icon(open ? 'chevron-up' : 'chevron-down')}</button>`;
+}
+
+/** Each setting: its label, the records it applies to, and its body for `(record, ctx)`. */
+const SECTIONS = {
+  channels: {
+    label: 'Channels',
+    body(record, { editor, channelsHtml, ...ctx }) {
+      const open = editor?.open === 'channels';
+      return `${opener('channels', { ...channelsText(record, ctx), open })}
+        ${open ? `<div class="ws-auto-setup-editor">${channelsHtml}</div>` : '<small class="ws-field-hint">New channels that match a name rule join by themselves.</small>'}`;
+    },
+  },
+  team: {
+    label: 'My team',
+    body(record) {
+      const team = record.track.ourSide || [];
+      return `<div class="ws-auto-setup-chips">${team.map(p => `<span class="ws-auto-setup-chip">${avatar({ name: p.name, size: 20 })}<span>${e(p.name)}</span></span>`).join('')}</div>
+        <small class="ws-field-hint">A reply from anyone here, or from you, counts as an answer.</small>`;
+    },
+  },
+  time: {
+    label: 'Late after',
+    body(record, { hours }) {
+      const { limitMins: limit, workingHours } = record.track;
+      const option = (mins, text) => `<button type="button" id="auto-setup-limit-${mins || 'none'}" data-action="automation-setup-limit" data-mins="${mins}" aria-pressed="${String(limit ?? '') === String(mins)}">${text}</button>`;
+      const other = limit && !LIMITS.includes(limit) ? `${duration(limit)}, set in Advanced. ` : '';
+      return `<div class="ws-segmented ws-auto-kind" role="group" aria-label="Late after">${LIMITS.map(m => option(m, duration(m))).join('')}${option('', 'Never')}</div>
+        <small class="ws-field-hint">${e(other)}Working hours only: ${e(hoursText(workingHours || hours || DEFAULT_HOURS))}.</small>`;
+    },
+  },
+  alerts: {
+    label: 'Notifications',
+    applies: record => !!record.track.limitMins,
+    body: record => `<div class="ws-auto-switch">${toggle({ id: 'auto-setup-alerts-on', checked: !record.track.alertsOff, action: 'automation-setup-alerts', label: 'Tell me before one is late' })}
+        <small>A desktop notification 30 minutes before the limit and when it is overdue. Only for you.</small></div>`,
+  },
+};
+
+function sectionHtml(key, record, ctx) {
+  const s = SECTIONS[key];
+  if (s.applies && !s.applies(record)) return '';
+  return `<section class="ws-auto-setup-section" id="auto-setup-${key}" aria-labelledby="auto-setup-${key}-label"><h3 class="ws-field-label" id="auto-setup-${key}-label">${s.label}</h3>${s.body(record, ctx)}</section>`;
+}
+
+// ---------------------------------------------------------------- the frame
+
+/** What Build could not work out from the description, for the user to choose. */
+function openQuestions(editor) {
+  const hints = editor?.unresolved || [];
+  if (!hints.length) return '';
+  return `<ul class="ws-auto-setup-asks">${hints.map(u => `<li class="ws-auto-unresolved">${icon('info')}<span>${e(u.hint || 'One setting could not be worked out from your words. Choose it in Advanced.')}</span></li>`).join('')}</ul>`;
+}
+
+/**
+ * The setup screen for `draft` (its description) and `record` (what it saves). `ctx`: the channel
+ * context (`channelContext`), `hours` the workspace's working hours, `editor` the editor's state
+ * and `channelsHtml` the channel picker, drawn here while its setting is open.
+ */
+export function setupView(draft, record, ctx) {
+  const { editor } = ctx;
+  const busy = !!editor?.busy;
+  const kind = kindOf(record);
+  return `<div class="ws-auto-setup"><div class="ws-auto-setup-scroll"><div class="ws-auto-setup-grid">
+    <section class="ws-auto-setup-main">
+      <label class="ws-field-label" for="auto-describe">What should it do?</label>
+      ${textArea(draft.describe || '', { id: 'auto-describe', name: 'auto-describe', rows: 5, maxlength: DESCRIPTION_MAX, readonly: busy, placeholder: 'In your own words: which channels, who answers there, and when it is late. For example: watch every channel that ends with “support” and show me clients nobody has answered for 4 hours.' })}
+      <div class="ws-auto-describe-foot">
+        ${button('✦ Fill in the settings', { action: 'automation-build', variant: 'magic', size: 'sm', disabled: busy, attrs: { 'aria-busy': busy ? 'true' : undefined } })}
+        ${busy ? spinner('Filling in the settings') : ''}
+        <span class="ws-muted ws-hint">Sets them from your words for you to check.</span>
+      </div>
+      ${editor?.buildError ? `<p class="ws-field-error" role="alert">Couldn't fill in the settings: ${e(editor.buildError)}</p>` : ''}
+      ${openQuestions(editor)}
+    </section>
+    <aside class="ws-auto-setup-side" aria-label="Settings"><fieldset class="ws-auto-setup-fields"${busy ? ' disabled' : ''}>
+      ${kind.sections.map(key => sectionHtml(key, record, ctx)).join('')}
+      ${button('Advanced', { action: 'automation-view', iconName: 'sliders', size: 'sm', variant: 'ghost', title: 'Every step and option of this workflow', attrs: { 'data-view': 'steps', id: 'auto-setup-advanced' } })}
+    </fieldset></aside>
+  </div></div></div>`;
+}
+
+/** The footer's sentence. */
+export const sentenceHtml = (record, ctx) => `<p class="ws-auto-setup-sentence">${sentenceParts(record, ctx).map(p => (p.bad ? `<span data-bad="true">${e(p.text)}</span>` : e(p.text))).join(' ')}</p>`;

@@ -9,8 +9,9 @@ import {
   draftFromAutomation, editorDraft, toAutomation, outputText, newAutomationDraft, duplicateDraft,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
   conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, withStageMoved, withSectionAdded, withSectionMoved, automationList, triggerContext, PROMPT_MAX, channelRulePreviewAt,
-  automationEditorParts, tracksOnly, editorLayout, selectedStep, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts, unresolvedId,
+  automationEditorParts, tracksOnly, editorLayout, selectedStep, setupRecord, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts, unresolvedId,
 } from './view-automations.js';
+import { channelsText, isChannelTracking, sentenceHtml } from './workflow-sentence.js';
 import { draftProblems } from './automation-problems.js';
 import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
 import { records } from './selectors.js';
@@ -351,7 +352,7 @@ export function createAutomationsController({
   const editorCtx = (error = editorState.problems) => ({
     zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()), checks: offeredChecks, checkSets: checkSetsOf(snap()), editor: editorState,
     flows: automationList(snap()).map(r => ({ id: r.data.id, name: r.data.name, enabled: r.data.enabled !== false })),
-    channels: channelContext(snap(), editorChannels), knowledge: knowledgeContext(ui().pack.data),
+    channels: channelContext(snap(), editorChannels), hours: snap().settings.workingHours, knowledge: knowledgeContext(ui().pack.data),
   });
 
   /**
@@ -368,16 +369,26 @@ export function createAutomationsController({
     try { return !tracksOnly(toAutomation(draft)); } catch { return true; }
   }
 
-  /** The footer's problem count, Go to next problem and lines, and the "Fix <n> problems to save" note. */
-  function patchFooter(form) {
-    const { status, note } = editorFooterStatus(editorState.problems, { attempted: editorState.saveAttempted });
+  /** Whether the draft has the setup screen (`workflow-sentence.js`): it tracks Teams channels. */
+  const hasSetup = draft => isChannelTracking(setupRecord(draft));
+  const inSetup = () => editorState.view === 'sentence';
+
+  /** The footer's problem count, Go to next problem and lines, and the "Fix <n> problems to save" note.
+   *  On the setup screen it says what the workflow will do in place of the general hint. */
+  function patchFooter(form, draft = editorDraft(formDataOf(form))) {
+    const { status: problems, note } = editorFooterStatus(editorState.problems, { attempted: editorState.saveAttempted });
+    let status = problems;
+    if (inSetup()) {
+      const sentence = sentenceHtml(setupRecord(draft), channelContext(snap(), editorChannels));
+      status = `${editorState.problems.length ? problems : ''}${sentence}`;
+    }
     // Written only when they change, so a screen reader does not hear them again on every keystroke.
     const slot = form.querySelector('[data-footer-status]');
     if (slot && slot.innerHTML !== status) slot.innerHTML = status;
     const noteSlot = form.querySelector('[data-save-note]');
     if (noteSlot && noteSlot.innerHTML !== note) noteSlot.innerHTML = note;
     const run = form.querySelector('[data-save-run]');
-    if (run) run.hidden = !canRun(editorDraft(formDataOf(form)));
+    if (run) run.hidden = !canRun(draft);
   }
 
   /**
@@ -393,6 +404,7 @@ export function createAutomationsController({
     if (!body) return null;
     const head = form.querySelector('#automation-editor-name');
     const draft = { ...editorDraft(formDataOf(form)), ...change };
+    if (inSetup() && !hasSetup(draft)) editorState.view = 'steps';
     editorState.problems = problemsOf(draft);
     const focused = form.ownerDocument?.activeElement;
     const inside = !!focused && (!!body.contains?.(focused) || !!head?.contains?.(focused));
@@ -401,6 +413,8 @@ export function createAutomationsController({
     const es = editorState;
     const rail = body.querySelector?.('.ws-auto-rail');
     const pane = body.querySelector?.('.ws-auto-pane');
+    // The setup screen's own scrollers, by id, and the lists inside its settings.
+    const scrolled = [...(body.querySelectorAll?.('[data-keep-scroll]') || [])].map(el => [el.id, el.scrollTop]);
     if (rail) es.railTop = rail.scrollTop;
     if (!keepPane) es.paneTop = 0;
     else if (pane) es.paneTop = pane.scrollTop;
@@ -413,11 +427,15 @@ export function createAutomationsController({
     const parts = automationEditorParts(draft, editorCtx());
     body.innerHTML = parts.body;
     if (head) head.innerHTML = parts.name;
-    patchFooter(form);
+    patchFooter(form, draft);
     const railNow = body.querySelector?.('.ws-auto-rail');
     const paneNow = body.querySelector?.('.ws-auto-pane');
     if (railNow) railNow.scrollTop = es.railTop;
     if (paneNow) paneNow.scrollTop = es.paneTop;
+    for (const [id, top] of scrolled) {
+      const el = body.querySelector?.(`#${id}`);
+      if (el) el.scrollTop = top;
+    }
     const back = selector && (soleMatch(body, selector) || (head && soleMatch(head, selector)));
     if (back) {
       back.focus({ preventScroll: true });
@@ -449,6 +467,11 @@ export function createAutomationsController({
    */
   function goToProblem(form, p) {
     const es = editorState;
+    // The setup screen holds the name and the channels; any other field is in the steps.
+    if (inSetup() && p.step && p.step !== 'name') {
+      if (/^auto-channel/.test(p.at || '')) es.open = 'channels';
+      else es.view = 'steps';
+    }
     const moving = !!p.step && p.step !== 'name' && p.step !== es.selected;
     if (moving) es.selected = p.step;
     if (form) refreshEditor(form, {}, { keepPane: !moving });
@@ -482,6 +505,8 @@ export function createAutomationsController({
   function onEditorInput(form, target = null) {
     if (!form?.querySelector('#automation-editor')) return false;
     const es = editorState;
+    // While Build runs the steps are disabled, so the form does not hold them.
+    if (inSetup() && es.busy) return true;
     const touches = at => !!target && (target.id === at || target.name === at || !!form.querySelector(`#${at}`)?.contains?.(target));
     const edited = es.problems.filter(p => p.source === 'core' && p.at && touches(p.at));
     if (edited.length) es.core = es.core.filter(p => !edited.some(x => sameProblem(x, p)));
@@ -489,6 +514,7 @@ export function createAutomationsController({
     const draft = editorDraft(data);
     pruneUnresolved(form, data);
     es.problems = problemsOf(draft);
+    if (inSetup()) return patchSetup(form, draft);
     const parts = railParts(draft, editorCtx());
     // A change that shows or hides a step (a Read item unticked) renumbers the rail: redraw it.
     const rendered = form.querySelectorAll ? [...form.querySelectorAll('.ws-auto-rail [role=option][data-step]')].map(o => o.dataset.step).filter(k => k !== 'describe') : null;
@@ -503,6 +529,40 @@ export function createAutomationsController({
     patchFooter(form);
     patchFieldErrors(form);
     return true;
+  }
+
+  /** Typing on the setup screen: the channel count and the footer follow; nothing is redrawn. */
+  function patchSetup(form, draft) {
+    const { text, bad } = channelsText(setupRecord(draft), channelContext(snap(), editorChannels));
+    const shown = form.querySelector('[data-setup-text="channels"]');
+    if (shown && shown.textContent !== text) shown.textContent = text;
+    const pick = form.querySelector('#auto-setup-channels-open');
+    if (pick?.dataset) {
+      if (bad) pick.dataset.bad = 'true';
+      else delete pick.dataset.bad;
+    }
+    patchFooter(form, draft);
+    patchFieldErrors(form);
+    return true;
+  }
+
+  /** A change made with a control of the setup screen, which holds no field of its own. */
+  const changeTrack = (form, change) => {
+    const { track } = editorDraft(formDataOf(form));
+    return track && !editorState.busy ? refreshEditor(form, { track: { ...track, ...change } }) : null;
+  };
+
+  /**
+   * Shows the setup screen (`sentence`) or the steps over the same draft. A setting still missing
+   * on the setup screen opens with it.
+   */
+  function showView(form, view) {
+    const es = editorState;
+    es.view = view;
+    if (view === 'steps') es.selected = 'when';
+    const body = refreshEditor(form, {}, { keepPane: false });
+    form.querySelector(view === 'steps' ? '#auto-rail-when' : '#auto-setup-advanced')?.focus?.();
+    return body;
   }
 
   /**
@@ -620,11 +680,17 @@ export function createAutomationsController({
       es.teamsPeople = result.teamsPeople || [];
       es.suggestion = null;
       es.added = new Set();
+      // What Build made decides the screen: a workflow that tracks channels gets the setup screen.
+      const land = change => {
+        const next = { ...editorDraft(formDataOf(form)), ...change };
+        if (hasSetup(next)) Object.assign(es, { view: 'sentence', open: missingSetting(next) });
+        return refreshEditor(form, change);
+      };
       // Only the builder's subset comes from the result; the rest stays as the form has it, also
       // when `current` didn't convert and native started from a blank record.
       const { id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs, track } = current;
       const built = draftFromAutomation(result.automation);
-      if (!result.baseTemplate) return refreshEditor(form, { ...built, id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs, track, describe: current.describe });
+      if (!result.baseTemplate) return land({ ...built, id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs, track, describe: current.describe });
       // Over a base template native laid its Track (under the form's own), and a new flow takes
       // the template; a section still naming a template is linked as opening the template does.
       if (Array.isArray(built.briefing)) {
@@ -638,7 +704,7 @@ export function createAutomationsController({
         if (stale()) return undefined;
         if (!built.libraryChecks.some(c => c.set === saved.record.id)) built.libraryChecks = [...built.libraryChecks, { set: saved.record.id }];
       }
-      return refreshEditor(form, { ...built, id, enabled, profile, model, cap, templateId: templateId || built.templateId, category, catchUp, extraRefDirs, describe: current.describe });
+      return land({ ...built, id, enabled, profile, model, cap, templateId: templateId || built.templateId, category, catchUp, extraRefDirs, describe: current.describe });
     } catch (err) {
       if (stale()) return undefined;
       es.busy = null;
@@ -710,6 +776,12 @@ export function createAutomationsController({
     return refreshEditor(form, current);
   }
 
+  /** The setting to open first on the setup screen: the channels while they name none. */
+  const missingSetting = draft => {
+    const ctx = channelContext(snap(), editorChannels);
+    return ctx.catalog.length && channelsText(setupRecord(draft), ctx).bad ? 'channels' : '';
+  };
+
   /** The editor for a new or saved workflow (`draft` from `draftFromAutomation`). */
   async function openEditor(draft, { title, describe = false } = {}) {
     // Profiles and models for the AI choice; a failure leaves "Default" to choose.
@@ -724,6 +796,7 @@ export function createAutomationsController({
     editorChannels = { loading: false, error: null };
     const creating = !draft.id;
     // A blank workflow opens on Describe the flow; every other opens on its first step (AC1).
+    if (hasSetup(draft)) Object.assign(editorState, { view: 'sentence', open: missingSetting(draft) });
     editorState.selected = describe ? 'describe' : selectedStep(editorState, editorLayout(draft, { ai: state.ai, editor: editorState }));
     const parts = automationEditorParts(draft, editorCtx());
     const dialog = openPanel({
@@ -808,7 +881,9 @@ export function createAutomationsController({
     });
     const form = dialog.querySelector('form');
     if (form) editorState.snapshot = JSON.stringify(editorDraft(formDataOf(form)));
-    if (describe) form?.querySelector?.('#auto-describe')?.focus?.();
+    if (form && inSetup()) patchFooter(form);
+    // The cursor waits in the description where there is something to write.
+    if (describe || (inSetup() && creating)) form?.querySelector?.('#auto-describe')?.focus?.();
     return dialog;
   }
 
@@ -1535,6 +1610,17 @@ export function createAutomationsController({
         return form?.querySelector(`[data-action="automation-kind"][data-kind="${el.dataset.kind}"]`)?.focus();
       }
       case 'automation-form': return refreshEditor(el.closest('form'));
+      // The setup screen: Advanced and back, a setting's own editor, the time limit and the alerts.
+      case 'automation-view': return showView(el.closest('form'), el.dataset.view);
+      case 'automation-setup-open': {
+        const form = el.closest('form');
+        const { part } = el.dataset;
+        editorState.open = editorState.open === part ? '' : part;
+        refreshEditor(form);
+        return form.querySelector(`#auto-setup-${part}-open`)?.focus?.({ preventScroll: true });
+      }
+      case 'automation-setup-limit': return changeTrack(el.closest('form'), { limitMins: el.dataset.mins });
+      case 'automation-setup-alerts': return changeTrack(el.closest('form'), { alertsOff: !el.checked });
       // The panel's rail and Previous / Next under the form.
       // The rail's arrow keys focus the option before they pick it (`openPanel`): focus-visible.
       case 'automation-select-step': return selectStep(el.closest('form'), el.dataset.step, { keyboard: !!el.matches?.(':focus-visible') });

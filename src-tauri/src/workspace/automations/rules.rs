@@ -38,6 +38,9 @@ pub struct Automation {
     pub id: String,
     pub name: String,
     pub enabled: bool,
+    /// What it should do in the user's own words, as the setup screen shows it; nothing reads it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub trigger: Trigger,
     pub read: ReadSet,
     pub prompt: String,
@@ -86,6 +89,7 @@ pub struct Automation {
 pub struct Briefing {
     pub sections: Vec<Section>,
 }
+pub const DESCRIPTION_MAX: usize = 4_000;
 pub const BRIEFING_SECTIONS_MAX: usize = 10;
 pub const SECTION_TITLE_MAX: usize = 60;
 
@@ -656,6 +660,7 @@ impl Default for Automation {
             id: String::new(),
             name: String::new(),
             enabled: true,
+            description: String::new(),
             trigger: Trigger::default(),
             read: ReadSet::default(),
             prompt: String::new(),
@@ -1412,6 +1417,12 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
         return Err(invalid_at(
             "prompt",
             "Instructions can be up to 4,000 characters.",
+        ));
+    }
+    if a.description.chars().count() > DESCRIPTION_MAX || a.description.contains('\0') {
+        return Err(invalid_at(
+            "description",
+            "The description can be up to 4,000 characters.",
         ));
     }
     if let Some(cat) = &a.category {
@@ -2865,6 +2876,24 @@ mod tests {
             ..Automation::default()
         }
     }
+    #[test]
+    fn a_description_is_kept_and_left_out_when_empty() {
+        let mut a = event("e", EventKind::ChannelMessage, &[], &[]);
+        assert!(serde_json::to_value(&a)
+            .unwrap()
+            .get("description")
+            .is_none());
+        a.description = "Show me who waits.".into();
+        assert!(validate(&a).is_ok());
+        let back: Automation = serde_json::from_value(serde_json::to_value(&a).unwrap()).unwrap();
+        assert_eq!(back.description, a.description);
+        a.description = "x".repeat(DESCRIPTION_MAX + 1);
+        assert_eq!(
+            validate(&a).unwrap_err().field.as_deref(),
+            Some("description")
+        );
+    }
+
     fn event(id: &str, kind: EventKind, senders: &[&str], keywords: &[&str]) -> Automation {
         Automation {
             id: id.into(),

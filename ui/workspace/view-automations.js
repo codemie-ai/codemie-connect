@@ -20,6 +20,7 @@ import {
   matchRule, myNames, pendingApprovals, pendingApprovalsCount, pendingTwinDrafts, reportRuns, sameTarget, twinInUse,
   interruptedApprovals, interruptedNote, coverageLabel, approvalOutcome,
 } from './twin-model.js';
+import { isChannelTracking, setupView } from './workflow-sentence.js';
 import { readCutsBlock, renderReportsTab, renderThreadInspector } from './view-reports.js';
 import {
   PATTERN_MATCHES, RULE_CHANNELS_MAX, channelChoices, channelEntryText, channelTeams, channelsRefused, exactPicks, isTeamEntry, overCapChannels, patternMatches, plainNameChannel, titledChannels,
@@ -1492,8 +1493,8 @@ export function draftFromAutomation(a = {}) {
     track: a.track ? trackDraft(a.track) : null,
     // The Briefing step's sections, `{id, title, source: 'flow:<id>' | 'read:<name>'}`; null without one.
     briefing: Array.isArray(a.briefing?.sections) ? a.briefing.sections.map(sectionDraft) : null,
-    // "Describe the flow": the text Build steps sends; never saved.
-    describe: '',
+    // "Describe the flow", the text Build steps sends; saved on a workflow with the setup screen.
+    describe: a.description || '',
   };
 }
 
@@ -1511,12 +1512,14 @@ export const templateDraft = template => ({ ...draftFromAutomation(template.auto
  * null for the first shown), the More options sections open (`openMore`), the problem visited
  * last (`lastProblem`), whether a Save was tried (`saveAttempted`), the rail and form-pane scroll
  * (`railTop`, `paneTop`), the pre-check's and the core's problems (`problems`, `core`), a save in
- * flight (`saving`) and the draft as first drawn (`snapshot`). `refreshEditor` keeps them across
+ * flight (`saving`) and the draft as first drawn (`snapshot`). `view` is the step editor or the
+ * setup screen (`sentence`), whose `open` setting shows its editor. `refreshEditor` keeps them across
  * a redraw.
  */
 export const newEditorState = () => ({
   added: new Set(), unresolved: [], suggestion: null, busy: null, generation: 0, people: [], teamsPeople: [], buildError: '', editingSet: null,
   selected: null, openMore: new Set(), lastProblem: null, saveAttempted: false, railTop: 0, paneTop: 0, problems: [], core: [], saving: false, snapshot: null,
+  view: 'steps', open: '',
 });
 
 /** An outcome id the workflow doesn't use yet, as native mints them (`outcome-1..n`). */
@@ -1612,6 +1615,9 @@ function trackDraft(t) {
     limitMins: t.limitMins == null ? '' : String(t.limitMins),
     workingHours: t.workingHours ? { days: (t.workingHours.days || []).map(Number), start: String(t.workingHours.start ?? ''), end: String(t.workingHours.end ?? '') } : null,
     mentionsAtOnce: !!t.mentionsAtOnce,
+    alertsOff: !!t.alertsOff,
+    // Conversations marked "Not a client question", each until its next message.
+    setAside: (t.setAside || []).map(x => ({ conversation: String(x.conversation ?? ''), at: Number(x.at) || 0 })),
   };
 }
 
@@ -1632,6 +1638,8 @@ function trackOut(t) {
   if (limit && Number.isFinite(Number(limit))) out.limitMins = Math.round(Number(limit));
   if (t.workingHours) out.workingHours = { days: t.workingHours.days, start: t.workingHours.start, end: t.workingHours.end };
   if (t.mentionsAtOnce) out.mentionsAtOnce = true;
+  if (t.alertsOff) out.alertsOff = true;
+  if (t.setAside?.length) out.setAside = t.setAside;
   return out;
 }
 
@@ -1678,6 +1686,8 @@ function trackFromForm(form) {
     limitMins: str('auto-track-limit'),
     workingHours: form.has('auto-track-hours-own') ? { days: form.getAll('auto-track-hours-day').map(Number), start: str('auto-track-hours-start'), end: str('auto-track-hours-end') } : null,
     mentionsAtOnce: form.has('auto-track-mentions'),
+    alertsOff: form.has('auto-track-alerts-off') || (form.has('auto-track-alerts-shown') && !form.has('auto-track-alerts')),
+    setAside: form.getAll('auto-track-aside').map(v => { try { return JSON.parse(v); } catch { return null; } }).filter(x => x?.conversation),
   });
 }
 
@@ -1971,6 +1981,7 @@ export function readChatsOf(d) {
  * one; everything else the backend checks.
  */
 export function toAutomation(d) {
+  const description = eventOf(d) === 'channel_message' && d.track ? String(d.describe || '').trim() : '';
   const { family, event } = familyOf(d);
   const message = !!event && MESSAGE_EVENTS.has(event);
   const { action, thread, postTarget } = writeOf(d);
@@ -2012,7 +2023,7 @@ export function toAutomation(d) {
   // Native refuses the mention switch on a mail trigger.
   if (track && event === 'mail_from') delete track.mentionsAtOnce;
   return {
-    id: d.id, name: d.name, enabled: d.enabled, trigger, read,
+    id: d.id, name: d.name, enabled: d.enabled, ...(description ? { description } : {}), trigger, read,
     prompt: d.prompt, ai: { profile: d.profile || null, model: d.profile && d.model ? d.model : null }, capUsd,
     deliver, catchUp: family === 'schedule' && !!d.catchUp,
     ...(d.templateId ? { templateId: d.templateId } : {}), ...(d.category ? { category: d.category } : {}),
@@ -2028,6 +2039,16 @@ export function toAutomation(d) {
     ...(relevance ? { relevance } : {}),
     ...(family === 'schedule' && Array.isArray(d.briefing) ? { briefing: { sections: d.briefing.map(sectionOut) } } : {}),
   };
+}
+
+/** What `toAutomation` makes or, while a field cannot be converted, the parts the setup screen shows. */
+export function setupRecord(d) {
+  try {
+    return toAutomation(d);
+  } catch {
+    const { event } = familyOf(d);
+    return { id: d.id, name: d.name, enabled: d.enabled, trigger: event ? eventTrigger({ ...d, unanswered: false }, event) : {}, deliver: {}, ...(d.track ? { track: trackOut(d.track) } : {}) };
+  }
 }
 
 // Sentences of `automation_save` validation, by the field they are about. The backend names the
@@ -2905,7 +2926,8 @@ function trackHoursFields(h, error) {
 }
 
 /** The Track step's body: stages (with move and remove), the stage each event moves an item to, and who is on our side. */
-function trackStepBody(t, editor, error, mail = false, more = (key, inner) => inner) {
+function trackStepBody(t, editor, error, event, more = (key, inner) => inner) {
+  const [mail, channel] = [event === 'mail_from', event === 'channel_message'];
   const stageOptions = [['', 'First matching stage'], ...t.stages.map(s => [s.id, s.label.trim() || s.id])];
   const people = ourSideOptions(t, editor);
   return `<input type="hidden" name="auto-track-on" value="1">
@@ -2933,6 +2955,10 @@ function trackStepBody(t, editor, error, mail = false, more = (key, inner) => in
     ${switchRow({ name: 'auto-track-anyone', id: 'auto-track-anyone', checked: t.anyoneMayClose, label: 'Anyone may close it', hint: 'Also count a closing phrase from the other side.' })}
     ${switchRow({ name: 'auto-track-critical', id: 'auto-track-critical', checked: t.critical, label: 'Show it as critical', hint: 'Marks its rows in the Inbox. It sends no alert and starts no run.' })}
     ${errorField('Response limit (working minutes)', textInput({ id: 'auto-track-limit', name: 'auto-track-limit', type: 'number', min: 15, max: 2400, step: 1, value: t.limitMins, placeholder: 'No limit', autocomplete: 'off', ...invalid('auto-track-limit', error) }), 'From 15 to 2400. Counts working time only, from the message that made the item need us.', 'auto-track-limit', error)}
+    ${channel
+    ? `<input type="hidden" name="auto-track-alerts-shown" value="1">${switchRow({ name: 'auto-track-alerts', id: 'auto-track-alerts', checked: !t.alertsOff, label: 'Tell me before one is late', hint: 'A desktop notification 30 minutes before the limit and when it is overdue.' })}`
+    : t.alertsOff ? '<input type="hidden" name="auto-track-alerts-off" value="1">' : ''}
+    ${(t.setAside || []).map(x => `<input type="hidden" name="auto-track-aside" value="${e(JSON.stringify(x))}">`).join('')}
     ${shownIf(!mail, switchRow({ name: 'auto-track-mentions', id: 'auto-track-mentions', checked: t.mentionsAtOnce, label: 'Mentions of me count at once', hint: 'A message that mentions you puts the item in Needs us, whatever the filters say.' }) + errorText('auto-track-mentions', error))}
     ${more('track', `${switchRow({ name: 'auto-track-hours-own', id: 'auto-track-hours-own', checked: !!t.workingHours, action: 'automation-form', label: 'Use its own working hours', hint: t.workingHours ? '' : 'Off: the workspace hours from Settings apply.' })}
     ${shownIf(!!t.workingHours, trackHoursFields(t.workingHours || { days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00' }, error))}`)}
@@ -3258,7 +3284,7 @@ function describeBox(draft, editor, selected = false) {
  * field keeps its `auto-*` input, so `editorDraft` reads the same FormData; a step not selected,
  * a family or a step not in use stays in the form, hidden, so switching back keeps what was typed.
  */
-export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = null, flows = [], chats = null, checks = null, checkSets = null, editor = null, channels = null, knowledge = null } = {}) {
+export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = null, flows = [], chats = null, checks = null, checkSets = null, editor = null, channels = null, knowledge = null, hours = null } = {}) {
   const channelCtx = { catalog: [], automations: [], pinned: [], ...(channels || {}) };
   const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
   const event = eventOf({ ...draft, family });
@@ -3336,9 +3362,15 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
       ${shownIf(family === 'manual', `<p class="ws-muted ws-hint">${icon('play')}<span>Runs only when you choose Run now, here or in Reports &amp; Briefings.</span></p>`, 'ws-auto-when')}
       ${scopes ? shownIf(!!event, errorField(event === 'task_overdue' ? 'Whose task' : 'Where', select(scopes, draft.scope || '', { id: 'auto-scope', name: 'auto-scope', ...invalid('auto-scope', error) }), '', 'auto-scope', error)) : `<input type="hidden" name="auto-scope" value="${e(draft.scope || '')}">`}`;
 
+  // The channel picker is drawn once: in the setup screen's open Channels setting, else in Match.
+  const record = editor?.view === 'sentence' ? setupRecord(draft) : null;
+  const setup = !!record && isChannelTracking(record);
+  const picker = triggerChannels(draft, channelCtx, { editor, error });
+  const pickerInSetup = setup && editor.open === 'channels';
+
   const matchBody = `
         ${shownIf(message, `${errorField(senderHint[0], textInput({ id: 'auto-senders', name: 'auto-senders', value: draft.senders, placeholder: senderHint[2], autocomplete: 'off', ...unresolvedAttrs(editor, 'auto-senders'), ...invalid('auto-senders', error) }), senderHint[1], 'auto-senders', error)}${senderNames(draft, editor)}${unresolvedText(editor, 'auto-senders')}`)}
-        ${shownIf(event === 'channel_message', triggerChannels(draft, channelCtx, { editor, error }))}
+        ${pickerInSetup ? '' : shownIf(event === 'channel_message', picker)}
         ${errorField(FAMILY_OF[event] === 'meeting' ? 'Only meetings whose title mentions (optional)' : event === 'task_overdue' ? 'Only tasks that mention (optional)' : 'Only when it mentions (optional)', textInput({ id: 'auto-keywords', name: 'auto-keywords', value: draft.keywords, placeholder: 'budget, Q3', autocomplete: 'off', ...invalid('auto-keywords', error) }), 'Words or phrases, separated by commas. Leave it empty to match everything.', 'auto-keywords', error)}
         ${shownIf(mail, `<div class="ws-form-row">
             ${field('Only when I’m in', select(RECIPIENT_FILTERS, draft.recipientFilter || 'anywhere', { id: 'auto-recipient-filter', name: 'auto-recipient-filter' }), 'Group or distribution-list membership doesn’t count.')}
@@ -3420,8 +3452,10 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
       <summary class="ws-btn ws-btn-ghost ws-btn-sm">${icon('plus')}<span>Add step</span></summary>
       <div class="ws-menu-panel" role="menu">${addable.map(([key, label, hint]) => `<button type="button" class="ws-menu-item ws-auto-add-item" role="menuitem" data-action="automation-add-step" data-step="${key}"><strong>${e(label)}</strong><small>${e(hint)}</small></button>`).join('')}</div>
     </details>` : '';
+  // A workflow with the setup screen goes back to it from its steps.
+  const toSetup = event === 'channel_message' && track ? button('Back to setup', { action: 'automation-view', iconName: 'chevron-left', size: 'sm', variant: 'ghost', attrs: { 'data-view': 'sentence' } }) : '';
 
-  const trackBody = track ? trackStepBody(track, editor, error, mail, more) : '';
+  const trackBody = track ? trackStepBody(track, editor, error, event, more) : '';
 
   const bodies = {
     when: () => whenBody,
@@ -3448,6 +3482,7 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
   })}>${railInner(num, title, marks.filter(m => m.step === key))}</button>`;
   // Only options sit in the listbox: the Steps label names their group, Add step follows the list.
   const rail = `<div class="ws-auto-rail">
+      ${toSetup}
       <div class="ws-auto-rail-list" role="listbox" aria-label="Steps">
         ${option('describe', icon('spark'), '<b>Describe the flow</b><small>Optional · Build steps fills the steps</small>')}
         <div class="ws-auto-rail-list" role="group" aria-labelledby="auto-rail-sec"><span class="ws-auto-rail-sec" id="auto-rail-sec" role="presentation">Steps</span>
@@ -3470,14 +3505,15 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
     <input type="hidden" name="auto-sender-days" value="${e(draft.senderDays || 7)}">
     <input type="hidden" name="auto-completed-days" value="${e(draft.completedDays || 7)}">
     ${(draft.extraRefDirs || []).map(p => `<input type="hidden" name="auto-ref-dir" value="${e(p)}">`).join('')}
-    ${rail}
+    ${setup ? setupView(draft, record, { ...channelCtx, hours, editor, error, channelsHtml: pickerInSetup ? picker : '' }) : ''}
+    ${setup ? '<div hidden>' : ''}${rail}
     <div class="ws-auto-pane">
-      ${describeBox(draft, editor, selected === 'describe')}
+      ${setup ? '' : describeBox(draft, editor, selected === 'describe')}
       <fieldset class="ws-auto-pipeline" id="auto-pipeline" aria-label="Steps"${busy ? ' disabled aria-busy="true"' : ''}>
         ${layout.map(({ key, shown: inUse }) => stepCard(key, { editor, error, title: titles[key], body: bodies[key](), shown: inUse, selected: key === selected, number: shown.indexOf(key) + 1, total: shown.length })).join('\n        ')}
       </fieldset>
       ${pager}
-    </div>`;
+    </div>${setup ? '</div>' : ''}`;
   return { name, body };
 }
 

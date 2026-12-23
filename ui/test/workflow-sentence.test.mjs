@@ -1,0 +1,142 @@
+// The setup screen of a channel-tracking workflow (story 2026-12-23-workflow-clarity): the plain
+// sentence, the settings sections, the team's cards, the preview and why Turn on is blocked.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as S from '../workspace/workflow-sentence.js';
+import { WORKFLOW_TEMPLATES, automationEditor, draftFromAutomation, editorDraft, newEditorState, templateDraft, toAutomation } from '../workspace/view-automations.js';
+
+const HOURS = { days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00' };
+const channel = (i, name, team = 'T') => ({ id: `${team}:c${i}`, teamId: team, channelId: `c${i}`, teamName: 'Client Delivery', name, label: `Client Delivery · #${name}` });
+const catalog = [channel(1, 'Acme support'), channel(2, 'Birch support'), channel(3, 'Release notes')];
+const ctx = (over = {}) => ({ catalog, automations: [], pinned: [], hours: HOURS, ...over });
+const clientSupport = (over = {}) => {
+  const a = structuredClone(WORKFLOW_TEMPLATES.find(t => t.id === 'client-support').automation);
+  a.trigger.channelPatterns[0].teams = ['T'];
+  a.track.ourSide = [{ name: 'Tom Team', userId: 'u-tom' }, { name: 'Mira Kovac', userId: 'u-mira' }];
+  return { id: 'auto-1', enabled: false, ...a, ...over };
+};
+const tracked = change => { const a = clientSupport(); return { ...a, track: { ...a.track, ...change } }; };
+const triggered = change => { const a = clientSupport(); return { ...a, trigger: { ...a.trigger, ...change } }; };
+const say = (record, over) => S.sentenceParts(record, ctx(over)).map(p => p.text).join(' ');
+
+/** `html`'s fields as the browser would send them. */
+function formOf(html) {
+  const fd = new FormData();
+  const un = s => s.replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  const attr = (tag, name) => { const m = tag.match(new RegExp(`\\s${name}="([^"]*)"`)); return m ? un(m[1]) : null; };
+  for (const [all, tag, inner] of html.matchAll(/(<input\b[^>]*>)|<(?:select|textarea)\b[^>]*>([^]*?)<\/(?:select|textarea)>/g)) {
+    const open = tag || all.slice(0, all.indexOf('>') + 1);
+    const name = attr(open, 'name');
+    if (!name || /\sdisabled(\s|>)/.test(open)) continue;
+    if (tag) {
+      const type = attr(open, 'type');
+      if ((type === 'checkbox' || type === 'radio') && !/\schecked(\s|>)/.test(open)) continue;
+      fd.append(name, attr(open, 'value') ?? (type === 'checkbox' ? 'on' : ''));
+    } else if (all.startsWith('<select')) {
+      const options = [...inner.matchAll(/<option\b[^>]*>/g)].map(m => m[0]);
+      const chosen = options.find(o => /\sselected/.test(o)) || options[0];
+      fd.append(name, attr(chosen, 'value'));
+    } else fd.append(name, un(inner));
+  }
+  return fd;
+}
+const setupHtml = (draft, over = {}, channels = {}) => automationEditor(draft, { editor: { ...newEditorState(), view: 'sentence', ...over }, channels: ctx(channels) });
+
+test('only a workflow that tracks Teams channels uses the setup screen', () => {
+  const uses = WORKFLOW_TEMPLATES.filter(t => S.isChannelTracking(t.automation)).map(t => t.id);
+  assert.deepEqual(uses, ['client-support']);
+  assert.equal(S.isChannelTracking(clientSupport({ track: undefined })), false, 'a channel trigger that tracks nothing');
+  assert.equal(S.isChannelTracking({ trigger: { kind: 'event', event: 'mail_from' }, track: {} }), false);
+});
+
+test('the sentence names the channels, the team, the limit, the alerts and what goes to clients', () => {
+  assert.equal(say(clientSupport()), 'Watches 2 channels ending with “support” and shows you conversations that neither you nor your team of 2 has answered. '
+    + 'One is late after 4 working hours. You get “30 min left” and “Overdue” notifications. Nothing is sent to clients.');
+  assert.match(say(tracked({ limitMins: undefined })), /Nothing counts as late\./);
+  assert.doesNotMatch(say(tracked({ limitMins: undefined })), /notification/);
+  assert.match(say(tracked({ limitMins: 30 })), /late after 30 working minutes\. You get an “Overdue” notification\./);
+  assert.match(say(tracked({ limitMins: 60 })), /late after 1 working hour\./);
+  assert.match(say(tracked({ alertsOff: true })), /You get no notifications\./);
+  assert.match(say(tracked({ ourSide: [] })), /that you haven’t answered/);
+  const none = S.sentenceParts(triggered({ channelPatterns: [] }), ctx());
+  assert.equal(none[0].bad, true);
+  assert.match(none[0].text, /Watches no channel yet/);
+});
+
+test('everything it would do beside tracking is named', () => {
+  const d = clientSupport().deliver;
+  assert.match(say(clientSupport({ prompt: 'Summarize it.', deliver: { ...d, today: true } })), /Claude also runs for each new question and puts a card on Today\./);
+  for (const [deliver, words] of [
+    [{ report: true }, /publishes a report/], [{ report: true, createTasks: true }, /adds tasks/], [{ notify: true }, /sends you a notification/],
+    [{ stageVaultNote: true }, /puts a note in the Knowledge vault/], [{ draftReply: true }, /drafts a reply for you/],
+  ]) assert.match(say(clientSupport({ prompt: 'x', deliver })), words);
+  const quiet = /Nothing is sent to clients/;
+  assert.match(say(clientSupport({ prompt: 'x', deliver: { draftReply: true } })), quiet);
+  const asks = say(clientSupport({ prompt: 'x', deliver: { writeReplyMode: 'ask_approval' } }));
+  assert.match(asks, /prepares a reply that is sent once you approve it/);
+  assert.doesNotMatch(asks, quiet);
+  assert.match(say(clientSupport({ prompt: 'x', deliver: { writeReplyMode: 'auto_confident' } })), /sends a reply on its own/);
+  assert.match(say(clientSupport({ prompt: 'x', deliver: { writeReplyMode: 'ask_approval', postTarget: 'chat:1' } })), /prepares a post/);
+  assert.match(say(clientSupport({ outcomes: [{ id: 'o', name: 'A' }] })), /picks one of 1 outcome/);
+  assert.match(say(tracked({ critical: true })), /marked critical/);
+});
+
+test('every filter is named', () => {
+  for (const [change, words] of [
+    [{ senders: ['Ann Lee'] }, /only from Ann Lee/], [{ keywords: ['budget', 'Q3'] }, /only when it mentions budget or Q3/],
+    [{ patterns: [{ field: 'body', pattern: 'x' }] }, /only when 1 pattern filter passes/], [{ mentionOrName: true }, /only when it mentions you/],
+    [{ unansweredMins: 60 }, /only after 60 minutes without your answer/],
+  ]) assert.match(say(triggered(change)), words);
+  assert.match(say(clientSupport({ meaning: { description: 'asks for a refund' } })), /only when it is about “asks for a refund”/);
+});
+
+test('the setup screen shows the description and every setting; an unchanged workflow saves the same record', () => {
+  const draft = draftFromAutomation(clientSupport({ description: 'Show me clients nobody answered.' }));
+  for (const open of ['', 'channels', 'team']) {
+    const html = setupHtml(draft, { open });
+    assert.match(html, /What should it do\?[^]*<textarea[^>]*id="auto-describe"[^>]*>Show me clients nobody answered\.<\/textarea>/);
+    for (const id of ['channels', 'team', 'time', 'alerts']) assert.match(html, new RegExp(`id="auto-setup-${id}"`));
+    assert.equal(html.match(/id="auto-channels-box"/g).length, 1, 'the channel picker is drawn once');
+    assert.equal(html.match(/id="auto-describe"/g).length, 1);
+    assert.deepEqual(toAutomation(editorDraft(formOf(html))), toAutomation(draft), open);
+    assert.deepEqual(editorDraft(formOf(html)), editorDraft(formOf(setupHtml(draft))), open);
+  }
+  assert.equal(toAutomation(draft).description, 'Show me clients nobody answered.');
+  assert.ok(!('description' in toAutomation(draftFromAutomation(clientSupport()))));
+  // Advanced shows today's steps over the same draft.
+  const steps = setupHtml(draft, { view: 'steps' });
+  assert.doesNotMatch(steps, /ws-auto-setup-side/);
+  assert.match(steps, /data-action="automation-view" [^>]*data-view="sentence"/);
+  assert.deepEqual(toAutomation(editorDraft(formOf(steps))), toAutomation(draft));
+});
+
+test('alerts off and conversations set aside survive the form, in the steps too', () => {
+  const change = { alertsOff: true, setAside: [{ conversation: 'chat:channel:T:c1:"a"', at: 5 }] };
+  const draft = draftFromAutomation(tracked(change));
+  for (const view of ['sentence', 'steps']) {
+    const back = toAutomation(editorDraft(formOf(setupHtml(draft, { view })))).track;
+    assert.deepEqual([back.alertsOff, back.setAside], [true, change.setAside], view);
+  }
+  const plain = toAutomation(draftFromAutomation(clientSupport())).track;
+  assert.ok(!('alertsOff' in plain) && !('setAside' in plain), 'left out when unset');
+});
+
+test('the settings say what is wrong, and the time offers what fits', () => {
+  const html = setupHtml(templateDraft(WORKFLOW_TEMPLATES.find(t => t.id === 'client-support')));
+  assert.match(html, /No channel matches/);
+  assert.match(html, /data-mins="240"[^>]*aria-pressed="true"/);
+  assert.match(html, /Mon to Fri, 09:00 to 19:00/);
+  const odd = setupHtml(draftFromAutomation(tracked({ limitMins: 210 })));
+  assert.doesNotMatch(odd, /aria-pressed="true"[^>]*data-action="automation-setup-limit"|data-action="automation-setup-limit"[^>]*aria-pressed="true"/);
+  assert.match(odd, /3 h 30 min, set in Advanced/);
+  const never = setupHtml(draftFromAutomation(tracked({ limitMins: undefined })));
+  assert.match(never, /data-mins=""[^>]*aria-pressed="true"/);
+  assert.doesNotMatch(never, /id="auto-setup-alerts"/, 'no limit, no alert to switch');
+});
+
+test('what Fill in the settings could not work out is said on the setup screen', () => {
+  const html = setupHtml(draftFromAutomation(clientSupport()), { unresolved: [{ field: 'senders', hint: 'Which people did you mean?' }, { field: 'channels', hint: 'No team called Delivery.' }] });
+  const side = html.slice(html.indexOf('ws-auto-setup-grid'), html.indexOf('id="auto-pipeline"'));
+  assert.match(side, /Which people did you mean\?/);
+  assert.match(side, /No team called Delivery\./);
+});

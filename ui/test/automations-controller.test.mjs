@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createAutomationsController, notificationTarget, runSignature, RUNS_PAGE, HUB_ACTIONS, newAutomationsState } from '../workspace/automations-controller.js';
-import { newAutomationDraft, draftFromAutomation, namedChats, WORKFLOW_TEMPLATES } from '../workspace/view-automations.js';
+import { newAutomationDraft, draftFromAutomation, editorDraft, namedChats, toAutomation, WORKFLOW_TEMPLATES } from '../workspace/view-automations.js';
 import { buildSnapshot, aiStatus, withAutomations, automationContract, withTwin, twinContract } from './fixtures/workspace-fixture.mjs';
 import { REBASE_SAFE } from '../workspace/store.js';
 
@@ -2080,4 +2080,130 @@ test('Save and run with no saved id runs nothing and says so', async () => {
   await h.ctl.handle('automation-save-run', at(h.form));
   assert.deepEqual(h.log, ['automation_save']);
   assert.ok(h.calls.toasts.some(([m]) => /^Saved\. Not run: /.test(m)), 'it says why');
+});
+
+// ---------------------------------------------------------------- the setup screen (2026-12-23-workflow-clarity)
+
+/** A snapshot with a Teams channel list and the saved workflow `auto-clients` over it. */
+function setupSnapshot(change = {}) {
+  const snapshot = snapshotOf();
+  const channels = ['Acme support', 'Birch support', 'Release notes'].map((channelName, i) => ({ teamId: 'T', teamName: 'Client Delivery', channelId: `c${i + 1}`, channelName }));
+  snapshot.connection.enabled = [...new Set([...(snapshot.connection.enabled || []), 'channels'])];
+  snapshot.records = snapshot.records.filter(r => !(r.kind === 'catalog' && r.id === 'channels'));
+  snapshot.records.push({ id: 'channels', kind: 'catalog', source: 'catalog', connectionId: snapshot.connection.id, workspaceId: null, revision: 'r', updatedAt: 1, data: { values: channels } });
+  const template = structuredClone(WORKFLOW_TEMPLATES.find(t => t.id === 'client-support').automation);
+  template.trigger.channelPatterns[0].teams = ['T'];
+  template.track.ourSide = [{ name: 'Tom Team', userId: 'u-tom' }];
+  const data = { ...template, name: 'Client questions', enabled: false, ...change };
+  snapshot.records.push({ id: 'auto-clients', kind: 'automation', source: 'local', connectionId: null, workspaceId: 'personal', revision: 'r', updatedAt: 1, data });
+  return snapshot;
+}
+/** A form over the editor's own HTML: `submit(html)` reads it as a browser would, and each redraw replaces it. */
+function liveForm(html) {
+  let shown = html;
+  const read = () => {
+    const fd = new FormData();
+    const un = s => s.replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+    const attr = (tag, name) => { const m = tag.match(new RegExp(`\\s${name}="([^"]*)"`)); return m ? un(m[1]) : null; };
+    for (const [all, tag, inner] of shown.matchAll(/(<input\b[^>]*>)|<(?:select|textarea)\b[^>]*>([^]*?)<\/(?:select|textarea)>/g)) {
+      const open = tag || all.slice(0, all.indexOf('>') + 1);
+      const name = attr(open, 'name');
+      if (!name || /\sdisabled(\s|>)/.test(open)) continue;
+      if (tag) {
+        const box = ['checkbox', 'radio'].includes(attr(open, 'type'));
+        if (!box || /\schecked(\s|>)/.test(open)) fd.append(name, attr(open, 'value') ?? (box ? 'on' : ''));
+      } else if (all.startsWith('<select')) {
+        const options = [...inner.matchAll(/<option\b[^>]*>/g)].map(m => m[0]);
+        fd.append(name, attr(options.find(o => /\sselected/.test(o)) || options[0], 'value'));
+      } else fd.append(name, un(inner));
+    }
+    return fd;
+  };
+  // The controller takes a FormData for a form: every read goes to the HTML now shown.
+  const nodes = {};
+  const form = new FormData();
+  for (const method of ['get', 'getAll', 'has', 'entries', 'forEach', Symbol.iterator]) form[method] = (...args) => read()[method](...args);
+  const body = { get innerHTML() { return shown; }, set innerHTML(v) { shown = head.innerHTML + v; }, closest: () => null };
+  const head = { innerHTML: '' };
+  form.querySelector = sel => (sel === '#automation-editor' ? body : sel === '#automation-editor-name' ? { set innerHTML(v) { head.innerHTML = v; shown = v + shown.replace(/^[^]*?(?=<input type="hidden" name="auto-id")/, ''); } } : nodes[sel] || null);
+  form.ownerDocument = { activeElement: null };
+  form.nodes = nodes;
+  form.body = body;
+  return form;
+}
+/** The setup screen opened on the saved workflow (or on template `id`), with its live form. */
+async function openedSetup({ answers = {}, change, template, onMutate, snapshot = setupSnapshot(change) } = {}) {
+  let form;
+  const nodes = new Map();
+  const modal = { close: () => { modal.closed = true; }, classList: { add: () => {} }, querySelector: sel => (sel === 'form' ? form : null) };
+  const h = hubHarness({ snapshot, answers, onMutate });
+  const opened = [];
+  const panel = options => { opened.push(options); form = liveForm(options.name + options.body); return modal; };
+  const calls = h.calls;
+  const ctl = createAutomationsController({
+    state: h.state, snap: () => snapshot, openPanel: panel, openModal: panel, confirmModal: o => calls.confirms.push(o),
+    store: { query: async (op, data) => { calls.query.push([op, structuredClone(data)]); const a = answers[op]; if (a instanceof Error) throw a; return typeof a === 'function' ? a(data) : a; } },
+    mutate: async (op, data) => { calls.mutate.push([op, data]); return onMutate ? onMutate(op, data) : { record: { id: data.id || 'new', data } }; },
+    route: async () => {}, render: async () => {}, toast: (m, tone) => calls.toasts.push([m, tone]), ensureClaudeChoice: async () => 'claude', writeText: async () => {},
+    later: (fn, ms) => calls.later.push([fn, ms]),
+  });
+  await ctl.handle(template ? 'automation-template' : 'automation-edit', control({ id: template || 'auto-clients' }));
+  await settle();
+  return { ...h, ctl, calls, modal, nodes, get form() { return form; }, get panel() { return opened.at(-1); }, act: (action, dataset = {}, extra = {}) => ctl.handle(action, control(dataset, { closest: sel => (sel === 'form' ? form : null), ...extra })) };
+}
+const savedOf = h => h.calls.mutate.filter(([op]) => op === 'automation_save').at(-1)?.[1];
+
+test('a workflow that tracks channels opens on the setup screen; every other keeps the steps', async () => {
+  const saved = await openedSetup();
+  assert.equal(saved.ctl.editor().view, 'sentence');
+  assert.match(saved.form.body.innerHTML, /ws-auto-setup-side/);
+  assert.equal((await openedSetup({ template: 'client-support' })).ctl.editor().open, 'channels', 'its channels still need a team');
+  const other = await openedSetup({ template: 'daily-9am' });
+  assert.equal(other.ctl.editor().view, 'steps');
+  assert.doesNotMatch(other.form.body.innerHTML, /ws-auto-setup/);
+});
+
+test('saving an unchanged workflow from the setup screen stores the same record', async () => {
+  const h = await openedSetup();
+  await h.panel.onSubmit(h.form);
+  const { id, ...record } = savedOf(h);
+  const before = draftFromAutomation(h.snapshot.records.find(r => r.id === 'auto-clients').data);
+  assert.equal(id, 'auto-clients');
+  assert.deepEqual(record, (({ id: _, ...rest }) => rest)(toAutomation(before)));
+});
+
+test('Advanced and back keep every field of the draft', async () => {
+  const h = await openedSetup();
+  const before = editorDraft(h.form);
+  await h.act('automation-view', { view: 'steps' });
+  assert.equal(h.ctl.editor().view, 'steps');
+  assert.deepEqual(editorDraft(h.form), before);
+  await h.act('automation-view', { view: 'sentence' });
+  assert.deepEqual(editorDraft(h.form), before);
+  // The time limit and the alerts change the draft in place.
+  await h.act('automation-setup-limit', { mins: '480' });
+  await h.act('automation-setup-alerts', {}, { checked: false });
+  assert.deepEqual([editorDraft(h.form).track.limitMins, editorDraft(h.form).track.alertsOff], ['480', true]);
+  await h.act('automation-setup-limit', { mins: '' });
+  assert.equal(toAutomation(editorDraft(h.form)).track.limitMins, undefined);
+});
+
+test('Fill in the settings moves a blank workflow to the screen its kind has', async () => {
+  const { id: _, ...clients } = setupSnapshot().records.find(r => r.id === 'auto-clients').data;
+  const h = await openedSetup({ template: 'custom', answers: { automation_describe: { automation: { id: '', ...clients }, baseTemplate: 'client-support', unresolved: [], people: [] } } });
+  assert.deepEqual([h.ctl.editor().view, h.ctl.editor().selected], ['steps', 'describe'], 'the description first');
+  await h.act('automation-build');
+  assert.equal(h.ctl.editor().view, 'sentence');
+  const other = await openedSetup({ template: 'custom', answers: { automation_describe: describeFixture() } });
+  await other.act('automation-build');
+  assert.equal(other.ctl.editor().view, 'steps');
+});
+
+test('a problem in a field the setup screen does not hold opens the steps', async () => {
+  const h = await openedSetup({ onMutate: () => { throw failure('validation', 'Give each stage a name.', 'track.stages'); } });
+  assert.equal(await h.panel.onSubmit(h.form), false);
+  assert.deepEqual([h.ctl.editor().view, h.ctl.editor().selected], ['steps', 'track']);
+  const channels = await openedSetup({ onMutate: () => { throw failure('validation', 'Choose at least one team for the channel name rule.', 'trigger.channelPatterns[0].teams'); } });
+  assert.equal(await channels.panel.onSubmit(channels.form), false);
+  assert.deepEqual([channels.ctl.editor().view, channels.ctl.editor().open], ['sentence', 'channels']);
 });

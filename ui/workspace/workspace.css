@@ -1712,6 +1712,45 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-auto-more-summary .ws-icon{width:14px;height:14px;transition:transform .15s}
 .ws-auto-more[open]>.ws-auto-more-summary .ws-icon{transform:rotate(90deg)}
 .ws-auto-more-body{display:grid;gap:12px;min-width:0;padding-top:10px}
+/* the setup screen: the description first with its preview under it, the settings in a column beside them that stays in view, one column in a narrow window */
+.ws-auto-panel .ws-auto-editor:has(>.ws-auto-setup){grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+.ws-auto-panel-form:has(.ws-auto-setup) .ws-auto-name{width:min(640px,100%)}
+.ws-auto-panel-form:has(.ws-auto-setup) .ws-auto-name .ws-input{height:42px;font-size:20px}
+.ws-auto-setup{min-height:0;min-width:0;container:ws-setup/size}
+.ws-auto-setup-scroll{height:100%;overflow-y:auto;overscroll-behavior:contain}
+.ws-auto-setup-grid{display:grid;grid-template:"main side" auto "preview side" 1fr/minmax(0,1fr) clamp(300px,34cqw,400px);min-height:100%}
+.ws-auto-setup-main{grid-area:main;display:grid;gap:8px;align-content:start;min-width:0;padding:20px 28px 4px}
+.ws-auto-setup-main .ws-textarea{min-height:112px;font-size:15px;line-height:22px;padding:12px 14px}
+.ws-auto-setup-preview{grid-area:preview;min-width:0;padding:16px 28px 28px}
+.ws-auto-setup-side{grid-area:side;align-self:start;position:sticky;top:0;box-sizing:border-box;max-height:100cqh;min-height:100cqh;overflow-y:auto;overscroll-behavior:contain;padding:20px;border-left:1px solid var(--ws-border);background:var(--ws-card-2)}
+.ws-auto-setup-fields{display:grid;gap:20px;min-width:0;margin:0;padding:0;border:0}
+.ws-auto-setup-fields>.ws-btn{justify-self:start}
+.ws-auto-setup-fields[disabled]{opacity:.6}
+.ws-auto-setup-section{display:grid;gap:8px;min-width:0}
+.ws-auto-setup-section>h3{margin:0}
+.ws-auto-setup-pick{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;padding:6px 12px;border:1px solid var(--ws-border-strong);border-radius:8px;background:var(--ws-raised);color:var(--ws-text);font-size:13px;line-height:18px;font-weight:600;text-align:left}
+.ws-auto-setup-pick:hover{background:var(--ws-hover)}
+.ws-auto-setup-pick>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.ws-auto-setup-pick .ws-icon{width:14px;height:14px;flex:none;color:var(--ws-muted)}
+.ws-auto-setup-pick[data-bad]{border-color:var(--ws-red);color:var(--ws-red)}
+.ws-auto-setup-editor{display:grid;gap:10px;min-width:0;padding:12px;border:1px solid var(--ws-border-strong);border-radius:8px;background:var(--ws-card)}
+.ws-auto-setup-section .ws-auto-kind{justify-self:stretch}
+.ws-auto-setup-section .ws-auto-kind button{flex:1 1 0;padding:0 4px;justify-content:center;white-space:nowrap}
+.ws-auto-setup-chips{display:flex;flex-wrap:wrap;gap:6px}
+.ws-auto-setup-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-height:28px;box-sizing:border-box;padding:3px 10px 3px 4px;border:1px solid var(--ws-border-strong);border-radius:14px;background:var(--ws-raised);color:var(--ws-text);font-size:12.5px;line-height:18px}
+.ws-auto-setup-asks{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.ws-auto-setup-asks .ws-auto-unresolved{margin:0}
+.ws-auto-setup-sentence{margin:0;font-size:12.5px;line-height:18px;color:var(--ws-text-2);text-wrap:pretty}
+.ws-auto-setup-sentence [data-bad]{color:var(--ws-red);font-weight:600}
+.ws-auto-panel-form:has(.ws-auto-setup) .ws-auto-footer-status{flex:1 1 auto}
+.ws-auto-panel-form:has(.ws-auto-setup) .ws-auto-footer .ws-spacer{flex:none}
+.ws-auto-panel-form:has(.ws-auto-setup) .ws-auto-footer .ws-btn{flex:none}
+@container ws-setup (max-width:880px){
+  .ws-auto-setup-grid{grid-template:"main" auto "side" auto "preview" auto/minmax(0,1fr)}
+  .ws-auto-setup-main{padding:16px 20px}
+  .ws-auto-setup-side{position:static;min-height:0;max-height:none;border-left:0;border-block:1px solid var(--ws-border)}
+  .ws-auto-setup-preview{padding:16px 20px 24px}
+}
 /* type and layout: labels, help, titles, inputs and selects keep the UI face as on every other screen, text areas the sans face; stage and section rows stay on one line */
 .ws-auto-panel .ws-textarea{font-family:var(--font-sans)}
 .ws-auto-panel .ws-auto-stage{display:flex;align-items:flex-start;gap:8px}

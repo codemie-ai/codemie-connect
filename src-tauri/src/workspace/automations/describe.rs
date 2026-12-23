@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Characters of the description Claude sees.
 const PERSONAL: &str = "personal";
-const DESCRIPTION_MAX: usize = 4_000;
 
 /// The flow templates' bodies, read once from the file the editor's template list is built from
 /// (`ui/workspace/flow-templates.json`), each with its own id as `templateId`.
