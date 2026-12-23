@@ -316,6 +316,30 @@ async fn connect_can_end_after_each_step_of_an_install() {
     assert_eq!(met.len(), 2, "both ends were met");
 }
 
+/// The first of two copies was in its place when Connect ended, and the user put a file there before
+/// it started again. The install goes back, and the file isn't in a folder that nobody sees.
+#[tokio::test]
+async fn what_came_to_half_an_install_stays_where_it_was() {
+    let w = world().await;
+    w.tides();
+    let seen = watched(&w);
+    w.puts("s-1", "tides", "both", "user").await.unwrap();
+    no_steps(&w);
+    let seen = std::mem::take(&mut *lock(&seen));
+    let has = |then: &Moment, part: &str| then.keys().any(|path| path.starts_with(part));
+    let is_half = |then: &&Moment| {
+        has(then, "home/.claude/skills/tides/") && has(then, "home/.copilot/skills/.connect-new-")
+    };
+    let half: Vec<&Moment> = seen.iter().filter(is_half).collect();
+    assert!(!half.is_empty());
+    for then in half {
+        put_back(&w, then);
+        write(w.claude("tides").join("docs/own.md"), "my own");
+        assert!(w.installed().await.is_empty());
+        assert_eq!(tree(&w.home), [".claude/skills/tides/docs/own.md"]);
+    }
+}
+
 /// The list too: nothing on it is another when it didn't work.
 #[tokio::test]
 async fn a_step_that_fails_leaves_everything_as_it_was() {

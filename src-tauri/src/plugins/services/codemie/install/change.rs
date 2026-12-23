@@ -203,6 +203,13 @@ impl Shelf {
                 }
                 _ => sweep(self, place, Beside::New, &next.id, &written),
             }
+            // A first copy that was in its place already can have something of the user's in it by
+            // now, and nobody would find that in a hidden folder.
+            if next.stage != Stage::Writing && record.files.is_empty() {
+                if let Ok(theirs) = place.other(Beside::New, &next.id) {
+                    let _ = place.takes(&theirs, Beside::New, &next.id);
+                }
+            }
             let _ = self.did();
         }
         self.items[at].next = None;
