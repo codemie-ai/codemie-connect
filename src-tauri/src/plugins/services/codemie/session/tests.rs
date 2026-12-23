@@ -7,6 +7,7 @@ use super::super::{answer, peek, request, Reply};
 use super::*;
 use crate::plugins::services::testing::Env;
 use base64::Engine;
+use reqwest::header::SET_COOKIE;
 use serde_json::json;
 use tokio::sync::Notify;
 
@@ -451,6 +452,99 @@ fn a_deleted_cookie_does_not_replace_a_good_one() {
     ] {
         assert_eq!(after(line).as_deref(), Some("x"), "{line}");
     }
+}
+
+/// A proxy cuts a long session into numbered cookies, and the next one into as many as it needs.
+#[test]
+fn a_session_is_renewed_in_another_number_of_cookies() {
+    let user = json!({"user_id": "u-mira"});
+    let after = |had: &[(&str, &str)], lines: &[String]| {
+        let mut headers = HeaderMap::new();
+        for line in lines {
+            headers.append(SET_COOKIE, HeaderValue::from_str(line).unwrap());
+        }
+        let account = Account::sample("https://codemie.example.com", had, None, &user);
+        let now = account.renewed(&headers)?.cookies;
+        let now = now
+            .iter()
+            .map(|(name, value)| format!("{name}={}", value.0));
+        Some(now.collect::<Vec<_>>().join(" "))
+    };
+    let one = [("_oauth2_proxy", "a"), ("codemie_access_token", "t")];
+    let two = [
+        ("_oauth2_proxy_0", "a"),
+        ("_oauth2_proxy_1", "b"),
+        ("codemie_access_token", "t"),
+    ];
+    for (what, had, lines, now) in [
+        (
+            "longer",
+            &two[..],
+            "_oauth2_proxy_0=c; Path=/|_oauth2_proxy_1=d|_oauth2_proxy_2=e",
+            "_oauth2_proxy_0=c _oauth2_proxy_1=d _oauth2_proxy_2=e codemie_access_token=t",
+        ),
+        (
+            "shorter",
+            &two,
+            "_oauth2_proxy_0=c",
+            "_oauth2_proxy_0=c codemie_access_token=t",
+        ),
+        (
+            "shorter, and the rest is deleted",
+            &two,
+            "_oauth2_proxy_1=x; Max-Age=0|_oauth2_proxy_0=c",
+            "_oauth2_proxy_0=c codemie_access_token=t",
+        ),
+        (
+            "in one again",
+            &two,
+            "_oauth2_proxy=c|_oauth2_proxy_0=; Path=/|_oauth2_proxy_1=x; Max-Age=0",
+            "_oauth2_proxy=c codemie_access_token=t",
+        ),
+        (
+            "too long for one",
+            &one,
+            "_oauth2_proxy_0=c|_oauth2_proxy_1=d",
+            "_oauth2_proxy_0=c _oauth2_proxy_1=d codemie_access_token=t",
+        ),
+        (
+            "said twice",
+            &one,
+            "_oauth2_proxy=x|_oauth2_proxy=c",
+            "_oauth2_proxy=c codemie_access_token=t",
+        ),
+        (
+            "another cookie",
+            &one,
+            "codemie_access_token=u",
+            "_oauth2_proxy=a codemie_access_token=u",
+        ),
+        ("deleted", &two, "_oauth2_proxy_0=; Max-Age=0|_oauth2_proxy_1=; Max-Age=0", ""),
+        ("deleted in part", &two, "_oauth2_proxy_1=; Max-Age=0", ""),
+        ("one part can't be sent", &two, "_oauth2_proxy_0=c|_oauth2_proxy_1=d e", ""),
+        (
+            "others",
+            &two,
+            "other=x|_oauth2_proxy_csrf=x|_oauth2_proxy_=x|_oauth2_proxy_1a=x|_oauth2=x|oauth2_proxy_0=x",
+            "",
+        ),
+    ] {
+        let lines: Vec<String> = lines.split('|').map(String::from).collect();
+        let now = Some(now.to_string()).filter(|now| !now.is_empty());
+        assert_eq!(after(had, &lines), now, "{what}");
+    }
+    // No more, and no longer, than a sign-in can bring.
+    let parts =
+        |n: usize| -> Vec<String> { (0..n).map(|n| format!("_oauth2_proxy_{n}=c")).collect() };
+    assert!(after(&one, &parts(cookies::MOST - 1)).is_some());
+    assert_eq!(after(&one, &parts(cookies::MOST)), None);
+    let long = |n: usize| vec![format!("_oauth2_proxy={}", "c".repeat(n))];
+    assert!(after(&one, &long(HEAD_LIMIT - 100)).is_some());
+    assert_eq!(after(&one, &long(HEAD_LIMIT)), None);
+    let many: serde_json::Map<_, _> = (0..=cookies::MOST)
+        .map(|n| (format!("_oauth2_proxy_{n}"), json!("c")))
+        .collect();
+    assert!(Login::read(&format!("token={}", login(Value::Object(many), ""))).is_none());
 }
 
 #[tokio::test]

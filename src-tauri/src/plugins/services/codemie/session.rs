@@ -24,7 +24,7 @@ use crate::plugins::services::cas::sha_hex;
 use crate::plugins::services::lock;
 use crate::plugins::services::settings::write_private;
 use base64::Engine;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, COOKIE, SET_COOKIE};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, COOKIE};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -40,6 +40,7 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::Instant;
 
+mod cookies;
 mod ended;
 
 /// How long the listener waits for the browser.
@@ -153,27 +154,13 @@ impl Account {
         Ok((name, value))
     }
 
-    /// This account with the cookies an answer renews: only those it already has by name.
-    /// `None` when there is nothing new. A cookie the answer deletes stays: it ends by itself.
+    /// This account with the cookies an answer renews. `None` when there is nothing new.
     fn renewed(&self, headers: &HeaderMap) -> Option<Account> {
-        let mut next = self.clone();
-        for line in headers.get_all(SET_COOKIE) {
-            let line = line.to_str().unwrap_or("");
-            let (pair, attributes) = line.split_once(';').unwrap_or((line, ""));
-            let Some((name, value)) = pair.split_once('=') else {
-                continue;
-            };
-            if deletes(attributes) {
-                continue;
-            }
-            if let (Some(old), Some(new)) = (
-                next.cookies.get_mut(name.trim()),
-                Secret::checked(value.trim()),
-            ) {
-                *old = new;
-            }
-        }
-        (next != *self).then_some(next)
+        let cookies = cookies::renewed(&self.cookies, headers);
+        (cookies != self.cookies).then(|| Account {
+            cookies,
+            ..self.clone()
+        })
     }
 
     /// What tells this account from another one later, naming neither.
@@ -197,28 +184,6 @@ impl Account {
             token: token.map(Secret::new),
             user: User::of(user).unwrap(),
         }
-    }
-}
-
-/// Whether a `Set-Cookie` with these attributes deletes its cookie. `Max-Age` wins over `Expires`,
-/// and one that can't be read says nothing.
-fn deletes(attributes: &str) -> bool {
-    let (mut age, mut expires) = (None, None);
-    for attribute in attributes.split(';') {
-        let (name, value) = attribute.split_once('=').unwrap_or((attribute, ""));
-        let value = value.trim();
-        match name.trim().to_ascii_lowercase().as_str() {
-            "max-age" => age = value.parse::<i64>().ok(),
-            // Older servers write `01-Jan-1970`.
-            "expires" => {
-                expires = chrono::DateTime::parse_from_rfc2822(&value.replace('-', " ")).ok()
-            }
-            _ => {}
-        }
-    }
-    match age {
-        Some(age) => age <= 0,
-        None => expires.is_some_and(|at| at <= chrono::Utc::now()),
     }
 }
 
@@ -496,7 +461,8 @@ impl Login {
             [token] if !token.eq_ignore_ascii_case("bearer") => Secret::checked(token),
             _ => None,
         };
-        (!cookies.is_empty() || token.is_some()).then_some(Login { cookies, token })
+        let is_some = !cookies.is_empty() || token.is_some();
+        (is_some && cookies::fit(&cookies)).then_some(Login { cookies, token })
     }
 }
 

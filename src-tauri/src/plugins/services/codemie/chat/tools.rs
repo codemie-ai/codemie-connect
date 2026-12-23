@@ -271,6 +271,8 @@ impl Codemie {
         let others = |all: &mut Vec<Choice>| all.retain(|c| c.chat != chat);
         if self.choose(held, others).is_err() {
             others(&mut held.chats.tools.chosen);
+            // As above.
+            let _ = self.forget_tools();
         }
     }
 }

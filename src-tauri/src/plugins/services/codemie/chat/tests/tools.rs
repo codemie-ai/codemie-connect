@@ -723,6 +723,35 @@ async fn a_yes_for_the_whole_chat_can_be_taken_back() {
     assert_eq!((&now["state"], w.decisions().len()), (&json!("waiting"), 1));
 }
 
+/// The user takes everything in a chat away: nothing said there may come back with the next start.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_choice_that_cannot_be_taken_out_takes_the_file_with_it() {
+    let w = World::new().await;
+    let c = &w.env.services.codemie;
+    let folder = w.env.services.paths.codemie_state();
+    for gone in ["a chat", "a plugin"] {
+        w.auto("c-1").await;
+        // Nothing is written where a link is.
+        let real = folder.with_file_name("elsewhere");
+        std::fs::rename(&folder, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &folder).unwrap();
+        assert!(std::fs::read_to_string(folder.join("tools.json"))
+            .unwrap()
+            .contains("c-1"));
+        match gone {
+            "a chat" => c.forget_choices(&mut c.held(), "c-1"),
+            _ => c.forget("codemie"),
+        }
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::rename(&real, &folder).unwrap();
+        // As after a restart.
+        c.held().chats.tools = Default::default();
+        let now = w.get("c-1").await;
+        assert_eq!(now["assistants"][0]["policy"], "smart", "{gone}");
+    }
+}
+
 #[tokio::test]
 async fn a_yes_that_cannot_be_kept_covers_only_what_was_shown() {
     let w = World::new().await;
