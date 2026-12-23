@@ -1085,6 +1085,136 @@ impl Core {
         ))
     }
 
+    /// `twin_redraft`: drafts a held reply again for everyone on the thread, after its approval
+    /// switched to reply-all. The approval stays pending with the fresh lines, its reply-all
+    /// target and their voice provenance, so the next Approve & send goes to everyone. A draft
+    /// that fails keeps the old lines and says why; approving reply-all again retries it.
+    pub(in crate::workspace) async fn run_twin_redraft_job(&self, job: &Job) -> Result<String> {
+        const NOTHING: &str = "Nothing to draft again";
+        let approval_id = job.payload["approvalId"].as_str().unwrap_or("");
+        let wid = job.workspace_id.as_deref().unwrap_or(PERSONAL);
+        let waiting = |rec: &Record| {
+            rec.data["status"].as_str().unwrap_or("pending") == "pending"
+                && rec.data["redraftPending"] == true
+        };
+        let (w, c, source, rule, target) = {
+            let r = self.repo()?;
+            if job.state == "running" {
+                r.check_claim(&job.id, job.attempts)?;
+            }
+            let approval = match r.record(KIND_TWIN_APPROVAL, approval_id, None, Some(wid)) {
+                Ok(a) if waiting(&a) => a,
+                _ => return Ok(NOTHING.into()),
+            };
+            let w = r.workspace(wid)?;
+            let cid = job
+                .connection_id
+                .clone()
+                .or_else(|| w.connection_id.clone())
+                .ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft first."))?;
+            let c = r.connection(&cid)?;
+            let src_id = approval.data["sourceId"]
+                .as_str()
+                .or_else(|| approval.data["triggerMessageId"].as_str())
+                .unwrap_or("");
+            let source = find_message(&r, &c.id, src_id)
+                .unwrap_or_else(|| synthetic_source_from_event(&approval, Some(&c.id)));
+            let rule = approval.data["ruleId"]
+                .as_str()
+                .and_then(|rid| {
+                    load_comm_rules(&r, &w.id)
+                        .ok()?
+                        .into_iter()
+                        .find(|ru| ru.id == rid)
+                })
+                .unwrap_or_else(|| fallback_rule_from_event(&approval));
+            let target = DispatchSurface::from_target_json(&approval.data["dispatchTarget"], None)
+                .or_else(|| resolve_dispatch_surface(&source).ok())
+                .map(|s| s.with_reply_all(Some(true)));
+            (w, c, source, rule, target)
+        };
+        let drafted = self
+            .twin_redraft(job, &w, &c, source, &rule, Some(true))
+            .await;
+
+        let mut r = self.repo()?;
+        let mut cur = match r.record(KIND_TWIN_APPROVAL, approval_id, None, Some(&w.id)) {
+            Ok(a) if waiting(&a) => a,
+            // Sent to the sender alone, or dismissed, while it was drafted: nothing to change.
+            _ => return Ok(NOTHING.into()),
+        };
+        if let Some(d) = cur.data.as_object_mut() {
+            d.remove("redraftPending");
+        }
+        let result = match (drafted, target) {
+            (Ok(out), Some(surface)) if out.decision != "skip" && !out.messages.is_empty() => {
+                cur.data["holdReason"] = REDRAFTED_FOR_ALL.into();
+                cur.data["messages"] = json!(out.messages);
+                cur.data["draftMessages"] = json!(out.messages);
+                cur.data["playbookUsed"] = out.playbook_used.into();
+                cur.data["language"] = out.language.into();
+                cur.data["confidence"] = json!(out.confidence);
+                cur.data["why"] = out.why.into();
+                cur.data["riskFlags"] = json!(out.risk_flags);
+                cur.data["citations"] = json!(out.citations);
+                cur.data["replyAll"] = surface.reply_all().into();
+                cur.data["dispatchTarget"] = surface.to_target_json();
+                cur.data["provenance"]["voice"] = out.voice.unwrap_or(Value::Null);
+                Ok("Twin drafted the reply again for everyone".to_string())
+            }
+            (Err(e), _) => {
+                cur.data["holdReason"] = format!(
+                    "The reply could not be drafted again for everyone: {}",
+                    e.message
+                )
+                .into();
+                Err(e)
+            }
+            _ => {
+                cur.data["holdReason"] = REDRAFT_EMPTY.into();
+                Ok(REDRAFT_EMPTY.to_string())
+            }
+        };
+        cur.revision = id();
+        cur.updated_at = now();
+        r.put_record(&cur)?;
+        drop(r);
+        self.emit("workspace:changed");
+        result
+    }
+
+    /// Holds a pending approval again for a fresh draft: its reply-all switch would widen who
+    /// reads a reply written for one person. Nothing is sent; the drafted lines stay until the
+    /// queued `twin_redraft` job replaces them with a draft for everyone on the thread.
+    fn hold_for_fresh_draft(&self, wid: &str, cid: &str, approval_id: &str) -> Result<()> {
+        let mut r = self.repo()?;
+        let mut cur = r.record(KIND_TWIN_APPROVAL, approval_id, None, Some(wid))?;
+        if cur.data["status"].as_str().unwrap_or("pending") != "pending" {
+            return Err(WorkspaceError::new(
+                "conflict",
+                "This approval is already being dispatched or resolved.",
+            ));
+        }
+        cur.data["holdReason"] = REPLY_ALL_FRESH_DRAFT.into();
+        cur.data["redraftPending"] = true.into();
+        cur.revision = id();
+        cur.updated_at = now();
+        r.put_record(&cur)?;
+        let policy = r.policy(Some(wid), Some(cid))?;
+        r.enqueue(&new_job(
+            JOB_TWIN_REDRAFT,
+            format!("{JOB_TWIN_REDRAFT}:{approval_id}:{}", id()),
+            Some(wid.to_string()),
+            Some(cid.to_string()),
+            now(),
+            policy,
+            json!({ "approvalId": approval_id }),
+        ))?;
+        drop(r);
+        self.emit("workspace:changed");
+        Ok(())
+    }
+
     /// `twin_approval_resolve`: resolves a held `twin_approval` (`approve_send`, `draft_only`, or `dismiss`).
     /// For `approve_send`, claims the approval as `dispatching` and returns at once while the live
     /// Graph collision check and outbound POST burst finish in the background (matching `action_confirm`).
@@ -1205,15 +1335,13 @@ impl Core {
                         approval.data["conversationId"].as_str().unwrap_or(""),
                         Some(&source),
                     );
-                    let surface = DispatchSurface::from_target_json(
-                        &approval.data["dispatchTarget"],
-                        reply_all_override,
-                    )
-                    .map(Ok)
-                    .unwrap_or_else(|| {
-                        resolve_dispatch_surface(&source)
-                            .map(|s| s.with_reply_all(reply_all_override))
-                    })?;
+                    let drafted =
+                        DispatchSurface::from_target_json(&approval.data["dispatchTarget"], None)
+                            .map(Ok)
+                            .unwrap_or_else(|| resolve_dispatch_surface(&source))?;
+                    // Drafted for the sender alone, now reply-all: its examples were 1:1.
+                    let widened = !drafted.reply_all() && reply_all_override == Some(true);
+                    let surface = drafted.with_reply_all(reply_all_override);
 
                     if !graph::permitted(&c, surface.required_capability()) {
                         return Err(WorkspaceError::new(
@@ -1303,6 +1431,16 @@ impl Core {
                         widened,
                     )
                 };
+
+                // A draft that used none of the user's own messages carries no 1:1 text: it goes.
+                let examples = approval.data["provenance"]["voice"]["examples"].as_u64();
+                if widened && examples != Some(0) {
+                    if approval.data["redraftPending"] == true {
+                        return Err(WorkspaceError::new("conflict", REDRAFT_PENDING));
+                    }
+                    self.hold_for_fresh_draft(&w.id, &c.id, approval_id)?;
+                    return Err(WorkspaceError::new("conflict", REPLY_ALL_FRESH_DRAFT));
+                }
 
                 if matches!(
                     surface,
@@ -1854,14 +1992,15 @@ impl Core {
                 // An outcome's reply goes out as the HTML its approval showed: the text sent,
                 // with the outcome's mention, under the anchor id drawn when it was prepared.
                 let body = match &surface {
-                    DispatchSurface::MailOutcome { mention, .. } => {
-                        surface.post_body(&crate::workspace::automations::reply_html(
+                    DispatchSurface::MailOutcome { mention, .. } => surface.post_body(
+                        &crate::workspace::automations::reply_html(
                             line,
                             mention.as_ref(),
                             approval.data["anchorId"].as_str().unwrap_or_default(),
-                        ))
-                    }
-                    _ => surface.post_body(line),
+                        ),
+                        &mail,
+                    ),
+                    _ => surface.post_body(line, &mail),
                 };
                 match self
                     .graph_reads

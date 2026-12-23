@@ -151,6 +151,10 @@ pub struct Core {
     /// workflow whose run was queued for it, or that holds it back for a later round. Written by
     /// `automations_after_sync`, read once by `twin_after_sync`.
     workflow_claims: Mutex<std::collections::HashMap<String, (String, String, bool)>>,
+    /// Connection id -> its organisation (`org`), read off the gather path.
+    orgs: Mutex<std::collections::HashMap<String, org::Org>>,
+    /// Connection ids whose organisation read is under way.
+    orgs_reading: Mutex<std::collections::HashSet<String>>,
     mutations: tokio::sync::Mutex<()>,
     pub stop: AtomicBool,
     /// The window runs setup or a CodeMie install; `workspace_installer_busy` is its one writer.
@@ -562,6 +566,8 @@ impl Core {
             calendar_refreshed: Default::default(),
             channel_discovery_failed: Default::default(),
             workflow_claims: Default::default(),
+            orgs: Default::default(),
+            orgs_reading: Default::default(),
             mutations: Default::default(),
             stop: AtomicBool::new(false),
             installer_busy: AtomicBool::new(false),

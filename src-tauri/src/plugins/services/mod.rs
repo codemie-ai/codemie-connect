@@ -14,7 +14,7 @@
 //! The services: `store` (with `package`), `settings`, `fs` (with `system`), `http`, `notify`
 //! (with `log`), `markdown`; `claude` (with `profiles`), `deliver`, `today` (inbox, widgets,
 //! work rows), `echo_read`, `events` (shared values), `checks` (a plugin's own facts for outcome
-//! workflows) and `signin`.
+//! workflows), `signin` and `tasks` (task providers).
 pub mod cas;
 pub mod checks;
 pub mod claude;
@@ -476,6 +476,8 @@ impl HostServices for Services {
             }
             n if n.starts_with("deliver.") => deliver::call(self, &p, n, &args),
             n if n.starts_with("checks.") => checks::call(self, &p, n, &args),
+            n if n.starts_with("replyContext.") => reply_context::call(self, &p, n, &args),
+            n if n.starts_with("tasks.") => tasks::call(self, &p, n, &args),
             "echo.read" => echo_read::read(self, &p, &args),
             "echo.dictionary.add" => echo_read::dictionary_add(self, &p, at(&args, 0)),
             "shared.get" => events::shared_get(self, text(&args, 0, "a shared key")?),

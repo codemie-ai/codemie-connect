@@ -168,6 +168,7 @@ pub fn script_env(
                 && upper != "ECHO_PLUGIN_SCRIPT"
                 && upper != "ECHO_PLUGIN_CACHE"
                 && upper != "CONNECT_CHECK_VALUE"
+                && !(cfg!(windows) && upper == "PYTHONUTF8")
         })
         .collect();
     env.push((OsString::from("PATH"), path.to_os_string()));

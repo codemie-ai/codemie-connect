@@ -938,10 +938,13 @@ impl Core {
                 _ = cancel.cancelled() => return Err(AiError::new(ErrorClass::Cancelled).into()),
             }
         }
-        let texts: prompts::FullTexts = reads
+        if cancel.is_cancelled() {
+            return Err(AiError::new(ErrorClass::Cancelled).into());
+        }
+        let texts: prompts::FullTexts = mails
             .into_iter()
             .zip(settled)
-            .filter_map(|((id, _), text)| Some((id, text??)))
+            .filter_map(|(m, text)| Some((m.id.clone(), message_text::for_ai(&text??))))
             .collect();
         let previews = window
             .iter()

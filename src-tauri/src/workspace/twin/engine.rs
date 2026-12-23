@@ -12,6 +12,7 @@ use crate::workspace::ai_jobs::{
     ai_draft_record, provenance, stored_job, DraftOf, MAIL_READ_DEADLINE,
 };
 use crate::workspace::automations::Mention;
+use crate::workspace::mail_html::MailFormat;
 use crate::workspace::models::{
     id, now, Connection, Job, Purpose, Record, Result, Workspace, WorkspaceError,
 };
@@ -1412,7 +1413,9 @@ impl DispatchSurface {
             Self::Chat { .. } | Self::Channel { .. } => {
                 json!({ "body": { "contentType": "text", "content": text } })
             }
-            Self::Mail { .. } => json!({ "comment": text }),
+            Self::Mail { .. } => json!({ "comment": mail.compose(text).html }),
+            // An outcome's reply is already the approved HTML (its mention anchor included):
+            // it goes out as it is, to exactly the approved recipients.
             Self::MailOutcome { recipients, .. } => json!({
                 "comment": text,
                 "message": {
@@ -1435,7 +1438,7 @@ impl DispatchSurface {
         match self {
             // An outcome's reply is never sent on its own.
             Self::Chat { .. } | Self::Channel { .. } | Self::MailOutcome { .. } => {
-                self.post_body(text)
+                self.post_body(text, mail)
             }
             Self::Mail { .. } => json!({
                 "comment": mail.compose(text).html,
@@ -1741,6 +1744,9 @@ pub(in crate::workspace) fn write_approval_and_activity(
         for (key, value) in fields {
             approval.data[key] = value.clone();
         }
+    }
+    if let Some(voice) = &output.voice {
+        approval.data["provenance"] = json!({ "voice": voice });
     }
     r.put_record(&approval)?;
 
@@ -2234,6 +2240,7 @@ impl Core {
                         },
                         risk_flags: Vec::new(),
                         citations: Vec::new(),
+                        voice: None,
                     };
                     let empty: &[String] = &[];
                     let _ = write_activity_record(

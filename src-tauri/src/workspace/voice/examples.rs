@@ -80,7 +80,8 @@ pub(in crate::workspace) fn audience_for_reply(
             .map_or(Audience::Unknown, Audience::OnlyPerson)
     };
     match surface {
-        DispatchSurface::Channel { .. } => Audience::Wider,
+        // A workflow outcome's reply always goes reply-all to the thread.
+        DispatchSurface::Channel { .. } | DispatchSurface::MailOutcome { .. } => Audience::Wider,
         DispatchSurface::Mail { reply_all, .. } => {
             if *reply_all || unique_mail_recipients(&source.data) > 8 {
                 Audience::Wider

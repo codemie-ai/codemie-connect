@@ -729,6 +729,27 @@ pub(in crate::plugins) mod tests {
                     .cloned()
                     .unwrap_or(Value::Null)),
                 "log" | "widgets.provide" | "deliver.provide" | "checks.provide" => Ok(Value::Null),
+                // Answers the operations it was given, as the real one does for known ones;
+                // refuses a call that names `reject`, as the real one refuses an unknown one.
+                "tasks.provide" => {
+                    if args[0]
+                        .as_array()
+                        .is_some_and(|l| l.contains(&json!("reject")))
+                    {
+                        return Err(HostError::new(ErrorCode::PluginError, "refused"));
+                    }
+                    Ok(args[0].clone())
+                }
+                // Accepts a call unless its first source is `reject`; answers the source ids, as the real one.
+                "replyContext.provide" => {
+                    if args[0]["sources"][0]["id"] == "reject" {
+                        return Err(HostError::new(ErrorCode::PluginError, "refused"));
+                    }
+                    Ok(args[0]["sources"]
+                        .as_array()
+                        .map(|l| l.iter().map(|s| s["id"].clone()).collect())
+                        .unwrap_or_else(|| json!([plugin])))
+                }
                 // A slow service, or one stuck far past the call limit.
                 "system.which" => {
                     let ms = if args[0] == "stuck" { 6000 } else { 50 };

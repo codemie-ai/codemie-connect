@@ -82,6 +82,7 @@ pub const CATALOG: &[(&str, Support)] = &[
     // Connect-only: not a key Echo defines. A plugin's own facts for outcome workflows
     // (`ctx.checks.provide`), named on the sheet in Connect's words.
     ("checks", Support::Supported),
+    ("replyContext", Support::Supported),
 ];
 
 pub fn support_of(key: &str) -> Option<Support> {
@@ -885,7 +886,7 @@ mod tests {
             "files": {"read": ["~/Library/x.json"]}, "work": {},
             "signin": {"hosts": ["github.com"], "keep": true},
             "scripts": [{"skill": "reader", "script": "scripts/read.mjs"}], "ai": {"wrapper": {"name": "A", "command": "acme"}},
-            "skills": true, "m365": {"read": ["mail"]},
+            "skills": true, "m365": {"read": ["mail"]}, "replyContext": {},
             "checks": {"ids": ["project_exists"]},
         });
         assert_eq!(samples.as_object().unwrap().len(), CATALOG.len());

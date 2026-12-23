@@ -51,17 +51,22 @@ pub trait PluginCaller: Send + Sync {
 
     /// Asks plugin `plugin`'s check `id` about `value` (spec Design 5), within 30 s counted from
     /// now. Every failure is an `Error` answer with its reason; `None` only when `cancel` fired.
+    /// A caller with no plugins answers that the plugin is not available.
     fn ask_check(
         &self,
-        plugin: &str,
-        id: &str,
-        value: &str,
-        cancel: tokio_util::sync::CancellationToken,
-    ) -> futures_util::future::BoxFuture<'static, Option<CheckAnswer>>;
+        _plugin: &str,
+        _id: &str,
+        _value: &str,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> futures_util::future::BoxFuture<'static, Option<CheckAnswer>> {
+        Box::pin(async { Some(CheckAnswer::error("the plugin is not available")) })
+    }
 
     /// The check `id` of plugin `plugin`, or `None` when the plugin isn't loaded, isn't approved
     /// for checks, its sheet didn't name `id`, or it didn't provide it.
-    fn check_defs(&self, plugin: &str, id: &str) -> Option<CheckDef>;
+    fn check_defs(&self, _plugin: &str, _id: &str) -> Option<CheckDef> {
+        None
+    }
 
     /// Stops all active plugin script subprocesses (for `quiesce` and `stop_background`).
     fn stop_scripts(&self) {}

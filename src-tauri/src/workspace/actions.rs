@@ -1,6 +1,6 @@
 //! Outward actions require a short-lived, content-bound native review record.
 use super::automations::Mention;
-use super::{graph, models::*, repository, schedules, Core};
+use super::{graph, mail_html, models::*, repository, schedules, Core};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -232,6 +232,13 @@ fn reply_all_recipients(message: &Value, me_email: &str) -> Vec<Value> {
 /// Who a reply-all to `message` goes to: [`reply_recipients`], then its To and Cc, each address
 /// once (compared lower-cased) and every one of `me` (the user's addresses) left out of To and Cc.
 pub(in crate::workspace) fn reply_all_recipients_for(message: &Value, me: &[String]) -> Vec<Value> {
+    let (to, cc) = reply_all_to_and_cc(message, me);
+    to.into_iter().chain(cc).collect()
+}
+
+/// Reply all's To (the sender or `replyTo`, then the message's To) and Cc, each address once and
+/// every one of `me` (the user's addresses) left out, as Outlook addresses it.
+fn reply_all_to_and_cc(message: &Value, me: &[String]) -> (Vec<Value>, Vec<Value>) {
     let is_me = |addr: &str| me.iter().any(|m| addr.eq_ignore_ascii_case(m.trim()));
     let mut seen = std::collections::HashSet::new();
     let mut to = Vec::new();
@@ -443,7 +450,7 @@ impl Core {
                     graph::validate_graph_url(&msg_url)?;
                     let message = self.graph_reads.get(self, &c, &msg_url).await?;
                     let (to, cc) = if use_reply_all {
-                        reply_all_to_and_cc(&message, &c.email)
+                        reply_all_to_and_cc(&message, std::slice::from_ref(&c.email))
                     } else {
                         (reply_recipients(&message), Vec::new())
                     };

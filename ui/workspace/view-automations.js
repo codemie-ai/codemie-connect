@@ -8,7 +8,7 @@
 // `summaryMarkdown` is never parsed here (only copied).
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
-import { badge, button, card, checkbox, emptyState, field, segmented, select, spinner, textArea, textInput, toggle } from './ui.js';
+import { attrsOf, badge, button, card, checkbox, emptyState, field, segmented, select, spinner, textArea, textInput, toggle } from './ui.js';
 import { records } from './selectors.js';
 import { agoLabel, dateFromKey, dayKey, formatDateTime, zonedParts } from './format.js';
 import { draftError, modelLabel, profileName, providerLabel } from './draft-state.js';
@@ -2143,6 +2143,11 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
   const checkInUse = (draft.checks || []).length > 0 || added.has('check') || error?.field === 'auto-step-check' || flagged('auto-step-check');
   const outcomesShown = outcomesMode || added.has('outcomes') || flagged('auto-step-outcomes');
   const addable = ADDABLE_STEPS.filter(([key]) => (key === 'read' ? !readInUse : mail && (key === 'check' ? !checkInUse : !outcomesShown)));
+  // A reply or post (not a report) is written in your voice from the reply layers and reads no
+  // folders, so the vault and the extra reference folders show only where they are read: as
+  // native's writes_reply_or_post decides, a post counts only with a target.
+  const posts = action === 'post' && !!String(draft.postTarget || '').trim();
+  const readsFolders = !!draft.deliver?.report || !(posts || replying);
   const provider = providerLabel(effectiveProfile(draft, ai), ai?.profiles || []);
   const readBox = (key, shown = true, label = READS[key]) => {
     const [text, hint] = label;
