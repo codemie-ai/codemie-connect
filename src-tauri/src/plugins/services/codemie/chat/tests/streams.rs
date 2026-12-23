@@ -272,8 +272,7 @@ async fn a_lost_connection_is_joined_again() {
     feed.chunks(&[says("m-1", "One ")]);
     w.hears(&s, |now| now["text"] == "One ").await;
     // The connection ends, the answer doesn't. Whoever joins hears all of it again.
-    let (joins, more) = Answer::streamed();
-    w.set(|k| k.joins.push_back(joins));
+    let more = w.joins(&w.asked_last("c-1"));
     drop(feed);
     more.chunks(&[says("m-1", "One "), says("m-1", "two")]);
     w.hears(&s, |now| now["text"] == "One two").await;
@@ -369,8 +368,7 @@ async fn another_plugin_cannot_read_a_stream() {
     let e = other("chat.send", text("c-1")).await.unwrap_err();
     assert_eq!(e.code, "busy");
     // It can join the answer, as any window can: that is a stream of its own.
-    let (joins, more) = Answer::streamed();
-    w.set(|k| k.joins.push_back(joins));
+    let more = w.joins(&w.asked_last("c-1"));
     let joined = value(other("chat.join", json!({"chat": "c-1"})).await);
     assert_ne!(joined["stream"], json!(s));
     drop((feed, more));
@@ -764,7 +762,7 @@ async fn an_old_stop_doesnt_end_what_was_allowed_later() {
         held.chats.streams.going_in("c-1")
     };
     for s in &waiting {
-        s.stopping(true);
+        s.stop();
     }
     w.next(saying("All done."));
     assert_eq!(w.allow_all(false).await, s);

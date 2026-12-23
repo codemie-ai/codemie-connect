@@ -257,11 +257,15 @@ pub(super) struct Answer {
     pub rating: Option<String>,
     /// The question it answers, which another answer of this turn may not share.
     pub asked: Arc<str>,
+    /// What tells it from all others, and stays the same when it ends; only a decision on calls that
+    /// waited changes it. That is the server's number for what was asked, or the question's date from
+    /// one that doesn't say it.
+    pub key: Option<String>,
 }
 
 impl Answer {
-    /// One that hasn't begun.
-    pub fn begun(assistant: &str) -> Answer {
+    /// One to this question that hasn't begun.
+    pub fn begun(assistant: &str, asked: &Arc<str>) -> Answer {
         Answer {
             text: String::new(),
             steps: Vec::new(),
@@ -280,13 +284,14 @@ impl Answer {
             at: None,
             pair: None,
             rating: None,
-            asked: "".into(),
+            asked: asked.clone(),
+            key: None,
         }
     }
 
     /// From an entry of the server's list. `last`: it was written last, so it may be on its way, or
     /// waiting. An older one is over, even when the server never noted its end.
-    fn of(e: &Value, at: usize, last: bool, asked: Arc<str>) -> Answer {
+    fn of(e: &Value, at: usize, last: bool, question: &User) -> Answer {
         let unended = e["inProgress"] == json!(true);
         let running = unended && last;
         let mut steps = Vec::new();
@@ -333,7 +338,8 @@ impl Answer {
             at: Some(at),
             pair: None,
             rating: e["userMark"]["feedback_id"].as_str().map(String::from),
-            asked,
+            asked: question.text.clone(),
+            key: super::text(&e["requestId"]).or(question.date.clone()),
         }
     }
 
@@ -353,8 +359,8 @@ impl Answer {
         steps.filter(|s| s.state == State::Waiting)
     }
 
-    /// `Answer` of the design.
-    pub fn json(&self) -> Value {
+    /// `Answer` of the design, in a turn whose question is `now`.
+    fn json(&self, now: &str) -> Value {
         json!({
             "text": self.text,
             "steps": self.steps.iter().map(Step::json).collect::<Vec<_>>(),
@@ -369,10 +375,11 @@ impl Answer {
             "costPending": self.cost_pending,
             "mark": self.mark,
             "error": self.error.as_ref().map(|f| json!({"code": f.code, "message": f.message})),
+            "asked": Some(&*self.asked).filter(|asked| *asked != now),
         })
     }
 
-    fn size(&self) -> usize {
+    pub fn size(&self) -> usize {
         let steps = self.steps.iter().map(Step::size).sum::<usize>();
         let files = self.files.iter().map(|f| f.len() + OVERHEAD).sum::<usize>();
         self.text.len() + self.asked.len() + steps + files + 8 * OVERHEAD
@@ -470,7 +477,7 @@ impl Turn {
                 "files": self.user.files.iter().map(|token| file(token)).collect::<Vec<_>>(),
                 "date": self.user.date,
             },
-            "answers": self.answers.iter().map(Answer::json).collect::<Vec<_>>(),
+            "answers": self.answers.iter().map(|a| a.json(&self.user.text)).collect::<Vec<_>>(),
         })
     }
 
@@ -516,8 +523,7 @@ pub(super) fn turns(history: &Value) -> Vec<Turn> {
         if asks {
             turn.user = User::of(e);
         } else {
-            let asked = turn.user.text.clone();
-            let mut answer = Answer::of(e, at, last == Some(at), asked);
+            let mut answer = Answer::of(e, at, last == Some(at), &turn.user);
             answer.pair = before.filter(|n| n % 2 == 1).map(|n| n / 2);
             turn.answers.push(answer);
         }
@@ -627,23 +633,28 @@ impl Chat {
         self.size
     }
 
+    /// All answers, each with its turn.
+    pub fn answers(&self) -> impl Iterator<Item = (&Turn, &Answer)> {
+        let turns = self.turns.iter();
+        turns.flat_map(|t| t.answers.iter().map(move |a| (t, a)))
+    }
+
     /// The answer that was written last: the only one that can be running or waiting.
     pub fn last(&self) -> Option<(&Turn, &Answer)> {
-        let answers = self
-            .turns
-            .iter()
-            .flat_map(|t| t.answers.iter().map(move |a| (t, a)));
-        answers.max_by_key(|(_, a)| a.at)
+        self.answers().max_by_key(|(_, a)| a.at)
+    }
+
+    /// The last answer when it alone has no end: the server lets whoever joins hear any that has
+    /// none.
+    pub fn open(&self) -> Option<&Answer> {
+        let (_, last) = self.last()?;
+        let mut others = self.answers().filter(|(_, a)| a.at != last.at);
+        (last.unended && !others.any(|(_, a)| a.unended)).then_some(last)
     }
 
     /// Whether an answer is on its way in it.
     pub fn is_running(&self) -> bool {
         self.last().is_some_and(|(_, a)| a.state == State::Running)
-    }
-
-    /// How many entries the server's list has up to its last answer.
-    pub fn length(&self) -> usize {
-        self.last().and_then(|(_, a)| a.at).map_or(0, |at| at + 1)
     }
 
     pub fn turn(&self, index: usize) -> Option<&Turn> {

@@ -25,6 +25,28 @@ fn token(kind: &str, name: &str) -> String {
 }
 
 #[test]
+fn an_answer_to_other_words_says_which() {
+    let long = "older ".repeat(1000);
+    let pair = |text: &str, n: usize| {
+        let date = format!("2026-12-20T09:00:0{n}");
+        [
+            json!({"role": "User", "message": text, "historyIndex": 0, "date": date}),
+            json!({"role": "Assistant", "message": "a", "historyIndex": 0}),
+        ]
+    };
+    let all = [pair(&long, 1), pair("newer", 2), pair("newer", 3)].concat();
+    let turns = turns(&json!(all));
+    let json = turns[0].json();
+    let asked: Vec<_> = items(&json["answers"])
+        .map(|a| a["asked"].clone())
+        .collect();
+    assert_eq!(asked, [json!(long), json!(null), json!(null)]);
+    assert_eq!(json["user"]["text"], "newer");
+    // It counts for what a chat takes.
+    assert!(turns[0].size() > long.len());
+}
+
+#[test]
 fn only_listed_fields_come_through() {
     let file = token("application/pdf", "plan.pdf");
     let step = json!({
@@ -65,7 +87,7 @@ fn only_listed_fields_come_through() {
             "answers": [{
                 "text": "Here is a draft.", "files": [], "assistant": "a-1", "state": "done",
                 "date": "2026-12-20T09:00:12Z", "seconds": 11.8, "input": 812, "output": 96,
-                "cost": 0.004, "costPending": true, "mark": "up", "error": null,
+                "cost": 0.004, "costPending": true, "mark": "up", "error": null, "asked": null,
                 "steps": [{"id": "t-1", "parent": null, "kind": "tool", "name": "Search",
                     "input": "{\"q\":\"notes\"}", "output": "3 results", "state": "done",
                     "cut": false}],
@@ -295,7 +317,7 @@ fn only_the_last_answer_can_wait_or_run() {
     assert!(chat.last().is_none());
     let chat = Chat { turns, ..chat };
     let (turn, answer) = chat.last().unwrap();
-    assert_eq!((turn.index, answer.at, chat.length()), (0, Some(5), 6));
+    assert_eq!((turn.index, answer.at), (0, Some(5)));
     assert_eq!(answer.waiting().count(), 1);
 }
 

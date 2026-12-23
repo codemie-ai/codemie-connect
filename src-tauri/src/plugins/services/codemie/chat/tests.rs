@@ -4,8 +4,9 @@ use super::super::testing::{
 use super::super::{answer, peek, request};
 use super::*;
 use crate::plugins::services::testing::Env;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod ends;
 mod guard;
@@ -29,14 +30,17 @@ struct Kept {
     models: Option<Answer>,
     /// The same about those of a project, when it has settings of its own.
     offers: Option<Answer>,
-    /// The next answers to somebody who joins a running answer; none: an empty body.
-    joins: VecDeque<Answer>,
+    /// What somebody hears who joins, by the date of the question. An answer that isn't here is
+    /// given by another process of the server, or by none any more.
+    joins: HashMap<String, VecDeque<Answer>>,
     /// The server fails where a request (method and path) ends like this.
     broken: Vec<&'static str>,
     /// A stop is taken with a yes and reaches nobody, as on a server of several processes.
     deaf: bool,
     /// It takes a policy for a chat with a yes and doesn't keep it.
     forgets: bool,
+    /// An older server: it doesn't say the number of what was asked.
+    numberless: bool,
 }
 
 type Shared = Arc<Mutex<Kept>>;
@@ -82,14 +86,27 @@ fn chat(id: &str, history: Value) -> Value {
     })
 }
 
+/// A date nobody else has: the server notes one with each question.
+fn moment() -> String {
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!(
+        "2026-12-20T09:{:02}:{:02}.000{:03}",
+        n / 60_000 % 60,
+        n / 1000 % 60,
+        n % 1000
+    )
+}
+
 fn asks(index: usize, text: &str) -> Value {
     json!({"role": "User", "message": text, "messageRaw": text, "historyIndex": index,
-        "fileNames": [], "date": "2026-12-20T09:00:00"})
+        "fileNames": [], "date": moment()})
 }
 
 fn answers(index: usize, text: &str) -> Value {
     json!({"role": "Assistant", "message": text, "historyIndex": index, "inProgress": false,
-        "status": "success", "assistantId": "a-1", "thoughts": [], "fileNames": []})
+        "status": "success", "assistantId": "a-1", "thoughts": [], "fileNames": [],
+        "date": moment()})
 }
 
 /// Two turns, the first of them answered twice.
@@ -177,6 +194,51 @@ fn body(r: &Seen) -> Value {
     serde_json::from_slice(&r.body).unwrap_or(Value::Null)
 }
 
+/// After a decision the last answer goes on as a new one to the same question.
+fn goes_on(history: &mut [Value]) {
+    let start = history.len() - 2;
+    for e in &mut history[start..] {
+        e["date"] = json!(moment());
+    }
+}
+
+/// The dates of the questions whose answers have no end.
+fn on_their_way(chat: &Value) -> Vec<String> {
+    let mut date = String::new();
+    let mut open = Vec::new();
+    for e in items(&chat["history"]) {
+        if e["role"] == "User" {
+            date = e["date"].as_str().unwrap_or_default().into();
+        } else if e["inProgress"] == json!(true) {
+            open.push(date.clone());
+        }
+    }
+    open
+}
+
+/// What the server gives of a chat, all of it or a page of its history.
+fn given(kept: &Kept, id: &str, r: &Seen) -> Option<Value> {
+    let mut c = kept.chats.get(id)?.clone();
+    let history = c["history"].as_array_mut().unwrap();
+    let mut number = json!(null);
+    for e in history.iter_mut() {
+        if e["role"] == "User" {
+            number = json!(format!("r-{}", e["date"].as_str().unwrap_or_default()));
+        } else if !kept.numberless {
+            // Written with the answer from its beginning, and again at its end.
+            e["requestId"] = number.clone();
+        }
+    }
+    let page = r.asked("per_page");
+    if let Some(many) = &page {
+        assert_eq!(r.asked("sort_order").as_deref(), Some("desc"));
+        // By the dates of the entries, not by their places in the list.
+        history.sort_by_key(|e| std::cmp::Reverse(e["date"].as_str().map(String::from)));
+        history.truncate(many.parse().unwrap());
+    }
+    Some(c)
+}
+
 fn respond(kept: &mut Kept, r: &Seen) -> Answer {
     let what = format!("{} {}", r.method, r.path());
     if kept.broken.iter().any(|end| what.ends_with(end)) {
@@ -189,8 +251,14 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
     };
     let say = |kept: &mut Kept, chat: &str, message: Option<&Value>| {
         let (answer, stored) = kept.says.pop_front().expect("nobody expects this message");
+        if stored.is_null() {
+            return answer;
+        }
         let c = kept.chats.get_mut(chat).expect("a chat that is there");
         let history = c["history"].as_array_mut().unwrap();
+        if message.is_none() {
+            goes_on(history);
+        }
         if let Some(m) = message {
             let next = history
                 .iter()
@@ -229,14 +297,20 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
             kept.chats.insert("c-new".into(), new.clone());
             Answer::json(new)
         }
-        ("GET", ["conversations", id, "stream"]) => match kept.joins.pop_front() {
-            Some(answer) if kept.chats.contains_key(*id) => answer,
-            _ => Answer::raw(200, "").with("content-type", "application/x-ndjson"),
-        },
+        // The first answer that is on its way there, whoever asked for it.
+        ("GET", ["conversations", id, "stream"]) => {
+            let open = kept.chats.get(*id).map(on_their_way).unwrap_or_default();
+            let mut bodies = open
+                .iter()
+                .filter_map(|on| kept.joins.get_mut(on)?.pop_front());
+            let nothing = || Answer::raw(200, "").with("content-type", "application/x-ndjson");
+            bodies.next().unwrap_or_else(nothing)
+        }
         ("POST", ["conversations", id, "abort"]) => {
             let Some(c) = kept.chats.get_mut(*id) else {
                 return Answer::error(404, "Conversation not found");
             };
+            // No other entry than the last one is marked.
             if let Some(last) = c["history"].as_array_mut().unwrap().last_mut() {
                 if last["inProgress"] == json!(true) && !kept.deaf {
                     last["inProgress"] = json!(false);
@@ -245,16 +319,7 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
             }
             Answer::json(json!({"message": "Conversation generation aborted successfully"}))
         }
-        ("GET", ["conversations", id]) => {
-            let mut found = kept.chats.get(*id).cloned();
-            if let (Some(c), Some(many)) = (&mut found, r.asked("per_page")) {
-                assert_eq!(r.asked("sort_order").as_deref(), Some("desc"));
-                let history = c["history"].as_array_mut().unwrap();
-                history.reverse();
-                history.truncate(many.parse().unwrap());
-            }
-            one(found.as_ref())
-        }
+        ("GET", ["conversations", id]) => one(given(kept, id, r).as_ref()),
         ("PUT", ["conversations", id]) => {
             let c = kept.chats.get_mut(*id).unwrap();
             if let Some(policy) = body(r).get("toolCallPolicy").filter(|_| !kept.forgets) {
@@ -276,14 +341,14 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
                 .last()
                 .unwrap()
                 .clone();
-            let waiting = |v: &Value| -> Vec<String> {
+            let waiting = |v: &Value| -> HashSet<String> {
                 let steps = items(v).filter(|t| t["interrupted"] == json!(true));
                 steps
                     .map(|t| t["id"].as_str().unwrap().to_string())
                     .collect()
             };
             let decided = items(&d["decisions"]).map(|d| d["thought_id"].as_str().unwrap());
-            let decided: Vec<_> = decided.map(String::from).collect();
+            let decided: HashSet<_> = decided.map(String::from).collect();
             if waiting(&last["thoughts"]).is_empty() {
                 return Answer::error(404, "No pending tool call found for this conversation.");
             }
@@ -358,7 +423,23 @@ impl World {
         self.set(|k| k.assistants.insert(id.into(), assistant(id, name, more)));
     }
 
-    /// The next message or decision is answered with this.
+    /// The date of the last question in a chat.
+    fn asked_last(&self, chat: &str) -> String {
+        self.set(|k| {
+            let all = items(&k.chats[chat]["history"]).filter(|e| e["role"] == "User");
+            all.last().unwrap()["date"].as_str().unwrap().into()
+        })
+    }
+
+    /// Whoever joins the answer to this question hears what the feed gives.
+    fn joins(&self, date: &str) -> Feed {
+        let (answer, feed) = Answer::streamed();
+        self.set(|k| k.joins.entry(date.into()).or_default().push_back(answer));
+        feed
+    }
+
+    /// The next message or decision is answered with this; `null` in place of the stored answer:
+    /// nothing is stored.
     fn next(&self, says: (Answer, Value)) {
         self.set(|k| k.says.push_back(says));
     }
@@ -530,10 +611,12 @@ async fn a_message_carries_the_earlier_turns() {
         (&message["history"], &message["history_index"]),
         (&json!(first), &json!(1))
     );
-    let texts: Vec<_> = items(&end["turn"]["answers"])
-        .map(|a| a["text"].clone())
+    let answers: Vec<_> = items(&end["turn"]["answers"])
+        .map(|a| (a["text"].clone(), a["asked"].clone()))
         .collect();
-    assert_eq!(texts, ["other", "better"]);
+    // The first one was given to other words.
+    let first = (json!("other"), json!("two"));
+    assert_eq!(answers, [first, (json!("better"), json!(null))]);
     let e = w
         .ask(
             "chat.send",

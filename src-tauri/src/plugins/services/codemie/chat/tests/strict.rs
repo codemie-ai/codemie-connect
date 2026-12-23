@@ -8,6 +8,10 @@ fn new() -> Value {
     json!({"assistant": "a-1", "text": "x", "ask": true})
 }
 
+fn set(policy: &str) -> Value {
+    json!({"chat": "c-1", "assistant": "a-1", "policy": policy})
+}
+
 impl World {
     /// The chat `c-1` has this policy on the server.
     pub(super) fn chat_wants(&self, policy: Value) {
@@ -114,7 +118,6 @@ async fn a_stricter_policy_is_kept_for_all_who_answer_there() {
     let w = World::new().await;
     w.assistant("a-1", "Release Writer", locked("ask_for_approval"));
     w.assistant("a-2", "Courier", json!({}));
-    let set = |policy: &str| json!({"chat": "c-1", "assistant": "a-1", "policy": policy});
     let done = value(w.ask("chat.policy", set("ask")).await);
     assert_eq!(done["policy"], "ask");
     assert_eq!(w.kept_policies(), ["ask_for_approval"]);
@@ -167,5 +170,28 @@ async fn a_chat_says_whether_it_asks_by_itself() {
     ] {
         w.chat_wants(policy.clone());
         assert_eq!(w.get("c-1").await["asks"], asks, "{policy}");
+    }
+}
+
+#[tokio::test]
+async fn a_chat_whose_first_message_was_refused_goes_again() {
+    let nothing = Value::Null;
+    let failed = json!({"message": "", "status": "error"});
+    for (status, stored, stays) in [
+        (400, &nothing, false),
+        (403, &nothing, false),
+        (422, &nothing, false),
+        (429, &nothing, false),
+        // The server can have it all the same.
+        (500, &nothing, true),
+        (504, &nothing, true),
+        (400, &failed, true),
+    ] {
+        let w = World::new().await;
+        w.next((Answer::error(status, MARK), stored.clone()));
+        let args = json!({"assistant": "a-1", "text": "x"});
+        assert!(w.ask("chat.send", args).await.is_err());
+        let is_there = w.set(|k| k.chats.contains_key("c-new"));
+        assert_eq!(is_there, stays, "{status} {stored}");
     }
 }

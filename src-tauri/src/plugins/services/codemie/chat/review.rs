@@ -6,6 +6,7 @@
 //! on at once, those the user didn't pick with a no.
 use super::super::catalog::Applied;
 use super::super::stream::Live;
+use super::follow::{follow, Begin};
 use super::streams::{About, Slot, Stream};
 use super::tools::{ask, goes_on, wanted, Choice, Go, Question, Sent, Where};
 use super::*;
@@ -143,8 +144,8 @@ impl Pause {
     }
 
     fn is_same(&self, other: &Pause) -> bool {
-        let of = |p: &Pause| (p.under, p.from, p.turn.index);
-        of(self) == of(other) && self.assistant == other.assistant && self.calls == other.calls
+        let of = |p: &Pause| (p.under, p.answer.key.clone(), p.assistant.clone());
+        of(self) == of(other) && self.calls == other.calls
     }
 
     /// The last look before a decision: whether the same calls wait, and `chat` wants what it did.
@@ -155,22 +156,8 @@ impl Pause {
         Ok(same && end.policy == chat.policy && end.model == chat.model)
     }
 
-    /// Fails when the user stopped this since it was begun (`slot`), or the account changed. After a
-    /// stop nobody decides on these calls any more, as when it comes while they wait.
-    async fn is_wanted(&self, s: &Arc<Services>, slot: &Slot<'_>) -> Result<(), Fail> {
-        let Err(f) = slot.still() else {
-            return Ok(());
-        };
-        if slot.is_stopped() {
-            let ids = self.calls.iter().map(|call| call.id.clone()).collect();
-            let mut going = Vec::new();
-            s.codemie.held_under(self.under, |held| {
-                held.chats.tools.stop(&self.chat, (Some(self.from), ids));
-                going = held.chats.streams.going_in(&self.chat);
-            });
-            send::end_pause(s, &going).await;
-        }
-        Err(f)
+    fn ids(&self) -> Vec<String> {
+        self.calls.iter().map(|call| call.id.clone()).collect()
     }
 
     /// Sends the decisions on all its calls at once, and gives the answer that goes on.
@@ -229,7 +216,7 @@ impl Terms {
             let held = c.held();
             held.chats.streams.going(&who.p.id, &pause.chat)
         };
-        let sent = stream.and_then(|s| s.sent_at(pause.from));
+        let sent = stream.and_then(|s| s.sent(&pause.answer.key));
         let tree = tree(c, &pause.assistant, pause.under, models(&sent, chat)).await?;
         let own = tree.own();
         let now = wanted(c, &who.p.id, pause.under, Some(chat), &pause.assistant, own);
@@ -324,7 +311,7 @@ impl Review {
             None => Terms::read(c, who, &chat, &pause).await?,
         };
         if let Some((_, slot)) = again {
-            pause.is_wanted(s, slot).await?;
+            slot.still()?;
         }
         let calls = pause.calls.iter().enumerate().map(|(n, call)| {
             let (input, is_cut) = part(&call.input);
@@ -392,19 +379,38 @@ impl Review {
             return Err(Fail::of("cancelled"));
         }
         let choice: Allow = arguments("tools", choice)?;
-        let allowed = self.allowed(&choice)?;
+        self.allowed(&choice)?;
         let c = &s.codemie;
         // The yes was for the calls that were shown, as this account. From here on nobody else
         // decides or sends there.
-        let slot = c.take_place(Some(&self.pause.chat), self.pause.under)?;
+        let (chat, under) = (&self.pause.chat, self.pause.under);
+        let slot = c.take_place(Some(chat), under)?;
+        let mut calls = self.pause.ids();
+        let done = self.go(s, who, (place, &slot), &choice, &mut calls).await;
+        unless_stopped(s, &slot, (chat, under), calls, done).await
+    }
+
+    /// Reads all of it again, and decides, or asks again. `calls`: the ids of those that wait.
+    async fn go(
+        &self,
+        s: &Arc<Services>,
+        who: &Caller,
+        (place, slot): (&Place<'_>, &Slot<'_>),
+        choice: &Allow,
+        calls: &mut Vec<String>,
+    ) -> Result<Reply, Fail> {
+        let c = &s.codemie;
+        let allowed = self.allowed(choice)?;
         let (chat, now) = Pause::read(c, &self.pause.chat, self.pause.under).await?;
+        *calls = now.ids();
         let terms = Terms::read(c, who, &chat, &now).await?;
         if !now.is_same(&self.pause) || !terms.is_same(&self.terms) {
-            return Review::ask(s, who, Some((place, &slot)), (chat, now), Some(terms)).await;
+            return Review::ask(s, who, Some((place, slot)), (chat, now), Some(terms)).await;
         }
         if !now.is_still(c, &chat).await? {
             let found = Pause::read(c, &now.chat, now.under).await?;
-            return Review::ask(s, who, Some((place, &slot)), found, None).await;
+            *calls = found.1.ids();
+            return Review::ask(s, who, Some((place, slot)), found, None).await;
         }
         place.free();
         let whole = choice.whole.then(|| Choice {
@@ -414,9 +420,29 @@ impl Review {
             policy: Policy::Auto,
             over: (strictly(&chat.policy), terms.own),
         });
-        let stream = go_on(s, who, slot, &now, &allowed, whole).await?;
-        Ok(Reply::Value(json!({ "stream": stream.id })))
+        go_on(s, who, slot, &now, &allowed, whole).await
     }
+}
+
+/// What came of deciding on calls while their chat was reserved. When the user stopped it meanwhile,
+/// nobody decides on them any more, as after a stop while they wait, whatever else failed.
+async fn unless_stopped(
+    s: &Arc<Services>,
+    slot: &Slot<'_>,
+    (chat, under): (&str, u64),
+    calls: Vec<String>,
+    done: Result<Reply, Fail>,
+) -> Result<Reply, Fail> {
+    if done.is_ok() || !slot.is_stopped() {
+        return done;
+    }
+    let mut going = Vec::new();
+    s.codemie.held_under(under, |held| {
+        held.chats.tools.stop(chat, calls);
+        going = held.chats.streams.going_in(chat);
+    });
+    send::end_pause(s, &going).await;
+    Err(Fail::of("cancelled"))
 }
 
 /// `chat.review`.
@@ -447,12 +473,27 @@ pub(super) async fn refuse(
 ) -> Result<Reply, Fail> {
     let c = &s.codemie;
     let slot = c.take_place(Some(chat), under)?;
+    let going = c.held().chats.streams.going_in(chat);
+    let mut calls = going.iter().flat_map(|s| s.look(Live::waiting)).collect();
+    let done = refuse_in(s, who, (chat, under), (place, &slot), &mut calls).await;
+    unless_stopped(s, &slot, (chat, under), calls, done).await
+}
+
+async fn refuse_in(
+    s: &Arc<Services>,
+    who: &Caller,
+    (chat, under): (&str, u64),
+    (place, slot): (Option<&Place<'_>>, &Slot<'_>),
+    calls: &mut Vec<String>,
+) -> Result<Reply, Fail> {
+    let c = &s.codemie;
     // Again when something changed while the rest was read.
     for _ in 0..3 {
         let (found, pause) = Pause::read(c, chat, under).await?;
+        *calls = pause.ids();
         let terms = Terms::read(c, who, &found, &pause).await?;
         if let Some(question) = terms.unasked {
-            pause.is_wanted(s, &slot).await?;
+            slot.still()?;
             return question.ask(c, who, place, Go::Deny(pause.chat));
         }
         if !pause.is_still(c, &found).await? {
@@ -461,8 +502,7 @@ pub(super) async fn refuse(
         if let Some(place) = place {
             place.free();
         }
-        let stream = go_on(s, who, slot, &pause, &HashSet::new(), None).await?;
-        return Ok(Reply::Value(json!({ "stream": stream.id })));
+        return go_on(s, who, slot, &pause, &HashSet::new(), None).await;
     }
     Err(Fail::of("busy"))
 }
@@ -472,16 +512,17 @@ pub(super) async fn refuse(
 async fn go_on(
     s: &Arc<Services>,
     who: &Caller,
-    slot: Slot<'_>,
+    slot: &Slot<'_>,
     pause: &Pause,
     allowed: &HashSet<&str>,
     whole: Option<Choice>,
-) -> Result<Arc<Stream>, Fail> {
+) -> Result<Reply, Fail> {
     let c = &s.codemie;
     let own = {
         let held = c.held();
         held.chats.streams.going(&who.p.id, &pause.chat)
     };
+    let own = own.filter(|stream| stream.is(&pause.answer.key));
     let is_new = own.is_none();
     let stream = match own {
         Some(stream) => stream,
@@ -490,24 +531,18 @@ async fn go_on(
                 assistant: pause.assistant.clone(),
                 asked: pause.answer.asked.clone(),
                 turn: pause.turn.clone(),
-                from: pause.from,
+                key: pause.answer.key.clone(),
                 sent: None,
             };
             let live = Live::stored(&pause.answer);
             let name = pause.name.clone();
             let stream = Stream::new(who, &pause.chat, name, pause.under, about, live);
-            match slot.keep(who, stream, false) {
-                Ok(stream) => stream,
-                Err(f) => {
-                    pause.is_wanted(s, &slot).await?;
-                    return Err(f);
-                }
-            }
+            slot.keep(who, stream, false)?
         }
     };
     // A stop from before was for something else. One that comes from here on marks the place too.
-    stream.stopping(false);
-    let decided = match pause.is_wanted(s, &slot).await {
+    stream.forget_stops();
+    let decided = match slot.still() {
         Ok(()) => pause.decide(c, allowed).await,
         Err(f) => Err(f),
     };
@@ -515,7 +550,7 @@ async fn go_on(
         Ok(response) => response,
         Err(f) => {
             // It waits as before.
-            stream.stopping(false);
+            stream.forget_stops();
             if is_new {
                 c.drop_stream(&stream);
             }
@@ -535,22 +570,17 @@ async fn go_on(
             stream.allow_whole();
         }
     }
-    stream.change(|live| live.decide(&|id| allowed.contains(id)));
-    drop(slot);
-    send::follow(s, &stream, send::Begin::Opened(response));
-    Ok(stream)
+    stream.decided(&pause.turn, &|id| allowed.contains(id));
+    follow(s, &stream, Begin::Opened(response));
+    Ok(Reply::Value(json!({ "stream": stream.id })))
 }
 
 /// Lets the calls run at which an answer stopped, when the user said yes to all of its later ones,
 /// didn't take that back, and nothing got stricter since. `chat`: as it was stored with this pause.
 pub(super) async fn allow_alone(c: &Codemie, stream: &Stream, chat: &Chat) -> Option<Response> {
     let pause = Pause::of(chat, stream.under).ok()?;
-    let sent = stream.sent_at(pause.from).filter(|_| stream.is_whole());
+    let sent = stream.sent(&pause.answer.key).filter(|_| stream.is_whole());
     let known = sent.as_ref()?;
-    let ids: Vec<String> = pause.calls.iter().map(|call| call.id.clone()).collect();
-    let is_its = pause.turn.index == stream.about.turn.index
-        && pause.assistant == stream.about.assistant
-        && ids == stream.look(Live::waiting);
     let tree = tree(c, &pause.assistant, stream.under, models(&sent, chat));
     let tree = tree.await.ok()?;
     let still = pause.is_still(c, chat).await.ok()?;
@@ -559,11 +589,11 @@ pub(super) async fn allow_alone(c: &Codemie, stream: &Stream, chat: &Chat) -> Op
     let now = wanted(c, plugin, stream.under, Some(chat), &pause.assistant, own);
     let scripts = tree.has_script_tools() && pause.calls.iter().any(Waits::is_script);
     let alone = now == Policy::Auto && !scripts && goes_on_alone(&tree, known, now);
-    if !is_its || !still || !alone || stream.is_stopping() {
+    if !still || !alone || stream.is_stopping() {
         return None;
     }
-    let all: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let all: HashSet<&str> = pause.calls.iter().map(|call| call.id.as_str()).collect();
     let response = pause.decide(c, &all).await.ok()?;
-    stream.change(|live| live.decide(&|_| true));
+    stream.decided(&pause.turn, &|_| true);
     Some(response)
 }

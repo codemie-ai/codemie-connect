@@ -51,6 +51,14 @@ fn waits(id: &str, name: &str, input: &str) -> Value {
     c
 }
 
+fn over(state: State, error: Option<Fail>) -> Answer {
+    Answer {
+        state,
+        error,
+        ..Answer::begun("a-1", &"x".into())
+    }
+}
+
 fn closing(generated: &str) -> Value {
     let mut c = chunk(Value::Null);
     c["generated"] = json!(generated);
@@ -372,7 +380,7 @@ fn a_failure_keeps_the_text_and_says_why() {
     let mut live = heard(&[says("m-1", "So far"), last.clone()]);
     let why = live.error().cloned().unwrap();
     assert_eq!(why.code, "slow");
-    live.finish(State::Error, Some(why), json!({"index": 0}));
+    live.finish(&over(State::Error, Some(why)), json!({"index": 0}));
     let said = live.since(0, 0, 0);
     assert_eq!(
         (&said["text"], &said["state"]),
@@ -541,7 +549,10 @@ fn what_is_kept_has_a_limit() {
     );
     // The turn a page keeps in the end takes memory too.
     let mut live = heard(&[says("m-1", "x")]);
-    live.finish(State::Done, None, json!({"text": "x".repeat(1024 * 1024)}));
+    live.finish(
+        &over(State::Done, None),
+        json!({"text": "x".repeat(1024 * 1024)}),
+    );
     assert!(live.size() > 1024 * 1024);
     let mut live = Live::default();
     // Many of them are too much all the same.
@@ -591,7 +602,7 @@ fn an_answer_from_the_stored_chat_goes_on() {
     assert_eq!(page.steps[0]["output"], "Two things.");
     // Once it is over nothing changes it, and nothing in it goes on.
     live.decide(&|_| true);
-    live.finish(State::Stopped, None, json!({}));
+    live.finish(&over(State::Stopped, None), json!({}));
     live.apply(&says("m-3", "late"));
     let news = page.look(&live);
     assert_eq!(

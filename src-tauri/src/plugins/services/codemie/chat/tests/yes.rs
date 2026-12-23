@@ -139,13 +139,16 @@ async fn an_answer_from_another_window_is_never_taken_for_connects_own() {
         (&facts["whole"], &facts["unasked"]),
         (&json!(true), &json!(null))
     );
+    let mine = w.asked_last("c-1");
     w.variant_elsewhere(2, "t-9");
     let own = {
         let held = w.env.services.codemie.held();
         held.chats.streams.going_in("c-1").remove(0)
     };
-    // Known by its place alone: this stream's, and the other one's.
-    assert!(own.sent_at(7).is_some() && own.sent_at(9).is_none());
+    // Known by its key alone.
+    let theirs = w.asked_last("c-1");
+    let is_sent = |date: &str| own.sent(&Some(format!("r-{date}"))).is_some();
+    assert!(is_sent(&mine) && !is_sent(&theirs) && own.sent(&None).is_none());
     let facts = w.reviewed().await;
     // What Connect followed is over, and the other answer isn't shown as its own.
     let now = w.get("c-1").await;
@@ -179,29 +182,26 @@ async fn an_answer_from_another_window_is_never_taken_for_connects_own() {
 
 #[tokio::test]
 async fn an_answer_stored_in_the_place_of_connects_own_isnt_trusted() {
-    // Connect's own was never stored. What is there instead asks something else, or waits for
-    // other calls than Connect heard of.
-    for (text_, call) in [("something else", "t-1"), ("x", "t-9")] {
-        let w = World::new().await;
-        let (says, feed) = feeding();
-        w.next(says);
-        let s = w.send(text("c-1")).await;
-        w.set(|k| {
-            let history = &mut k.chats.get_mut("c-1").unwrap()["history"];
-            let mut other = answers(2, "");
-            other["thoughts"] = json!([waiting_step(call, "Create Issue", "{}")]);
-            history[6] = asks(2, text_);
-            history[7] = other;
-        });
-        let step = waiting_step("t-1", "Create Issue", "{}");
-        feed.chunks(&[json!({"thought": step, "last": true})]);
-        drop(feed);
-        w.follow(&s, &["waiting"]).await;
-        let facts = w.reviewed().await;
-        assert_eq!(facts["whole"], false, "{text_} {call}");
-        let (_, facts) = asked(w.ask("chat.deny", review()).await, "tools_unasked");
-        assert_eq!(facts["why"], "elsewhere", "{text_} {call}");
-    }
+    // Connect's own was never stored. What is there instead asks something else.
+    let w = World::new().await;
+    let (says, feed) = feeding();
+    w.next(says);
+    let s = w.send(text("c-1")).await;
+    let step = waiting_step("t-1", "Create Issue", "{}");
+    w.set(|k| {
+        let history = &mut k.chats.get_mut("c-1").unwrap()["history"];
+        let mut other = answers(2, "");
+        other["thoughts"] = json!([step]);
+        history[6] = asks(2, "something else");
+        history[7] = other;
+    });
+    feed.chunks(&[json!({"thought": step, "last": true})]);
+    drop(feed);
+    w.follow(&s, &["waiting"]).await;
+    let facts = w.reviewed().await;
+    assert_eq!(facts["whole"], false);
+    let (_, facts) = asked(w.ask("chat.deny", review()).await, "tools_unasked");
+    assert_eq!(facts["why"], "elsewhere");
 }
 
 #[tokio::test]

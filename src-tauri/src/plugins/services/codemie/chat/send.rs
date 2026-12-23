@@ -1,14 +1,9 @@
-//! A message and its answer, from the reading of the policy to the end of the stream.
-//!
-//! The server gives an answer whether anybody listens or not; closing the connection doesn't stop
-//! it. So an answer is followed until it is over: when the connection ends early, Connect joins the
-//! answer again, or asks the server now and then how it goes. What the stored chat says in the end
-//! is what counts. Nothing is ever sent a second time by itself.
-use super::super::stream::{Ended, Live, Splitter};
+//! A message on its way to the server, joining an answer that is given there, and stopping one.
+use super::super::stream::Live;
+use super::follow::{clear_later, follow, too_long, Begin};
 use super::streams::{About, Stream};
 use super::tools::{self, Adds, Go, Paused, Sent, Where};
 use super::*;
-use reqwest::Response;
 
 /// The longest message, in bytes, and the most that goes with it.
 const TEXT: usize = 1024 * 1024;
@@ -17,24 +12,6 @@ const SKILLS: usize = 10;
 const SOURCES: usize = 20;
 /// How long the server may take to begin an answer.
 pub(super) const BEGIN: Duration = Duration::from_secs(180);
-/// Without a word for so long, the server is asked whether the answer still goes on.
-const SILENCE: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 120_000 });
-/// How long an answer that was stopped may take to end.
-const STOPPING: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
-/// The longest life of an answer.
-const LIFE: Duration = Duration::from_secs(6 * 60 * 60);
-/// How long the server takes to store what it just said, at the most: so many looks, so far apart.
-const LOOKS: usize = 15;
-/// How many of them may read the whole chat before the last one.
-const WHOLE: usize = 3;
-const LOOK: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 400 });
-/// How often a chat is looked at whose answer can't be heard, first and later.
-const POLL: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2000 });
-const POLL_LATER: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 5000 });
-/// How often in a row the server may be out of reach before Connect gives an answer up.
-const LOST: usize = 24;
-/// How many pauses of one answer go on without the user.
-const ALONE: usize = 50;
 
 /// `chat.send` as the plugin says it.
 #[derive(Deserialize)]
@@ -264,7 +241,7 @@ pub(super) async fn go(
         Some(chat) => chat.id.clone(),
         None => create(c, &message, under).await?,
     };
-    let from = chat.as_ref().map_or(0, |chat| chat.length());
+    let is_new = chat.is_none();
     let name = chat.as_ref().and_then(|chat| chat.name.clone());
     let size = chat.as_ref().map_or(0, |chat| chat.size());
     let to = id.clone();
@@ -279,7 +256,7 @@ pub(super) async fn go(
         assistant: message.assistant.clone(),
         asked: turn.user.text.clone(),
         turn,
-        from,
+        key: None,
         sent: Some(sent),
     };
     let stream = Stream::new(who, &id, name, under, about, Live::default());
@@ -303,6 +280,17 @@ pub(super) async fn go(
         // Whether the server has it or not, the page reads the chat again.
         Err(f) => {
             c.drop_stream(&stream);
+            let refused = [
+                "bad",
+                "permission",
+                "unavailable",
+                "not_found",
+                "busy",
+                "limit",
+            ];
+            if is_new && refused.contains(&f.code) {
+                take_back(c, id, under).await;
+            }
             return Err(f);
         }
     }
@@ -324,12 +312,21 @@ async fn create(c: &Codemie, message: &Message, under: u64) -> Result<String, Fa
     let chat = id_of(&made).ok_or_else(|| Fail::of("server"))?.to_string();
     if message.ask {
         if let Err(f) = super::keep(c, &chat, under, Policy::Ask).await {
-            let one = One { chat, under };
-            let _ = super::delete(c, Doomed { one, clear: false }).await;
+            take_back(c, chat, under).await;
             return Err(f);
         }
     }
     Ok(chat)
+}
+
+/// Deletes a chat that was made for a message which the server didn't take, unless something is
+/// said in it after all.
+async fn take_back(c: &Codemie, chat: String, under: u64) {
+    let now = super::head(c, &chat, under).await;
+    if now.is_ok_and(|chat| chat.turns.is_empty()) {
+        let one = One { chat, under };
+        let _ = super::delete(c, Doomed { one, clear: false }).await;
+    }
 }
 
 /// `chat.join`: a stream for an answer that is on its way.
@@ -360,7 +357,7 @@ pub(super) async fn join(s: &Arc<Services>, who: &Caller, chat: String) -> Resul
         assistant: assistant.clone(),
         asked: answer.asked.clone(),
         turn: earlier,
-        from: answer.at.unwrap_or_default(),
+        key: answer.key.clone(),
         sent: None,
     };
     let live = Live::stored(&begun(answer));
@@ -376,7 +373,7 @@ pub(super) async fn join(s: &Arc<Services>, who: &Caller, chat: String) -> Resul
 }
 
 /// A stored answer that is on its way, without its text: whoever joins hears that from the start.
-fn begun(answer: &Answer) -> Answer {
+pub(super) fn begun(answer: &Answer) -> Answer {
     Answer {
         text: String::new(),
         ..answer.clone()
@@ -414,13 +411,11 @@ pub(super) async fn stop(s: &Arc<Services>, chat: String) -> Result<Value, Fail>
             }
             continue;
         }
-        let before: Vec<_> = going.iter().map(|s| s.stopping(true)).collect();
+        let stops: Vec<_> = going.iter().map(|s| s.stop()).collect();
         if let Err(f) = abort(c, id, under).await {
-            // It goes on, unless a stop from before counts, and the page hears that this one failed.
-            going
-                .iter()
-                .zip(before)
-                .for_each(|(s, was)| s.stops_as(was));
+            // It goes on, unless another stop counts, and the page hears that this one failed.
+            let failed = going.iter().zip(stops);
+            failed.for_each(|(s, stop)| s.stop_failed(stop));
             return Err(f);
         }
         // Whatever is about to begin there hears of it and ends by itself.
@@ -480,362 +475,10 @@ fn pause_is_over(c: &Codemie, chat: &str, under: u64, pause: Paused) -> Result<b
     Ok(free)
 }
 
-async fn abort(c: &Codemie, chat: &str, under: u64) -> Result<(), Fail> {
+pub(super) async fn abort(c: &Codemie, chat: &str, under: u64) -> Result<(), Fail> {
     let call = Call {
         under: Some(under),
         ..Call::new(Method::POST, &["v1", CHATS, chat, "abort"])
     };
     c.json(call).await.map(drop)
-}
-
-// ------------------------------------------------------------------ following
-
-/// Where the following of an answer begins.
-pub(super) enum Begin {
-    /// The server began to answer.
-    Opened(Response),
-    /// It did before; the chat as it is stored.
-    Join(Arc<Chat>),
-}
-
-/// How a body ended.
-enum End {
-    /// The connection is closed, or nothing comes any more.
-    Over,
-    /// Nothing came at all.
-    Empty,
-    /// What came isn't an answer from there on.
-    Garbled,
-    /// It can't go on here.
-    Failed(Fail),
-    /// A tool ran that had to wait.
-    Unasked,
-}
-
-/// Follows an answer until it is over or waits for the user, whoever looks.
-pub(super) fn follow(s: &Arc<Services>, stream: &Arc<Stream>, begin: Begin) {
-    let (services, own) = (s.clone(), stream.clone());
-    let task = tokio::spawn(async move {
-        let c = &services.codemie;
-        if tokio::time::timeout(LIFE, to_the_end(c, &own, begin))
-            .await
-            .is_err()
-        {
-            own.finish_as_heard(State::Error, Some(lost())).await;
-        }
-        clear_later(&services);
-    });
-    stream.runs(task.abort_handle());
-}
-
-/// Frees what ended, once it was kept long enough.
-fn clear_later(s: &Arc<Services>) {
-    let s = Arc::downgrade(s);
-    tokio::spawn(async move {
-        tokio::time::sleep(streams::KEPT).await;
-        if let Some(s) = s.upgrade() {
-            s.codemie.held().chats.streams.clear();
-        }
-    });
-}
-
-fn lost() -> Fail {
-    Fail::new(
-        "offline",
-        "Connect lost this answer. It may go on in CodeMie: open the chat again later",
-    )
-}
-
-fn unstopped() -> Fail {
-    Fail::new(
-        "server",
-        "CodeMie didn't stop this answer. It may go on there: open the chat again later",
-    )
-}
-
-/// Asks once more for a stop that came before there was anything to stop.
-async fn abort_again(c: &Codemie, stream: &Stream) {
-    if stream.is_stopping() && abort(c, &stream.chat, stream.under).await.is_err() {
-        stream.goes_on_there();
-    }
-}
-
-async fn to_the_end(c: &Codemie, stream: &Arc<Stream>, begin: Begin) {
-    let mut end = match begin {
-        Begin::Opened(response) => {
-            abort_again(c, stream).await;
-            hear(c, stream, response, None).await
-        }
-        Begin::Join(chat) => rejoin(c, stream, &chat, false).await,
-    };
-    let (mut alone, mut joined, mut garbled) = (0, false, false);
-    loop {
-        garbled |= matches!(end, End::Garbled);
-        if let End::Unasked = end {
-            return end_unasked(c, stream).await;
-        }
-        if let End::Failed(f) = end {
-            if f.code == "limit" {
-                c.held_under(stream.under, |held| held.chats.streams.give_up(stream));
-            }
-            return stream.finish_as_heard(State::Error, Some(f)).await;
-        }
-        let ended = stream.look(Live::ended);
-        let chat = match settled(c, stream, ended).await {
-            Ok(chat) => chat,
-            Err(f) => return finish_unread(stream, ended, f).await,
-        };
-        stream.name(&chat);
-        if stream.end_as_stored(&chat).await {
-            return;
-        }
-        match stream.stored(&chat) {
-            Some(answer) if answer.state == State::Waiting => {
-                let calls: Vec<String> = answer.waiting().map(|step| step.id.clone()).collect();
-                if stream.look(Live::waiting) != calls {
-                    // Also when the connection just broke: it can be the pause of another one.
-                    stream.is_foreign();
-                    stream.change(|live| live.restart(answer));
-                }
-                alone += 1;
-                let more = match alone <= ALONE && !stream.is_stopping() {
-                    true => review::allow_alone(c, stream, &chat).await,
-                    false => None,
-                };
-                let Some(response) = more else {
-                    if !stream.wait() {
-                        let pause = (answer.at, calls);
-                        c.held_under(stream.under, |held| held.chats.tools.stop(&chat.id, pause));
-                        stream.finish_as_heard(State::Stopped, None).await;
-                    }
-                    return;
-                };
-                abort_again(c, stream).await;
-                end = hear(c, stream, response, None).await;
-            }
-            // It goes on, and only the connection ended.
-            Some(_) => {
-                if std::mem::replace(&mut joined, true) {
-                    tokio::time::sleep(POLL).await;
-                }
-                end = rejoin(c, stream, &chat, garbled).await;
-            }
-            None => return stream.finish_as_heard(State::Error, Some(lost())).await,
-        }
-    }
-}
-
-/// Stops an answer whose tools run though the server was told to ask before each of them. From now
-/// on nothing counts as waiting there, for as long as this account is in use.
-async fn end_unasked(c: &Codemie, stream: &Arc<Stream>) {
-    c.held_under(stream.under, |held| held.chats.unguarded = true);
-    stream.stopping(true);
-    // The server says yes to a stop also when it reaches nobody; the stored chat knows.
-    let is_over = abort(c, &stream.chat, stream.under).await.is_ok()
-        && settled(c, stream, Ended::Unsaid).await.is_ok();
-    let why = match is_over {
-        true => "CodeMie ran a tool without asking, so Connect stopped this answer",
-        false => {
-            "CodeMie ran a tool without asking, and Connect couldn't stop this answer. It may go on there"
-        }
-    };
-    let why = Fail::new("server", why);
-    stream.finish_as_heard(State::Error, Some(why)).await;
-}
-
-/// Ends an answer whose chat can't be read (`why`): what was heard to its end is known all the same.
-async fn finish_unread(stream: &Arc<Stream>, ended: Ended, why: Fail) {
-    let (failed, good) = stream.look(|live| (live.error().cloned(), live.is_good()));
-    let (state, error) = match (ended, failed) {
-        (Ended::Waiting, _) if stream.wait() => return,
-        (Ended::Waiting, _) => (State::Stopped, None),
-        (_, Some(failed)) => (State::Error, Some(failed)),
-        _ if stream.is_stopped() => (State::Stopped, None),
-        _ if stream.is_stopping() => (State::Error, Some(unstopped())),
-        (Ended::Closed, None) if good => (State::Done, None),
-        (_, None) => (State::Error, Some(why)),
-    };
-    stream.finish_as_heard(state, error).await;
-}
-
-/// The stored chat, once it has what was heard: the server stores an answer right after its last
-/// word. An answer that is on its way there is good only when its end wasn't heard.
-async fn settled(c: &Codemie, stream: &Stream, ended: Ended) -> Result<Arc<Chat>, Fail> {
-    let fits = |state: Option<State>| match ended {
-        Ended::Waiting => state == Some(State::Waiting),
-        Ended::Unsaid if !stream.is_stopping() => state.is_some(),
-        _ => state.is_some_and(|s| s != State::Running),
-    };
-    let (mut look, mut whole, mut lost) = (0, 0, 0);
-    loop {
-        // The end of the chat tells whether it is worth reading as a whole, which few looks are.
-        let read = async {
-            if look < LOOKS {
-                let end = super::head(c, &stream.chat, stream.under).await?;
-                if whole >= WHOLE || !fits(stream.glimpse(&end)) {
-                    return Ok(None);
-                }
-            }
-            super::read(c, &stream.chat, stream.under).await.map(Some)
-        };
-        match read.await {
-            Ok(Some(chat)) => {
-                let state = stream.stored(&chat).map(Answer::goes);
-                if fits(state) {
-                    return Ok(chat);
-                }
-                whole += 1;
-                // Not what was heard; after a while that is all there is.
-                if look >= LOOKS {
-                    if stream.is_stopping() && state == Some(State::Running) {
-                        stream.goes_on_there();
-                    }
-                    return match (ended, state) {
-                        (Ended::Waiting, Some(state)) if state.is_over() => Ok(chat),
-                        _ => Err(self::lost()),
-                    };
-                }
-            }
-            Ok(None) => {}
-            Err(f) if matches!(f.code, "offline" | "slow" | "server") && lost < LOST => {
-                lost += 1;
-                // Its end is known; a page shouldn't wait long for the rest of it.
-                if ended != Ended::Unsaid && lost > 2 {
-                    return Err(f);
-                }
-                tokio::time::sleep(POLL_LATER).await;
-                continue;
-            }
-            Err(f) => return Err(f),
-        }
-        look += 1;
-        tokio::time::sleep(LOOK).await;
-    }
-}
-
-/// Hears an answer from its beginning that is on its way already. Where the server can't let
-/// anybody join (another process of it gives the answer), or says something else (`garbled`), it is
-/// asked until the answer is over.
-async fn rejoin(c: &Codemie, stream: &Stream, chat: &Chat, garbled: bool) -> End {
-    let call = Call {
-        under: Some(stream.under),
-        ..Call::new(Method::GET, &["v1", CHATS, &stream.chat, "stream"])
-    };
-    let stored = stream.stored(chat).map(begun);
-    let stored = stored.unwrap_or_else(|| Answer::begun(&stream.about.assistant));
-    let joins = async {
-        match garbled {
-            true => None,
-            false => c.open(call).await.ok(),
-        }
-    };
-    if let Some(response) = joins.await {
-        match hear(c, stream, response, Some(stored)).await {
-            End::Empty => {}
-            end => return end,
-        }
-    }
-    let (mut lost, mut wait) = (0, POLL);
-    while lost < LOST {
-        tokio::time::sleep(wait).await;
-        wait = POLL_LATER;
-        match super::head(c, &stream.chat, stream.under).await {
-            Ok(end) if stream.glimpse(&end) == Some(State::Running) => lost = 0,
-            Ok(_) => return End::Over,
-            Err(f) if matches!(f.code, "offline" | "slow" | "server") => lost += 1,
-            Err(f) => return End::Failed(f),
-        }
-    }
-    End::Failed(self::lost())
-}
-
-/// Reads one body to its end. `again`: it says all of this answer once more, so what was heard of
-/// it goes when the first of that comes.
-async fn hear(
-    c: &Codemie,
-    stream: &Stream,
-    mut response: Response,
-    mut again: Option<Answer>,
-) -> End {
-    let mut splitter = Splitter::default();
-    let mut heard = false;
-    let mut lost = 0;
-    let mut stops: Option<Instant> = None;
-    loop {
-        // An answer that is stopped has little time from then on, whatever still comes.
-        let now = Instant::now();
-        stops = match stream.is_stopping() {
-            true => stops.or(Some(now + STOPPING)),
-            false => None,
-        };
-        if stops.is_some_and(|end| end <= now) {
-            return End::Over;
-        }
-        let until = stops.unwrap_or(now + SILENCE);
-        let bytes = tokio::select! {
-            more = tokio::time::timeout_at(until, response.chunk()) => match more {
-                Ok(Ok(Some(bytes))) => bytes,
-                // Its end, or a broken connection: the stored chat knows which.
-                Ok(_) if heard => return End::Over,
-                Ok(_) => return End::Empty,
-                // Over, unless the stop failed meanwhile.
-                Err(_) if stops.is_some() => continue,
-                Err(_) => {
-                    match super::head(c, &stream.chat, stream.under).await {
-                        Ok(end) if stream.glimpse(&end) == Some(State::Running) => lost = 0,
-                        Ok(_) => return End::Over,
-                        Err(_) if lost < 5 => lost += 1,
-                        Err(_) => return End::Over,
-                    }
-                    continue;
-                }
-            },
-            () = stream.stop.notified() => continue,
-        };
-        lost = 0;
-        let read = match splitter.waiting() + bytes.len() > api::LONG {
-            false => Ok(splitter.read(&bytes)),
-            true => {
-                let mut own = std::mem::take(&mut splitter);
-                let done = api::aside(move || {
-                    let read = own.read(&bytes);
-                    (own, read)
-                });
-                done.await.map(|(own, read)| {
-                    splitter = own;
-                    read
-                })
-            }
-        };
-        let (values, broke) = match read {
-            Ok(read) => read,
-            Err(f) => return End::Failed(f),
-        };
-        heard |= !values.is_empty();
-        let (over, ran) = stream.change(|live| {
-            if let Some(answer) = again.take_if(|_| !values.is_empty()) {
-                live.restart(&answer);
-            }
-            values.iter().for_each(|value| live.apply(value));
-            live.holds(splitter.waiting());
-            (live.over(), live.ran_unasked())
-        });
-        if ran && stream.sent().is_some_and(|sent| sent.strict) {
-            return End::Unasked;
-        }
-        let too_much = over.is_some() || broke.as_ref().is_some_and(|f| f.code == "limit");
-        if too_much {
-            return End::Failed(too_long());
-        }
-        if broke.is_some() {
-            return End::Garbled;
-        }
-    }
-}
-
-pub(super) fn too_long() -> Fail {
-    Fail::new(
-        "limit",
-        "This answer is longer than Connect can show. Read it in CodeMie",
-    )
 }

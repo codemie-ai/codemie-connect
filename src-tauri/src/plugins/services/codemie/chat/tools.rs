@@ -137,12 +137,11 @@ struct Yes {
     chat: Option<String>,
 }
 
-/// Where an answer waits for the user: its place on the server, and the ids of the calls.
-pub(super) type Paused = (Option<usize>, Vec<String>);
+/// The ids of the calls that wait for the user.
+pub(super) type Paused = Vec<String>;
 
 impl Choices {
-    /// Whether the last answer of this chat, read as a whole, waited for the user until they
-    /// stopped it.
+    /// Whether the last answer of this chat waited for the user until they stopped it.
     pub fn is_stopped(&self, chat: &Chat) -> bool {
         let pause = self.stopped.get(&chat.id);
         pause.is_some() && pause == paused(chat).as_ref()
@@ -161,11 +160,11 @@ impl Choices {
     }
 }
 
-/// Where a chat waits for the user; `None`: it doesn't.
+/// What waits for the user in a chat; `None`: nothing does.
 pub(super) fn paused(chat: &Chat) -> Option<Paused> {
     let (_, answer) = chat.last()?;
     let calls: Vec<String> = answer.waiting().map(|step| step.id.clone()).collect();
-    (!calls.is_empty()).then_some((answer.at, calls))
+    (!calls.is_empty()).then_some(calls)
 }
 
 impl Codemie {
@@ -638,7 +637,7 @@ impl Change {
         let applies = |policy| tree.applied(policy).policy;
         if !going.is_empty() {
             let mut own = going.iter().filter(|s| of(&s.about.assistant));
-            return own.any(|s| match s.sent() {
+            return own.any(|s| match &s.about.sent {
                 Some(sent) => applies(sent.policy) != applies(self.policy),
                 None => true,
             });
@@ -646,14 +645,7 @@ impl Change {
         let Some((_, last)) = chat.last() else {
             return false;
         };
-        // Of a chat's end only the calls can be told, not its place.
-        let stopped = held
-            .chats
-            .tools
-            .stopped
-            .get(&chat.id)
-            .map(|(_, calls)| calls);
-        let waits = paused(chat).is_some_and(|(_, calls)| Some(&calls) != stopped);
+        let waits = paused(chat).is_some() && !held.chats.tools.is_stopped(chat);
         (last.state == State::Running || waits) && last.assistant.as_deref().is_none_or(of)
     }
 }

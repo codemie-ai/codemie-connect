@@ -789,21 +789,26 @@ fn mcp_servers(v: &Value) -> Vec<String> {
         .collect()
 }
 
-/// A date of the server, in UTC. One without a zone is UTC already.
+/// A date of the server, in UTC.
 fn date(v: &Value) -> Option<String> {
+    let at = moment(v)?.and_utc();
+    Some(at.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+}
+
+/// The same to compare. One without a zone is UTC already.
+fn moment(v: &Value) -> Option<NaiveDateTime> {
     let said = v.as_str()?.trim();
     let bare = |format| NaiveDateTime::parse_from_str(said, format).ok();
     let day = || {
         let day = NaiveDate::parse_from_str(said, "%Y-%m-%d").ok()?;
         day.and_hms_opt(0, 0, 0)
     };
-    let at = DateTime::parse_from_rfc3339(said)
+    DateTime::parse_from_rfc3339(said)
         .map(|at| at.naive_utc())
         .ok()
         .or_else(|| bare("%Y-%m-%dT%H:%M:%S%.f"))
         .or_else(|| bare("%Y-%m-%d %H:%M:%S%.f"))
-        .or_else(day)?;
-    Some(at.and_utc().to_rfc3339_opts(SecondsFormat::AutoSi, true))
+        .or_else(day)
 }
 
 /// What `/v1/config` says about the part `id` of the server; `None`: it is off.

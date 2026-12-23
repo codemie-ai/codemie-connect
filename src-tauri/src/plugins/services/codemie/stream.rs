@@ -218,7 +218,7 @@ pub(super) struct Live {
     closed: bool,
     /// Some call waited for the user, or was decided on.
     asked: bool,
-    /// A tool ran before that.
+    /// A tool ran before that, in a body that Connect opened itself.
     ran: bool,
     /// The server said that it went well.
     good: bool,
@@ -227,6 +227,9 @@ pub(super) struct Live {
     /// The bytes of the steps, and of what isn't whole yet.
     size: usize,
     tail: usize,
+    /// What the bodies said that Connect opened itself, once it has joined an answer: what comes
+    /// there is shown, and nobody can say that it is of the same one.
+    own: Option<Box<Live>>,
 }
 
 impl Default for Live {
@@ -250,6 +253,7 @@ impl Default for Live {
             cost: None,
             size: 0,
             tail: 0,
+            own: None,
         }
     }
 }
@@ -268,16 +272,40 @@ impl Live {
         *self = Live {
             version: self.version + 1,
             epoch: self.epoch + 1,
-            asked: self.asked,
-            ran: self.ran,
             ..Live::default()
         };
         self.begin_with(answer);
     }
 
+    /// The same for who joins the answer: all of it is said once more.
+    pub fn join(&mut self, answer: &Answer) {
+        let (version, epoch) = (self.version, self.epoch);
+        let mut before = std::mem::take(self);
+        let own = before.own.take().unwrap_or_else(|| Box::new(before));
+        (self.version, self.epoch) = (version, epoch);
+        self.restart(answer);
+        self.own = Some(own);
+    }
+
+    /// The server has it waiting for the user like this.
+    pub fn pauses(&mut self, answer: &Answer) {
+        let calls = answer.waiting().map(|step| &step.id);
+        if self.own.is_some() || !self.waiting().iter().eq(calls) {
+            let state = self.state;
+            self.restart(answer);
+            self.state = state;
+        }
+    }
+
+    /// What Connect heard for certain of this answer.
+    fn heard(&self) -> &Live {
+        self.own.as_deref().unwrap_or(self)
+    }
+
     fn begin_with(&mut self, answer: &Answer) {
+        // What ran before that is nothing Connect could have stopped.
+        self.asked = true;
         for step in &answer.steps {
-            self.asked |= matches!(step.state, State::Waiting | State::Denied);
             let at = self.add(step.clone());
             self.steps[at].stale = true;
             self.show(at);
@@ -482,7 +510,8 @@ impl Live {
 
     /// Why the answer can't go on here, once it is more than Connect keeps.
     pub fn over(&self) -> Option<Fail> {
-        (self.text.said.len() > TEXT || self.size() > SIZE).then(|| {
+        let before = self.own.as_ref().map_or(0, |own| own.size());
+        (self.text.said.len() > TEXT || self.size() - before > SIZE).then(|| {
             Fail::new(
                 "limit",
                 "This answer is longer than Connect can show. Read it in CodeMie",
@@ -491,7 +520,8 @@ impl Live {
     }
 
     pub fn size(&self) -> usize {
-        self.size + self.text.said.len() + self.tail
+        let own = self.own.as_ref().map_or(0, |own| own.size());
+        self.size + self.text.said.len() + self.tail + own
     }
 
     /// So many bytes wait for the rest of what they say.
@@ -517,11 +547,11 @@ impl Live {
 
     /// Whether the server said that it went well, not just that it is over.
     pub fn is_good(&self) -> bool {
-        self.good
+        self.heard().good
     }
 
     pub fn error(&self) -> Option<&Fail> {
-        self.error.as_ref()
+        self.heard().error.as_ref()
     }
 
     /// Nothing more comes until the user decides.
@@ -547,8 +577,13 @@ impl Live {
         self.version += 1;
     }
 
-    /// The answer is over, one way or another; `turn` is what the page keeps of it.
-    pub fn finish(&mut self, state: State, error: Option<Fail>, turn: Value) {
+    /// The answer is over, one way or another: `answer` is all of it, and `turn` what the page
+    /// keeps.
+    pub fn finish(&mut self, answer: &Answer, turn: Value) {
+        if self.own.is_some() {
+            self.restart(answer);
+        }
+        let (state, error) = (answer.state, answer.error.clone());
         for at in 0..self.steps.len() {
             let state = self.steps[at].step.state;
             settle(std::slice::from_mut(&mut self.steps[at].step), false);
@@ -578,17 +613,18 @@ impl Live {
 
     /// The answer as far as it is known here, for a page when the server has none.
     pub fn answer(&self, state: State, begun: Answer) -> Answer {
-        let shown = self.steps.iter().filter(|k| k.shown);
+        let own = self.heard();
+        let shown = own.steps.iter().filter(|k| k.shown);
         let mut steps: Vec<Step> = shown.map(|k| k.step.clone()).collect();
         if state.is_over() {
             settle(&mut steps, false);
         }
         Answer {
-            text: self.text.said.clone(),
+            text: own.text.said.clone(),
             steps,
             state,
-            seconds: self.seconds.clone(),
-            cost: self.cost.clone(),
+            seconds: own.seconds.clone(),
+            cost: own.cost.clone(),
             ..begun
         }
     }

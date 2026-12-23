@@ -1,7 +1,8 @@
 //! Chats with CodeMie's assistants: the list, one chat with its turns, and what is done with it.
 //!
 //! - `streams`: answers on their way, kept here so that a page can go and come back.
-//! - `send`: a message, its answer until the end, joining and stopping one.
+//! - `send`: a message, joining an answer and stopping one.
+//! - `follow`: an answer until its end; `spot`: which one of the stored ones it is.
 //! - `tools`: which tools may run in a chat, and the user's choice.
 //! - `review`: the calls that wait, and the user's yes or no to them.
 //!
@@ -13,13 +14,16 @@ use super::catalog::{line, strictly, Crew, Ground, Policy, Tree, BESIDE};
 use super::history::{settle, window, Answer, Chat, State, Turn};
 use super::*;
 use futures_util::future::join_all;
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::time::Duration;
 use streams::Streams;
 use tokio::time::Instant;
 
+mod follow;
 mod review;
 mod send;
+mod spot;
 mod streams;
 mod tools;
 
@@ -198,7 +202,9 @@ async fn list(c: &Codemie, ask: List) -> Result<Value, Fail> {
     let all = found.as_array().ok_or_else(|| Fail::of("server"))?;
     let chats = all.iter().filter(|v| v["is_workflow"] != json!(true));
     let chats = chats.filter_map(|v| {
-        let assistant = v["assistant_ids"][0].as_str().or(v["initial_assistant_id"].as_str());
+        let assistant = v["assistant_ids"][0]
+            .as_str()
+            .or(v["initial_assistant_id"].as_str());
         let assistant = assistant.and_then(|id| api::id(id).ok());
         Some(json!({
             "id": id_of(v)?,
@@ -351,7 +357,8 @@ async fn read(c: &Codemie, id: &str, under: u64) -> Result<Arc<Chat>, Fail> {
     Ok(chat)
 }
 
-/// Reads a chat with no more than the end of its history: how it goes, and what is set there.
+/// Reads a chat with no more than the end of its history, to see how it goes. The server sorts that
+/// by date, so a question doesn't always stand right in front of its answer.
 async fn head(c: &Codemie, id: &str, under: u64) -> Result<Chat, Fail> {
     let call = Call {
         under: Some(under),
@@ -365,8 +372,9 @@ async fn head(c: &Codemie, id: &str, under: u64) -> Result<Chat, Fail> {
         ..Call::new(Method::GET, &["v1", CHATS, api::id(id)?])
     };
     let mut v = c.json(call).await?;
-    if let Some(last_first) = v["history"].as_array_mut() {
-        last_first.reverse();
+    if let Some(end) = v["history"].as_array_mut() {
+        // An older server gives a question and its answer the same date.
+        end.sort_by_key(|e| (moment(&e["date"]), e["role"] == "Assistant"));
     }
     let own = id.to_string();
     let chat = api::aside(move || Chat::of(&own, &v)).await?;
@@ -428,34 +436,31 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
         }
     };
     let stream = streams::shown(c, who, &chat, under, began).await;
-    // What Connect knows of the last answer, and the server doesn't.
-    let (over, failed) = {
+    // What Connect knows of its answers, and the server doesn't: by their places.
+    let (known, is_over) = {
         let mut held = c.held();
-        let over = match held.chats.streams.is_given_up(&chat) {
-            true => Some((State::Error, Some(send::too_long()))),
-            false => {
-                let stopped = held.chats.tools.is_stopped(&chat);
-                stopped.then_some((State::Stopped, None))
-            }
-        };
-        (over, held.chats.streams.failed(&who.p.id, &chat))
+        let failed = held.chats.streams.failed(&who.p.id, &chat).into_iter();
+        let mut known: Known = failed.map(|(at, why)| (at, Some(why))).collect();
+        let last = chat.last().and_then(|(_, last)| last.at);
+        if held.chats.streams.is_given_up(&chat) {
+            known.insert(last, Some(follow::too_long()));
+        } else if held.chats.tools.is_stopped(&chat) {
+            known.insert(last, None);
+        }
+        let is_over = known.contains_key(&last);
+        (known, is_over)
     };
-    let why = failed.and_then(|s| s.why(chat.last()?.1.state));
-    let over = over.or(why.map(|why| (State::Error, Some(why))));
-    let busy = stream.is_none() && chat.is_running() && over.is_none();
+    let busy = stream.is_none() && chat.is_running() && !is_over;
     // A long chat takes a while to write down.
     api::aside(move || {
         let (part, earlier) = window(&chat.turns, ask.before);
-        let last = chat.last().map(|(turn, _)| turn.index);
-        let mut turns: Vec<Value> = part
-            .iter()
-            .map(|turn| match &over {
-                Some(over) if last == Some(turn.index) => ended(turn, over).json(),
-                _ => turn.json(),
-            })
-            .collect();
-        if let (Some(stream), None) = (&stream, ask.before) {
-            stream.join_in(&chat, &mut turns);
+        let mut turns: Vec<_> = part.iter().map(|turn| ended(turn, &known)).collect();
+        let own = stream.as_ref().filter(|_| ask.before.is_none());
+        let own = own.map(|stream| (stream.join_in(&chat, &mut turns), &stream.id));
+        let mut turns: Vec<Value> = turns.iter().map(|turn| turn.json()).collect();
+        if let Some((index, id)) = own {
+            let its = turns.iter_mut().find(|turn| turn["index"] == index);
+            its.into_iter().for_each(|turn| turn["stream"] = json!(id));
         }
         let (members, totals) = &*beside;
         json!({
@@ -469,15 +474,24 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
     .await
 }
 
-/// The turn whose last answer waited until the user stopped it, or failed for a reason that only
-/// Connect knows.
-fn ended(turn: &Turn, (state, why): &(State, Option<Fail>)) -> Turn {
-    let mut turn = turn.clone();
-    if let Some(answer) = turn.answers.last_mut() {
-        (answer.state, answer.error) = (*state, why.clone());
-        settle(&mut answer.steps, false);
+/// Answers by their places, and why each failed as only Connect knows; `None`: it waited until the
+/// user stopped it.
+type Known = HashMap<Option<usize>, Option<Fail>>;
+
+/// A turn with what is known of its answers.
+fn ended<'a>(turn: &'a Turn, known: &Known) -> Cow<'a, Turn> {
+    if !turn.answers.iter().any(|a| known.contains_key(&a.at)) {
+        return Cow::Borrowed(turn);
     }
-    turn
+    let mut turn = turn.clone();
+    for answer in &mut turn.answers {
+        if let Some(why) = known.get(&answer.at) {
+            answer.state = why.as_ref().map_or(State::Stopped, |_| State::Error);
+            answer.error.clone_from(why);
+            settle(&mut answer.steps, false);
+        }
+    }
+    Cow::Owned(turn)
 }
 
 /// An assistant with its helpers and the models that may run them.
