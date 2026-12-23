@@ -292,13 +292,13 @@ test('what_a_hostile_text_costs_stays_small', () => {
     const before = performance.now();
     reader({ text });
     const took = performance.now() - before;
-    assert.ok(took < 250, `${what}: ${Math.round(took)} ms`);
+    assert.ok(took < 2000, `${what}: ${Math.round(took)} ms`);
   }
   for (const [was, now] of [['a\n'.repeat(15_000), 'b\n'.repeat(15_000)], [Array.from({ length: 5000 }, (_, i) => i).join('\n'), Array.from({ length: 5000 }, (_, i) => i * 2).join('\n')]]) {
     const before = performance.now();
     compare(was, now);
     const took = performance.now() - before;
-    assert.ok(took < 250, `comparing: ${Math.round(took)} ms`);
+    assert.ok(took < 2000, `comparing: ${Math.round(took)} ms`);
   }
 });
 

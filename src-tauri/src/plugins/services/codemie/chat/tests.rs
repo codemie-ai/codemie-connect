@@ -709,15 +709,16 @@ async fn answering_again_without_text_reuses_the_text_and_files() {
     assert_eq!(w.messages().len(), 2);
 }
 
-/// CodeMie's own window sends the words, and beside them the HTML of its editor.
+/// CodeMie's own window sends the words, and beside them the HTML of its editor. Only that has the
+/// people and assistants who are mentioned.
 #[tokio::test]
 async fn words_from_codemies_own_window_are_plain() {
     let w = World::new().await;
-    let words = "First line\n\nAsk @Courier, if a < b";
+    let words = "First line\n\nAsk , if a < b";
     w.set(|k| {
         let mut ask = asks(2, words);
         let mention = "<span class=\"mention\" data-id=\"a-2\">@Courier</span>";
-        let html = typed(words).replace("@Courier", mention);
+        let html = typed(words).replace("Ask ,", &format!("Ask {mention},"));
         ask["messageRaw"] = json!(html);
         let history = &mut k.chats.get_mut("c-1").unwrap()["history"];
         let history = history.as_array_mut().unwrap();
@@ -741,7 +742,7 @@ async fn words_from_codemies_own_window_are_plain() {
         .iter()
         .map(|m| (&m["text"], &m["content_raw"]))
         .collect();
-    let html = "<p>First line</p><p><br></p><p>Ask @Courier, if a &lt; b</p>";
+    let html = "<p>First line</p><p><br></p><p>Ask , if a &lt; b</p>";
     let others = "<p>if a &lt; b &amp;&amp; c:</p><p>  \"&lt;div&gt;\"</p><p><br></p><p>end</p>";
     assert_eq!(
         sent,

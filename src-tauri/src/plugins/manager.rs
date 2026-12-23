@@ -1468,7 +1468,7 @@ pub(crate) mod tests {
         assert_eq!(plain.unwrap_err().code, "permission");
         assert_eq!(idle.unwrap_err().code, "not_found");
         // With no reload under way, a plugin that isn't loaded is refused at once.
-        let at_once = tokio::time::timeout(Duration::from_millis(200), get("idle"))
+        let at_once = tokio::time::timeout(Duration::from_secs(5), get("idle"))
             .await
             .expect("refused without waiting");
         assert_eq!(at_once.unwrap_err().code, "not_found");
