@@ -279,4 +279,16 @@ export async function workflowSetupChecks({ open, check, assert, settled, OUT, c
     assert(errors.length === 0, errors.join(' | '));
     await context.close();
   });
+
+  await check('workflows switch: a link to a section opens it on start, on or off', async () => {
+    for (const [hash, workflows, tab] of [['workflows', true, 'auto-list'], ['runs', true, 'auto-runs'], ['workflows', false, 'auto-catchup'], ['runs', false, 'auto-runs']]) {
+      const { page, context, errors } = await open({ hash: `#/automations/${hash}`, automations: true, workflows });
+      await page.waitForSelector('.ws-page-automations .ws-automations');
+      await settled(page);
+      const active = await page.$$eval('[data-action="dock-tab"][aria-selected="true"]', els => els.map(el => el.dataset.tab));
+      assert(active.includes(tab), `${hash}, workflows ${workflows}: ${active}`);
+      assert(errors.length === 0, errors.join(' | '));
+      await context.close();
+    }
+  });
 }

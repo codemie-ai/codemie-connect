@@ -1579,7 +1579,7 @@ const automationsUi = store && createAutomationsController({
  *  section holds it. v1's `automations` and `templates` open Workflows. */
 function showAutomationsTab(tab) {
   const wanted = AUTOMATION_TABS.find(([x]) => x === hubTab(tab));
-  const [name, id] = automationsDock(snap()).tabs[wanted[1]] ? wanted : AUTOMATION_TABS[0];
+  const [name, id] = DOCKS.automations.tabs[wanted[1]] ? wanted : AUTOMATION_TABS[0];
   state.automations.tab = name;
   showDockTab('automations', id);
 }
@@ -1661,7 +1661,11 @@ if (todayUi) {
 // kept here. With nothing stored yet, Calendar takes the old calendar list choice
 // (`codemie.calendar.sidebar`) and Meetings the old hidden list (`codemie.meetings.wide`), which
 // are no longer written.
-const DOCKS = { inbox: INBOX_DOCK, calendar: CALENDAR_DOCK, meetings: MEETINGS_DOCK, get automations() { return automationsDock(snap()); } };
+const DOCKS = {
+  inbox: INBOX_DOCK, calendar: CALENDAR_DOCK, meetings: MEETINGS_DOCK,
+  // A start on a link asks before the first snapshot is read.
+  get automations() { return automationsDock(store.get()?.snapshot); },
+};
 const DOCK_LEGACY = {
   calendar: () => (localPref('codemie.calendar.sidebar', 'true') === 'false' ? { collapse: ['cal-side'] } : null),
   meetings: () => (localPref('codemie.meetings.wide', 'false') === 'true' ? { collapse: ['mtg-list'] } : null),

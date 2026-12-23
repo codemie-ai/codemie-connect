@@ -58,8 +58,8 @@ const DOCK_WITHOUT_WORKFLOWS = {
   tabs: Object.fromEntries(Object.entries(AUTOMATIONS_DOCK.tabs).filter(([id]) => !WORKFLOW_SECTIONS.includes(id))),
   initial: AUTOMATIONS_DOCK.initial.map(tabs => tabs.filter(id => !WORKFLOW_SECTIONS.includes(id))),
 };
-/** The hub's sections as snapshot `s` has Workflows switched. */
-export const automationsDock = s => (workflowsOn(s) ? AUTOMATIONS_DOCK : DOCK_WITHOUT_WORKFLOWS);
+/** The hub's sections as snapshot `s` has Workflows switched; all of them until the first snapshot is read, so a link to one is kept. */
+export const automationsDock = s => (!s || workflowsOn(s) ? AUTOMATIONS_DOCK : DOCK_WITHOUT_WORKFLOWS);
 export const NAME_MAX = 80;
 export const PROMPT_MAX = 4000;
 export const DAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];

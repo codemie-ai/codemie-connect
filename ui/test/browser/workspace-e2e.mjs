@@ -1962,7 +1962,7 @@ const quiet = (page, limit = 2000) => page.evaluate(limit => new Promise(resolve
   timer = setTimeout(done, 150);
 }), limit).catch(() => {});
 
-async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, twin = false, updates = null, channelPost = false, taskProvider = null, clientFlow = null } = {}) {
+async function open({ workflows = true, theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, twin = false, updates = null, channelPost = false, taskProvider = null, clientFlow = null } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
@@ -1972,6 +1972,7 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   const now = Date.now();
   const connected = buildSnapshot(now, { theme, zone: 'Europe/Kyiv' });
   connected.connection.enabled.push(...enable);
+  connected.settings.workflows = workflows;
   if (longThread) {
     // Priya's roadmap thread grows from two messages to five.
     const first = connected.records.find(r => r.id === 'm-reply-1');
@@ -2017,7 +2018,7 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   // Preferences Connect keeps in the window's localStorage (e.g. CodeMie setup already introduced).
   if (localPrefs) await page.addInitScript(prefs => { if (window.top === window) for (const [k, v] of Object.entries(prefs)) localStorage.setItem(k, v); }, localPrefs);
   await page.goto(base + hash);
-  await page.waitForSelector(unavailable ? '.ws-recovery' : '.ws-sidebar');
+  await page.waitForSelector(unavailable ? '.ws-recovery' : '.ws-sidebar').catch(err => { throw errors.length ? new Error(`The window did not open: ${errors.join(' | ')}`) : err; });
   await quiet(page);
   currentPage = page;
   return { page, context, errors };
