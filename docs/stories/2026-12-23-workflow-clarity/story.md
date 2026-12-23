@@ -38,7 +38,7 @@ The screen itself is UI work. The preview is the uncertain part: it has to read 
 
 - [ ] AC1: Given a new or saved workflow that tracks Teams channels, when I open it, then its name and what it should do, in my own words, are the main part of the screen. Its settings are all visible in one compact area beside it, with no steps to walk through, and one plain sentence says what will happen, including what it sends and to whom.
 - [ ] AC2: Given the settings, when I change one, then it is edited in place, the sentence and the preview follow at once, and nothing else on the screen moves out of reach.
-- [ ] AC3: Given I describe the workflow, when I ask Connect to fill in the settings, then they are set from my words for me to check. Anything it added that I did not ask for (a Claude run, a card, a notification, a report) is named, and anything it could not work out is marked for me to choose.
+- [ ] AC3: Given I describe the workflow, when I ask Connect to fill in the settings, then they are set from my words for me to check. Anything it added that I did not ask for (a Claude run, a card, a notification, a report) is named, and anything it could not work out is marked for me to choose. That includes the team: a name that can mean one person seen in Teams is added, any other is asked about, and nobody is taken off.
 - [ ] AC4: Given I need an option the settings do not show, when I choose Advanced, then today's steps open with the same workflow, and what I change there shows in the settings and the sentence.
 - [ ] AC21: Given another kind of workflow is moved to this screen later, when it is added, then it only has to name which settings and which preview it uses; the frame, the description, the sentence and the footer stay the same.
 
@@ -63,6 +63,7 @@ The screen itself is UI work. The preview is the uncertain part: it has to read 
 - [ ] AC18: Given a client's last message only thanks, confirms or says it is solved, when a team member had answered or the client says it works, then the conversation is not waiting. A message with a question or a new problem still is.
 - [ ] AC19: Given a thread where only people outside the team talk to each other, when I look at the preview, then I can mark it "Not a client question" in one click, and it stays out until a new message arrives.
 - [ ] AC20: Given a thread the team started, when nobody outside the team has replied in it, then it is not waiting and does not show in the preview.
+- [ ] AC22: Given a teammate's reply in a channel is only "Done", when the conversation is judged, then it is answered. "Ok" still is not: it only promises to look.
 
 **Turning it on**
 

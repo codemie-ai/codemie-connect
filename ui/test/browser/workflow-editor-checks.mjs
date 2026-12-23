@@ -40,10 +40,11 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT, 
       }
     }
     await pause();
-    // A blank workflow opens on Describe the flow, ready to type; these checks start at its first step.
+    // A blank workflow opens on its description, ready to type; these checks start at its first step.
     if (!id) {
-      assert(await selected() === 'describe' && (await caret())[0] === 'auto-describe', 'a blank workflow does not open on Describe the flow');
-      await pick('when');
+      assert((await caret())[0] === 'auto-describe', 'a blank workflow does not open on its description');
+      await page.click(`${PANEL} #auto-setup-advanced`);
+      await page.waitForSelector(`${PANEL} #auto-step-when:not([hidden])`);
     }
   };
   // A changed draft asks before Cancel closes it; these checks are done with the draft, so discard.

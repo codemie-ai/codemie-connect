@@ -3648,6 +3648,7 @@ for (const theme of ['dark', 'light']) {
     await check(`${tag}: the editor locks the conversation for reply drafts and shows backend sentences inline`, async () => {
       await page.click('[data-action="automation-new"]');
       await editorOpen(page);
+      await page.click('.ws-modal[open] #auto-setup-advanced');
       await page.fill('#auto-name', 'Draft replies to Ann');
       await editorStep(page, 'do');
       await page.fill('#auto-prompt', 'Draft a reply to the message that started this run.');
@@ -3691,6 +3692,7 @@ for (const theme of ['dark', 'light']) {
     await check(`${tag}: the Teams and critical sender fields say what they match`, async () => {
       await page.click('[data-action="automation-new"]');
       await editorOpen(page);
+      await page.click('.ws-modal[open] #auto-setup-advanced');
       await editorStep(page, 'when');
       await page.click('.ws-modal[open] [data-action="automation-kind"][data-kind="message"]');
       await page.waitForSelector('.ws-modal[open] select#auto-event-message');

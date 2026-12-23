@@ -3,7 +3,7 @@
 //! and keeps what it read in memory, so an edit is judged without reading again. The posts go
 //! through `tracked::replay`, as a sync round builds the live items. Stores nothing.
 use super::engine::{me_aliases, personal_account, PERSONAL};
-use super::known::TeamsPerson;
+use super::known::{collect_teams_people, TeamsPerson};
 use super::rules::{
     conversation_or_id, invalid_at, Automation, ChannelSelector, EventBatch, EventKind, MessageIn,
     Trigger,
@@ -445,6 +445,14 @@ impl Core {
 /// The sign-in is gone or the account changed: no channel can be read.
 fn lost(e: &WorkspaceError) -> bool {
     matches!(e.code.as_str(), "needs_login" | "cancelled")
+}
+
+impl Pages {
+    /// Who wrote in the channels a preview read for the connection `cid`, me left out.
+    pub(super) fn authors(&self, cid: &str) -> Vec<TeamsPerson> {
+        let read = self.read.iter().filter(|((c, ..), _)| c == cid);
+        collect_teams_people(read.filter_map(|(_, r)| r.as_ref().ok()).flatten())
+    }
 }
 
 fn page_key(c: &Connection, team: &str, channel: &str) -> PageKey {

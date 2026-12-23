@@ -847,9 +847,11 @@ function editorForm(fields = {}) {
 }
 
 /** Opens the editor on a blank workflow; `list_checks` answers the fixture's one check. */
-async function openedEditor({ answers = {}, ai, ensure, onMutate } = {}) {
+/** A blank workflow in the step editor; `blank` leaves it on its description, as it opens. */
+async function openedEditor({ answers = {}, ai, ensure, onMutate, blank = false } = {}) {
   const h = hubHarness({ answers, request: async () => listChecksFixture(), ai, ensure, onMutate });
   await h.ctl.handle('automation-new', control());
+  if (!blank) Object.assign(h.ctl.editor(), { view: 'steps', blank: false });
   return h;
 }
 
@@ -1549,20 +1551,22 @@ function panelForm(fields = {}) {
   return fd;
 }
 
-test('AC1: the editor opens as the panel, with the name in its header; a blank workflow starts on Describe the flow, a template on its first step', async () => {
-  const h = await openedEditor();
+test('AC1: the editor opens as the panel, with the name in its header; a blank workflow starts with its description, a template on its first step', async () => {
+  const h = await openedEditor({ blank: true });
   const [panel] = h.calls.modals;
   assert.match(panel.name, /id="automation-editor-name"[^]*id="auto-name"/, 'the name field in the header');
   assert.doesNotMatch(panel.body, /id="auto-name"/);
   assert.match(panel.body, /id="automation-editor"/);
-  assert.match(panel.body, /<div class="ws-auto-rail">\s*<div class="ws-auto-rail-list" role="listbox" aria-label="Steps">/);
   assert.match(panel.footer, /type="submit"[^>]*data-commit/);
-  assert.equal(h.ctl.editor().selected, 'describe');
-  assert.deepEqual(visibleSteps(panel.body), ['describe']);
+  assert.deepEqual([h.ctl.editor().view, h.ctl.editor().blank], ['sentence', true]);
+  assert.match(panel.body, /What should it do\?/);
+  assert.match(panel.body, /Set it up step by step/);
+  assert.doesNotMatch(panel.body, /id="auto-preview"/, 'nothing to preview yet');
   assert.ok(!('size' in panel), 'not the 720px dialog');
   await h.ctl.handle('automation-template', control({ id: 'custom' }));
-  assert.equal(h.ctl.editor().selected, 'describe', 'Custom workflow is a blank one too');
+  assert.equal(h.ctl.editor().blank, true, 'Custom workflow is a blank one too');
   await h.ctl.handle('automation-template', control({ id: 'daily-9am' }));
+  assert.match(h.calls.modals.at(-1).body, /<div class="ws-auto-rail">\s*<div class="ws-auto-rail-list" role="listbox" aria-label="Steps">/);
   assert.equal(h.ctl.editor().selected, 'when', 'a template has its steps already');
 });
 
@@ -1730,6 +1734,7 @@ async function problemEditor(form, onMutate) {
   const modal = { close: () => {}, querySelector: sel => (sel === 'form' ? form : null), classList: { add: () => {} } };
   const h = hubHarness({ modal, request: async () => listChecksFixture(), onMutate });
   await h.ctl.handle('automation-new', control());
+  Object.assign(h.ctl.editor(), { view: 'steps', blank: false }); // these check the steps
   return { ...h, panel: h.calls.modals[0] };
 }
 const UNFINISHED = { ...MAIL, 'auto-senders': '', 'auto-name': '', 'auto-prompt': '', 'auto-deliver': 'today' };
@@ -2191,12 +2196,37 @@ test('Advanced and back keep every field of the draft', async () => {
 test('Fill in the settings moves a blank workflow to the screen its kind has', async () => {
   const { id: _, ...clients } = setupSnapshot().records.find(r => r.id === 'auto-clients').data;
   const h = await openedSetup({ template: 'custom', answers: { automation_describe: { automation: { id: '', ...clients }, baseTemplate: 'client-support', unresolved: [], people: [] } } });
-  assert.deepEqual([h.ctl.editor().view, h.ctl.editor().selected], ['steps', 'describe'], 'the description first');
+  assert.deepEqual([h.ctl.editor().view, h.ctl.editor().blank], ['sentence', true], 'the description first');
+  assert.equal(h.calls.query.filter(([op]) => op === 'automation_preview').length, 0, 'no channel is read yet');
   await h.act('automation-build');
-  assert.equal(h.ctl.editor().view, 'sentence');
+  assert.deepEqual([h.ctl.editor().view, h.ctl.editor().blank], ['sentence', false]);
+  assert.match(h.form.body.innerHTML, /id="auto-setup-team"/);
   const other = await openedSetup({ template: 'custom', answers: { automation_describe: describeFixture() } });
   await other.act('automation-build');
   assert.equal(other.ctl.editor().view, 'steps');
+});
+
+test('a blank workflow keeps its words when Fill in the settings fails, and can be set up step by step', async () => {
+  const h = await openedSetup({ template: 'custom', answers: { automation_describe: failure('invalid_output', 'Claude gave no answer.') } });
+  await h.act('automation-build');
+  assert.deepEqual([h.ctl.editor().view, h.ctl.editor().blank], ['sentence', true]);
+  assert.match(h.form.body.innerHTML, /Claude gave no answer\./);
+  await h.act('automation-view', { view: 'steps' });
+  assert.deepEqual([h.ctl.editor().view, h.ctl.editor().blank, h.ctl.editor().selected], ['steps', false, 'when']);
+});
+
+test('AC3: the described team lands on a saved workflow, and a question about a name goes once that person is added', async () => {
+  const saved = setupSnapshot().records.find(r => r.id === 'auto-clients').data;
+  const ourSide = [...saved.track.ourSide, { name: 'Mira Stone', userId: 'u-mira' }];
+  const asks = ['Ann', 'Zoe'].map(said => ({ field: 'track.ourSide', said, hint: `Which ${said}?` }));
+  const h = await openedSetup({ answers: { automation_describe: { automation: { ...saved, track: { ...saved.track, ourSide, limitMins: 60 } }, unresolved: asks, people: [], teamsPeople: [] } } });
+  await h.act('automation-build');
+  assert.deepEqual(toAutomation(editorDraft(h.form)).track.ourSide, ourSide);
+  assert.equal(toAutomation(editorDraft(h.form)).track.limitMins, 60);
+  assert.match(h.form.body.innerHTML, /Which Ann\?[^]*Which Zoe\?/);
+  await h.act('automation-setup-person', { id: 'u-ann', name: 'Ann Lee', card: '1' });
+  assert.doesNotMatch(h.form.body.innerHTML, /Which Ann\?/);
+  assert.match(h.form.body.innerHTML, /Which Zoe\?/);
 });
 
 test('a problem in a field the setup screen does not hold opens the steps', async () => {

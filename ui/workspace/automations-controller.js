@@ -374,6 +374,8 @@ export function createAutomationsController({
   /** Whether the draft has the setup screen (`workflow-sentence.js`): it tracks Teams channels. */
   const hasSetup = draft => isChannelTracking(setupRecord(draft));
   const inSetup = () => editorState.view === 'sentence';
+  /** A new workflow that is only a description yet: no settings, no preview, nothing to turn on. */
+  const isBlank = () => inSetup() && editorState.blank;
 
   /** The footer's problem count, Go to next problem and lines, and the "Fix <n> problems to save" note.
    *  On the setup screen it says what the workflow will do in place of the general hint. */
@@ -391,7 +393,7 @@ export function createAutomationsController({
     const noteSlot = form.querySelector('[data-save-note]');
     if (noteSlot && noteSlot.innerHTML !== note) noteSlot.innerHTML = note;
     const run = form.querySelector('[data-save-run]');
-    if (run) run.hidden = !canRun(draft);
+    if (run) run.hidden = isBlank() || !canRun(draft);
   }
 
   /** Why `draft` cannot be turned on (`turnOnBlock`), '' when it can. */
@@ -401,8 +403,8 @@ export function createAutomationsController({
   function patchTurn(form, draft) {
     const turn = form.querySelector('[data-turn]');
     if (!turn) return;
-    turn.hidden = !inSetup();
-    if (!inSetup()) return;
+    turn.hidden = !inSetup() || isBlank();
+    if (turn.hidden) return;
     const why = draft.enabled ? '' : blockOf(draft);
     turn.textContent = draft.enabled ? 'Turn off' : draft.id ? 'Save and turn on' : 'Create and turn on';
     turn.classList.toggle('ws-btn-primary', !draft.enabled);
@@ -428,7 +430,7 @@ export function createAutomationsController({
     if (!body) return null;
     const head = form.querySelector('#automation-editor-name');
     const draft = { ...editorDraft(formDataOf(form)), ...change };
-    if (inSetup() && !hasSetup(draft)) editorState.view = 'steps';
+    if (inSetup() && !isBlank() && !hasSetup(draft)) editorState.view = 'steps';
     editorState.problems = problemsOf(draft);
     const focused = form.ownerDocument?.activeElement;
     const inside = !!focused && (!!body.contains?.(focused) || !!head?.contains?.(focused));
@@ -495,7 +497,7 @@ export function createAutomationsController({
     // The setup screen holds the name and the channels; any other field is in the steps.
     if (inSetup() && p.step && p.step !== 'name') {
       if (/^auto-channel/.test(p.at || '')) es.open = 'channels';
-      else es.view = 'steps';
+      else Object.assign(es, { view: 'steps', blank: false });
     }
     const moving = !!p.step && p.step !== 'name' && p.step !== es.selected;
     if (moving) es.selected = p.step;
@@ -651,15 +653,26 @@ export function createAutomationsController({
   const changeTrack = (form, change) => {
     const { track } = editorDraft(formDataOf(form));
     editorState.teamError = '';
+    if ('limitMins' in change) editorState.unresolved = editorState.unresolved.filter(u => u.field !== 'track.limitMins');
     return track && !editorState.busy ? refreshEditor(form, { track: { ...track, ...change } }) : null;
   };
+
+  /** Build's questions about a name (`said`) go once someone it may mean is on the team. */
+  function dropAnswered(team) {
+    const words = s => String(s || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const named = said => (team || []).some(p => words(said).every(w => words(p.name).includes(w)));
+    editorState.unresolved = editorState.unresolved.filter(u => u.field !== 'track.ourSide' || !named(u.said));
+  }
 
   /** A person's card or chip: on the team or off it. A refused one says why at the list. */
   function togglePerson(form, person) {
     const { track } = editorDraft(formDataOf(form));
     if (!track || editorState.busy) return null;
     const next = withTeamToggled(track, person);
-    if (next.track) return changeTrack(form, { ourSide: next.track.ourSide });
+    if (next.track) {
+      dropAnswered(next.track.ourSide);
+      return changeTrack(form, { ourSide: next.track.ourSide });
+    }
     editorState.teamError = next.refused;
     return refreshEditor(form);
   }
@@ -671,10 +684,11 @@ export function createAutomationsController({
   function showView(form, view) {
     const es = editorState;
     es.view = view;
+    es.blank = false;
     if (view === 'steps') es.selected = 'when';
     const body = refreshEditor(form, {}, { keepPane: false });
     form.querySelector(view === 'steps' ? '#auto-rail-when' : '#auto-setup-advanced')?.focus?.();
-    if (inSetup() && !es.preview.asked) startPreview(form);
+    if (inSetup() && !isBlank() && !es.preview.asked) startPreview(form);
     return body;
   }
 
@@ -686,6 +700,7 @@ export function createAutomationsController({
   function pruneUnresolved(form, data) {
     const es = editorState;
     if (!es.unresolved?.length) return;
+    dropAnswered(editorDraft(data).track?.ourSide);
     const filled = u => {
       const id = unresolvedId(u);
       return data.has(id) && data.getAll(id).some(v => String(v).trim());
@@ -796,6 +811,7 @@ export function createAutomationsController({
       // What Build made decides the screen: a workflow that tracks channels gets the setup screen.
       const land = change => {
         const next = { ...editorDraft(formDataOf(form)), ...change };
+        es.blank = false;
         if (hasSetup(next)) Object.assign(es, { view: 'sentence', open: missingSetting(next) });
         const body = refreshEditor(form, change);
         if (inSetup() && !es.preview.asked) startPreview(form);
@@ -805,7 +821,10 @@ export function createAutomationsController({
       // when `current` didn't convert and native started from a blank record.
       const { id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs, track } = current;
       const built = draftFromAutomation(result.automation);
-      if (!result.baseTemplate) return land({ ...built, id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs, track, describe: current.describe });
+      // The form's own Track stays, but for the team and the time limit the description may name.
+      const { ourSide, limitMins } = built.track || {};
+      const described = currentAutomation && built.track ? { ...(track || built.track), ourSide, limitMins } : track;
+      if (!result.baseTemplate) return land({ ...built, id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs, track: described, describe: current.describe });
       // Over a base template native laid its Track (under the form's own), and a new flow takes
       // the template; a section still naming a template is linked as opening the template does.
       if (Array.isArray(built.briefing)) {
@@ -911,8 +930,9 @@ export function createAutomationsController({
     editorChannels = { loading: false, error: null };
     const creating = !draft.id;
     editorState.blockedAtOpen = draft.enabled && !!blockOf(draft);
-    // A blank workflow opens on Describe the flow; every other opens on its first step (AC1).
     if (hasSetup(draft)) Object.assign(editorState, { view: 'sentence', open: missingSetting(draft) });
+    // A blank one is a description first; its kind, and so its settings, come from it.
+    if (describe) Object.assign(editorState, { view: 'sentence', blank: true });
     editorState.selected = describe ? 'describe' : selectedStep(editorState, editorLayout(draft, { ai: state.ai, editor: editorState }));
     const parts = automationEditorParts(draft, editorCtx());
     const dialog = openPanel({
@@ -1009,7 +1029,7 @@ export function createAutomationsController({
     if (form) editorState.snapshot = JSON.stringify(editorDraft(formDataOf(form)));
     if (form && inSetup()) {
       patchFooter(form);
-      startPreview(form);
+      if (!isBlank()) startPreview(form);
     }
     // The cursor waits in the description where there is something to write.
     if (describe || (inSetup() && creating)) form?.querySelector?.('#auto-describe')?.focus?.();

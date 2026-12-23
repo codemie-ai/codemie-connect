@@ -111,7 +111,9 @@ pub struct TeamsPerson {
 
 /// Teams chat and channel senders (not me), deduped by id keeping the first non-empty name,
 /// ordered by name (case-insensitive) then id. A sender with no name shows its id.
-fn collect_teams_people(messages: &[Record]) -> Vec<TeamsPerson> {
+pub(super) fn collect_teams_people<'a>(
+    messages: impl IntoIterator<Item = &'a Record>,
+) -> Vec<TeamsPerson> {
     let mut by_id: HashMap<String, Option<String>> = HashMap::new();
     for m in messages {
         if m.data["channel"] != "chat" || m.data["isMine"] == true {

@@ -1513,7 +1513,7 @@ export const templateDraft = template => ({ ...draftFromAutomation(template.auto
  * last (`lastProblem`), whether a Save was tried (`saveAttempted`), the rail and form-pane scroll
  * (`railTop`, `paneTop`), the pre-check's and the core's problems (`problems`, `core`), a save in
  * flight (`saving`) and the draft as first drawn (`snapshot`). `view` is the step editor or the
- * setup screen (`sentence`), whose `open` setting shows its editor; `find` is the name typed over
+ * setup screen (`sentence`; `blank` while a new workflow is only a description), whose `open` setting shows its editor; `find` is the name typed over
  * the team's cards and `teamError` why a person was not added. `turn` is what Turn on or Turn off asks of
  * the save under way, `blockedAtOpen` whether a workflow already on showed nothing. `preview` is what native last
  * answered, the read in flight (`load`) and the draft it was asked for (`asked`). `refreshEditor` keeps them across
@@ -1522,7 +1522,7 @@ export const templateDraft = template => ({ ...draftFromAutomation(template.auto
 export const newEditorState = () => ({
   added: new Set(), unresolved: [], suggestion: null, busy: null, generation: 0, people: [], teamsPeople: [], buildError: '', editingSet: null,
   selected: null, openMore: new Set(), lastProblem: null, saveAttempted: false, railTop: 0, paneTop: 0, problems: [], core: [], saving: false, snapshot: null,
-  view: 'steps', open: '', find: '', teamError: '',
+  view: 'steps', blank: false, open: '', find: '', teamError: '',
   turn: null, blockedAtOpen: false,
   preview: { data: null, loading: false, error: null, load: 0, asked: '' },
 });
@@ -3373,7 +3373,7 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
 
   // The channel picker is drawn once: in the setup screen's open Channels setting, else in Match.
   const record = editor?.view === 'sentence' ? setupRecord(draft) : null;
-  const setup = !!record && isChannelTracking(record);
+  const setup = !!record && (editor.blank || isChannelTracking(record));
   const pickerInSetup = setup && editor.open === 'channels';
   const picker = triggerChannels(draft, channelCtx, { editor, error, setup: pickerInSetup });
 

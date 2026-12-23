@@ -363,16 +363,19 @@ function openQuestions(editor) {
 /**
  * The setup screen for `draft` (its description) and `record` (what it saves). `ctx`: the channel
  * context (`channelContext`), `hours` the workspace's working hours, `editor` the editor's state
- * and `channelsHtml` the channel picker, drawn here while its setting is open.
+ * and `channelsHtml` the channel picker, drawn here while its setting is open. A blank workflow has
+ * no kind yet: its description, and no settings until they are filled in.
  */
 export function setupView(draft, record, ctx) {
   const { editor } = ctx;
   const busy = !!editor?.busy;
   const kind = kindOf(record);
+  const settings = kind ? kind.sections.map(key => sectionHtml(key, record, ctx)).join('')
+    : '<section class="ws-auto-setup-section"><h3 class="ws-field-label">Settings</h3><small class="ws-field-hint">They appear here once they are filled in from your words, for you to check and change.</small></section>';
   return `<div class="ws-auto-setup"><div class="ws-auto-setup-scroll"><div class="ws-auto-setup-grid">
     <section class="ws-auto-setup-main">
       <label class="ws-field-label" for="auto-describe">What should it do?</label>
-      ${textArea(draft.describe || '', { id: 'auto-describe', name: 'auto-describe', rows: 5, maxlength: DESCRIPTION_MAX, readonly: busy, placeholder: 'In your own words: which channels, who answers there, and when it is late. For example: watch every channel that ends with “support” and show me clients nobody has answered for 4 hours.' })}
+      ${textArea(draft.describe || '', { id: 'auto-describe', name: 'auto-describe', rows: 5, maxlength: DESCRIPTION_MAX, readonly: busy, placeholder: `In your own words: ${kind ? 'which channels, who answers there, and when it is late' : 'what starts it, what it looks at and what you want back'}. For example: watch every channel that ends with “support” and show me clients nobody has answered for 4 hours. My team is Mira and Tom.` })}
       <div class="ws-auto-describe-foot">
         ${button('✦ Fill in the settings', { action: 'automation-build', variant: 'magic', size: 'sm', disabled: busy, attrs: { 'aria-busy': busy ? 'true' : undefined } })}
         ${busy ? spinner('Filling in the settings') : ''}
@@ -382,15 +385,16 @@ export function setupView(draft, record, ctx) {
       ${openQuestions(editor)}
     </section>
     <aside class="ws-auto-setup-side" aria-label="Settings"><fieldset class="ws-auto-setup-fields"${busy ? ' disabled' : ''}>
-      ${kind.sections.map(key => sectionHtml(key, record, ctx)).join('')}
-      ${button('Advanced', { action: 'automation-view', iconName: 'sliders', size: 'sm', variant: 'ghost', title: 'Every step and option of this workflow', attrs: { 'data-view': 'steps', id: 'auto-setup-advanced' } })}
+      ${settings}
+      ${button(kind ? 'Advanced' : 'Set it up step by step', { action: 'automation-view', iconName: 'sliders', size: 'sm', variant: 'ghost', title: 'Every step and option of this workflow', attrs: { 'data-view': 'steps', id: 'auto-setup-advanced' } })}
     </fieldset></aside>
-    ${kind.preview ? `<section class="ws-auto-setup-preview" id="auto-preview" aria-labelledby="auto-preview-title">${kind.preview(editor?.preview, { track: record.track, zone: ctx.zone, openMore: editor?.openMore })}</section>` : ''}
+    ${kind?.preview ? `<section class="ws-auto-setup-preview" id="auto-preview" aria-labelledby="auto-preview-title">${kind.preview(editor?.preview, { track: record.track, zone: ctx.zone, openMore: editor?.openMore })}</section>` : ''}
   </div></div></div>`;
 }
 
 /** The footer's sentence and, when it would show nothing, why it cannot be turned on (`#auto-turn-why`). */
 export function sentenceHtml(record, ctx) {
+  if (!kindOf(record)) return '<p class="ws-auto-setup-sentence">Describe it first. Nothing is saved or runs until you say so.</p>';
   const why = turnOnBlock(record, ctx);
   const sentence = sentenceParts(record, ctx).map(p => (p.bad ? `<span data-bad="true">${e(p.text)}</span>` : e(p.text))).join(' ');
   return `${why ? `<p class="ws-auto-turn-why" id="auto-turn-why">${icon('alert')}<span>${record.enabled ? 'It is on, but shows nothing.' : 'Can’t be turned on yet.'} ${e(why)}</span></p>` : ''}<p class="ws-auto-setup-sentence">${sentence}</p>`;

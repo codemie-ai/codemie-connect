@@ -2,8 +2,9 @@
 //! tool-free Claude run turns the user's plain-words description into the editable subset of an
 //! [`Automation`], which is grounded against the people, chats and checks the editor knows,
 //! laid over the current draft and checked with `validate_tolerating`. Nothing is stored.
-use super::known::MAX_KNOWN_PEOPLE;
+use super::known::{TeamsPerson, MAX_KNOWN_PEOPLE};
 use super::rules::*;
+use super::tracked::{self, Person};
 use super::KnownPerson;
 use crate::ai::command::RunSpec;
 use crate::ai::stream::{AiError, ErrorClass};
@@ -12,7 +13,7 @@ use crate::workspace::models::*;
 use crate::workspace::{prompts, Core};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -97,6 +98,12 @@ struct Built {
     /// The flow template the answer is laid over ([`lay_over`]); never stored.
     #[serde(default)]
     base_template: Option<String>,
+    /// Who answers clients, as the description names them, and when an answer is late: laid into
+    /// the Track block by [`ground_track`].
+    #[serde(default)]
+    team: Vec<String>,
+    #[serde(default)]
+    late_after_mins: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -204,6 +211,8 @@ impl Core {
             .ok_or_else(|| AiError::new(ErrorClass::InvalidOutput))?;
 
         let mut unresolved = ground_folders(&mut built.read, &r.knowledge_folders);
+        let team = std::mem::take(&mut built.team);
+        let late = built.late_after_mins.take();
         let base_id = built
             .base_template
             .take()
@@ -230,6 +239,14 @@ impl Core {
                 "A budget request flow needs an outcome that approves a request. Describe the approve choice again.",
             ));
         }
+        let mut teams_people = self.teams_people()?;
+        let connection = self.repo()?.workspace(PERSONAL)?.connection_id;
+        if let Some(cid) = connection {
+            let known: HashSet<String> = teams_people.iter().map(|p| p.user_id.clone()).collect();
+            let read = self.preview_pages.lock().await.authors(&cid);
+            teams_people.extend(read.into_iter().filter(|p| !known.contains(&p.user_id)));
+        }
+        let asks = ground_track(&mut a, &team, late, &teams_people);
         let skip: Vec<Slot> = unresolved
             .iter()
             .filter(|u| u.index.is_some())
@@ -250,6 +267,7 @@ impl Core {
             out.message = format!("{} {}", out.message, e.message);
             WorkspaceError::from(out)
         })?;
+        let unresolved: Vec<Value> = unresolved.iter().map(|u| json!(u)).chain(asks).collect();
         let mut out = json!({
             "automation": a,
             "unresolved": unresolved,
@@ -258,7 +276,7 @@ impl Core {
                 .take(MAX_KNOWN_PEOPLE)
                 .map(|p| json!({"name": p.name, "address": p.address}))
                 .collect::<Vec<_>>(),
-            "teamsPeople": self.teams_people()?,
+            "teamsPeople": teams_people,
         });
         // Named only when used: the editor then takes Track from the result.
         if let Some(id) = base_id {
@@ -525,6 +543,86 @@ fn ground_rule_teams(a: &mut Automation, catalog: &[CatalogChannel]) -> Vec<Unre
     }]
 }
 
+/// Lays the team and the time limit the description gave into the Track block of a workflow that
+/// follows channels, which gets the client template's block when it has none. A name joins the
+/// team only when it can mean one person Connect has seen in Teams; each other one is returned
+/// for the user to choose, with the name as `said`. Nobody is taken off the team.
+fn ground_track(
+    a: &mut Automation,
+    team: &[String],
+    late: Option<i64>,
+    people: &[TeamsPerson],
+) -> Vec<Value> {
+    let channels = matches!(
+        &a.trigger,
+        Trigger::Event {
+            event: EventKind::ChannelMessage,
+            unanswered_mins: None,
+            ..
+        }
+    );
+    if !channels || (team.is_empty() && late.is_none()) {
+        return Vec::new();
+    }
+    let track = a.track.get_or_insert_with(|| {
+        base_template("client-support")
+            .and_then(|t| t.track.clone())
+            .unwrap_or_default()
+    });
+    let mut asks = Vec::new();
+    let mut ask = |field: &str, said: &str, hint: String| {
+        asks.push(json!({"field": field, "said": said, "hint": hint}));
+    };
+    for said in team.iter().map(|n| prompts::sanitize_line(n, 100)) {
+        if said.is_empty() || track.our_side.iter().any(|p| may_mean(&p.name, &said)) {
+            continue;
+        }
+        let found: Vec<&TeamsPerson> = people.iter().filter(|p| may_mean(&p.name, &said)).collect();
+        match found[..] {
+            [one] if track.our_side.len() < tracked::OUR_SIDE_MAX => track.our_side.push(Person {
+                name: one.name.clone(),
+                address: None,
+                user_id: Some(one.user_id.clone()),
+            }),
+            [_] => ask(
+                "track.ourSide",
+                &said,
+                format!("{said} is not on your team yet: it holds up to 20 people."),
+            ),
+            [] => ask(
+                "track.ourSide",
+                &said,
+                format!("Connect has not seen {said} in Teams yet. Look under My team."),
+            ),
+            _ => ask(
+                "track.ourSide",
+                &said,
+                format!(
+                    "Which {said} is on your team? Choose under My team: {}.",
+                    found
+                        .iter()
+                        .take(5)
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ),
+        }
+    }
+    match late {
+        Some(m) if (tracked::LIMIT_MIN..=tracked::LIMIT_MAX).contains(&m) => {
+            track.limit_mins = Some(m)
+        }
+        Some(_) => ask(
+            "track.limitMins",
+            "",
+            "Choose when a conversation is late: 15 minutes to 40 working hours.".into(),
+        ),
+        None => {}
+    }
+    asks
+}
+
 /// Fits the draft to what the editor knows: people by address (by name only when exactly one
 /// person the user wrote to or met has it), a domain only when a known person's address is in
 /// it, a Teams name only when it is a known person's name, chats, channels and checks from the
@@ -761,18 +859,14 @@ fn by_address<'a>(people: &'a [KnownPerson], address: &str) -> Option<&'a KnownP
 /// Known people a name may mean: every word of it is a word of their name ("Olga" may mean
 /// "Olga Petrova").
 fn candidates<'a>(people: &'a [KnownPerson], name: &str) -> Vec<&'a KnownPerson> {
+    people.iter().filter(|p| may_mean(&p.name, name)).collect()
+}
+
+/// Whether `said` may mean the person called `name`: every word of it is a word of their name.
+fn may_mean(name: &str, said: &str) -> bool {
     let words = |s: &str| -> Vec<String> { s.split_whitespace().map(str::to_lowercase).collect() };
-    let wanted = words(name);
-    if wanted.is_empty() {
-        return Vec::new();
-    }
-    people
-        .iter()
-        .filter(|p| {
-            let have = words(&p.name);
-            wanted.iter().all(|w| have.contains(w))
-        })
-        .collect()
+    let (have, wanted) = (words(name), words(said));
+    !wanted.is_empty() && wanted.iter().all(|w| have.contains(w))
 }
 
 /// A name resolves only to the one person it may mean, and only when the user wrote to or met
@@ -1527,8 +1621,8 @@ mod tests {
         let full = serde_json::to_value(&full).unwrap();
         let schema = prompts::schema(prompts::DESCRIBE_SCHEMA);
         let keys = |v: &Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
-        // The one builder-only key: it names the template Connect lays the answer over and is
-        // never stored.
+        // Builder-only keys, never stored as such: the template Connect lays the answer over, and
+        // the team and time limit that go into Track.
         let mut offered: Vec<String> = schema["properties"]["baseTemplate"]["enum"]
             .as_array()
             .expect("baseTemplate is offered")
@@ -1543,7 +1637,7 @@ mod tests {
         );
         assert!(full.get("baseTemplate").is_none());
         for k in keys(&schema["properties"]) {
-            if k == "baseTemplate" {
+            if ["baseTemplate", "team", "lateAfterMins"].contains(&k.as_str()) {
                 continue;
             }
             assert!(
@@ -2004,6 +2098,121 @@ mod tests {
         };
         let a = lay_over(built(o), Some(current), Some(t));
         assert_eq!(a.track, Some(super::super::tracked::Track::default()));
+    }
+
+    /// AC3: the team and the time limit come from the description; a name that may mean several
+    /// people, or nobody seen in Teams, is asked about, and nobody is taken off the team.
+    #[test]
+    fn the_described_team_and_limit_fill_the_track() {
+        let person = |id: &str, name: &str| TeamsPerson {
+            name: name.into(),
+            user_id: id.into(),
+        };
+        let people = [
+            person("u-mira", "Mira Stone"),
+            person("u-tom1", "Tom Reed"),
+            person("u-tom2", "Tom Hall"),
+        ];
+        let channels = |track: Option<tracked::Track>| Automation {
+            track,
+            ..serde_json::from_value(json!({"trigger": {"kind": "event",
+                "event": "channel_message", "channels": ["t:c"]}}))
+            .unwrap()
+        };
+        let names = |a: &Automation| -> Vec<String> {
+            let side = &a.track.as_ref().unwrap().our_side;
+            side.iter().map(|p| p.name.clone()).collect()
+        };
+        let said: Vec<String> = ["mira", "Tom", "Zoe", " "].map(String::from).to_vec();
+        let mut a = channels(None);
+        let asks = ground_track(&mut a, &said, Some(120), &people);
+        assert_eq!(names(&a), ["Mira Stone"]);
+        let track = a.track.clone().unwrap();
+        assert_eq!(track.our_side[0].user_id.as_deref(), Some("u-mira"));
+        assert_eq!(track.limit_mins, Some(120));
+        assert_eq!(track.stages.len(), 3, "the client template's stages");
+        assert_eq!(
+            asks,
+            [
+                json!({"field": "track.ourSide", "said": "Tom",
+                    "hint": "Which Tom is on your team? Choose under My team: Tom Reed, Tom Hall."}),
+                json!({"field": "track.ourSide", "said": "Zoe",
+                    "hint": "Connect has not seen Zoe in Teams yet. Look under My team."}),
+            ]
+        );
+        // Said again over the saved team: nobody twice, nobody off, the limit as it was.
+        let asks = ground_track(&mut a, &["Mira".into(), "Tom Hall".into()], None, &people);
+        assert!(asks.is_empty(), "{asks:?}");
+        assert_eq!(names(&a), ["Mira Stone", "Tom Hall"]);
+        assert_eq!(a.track.as_ref().unwrap().limit_mins, Some(120));
+        let asks = ground_track(&mut a, &[], Some(5), &people);
+        assert_eq!(asks[0]["field"], "track.limitMins");
+        assert_eq!(a.track.as_ref().unwrap().limit_mins, Some(120));
+        // Nothing said, or another trigger: no Track block appears.
+        let mut plain = channels(None);
+        assert!(ground_track(&mut plain, &[], None, &people).is_empty() && plain.track.is_none());
+        let mut manual = Automation::default();
+        assert!(ground_track(&mut manual, &said, Some(60), &people).is_empty());
+        assert!(manual.track.is_none());
+    }
+
+    /// The whole request: Claude's answer names the team, and the draft carries it.
+    #[tokio::test]
+    async fn describe_returns_the_named_team_on_the_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let mut output = budget_output();
+        output["outcomes"] = json!([]);
+        output["checks"] = json!([]);
+        output["baseTemplate"] = json!("client-support");
+        output["trigger"] = json!({"kind": "event", "event": "channel_message"});
+        output["prompt"] = json!("");
+        output["deliver"] = json!({});
+        output["team"] = json!(["Ann", "Zoe"]);
+        output["lateAfterMins"] = json!(60);
+        fake.push_json(output);
+        let core = core_with(fake, dir.path());
+        {
+            let mut r = core.repo().unwrap();
+            let mut c = r.connection(ACCT).unwrap();
+            c.scopes.push("Chat.Read".into());
+            c.enabled.push("chats".into());
+            r.save_connection(&c).unwrap();
+            let mut w = r.workspace("personal").unwrap();
+            w.sources = json!({"mail": true, "chats": ["19:a"], "channels": []});
+            r.save_workspace(&w).unwrap();
+            r.put_record(&Record {
+                id: "c1".into(),
+                kind: "message".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: "chat:19:a".into(),
+                revision: "v1".into(),
+                updated_at: 100,
+                data: json!({"channel": "chat", "from": "Ann Lee", "fromId": "u-ann", "isMine": false}),
+            })
+            .unwrap();
+        }
+        let out = core
+            .request(describe(json!({
+                "description": "Watch support channels. My team: Ann and Zoe. Late after 1 hour.",
+                "checks": [], "chats": [],
+            })))
+            .await
+            .unwrap();
+        assert_eq!(
+            out["automation"]["track"]["ourSide"],
+            json!([{"name": "Ann Lee", "userId": "u-ann"}])
+        );
+        assert_eq!(out["automation"]["track"]["limitMins"], 60);
+        let asks: Vec<&Value> = out["unresolved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|u| u["field"] == "track.ourSide")
+            .map(|u| &u["said"])
+            .collect();
+        assert_eq!(asks, [&json!("Zoe")]);
     }
 
     /// The editor's view of a build over a base template. Regenerate with

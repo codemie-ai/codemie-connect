@@ -193,16 +193,19 @@ export async function workflowSetupChecks({ open, check, assert, settled, OUT, c
     await page.click('[data-action="automation-new"]');
     await page.waitForSelector(`${PANEL} #auto-describe`);
     await page.waitForFunction(() => document.activeElement?.id === 'auto-describe');
+    await page.waitForTimeout(400);
+    assert((await fits(page)).length === 0, `overflow: ${await fits(page)}`);
+    assert(await page.locator(`${PANEL} [data-turn]`).isHidden() && await page.locator(`${PANEL} #auto-preview`).count() === 0, 'nothing to turn on or preview yet');
+    await page.screenshot({ path: join(OUT, 'workflow-setup-blank.png') });
     await page.evaluate(() => {
       const { id: _, ...flow } = { ...window.__clientFlow, id: '' };
-      window.__describe = { automation: { ...flow, id: '', enabled: false }, baseTemplate: 'client-support', unresolved: [{ field: 'track', hint: 'Who is on your team? Mira and Tom could be several people.' }], people: [], teamsPeople: [] };
+      window.__describe = { automation: { ...flow, id: '', enabled: false }, baseTemplate: 'client-support', unresolved: [{ field: 'track.ourSide', said: 'Lena', hint: 'Which Lena is on your team?' }], people: [], teamsPeople: [] };
     });
     await page.keyboard.type('Watch client channels and show me who waits.');
     await page.click(`${PANEL} [data-action="automation-build"]`);
-    await page.waitForSelector(`${PANEL} .ws-auto-setup`);
     await page.waitForSelector(`${PANEL} .ws-auto-preview-row`);
     assert(await page.inputValue(`${PANEL} #auto-describe`) === 'Watch client channels and show me who waits.', 'the words stay');
-    assert(/Who is on your team\?/.test(await page.textContent(`${PANEL} .ws-auto-setup-asks`)), 'what it could not work out');
+    assert(/Which Lena is on your team\?/.test(await page.textContent(`${PANEL} .ws-auto-setup-asks`)), 'what it could not work out');
     assert(/Create and turn on/.test(await page.textContent(`${PANEL} [data-turn]`)), 'ready to turn on');
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(OUT, 'workflow-setup-described.png') });
