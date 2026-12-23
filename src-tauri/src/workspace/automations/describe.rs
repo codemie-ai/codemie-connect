@@ -2024,7 +2024,9 @@ mod tests {
             .await
             .unwrap();
         let read = &out["automation"]["read"];
-        assert_eq!(read["knowledgeFolders"], json!(["/k/two"]), "{read}");
+        // Stored canonical, which on Windows adds the drive.
+        let two = crate::workspace::twin::pack::canonical_folder("/k/two");
+        assert_eq!(read["knowledgeFolders"], json!([two]), "{read}");
         assert_ne!(read["knowledgeVault"], true, "{read}");
         assert!(unresolved_fields(&out).contains(&"read".to_string()));
         let input = &fake.calls()[0].input;
@@ -2376,13 +2378,16 @@ mod tests {
             relevance: None,
             ..saved_with_new_keys()
         };
-        let out = core
+        let mut out = core
             .request(describe(json!({
                 "description": "Budget flow", "checks": budget_checks(), "chats": [],
                 "current": current,
             })))
             .await
             .unwrap();
+        // The saved folder comes back canonical, which on Windows adds the drive.
+        let one = crate::workspace::twin::pack::canonical_folder("/k/one");
+        crate::plugins::testkit::pin_paths(&mut out, &[(std::path::Path::new(&one), "/k/one")]);
         crate::plugins::testkit::contract_fixture("automation-describe-v2.json", &out);
     }
 
