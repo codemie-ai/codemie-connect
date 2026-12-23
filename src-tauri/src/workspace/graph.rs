@@ -876,7 +876,7 @@ impl Core {
             }
         }
         // Best effort: profile and photo never mark a round partial.
-        if c.profile_at.is_none_or(|at| now() - at > 86400) {
+        if c.proxy_addresses.is_none() || c.profile_at.is_none_or(|at| now() - at > 86400) {
             let _ = self.refresh_profile(&c).await;
         }
         {
@@ -2893,16 +2893,15 @@ fn apply_profile(c: &mut Connection, me: &Value) {
     c.job_title = text("jobTitle");
     c.department = text("department");
     c.office_location = text("officeLocation");
-    c.proxy_addresses = me["proxyAddresses"]
-        .as_array()
-        .map(|addresses| {
-            addresses
-                .iter()
-                .filter_map(Value::as_str)
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default();
+    c.proxy_addresses = Some(
+        me["proxyAddresses"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect(),
+    );
     c.profile_at = Some(now());
 }
 /// The signed-in account's own addresses: the lower-cased primary `mail` first, then any
@@ -2915,7 +2914,7 @@ pub(in crate::workspace) fn my_addresses(c: &Connection) -> Vec<String> {
     if !primary.is_empty() {
         out.push(primary);
     }
-    for raw in &c.proxy_addresses {
+    for raw in c.proxy_addresses.iter().flatten() {
         let Some((scheme, address)) = raw.split_once(':') else {
             continue;
         };
@@ -3627,6 +3626,13 @@ mod tests {
         let mut c = Connection::default();
         apply_profile(&mut c, &json!({"mail": "Solo@x.com"}));
         assert_eq!(my_addresses(&c), vec!["solo@x.com"]);
+        // Read and empty, unlike a profile stored before the aliases were asked for (which the
+        // next round refreshes at once).
+        assert_eq!(c.proxy_addresses, Some(Vec::new()));
+        let mut old = serde_json::to_value(&c).unwrap();
+        old.as_object_mut().unwrap().remove("proxyAddresses");
+        let old: Connection = serde_json::from_value(old).unwrap();
+        assert_eq!(old.proxy_addresses, None);
     }
     #[test]
     fn callback_rejects_wrong_state_duplicates_and_paths() {

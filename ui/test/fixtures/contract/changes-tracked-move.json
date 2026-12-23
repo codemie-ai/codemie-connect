@@ -24,7 +24,7 @@
         "photo": null,
         "policyRevision": 1,
         "profileAt": null,
-        "proxyAddresses": [],
+        "proxyAddresses": null,
         "refused": [
           "channels"
         ],
@@ -332,7 +332,7 @@
         "photo": null,
         "policyRevision": 1,
         "profileAt": null,
-        "proxyAddresses": [],
+        "proxyAddresses": null,
         "refused": [
           "channels"
         ],
@@ -638,7 +638,7 @@
       "photo": null,
       "policyRevision": 1,
       "profileAt": null,
-      "proxyAddresses": [],
+      "proxyAddresses": null,
       "refused": [
         "channels"
       ],

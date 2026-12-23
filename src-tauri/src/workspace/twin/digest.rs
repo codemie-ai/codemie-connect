@@ -1058,6 +1058,26 @@ impl Core {
         }
     }
 
+    /// The people on an outcome reply's thread changed: its approval shows `now` and sends to
+    /// them, so the user checks the new list and presses Send again. Kept as it was when nobody
+    /// is left.
+    fn show_new_recipients(&self, wid: &str, approval_id: &str, now_to: &[String]) {
+        if now_to.is_empty() {
+            return;
+        }
+        let stored = self.repo().and_then(|mut r| {
+            let mut cur = r.record(KIND_TWIN_APPROVAL, approval_id, None, Some(wid))?;
+            cur.data["recipients"] = json!(now_to);
+            cur.data["dispatchTarget"]["recipients"] = json!(now_to);
+            cur.revision = id();
+            cur.updated_at = now();
+            r.put_record(&cur)
+        });
+        if let Err(e) = stored {
+            log::warn!("twin: the new recipients were not kept: {}", e.code);
+        }
+    }
+
     /// Send of a workflow outcome's reply whose text differs from the one the approval holds:
     /// the approval takes the edited text and its re-rendered `replyHtml` (same `anchorId`) and
     /// nothing is sent; `conflict` asks the user to check it and press Send again. `Ok` when the
@@ -1294,9 +1314,16 @@ impl Core {
 
         // A workflow outcome's reply always goes to everyone on the thread plus the outcome's
         // person, is never kept as a draft, and is sent only as the user last saw it rendered.
-        if let Some(DispatchSurface::MailOutcome { mention, .. }) =
-            DispatchSurface::from_target_json(&approval.data["dispatchTarget"], None)
-        {
+        let target = &approval.data["dispatchTarget"];
+        let surface = DispatchSurface::from_target_json(target, None);
+        if target["kind"] == "mail_outcome" && surface.is_none() && action != "dismiss" {
+            // Never sent as an ordinary reply: that would skip the checks below.
+            return Err(WorkspaceError::new(
+                "conflict",
+                "This reply's recipients could not be read, so nothing was sent. Dismiss it and reply in Outlook.",
+            ));
+        }
+        if let Some(DispatchSurface::MailOutcome { mention, .. }) = surface {
             if action == "draft_only" {
                 return Err(WorkspaceError::new(
                     "validation",
@@ -1929,10 +1956,18 @@ impl Core {
             ..
         } = &surface
         {
-            if let Err(err) = self
+            let checked = self
                 .check_outcome_recipients(&c, provider_id, mention.as_ref(), recipients)
-                .await
-            {
+                .await;
+            let err = match checked {
+                Ok(None) => None,
+                Ok(Some((now, changed))) => {
+                    self.show_new_recipients(&w.id, &approval_id, &now);
+                    Some(changed)
+                }
+                Err(e) => Some(e),
+            };
+            if let Some(err) = err {
                 self.release_dispatching_approval(
                     &w.id,
                     &approval_id,
@@ -7092,10 +7127,10 @@ mod tests {
         {
             let mut r = core.repo().unwrap();
             let mut c = r.connection(ACCT).unwrap();
-            c.proxy_addresses = vec![
+            c.proxy_addresses = Some(vec![
                 "SMTP:taylor@example.test".into(),
                 "smtp:T.Reed@Example.test".into(),
-            ];
+            ]);
             r.save_connection(&c).unwrap();
         }
         // The alias is in To and in Cc: both are the user's, so neither counts as Added.
@@ -7198,6 +7233,55 @@ mod tests {
         assert!(message.contains("Added: carl@example.test"), "{message}");
         assert!(message.contains("Removed: bob@example.test"), "{message}");
         assert_only_outcome_reads(&graph);
+
+        // The approval shows the new people, and a second Send goes to them.
+        let now_to = json!(["ann@example.test", "carl@example.test", "dana@example.test"]);
+        assert_eq!(held.data["recipients"], now_to);
+        assert_eq!(held.data["dispatchTarget"]["recipients"], now_to);
+        resolve_outcome(
+            &core,
+            json!({"action": "approve_send", "editedMessages": [OUTCOME_TEXT]}),
+        )
+        .await
+        .unwrap();
+        settle_approval(&core, "ap-outcome").await;
+        let posts = core.sent_graph_posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            posts[0].body["message"]["toRecipients"][1]["emailAddress"]["address"],
+            "carl@example.test"
+        );
+    }
+
+    /// A stored target that can't be read is never sent as an ordinary mail reply.
+    #[tokio::test]
+    async fn an_outcome_approval_with_an_unreadable_target_is_only_dismissed() {
+        for (field, bad) in [
+            ("recipients", json!("everyone")),
+            ("mention", json!("Dana")),
+            ("providerId", json!("")),
+        ] {
+            let (_dir, core, graph) = test_core_with_outcome_approval();
+            {
+                let mut r = core.repo().unwrap();
+                let mut held = r
+                    .record(KIND_TWIN_APPROVAL, "ap-outcome", None, Some("personal"))
+                    .unwrap();
+                held.data["dispatchTarget"][field] = bad;
+                r.put_record(&held).unwrap();
+            }
+            for action in ["approve_send", "draft_only"] {
+                let err = resolve_outcome(&core, json!({"action": action}))
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.code, "conflict", "{field} {action}");
+            }
+            assert!(core.sent_graph_posts().is_empty());
+            assert!(graph.calls().is_empty());
+            resolve_outcome(&core, json!({"action": "dismiss"}))
+                .await
+                .unwrap();
+        }
     }
 
     #[tokio::test]

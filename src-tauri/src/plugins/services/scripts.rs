@@ -417,7 +417,7 @@ fn parse_timeout(opts: &Value, declared_timeout: u64) -> Result<u64, HostError> 
     }
 }
 
-const MAX_CHECK_VALUE_BYTES: usize = 200;
+const MAX_CHECK_VALUE_CHARS: usize = 200;
 
 /// Parses the Connect-only `checkValue` option: a string of at most 200 bytes with no NUL. It
 /// never reaches argv; `run_with_env` folds it into the stripped env as `CONNECT_CHECK_VALUE`.
@@ -427,7 +427,7 @@ fn parse_check_value(opts: &Value) -> Result<Option<String>, HostError> {
         Value::Object(map) => match map.get("checkValue") {
             None | Some(Value::Null) => Ok(None),
             Some(Value::String(s)) => {
-                if s.len() > MAX_CHECK_VALUE_BYTES {
+                if s.chars().count() > MAX_CHECK_VALUE_CHARS {
                     return Err(bad("\"checkValue\" is at most 200 characters"));
                 }
                 if s.contains('\0') {

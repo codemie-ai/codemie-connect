@@ -4429,6 +4429,241 @@
     "rule": "outcomes.addTaskWithoutTrack"
   },
   {
+    "accepted": false,
+    "field": "outcomes",
+    "message": "Outcomes need an email trigger, because their reply answers the mail.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "outcomes": [
+        {
+          "id": "o1",
+          "name": "Approve",
+          "replyInstruction": "Approve it.",
+          "sendMode": "ask_approval",
+          "when": "A request"
+        }
+      ],
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "rule": "outcomes.notMail"
+  },
+  {
+    "accepted": false,
+    "field": "outcomes[0].name",
+    "message": "Give the outcome a name.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "outcomes": [
+        {
+          "id": "o1",
+          "name": "  ",
+          "replyInstruction": "Approve it.",
+          "sendMode": "ask_approval",
+          "when": "A request"
+        }
+      ],
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "outcomes.nameBlank"
+  },
+  {
+    "accepted": false,
+    "field": "outcomes[0].when",
+    "message": "Say when the outcome applies.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "outcomes": [
+        {
+          "id": "o1",
+          "name": "Approve",
+          "replyInstruction": "Approve it.",
+          "sendMode": "ask_approval",
+          "when": ""
+        }
+      ],
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "outcomes.whenBlank"
+  },
+  {
+    "accepted": false,
+    "field": "outcomes[0].reply",
+    "message": "Say what the outcome's reply should say.",
+    "record": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": false
+      },
+      "enabled": true,
+      "id": "",
+      "name": "Flow",
+      "outcomes": [
+        {
+          "id": "o1",
+          "name": "Approve",
+          "replyInstruction": "",
+          "sendMode": "ask_approval",
+          "when": "A request"
+        }
+      ],
+      "prompt": "Do the work.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [],
+        "kind": "event",
+        "senders": [
+          "@example.org"
+        ]
+      }
+    },
+    "rule": "outcomes.replyBlank"
+  },
+  {
     "accepted": true,
     "field": null,
     "record": {

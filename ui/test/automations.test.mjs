@@ -9,8 +9,7 @@ import {
   triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK,
   AUTOMATION_TABS, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, ruleForTarget, conversationRuleSave, namedChats, CHECKS_MAX,
   newEditorState, templateDraft, withOutcomeAdded, withSectionAdded, withSectionMoved, withStageMoved, runsClaude, summaryHtml, fieldShown, editorLayout, problemStep,
-  stepTitle, selectedStep, automationEditorParts, placeProblems, coreProblem, editorFooterStatus, sendingSetting, fieldErrorHtml,
-} from '../workspace/view-automations.js';
+  stepTitle, selectedStep, automationEditorParts, placeProblems, coreProblem, editorFooterStatus, sendingSetting, fieldErrorHtml, replyPreview } from '../workspace/view-automations.js';
 import { draftProblems } from '../workspace/automation-problems.js';
 import { escapeHtml as e } from '../workspace/store.js';
 import { channelCatalog, overCapChannels, resolveChannels } from '../workspace/channel-picker.js';
@@ -828,6 +827,17 @@ test('an outcome approval shows its outcome, exact recipients and the HTML previ
   // A plain approval (no workflow outcome) renders none of this.
   const plain = html.match(/<article class="ws-card ws-auto2-approval" data-approval="ap-release-chan"[^]*?<\/article>/)?.[0] || '';
   assert.doesNotMatch(plain, /ws-auto2-outcome|ws-auto2-preview|ws-run-checks/);
+});
+
+test('a held reply’s preview keeps only the tags a reply has, and offers the mail permission after a failed send', () => {
+  assert.equal(replyPreview('<p>Hi &lt;b&gt;<br>x</p><img src=x onerror="y"><p><a href="mailto:a@b.c" id="OWAAM1">@A</a></p><a href="javascript:z" id="q">w</a>'),
+    '<p>Hi &lt;b&gt;<br>x</p>&lt;img src=x onerror="y"&gt;<p><a href="mailto:a@b.c" id="OWAAM1">@A</a></p>&lt;a href="javascript:z" id="q"&gt;w</a>');
+  const s = twinSnapshot();
+  const rec = structuredClone(contract('twin-approval-outcome'));
+  rec.data.lastError = { code: 'permission_required', message: 'Authorize Mail.Send first.' };
+  s.records.push(rec);
+  const html = panel(s, 'catchup', { digest: { period: '24h', data: twinContract().digest } });
+  assert.match(html, /data-cap="mail_send"/);
 });
 
 test('an outcome approval refuses the reply-all override and shows a conflict inline, not as sent (AC9)', async () => {

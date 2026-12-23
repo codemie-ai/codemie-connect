@@ -707,6 +707,12 @@ export const approvalLines = d => ((d?.messages?.length ? d.messages : d?.draftM
 /** Whether an approval answers Outlook mail. */
 export const approvalIsMail = d => d?.dispatchTarget?.kind === 'mail' || d?.dispatchTarget?.kind === 'mail_outcome' || d?.channel === 'mail' || d?.targetKind === 'mail';
 
+/** The tags native writes in a reply's HTML (`mention::reply_html`): paragraphs, line breaks and the mention's mailto link. */
+const REPLY_TAG = /(<\/?p>|<br>|<\/a>|<a href="mailto:[^"<>]*" id="[A-Za-z0-9]*">)/;
+/** A held reply's HTML for its preview: those tags as they are, any other markup shown as text. */
+export const replyPreview = html => String(html ?? '').split(REPLY_TAG)
+  .map((part, i) => (i % 2 ? part : part.replace(/</g, '&lt;').replace(/>/g, '&gt;'))).join('');
+
 const APPROVAL_SEND_CAP = { mail: 'mail_send', mail_outcome: 'mail_send', channel: 'channel_send', chat: 'chat_send', dm: 'chat_send', group: 'chat_send' };
 
 function approvalCard(s, rec, ui) {
@@ -734,7 +740,7 @@ function approvalCard(s, rec, ui) {
     </div>
     <div class="ws-auto2-recipients"><span class="ws-field-label">To</span><p>${e(outcome.recipients.join(', '))}</p></div>` : '';
   const previewBlock = outcome && outcome.replyHtml
-    ? `<div class="ws-auto2-preview"><span class="ws-field-label">Preview</span><div class="ws-auto2-preview-body">${outcome.replyHtml}</div></div>` : '';
+    ? `<div class="ws-auto2-preview"><span class="ws-field-label">Preview</span><div class="ws-auto2-preview-body">${replyPreview(outcome.replyHtml)}</div></div>` : '';
   const html = `<article class="ws-card ws-auto2-approval" data-approval="${e(id)}">
     <header class="ws-auto2-approval-head">
       <span class="ws-auto2-where">${icon(CHANNEL_ICON[d.channel] || 'chat')}<strong>${e(d.targetLabel || d.triggerSender || 'Conversation')}</strong></span>
@@ -2114,6 +2120,8 @@ function fieldId(name) {
   const text = String(name || '');
   const outcome = /^outcomes\.(\d+)$/.exec(text);
   if (outcome) return `auto-outcome-${outcome[1]}`;
+  const outcomeText = /^outcomes\[(\d+)\]\.(name|when|reply)$/.exec(text);
+  if (outcomeText) return `auto-outcome-${outcomeText[1]}-${outcomeText[2]}`;
   // `trigger.channelPatterns[i].teams|text` is that name rule's card; `read.channels[i]` the Read item.
   const rule = /^trigger\.channelPatterns\[(\d+)\]/.exec(text);
   if (rule) return `auto-channel-rule-${rule[1]}`;
@@ -2188,7 +2196,7 @@ export function editorLayout(draft, { ai = {}, editor = null, error = null } = {
     { key: 'read', shown: readInUse, fields: readFields, more: readMore },
     checkInUse && { key: 'check', shown: true, fields: [...(checked ? ['auto-step-check'] : []), ...(outcomesMode ? (draft.libraryChecks || []).flatMap((_, i) => ['name', 'pattern', 'set'].map(part => `auto-lib-${i}-${part}`)) : [])], more: [] },
     outcomesMode && { key: 'decide', shown: true, fields: instructions, more: claudeMore },
-    outcomesShown && { key: 'outcomes', shown: true, fields: ['auto-step-outcomes', ...outcomes.flatMap((_, i) => [`auto-outcome-${i}`, `auto-outcome-${i}-task`])], more: indexed(outcomes, i => `auto-outcome-${i}-send`) },
+    outcomesShown && { key: 'outcomes', shown: true, fields: ['auto-step-outcomes', ...outcomes.flatMap((_, i) => [`auto-outcome-${i}`, ...['name', 'when', 'reply', 'task'].map(part => `auto-outcome-${i}-${part}`)])], more: indexed(outcomes, i => `auto-outcome-${i}-send`) },
     briefing && { key: 'briefing', shown: family === 'schedule', fields: ['auto-step-briefing', ...briefing.flatMap((_, i) => [`auto-brief-${i}-title`, `auto-brief-${i}-source`])], more: [] },
     track && {
       key: 'track', shown: trackable,
@@ -2756,7 +2764,7 @@ function checkToggleRow(c, on, atLimit) {
   </div>`;
 }
 
-/** The chosen checks first (a saved one no longer offered named "unavailable"), then the rest offered. */
+/** The chosen checks first (a saved one no longer offered named "unavailable"), then the rest offered. `offered` is null when the plugins could not be asked: a saved check then shows its id alone. */
 function checkRows(selected, offered) {
   const chosen = (Array.isArray(selected) ? selected : []).filter(c => c?.plugin && c?.id);
   const known = Array.isArray(offered) ? offered : [];
@@ -2764,7 +2772,7 @@ function checkRows(selected, offered) {
   const byKey = new Map(known.map(c => [key(c), c]));
   const chosenKeys = new Set(chosen.map(key));
   return {
-    chosen: chosen.map(c => byKey.get(key(c)) || { ...c, unavailable: true }),
+    chosen: chosen.map(c => byKey.get(key(c)) || (offered === null ? { ...c, label: c.id } : { ...c, unavailable: true })),
     rest: known.filter(c => !chosenKeys.has(key(c))),
   };
 }
@@ -2780,7 +2788,8 @@ function checksBody(selected, offered) {
   const rows = [...chosen.map(c => checkToggleRow(c, true, atLimit)), ...rest.map(c => checkToggleRow(c, false, atLimit))];
   return `<div class="ws-auto-checks" id="auto-checks-section">
     <p class="ws-muted ws-hint">${icon('info')}<span>Up to ${CHECKS_MAX} facts this workflow checks before it decides. The plugin answers; Claude never runs anything.</span></p>
-    ${rows.length ? rows.join('') : `<p class="ws-muted ws-hint">No approved plugin offers a check yet.</p>`}
+    ${rows.join('')}
+    ${offered === null ? '<p class="ws-field-error" role="note">The plugins’ checks could not be loaded. Close this workflow and open it again to try once more.</p>' : rows.length ? '' : '<p class="ws-muted ws-hint">No approved plugin offers a check yet.</p>'}
   </div>`;
 }
 
@@ -3192,8 +3201,8 @@ function mentionOptions(mention, people) {
   return list;
 }
 
-/** A field on an outcome card, with Build's hint under it when it left the field empty. */
-const outcomeField = (label, control, id, editor, hint = '') => `<div class="ws-field-wrap">${field(label, control, hint)}${unresolvedText(editor, id)}</div>`;
+/** A field on an outcome card, with its problem under it, else Build's hint when it left the field empty. */
+const outcomeField = (label, control, id, editor, error, hint = '') => `<div class="ws-field-wrap">${field(label, control, hint)}${errorText(id, error) || unresolvedText(editor, id)}</div>`;
 
 /**
  * "✦ Help me write" beside Decide instructions, an outcome's "When it applies" and its reply
@@ -3241,12 +3250,12 @@ function outcomeCard(o, i, { editor, error, autoBlock = '', trackOn = false, sta
     <input type="hidden" name="${part('id')}" value="${e(o?.id || '')}">
     <header class="ws-auto-outcome-head"><strong>${e(name || 'New outcome')}</strong>${button('', { action: 'automation-remove-outcome', iconName: 'trash', title: `Remove ${name ? `“${name}”` : 'this outcome'}`, size: 'sm', attrs: { 'data-index': i } })}</header>
     ${unresolvedText(editor, id)}
-    ${outcomeField('Name', textInput({ id: part('name'), name: part('name'), value: name, placeholder: 'e.g. All good', autocomplete: 'off', ...unresolvedAttrs(editor, part('name')) }), part('name'), editor)}
-    ${outcomeField('When it applies', textArea(o?.when || '', { id: part('when'), name: part('when'), rows: 2, placeholder: 'What Claude looks for to pick this outcome', ...unresolvedAttrs(editor, part('when')) }), part('when'), editor)}
+    ${outcomeField('Name', textInput({ id: part('name'), name: part('name'), value: name, placeholder: 'e.g. All good', autocomplete: 'off', ...unresolvedAttrs(editor, part('name')), ...invalid(part('name'), error) }), part('name'), editor, error)}
+    ${outcomeField('When it applies', textArea(o?.when || '', { id: part('when'), name: part('when'), rows: 2, placeholder: 'What Claude looks for to pick this outcome', ...unresolvedAttrs(editor, part('when')), ...invalid(part('when'), error) }), part('when'), editor, error)}
     ${helpBlock('outcomeWhen', o?.id || '', editor)}
-    ${outcomeField('Reply instruction', textArea(o?.replyInstruction || '', { id: part('reply'), name: part('reply'), rows: 2, placeholder: 'What the reply says', ...unresolvedAttrs(editor, part('reply')) }), part('reply'), editor)}
+    ${outcomeField('Reply instruction', textArea(o?.replyInstruction || '', { id: part('reply'), name: part('reply'), rows: 2, placeholder: 'What the reply says', ...unresolvedAttrs(editor, part('reply')), ...invalid(part('reply'), error) }), part('reply'), editor, error)}
     ${helpBlock('replyInstruction', o?.id || '', editor)}
-    ${outcomeField('Mention (optional)', select(mentionOptions(o?.mention, editor?.people), encodeMention(o?.mention), { id: part('mention'), name: part('mention'), ...unresolvedAttrs(editor, part('mention')) }), part('mention'), editor, 'The person the reply @mentions.')}
+    ${outcomeField('Mention (optional)', select(mentionOptions(o?.mention, editor?.people), encodeMention(o?.mention), { id: part('mention'), name: part('mention'), ...unresolvedAttrs(editor, part('mention')) }), part('mention'), editor, error, 'The person the reply @mentions.')}
     ${outcomeActions(o, part, { autoBlock, trackOn, stages, error, more })}
     ${errorText(id, error)}
   </article>`;

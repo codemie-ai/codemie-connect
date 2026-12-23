@@ -21,10 +21,11 @@ pub fn new_anchor_id() -> String {
 /// `@Other Person`, is left as escaped plain text. If the mention never appears verbatim and
 /// a mention was given, a first paragraph holding only the anchor is added ahead of the rest.
 pub fn reply_html(text: &str, mention: Option<&Mention>, anchor_id: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let needle = mention.map(|m| format!("@{}", m.name));
     let mut used = false;
     let mut body = String::new();
-    for para in split_paragraphs(text) {
+    for para in split_paragraphs(&text) {
         body.push_str("<p>");
         body.push_str(&render_paragraph(
             para,
@@ -119,6 +120,14 @@ mod tests {
     }
 
     const ANCHOR_ID: &str = "OWAAM0123456789ABCDEF0123456789ABCDEF";
+
+    #[test]
+    fn windows_and_old_mac_line_endings_read_as_newlines() {
+        assert_eq!(
+            reply_html("Hi,\r\n\r\none\r\ntwo\rthree", None, ANCHOR_ID),
+            "<p>Hi,</p><p>one<br>two<br>three</p>"
+        );
+    }
 
     #[test]
     fn new_anchor_id_has_the_owaam_hex_form() {

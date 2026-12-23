@@ -1244,6 +1244,15 @@ pub struct Slot {
     pub part: Option<String>,
 }
 
+/// An outcome id as Claude is shown it and must answer it: short, and nothing the prompt's
+/// clean-up would change.
+fn valid_outcome_id(id: &str) -> bool {
+    (1..=80).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
 /// Whether `skip` waves through the check named `(field, index, part)`.
 fn slot_skipped(skip: &[Slot], field: &str, index: usize, part: Option<&str>) -> bool {
     skip.iter()
@@ -1656,7 +1665,11 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
                 && (!recipient_filter.is_default() || !keyword_scope.is_default())
             {
                 return Err(invalid_at(
-                    "recipientFilter",
+                    if recipient_filter.is_default() {
+                        "keywordScope"
+                    } else {
+                        "recipientFilter"
+                    },
                     "Recipient filter and keyword scope are only available on an email trigger.",
                 ));
             }
@@ -1696,8 +1709,41 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
                 "An automation with outcomes cannot also use reply mode, post target, draft reply, or report.",
             ));
         }
+        let mail = matches!(
+            &a.trigger,
+            Trigger::Event {
+                event: EventKind::MailFrom,
+                ..
+            }
+        );
+        if !mail {
+            return Err(invalid_at(
+                "outcomes",
+                "Outcomes need an email trigger, because their reply answers the mail.",
+            ));
+        }
         let mut seen_ids = HashSet::new();
         for (i, o) in a.outcomes().iter().enumerate() {
+            // "none" is how a run says that no outcome was chosen.
+            if !valid_outcome_id(&o.id) || o.id == "none" {
+                return Err(invalid_at(
+                    &format!("outcomes.{i}"),
+                    "An outcome's id is 1 to 80 letters, digits, \"-\" or \"_\", and not \"none\".",
+                ));
+            }
+            for (part, value, message) in [
+                ("name", &o.name, "Give the outcome a name."),
+                ("when", &o.when, "Say when the outcome applies."),
+                (
+                    "reply",
+                    &o.reply_instruction,
+                    "Say what the outcome's reply should say.",
+                ),
+            ] {
+                if value.trim().is_empty() && !slot_skipped(skip, "outcomes", i, Some(part)) {
+                    return Err(invalid_at(&format!("outcomes[{i}].{part}"), message));
+                }
+            }
             if !seen_ids.insert(o.id.as_str()) {
                 return Err(invalid_at(
                     &format!("outcomes.{i}"),
@@ -1711,18 +1757,7 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
                 ));
             }
             if o.send_mode == "auto_confident" {
-                let mail = matches!(
-                    &a.trigger,
-                    Trigger::Event {
-                        event: EventKind::MailFrom,
-                        ..
-                    }
-                );
-                let why = if !mail {
-                    Some(
-                        "Outcome replies are mail only: only an email trigger can send on its own.",
-                    )
-                } else if o.approves_request {
+                let why = if o.approves_request {
                     Some("An outcome that approves a request cannot send on its own.")
                 } else if reads_private_folders(a) {
                     Some("A flow that reads the knowledge vault, Knowledge folders or reference folders cannot send on its own.")
@@ -1760,6 +1795,13 @@ pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
                                 "\"{}\" is not a valid email address for the outcome's mention.",
                                 m.email
                             ),
+                        ));
+                    }
+                    // The reply's "@name" becomes the mention: a bare "@" would match any address.
+                    if m.name.trim().is_empty() {
+                        return Err(invalid_at(
+                            &format!("outcomes.{i}"),
+                            "The outcome's mention needs the person's name.",
                         ));
                     }
                 }
@@ -3098,7 +3140,7 @@ mod tests {
         *keyword_scope = KeywordScope::Subject;
         assert_eq!(
             validate(&chat2).unwrap_err().field.as_deref(),
-            Some("recipientFilter")
+            Some("keywordScope")
         );
 
         // Valid on a mail_from trigger.
@@ -3621,12 +3663,53 @@ mod tests {
     fn outcome_auto_refused_on_non_mail_trigger() {
         let mut a = event("e", EventKind::ChatFrom, &["Ann Lee"], &[]);
         a.outcomes = vec![outcome("o1", "auto_confident", None)];
-        assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].sendMode"));
+        assert_eq!(flag_field(&a).as_deref(), Some("outcomes"));
+        // Outcomes answer a mail: asking first makes no difference.
         a.outcomes[0].send_mode = "ask_approval".into();
-        assert!(validate(&a).is_ok());
+        assert_eq!(flag_field(&a).as_deref(), Some("outcomes"));
         a.trigger = Trigger::Manual;
-        a.outcomes[0].send_mode = "auto_confident".into();
-        assert_eq!(flag_field(&a).as_deref(), Some("outcomes[0].sendMode"));
+        assert_eq!(flag_field(&a).as_deref(), Some("outcomes"));
+    }
+
+    #[test]
+    fn an_outcome_needs_its_texts_a_safe_id_and_a_named_mention() {
+        let with = |change: &dyn Fn(&mut Outcome)| {
+            let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+            let mut o = outcome("o1", "ask_approval", None);
+            change(&mut o);
+            a.outcomes = vec![o];
+            validate(&a).err().and_then(|e| e.field)
+        };
+        assert_eq!(with(&|_| ()), None);
+        for id in ["", "none", "a b", "<x>", &"a".repeat(81)] {
+            assert_eq!(
+                with(&|o| o.id = id.into()).as_deref(),
+                Some("outcomes.0"),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            with(&|o| o.name = " ".into()).as_deref(),
+            Some("outcomes[0].name")
+        );
+        assert_eq!(
+            with(&|o| o.when = String::new()).as_deref(),
+            Some("outcomes[0].when")
+        );
+        assert_eq!(
+            with(&|o| o.reply_instruction = String::new()).as_deref(),
+            Some("outcomes[0].reply")
+        );
+        assert_eq!(
+            with(&|o| {
+                o.mention = Some(Mention {
+                    name: " ".into(),
+                    email: "ann@example.org".into(),
+                })
+            })
+            .as_deref(),
+            Some("outcomes.0")
+        );
     }
 
     #[test]
@@ -4480,6 +4563,30 @@ mod tests {
                 "outcomes.addTaskWithoutTrack",
                 set(mail.clone(), "/outcomes", json!([outcome(true)])),
                 Some("outcomes[0].addTask"),
+            ),
+            (
+                "outcomes.notMail",
+                set(schedule.clone(), "/outcomes", json!([outcome(false)])),
+                Some("outcomes"),
+            ),
+            (
+                "outcomes.nameBlank",
+                set(with_outcome.clone(), "/outcomes/0/name", json!("  ")),
+                Some("outcomes[0].name"),
+            ),
+            (
+                "outcomes.whenBlank",
+                set(with_outcome.clone(), "/outcomes/0/when", json!("")),
+                Some("outcomes[0].when"),
+            ),
+            (
+                "outcomes.replyBlank",
+                set(
+                    with_outcome.clone(),
+                    "/outcomes/0/replyInstruction",
+                    json!(""),
+                ),
+                Some("outcomes[0].reply"),
             ),
             (
                 "checks.max",

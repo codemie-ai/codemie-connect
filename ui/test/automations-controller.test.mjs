@@ -416,6 +416,16 @@ test('an approval Microsoft won’t send yet asks for consent; dismiss and draft
   assert.match(calls.toasts.at(-1)[0], /draft/i);
 });
 
+test('an outcome reply Microsoft won’t send yet asks for the mail permission', async () => {
+  const snapshot = twinSnap();
+  const rec = JSON.parse(readFileSync(new URL('./fixtures/contract/twin-approval-outcome.json', import.meta.url), 'utf8'));
+  snapshot.records.push(rec);
+  const { ctl, state } = hubHarness({ snapshot, onMutate: () => { throw failure('permission_required', 'Authorize Mail.Send first.'); } });
+  assert.equal(rec.data.dispatchTarget.kind, 'mail_outcome');
+  await ctl.handle('approve-send', control({ id: rec.id }));
+  assert.equal(state.automations.errors[`approval:${rec.id}`].consent, 'mail_send');
+});
+
 test('the inspector reads the event, takes focus, closes on Escape and gives focus back', async () => {
   const { inspect } = twinContract();
   const { ctl, state, calls } = hubHarness({ answers: { twin_event_inspect: data => (data.eventId === 'gone' ? Promise.reject(failure('not_found', 'This event is no longer available.')) : inspect) } });
@@ -887,24 +897,19 @@ test('build_failure_keeps_form_and_says_couldnt_build_the_steps', async () => {
   assert.doesNotMatch(html, /aria-busy="true"/, 'no longer running');
 });
 
-test('stale_build_result_is_dropped_after_close_or_rebuild', async () => {
-  // A second Build starts before the first resolves: the first's answer is dropped.
+test('one_build_at_a_time_and_a_stale_result_is_dropped_after_close', async () => {
+  // A second Build while the first runs does nothing: one run, whose answer lands.
   let resolveFirst;
-  let resolveSecond;
-  const h = await openedEditor({ answers: { automation_describe: () => new Promise(resolve => { (resolveFirst ? (resolveSecond = resolve) : (resolveFirst = resolve)); }) } });
+  const h = await openedEditor({ answers: { automation_describe: () => new Promise(resolve => { resolveFirst = resolve; }) } });
   const form = editorForm({ 'auto-describe': 'first' });
   const first = h.ctl.handle('automation-build', control({}, { closest: () => form }));
   await settle();
-  const second = h.ctl.handle('automation-build', control({}, { closest: () => form }));
-  await settle();
+  await h.ctl.handle('automation-build', control({}, { closest: () => form }));
+  assert.equal(h.calls.query.filter(([op]) => op === 'automation_describe').length, 1);
+  assert.match(form.body.innerHTML, /aria-busy="true"/, 'still running');
   resolveFirst(describeFixture());
   await first;
-  assert.match(form.body.innerHTML, /aria-busy="true"/, 'still running the second Build');
-  assert.doesNotMatch(form.head.innerHTML, /value="Budget requests"/, "the first build's answer never landed");
-  const second_build = { ...describeFixture(), automation: { ...describeFixture().automation, name: 'Second build' } };
-  resolveSecond(second_build);
-  await second;
-  assert.match(form.head.innerHTML, /value="Second build"/, "the second (latest) build's answer landed");
+  assert.match(form.head.innerHTML, /value="Budget requests"/);
 
   // The dialog closes and reopens (a fresh editor state) before a pending Build resolves.
   let resolvePending;
@@ -1084,23 +1089,66 @@ test('suggestion_discarded_on_rebuild', async () => {
   await h.ctl.handle('automation-build', control({}, { closest: () => form }));
   assert.doesNotMatch(form.body.innerHTML, /Suggested rewrite\./, 'Build clears any open suggestion');
 
-  // A Help result that lands after a Build started (moving the shared generation on) is dropped.
+  // While Help runs, Build waits: it starts nothing.
   let resolveHelp;
-  let resolveBuild;
-  const h2 = await openedEditor({ answers: {
-    automation_help_write: () => new Promise(resolve => { resolveHelp = resolve; }),
-    automation_describe: () => new Promise(resolve => { resolveBuild = resolve; }),
-  } });
+  const h2 = await openedEditor({ answers: { automation_help_write: () => new Promise(resolve => { resolveHelp = resolve; }), automation_describe: describeFixture() } });
   const form2 = editorForm({ 'auto-describe': 'x', 'auto-prompt': 'approve' });
   const help = h2.ctl.handle('automation-help', control({ kind: 'prompt' }, { closest: () => form2 }));
   await settle();
-  const build = h2.ctl.handle('automation-build', control({}, { closest: () => form2 }));
-  await settle();
-  resolveHelp({ text: 'Too late.' });
+  await h2.ctl.handle('automation-build', control({}, { closest: () => form2 }));
+  assert.ok(!h2.calls.query.some(([op]) => op === 'automation_describe'));
+  resolveHelp({ text: 'In time.' });
   await help;
-  assert.doesNotMatch(form2.body.innerHTML, /Too late\./, 'the stale Help result never lands');
+  assert.match(form2.body.innerHTML, /In time\./);
+});
+
+test('build and help ask which Claude to use when automations have none, whatever the draft names', async () => {
+  const asked = [];
+  const ai = { status: 'ready', ...aiStatus('both') };
+  ai.settings = { ...ai.settings, defaultProfile: null, routes: {} };
+  const h = await openedEditor({ ai, ensure: async () => { asked.push(1); return null; }, answers: { automation_describe: describeFixture(), automation_help_write: { text: 'x' } } });
+  const form = editorForm({ 'auto-describe': 'x', 'auto-prompt': 'approve', 'auto-profile': ai.profiles[0].id });
+  await h.ctl.handle('automation-build', control({}, { closest: () => form }));
+  await h.ctl.handle('automation-help', control({ kind: 'prompt' }, { closest: () => form }));
+  assert.equal(asked.length, 2);
+  assert.ok(!h.calls.query.some(([op]) => op.startsWith('automation_')), 'cancelled: nothing ran');
+});
+
+test('a redraw while a run is busy keeps the fields the disabled form does not hold', async () => {
+  let resolveBuild;
+  const h = await openedEditor({ answers: { automation_describe: () => new Promise(resolve => { resolveBuild = resolve; }) } });
+  const form = editorForm({ 'auto-describe': 'x', 'auto-family': 'message', 'auto-event-message': 'mail_from', 'auto-senders': 'ann@example.test', 'auto-prompt': 'Keep me.' });
+  const pending = h.ctl.handle('automation-build', control({}, { closest: () => form }));
+  await settle();
+  for (const key of [...form.keys()]) form.delete(key);
+  await h.ctl.handle('automation-select-step', control({ step: 'match' }, { closest: () => form }));
+  assert.match(form.body.innerHTML, /value="ann@example\.test"/);
+  assert.match(form.body.innerHTML, /Keep me\./);
   resolveBuild(describeFixture());
-  await build;
+  await pending;
+});
+
+test('checks that could not be loaded are said so, and a saved one is not called unavailable', async () => {
+  const { ctl, calls, snapshot } = hubHarness({ request: async () => { throw failure('internal', 'not ready'); } });
+  const rec = snapshot.records.find(r => r.kind === 'automation' && r.id === 'auto-brief');
+  Object.assign(rec.data, { trigger: { kind: 'event', event: 'mail_from', senders: ['ann@example.test'] }, outcomes: [{ id: 'approve', name: 'Approve', when: 'x', replyInstruction: 'y', sendMode: 'ask_approval' }], checks: [{ plugin: 'projects', id: 'exists' }] });
+  await ctl.handle('automation-edit', control({ id: 'auto-brief' }));
+  Object.assign(ctl.editor(), { view: 'steps', blank: false });
+  const { body } = calls.modals[0];
+  assert.match(body, /checks could not be loaded/);
+  assert.doesNotMatch(body, /\(unavailable\)|No approved plugin offers/);
+});
+
+test('removing an outcome moves Build’s hints with the outcomes that stay', async () => {
+  const h = await openedEditor();
+  const mark = (index, hint) => ({ field: 'outcomes', index, part: 'mention', hint });
+  h.ctl.editor().unresolved = [mark(0, 'first'), mark(1, 'second'), mark(2, 'third'), { field: 'senders', index: 1, hint: 'sender' }];
+  const form = editorForm({
+    'auto-family': 'message', 'auto-event-message': 'mail_from',
+    'auto-outcome-0-id': 'o1', 'auto-outcome-0-name': 'A', 'auto-outcome-1-id': 'o2', 'auto-outcome-1-name': 'B', 'auto-outcome-2-id': 'o3', 'auto-outcome-2-name': 'C',
+  });
+  await h.ctl.handle('automation-remove-outcome', control({ index: '1' }, { closest: () => form }));
+  assert.deepEqual(h.ctl.editor().unresolved.map(u => [u.field, u.index, u.hint]), [['outcomes', 0, 'first'], ['outcomes', 1, 'third'], ['senders', 1, 'sender']]);
 });
 
 test('save_is_refused_while_a_run_is_busy', async () => {

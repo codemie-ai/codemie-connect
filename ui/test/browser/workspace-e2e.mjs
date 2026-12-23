@@ -19,6 +19,8 @@ import { automationsV2Checks } from './automations-v2-checks.mjs';
 import { workflowEditorChecks } from './workflow-editor-checks.mjs';
 import { updateChecks } from './updates-checks.mjs';
 
+/** Most cards on Today, as native `MAX_WIDGETS` (`src-tauri/src/workspace/mod.rs`). */
+const MAX_WIDGETS = 16;
 const UI = fileURLToPath(new URL('../../', import.meta.url));
 const OUT = fileURLToPath(new URL('../../../output/playwright/workspace-e2e/', import.meta.url));
 const core = process.env.PLAYWRIGHT_CORE;
@@ -633,7 +635,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       // As native: turning Today delivery on puts the card on Today in the same save.
       const w = active('personal');
       const wasOn = before?.data.deliver?.today === true && before?.data.enabled !== false;
-      const todayCard = d.enabled !== false && !!d.deliver?.today && !wasOn && !w.layout.includes('automations') && w.layout.length < 16;
+      const todayCard = d.enabled !== false && !!d.deliver?.today && !wasOn && !w.layout.includes('automations') && w.layout.length < MAX_WIDGETS;
       if (todayCard) w.layout = [...w.layout, 'automations'];
       return { record, todayCard };
     },
@@ -660,7 +662,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       r.data.enabled = d.enabled;
       if (switched && d.enabled) {
         const w = active('personal');
-        if (r.data.deliver?.today && !w.layout.includes('automations') && w.layout.length < 16) w.layout = [...w.layout, 'automations'];
+        if (r.data.deliver?.today && !w.layout.includes('automations') && w.layout.length < MAX_WIDGETS) w.layout = [...w.layout, 'automations'];
       }
       return { record: r };
     },

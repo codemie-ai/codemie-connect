@@ -39,6 +39,12 @@ pub struct MailText {
     pub body: String,
 }
 
+impl MailText {
+    fn is_empty(&self) -> bool {
+        self.subject.trim().is_empty() && self.body.trim().is_empty()
+    }
+}
+
 /// One check's result, as the Decide step reads it and the run record and a held outcome
 /// approval keep it (spec Design items 7-8).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,20 +131,6 @@ pub enum Extracted {
     Stopped,
 }
 
-/// The automation's checks (`a.checks`, spec Design item 3) resolved to the plugin-provided
-/// definitions an extract run can read values for; a `CheckRef` whose plugin, check or approval
-/// is gone is left out (consumed via [`PluginCaller::check_defs`], workflow-check-role Task 4).
-#[cfg(test)] // `run_checks` resolves each check itself, in order, keeping the missing ones
-pub fn active_check_defs(
-    caller: &dyn crate::workspace::plugin_data::PluginCaller,
-    a: &Automation,
-) -> Vec<CheckDef> {
-    a.checks
-        .iter()
-        .filter_map(|c| caller.check_defs(&c.plugin, &c.id))
-        .collect()
-}
-
 /// One of the workflow's checks before the extract run.
 enum Step {
     /// The latest `yes`/`no` of the same check in this conversation: not asked again.
@@ -150,7 +142,8 @@ enum Step {
 
 /// Runs the workflow's checks (spec Design items 4-6), after `nothing_new` and before Decide,
 /// with no lock held and outside any Claude permit: a check whose latest result in `earlier`
-/// (the same conversation, this workflow) was `yes` or `no` is reused without a call; for the
+/// (the same conversation, this workflow) was `yes` or `no` is reused without a call while its
+/// plugin still offers it; for the
 /// rest one extract run reads the values (skipped when no check is left to ask), then each
 /// plugin's check is asked in turn. Every failure is an `error` result with its reason. `None`
 /// when Stop fired during the extract run or a check; else the results in `a.checks` order and
@@ -178,15 +171,16 @@ pub async fn run_checks(
             let reusable = earlier.iter().find(|e| {
                 e.plugin == c.plugin && e.id == c.id && e.result != CheckResultKind::Error
             });
-            if let Some(e) = reusable {
-                return Step::Reused(CheckResult {
-                    reused: true,
-                    ..e.clone()
-                });
-            }
+            // An earlier answer counts only while the plugin still offers the check.
             match caller.as_ref().and_then(|k| k.check_defs(&c.plugin, &c.id)) {
-                Some(def) => Step::Ask(def),
                 None => Step::Missing(c.plugin.clone(), c.id.clone()),
+                Some(def) => match reusable {
+                    Some(e) => Step::Reused(CheckResult {
+                        reused: true,
+                        ..e.clone()
+                    }),
+                    None => Step::Ask(def),
+                },
             }
         })
         .collect();
@@ -200,6 +194,9 @@ pub async fn run_checks(
     // `None`: the extract run failed (or did not run), so no value could be read.
     let (values, cost) = if defs.is_empty() {
         (None, 0.0)
+    } else if trigger.is_empty() {
+        // No mail to read (Run now): every value is not found, and no run is paid for.
+        (Some(HashMap::new()), 0.0)
     } else {
         match run_extract(core, a, trigger, &defs, cap_usd, cancel, ref_id).await {
             Extracted::Values(values, cost) => (Some(values), cost),
@@ -279,7 +276,12 @@ async fn run_library(
         .collect();
     let mut cost = 0.0;
     if !pending.is_empty() {
-        let verdicts = match judge_custom(core, a, &pending, trigger, cancel, ref_id).await {
+        let judged = if trigger.is_empty() {
+            Judged::Failed(0.0)
+        } else {
+            judge_custom(core, a, &pending, trigger, cancel, ref_id).await
+        };
+        let verdicts = match judged {
             Judged::Verdicts(v, c) => {
                 cost = c;
                 v
@@ -744,6 +746,77 @@ mod tests {
         }
     }
 
+    /// A check the plugin no longer offers is an error, also when it answered earlier; with no
+    /// mail to read (Run now) nothing is paid for.
+    #[tokio::test]
+    async fn a_withdrawn_check_is_not_reused_and_no_mail_costs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed_profile(&core);
+        let caller = Arc::new(FixedDefs::default());
+        caller.set("projects", "project_exists", def(None));
+        assert!(core.plugin_caller.set(caller).is_ok());
+        let check = |id: &str| CheckRef {
+            plugin: "projects".into(),
+            id: id.into(),
+        };
+        let mut a = with_library(custom_pair());
+        a.checks = vec![check("project_exists"), check("gone")];
+        let yes = |id: &str| {
+            CheckResult::answered(
+                "projects",
+                id,
+                id,
+                Some("EPM-1".into()),
+                CheckAnswer {
+                    result: CheckResultKind::Yes,
+                    note: String::new(),
+                },
+            )
+        };
+        let (got, cost) = run_all(
+            &core,
+            &a,
+            &budget_mail(),
+            &[
+                yes("project_exists"),
+                yes("gone"),
+                reusable("polite", "Is it polite?"),
+                reusable("amount", "Does it name an amount?"),
+            ],
+        )
+        .await;
+        assert!(got[0].reused && got[0].result == CheckResultKind::Yes);
+        assert_eq!(got[1].result, CheckResultKind::Error);
+        assert_eq!(got[1].note, NOT_AVAILABLE);
+        assert_eq!(cost, 0.0);
+
+        let nothing = MailText {
+            subject: String::new(),
+            body: " ".into(),
+        };
+        let (got, cost) = run_all(&core, &a, &nothing, &[]).await;
+        assert_eq!(got[0].note, NOT_FOUND);
+        assert_eq!(got.last().unwrap().result, CheckResultKind::Error);
+        assert_eq!(cost, 0.0);
+        assert!(fake.calls().is_empty(), "no Claude run");
+    }
+
+    /// An earlier "yes" of the custom check `id` with this `instruction`.
+    fn reusable(id: &str, instruction: &str) -> CheckResult {
+        CheckResult {
+            plugin: library::NAMESPACE.into(),
+            id: id.into(),
+            label: id.into(),
+            value: None,
+            result: CheckResultKind::Yes,
+            note: String::new(),
+            reused: false,
+            instruction_hash: Some(library::instruction_hash(instruction)),
+        }
+    }
+
     fn with_library(v: Value) -> Automation {
         Automation {
             name: "Budget requests".into(),
@@ -979,28 +1052,5 @@ mod tests {
         assert!(!prompt.contains("<check id=\"amount\">"));
         assert!(!third[1].reused && third[2].reused);
         assert_eq!(third[1].result, CheckResultKind::Yes);
-    }
-
-    #[test]
-    fn active_check_defs_skips_a_check_the_plugin_no_longer_provides() {
-        let caller = FixedDefs::default();
-        caller.set("projects", "project_exists", def(None));
-        let a = Automation {
-            checks: vec![
-                CheckRef {
-                    plugin: "projects".into(),
-                    id: "project_exists".into(),
-                },
-                CheckRef {
-                    plugin: "projects".into(),
-                    id: "gone".into(),
-                },
-            ],
-            ..Automation::default()
-        };
-
-        let defs = active_check_defs(&caller, &a);
-        assert_eq!(defs.len(), 1);
-        assert_eq!(defs[0].id, "project_exists");
     }
 }

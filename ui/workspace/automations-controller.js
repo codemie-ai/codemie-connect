@@ -354,6 +354,9 @@ export function createAutomationsController({
     const sets = (s.records || []).filter(r => r.kind === 'check_set').map(r => ({ id: r.id, name: r.data?.name || r.id, checks: r.data?.checks || [], users: setUsers(s.records, r.id) }));
     return sets.length ? sets : null;
   };
+  // Every field's value when Build or Help started: its fields are disabled meanwhile, so the form
+  // holds none of them.
+  const draftOf = form => (editorState.busy?.draft ? { ...editorState.busy.draft } : editorDraft(formDataOf(form)));
   const editorCtx = (error = editorState.problems) => ({
     zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()), checks: offeredChecks, checkSets: checkSetsOf(snap()), editor: editorState,
     flows: automationList(snap()).map(r => ({ id: r.data.id, name: r.data.name, enabled: r.data.enabled !== false })),
@@ -433,7 +436,7 @@ export function createAutomationsController({
     const body = form?.querySelector('#automation-editor');
     if (!body) return null;
     const head = form.querySelector('#automation-editor-name');
-    const draft = { ...editorDraft(formDataOf(form)), ...change };
+    const draft = { ...draftOf(form), ...change };
     editorState.problems = problemsOf(draft);
     const focused = form.ownerDocument?.activeElement;
     const inside = !!focused && (!!body.contains?.(focused) || !!head?.contains?.(focused));
@@ -545,7 +548,7 @@ export function createAutomationsController({
       return true;
     }
     // While Build runs the steps are disabled, so the form does not hold them.
-    if (inSetup() && es.busy) return true;
+    if (es.busy) return true;
     const touches = at => !!target && (target.id === at || target.name === at || !!form.querySelector(`#${at}`)?.contains?.(target));
     const edited = es.problems.filter(p => p.source === 'core' && p.at && touches(p.at));
     if (edited.length) es.core = es.core.filter(p => !edited.some(x => sameProblem(x, p)));
@@ -881,12 +884,14 @@ export function createAutomationsController({
    * (a second Build, or the dialog closed and reopened) is dropped.
    */
   async function buildSteps(form) {
-    const current = editorDraft(formDataOf(form));
-    if (!(await claudeReadyFor({ ai: { profile: current.profile } }))) return undefined;
     const es = editorState;
+    if (es.busy) return undefined;
+    const current = editorDraft(formDataOf(form));
+    // Build runs on the Claude for automations, whatever the draft itself names.
+    if (!(await claudeReadyFor({})) || es !== editorState || es.busy) return undefined;
     const generation = ++es.generation;
     const stale = () => es !== editorState || es.generation !== generation;
-    es.busy = { kind: 'build', generation };
+    es.busy = { kind: 'build', generation, draft: current };
     es.buildError = '';
     refreshEditor(form, current);
     let currentAutomation;
@@ -898,7 +903,7 @@ export function createAutomationsController({
     try {
       const result = await store.query('automation_describe', {
         description: current.describe,
-        checks: offeredChecks.map(c => ({ plugin: c.plugin, id: c.id, label: c.label })),
+        checks: (offeredChecks || []).map(c => ({ plugin: c.plugin, id: c.id, label: c.label })),
         chats: namedChats(snap()).map(c => c.id),
         knowledgeFolders: knowledgeContext(ui().pack.data)?.folders || [],
         ...(currentAutomation ? { current: currentAutomation } : {}),
@@ -972,12 +977,12 @@ export function createAutomationsController({
     const es = editorState;
     if (es.busy) return undefined;
     const current = editorDraft(formDataOf(form));
-    if (!(await claudeReadyFor({ ai: { profile: current.profile } }))) return undefined;
-    if (es !== editorState || es.busy) return undefined;
+    // As Build: on the Claude for automations.
+    if (!(await claudeReadyFor({})) || es !== editorState || es.busy) return undefined;
     const generation = ++es.generation;
     const stale = () => es !== editorState || es.generation !== generation;
     const { text, outcomeName } = helpField(current, kind, outcomeId);
-    es.busy = { kind: 'help', fieldId: kind, outcomeId, generation };
+    es.busy = { kind: 'help', fieldId: kind, outcomeId, generation, draft: current };
     es.suggestion = null;
     refreshEditor(form, current);
     try {
@@ -1024,8 +1029,8 @@ export function createAutomationsController({
     if (state.ai?.status !== 'ready') {
       await store.query('ai_status', {}).then(status => Object.assign(state.ai, { status: 'ready', profiles: status.profiles, settings: status.settings })).catch(() => {});
     }
-    // The Checks section's toggles; a failure (the plugin manager isn't ready) leaves none to offer.
-    offeredChecks = await request('list_checks').then(result => (Array.isArray(result?.checks) ? result.checks : [])).catch(() => []);
+    // The Checks section's toggles; null when they could not be read (the plugin manager isn't ready).
+    offeredChecks = await request('list_checks').then(result => (Array.isArray(result?.checks) ? result.checks : [])).catch(() => null);
     // The Knowledge folders the plugins grant now; a failure leaves the saved picks alone to show.
     await loadPack().catch(() => {});
     editorState = newEditorState();
@@ -2002,6 +2007,10 @@ export function createAutomationsController({
         const form = el.closest('form');
         if (!form) return undefined;
         const index = Number(el.dataset.index);
+        // Build's hints name an outcome by its place: the removed one's go, the later ones' move up.
+        editorState.unresolved = editorState.unresolved
+          .filter(u => u.field !== 'outcomes' || u.index !== index)
+          .map(u => (u.field === 'outcomes' && u.index > index ? { ...u, index: u.index - 1 } : u));
         return refreshEditor(form, { outcomes: editorDraft(formDataOf(form)).outcomes.filter((_, i) => i !== index) });
       }
 

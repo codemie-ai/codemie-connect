@@ -87,6 +87,10 @@ const UNEXPECTED_SHAPE: &str = "the plugin answered in an unexpected shape";
 
 /// `pattern`, anchored so a partial match doesn't count, within Connect's compiled-size limit.
 fn compile(pattern: &str) -> Result<regex::Regex, regex::Error> {
+    // Alone first: "a)|(?:.*" compiles only inside the anchors, which it would escape.
+    regex::RegexBuilder::new(pattern)
+        .size_limit(PATTERN_SIZE_LIMIT)
+        .build()?;
     regex::RegexBuilder::new(&format!("^(?:{pattern})$"))
         .size_limit(PATTERN_SIZE_LIMIT)
         .build()
@@ -105,6 +109,17 @@ pub fn call(s: &Services, p: &Granted, name: &str, args: &Value) -> Result<Value
             let opts = at(args, 1);
             let label = sanitize_line(opts["label"].as_str().unwrap_or(""), 40);
             let input = &opts["input"];
+            let described = |key: &str| {
+                let text = sanitize_line(input[key].as_str().unwrap_or(""), 200);
+                if text.is_empty() {
+                    return Err(bad(format!(
+                        "{}'s check needs input.{key}: what to look for in the mail",
+                        p.id
+                    )));
+                }
+                Ok(text)
+            };
+            let (name, description) = (described("name")?, described("description")?);
             let pattern_src = input["pattern"].as_str();
             let pattern = pattern_src
                 .map(compile)
@@ -119,8 +134,8 @@ pub fn call(s: &Services, p: &Granted, name: &str, args: &Value) -> Result<Value
                     label
                 },
                 input: CheckInput {
-                    name: sanitize_line(input["name"].as_str().unwrap_or(""), 200),
-                    description: sanitize_line(input["description"].as_str().unwrap_or(""), 200),
+                    name,
+                    description,
                     pattern: pattern_src.map(str::to_string),
                 },
                 pattern,
@@ -192,6 +207,24 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(e.code, ErrorCode::PluginError);
+        assert!(env.services.checks_of("projects").is_empty());
+
+        // A pattern that only compiles inside the anchors would escape the full match; a check
+        // that doesn't say what to look for can't be read from a mail.
+        for input in [
+            json!({"name": "code", "description": "The code", "pattern": "a)|(?:.*"}),
+            json!({"description": "The code"}),
+            json!({"name": "code", "description": " "}),
+        ] {
+            let e = env
+                .call(
+                    "projects",
+                    "checks.provide",
+                    json!(["project_exists", {"label": "Project exists", "input": input}]),
+                )
+                .unwrap_err();
+            assert_eq!(e.code, ErrorCode::PluginError);
+        }
         assert!(env.services.checks_of("projects").is_empty());
 
         // A label past 40 chars is stored capped, the description is sanitised and capped at

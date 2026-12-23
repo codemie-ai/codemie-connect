@@ -148,6 +148,16 @@ impl Core {
         if description.is_empty() {
             return Err(invalid_at("description", "Describe the workflow first."));
         }
+        // Said rather than cut: a part left unread would be missing from the steps.
+        let length = description.chars().count();
+        if length > DESCRIPTION_MAX {
+            return Err(invalid_at(
+                "description",
+                format!(
+                    "The description has {length} characters. Shorten it to {DESCRIPTION_MAX}."
+                ),
+            ));
+        }
         let people = self.known_people()?;
         let (profile, model) = self.route(Purpose::Automation).await?;
         let checks: Vec<String> = r
@@ -665,6 +675,13 @@ fn ground(
             ));
         }
     }
+    if mail && !a.checks.is_empty() && !a.has_outcomes() {
+        a.checks.clear();
+        out.push(unlisted(
+            "checks",
+            "Checks need outcomes to choose from, so they were left out.".into(),
+        ));
+    }
     if a.has_outcomes() {
         // With outcomes the old reply fields would only conflict (`validate`); the editor
         // clears them the same way when Outcomes is added.
@@ -674,6 +691,22 @@ fn ground(
         a.deliver.write_reply_mode = None;
         a.deliver.post_target = None;
     }
+    // Claude read ids through `sanitize_line`, so its answer is matched in that form and the
+    // offered id put back.
+    for c in &mut a.checks {
+        if let Some(o) = offered.iter().find(|o| {
+            prompts::sanitize_line(&o.plugin, 100) == c.plugin
+                && prompts::sanitize_line(&o.id, 100) == c.id
+        }) {
+            (c.plugin, c.id) = (o.plugin.clone(), o.id.clone());
+        }
+    }
+    let shown_chat = |said: &String| {
+        chats
+            .iter()
+            .find(|c| prompts::sanitize_line(c, 300) == *said)
+            .cloned()
+    };
     a.checks.retain(|c| {
         let known = offered.iter().any(|o| o.plugin == c.plugin && o.id == c.id);
         if !known {
@@ -687,8 +720,33 @@ fn ground(
         }
         known
     });
+    // The rules `validate` holds checks to: each once, one per id, at most 3.
+    let mut kept: Vec<CheckRef> = Vec::new();
+    for c in std::mem::take(&mut a.checks) {
+        if kept.contains(&c) {
+            continue;
+        }
+        let why = if kept.iter().any(|k| k.id == c.id) {
+            "another plugin's check has the same id"
+        } else if kept.len() >= 3 {
+            "a workflow has at most 3 checks"
+        } else {
+            kept.push(c);
+            continue;
+        };
+        out.push(unlisted(
+            "checks",
+            format!("Left out {}:{}: {why}.", c.plugin, c.id),
+        ));
+    }
+    a.checks = kept;
     // Native reports chat errors under "read"; the index is the chat's place in Claude's list.
     let mut i = 0;
+    for c in &mut a.read.chats {
+        if let Some(id) = shown_chat(c) {
+            *c = id;
+        }
+    }
     a.read.chats.retain(|c| {
         let known = chats.contains(c);
         if !known {
@@ -737,6 +795,11 @@ fn ground(
         // Channels not in the editor's list are dropped and named in one hint for the field, so
         // an emptied list never silently means every channel.
         let mut unknown = Vec::new();
+        for c in channels.iter_mut() {
+            if let Some(id) = shown_chat(c) {
+                *c = id;
+            }
+        }
         channels.retain(|c| {
             let known = chats.contains(c);
             if !known {
@@ -803,6 +866,29 @@ fn ground(
         }
     }
     for (i, o) in a.outcomes.iter_mut().enumerate() {
+        for (part, value, hint) in [
+            ("name", &o.name, "Give this outcome a name."),
+            ("when", &o.when, "Say when this outcome applies."),
+            (
+                "reply",
+                &o.reply_instruction,
+                "Say what this outcome's reply should say.",
+            ),
+        ] {
+            if value.trim().is_empty() {
+                out.push(Unresolved {
+                    field: "outcomes",
+                    index: Some(i),
+                    part: Some(part),
+                    hint: hint.into(),
+                });
+            }
+        }
+        // An empty mention is no mention: the description named nobody.
+        o.mention = o
+            .mention
+            .take()
+            .filter(|m| !(m.name.trim().is_empty() && m.email.trim().is_empty()));
         let Some(m) = &mut o.mention else { continue };
         let found = if m.email.is_empty() {
             by_name(people, &m.name)
@@ -975,6 +1061,65 @@ mod tests {
     }
 
     /// What Claude answers for the budget-request description.
+    fn offer(plugin: &str, id: &str) -> CheckOffer {
+        serde_json::from_value(json!({"plugin": plugin, "id": id, "label": id})).unwrap()
+    }
+
+    fn mail_flow(outcomes: Value, checks: Value) -> Automation {
+        serde_json::from_value(json!({
+            "id": "", "name": "Flow", "enabled": false,
+            "trigger": {"kind": "event", "event": "mail_from", "senders": []},
+            "read": {}, "prompt": "p", "ai": {}, "deliver": {},
+            "outcomes": outcomes, "checks": checks}))
+        .unwrap()
+    }
+
+    /// What Build can't keep is left out and named, so one slip never fails the whole Build.
+    #[test]
+    fn grounding_trims_checks_and_marks_blank_outcome_parts() {
+        let ids = ["a", "b", "c", "d"];
+        let mut offered: Vec<CheckOffer> = ids.iter().map(|id| offer("p", id)).collect();
+        offered.push(offer("q", "a"));
+        let one = json!([{"id": "o1", "name": "", "when": "w", "replyInstruction": "",
+            "sendMode": "ask_approval", "mention": {"name": "", "email": " "}}]);
+        let checks = json!([
+            {"plugin": "p", "id": "a"}, {"plugin": "p", "id": "a"}, {"plugin": "q", "id": "a"},
+            {"plugin": "p", "id": "b"}, {"plugin": "p", "id": "c"}, {"plugin": "p", "id": "d"}]);
+        let mut a = mail_flow(one, checks.clone());
+        let out = ground(&mut a, &[], &offered, &[]);
+        let kept: Vec<&str> = a.checks.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(kept, ["a", "b", "c"]);
+        assert_eq!(out.iter().filter(|u| u.field == "checks").count(), 2);
+        assert!(a.outcomes[0].mention.is_none(), "nobody was named");
+        let parts: Vec<_> = out
+            .iter()
+            .filter(|u| u.field == "outcomes")
+            .map(|u| u.part)
+            .collect();
+        assert_eq!(parts, [Some("name"), Some("reply")]);
+
+        let mut a = mail_flow(json!([]), checks);
+        let out = ground(&mut a, &[], &offered, &[]);
+        assert!(a.checks.is_empty());
+        assert_eq!(out.iter().filter(|u| u.field == "checks").count(), 1);
+    }
+
+    /// Claude saw ids cleaned up; its answer still finds the real one.
+    #[test]
+    fn grounding_maps_a_cleaned_id_back() {
+        let (chat, plugin) = ("19:<odd>@thread", "p<1>");
+        let mut a = mail_flow(
+            json!([{"id": "o1", "name": "n", "when": "w", "replyInstruction": "r",
+                "sendMode": "ask_approval"}]),
+            json!([{"plugin": prompts::sanitize_line(plugin, 100), "id": "a"}]),
+        );
+        a.read.chats = vec![prompts::sanitize_line(chat, 300)];
+        assert_ne!(a.read.chats[0], chat);
+        ground(&mut a, &[], &[offer(plugin, "a")], &[chat.to_string()]);
+        assert_eq!(a.read.chats, [chat]);
+        assert_eq!(a.checks[0].plugin, plugin);
+    }
+
     fn budget_output() -> Value {
         json!({
             "name": "Budget requests",

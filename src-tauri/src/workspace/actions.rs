@@ -858,26 +858,27 @@ impl Core {
     /// Asks Microsoft again who a workflow outcome's reply-all goes to, as [`check_destination`]
     /// does for a reviewed reply: the trigger mail's reply-all set without the user's addresses,
     /// plus the outcome's `person`, must be `shown` (compared as sets of lower-cased addresses).
-    /// `conflict` naming who was added and who removed otherwise.
+    /// Otherwise who it goes to now, and the `conflict` naming who was added and who removed.
     pub(in crate::workspace) async fn check_outcome_recipients(
         &self,
         c: &Connection,
         provider_id: &str,
         person: Option<&Mention>,
         shown: &[String],
-    ) -> Result<()> {
+    ) -> Result<Option<(Vec<String>, WorkspaceError)>> {
         let fresh_url = graph::endpoint(&format!(
             "/me/messages/{}?$select={REPLY_ALL_SELECT}",
             segment(provider_id)
         ));
         graph::validate_graph_url(&fresh_url)?;
         let fresh = self.graph_reads.get(self, c, &fresh_url).await?;
-        let mut now: BTreeSet<String> = reply_all_recipients_for(&fresh, &graph::my_addresses(c))
+        let me = graph::my_addresses(c);
+        let mut now: BTreeSet<String> = reply_all_recipients_for(&fresh, &me)
             .iter()
             .filter_map(recipient_email)
             .map(str::to_ascii_lowercase)
             .collect();
-        if let Some(p) = person {
+        if let Some(p) = person.filter(|p| !is_mine(&p.email, &me)) {
             now.insert(p.email.trim().to_ascii_lowercase());
         }
         let shown: BTreeSet<String> = shown
@@ -885,7 +886,7 @@ impl Core {
             .map(|a| a.trim().to_ascii_lowercase())
             .collect();
         if now == shown {
-            return Ok(());
+            return Ok(None);
         }
         let mut message =
             "The people on this thread changed since the reply was prepared, so nothing was sent."
@@ -898,8 +899,20 @@ impl Core {
         if !removed.is_empty() {
             message.push_str(&format!(" Removed: {}.", removed.join(", ")));
         }
-        Err(WorkspaceError::new("conflict", message))
+        if !now.is_empty() {
+            message.push_str(" Check the new list and press Send again.");
+        }
+        Ok(Some((
+            now.into_iter().collect(),
+            WorkspaceError::new("conflict", message),
+        )))
     }
+}
+
+/// Whether `address` is one of the user's own (`me`, lower-cased).
+pub(in crate::workspace) fn is_mine(address: &str, me: &[String]) -> bool {
+    let address = address.trim();
+    me.iter().any(|m| m.eq_ignore_ascii_case(address))
 }
 
 #[cfg(test)]

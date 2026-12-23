@@ -28,7 +28,7 @@ A workflow takes only mails addressed to the user with "budget" in the subject, 
 5. **Decide.** A workflow with outcomes makes one Claude decision per mail, from the mail, thread and reads against each outcome's `when`, returning one outcome id with a reason and a reply, or none with a reason. An id not in the record counts as none. The run log shows outcome, reason and reply. (story AC5)
 6. **No outcome.** No reply is prepared; the run log gives the reason. (story AC6)
 7. **The reply.** Always reply-all, whatever the thread size; the outcome's person is added to To unless already there.
-   - All reply text, generated or edited, is HTML-escaped and newlines become paragraphs. The mention anchor is the only markup Connect inserts.
+   - All reply text, generated or edited, is HTML-escaped and a blank line starts a new paragraph; a single newline is a line break (`<br>`). The mention anchor is the only markup Connect inserts.
    - Claude writes `@<person display name>` where it addresses the person; Connect turns only that exact text into the anchor; any other `@text` stays plain. If absent, Connect adds a first paragraph starting with the mention.
    - The anchor is the form the user's current assistant has used in real sent mail: `<a href="mailto:<email>" id="OWAAM<32 uppercase hex>">@<Name></a>` inside its paragraph. Its href uses an address that passes the Send recipient check and its name is escaped. The exact sent-body form is a unit-tested fixture the converter must reproduce.
    - The person's name and email come only from the outcome record, never from the mail or the run. (story AC7)

@@ -1401,9 +1401,7 @@ impl DispatchSurface {
                 Some(Self::MailOutcome {
                     provider_id: provider_id.to_string(),
                     conversation_id: conversation_id.to_string(),
-                    mention: serde_json::from_value(val["mention"].clone())
-                        .ok()
-                        .flatten(),
+                    mention: serde_json::from_value(val["mention"].clone()).ok()?,
                     recipients: serde_json::from_value(val["recipients"].clone()).ok()?,
                 })
             }
@@ -2317,7 +2315,7 @@ impl Core {
                         voice: None,
                     };
                     let empty: &[String] = &[];
-                    let _ = write_activity_record(
+                    let written = write_activity_record(
                         &mut r,
                         &ActivityWrite {
                             w: &w,
@@ -2336,6 +2334,9 @@ impl Core {
                             created_at: now_ts,
                         },
                     );
+                    if let Err(e) = written {
+                        log::warn!("twin: a skipped reply was not recorded: {}", e.code);
+                    }
                     continue;
                 }
                 let recent_sends = recent_auto_sends_for_conv(&r, &w.id, &conv_id)?;

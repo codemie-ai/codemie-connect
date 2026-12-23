@@ -661,8 +661,13 @@ fn plan_outcome_reply(
     else {
         return Ok(ReplyPlan::None);
     };
-    let mention = outcome.mention.as_ref();
-    let recipients = outcome_recipients(source, &graph::my_addresses(c), mention);
+    let me = graph::my_addresses(c);
+    // The user is never a recipient of their own reply, also not as the outcome's person.
+    let mention = outcome
+        .mention
+        .as_ref()
+        .filter(|p| !actions::is_mine(&p.email, &me));
+    let recipients = outcome_recipients(source, &me, mention);
     if recipients.is_empty() {
         return Ok(ReplyPlan::None);
     }
@@ -700,7 +705,7 @@ fn plan_outcome_reply(
         surface: DispatchSurface::MailOutcome {
             provider_id,
             conversation_id,
-            mention: outcome.mention.clone(),
+            mention: mention.cloned(),
             recipients,
         },
         source: source.clone(),
@@ -716,6 +721,37 @@ fn plan_outcome_reply(
             hold,
         }),
     })))
+}
+
+/// Why the chosen outcome holds no reply, for the run log: Claude wrote none that can be used, or
+/// nobody is left to send it to. `None` when a reply is prepared.
+fn unprepared_reply(
+    chosen: &Outcome,
+    source: &Record,
+    c: &Connection,
+    parsed: &ParsedWorkflowOutput,
+) -> Option<String> {
+    let ParsedWorkflowOutput::Outcome(o) = parsed else {
+        return None;
+    };
+    let written = o.decision.reply.as_deref().map(str::trim);
+    let why = if written.is_none_or(str::is_empty) {
+        "Claude wrote no reply, or one that is too long".to_string()
+    } else {
+        let me = graph::my_addresses(c);
+        let person = chosen
+            .mention
+            .as_ref()
+            .filter(|p| !actions::is_mine(&p.email, &me));
+        if !outcome_recipients(source, &me, person).is_empty() {
+            return None;
+        }
+        "nobody else is on the thread".to_string()
+    };
+    Some(format!(
+        "\"{}\" was chosen but no reply was prepared: {why}.",
+        prompts::sanitize_line(&chosen.name, 80)
+    ))
 }
 
 /// The task an outcome with `addTask` keeps for `source`'s conversation (spec "Tasks"), found by
@@ -1794,6 +1830,7 @@ impl Core {
             ),
         };
         let is_report = a.deliver.report;
+        let refused = std::sync::Mutex::new(None::<String>);
         let (reported, answer) = self
             .run_claude_reported(&started, spec, &profile, &log.id, |answer| {
                 if a.relevance.is_some() {
@@ -1801,6 +1838,9 @@ impl Core {
                         .map(|d| ParsedWorkflowOutput::Relevance(Box::new(d)))
                 } else if a.has_outcomes() {
                     prompts::parse_decision(answer, a.outcomes())
+                        .map_err(|e| {
+                            *refused.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.message);
+                        })
                         .ok()
                         .map(|d| ParsedWorkflowOutput::Outcome(Box::new(OutcomeRun::new(a, d))))
                 } else if is_report {
@@ -1820,7 +1860,13 @@ impl Core {
             };
             log.model = o.model.clone().or(model.clone());
         }
-        let mut parsed_output = answer?;
+        let mut parsed_output = answer.map_err(|mut e| {
+            // Why Decide's answer was not usable, not only that it wasn't.
+            if let Some(why) = refused.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                e.message = format!("{} {why}", e.message);
+            }
+            e
+        })?;
         if let ParsedWorkflowOutput::Outcome(o) = &mut parsed_output {
             o.checks = log.checks.clone();
             o.started_by_hand = log.trigger["kind"] != "event";
@@ -1828,6 +1874,12 @@ impl Core {
         let outcome = reported.ok_or_else(|| AiError::new(ErrorClass::Failed))?;
         log.model = log.model.take().or_else(|| profile.default_model.clone());
 
+        let unprepared = parsed_output
+            .chosen_outcome(a)
+            .zip(message)
+            .zip(account.as_ref())
+            .and_then(|((chosen, source), c)| unprepared_reply(chosen, source, c, &parsed_output));
+        warnings.extend(unprepared);
         let mut plan = plan_reply(
             &*self.repo()?,
             a,
@@ -2588,6 +2640,13 @@ impl Core {
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .unwrap_or("the mail");
+        // Nothing to ask Outlook for: another try would end the same way.
+        if source.data["providerId"].as_str().is_none() {
+            return Err(WorkspaceError::new(
+                "mail_unreadable",
+                format!("{subject} was stored without its Outlook id, so Connect cannot read it in full."),
+            ));
+        }
         if !log.test
             && log.trigger["kind"] == "event"
             && self.offer_unread_again(&a.id, &source.id, &prompts::conversation_key(source))?
@@ -4365,9 +4424,17 @@ mod tests {
             .unwrap()
             .contains(&json!("tasks_created")));
 
-        // A blank outcome name leaves the subject alone.
+        // A blank outcome name (saved before it was refused) leaves the subject alone.
         let dir = tempfile::tempdir().unwrap();
-        let (core, graph) = task_core(dir.path(), "  ", 1).await;
+        let (core, graph) = task_core(dir.path(), "Approve", 1).await;
+        {
+            let mut r = core.repo().unwrap();
+            let mut flow = r
+                .record("automation", "auto-budget", None, Some("personal"))
+                .unwrap();
+            flow.data["outcomes"][0]["name"] = "  ".into();
+            r.put_record(&flow).unwrap();
+        }
         task_run(&core, &graph, "m1", BASE).await;
         assert_eq!(outcome_tasks(&core)[0].data["text"], "Q3 budget");
     }
@@ -7237,10 +7304,10 @@ mod tests {
         seed(core);
         let mut r = core.repo().unwrap();
         let mut c = r.connection(ACCT).unwrap();
-        c.proxy_addresses = vec![
+        c.proxy_addresses = Some(vec![
             "SMTP:taylor@example.test".into(),
             "smtp:T.Reed@Example.test".into(),
-        ];
+        ]);
         r.save_connection(&c).unwrap();
     }
 
@@ -7384,6 +7451,94 @@ mod tests {
             approvals[0].data["recipients"],
             json!(["ann@example.test", "bob@example.test"])
         );
+    }
+
+    /// The user as the outcome's person is no recipient: the reply goes to the thread alone.
+    #[tokio::test]
+    async fn the_outcome_person_is_left_out_when_it_is_the_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(approve_decision())]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake, ready(), graph.clone());
+        seed_with_alias(&core);
+        run_outcome(
+            &core,
+            &graph,
+            budget_workflow_mentioning("T.Reed@example.test"),
+            Vec::new(),
+        )
+        .await;
+        let a = &twin_records(&core, KIND_TWIN_APPROVAL)[0].data;
+        assert_eq!(
+            a["recipients"],
+            json!(["ann@example.test", "bob@example.test"])
+        );
+        assert_eq!(a["dispatchTarget"]["mention"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_chosen_outcome_without_a_usable_reply_says_so_on_the_run() {
+        let long = "x".repeat(20_001);
+        for reply in [None, Some(long.as_str())] {
+            let dir = tempfile::tempdir().unwrap();
+            let fake = Arc::new(FakeRunner::new(vec![Ok(decision(
+                json!("approve"),
+                "Under the limit.",
+                reply,
+            ))]));
+            let graph = Arc::new(FakeGraph::default());
+            let core = test_core_with_graph(dir.path(), fake, ready(), graph.clone());
+            seed_with_alias(&core);
+            run_outcome(&core, &graph, budget_workflow(), Vec::new()).await;
+            assert!(twin_records(&core, KIND_TWIN_APPROVAL).is_empty());
+            let warning = runs(&core)[0].data["warning"].as_str().unwrap().to_string();
+            assert!(
+                warning.contains("\"Approve\" was chosen but no reply was prepared"),
+                "{warning}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unusable_decision_fails_with_its_own_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(decision(
+            json!("approve"),
+            " ",
+            Some("Approved."),
+        ))]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake, ready(), graph.clone());
+        seed(&core);
+        save(&core, budget_workflow()).await;
+        budget_mail(&core, &graph, "m1", BASE, "Budget?");
+        let jid = queue_mail_run(&core, "auto-budget", "m1");
+        assert_eq!(run_next(&core).await.state, "failed");
+        let run = run_of(&core, &jid);
+        let message = run.data["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("The decision gave no reason."),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mail_without_its_outlook_id_fails_at_once_with_that_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        save(&core, budget_workflow()).await;
+        let mut m = mail("m1", BASE, "Ann Lee", "ann@example.test", "Budget?");
+        m.data.as_object_mut().unwrap().remove("providerId");
+        put(&core, m);
+        let jid = queue_mail_run(&core, "auto-budget", "m1");
+        assert_eq!(run_next(&core).await.state, "failed");
+        let run = run_of(&core, &jid);
+        let message = run.data["error"]["message"].as_str().unwrap();
+        assert!(message.contains("without its Outlook id"), "{message}");
+        assert!(fake.calls().is_empty());
     }
 
     #[tokio::test]
@@ -8902,6 +9057,34 @@ mod tests {
             // 0.004 (extract) + 0.01 (Decide).
             let cost = run_of(&core, &jid).data["costUsd"].as_f64().unwrap();
             assert!((cost - 0.014).abs() < 1e-9, "{cost}");
+        }
+    }
+
+    /// A run whose Decide fails still records what the extract run spent, plus Decide's own.
+    #[tokio::test]
+    async fn a_failed_decide_keeps_the_extract_cost() {
+        for (spent, total) in [(None, 0.004), (Some(0.01), 0.014)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut failed = crate::ai::stream::AiError::new(crate::ai::stream::ErrorClass::Failed);
+            failed.spent =
+                spent.map(|cost| Box::new(answer(json!({}), "claude-sonnet-4-5", 2000, cost)));
+            let fake = Arc::new(FakeRunner::new(vec![
+                Ok(extracted(&[("exists", Some("EPM-1"))])),
+                Err(failed),
+            ]));
+            let graph = Arc::new(FakeGraph::default());
+            let core = test_core_with_graph(dir.path(), fake, ready(), graph.clone());
+            seed(&core);
+            let plugin = checks_plugin(&core, &["exists"]);
+            plugin.answer("projects", "exists", yes("found"));
+            save(&core, budget_with_checks(&["exists"])).await;
+            budget_mail(&core, &graph, "m1", BASE, "Budget for EPM-1.");
+            let jid = queue_mail_run(&core, "auto-budget", "m1");
+            assert_eq!(run_next(&core).await.state, "failed");
+            let run = run_of(&core, &jid);
+            assert_eq!(run.data["status"], "failed");
+            let cost = run.data["costUsd"].as_f64().unwrap();
+            assert!((cost - total).abs() < 1e-9, "{cost}");
         }
     }
 

@@ -92,7 +92,12 @@ const CHECK_BUDGET: Duration = Duration::from_secs(30);
 /// A check's plugin isn't loaded (off, removed, or Connect's plugins stopped).
 const NOT_AVAILABLE: &str = "the plugin is not available";
 /// A check didn't answer within `CHECK_BUDGET`.
-const NO_ANSWER_IN_TIME: &str = "the plugin didn't answer within 30 s";
+fn no_answer_in_time() -> CheckAnswer {
+    CheckAnswer::error(format!(
+        "the plugin didn't answer within {} s",
+        CHECK_BUDGET.as_secs()
+    ))
+}
 /// What the window hears when a reload finished: it reads the installed list again.
 const RELOADED_EVENT: &str = "plugins:reloaded";
 
@@ -421,6 +426,7 @@ impl PluginManager {
         self.services.forget(id);
         lock(&self.loaded).remove(id);
         lock(&self.asked).retain(|(p, _), _| p != id);
+        lock(&self.check_guards).remove(id);
         if let Err(e) = self.core.plugin_delete(None, &format!("{id}:"), true) {
             log::warn!("[plugin:{id}] its Today items stay: {}", e.message);
         }
@@ -725,7 +731,7 @@ impl PluginManager {
             _ = cancel.cancelled() => return None,
             held = tokio::time::timeout_at(deadline, guard.lock_owned()) => match held {
                 Ok(held) => held,
-                Err(_) => return Some(CheckAnswer::error(NO_ANSWER_IN_TIME)),
+                Err(_) => return Some(no_answer_in_time()),
             },
         };
         let (tell, answer) = tokio::sync::oneshot::channel();
@@ -742,7 +748,7 @@ impl PluginManager {
             biased;
             _ = cancel.cancelled() => None,
             answered = tokio::time::timeout_at(deadline, answer) => Some(match answered {
-                Err(_) => CheckAnswer::error(NO_ANSWER_IN_TIME),
+                Err(_) => no_answer_in_time(),
                 Ok(Err(_)) => CheckAnswer::error(NOT_AVAILABLE),
                 Ok(Ok(Ok(answer))) => CheckAnswer::of_plugin(&answer),
                 Ok(Ok(Err(e))) => {

@@ -128,7 +128,11 @@ export function editorProblems(record, { conversion = [], templateId } = {}) {
   if (a.track) trackProblems(a.track, add);
   if (a.meaning) meaningProblems(a.meaning, add);
   if (a.briefing) briefingProblems(a.briefing, add);
+  if ((a.outcomes || []).length && !(a.trigger?.kind === 'event' && a.trigger.event === 'mail_from')) add('outcomes', 'Outcomes need an email trigger, because their reply answers the mail.');
   (a.outcomes || []).forEach((o, i) => {
+    if (!text(o.name)) add(`outcomes[${i}].name`, 'Give the outcome a name.');
+    if (!text(o.when)) add(`outcomes[${i}].when`, 'Say when the outcome applies.');
+    if (!text(o.replyInstruction)) add(`outcomes[${i}].reply`, 'Say what the outcome’s reply should say.');
     if (o.addTask && !a.track) add(`outcomes[${i}].addTask`, 'Adding a task needs the Track step, because the tracked item completes it.', `auto-outcome-${i}-task`);
   });
   if ((a.checks || []).length > 3) add('checks', 'Choose at most 3 checks.');

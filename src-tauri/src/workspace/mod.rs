@@ -154,6 +154,9 @@ pub struct Core {
     /// workflow whose run was queued for it, or that holds it back for a later round. Written by
     /// `automations_after_sync`, read once by `twin_after_sync`.
     workflow_claims: Mutex<std::collections::HashMap<String, (String, String, bool)>>,
+    /// Held over both hooks of a sync round, so two rounds never share `workflow_claims`. Taken
+    /// before any other lock.
+    after_sync_hooks: Mutex<()>,
     /// Connection id -> its organisation (`org`), read off the gather path.
     orgs: Mutex<std::collections::HashMap<String, org::Org>>,
     /// Connection ids whose organisation read is under way.
@@ -570,6 +573,7 @@ impl Core {
             channel_discovery_failed: Default::default(),
             preview_pages: Default::default(),
             workflow_claims: Default::default(),
+            after_sync_hooks: Mutex::default(),
             orgs: Default::default(),
             orgs_reading: Default::default(),
             mutations: Default::default(),
@@ -1330,6 +1334,11 @@ impl Core {
                 self.after_sync_round(started);
                 // New messages may start automations or Reply Twin settling; a failure here must not fail the sync.
                 self.read_tracked_mail_texts().await;
+                // One round at a time: the second hook reads the claims the first one wrote.
+                let _round = self
+                    .after_sync_hooks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 if let Err(e) = self.automations_after_sync() {
                     eprintln!("automations: matching new messages failed: {}", e.message);
                 }

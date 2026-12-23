@@ -258,9 +258,10 @@ pub struct Connection {
     #[serde(default)]
     pub office_location: Option<String>,
     /// Raw `proxyAddresses` entries from the profile (`smtp:`/`SMTP:`-prefixed aliases, `X500:`
-    /// entries among them); `my_addresses` turns these into the lower-cased address list.
+    /// entries among them); `my_addresses` turns these into the lower-cased address list. `None`:
+    /// the stored profile was read before Connect asked for them.
     #[serde(default)]
-    pub proxy_addresses: Vec<String>,
+    pub proxy_addresses: Option<Vec<String>>,
     /// `data:image/jpeg;base64,...` (or png) of the 120x120 profile photo; None when absent or over 256 KB.
     #[serde(default)]
     pub photo: Option<String>,
