@@ -128,6 +128,8 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     call: null, slotsSent: '', menuShown: [],
     // The plugin's own phrases that name Echo (`renameTable`), and what watches the page for them.
     rename: [], renamer: null,
+    // A dialog of Connect's is open.
+    covered: false,
   };
   let ctx = null;
   let graph = null;
@@ -157,6 +159,15 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
   doc.addEventListener?.('securitypolicyviolation', event => {
     pageError(`CSP blocked ${event.blockedURI || 'inline'} (${event.violatedDirective || event.effectiveDirective || '?'})`);
   });
+
+  // While a dialog of Connect's is open the keyboard is the dialog's: what takes it here does
+  // nothing. No browser keeps a frame from it, `inert` or hidden; one that gets around this is dealt
+  // with in host.js.
+  for (const [has, name] of [[win, 'focus'], [win.HTMLElement?.prototype, 'focus'], [win.SVGElement?.prototype, 'focus'],
+    [win.HTMLInputElement?.prototype, 'select'], [win.HTMLTextAreaElement?.prototype, 'select']]) {
+    const take = has?.[name];
+    if (take) has[name] = function (...args) { if (!s.covered) take.apply(this, args); };
+  }
 
   // Links (ruling R41). The frame can't navigate or open windows (no `allow-popups`, no
   // `allow-top-navigation`), so a link the user clicks, and `window.open`, become an `open`
@@ -291,6 +302,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     port.onmessage = onPortMessage;
     for (const call of s.calls.values()) call.reject(new Error('Connect lost this answer; try again.'));
     s.calls.clear();
+    s.covered = false;
     s.where = m.where;
     setTheme(m.theme);
     s.sent = '';
@@ -331,6 +343,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
       case 'call': s.call = m.call; s.where = m.where; renderSoon(); return;
       case 'slot': return runMenuItem(m.index);
       case 'setting': return settingSaved(m.key);
+      case 'cover': s.covered = m.on; return;
       case 'unload': return unload();
       default:
     }

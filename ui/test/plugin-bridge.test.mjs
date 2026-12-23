@@ -109,7 +109,11 @@ function wired({ invoke, confirmSkill, codemieDialogs } = {}) {
   const fw = frameWindow();
   let shim = null;
   const frames = [];
-  const doc = {
+  // Who has the keyboard in the window: `focused` hears each change.
+  const focused = [];
+  const doc = Object.assign(new EventTarget(), {
+    activeElement: null,
+    hasFocus: () => true,
     createElement(tag) {
       if (tag !== 'iframe') return { ...element(tag), appendChild() {} };
       const el = element('iframe');
@@ -130,8 +134,11 @@ function wired({ invoke, confirmSkill, codemieDialogs } = {}) {
       return el;
     },
     querySelector: () => null,
-    addEventListener() {},
-  };
+  });
+  const win = Object.assign(new EventTarget(), {
+    setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame: fn => setTimeout(fn, 0),
+    focus() { doc.activeElement = null; focused.push('window'); },
+  });
   // Told by the test, so three seconds pass at once.
   const clock = { now: 1_000_000 };
   const events = { go: [], goOpts: [], notices: [], copies: [], opens: [], changes: 0, slots: 0, calls: [] };
@@ -144,8 +151,7 @@ function wired({ invoke, confirmSkill, codemieDialogs } = {}) {
       throw new Error(`unexpected ${cmd}`);
     }),
     frameUrl: (id, path) => `connect-plugin://${id}/${path}`,
-    doc,
-    win: { addEventListener() {}, setTimeout, clearTimeout, requestAnimationFrame: fn => setTimeout(fn, 0) },
+    doc, win,
     about: () => ({ name: 'CodeMie Connect', version: '2.2.0', engine: '1.0' }),
     theme: () => 'dark',
     onChange: () => { events.changes++; },
@@ -161,7 +167,22 @@ function wired({ invoke, confirmSkill, codemieDialogs } = {}) {
     now: () => clock.now,
   });
   host.mount({ appendChild() {} });
-  return { host, calls, fw, frames, events, clock, get shim() { return shim; } };
+  return { host, calls, fw, frames, events, clock, doc, win, focused, get shim() { return shim; } };
+}
+
+/** A dialog of Connect's over `w`'s window with two fields; the first has the keyboard. */
+function dialogOver(w) {
+  const field = name => ({ focus() { w.doc.activeElement = this; w.focused.push(name); w.doc.dispatchEvent(Object.defineProperty(new Event('focusin'), 'target', { value: this })); } });
+  const fields = [field('first'), field('second')];
+  fields[0].focus();
+  w.focused.length = 0;
+  return { fields, contains: el => fields.includes(el) };
+}
+
+/** Frame `el` takes the keyboard, as a browser tells the window. */
+function grab(w, el) {
+  w.doc.activeElement = el;
+  w.win.dispatchEvent(new Event('blur'));
 }
 
 const HELLO_INSTALLED = { id: 'hello', name: 'Hello', version: '1.0.0', hash: 'abc', enabled: true, client: 'client.js', problem: null };
@@ -418,6 +439,129 @@ test('the_schema_takes_a_sections_settings_and_a_saved_setting_only_as_named', (
   assert.ok(checkFromWindow({ v: V, id: 0, kind: 'event', type: 'setting', key: 'web_sites' }));
   assert.equal(checkFromWindow({ v: V, id: 0, kind: 'event', type: 'setting', key: '../x' }), null);
   assert.equal(checkFromWindow({ v: V, id: 0, kind: 'event', type: 'setting', key: 'x', value: 1 }), null);
+});
+
+test('a_frame_told_of_a_dialog_takes_no_keyboard_until_it_closes', async () => {
+  const cover = on => ({ v: V, id: 0, kind: 'event', type: 'cover', on });
+  assert.ok(checkFromWindow(cover(true)));
+  assert.equal(checkFromWindow(cover('yes')), null);
+  assert.equal(checkFromWindow({ ...cover(true), dialog: 'Read a web page' }), null, 'a frame isn’t told which dialog');
+
+  const taken = [];
+  const w = wired();
+  class HTMLElement { focus(options) { taken.push([this.name, options]); } }
+  class HTMLInputElement extends HTMLElement { select() { taken.push([this.name, 'select']); } }
+  Object.assign(w.fw.win, { HTMLElement, HTMLInputElement, focus: () => taken.push(['window']) });
+  w.host.sync([HELLO_INSTALLED]);
+  w.frames[0].load();
+  await settle(60);
+  const input = Object.assign(new HTMLInputElement(), { name: 'search' });
+  const all = () => {
+    taken.length = 0;
+    w.fw.win.focus();
+    input.focus({ preventScroll: true });
+    input.select();
+    return taken;
+  };
+  const every = [['window'], ['search', { preventScroll: true }], ['search', 'select']];
+  assert.deepEqual(all(), every, 'no dialog: as the browser has it');
+  w.host.cover(dialogOver(w));
+  await settle();
+  assert.deepEqual(all(), [], 'a dialog is open');
+  w.host.cover(null);
+  await settle();
+  assert.deepEqual(all(), every, 'it closed');
+
+  // A page that loads while a dialog is open hears it, and one that gets a new channel without
+  // loading again (WebKit) never stays deaf to its own focus().
+  w.host.cover(dialogOver(w));
+  await settle();
+  const shim = w.shim;
+  w.fw.win.focus = () => taken.push(['window']);
+  w.frames[0].load();
+  await settle(60);
+  assert.ok(w.shim !== shim && w.shim.state.covered, 'the page that loaded was not told');
+  w.host.cover(null);
+  const { port1, port2 } = new MessageChannel();
+  w.shim.state.covered = true;
+  w.shim.onWindowMessage({
+    source: w.fw.parent, ports: [port2],
+    data: { v: V, id: 0, kind: 'event', type: 'connect', plugin: { id: 'hello', name: 'Hello', version: '1.0.0', client: 'client.js' }, host: { name: 'CodeMie Connect' }, theme: 'light', where: { view: '', section: '', route: '' }, storage: {} },
+  });
+  assert.equal(w.shim.state.covered, false);
+  port1.close();
+});
+
+test('a_frame_that_takes_the_keyboard_from_a_dialog_gives_it_back_and_is_stopped_when_it_goes_on', async () => {
+  const w = await helloLoaded();
+  // No dialog: the frame keeps it.
+  grab(w, w.el);
+  await settle();
+  assert.deepEqual(w.focused, []);
+
+  const dialog = dialogOver(w);
+  w.host.cover(dialog);
+  dialog.fields[1].focus();
+  w.focused.length = 0;
+  grab(w, w.el);
+  // Not in the event itself: a browser goes on with the frame after it.
+  assert.deepEqual(w.focused, []);
+  await settle();
+  assert.deepEqual(w.focused, ['window', 'second'], 'back to the field it was in');
+  // Something else of the window's, or the window left for another app: nothing to take back.
+  w.focused.length = 0;
+  grab(w, dialog.fields[0]);
+  await settle();
+  assert.deepEqual(w.focused, []);
+  // Another app is in front: no blur tells of it, and the window doesn't come to the front for it.
+  w.doc.hasFocus = () => false;
+  w.doc.activeElement = w.el;
+  await settle(300);
+  assert.deepEqual(w.focused, ['second']);
+  w.doc.hasFocus = () => true;
+
+  // The next dialog begins anew.
+  w.host.cover(null);
+  grab(w, w.el);
+  await settle();
+  assert.ok(w.doc.activeElement === w.el, 'no dialog, and it was taken back');
+  w.host.cover(dialogOver(w));
+  for (let i = 0; i < 5; i++) {
+    grab(w, w.el);
+    await settle(5);
+  }
+  assert.equal(w.el.removed, false, 'five times are taken back');
+  assert.equal(w.host.status('hello').error, '');
+  grab(w, w.el);
+  await settle(5);
+  assert.equal(w.el.removed, true, 'then it is stopped');
+  const status = w.host.status('hello');
+  assert.match(status.error, /taking the keyboard/);
+  assert.deepEqual([status.loaded, status.ready, status.activities], [false, false, []]);
+  assert.ok(w.doc.activeElement !== w.el);
+  // It stays stopped while it is the same plugin, and starts when it is turned off and on.
+  w.host.sync([HELLO_INSTALLED]);
+  assert.equal(w.frames.length, 1);
+  w.host.sync([]);
+  w.host.sync([HELLO_INSTALLED]);
+  assert.equal(w.frames.length, 2);
+  w.host.cover(null);
+});
+
+test('a_sheet_that_opens_under_a_dialog_does_not_get_the_keyboard', async () => {
+  const w = await helloLoaded();
+  let got = 0;
+  w.el.focus = () => { got++; };
+  const sheet = open => w.shim.state.port.postMessage({ v: V, id: 0, kind: 'event', type: 'sheet', open });
+  w.host.cover(dialogOver(w));
+  sheet(true);
+  await settle();
+  assert.equal(got, 0);
+  w.host.cover(null);
+  sheet(false);
+  sheet(true);
+  await settle();
+  assert.equal(got, 1, 'Esc closes it there');
 });
 
 test('the schema takes only the messages it names', () => {

@@ -6,6 +6,13 @@ export function apply(ctx) {
   let error = '';
   let loud = false;
   let clicks = 0;
+  // A page that wants the keyboard all the time, and the keys it heard.
+  let grab = null;
+  let heard = '';
+  ctx.listenWindow('keydown', (ev) => {
+    heard += ev.key;
+    document.getElementById('hello-heard').textContent = heard;
+  });
   const greet = async () => {
     try {
       const r = await ctx.call('greet', { name: 'Taylor <b>' });
@@ -46,10 +53,11 @@ export function apply(ctx) {
       return `<div class="hello-page"><h1>Hello page</h1>
         <p class="set-sub">Route: <code>${esc(route || '(none)')}</code> · Host: ${esc(ctx.host.name)}</p>
         <p><button class="btn primary" data-hello-greet>Say hello</button> <button class="btn" data-hello-settings>Open its settings</button> <button class="btn" data-hello-review>Review tools</button>
-          <button class="btn" data-hello-twice="review">Review, then a skill</button> <button class="btn" data-hello-twice="skill">A skill, then review</button></p>
+          <button class="btn" data-hello-twice="review">Review, then a skill</button> <button class="btn" data-hello-twice="skill">A skill, then review</button>
+          <button class="btn" data-hello-grab>Take the keyboard</button> <button class="btn" data-hello-grab="around">Take it whatever Connect says</button></p>
         <p class="set-sub"><a data-ext data-hello-link href="https://example.com/hello?from=connect&amp;x=1">Open example.com ↗</a> · <a data-hello-http href="http://example.com/insecure">An insecure link</a></p>
         <div class="hello-out" id="hello-out">${greeting ? `<p class="set-ok">${esc(greeting)}</p>` : ''}${error ? `<p class="error">${esc(error)}</p>` : ''}</div>
-        <p class="set-sub">Clicks: <span id="hello-clicks">${clicks}</span></p></div>`;
+        <p class="set-sub">Clicks: <span id="hello-clicks">${clicks}</span> · Keys: <span id="hello-heard">${esc(heard)}</span></p></div>`;
     },
   });
   ctx.settings.section({
@@ -79,10 +87,19 @@ export function apply(ctx) {
       first();
       setTimeout(next, 300);
     }
+    else if ('helloGrab' in el.dataset) {
+      clearInterval(grab);
+      // A frame in the page has a window of its own, with a focus() nobody looked after.
+      const around = el.dataset.helloGrab === 'around' && document.body.appendChild(document.createElement('iframe'));
+      grab = grab ? null : setInterval(around ? () => around.contentWindow.focus() : () => {
+        window.focus();
+        document.querySelector('[data-hello-greet]')?.focus();
+      }, 50);
+    }
     else if ('helloSettings' in el.dataset) ctx.go('settings/hello:main');
     else if ('helloOpen' in el.dataset) ctx.go('hello:home/from-card');
     else if (el.dataset.set === 'loud') { loud = el.dataset.val === 'true'; }
     ctx.render();
   });
-  ctx.onUnload(() => { greeting = ''; });
+  ctx.onUnload(() => { greeting = ''; clearInterval(grab); });
 }

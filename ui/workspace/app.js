@@ -4,7 +4,7 @@
 import { createStore, escapeHtml as e, refreshDelay } from './store.js';
 import { updateItems, decisionCount, laterUntil, newerApp, updatesSignature } from './updates-model.js';
 import { icon } from './icons.js';
-import { badge, button, toast, openModal, confirmModal, onModalClose, field, textInput, textArea, select, checkbox, controlSelector, soleMatch } from './ui.js';
+import { badge, button, toast, openModal, confirmModal, onModalOpen, onModalClose, field, textInput, textArea, select, checkbox, controlSelector, soleMatch } from './ui.js';
 import { calendarWindow, calendarCoverage, calendarIds, calendarCatalog, calendarColors } from './calendar-model.js';
 import { active, decisions, connectionState, records, LANES, messageTitle, collapseChats, messageKey, conversation, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryJob, summaryFor } from './selectors.js';
 import { askCommitment, askCommitmentId } from './summary-state.js';
@@ -646,6 +646,7 @@ function renderSheet() {
     host?.querySelector('.cm-sheet')?.remove();
     root.inert = false;
     if (pluginLayer) pluginLayer.inert = false;
+    coverPlugins();
     return;
   }
   if (!host) {
@@ -673,9 +674,15 @@ function renderSheet() {
   if (refocus) soleMatch(sheetEl, refocus)?.focus({ preventScroll: true });
   // Opening (or a focus left behind on a control that is gone): the panel takes focus.
   if (opening || !sheetEl.contains(document.activeElement)) sheetEl.querySelector('.cm-sheet-panel')?.focus({ preventScroll: true });
+  coverPlugins();
 }
 
 const sheetOpen = () => !!document.querySelector('#cm-sheet-host .cm-sheet');
+
+/** Tells the plugin frames which dialog has the keyboard: the one on top, else the sheet. */
+function coverPlugins() {
+  pluginHost?.cover([...document.querySelectorAll('.ws-modal[open]')].at(-1) || document.querySelector('#cm-sheet-host .cm-sheet'));
+}
 
 /** Set up recording, drawn in the CodeMie sheet's frame while it is open. */
 function recordingSheet() {
@@ -3439,6 +3446,7 @@ function renderRecovery() {
   document.querySelector('#cm-sheet-host .cm-sheet')?.remove();
   document.querySelector('.ws-plugin-layer')?.removeAttribute('inert');
   root.inert = false;
+  coverPlugins();
   root.dataset.route = 'recovery';
   root.innerHTML = recoveryPage(recoveryView);
 }
@@ -3754,7 +3762,9 @@ async function boot() {
     const old = localPref('cm-theme', '');
     await store.mutate('settings_update', { theme: ['light', 'dark'].includes(old) ? old : 'system', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' });
   }
+  onModalOpen(coverPlugins);
   onModalClose(() => {
+    coverPlugins();
     if (modalOpen()) return;
     if (!editing()) render().catch(fail);
     flushNotification();

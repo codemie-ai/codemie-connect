@@ -139,6 +139,12 @@ export function toast(message, tone = 'info', action = null) {
 
 // ---------------------------------------------------------------- modal
 
+let openHook = null;
+/** Called when a dialog has opened. */
+export function onModalOpen(fn) {
+  openHook = fn;
+}
+
 let closeHook = null;
 /** Called after any dialog closes, so the controller can re-render deferred state. */
 export function onModalClose(fn) {
@@ -246,6 +252,7 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
   const first = dialog.querySelector('.ws-modal-body input:not([type=hidden]):not([type=checkbox]), .ws-modal-body textarea, .ws-modal-body select');
   const cancelButton = initialFocus === 'cancel' && dialog.querySelector('.ws-modal-footer [data-modal-close]');
   (cancelButton || first || dialog.querySelector('[type=submit]') || dialog.querySelector('[data-modal-close]'))?.focus({ preventScroll: true });
+  openHook?.();
   return dialog;
 }
 

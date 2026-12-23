@@ -846,6 +846,49 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
     await page.click(submit);
     await page.waitForSelector(dialog, { state: 'detached' });
   });
+
+  await check(`${theme}: plugins: a page that takes the keyboard gets no key of a dialog`, async () => {
+    assert(page, 'no page from the check before');
+    await page.setViewportSize({ width: 1000, height: 700 });
+    const frame = page.frameLocator(FRAME);
+    const field = page.locator(`${dialog} input[name=url]`);
+    const heard = () => frame.locator('#hello-heard').innerText();
+    const url = 'https://codemie.example.com/harbor?key=1234567890';
+    const inFrame = () => page.waitForFunction(() => document.activeElement?.matches('iframe[data-plugin-frame]'));
+    await frame.locator('[data-hello-grab=""]').click();
+    for (const ask of ['a-3', 'a-4']) {
+      const before = await heard();
+      await inFrame();
+      await page.evaluate(ask => window.__emitNative('plugins:ask-address', { ask, plugin: 'Hello' }), ask);
+      await page.waitForSelector(dialog);
+      for (const key of url) {
+        await page.keyboard.press(key);
+        await page.waitForTimeout(13);
+      }
+      const [typed, got] = [await field.inputValue(), (await heard()).slice(before.length)];
+      assert(typed === url && got === '', `the field has “${typed}”, the plugin heard “${got}”`);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector(dialog, { state: 'detached', timeout: 2000 });
+    }
+    // No dialog, no guard: the page has the keyboard again.
+    await inFrame();
+    await page.keyboard.press('z');
+    await frame.locator('#hello-heard').filter({ hasText: /z$/ }).waitFor({ timeout: 2000 });
+    await frame.locator('[data-hello-grab=""]').click();
+
+    // A page that gets around its shim is taken away; the dialog stays, and has the keyboard.
+    await frame.locator('[data-hello-grab=around]').click();
+    await inFrame();
+    await page.evaluate(() => window.__emitNative('plugins:ask-address', { ask: 'a-5', plugin: 'Hello' }));
+    await page.waitForSelector(dialog);
+    await page.waitForSelector(FRAME, { state: 'detached', timeout: 3000 });
+    await page.keyboard.type(url);
+    assert(await field.inputValue() === url, `after the plugin was stopped the field has “${await field.inputValue()}”`);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector(dialog, { state: 'detached', timeout: 2000 });
+    await page.locator('.ws-plugin-missing', { hasText: 'kept taking the keyboard' }).waitFor({ timeout: 3000 });
+    await shot(page, `plugins-${theme}-stopped-for-the-keyboard`);
+  });
   await context?.close().catch(() => {});
 }
 

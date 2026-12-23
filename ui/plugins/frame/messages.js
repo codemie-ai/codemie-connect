@@ -39,6 +39,8 @@
 //                                       threads, client}`), or null
 //                 {type: 'slot', slot: 'call.menu', index}   the user chose that ⋯ item
 //                 {type: 'setting', key}   the user saved that setting in Connect's fields
+//                 {type: 'cover', on}   a dialog of Connect's is open (or none is any more): the
+//                                       keyboard is the dialog's, so the frame's focus() does nothing
 //                 {type: 'unload'}
 //   call          {method: 'draw', widget, data, size, theme}    a page widget → reply {value: html}
 //   reply         as above, to the frame's call
@@ -207,6 +209,7 @@ export function checkFromWindow(m, isCodemie = () => false) {
         case 'call': return exactly(m, ['v', 'id', 'kind', 'type', 'call', 'where']) && (m.call === null || call(m.call)) && where(m.where) ? m : null;
         case 'slot': return exactly(m, ['v', 'id', 'kind', 'type', 'slot', 'index']) && m.slot === 'call.menu' && Number.isInteger(m.index) && m.index >= 0 && m.index < MAX_SLOT_ITEMS ? m : null;
         case 'setting': return exactly(m, ['v', 'id', 'kind', 'type', 'key']) && text(m.key, 64) && SETTING_KEY.test(m.key) ? m : null;
+        case 'cover': return exactly(m, ['v', 'id', 'kind', 'type', 'on']) && typeof m.on === 'boolean' ? m : null;
         case 'unload': return exactly(m, ['v', 'id', 'kind', 'type']) ? m : null;
         default: return null;
       }
