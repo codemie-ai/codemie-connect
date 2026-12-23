@@ -355,6 +355,37 @@ async fn a_skill_that_comes_back_to_a_project_is_on_the_list_once() {
     }
 }
 
+/// A folder above the project is a link by now, so Connect doesn't go there. The words say the way
+/// out, and it is one.
+#[tokio::test]
+async fn a_project_behind_a_link_has_a_way_out() {
+    let mut w = world().await;
+    w.tides();
+    let root = w.project.parent().unwrap().to_path_buf();
+    w.project = root.join("work/harbor");
+    std::fs::create_dir_all(&w.project).unwrap();
+    w.puts("s-1", "tides", "claude", "project").await.unwrap();
+    let key = w.key().await;
+    std::fs::rename(root.join("work"), root.join("was")).unwrap();
+    link(&root.join("was"), &root.join("work"));
+    assert_eq!(w.state().await, "missing");
+    let again = async || w.puts("s-1", "tides", "claude", "project").await;
+    let f = again().await.unwrap_err();
+    assert!(f.message.contains("off the list"), "{}", f.message);
+    let (token, facts) = asked(w.asks("skills.remove", key).await, "skill_remove");
+    assert_eq!(facts["missing"], true);
+    w.says(&token, json!(true)).await.unwrap();
+    // Connect did make this one, but doesn't know it any more.
+    let f = again().await.unwrap_err();
+    assert!(f.message.contains("isn't on Connect's"), "{}", f.message);
+    let folder = root.join("was/harbor/.claude/skills/tides");
+    assert_eq!(tree(&folder).len(), 3);
+    std::fs::rename(&folder, root.join("kept")).unwrap();
+    again().await.unwrap();
+    assert_eq!(w.state().await, "ok");
+    assert_eq!(tree(&folder).len(), 3);
+}
+
 /// A project's folder got another name, but only in upper and lower case.
 #[cfg(target_os = "macos")]
 #[tokio::test]

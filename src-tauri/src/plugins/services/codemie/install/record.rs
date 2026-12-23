@@ -222,13 +222,21 @@ impl Shelf {
             let folder = told(&spot.shown());
             let words = match owner {
                 Some(r) if (r.kind, r.id.as_str(), r.origin.as_str()) == (kind, id, origin) => {
-                    format!("This skill is there already, in “{folder}”. Update it instead")
+                    match r.is_there(&self.home) {
+                        true => format!(
+                            "This skill is there already, in “{folder}”. Update it instead"
+                        ),
+                        // Connect goes there by the old path, and follows no link on it.
+                        false => format!(
+                            "This skill is in “{folder}”, but a folder on the way there was renamed or is a link now. Take the skill off the list, move its folder away, then install it again"
+                        ),
+                    }
                 }
                 Some(_) => format!(
                     "Another skill from CodeMie is in “{folder}” already. Choose another name"
                 ),
                 None if found == Found::Folder => format!(
-                    "The folder “{folder}” is there already, and Connect didn't make it. Choose another name"
+                    "The folder “{folder}” is there already, and it isn't on Connect's list. Choose another name, or move that folder away first"
                 ),
                 None => continue,
             };
