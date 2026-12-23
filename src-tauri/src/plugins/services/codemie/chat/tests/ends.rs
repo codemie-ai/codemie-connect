@@ -285,8 +285,10 @@ async fn a_stop_ends_what_was_decided_on_elsewhere() {
 async fn a_body_that_stops_making_sense_is_over_there() {
     let w = World::new().await;
     let (s, feed) = w.opens().await;
+    let again = w.joins(&w.asked_last("c-1"));
     let mut piece = joined(&[says("m-1", "Half")]);
     piece.extend(b"<html>");
+    again.say(piece.clone());
     feed.say(piece);
     // What came before counts, and the stored chat says how it goes.
     let now = soon(w.hears(&s, |now| now["text"] == "Half")).await;
@@ -302,8 +304,8 @@ async fn a_body_that_stops_making_sense_is_over_there() {
         (&end["state"], &answer["text"]),
         (&json!("done"), &json!("Half, and the rest."))
     );
-    // Nobody listens again to a body like that.
-    assert_eq!(w.server.heard("/v1/conversations/c-1/stream"), 0);
+    // Whoever joins hears the same: once is enough.
+    assert_eq!(w.server.heard("/v1/conversations/c-1/stream"), 1);
 }
 
 #[tokio::test]
@@ -750,4 +752,30 @@ async fn a_stopped_answer_keeps_its_text_after_a_restart() {
         (&last["state"], &last["text"], &last["steps"]),
         (&json!("stopped"), &json!("Half of it"), &json!([]))
     );
+}
+
+#[tokio::test]
+async fn an_answer_that_is_over_never_waits_again() {
+    let w = World::new().await;
+    let (s, feed) = w.opens().await;
+    let own = {
+        let held = w.env.services.codemie.held();
+        held.chats.streams.going_in("c-1").remove(0)
+    };
+    let breaks = |_: &Stream| -> bool { panic!("this belongs to the test") };
+    own.ends(usize::MAX, breaks).await;
+    // What follows it goes on, and finds that calls wait.
+    let step = waiting_step("t-1", "Send Mail", "{}");
+    w.store("c-1", json!({"inProgress": false, "thoughts": [step]}));
+    let before = w.server.heard("/v1/conversations/c-1");
+    feed.chunks(&[json!({"thought": step, "last": true})]);
+    drop(feed);
+    soon(async {
+        while w.server.heard("/v1/conversations/c-1") < before + 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(w.hears(&s, |_| true).await["state"], "error");
 }

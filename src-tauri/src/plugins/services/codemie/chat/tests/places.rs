@@ -451,3 +451,131 @@ async fn an_answer_that_was_left_behind_is_given_up() {
     );
     asked(w.ask("chat.clear", it()).await, "chat_clear");
 }
+
+#[tokio::test]
+async fn an_answer_is_joined_though_nothing_of_it_was_heard() {
+    // Connect's own body ends with nothing said, or the connection breaks; and so does the first one
+    // that is joined.
+    let breaks = || {
+        let (answer, feed) = Answer::streamed();
+        (answer.with("content-length", "999"), feed)
+    };
+    for is_broken in [false, true] {
+        let w = World::new().await;
+        let (answer, feed) = if is_broken {
+            breaks()
+        } else {
+            Answer::streamed()
+        };
+        w.next((answer, json!({"inProgress": true})));
+        let s = w
+            .send(json!({"chat": "c-1", "assistant": "a-1", "text": "x"}))
+            .await;
+        let own = w.asked_last("c-1");
+        let first = breaks().0;
+        w.set(|k| k.joins.entry(own.clone()).or_default().push_back(first));
+        let joined = w.joins(&own);
+        drop(feed);
+        joined.chunks(&[says("m-1", "Mine")]);
+        let now = w.hears(&s, |now| now["text"] == "Mine").await;
+        assert_eq!(now["state"], "running");
+        assert_eq!(w.server.heard(STREAM), 2);
+        w.ends(&own, json!({"message": "Mine."}));
+        drop(joined);
+        let end = soon(w.over(&s)).await;
+        assert_eq!(
+            (&end["state"], &end["text"]),
+            (&json!("done"), &json!("Mine."))
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_answer_is_joined_again_after_a_longer_loss() {
+    let w = World::new().await;
+    let (s, feed, own) = w.begins_x().await;
+    let first = w.joins(&own);
+    drop(feed);
+    first.chunks(&[says("m-1", "Mine, one")]);
+    w.hears(&s, |now| now["text"] == "Mine, one").await;
+    // The network goes, for long enough that joining is tried meanwhile.
+    let second = w.joins(&own);
+    w.set(|k| k.broken = vec!["/c-1", "/c-1/stream"]);
+    drop(first);
+    soon(async {
+        while w.server.heard(STREAM) < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    w.set(|k| k.broken.clear());
+    second.chunks(&[says("m-1", "Mine, two")]);
+    let now = w.hears(&s, |now| now["text"] == "Mine, two").await;
+    assert_eq!(now["state"], "running");
+}
+
+#[tokio::test]
+async fn an_entry_left_behind_long_ago_keeps_nobody_from_joining() {
+    // It has no end since the server was restarted. A younger one can still be on its way.
+    for (date, is_old) in [
+        ("2026-12-20T01:00:00", true),
+        ("2026-12-20T08:30:00", false),
+    ] {
+        let w = World::new().await;
+        w.history(|all| {
+            all[1]["inProgress"] = json!(true);
+            all[1]["date"] = json!(date);
+        });
+        let (s, feed, own) = w.begins_x().await;
+        let joined = w.joins(&own);
+        drop(feed);
+        joined.chunks(&[says("m-1", "Mine, more")]);
+        if is_old {
+            w.hears(&s, |now| now["text"] == "Mine, more").await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(w.server.heard(STREAM), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_answer_is_known_after_a_decision_whatever_became_of_its_words() {
+    // Typed in CodeMie's own window and answered again here; or a guardrail took something out.
+    for is_masked in [false, true] {
+        let w = World::new().await;
+        let mut args = json!({"chat": "c-1", "assistant": "a-1"});
+        if is_masked {
+            w.set(|k| k.masks = Some("12345"));
+            args["text"] = json!("My \"key\" is 12345");
+        } else {
+            w.history(|all| all.extend([asks(2, "if a < \"b\"\n\nx"), answers(2, "short")]));
+            args["turn"] = json!(2);
+        }
+        w.next(pausing(&[("t-1", "Send Mail", "{}")]));
+        let s = w.send(args).await;
+        soon(w.follow(&s, &["waiting"])).await;
+        // The yes is for all later ones, so the next call goes on without the user.
+        w.next(pausing(&[("t-2", "Send Mail", "{}")]));
+        let (says_, feed) = feeding();
+        w.next(says_);
+        w.allow_all(true).await;
+        feed.chunks(&[says("m-1", "Mine")]);
+        w.hears(&s, |now| now["text"] == "Mine").await;
+        assert_eq!(w.decisions().len(), 2, "{is_masked}");
+        // It is shown once while it runs, and its end is seen at once.
+        let turn = second(&w.get("c-1").await);
+        let all = items(&turn["answers"]).count();
+        assert_eq!(all, if is_masked { 1 } else { 2 });
+        let before = looks(&w);
+        w.store("c-1", json!({"inProgress": false, "message": "Mine."}));
+        feed.chunks(&[closing("Mine.")]);
+        drop(feed);
+        let end = soon(w.over(&s)).await;
+        assert_eq!(
+            (&end["state"], &last(&end)["text"]),
+            (&json!("done"), &json!("Mine."))
+        );
+        assert!(looks(&w) <= before + 3, "{}", looks(&w) - before);
+    }
+}

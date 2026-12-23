@@ -54,10 +54,9 @@ pub(super) struct Pause {
     /// The assistant whose answer it is, and its name.
     assistant: String,
     called: String,
-    /// The question with the answers before this one; the answer, and its place.
+    /// The question with the answers before this one, and the answer.
     turn: Turn,
     answer: Answer,
-    from: usize,
     calls: Vec<Waits>,
 }
 
@@ -69,7 +68,10 @@ impl Pause {
     /// `not_found` when nothing waits.
     pub fn of(chat: &Chat, under: u64) -> Result<Pause, Fail> {
         let (turn, answer) = chat.last().ok_or_else(nothing)?;
-        let from = answer.at.ok_or_else(nothing)?;
+        // A yes is for one answer, not for one that nobody can tell from others.
+        if answer.key.is_none() {
+            return Err(nothing());
+        }
         let assistant = answer
             .assistant
             .as_ref()
@@ -126,7 +128,6 @@ impl Pause {
             called,
             answer: answer.clone(),
             turn,
-            from,
             calls,
         })
     }
@@ -230,7 +231,7 @@ impl Terms {
             chat: Some(&pause.chat),
             under: pause.under,
         };
-        let unasked = goes_on(c, at, pause.from, sent.as_ref(), now).await?;
+        let unasked = goes_on(c, at, &pause.answer.key, sent.as_ref(), now).await?;
         Ok(Terms {
             whole,
             scripts,
@@ -570,7 +571,7 @@ async fn go_on(
             stream.allow_whole();
         }
     }
-    stream.decided(&pause.turn, &|id| allowed.contains(id));
+    stream.decided(&pause.turn, &pause.answer.asked, &|id| allowed.contains(id));
     follow(s, &stream, Begin::Opened(response));
     Ok(Reply::Value(json!({ "stream": stream.id })))
 }
@@ -594,6 +595,6 @@ pub(super) async fn allow_alone(c: &Codemie, stream: &Stream, chat: &Chat) -> Op
     }
     let all: HashSet<&str> = pause.calls.iter().map(|call| call.id.as_str()).collect();
     let response = pause.decide(c, &all).await.ok()?;
-    stream.decided(&pause.turn, &|_| true);
+    stream.decided(&pause.turn, &pause.answer.asked, &|_| true);
     Some(response)
 }

@@ -470,16 +470,16 @@ pub(super) async fn unheld(
     question(c, at, why, applies, &sent.adds, of).await
 }
 
-/// The question to ask before an answer goes on that waits at `place`. `sent`: how its message was
-/// sent, when Connect knows. The server keeps to that, whatever is `wanted` by now.
+/// The question to ask before the answer with this `key` goes on. `sent`: how its message was sent,
+/// when Connect knows. The server keeps to that, whatever is `wanted` by now.
 pub(super) async fn goes_on(
     c: &Codemie,
     at: Where<'_>,
-    place: usize,
+    key: &Option<String>,
     sent: Option<&Sent>,
     wanted: Policy,
 ) -> Result<Option<Question>, Fail> {
-    let of = json!([at.chat, place]);
+    let of = json!([at.chat, key]);
     let weakest = |policy| at.tree.applied(policy).policy;
     match sent {
         None => {

@@ -6,9 +6,11 @@
 //! the entry that was written last is the one that may still be on its way, whatever its number, and
 //! a rating needs an answer's place in that whole list (`Answer::at`).
 use super::*;
+use crate::plugins::services::cas::sha_hex;
 use base64::Engine;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 /// Turns in one answer of `chat.get`.
 pub(super) const TURNS: usize = 30;
@@ -256,8 +258,9 @@ pub(super) struct Answer {
     pub pair: Option<usize>,
     /// The id of its rating, to take it back.
     pub rating: Option<String>,
-    /// The question it answers, which another answer of this turn may not share.
+    /// The question it answers, which another answer of this turn may not share; and `User::raw`.
     pub asked: Arc<str>,
+    pub raw: String,
     /// What tells it from all others, and stays the same when it ends; only a decision on calls that
     /// waited changes it. That is the server's number for what was asked, or the question's date from
     /// one that doesn't say it.
@@ -286,6 +289,7 @@ impl Answer {
             pair: None,
             rating: None,
             asked: asked.clone(),
+            raw: String::new(),
             key: None,
         }
     }
@@ -340,6 +344,7 @@ impl Answer {
             pair: None,
             rating: e["userMark"]["feedback_id"].as_str().map(String::from),
             asked: question.text.clone(),
+            raw: question.raw.clone(),
             key: super::text(&e["requestId"]).or(question.date.clone()),
         }
     }
@@ -407,10 +412,11 @@ fn parted(steps: &mut Vec<Step>, text: &mut String, state: State) {
 /// What the user asked, or added.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct User {
-    /// As they typed it.
+    /// The words the model got.
     pub text: Arc<str>,
-    /// As the server gave it to the model, when that differs.
-    pub sent: Option<String>,
+    /// A hash of the HTML that the server keeps beside them. It is only there to know a message of
+    /// Connect's by: a guardrail can have changed the words.
+    pub raw: String,
     pub files: Vec<String>,
     pub date: Option<String>,
 }
@@ -419,44 +425,38 @@ impl User {
     pub fn none() -> User {
         User {
             text: "".into(),
-            sent: None,
+            raw: String::new(),
             files: Vec::new(),
             date: None,
         }
     }
 
     fn of(e: &Value) -> User {
-        let sent = e["message"].as_str().unwrap_or_default();
-        // What was typed; the server puts the message there itself when nobody said, made safe for
-        // HTML, which it isn't shown as here.
-        let raw = e["messageRaw"].as_str().unwrap_or_default();
-        let typed = match raw.is_empty() || raw == escaped(sent) {
-            true => sent,
-            false => raw,
-        };
+        let words = |field: &str| e[field].as_str().unwrap_or_default();
         User {
-            text: typed.into(),
-            sent: (typed != sent && !sent.is_empty()).then(|| sent.into()),
+            text: words("message").into(),
+            raw: sha_hex(words("messageRaw").as_bytes()),
             files: files_of(e),
             date: date(&e["date"]),
         }
     }
 
-    /// What the model gets.
-    pub fn message(&self) -> &str {
-        self.sent.as_deref().unwrap_or(&self.text)
-    }
-
     fn size(&self) -> usize {
         let files = self.files.iter().map(|f| f.len() + OVERHEAD).sum::<usize>();
-        self.text.len() + self.sent.as_ref().map_or(0, String::len) + files + 3 * OVERHEAD
+        self.text.len() + files + 3 * OVERHEAD
     }
 }
 
-fn escaped(text: &str) -> String {
-    let text = text.replace('&', "&amp;").replace('<', "&lt;");
-    let text = text.replace('>', "&gt;").replace('"', "&quot;");
-    text.replace('\'', "&#x27;")
+/// Words as the editor of CodeMie's own window has them, a paragraph for each line: that window
+/// shows this HTML and not the words.
+pub(super) fn html(text: &str) -> String {
+    let safe = text.replace('&', "&amp;").replace('<', "&lt;");
+    let safe = safe.replace('>', "&gt;");
+    let lines = safe.lines().map(|line| match line {
+        "" => "<p><br></p>".into(),
+        _ => format!("<p>{line}</p>"),
+    });
+    lines.collect()
 }
 
 /// A question and all the answers it got; the last one counts.
@@ -550,7 +550,7 @@ pub(super) fn earlier(turns: &[Turn], before: Option<usize>) -> Vec<Value> {
     let told = turns.iter().filter(|t| before.is_none_or(|b| t.index < b));
     let lines = told.flat_map(|t| {
         let answer = t.answers.last().map_or("", |a| a.text.as_str());
-        [("User", t.user.message()), ("Assistant", answer)]
+        [("User", &*t.user.text), ("Assistant", answer)]
     });
     let lines = lines.filter(|(_, text)| !text.trim().is_empty());
     lines
@@ -646,11 +646,16 @@ impl Chat {
     }
 
     /// The last answer when it alone has no end: the server lets whoever joins hear any that has
-    /// none.
-    pub fn open(&self) -> Option<&Answer> {
+    /// none. One that began more than `life` before it doesn't count: it was left behind.
+    pub fn open(&self, life: Duration) -> Option<&Answer> {
         let (_, last) = self.last()?;
+        let began = |a: &Answer| moment(&json!(a.date));
+        let is_old = |a: &Answer| {
+            let age = began(last).zip(began(a)).map(|(last, a)| last - a);
+            age.is_some_and(|age| age.to_std().is_ok_and(|age| age > life))
+        };
         let mut others = self.answers().filter(|(_, a)| a.at != last.at);
-        (last.unended && !others.any(|(_, a)| a.unended)).then_some(last)
+        (last.unended && !others.any(|(_, a)| a.unended && !is_old(a))).then_some(last)
     }
 
     /// Whether an answer is on its way in it.

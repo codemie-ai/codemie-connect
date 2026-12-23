@@ -2,7 +2,7 @@ use super::super::testing::MARK;
 use super::*;
 
 fn asks(index: usize, text: &str) -> Value {
-    json!({"role": "User", "message": text, "messageRaw": text, "historyIndex": index,
+    json!({"role": "User", "message": text, "messageRaw": format!("<p>{text}</p>"), "historyIndex": index,
         "date": "2026-12-20T09:00:00", "fileNames": []})
 }
 
@@ -65,7 +65,7 @@ fn only_listed_fields_come_through() {
          "userMark": {"mark": "correct", "comments": MARK, "feedback_id": "f-1"},
          "thoughts": [step]});
     let list = json!([
-        {"role": "User", "message": "Draft &lt;the&gt; notes", "messageRaw": "Draft <the> notes",
+        {"role": "User", "message": "Draft <the> notes", "messageRaw": MARK,
          "historyIndex": 0, "date": "2026-12-20T09:00:00", "fileNames": [file, "../x", 7],
          "requestId": MARK, "a2uiAction": {"x": MARK}, "thoughts": [{"id": MARK}]},
         answer,
@@ -133,24 +133,18 @@ fn only_listed_fields_come_through() {
 }
 
 #[test]
-fn what_was_typed_is_shown_as_text() {
-    let said = |message: &str, raw: Value| {
-        let one =
-            json!([{"role": "User", "message": message, "messageRaw": raw, "historyIndex": 0}]);
-        let user = turns(&one).remove(0).user;
-        (user.text.to_string(), user.message().to_string())
-    };
-    // The server escapes the message itself when nobody said what was typed.
-    let same = ("a < b & 'c'".to_string(), "a < b & 'c'".to_string());
-    assert_eq!(
-        said("a < b & 'c'", json!("a &lt; b &amp; &#x27;c&#x27;")),
-        same
-    );
-    assert_eq!(said("a < b & 'c'", json!(null)), same);
-    assert_eq!(said("a &lt; b", json!("a &lt; b")).0, "a &lt; b");
-    // The model gets what it got.
-    let other = ("typed".to_string(), "sent".to_string());
-    assert_eq!(said("sent", json!("typed")), other);
+fn the_users_words_are_those_the_model_got() {
+    // Beside them the server keeps HTML: of its own window's editor, or made from the words.
+    for (words, raw) in [
+        ("one\n\na < b", "<p>one</p><p><br></p><p>a &lt; b</p>"),
+        ("a < b & 'c'", "a &lt; b &amp; &#x27;c&#x27;"),
+        ("a &lt; b", "<p>a &amp;lt; b</p>"),
+        ("sent", "typed"),
+        ("sent", ""),
+    ] {
+        let one = json!([{"role": "User", "message": words, "messageRaw": raw, "historyIndex": 0}]);
+        assert_eq!(&*turns(&one).remove(0).user.text, words);
+    }
 }
 
 #[test]
@@ -458,4 +452,19 @@ fn strange_lists_are_read_all_the_same() {
     ]));
     let indexes: Vec<_> = turns.iter().map(|t| (t.index, t.answers.len())).collect();
     assert_eq!(indexes, [(0, 1), (1, 1)]);
+}
+
+#[test]
+fn words_are_sent_as_the_web_editor_has_them() {
+    for (words, html) in [
+        ("hello", "<p>hello</p>"),
+        ("one\n\ntwo\r\n", "<p>one</p><p><br></p><p>two</p>"),
+        (
+            "a < b && \"c\" > 'd'",
+            "<p>a &lt; b &amp;&amp; \"c\" &gt; 'd'</p>",
+        ),
+        ("<div>&lt;", "<p>&lt;div&gt;&amp;lt;</p>"),
+    ] {
+        assert_eq!(super::html(words), html);
+    }
 }

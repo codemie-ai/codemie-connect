@@ -102,9 +102,9 @@ impl Message {
     /// As the server takes it. What wasn't said isn't sent, so that the chat's and the assistant's
     /// own settings hold; but always which tools have to wait.
     fn body(&self, chat: &str, turn: &Turn, earlier: Vec<Value>, policy: Policy) -> Value {
-        let text = turn.user.message();
+        let text = &*turn.user.text;
         let mut body = json!({
-            "conversation_id": chat, "text": text, "content_raw": *turn.user.text,
+            "conversation_id": chat, "text": text, "content_raw": history::html(text),
             "file_names": turn.user.files, "history": earlier, "stream": true,
             "tool_call_policy": policy.wire(),
         });
@@ -144,12 +144,12 @@ impl Message {
             let now = chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
             turn.user = history::User {
                 text: text.as_str().into(),
-                sent: None,
+                raw: String::new(),
                 files: self.files.clone(),
                 date: Some(now),
             };
         }
-        if turn.user.message().trim().is_empty() {
+        if turn.user.text.trim().is_empty() {
             return Err(Fail::new("bad", "This turn has no text to ask again"));
         }
         Ok(turn)

@@ -280,9 +280,10 @@ async fn after_a_restart_nobody_knows_how_an_answer_was_sent() {
     let done = value(w.choose(&token, json!(true)).await);
     let s = done["stream"].as_str().unwrap().to_string();
     w.follow(&s, &["waiting"]).await;
-    // The same answer isn't asked about twice.
+    // It is asked about at each of its pauses.
+    let (token, _) = asked(w.ask("chat.deny", review()).await, "tools_unasked");
     w.next(saying("Fine."));
-    let done = value(w.ask("chat.deny", review()).await);
+    let done = value(w.choose(&token, json!(true)).await);
     assert_eq!(
         w.over(done["stream"].as_str().unwrap()).await["state"],
         "done"
@@ -635,5 +636,24 @@ async fn the_last_look_before_a_decision_is_at_the_calls() {
         let (_, facts) = asked(decided, "tools");
         assert_eq!(facts["calls"][0]["input"], "{\"to\":\"all\"}");
         assert_eq!(w.decisions().len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_yes_to_one_answer_is_none_to_the_next_in_its_place() {
+    let w = World::new().await;
+    // Asked in CodeMie's own window; the second time after the chat was cleared there.
+    for _ in 0..2 {
+        w.set(|k| {
+            let mut answer = answers(0, "");
+            answer["thoughts"] = json!([waiting_step("t-1", "Send Mail", "{}")]);
+            k.chats.get_mut("c-1").unwrap()["history"] = json!([asks(0, "x"), answer]);
+        });
+        let denied = w.ask("chat.deny", review()).await;
+        let (token, facts) = asked(denied, "tools_unasked");
+        assert_eq!(facts["why"], "elsewhere");
+        w.next(saying("ok"));
+        let done = value(w.choose(&token, json!(true)).await);
+        w.over(done["stream"].as_str().unwrap()).await;
     }
 }

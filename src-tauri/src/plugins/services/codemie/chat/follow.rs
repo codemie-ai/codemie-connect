@@ -50,7 +50,7 @@ pub(super) enum Begin {
 enum End {
     /// The connection is closed, or nothing comes any more.
     Over,
-    /// What came isn't an answer from there on, or nothing came at all.
+    /// What came isn't an answer from there on; or one that was joined had nothing to say.
     Garbled,
     /// It can't go on here.
     Failed(Fail),
@@ -114,8 +114,8 @@ fn is_away(f: &Fail) -> bool {
 async fn to_the_end(c: &Codemie, stream: &Arc<Stream>, mut begin: Begin) {
     let mut alone = 0;
     loop {
-        let (mut chat, joins) = match begin {
-            Begin::Join(chat) => (chat, true),
+        let mut chat = match begin {
+            Begin::Join(chat) => chat,
             Begin::Opened(response) => {
                 // Once more for a stop that came before there was anything to stop.
                 if stream.is_stopping() && abort(c, &stream.chat, stream.under).await.is_err() {
@@ -134,7 +134,7 @@ async fn to_the_end(c: &Codemie, stream: &Arc<Stream>, mut begin: Begin) {
                 }
                 let ended = stream.look(Live::ended);
                 match settled(c, stream, ended).await {
-                    Ok(chat) => (chat, !matches!(end, End::Garbled)),
+                    Ok(chat) => chat,
                     Err(f) => return finish_unread(stream, ended, f).await,
                 }
             }
@@ -142,7 +142,7 @@ async fn to_the_end(c: &Codemie, stream: &Arc<Stream>, mut begin: Begin) {
         let own = stream.stored(&chat);
         // Only the connection ended.
         if own.is_some_and(|(_, a)| a.goes() == State::Running) {
-            chat = match rejoin(c, stream, chat, joins).await {
+            chat = match rejoin(c, stream, chat).await {
                 Ok(chat) => chat,
                 Err(f) => return finish_unread(stream, Ended::Unsaid, f).await,
             };
@@ -151,7 +151,8 @@ async fn to_the_end(c: &Codemie, stream: &Arc<Stream>, mut begin: Begin) {
         if let Some(policy) = stream.unkept(&chat) {
             let _ = keep(c, &chat.id, stream.under, policy).await;
         }
-        if stream.end_as_stored(&chat).await {
+        // It is over too when that work broke off.
+        if stream.end_as_stored(&chat).await || stream.state().is_over() {
             return;
         }
         let Some((_, answer)) = stream.stored(&chat) else {
@@ -289,23 +290,21 @@ fn is_due(stream: &Stream, since: &mut Option<Instant>) -> bool {
 /// The stored chat, once an answer that Connect doesn't hear any more isn't on its way there. Until
 /// then it is joined where whoever joins hears this one, and else only looked at: also where the
 /// server lets nobody join, because another process of it gives the answer.
-async fn rejoin(
-    c: &Codemie,
-    stream: &Stream,
-    mut chat: Arc<Chat>,
-    mut joins: bool,
-) -> Result<Arc<Chat>, Fail> {
-    let (mut looks, mut away, mut stops) = (0, 0, None);
+async fn rejoin(c: &Codemie, stream: &Stream, mut chat: Arc<Chat>) -> Result<Arc<Chat>, Fail> {
+    let (mut joins, mut looks, mut away, mut stops) = (true, 0, 0, None);
     // When the whole chat was read, whether it said something else than its end, and since when the
     // answer isn't the last one there and stays as it is.
     let (mut read, mut differs) = (Instant::now(), false);
     let (mut same, mut size) = (Instant::now(), 0);
     loop {
         if looks == 0 || looks >= QUICK {
-            let own = chat.open().filter(|own| joins && stream.is(&own.key));
-            if let Some(own) = own {
-                joins = join(c, stream, own, &mut stops).await;
-                looks = 0;
+            let own = chat.open(LIFE);
+            if let Some(own) = own.filter(|own| joins && stream.is(&own.key)) {
+                match join(c, stream, own, &mut stops).await {
+                    Ok(is_use) => (joins, looks) = (is_use, 0),
+                    // Later, when the server can be reached again.
+                    Err(f) => joins = is_away(&f),
+                }
             }
         }
         let is_quick = looks < QUICK || stream.is_stopping();
@@ -361,20 +360,23 @@ async fn rejoin(
 
 /// Joins an answer that is on its way (`own`), and hears all of it from its beginning. `false`: that
 /// is no use here.
-async fn join(c: &Codemie, stream: &Stream, own: &Answer, stops: &mut Option<Instant>) -> bool {
+async fn join(
+    c: &Codemie,
+    stream: &Stream,
+    own: &Answer,
+    stops: &mut Option<Instant>,
+) -> Result<bool, Fail> {
     let call = Call {
         under: Some(stream.under),
         ..Call::new(Method::GET, &["v1", CHATS, &stream.chat, "stream"])
     };
-    let Ok(response) = c.open(call).await else {
-        return false;
-    };
+    let response = c.open(call).await?;
     let end = hear(c, stream, response, Some(begun(own)), stops).await;
     if let End::Failed(_) = end {
         // More than Connect can show, whoever's it is.
         stream.change(|live| live.join(&begun(own)));
     }
-    matches!(end, End::Over)
+    Ok(matches!(end, End::Over))
 }
 
 /// Reads one body to its end. `again`: whoever joins hears all of an answer once more, so what was
@@ -387,7 +389,7 @@ async fn hear(
     stops: &mut Option<Instant>,
 ) -> End {
     let mut splitter = Splitter::default();
-    let mut heard = false;
+    let (is_joined, mut heard) = (again.is_some(), false);
     let mut away = 0;
     loop {
         // An answer that is stopped has little time from then on, whatever still comes.
@@ -398,9 +400,10 @@ async fn hear(
         let bytes = tokio::select! {
             more = tokio::time::timeout_at(until, response.chunk()) => match more {
                 Ok(Ok(Some(bytes))) => bytes,
+                // Nobody can join it here.
+                Ok(Ok(None)) if is_joined && !heard => return End::Garbled,
                 // Its end, or a broken connection: the stored chat knows which.
-                Ok(_) if heard => return End::Over,
-                Ok(_) => return End::Garbled,
+                Ok(_) => return End::Over,
                 // Over, unless the stop failed meanwhile.
                 Err(_) if stops.is_some() => continue,
                 Err(_) => {

@@ -12,8 +12,10 @@ use crate::plugins::services::cas::sha_hex;
 #[derive(Clone)]
 pub(super) struct Spot {
     turn: usize,
-    /// What tells its question from others: the words themselves can be many.
+    /// What tells its question from others, as hashes: its words, which a guardrail can change on
+    /// their way, and what Connect sent beside them (`User::raw`).
     asked: String,
+    raw: String,
     /// The keys of the answers in this turn that were there before.
     before: Vec<String>,
     /// Its own one, once it was seen.
@@ -25,14 +27,16 @@ impl Spot {
         Spot {
             turn: about.turn.index,
             asked: sha_hex(about.asked.as_bytes()),
+            raw: sha_hex(history::html(&about.asked).as_bytes()),
             before: keys(&about.turn),
             key: about.key.clone(),
         }
     }
 
-    /// The answer goes on after a decision of Connect's, and has another key from then on. `turn`:
-    /// with the other answers.
-    pub fn goes_on(&mut self, turn: &Turn) {
+    /// The answer goes on after a decision of Connect's, and has another key from then on, and the
+    /// words of its question that are stored now (`asked`). `turn`: with the other answers.
+    pub fn goes_on(&mut self, turn: &Turn, asked: &str) {
+        self.asked = sha_hex(asked.as_bytes());
         self.before = keys(turn);
         self.before.extend(self.key.take());
     }
@@ -47,7 +51,8 @@ impl Spot {
         let turn = chat.turn(self.turn)?;
         let is_new = |a: &&Answer| a.key.as_ref().is_some_and(|key| !self.before.contains(key));
         let new = turn.answers.iter().filter(is_new);
-        let mut own = new.filter(|a| sha_hex(a.asked.as_bytes()) == self.asked);
+        let is_own = |a: &&Answer| a.raw == self.raw || sha_hex(a.asked.as_bytes()) == self.asked;
+        let mut own = new.filter(is_own);
         let last = own.next_back()?;
         own.all(|a| a.key == last.key).then_some((turn, last))
     }

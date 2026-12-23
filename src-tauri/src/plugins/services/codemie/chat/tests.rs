@@ -41,6 +41,8 @@ struct Kept {
     forgets: bool,
     /// An older server: it doesn't say the number of what was asked.
     numberless: bool,
+    /// What a guardrail takes out of a message before anybody else sees it.
+    masks: Option<&'static str>,
 }
 
 type Shared = Arc<Mutex<Kept>>;
@@ -98,8 +100,23 @@ fn moment() -> String {
     )
 }
 
+/// Words as the editor of CodeMie's own window has them.
+fn typed(text: &str) -> String {
+    let safe = text.replace('&', "&amp;").replace('<', "&lt;");
+    let lines = safe.replace('>', "&gt;");
+    let lines = lines.split('\n').map(|line| format!("<p>{line}</p>"));
+    lines.collect::<String>().replace("<p></p>", "<p><br></p>")
+}
+
+/// The same as the server has them when nobody said how they were typed.
+fn escaped(text: &str) -> String {
+    let safe = text.replace('&', "&amp;").replace('<', "&lt;");
+    let safe = safe.replace('>', "&gt;").replace('"', "&quot;");
+    safe.replace('\'', "&#x27;")
+}
+
 fn asks(index: usize, text: &str) -> Value {
-    json!({"role": "User", "message": text, "messageRaw": text, "historyIndex": index,
+    json!({"role": "User", "message": text, "messageRaw": typed(text), "historyIndex": index,
         "fileNames": [], "date": moment()})
 }
 
@@ -194,12 +211,15 @@ fn body(r: &Seen) -> Value {
     serde_json::from_slice(&r.body).unwrap_or(Value::Null)
 }
 
-/// After a decision the last answer goes on as a new one to the same question.
+/// After a decision the last answer goes on as a new one to the same question. How that was typed
+/// is forgotten.
 fn goes_on(history: &mut [Value]) {
     let start = history.len() - 2;
     for e in &mut history[start..] {
         e["date"] = json!(moment());
     }
+    let asked = escaped(history[start]["message"].as_str().unwrap());
+    history[start]["messageRaw"] = json!(asked);
 }
 
 /// The dates of the questions whose answers have no end.
@@ -278,8 +298,10 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
                 .filter(|i| !i.is_null())
                 .unwrap_or(&next);
             let index = index.as_u64().unwrap() as usize;
-            let mut user = asks(index, m["text"].as_str().unwrap());
+            let text = m["text"].as_str().unwrap();
+            let mut user = asks(index, &text.replace(kept.masks.unwrap_or("\0"), "*****"));
             user["fileNames"] = m["file_names"].clone();
+            user["messageRaw"] = m["content_raw"].clone();
             history.push(user);
             history.push(answers(index, ""));
         }
@@ -607,7 +629,7 @@ async fn a_message_carries_the_earlier_turns() {
     assert_eq!(message["history"], json!(all));
     assert_eq!(
         (&message["text"], &message["content_raw"]),
-        (&json!("three"), &json!("three"))
+        (&json!("three"), &json!("<p>three</p>"))
     );
     assert_eq!(message["history_index"], 2);
     // Answering again tells only what came before that turn.
@@ -684,6 +706,61 @@ async fn answering_again_without_text_reuses_the_text_and_files() {
         );
     }
     assert_eq!(w.messages().len(), 2);
+}
+
+/// CodeMie's own window sends the words, and beside them the HTML of its editor.
+#[tokio::test]
+async fn words_from_codemies_own_window_are_plain() {
+    let w = World::new().await;
+    let words = "First line\n\nAsk @Courier, if a < b";
+    w.set(|k| {
+        let mut ask = asks(2, words);
+        let mention = "<span class=\"mention\" data-id=\"a-2\">@Courier</span>";
+        let html = typed(words).replace("@Courier", mention);
+        ask["messageRaw"] = json!(html);
+        let history = &mut k.chats.get_mut("c-1").unwrap()["history"];
+        let history = history.as_array_mut().unwrap();
+        history.extend([ask, answers(2, "short")]);
+    });
+    let turn = |turn: &Value| turn["user"]["text"].clone();
+    assert_eq!(turn(&w.get("c-1").await["turns"][2]), words);
+    let rate = json!({"chat": "c-1", "turn": 2, "answer": 0, "mark": "up"});
+    call(&w.env, "chat.rate", rate).await.unwrap();
+    assert_eq!(w.posts("/v1/feedback")[0]["request"], words);
+    // Answered again as it is, and with other words: both are sent as that window would.
+    let other = "if a < b && c:\n  \"<div>\"\n\nend";
+    let mut end = Value::Null;
+    for text in [None, Some(other)] {
+        w.next(saying("better"));
+        let args = json!({"chat": "c-1", "assistant": "a-1", "turn": 2, "text": text});
+        end = w.over(&w.send(args).await).await;
+    }
+    let sent = w.messages();
+    let sent: Vec<_> = sent
+        .iter()
+        .map(|m| (&m["text"], &m["content_raw"]))
+        .collect();
+    let html = "<p>First line</p><p><br></p><p>Ask @Courier, if a &lt; b</p>";
+    let others = "<p>if a &lt; b &amp;&amp; c:</p><p>  \"&lt;div&gt;\"</p><p><br></p><p>end</p>";
+    assert_eq!(
+        sent,
+        [
+            (&json!(words), &json!(html)),
+            (&json!(other), &json!(others))
+        ]
+    );
+    // The older answers say in plain words what they were to, and the model hears such words.
+    assert_eq!(turn(&end["turn"]), other);
+    let asked: Vec<_> = items(&end["turn"]["answers"])
+        .map(|a| &a["asked"])
+        .collect();
+    assert_eq!(asked, [&json!(words), &json!(words), &json!(null)]);
+    w.next(saying("ok"));
+    let s = w
+        .send(json!({"chat": "c-1", "assistant": "a-1", "text": "x"}))
+        .await;
+    w.over(&s).await;
+    assert_eq!(w.messages()[2]["history"][4]["message"], other);
 }
 
 #[tokio::test]

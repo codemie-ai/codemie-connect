@@ -302,9 +302,10 @@ impl Stream {
         self.about.sent.clone().filter(|_| self.is(key))
     }
 
-    /// Connect decided on the calls that waited. `turn`: with the other answers.
-    pub fn decided(&self, turn: &Turn, allowed: &dyn Fn(&str) -> bool) {
-        lock(&self.run).spot.goes_on(turn);
+    /// Connect decided on the calls that waited. `turn`: with the other answers; `asked`: the
+    /// question as it is stored.
+    pub fn decided(&self, turn: &Turn, asked: &str, allowed: &dyn Fn(&str) -> bool) {
+        lock(&self.run).spot.goes_on(turn, asked);
         self.change(|live| live.decide(allowed));
     }
 
