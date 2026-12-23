@@ -38,6 +38,7 @@ function framePath(path) {
 const server = createServer(async (req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^\/+/, '') || 'index.html';
   try {
+    if (path === 'favicon.ico') return res.writeHead(204).end(); // Chrome asks for it once a run.
     if (path.startsWith(FRAMES)) {
       const file = framePath(path);
       if (!file) throw new Error('not a plugin file');

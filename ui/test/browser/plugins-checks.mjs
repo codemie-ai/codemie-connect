@@ -225,8 +225,7 @@ async function headerChecks({ open, check, assert, shot, theme, width, height })
         await recorder({ state: 'idle' }, '.rec-mic-label');
       }
     }
-    const own = errors.filter(e => !/404/.test(e));
-    assert(own.length === 0, own.join(' | '));
+    assert(errors.length === 0, errors.join(' | '));
   });
   await context.close().catch(() => {});
 }
