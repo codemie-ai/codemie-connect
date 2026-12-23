@@ -9,7 +9,7 @@
 //!
 //! These are rules for skills by strangers. The ones for every skill Connect writes are in
 //! `hidden::skill_md_problem`.
-use super::disk::told;
+use super::disk::{is_unseen, told};
 use crate::plugins::services::hidden::{running_fence, skill_md_problem};
 use std::collections::HashSet;
 use std::ops::Range;
@@ -108,7 +108,8 @@ fn look(text: &str) -> Option<(usize, &'static str)> {
     let is_odd = |c: char| c.is_control() && !matches!(c, '\n' | '\t' | '\r');
     // A command ends at the next backtick, however far that is.
     let inline = text.find("!`").filter(|at| text[at + 2..].contains('`'));
-    let open = named(text).find(|(_, name)| is_open(name));
+    let is_open = |(at, name): &(usize, &str)| is_open(name) || is_open_quoted(&text[at + 1..]);
+    let open = named(text).find(is_open);
     let found = [
         text.find(is_odd).map(|at| (at, UNSEEN)),
         inline.map(|at| (at, RUNS)),
@@ -151,9 +152,27 @@ fn is_open(name: &str) -> bool {
     let mut first = name.chars();
     let (first, second) = (first.next(), first.next());
     let is_drive = first.is_some_and(|c| c.is_ascii_alphabetic()) && second == Some(':');
-    first.is_some_and(|c| "~/.\\".contains(c) || is_quote(c))
-        || is_drive
-        || name.split(['/', '\\']).any(|part| part == "..")
+    first.is_some_and(|c| "~/.\\".contains(c)) || is_drive || leads_up(name)
+}
+
+fn leads_up(name: &str) -> bool {
+    name.split(['/', '\\']).any(|part| part == "..")
+}
+
+/// The same for a name in quotation marks, which goes on behind a blank. With another sign right
+/// behind the mark it ends something (`sed 's@^origin/@@')`, `{'@': './src'}`), unless a `..` before
+/// the next such mark leads out: a name can begin with any sign.
+fn is_open_quoted(name: &str) -> bool {
+    let Some(mark) = name.chars().next().filter(|c| is_quote(*c)) else {
+        return false;
+    };
+    let name = &name[mark.len_utf8()..];
+    let is_sign = |c: char| {
+        let is_blank = c.is_whitespace() || is_unseen(c);
+        !(is_blank || c.is_alphanumeric() || "~/.\\".contains(c))
+    };
+    let is_name = !name.starts_with(is_sign);
+    is_name || name.split(mark).next().is_some_and(leads_up)
 }
 
 /// All that Unicode calls a quotation mark. A backtick is none: `` `@` `` is how the sign is written.
@@ -288,6 +307,12 @@ mod tests {
             "@«~/x»",
             "@「~/x」",
             "@＂~/x＂",
+            "@'docs/a b/../../x'",
+            "x @\" ~/x\"",
+            "x @\"\u{feff}~/x\"",
+            "x @\") /../../x\"",
+            "x @\"_ '/../../x\"",
+            "x @\"",
             "Task:$ARGUMENTS@~/.ssh/id_rsa",
             "Task$ARGUMENTS@~/.ssh/id_rsa",
             "a @$ARGUMENTS~/x",
@@ -312,6 +337,9 @@ mod tests {
             "react@~18.2 and @scope/name@~1.2",
             "@scope/name",
             "`@` is a sign",
+            "main=$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's@^origin/@@')",
+            "{'@': './src'}",
+            "{\"@\": \"./src\", \"~\": \"../lib\"}",
             "```sh\necho $1\n```",
             "```\n$ARGUMENTS\n```",
             "Stop! `a` and `b`",
@@ -337,6 +365,7 @@ mod tests {
             long("$$1ARGUMENTS"),
             long("@a\\ "),
             long("@a,"),
+            long("@'("),
             long("@"),
             long("`"),
             long("!"),
