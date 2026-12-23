@@ -166,12 +166,12 @@ function channelSay(record, ctx) {
 
 /**
  * The workflow written out as a draft, its main steps highlighted (`#auto-say`). `pieces` are
- * another kind's `[{text, step?, bad?}]`, each step opening its form beside the draft; a channel
+ * another kind's `[{text, step?, only?, bad?}]`, each step opening its form (or the `only` half of it) beside the draft; a channel
  * workflow writes its own from its settings.
  */
 export function sayHtml(record, ctx, pieces = []) {
   if (kindOf(record)) return keepStops(channelSay(record, ctx));
-  return keepStops(pieces.map(p => (p.step ? sayButton(p.text, { key: p.key || p.step, attrs: `data-action="automation-select-step" data-step="${p.step}"`, open: ctx.selected === p.step, bad: p.bad }) : e(p.text))).join(''));
+  return keepStops(pieces.map(p => (p.step ? sayButton(p.text, { key: p.key || p.step, attrs: `data-action="automation-select-step" data-step="${p.step}"${p.only ? ` data-only="${p.only}"` : ''}`, open: ctx.selected === p.step && (!p.only || p.only === ctx.only), bad: p.bad }) : e(p.text))).join(''));
 }
 
 // ---------------------------------------------------------------- the team
@@ -408,16 +408,18 @@ export function setupView(draft, record, ctx) {
   const blank = !!editor?.blank;
   const settings = !blank && !kind ? ctx.stepHtml : kind ? kind.sections.map(key => sectionHtml(key, record, ctx)).join('')
     : '<section class="ws-auto-setup-section"><h3 class="ws-field-label">Settings</h3><small class="ws-field-hint">They appear here once they are filled in from your words, for you to check and change.</small></section>';
-  return `<div class="ws-auto-setup"${kind || blank ? '' : ' data-steps="true"'}><div class="ws-auto-setup-scroll" id="auto-setup-scroll" data-keep-scroll><div class="ws-auto-setup-grid">
-    <section class="ws-auto-setup-main">
-      <label class="ws-field-label" for="auto-describe">What should it do?</label>
+  const said = String(draft.describe || '').trim();
+  const words = `<label class="ws-field-label" for="auto-describe">What should it do?</label>
       ${textArea(draft.describe || '', { id: 'auto-describe', name: 'auto-describe', rows: 5, maxlength: DESCRIPTION_MAX, readonly: busy, placeholder: `In your own words: ${kind && !blank ? 'which channels, who answers there, and when it is late' : 'what starts it, what it looks at and what you want back'}. For example: watch every channel that ends with “support” and show me clients nobody has answered for 4 hours. My team is Mira and Tom.` })}
       <div class="ws-auto-describe-foot">
         ${button('✦ Fill in the settings', { action: 'automation-build', variant: 'magic', size: 'sm', disabled: busy, attrs: { 'aria-busy': busy ? 'true' : undefined } })}
         ${busy ? spinner('Filling in the settings') : ''}
         <span class="ws-muted ws-hint">Sets them from your words for you to check.</span>
       </div>
-      ${editor?.buildError ? `<p class="ws-field-error" role="alert">Couldn't fill in the settings: ${e(editor.buildError)}</p>` : ''}
+      ${editor?.buildError ? `<p class="ws-field-error" role="alert">Couldn't fill in the settings: ${e(editor.buildError)}</p>` : ''}`;
+  return `<div class="ws-auto-setup"${kind || blank ? '' : ' data-steps="true"'}><div class="ws-auto-setup-scroll" id="auto-setup-scroll" data-keep-scroll><div class="ws-auto-setup-grid">
+    <section class="ws-auto-setup-main">
+      ${blank ? words : `<details class="ws-auto-more ws-auto-words" data-more="describe"${editor?.openMore?.has('describe') || busy || editor?.buildError ? ' open' : ''}><summary class="ws-auto-more-summary">${icon('chevron-right')}<span>${said ? `Your words: “${e(said)}”` : 'Describe it in your own words'}</span></summary><div class="ws-auto-more-body">${words}</div></details>`}
       ${openQuestions(editor)}
       ${blank ? '' : `<div class="ws-auto-draft"><h3 class="ws-field-label" id="auto-say-label">What it will do</h3><p class="ws-auto-say" id="auto-say" aria-labelledby="auto-say-label">${ctx.sayHtml}</p><small class="ws-field-hint">Click a highlighted part to change it.</small></div>`}
     </section>

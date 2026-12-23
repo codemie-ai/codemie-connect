@@ -76,7 +76,7 @@ export async function workflowSetupChecks({ open, check, assert, settled, OUT, c
     await check(`workflow-setup (${name}): every setting is reached and changed by keyboard, and the preview follows`, async () => {
       const { page, context, errors } = await setup({ width, height });
       const key = k => page.keyboard.press(k);
-      await page.focus(`${PANEL} #auto-describe`);
+      await page.focus(`${PANEL} .ws-auto-words>summary`);
       // The channels: open, change the rule's text, close; the focus comes back to the setting.
       assert(await tabTo(page, '#auto-setup-channels-open'), 'Tab reaches Channels');
       await key('Enter');

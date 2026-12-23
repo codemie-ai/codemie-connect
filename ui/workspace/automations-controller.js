@@ -479,8 +479,9 @@ export function createAutomationsController({
    * pointer, a step with problems opens on its first; moving through the rail with the arrow keys
    * (`keyboard`) leaves the focus in the rail.
    */
-  function selectStep(form, key, { keyboard = false } = {}) {
+  function selectStep(form, key, { keyboard = false, only = 'result' } = {}) {
     if (!form || !key) return null;
+    if (inSetup()) editorState.only = only;
     const first = editorState.problems.find(p => p.step === key);
     if (first && key !== editorState.selected && !keyboard) return goToProblem(form, first);
     editorState.selected = key;
@@ -502,6 +503,7 @@ export function createAutomationsController({
     }
     const moving = !!p.step && p.step !== 'name' && p.step !== es.selected;
     if (moving) es.selected = p.step;
+    es.only = /^auto-(prompt|cap|profile|model)/.test(p.at || '') ? 'prompt' : 'result';
     if (form) refreshEditor(form, {}, { keepPane: !moving });
     es.lastProblem = p;
     const target = p.at && form?.querySelector(`#${p.at}`);
@@ -1903,7 +1905,7 @@ export function createAutomationsController({
       case 'automation-setup-alerts': return changeTrack(el.closest('form'), { alertsOff: !el.checked });
       // The panel's rail and Previous / Next under the form.
       // The rail's arrow keys focus the option before they pick it (`openPanel`): focus-visible.
-      case 'automation-select-step': return selectStep(el.closest('form'), el.dataset.step, { keyboard: !!el.matches?.(':focus-visible') });
+      case 'automation-select-step': return selectStep(el.closest('form'), el.dataset.step, { keyboard: !!el.matches?.(':focus-visible'), only: el.dataset.only });
       case 'automation-step-prev': return stepBy(el.closest('form'), -1);
       case 'automation-step-next': return stepBy(el.closest('form'), 1);
       case 'automation-next-problem': return nextProblem(el.closest('form'));

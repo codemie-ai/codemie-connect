@@ -319,10 +319,12 @@ const words = draft => draftPieces(draft, { editor: newEditorState() }).map(p =>
 
 test('AC23: a mail workflow reads as a draft whose parts open their steps', () => {
   const draft = mailFlow();
-  assert.equal(words(draft), 'When an Outlook mail arrives from @corp.test, mentions “budget”, Claude reads the message that started it. Claude is told “Compare the project code with the finance code.”. It puts a card on Today and drafts a reply for you. Nothing is sent to anyone else.');
+  assert.equal(words(draft), 'When an Outlook mail arrives from @corp.test, mentions “budget”, Claude reads the message that started it. Claude follows your instructions. It puts a card on Today and drafts a reply for you. Nothing is sent to anyone else.');
   const html = draftSay(draft, { editor: { ...newEditorState(), selected: 'match' }, channels: ctx(), hours: HOURS });
   assert.match(html, /id="auto-say-match" data-action="automation-select-step" data-step="match" aria-expanded="true"/);
-  assert.match(html, /id="auto-say-do"[^>]*data-step="do" aria-expanded="false"/);
+  assert.match(html, /id="auto-say-do"[^>]*data-step="do" data-only="result" aria-expanded="false"/);
+  const told = draftSay(draft, { editor: { ...newEditorState(), selected: 'do', only: 'prompt' }, channels: ctx(), hours: HOURS });
+  assert.match(told, /id="auto-say-prompt"[^>]*aria-expanded="true"[^]*id="auto-say-do"[^>]*aria-expanded="false"/, 'one part is open at a time');
 });
 
 test('AC23: what is missing is marked, and what may leave Connect is said', () => {

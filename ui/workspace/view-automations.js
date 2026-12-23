@@ -1523,7 +1523,7 @@ export const templateDraft = template => ({ ...draftFromAutomation(template.auto
 export const newEditorState = () => ({
   added: new Set(), unresolved: [], suggestion: null, busy: null, generation: 0, people: [], teamsPeople: [], buildError: '', editingSet: null,
   selected: null, openMore: new Set(), lastProblem: null, saveAttempted: false, railTop: 0, paneTop: 0, problems: [], core: [], saving: false, snapshot: null,
-  test: newTestState(), view: 'steps', blank: false, open: '', find: '', teamError: '',
+  test: newTestState(), view: 'steps', only: 'result', blank: false, open: '', find: '', teamError: '',
   turn: null, blockedAtOpen: false,
   preview: { data: null, loading: false, error: null, load: 0, asked: '' },
 });
@@ -3509,8 +3509,11 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
         ${next ? button(`Next: ${STEP_LABELS[next]}`, { action: 'automation-step-next', iconRight: 'chevron-right' }) : ''}
       </div>`;
   const name = errorField('Workflow name', textInput({ id: 'auto-name', name: 'auto-name', value: draft.name, maxlength: NAME_MAX, placeholder: 'Name this workflow', autocomplete: 'off', readonly: busy, ...invalid('auto-name', error) }), '', 'auto-name', error);
-  const pipeline = `<fieldset class="ws-auto-pipeline" id="auto-pipeline" aria-label="Steps"${busy ? ' disabled aria-busy="true"' : ''}>
-        ${layout.map(({ key, shown: inUse }) => stepCard(key, { editor, error, title: generic ? `<b>${e(STEP_LABELS[key])}</b>` : titles[key], body: bodies[key](), shown: inUse, selected: key === selected, number: shown.indexOf(key) + 1, total: shown.length })).join('\n        ')}
+  // The draft names what Claude is told and what comes out apart, so the Do form shows one at a time.
+  const only = generic && !outcomesMode && !briefing ? editor.only || 'result' : '';
+  const onlyTitle = { prompt: 'Instructions', result: 'Result' }[only];
+  const pipeline = `<fieldset class="ws-auto-pipeline" id="auto-pipeline"${only ? ` data-only="${only}"` : ''} aria-label="Steps"${busy ? ' disabled aria-busy="true"' : ''}>
+        ${layout.map(({ key, shown: inUse }) => stepCard(key, { editor, error, title: generic ? `<b>${e((key === 'do' && onlyTitle) || STEP_LABELS[key])}</b>` : titles[key], body: bodies[key](), shown: inUse, selected: key === selected, number: shown.indexOf(key) + 1, total: shown.length })).join('\n        ')}
       </fieldset>`;
   const body = `<input type="hidden" name="auto-id" value="${e(draft.id)}">
     <input type="hidden" name="auto-enabled" value="${draft.enabled ? 'true' : 'false'}">
@@ -3534,7 +3537,6 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
 
 /** " · " lists read as a sentence. */
 const inWords = text => text.replaceAll(' · ', ', ');
-const PROMPT_SHOWN = 110;
 
 /**
  * A workflow of any kind but channel tracking as a draft in plain words (`sayHtml`'s pieces): each
@@ -3569,13 +3571,12 @@ export function draftPieces(draft, ctx = {}) {
   if (shown.has('decide')) pieces.push({ text: ' Claude ' }, part('decide', `picks one of ${plural((draft.outcomes || []).length, 'outcome')}`));
   if (shown.has('outcomes')) pieces.push({ text: shown.has('decide') ? ': ' : ' Outcomes: ' }, part('outcomes'), { text: '.' });
   if (claude && !shown.has('decide')) {
-    const words = String(draft.prompt || '').trim().replace(/\s+/g, ' ');
-    const cut = words.length > PROMPT_SHOWN ? `${words.slice(0, PROMPT_SHOWN).replace(/\s+\S*$/, '')}…` : words;
-    pieces.push({ text: ' Claude is told ' }, { ...part('do', words ? `“${cut}”` : 'nothing yet', !words), key: 'prompt' }, { text: '.' });
+    const told = !!String(draft.prompt || '').trim();
+    pieces.push({ text: ' Claude follows ' }, { ...part('do', told ? 'your instructions' : 'no instructions yet', !told), bad: !told, key: 'prompt', only: 'prompt' }, { text: '.' });
   }
   if (shown.has('track')) pieces.push({ text: ' It follows each conversation through ' }, part('track', plural((draft.track?.stages || []).length, 'stage')), { text: '.' });
   const gives = out.filter(w => !w.startsWith('picks one of'));
-  if (gives.length || !shown.has('decide')) pieces.push({ text: ' It ' }, part('do', gives.length ? listWords(gives) : 'keeps the result in the Audit Log only'), { text: '.' });
+  if (gives.length || !shown.has('decide')) pieces.push({ text: ' It ' }, { ...part('do', gives.length ? listWords(gives) : 'keeps the result in the Audit Log only'), only: 'result', bad: false }, { text: '.' });
   const alone = record.deliver?.writeReplyMode === 'auto_confident' || (record.outcomes || []).some(o => o.sendMode === 'auto_confident');
   pieces.push({ text: !sends ? ' Nothing is sent to anyone else.' : alone ? '' : ' Nothing goes out without your approval.' });
   return pieces;
@@ -3586,7 +3587,7 @@ const listWords = items => (items.length > 1 ? `${items.slice(0, -1).join(', ')}
 export function draftSay(draft, ctx) {
   const record = setupRecord(draft);
   const layout = editorLayout(draft, ctx);
-  return sayHtml(record, { ...ctx.channels, hours: ctx.hours, editor: ctx.editor, selected: selectedStep(ctx.editor, layout) }, isChannelTracking(record) ? [] : draftPieces(draft, ctx));
+  return sayHtml(record, { ...ctx.channels, hours: ctx.hours, editor: ctx.editor, selected: selectedStep(ctx.editor, layout), only: ctx.editor?.only || 'result' }, isChannelTracking(record) ? [] : draftPieces(draft, ctx));
 }
 
 /** What a test depends on: the record without its name, words and switch. '' while it cannot be made. */
