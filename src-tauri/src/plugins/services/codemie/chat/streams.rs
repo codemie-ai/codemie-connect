@@ -17,7 +17,7 @@ use tokio::task::AbortHandle;
 pub(super) const RUNNING: usize = 6;
 /// All that are kept, how much they may take together, and how long one that ended stays.
 const MANY: usize = 32;
-const TOGETHER: usize = RUNNING * SIZE;
+const TOGETHER: usize = if cfg!(test) { SIZE / 2 } else { RUNNING * SIZE };
 /// The most chats whose last answer was given up.
 const CHATS: usize = 500;
 pub(super) const KEPT: Duration = Duration::from_secs(5 * 60);

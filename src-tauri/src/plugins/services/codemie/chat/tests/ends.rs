@@ -116,6 +116,24 @@ async fn a_stop_that_failed_isnt_said_to_have_worked() {
 }
 
 #[tokio::test]
+async fn an_answer_goes_on_after_a_stop_that_failed() {
+    let w = World::new().await;
+    let (s, feed) = w.opens().await;
+    feed.chunks(&[says("m-1", "a ")]);
+    w.hears(&s, |now| now["text"] == "a ").await;
+    w.set(|k| k.broken = vec!["/abort"]);
+    assert_eq!(refused(&w.env, "chat.stop", it()).await, "server");
+    // Longer than an answer has that was stopped.
+    let whole = w.reads().0;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    feed.chunks(&[says("m-1", "b")]);
+    let now = soon(w.hears(&s, |now| now["text"] == "a b")).await;
+    assert_eq!(now["state"], "running");
+    let joined = w.server.heard("/v1/conversations/c-1/stream");
+    assert_eq!((w.reads().0, joined), (whole, 0));
+}
+
+#[tokio::test]
 async fn a_stop_ends_what_was_decided_on_elsewhere() {
     let w = World::new().await;
     // Allowed in CodeMie's own window, and the answer goes on there.
@@ -278,6 +296,34 @@ async fn an_answer_that_is_stored_late_costs_one_whole_reading() {
     w.store("c-1", json!({"inProgress": false, "message": "ok"}));
     assert_eq!(soon(w.over(&s)).await["state"], "done");
     assert_eq!(w.reads().0, whole + 1);
+}
+
+#[tokio::test]
+async fn a_chat_that_never_fits_is_read_a_few_times() {
+    let w = World::new().await;
+    let (s, feed) = w.opens().await;
+    // Decided on in CodeMie's window, where another message waits by now.
+    w.store(
+        "c-1",
+        json!({"inProgress": false, "message": "Done there."}),
+    );
+    w.set(|k| {
+        let mut other = answers(9, "");
+        other["thoughts"] = json!([waiting_step("t-9", "Send Mail", "{}")]);
+        let history = &mut k.chats.get_mut("c-1").unwrap()["history"];
+        history
+            .as_array_mut()
+            .unwrap()
+            .extend([asks(9, "y"), other]);
+    });
+    let before = w.reads().0;
+    let step = waiting_step("t-1", "Send Mail", "{}");
+    feed.chunks(&[json!({"thought": step, "last": true})]);
+    drop(feed);
+    let end = soon(w.over(&s)).await;
+    assert_eq!(end["turn"]["answers"][0]["text"], "Done there.");
+    let whole = w.reads().0 - before;
+    assert!(whole <= 4, "{whole}");
 }
 
 #[tokio::test]

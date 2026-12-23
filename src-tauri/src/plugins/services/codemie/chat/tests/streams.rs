@@ -733,6 +733,26 @@ async fn ended_streams_are_bounded_together() {
 }
 
 #[tokio::test]
+async fn long_ended_streams_are_bounded_by_their_size() {
+    let w = World::new().await;
+    w.many_chats(4);
+    let long = "x".repeat(3 * 1024 * 1024);
+    let mut all = Vec::new();
+    for i in 0..4 {
+        w.next(saying(&long));
+        let s = w.send(text(&format!("m-{i}"))).await;
+        assert_eq!(w.over(&s).await["state"], "done");
+        all.push(s);
+    }
+    // Each is its text and the turn it became. The oldest went, the last one is there.
+    let kept = w.kept_streams();
+    assert!((1..4).contains(&kept), "{kept}");
+    let (first, last) = (from_start(&all[0]), from_start(&all[3]));
+    assert_eq!(refused(&w.env, "chat.next", first).await, "not_found");
+    call(&w.env, "chat.next", last).await.unwrap();
+}
+
+#[tokio::test]
 async fn an_old_stop_doesnt_end_what_was_allowed_later() {
     let w = World::new().await;
     w.next(pausing(&[("t-1", "Create Issue", "{}")]));

@@ -733,7 +733,8 @@ async fn hear(
                 // Its end, or a broken connection: the stored chat knows which.
                 Ok(_) if heard => return End::Over,
                 Ok(_) => return End::Empty,
-                Err(_) if stops.is_some() => return End::Over,
+                // Over, unless the stop failed meanwhile.
+                Err(_) if stops.is_some() => continue,
                 Err(_) => {
                     match super::head(c, &stream.chat, stream.under).await {
                         Ok(chat) if chat.is_running() => lost = 0,
