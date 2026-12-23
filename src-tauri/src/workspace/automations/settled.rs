@@ -15,6 +15,14 @@ pub(super) enum Said {
 const MAX_CHARS: usize = 200;
 const MAX_NAME_WORDS: usize = 4;
 
+/// Whether a short reply says the work is done ("Done", "Yes, done!"). From us that answers a
+/// client; "ok" or "got it" only promises to look.
+pub(super) fn says_done(text: &str) -> bool {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w == "done")
+}
+
 /// What a known phrase counts as.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {

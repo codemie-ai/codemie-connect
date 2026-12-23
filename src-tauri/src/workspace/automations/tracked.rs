@@ -5,7 +5,7 @@ use super::rules::{
     conversation_or_id, invalid_at, opens_tracked, Automation, ChannelSelector, EventBatch,
     EventKind, MessageIn, Trigger,
 };
-use super::settled::{said, text_is_all, Said};
+use super::settled::{said, says_done, text_is_all, Said};
 use crate::workspace::models::{Record, Result};
 use crate::workspace::repository::{record_selected, source_available, Repository};
 use crate::workspace::tasks;
@@ -946,7 +946,8 @@ pub fn own_text(m: &MessageIn) -> String {
 }
 
 /// Sorts a new message of a tracked conversation, in order: in a channel, someone else's "it
-/// works" (closing) or thanks (closing once we answered, else an acknowledgement); acknowledgement; closing phrase
+/// works" (closing) or thanks (closing once we answered, else an acknowledgement); acknowledgement, but for our own
+/// "done" in a channel, which answers; closing phrase
 /// (from me or our side unless `anyone_may_close`, and no question); mine; a mention of the user
 /// (`mentions_at_once`); our side (not older than the item's latest message); theirs. Pure: no store, no I/O. `text` is the message's own
 /// text (`own_text`, or the text read on demand).
@@ -967,7 +968,8 @@ pub fn classify(
             Some(Said::Trying) | None => {}
         }
     }
-    if acknowledges(m, text) {
+    let done = m.is_channel && (m.is_mine || ours) && says_done(text);
+    if acknowledges(m, text) && !done {
         return Event::Ack;
     }
     let lower = text.to_lowercase();
@@ -1835,6 +1837,41 @@ mod tests {
     fn with_mention(mut m: MessageIn) -> MessageIn {
         m.mentions_me = true;
         m
+    }
+
+    /// AC22: in a channel our own "Done" answers; "ok" only promises to look, and a client's
+    /// "Done" answers nothing.
+    #[test]
+    fn our_done_in_a_channel_answers() {
+        let t = Track {
+            our_side: vec![Person {
+                name: "Olga".into(),
+                user_id: Some("u-ours".into()),
+                address: None,
+            }],
+            ..track()
+        };
+        let sort = |text: &str, user: &str, is_channel: bool| {
+            let m = MessageIn {
+                is_channel,
+                is_mine: user == "me",
+                from_id: Some(user.into()),
+                channel: "chat".into(),
+                ..mail("", text, 200)
+            };
+            classify(&item(), &t, &m, &own_text(&m), &[])
+        };
+        for text in ["Done", "done!", "Yes, done 👍"] {
+            assert_eq!(sort(text, "u-ours", true), Event::OurSide, "{text}");
+        }
+        assert_eq!(sort("ok", "u-ours", true), Event::Ack);
+        assert_eq!(
+            sort("Done", "u-ours", false),
+            Event::Ack,
+            "a chat is as before"
+        );
+        assert_eq!(sort("Done", "me", true), Event::Mine);
+        assert_eq!(sort("Done", "u-client", true), Event::Ack);
     }
 
     #[test]

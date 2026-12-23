@@ -5426,12 +5426,15 @@ mod engine_tests {
         items(&core).pop()
     }
 
+    /// One message of a test thread: who wrote it (id and name) and what.
+    type Said<'a> = ((&'a str, &'a str), &'a str);
+
     #[tokio::test]
     async fn replay_matches_the_sync_round() {
         let flow = client_flow(&[TEAMMATE]);
         let ask = (CLIENT, "The export page is empty, can you check?");
         let fix = (TEAMMATE, "Please try again, the filter was wrong");
-        let cases: [(&str, Vec<((&str, &str), &str)>, &str); 5] = [
+        let cases: [(&str, Vec<Said>, &str); 5] = [
             ("question", vec![ask], "needs"),
             ("team answer", vec![ask, fix], "set"),
             (
@@ -5495,7 +5498,7 @@ mod engine_tests {
         let flow = client_flow(&[TEAMMATE]);
         let ask = (CLIENT, "The export page is empty, can you check?");
         let fix = (TEAMMATE, "Please open it again");
-        let cases: [(&[((&str, &str), &str)], &str); 17] = [
+        let cases: [(&[Said], &str); 17] = [
             (
                 &[
                     ask,
