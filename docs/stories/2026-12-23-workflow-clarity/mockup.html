@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Workflow setup mockup</title>
+<meta name="claude:search" content="A clickable mockup of a desktop app screen for setting up a workflow. The workflow reads as one plain sentence whose parts open editors: channels by name, a team picked from people cards, a time limit. A live list beside it shows which client conversations it would flag. Dark app look, sample data.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#151516);--card:light-dark(#fff,#212224);--raise:light-dark(#f4f6fa,#2e3033);--ink:light-dark(#222,#f2f0ef);--mut:light-dark(#5c5c5c,#bbb);--line:light-dark(#d5d7dc,#3b3c3f);--on:light-dark(#d5e7fc,#2e3240);--link:light-dark(#0062cc,#7fb6ff);--red:light-dark(#c81e2e,#ff6b78);--ok:light-dark(#157a36,#4cc472);--edge:light-dark(#007aff,#8a63d2)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Geist,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:auto;padding:24px max(16px,3vw) 56px}
+h1,h2,h3,button,.say{font-family:"Geist Mono",ui-monospace,monospace}
+h1{font-size:28px;line-height:1.15;margin:0}h2{font-size:17px;margin:0}h3{font-size:15px;margin:0}p{margin:0}
+small,.m{color:var(--mut);font-size:14px}
+button,input{font-size:15px;color:inherit}button{cursor:pointer;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--card);padding:0 14px;font-weight:500}
+input{font-family:inherit;font-size:16px;min-height:44px;width:100%;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+button:hover{background:var(--raise)}:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+header{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between;margin-bottom:20px}
+#go{border-color:var(--edge);background:var(--on);min-width:150px}#go:disabled{opacity:.55;cursor:not-allowed}#go.live{border-color:var(--ok);color:var(--ok)}
+.cols{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px;align-items:start}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px}
+.say{font-size:20px;line-height:2.2;font-weight:500;margin-top:8px}
+.say button{font-size:18px;min-height:40px;padding:0 10px;margin:0 2px;color:var(--link);border-color:var(--edge);background:var(--on);vertical-align:middle;line-height:1.3}
+.say button[aria-expanded=true]{outline:2px solid var(--edge)}.say button.bad{color:var(--red);border-color:var(--red)}
+.faces{display:inline-flex;margin-right:8px;vertical-align:middle}.faces .a{width:26px;height:26px;font-size:11px;margin-left:-6px;border:2px solid var(--card)}.faces .a:first-child{margin-left:0}
+.a{display:inline-grid;place-items:center;flex:none;width:44px;height:44px;border-radius:50%;color:#fff;font:600 15px Geist,sans-serif}
+.edit>.row.sp{flex-wrap:nowrap;align-items:flex-start}.edit>.row.sp button{flex:none}.nb{white-space:nowrap}.nb button{white-space:normal;max-width:calc(100% - 16px)}
+.edit{margin-top:18px;padding-top:18px;border-top:1px solid var(--line);display:grid;gap:14px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.row.sp{justify-content:space-between}
+.people{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+.person{display:flex;align-items:center;gap:12px;text-align:left;padding:10px 12px;min-height:68px;font-family:Geist,sans-serif;position:relative}
+.person b{display:block;font-weight:600;line-height:1.25}.person small{display:block;line-height:1.3;font-weight:400}
+.person[aria-pressed=true]{border-color:var(--edge);background:var(--on);box-shadow:inset 0 0 0 1px var(--edge)}
+.tick{margin-left:auto;flex:none;width:24px;height:24px;border-radius:50%;border:2px solid var(--line);display:grid;place-items:center}
+[aria-pressed=true] .tick{background:var(--edge);border-color:var(--edge)}.tick svg{opacity:0}[aria-pressed=true] .tick svg{opacity:1}
+.pick[aria-pressed=true]{border-color:var(--edge);background:var(--on)}
+.chans{display:flex;flex-wrap:wrap;gap:6px}.chans span{background:var(--raise);border-radius:6px;padding:4px 9px;font-size:14px}
+.warn{color:var(--red);font-weight:500}
+.th{padding:14px 0;border-top:1px solid var(--line);display:grid;gap:5px}.th:first-child{border:0}
+.tag{font-size:13px;font-weight:600;color:var(--mut)}.tag.late{color:var(--red)}.tag.ok{color:var(--ok)}
+.ask{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--raise);border-radius:8px;padding:8px 10px;margin-top:4px;font-size:14px}.ask button{font-size:14px;color:var(--link)}
+.big{font:600 44px/1 "Geist Mono",monospace}
+details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--link);font-weight:500}
+footer{margin-top:18px}
+@media(max-width:860px){.cols{grid-template-columns:minmax(0,1fr)}.say{font-size:17px}.say button{font-size:16px}}
+</style></head><body><main>
+<header><div><h1>Client questions</h1><p class="m" id="state"></p></div><button id="go"></button></header>
+<div class="cols">
+<section><h2>What it does</h2><p class="m">Click any highlighted part to change it.</p><div class="say" id="say"></div><div class="edit" id="edit" hidden></div></section>
+<section aria-live="polite"><h2>What you would see right now</h2><div id="live"></div></section>
+</div>
+<footer class="m">Sample people, channels and messages. Nothing here is connected to Teams.</footer>
+</main><script>
+{
+const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
+const P=[['mira','Mira Kovac',8,'#7c4dcc'],['tom','Tom Adeyemi',5,'#0f7b8a'],['ines','Ines Duarte',4,'#b3541e'],['piotr','Piotr Zielinski',4,'#2f6fd0'],['lena','Lena Ortiz',2,'#a83a6b'],['sam','Sam Whitlock',1,'#4d7a2a'],['yuki','Yuki Tanabe',1,'#8a6a12'],['omar','Omar Haddad',0,'#5c5f8f'],['greta','Greta Lind',0,'#94433b'],['noel','Noel Baptiste',0,'#37706a']].map(([id,n,c,k])=>({id,n,c,k}));
+const C=['Northwind Support','Harbor Bank Support','Veldt Energy Support','Orchid Health Support','Kestrel Air Support','Quarry Foods Support','Lumen Retail Support','Tidal Insurance Support','Delivery Management','Release Notes','Dev Hangout','Code Review'];
+const T=[{ch:0,by:'Ana Petrov',q:'Two of our images were flagged in the security scan. Can you confirm a fix date?',wh:31},{ch:1,by:'Jon Reyes',q:'Could you enable an account for our new analyst?',wh:12},{ch:3,by:'Dilan Aksoy',q:'Token use doubled this week. What options do we have?',wh:6,last:'lena'},{ch:4,by:'Priya Nair',q:'Is the upgrade still planned for Monday?',wh:1},{ch:2,by:'Marc Oliver',q:'The installer stops on Windows. Which version of Node do we need?',wh:3,last:'mira'},{ch:6,by:'Ella Storm',q:'We get a budget error in the command line.',wh:9,last:'tom'},{ch:7,by:'Ravi Shah',q:'Can we get read access to the reports?',wh:5,last:'sam'}];
+const init={team:['mira','tom','ines'],text:'support',hours:4,open:'team',find:'',on:false};
+let s={...init};
+const av=p=>`<span class="a" style="background:${p.k}" aria-hidden="true">${p.n.split(' ').map(x=>x[0]).join('')}</span>`;
+const who=id=>P.find(p=>p.id===id),hit=()=>C.map((n,i)=>[n,i]).filter(([n])=>s.text.trim()&&n.toLowerCase().endsWith(s.text.trim().toLowerCase()));
+const tick='<span class="tick" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 6.5 5 9l5-6" fill="none" stroke="#fff" stroke-width="2"/></svg></span>';
+const plural=(n,w)=>`${n} ${w}${n===1?'':'s'}`;
+function people(){const f=s.find.trim().toLowerCase(),l=P.filter(p=>p.n.toLowerCase().includes(f));
+ const card=p=>`<button class="person" data-p="${p.id}" id="p-${p.id}" aria-pressed="${s.team.includes(p.id)}">${av(p)}<span><b>${esc(p.n)}</b><small>${p.c?`Replies in ${plural(p.c,'channel')}`:'No replies here yet'}</small></span>${tick}</button>`;
+ const a=l.filter(p=>p.c),b=l.filter(p=>!p.c);
+ return (a.length?`<h3>People who reply in these channels</h3><div class="people">${a.map(card).join('')}</div>`:'')+(b.length?`<h3>Others you work with</h3><div class="people">${b.map(card).join('')}</div>`:'')||'<p class="m">Nobody by that name.</p>'}
+function edit(){const e=$('edit');e.hidden=!s.open;if(!s.open)return;const h=hit(),done='<button data-close>Done</button>';
+ if(s.open==='team')e.innerHTML=`<div class="row sp"><div><h2>Who is on your team here?</h2><p class="m">A reply from anyone you pick counts as an answer. You always count. This list belongs to this workflow only.</p></div>${done}</div><input id="find" type="search" placeholder="Find a person" aria-label="Find a person" value="${esc(s.find)}"><div id="ppl" style="display:grid;gap:12px">${people()}</div>`;
+ if(s.open==='chan')e.innerHTML=`<div class="row sp"><div><h2>Which channels?</h2><p class="m">Channels in Client Delivery whose name ends with:</p></div>${done}</div><input id="text" aria-label="Channel name ends with" value="${esc(s.text)}"><div id="chs">${chans()}</div>`;
+ if(s.open==='time')e.innerHTML=`<div class="row sp"><div><h2>When is an answer late?</h2><p class="m">Counts your working hours only: weekdays, 09:00 to 18:00.</p></div>${done}</div><div class="row">${[1,2,4,8,16].map(n=>`<button class="pick" id="h-${n}" data-h="${n}" aria-pressed="${s.hours===n}">${plural(n,'hour')}</button>`).join('')}</div>`}
+const chans=()=>{const h=hit();return h.length?`<p class="m" style="margin-bottom:8px">${plural(h.length,'channel')} now. New ones that match join by themselves.</p><div class="chans">${h.map(([n])=>`<span>${esc(n)}</span>`).join('')}</div>`:'<p class="warn">No channel matches, so this workflow would watch nothing. Try “support”.</p>'};
+function rest(){const h=hit(),t=s.team.map(who),b=(k,l,bad)=>`<button id="b-${k}" data-open="${k}" aria-expanded="${s.open===k}" class="${bad?'bad':''}">${l}</button>`;
+ $('say').innerHTML=`Watch <span class="nb">${b('chan',h.length?`${plural(h.length,'channel')} ending in “${esc(s.text.trim())}”`:'no channels',!h.length)}.</span> When a client writes and nobody from ${b('team',t.length?`<span class="faces">${t.slice(0,5).map(av).join('')}</span>my team (${t.length})`:'my team (nobody yet)',!t.length)} answers, show it to me. Call it late after <span class="nb">${b('time',plural(s.hours,'working hour'))}.</span> It never sends anything.`;
+ const I=h.map(x=>x[1]),L=T.filter(x=>I.includes(x.ch)),W=L.filter(x=>!s.team.includes(x.last)).sort((a,b)=>b.wh-a.wh),A=L.filter(x=>s.team.includes(x.last)),late=W.filter(x=>x.wh>s.hours).length;
+ const row=x=>{const l=x.last&&who(x.last),w=!s.team.includes(x.last);return `<div class="th"><div class="row sp"><h3>${esc(C[x.ch].replace(/ Support$/,''))}</h3><span class="tag ${w?(x.wh>s.hours?'late':''):'ok'}">${w?(x.wh>s.hours?`Late, waiting ${x.wh} h`:`Waiting ${x.wh} h`):`Answered by ${esc(l.n)}`}</span></div><p>${esc(x.q)}</p><small>${esc(x.by)}</small>${w&&l?`<div class="ask"><span>${esc(l.n)} replied. On your team?</span><button data-add="${l.id}" id="add-${x.ch}">Yes, add ${esc(l.n.split(' ')[0])}</button></div>`:''}</div>`};
+ $('live').innerHTML=!h.length?'<p class="warn" style="margin-top:12px">Nothing, because no channel matches.</p>':`<div class="row" style="margin:14px 0 10px;gap:14px"><span class="big">${W.length}</span><span>${W.length===1?'client is':'clients are'} waiting<br><span class="m">${late} late</span></span></div>${W.map(row).join('')||'<p>Every client has an answer.</p>'}${A.length?`<details id="ans"><summary>${A.length} already answered</summary>${A.map(row).join('')}</details>`:''}`;
+ const why=!h.length?'Choose channels first':!t.length?'Pick your team first':'';if(why)s.on=false;
+ $('go').disabled=!!why;$('go').className=s.on?'live':'';$('go').textContent=s.on?'On. Turn off':'Turn on';$('state').textContent=why?`Off. ${why}.`:s.on?`On. Watching ${plural(h.length,'channel')}.`:'Off. Ready to turn on.'}
+const all=()=>{edit();rest()};
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset,id=b.id,wasOpen=$('ans')?.open;
+ if(d.p){s.team=s.team.includes(d.p)?s.team.filter(x=>x!==d.p):[...s.team,d.p];b.setAttribute('aria-pressed',s.team.includes(d.p));rest()}
+ else if(d.add){s.team=[...s.team,d.add];all()}
+ else if(d.open){s.open=s.open===d.open?'':d.open;all()}
+ else if('close' in d){const k=s.open;s.open='';all();$('b-'+k)?.focus();return}
+ else if(d.h){s.hours=+d.h;all()}
+ else if(id==='go'){s.on=!s.on;rest()}
+ if(wasOpen&&$('ans'))$('ans').open=true;if(id&&document.activeElement!==$(id))$(id)?.focus()});
+document.addEventListener('input',e=>{if(e.target.id==='find'){s.find=e.target.value;$('ppl').innerHTML=people()}if(e.target.id==='text'){s.text=e.target.value;$('chs').innerHTML=chans();rest()}});
+const hot=self.claude?.hot;hot?.snapshot?.(()=>s);const boot=d=>{s={...init,...(d||{})};all()};hot?.ready?hot.ready(boot):boot(hot?.data);
+}
+</script></body></html>
