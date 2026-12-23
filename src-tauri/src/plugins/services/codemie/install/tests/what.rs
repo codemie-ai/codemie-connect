@@ -735,7 +735,7 @@ async fn an_assistant_is_asked_without_a_policy() {
         (policy(ask, helped("gone")), Value::Null),
         (policy("auto_approve", helped("gone")), json!(false)),
         // It runs elsewhere, where nothing waits.
-        (policy(ask, json!({"type": "a2a"})), json!(false)),
+        (policy(ask, json!({"type": "A2A"})), json!(false)),
     ] {
         w.assistant("a-1", a.clone());
         let (token, facts) = w.opened(json!({"assistant": "a-1"})).await;

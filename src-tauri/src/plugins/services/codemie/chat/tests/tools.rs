@@ -213,7 +213,7 @@ async fn a_yes_that_nothing_is_known_of_is_asked_for() {
     let w = World::new().await;
     // Also in a chat where all tools may run: that yes was for others.
     w.auto("c-1").await;
-    for more in [json!({"type": "a2a"}), json!({"assistant_ids": ["a-7"]})] {
+    for more in [json!({"type": "A2A"}), json!({"assistant_ids": ["a-7"]})] {
         w.assistant("a-1", "Release Writer", more);
         let (token, facts) = asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
         let first = facts["tools"][0]["kind"].as_str().unwrap();
