@@ -237,10 +237,24 @@ const ENDINGS: &str = "sh bash zsh fish ksh csh tcsh dash command tool terminal 
     scpt scptd applescript workflow app pkg dmg dylib so bin run elf appimage deb rpm \
     mk mak make cmake just desktop service";
 
-/// Whether a file's name says that it can be run. One without an ending can be anything, so it
-/// counts too. The name is only a hint: see `is_script_text`.
+/// Files without an ending that every project has to read, not to run.
+const PAPERS: [&str; 7] = [
+    "LICENSE",
+    "README",
+    "NOTICE",
+    "CHANGELOG",
+    "COPYING",
+    "AUTHORS",
+    "VERSION",
+];
+
+/// Whether a file's name says that it can be run. Another one without an ending can be anything, so
+/// it counts too. The name is only a hint: see `is_script_text`.
 pub fn is_script(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or_default();
+    if PAPERS.contains(&name) {
+        return false;
+    }
     let ending = match name.rfind('.') {
         None | Some(0) => "",
         Some(dot) => &name[dot + 1..],

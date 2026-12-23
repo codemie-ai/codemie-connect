@@ -245,8 +245,12 @@ impl Codemie {
             match &user {
                 Ok(user) => {
                     held.expired = false;
+                    // Only for those who see everybody, and only with its user management on.
                     let roles = ["is_admin", "is_maintainer", "is_auditor"];
-                    held.everybody = Some(roles.iter().any(|role| user[role] == json!(true)));
+                    let everybody = roles.iter().any(|role| user[role] == json!(true));
+                    held.searches = config.as_ref().ok().map(|config| {
+                        everybody && turned_on(config, "features:userManagement").is_some()
+                    });
                 }
                 Err(f) if f.code == "expired" => held.expired = true,
                 Err(_) => {}
@@ -272,14 +276,14 @@ impl Codemie {
         Err(Fail::of("busy"))
     }
 
-    /// Whether the server shows the account everybody's numbers; no while it doesn't say.
-    async fn sees_everybody(&self) -> bool {
-        let known = self.held().everybody;
+    /// Whether the server searches people for the account; no while it doesn't say.
+    async fn searches_people(&self) -> bool {
+        let known = self.held().searches;
         if known.is_none() {
             // Why it fails, the call this is for says too.
             let _ = self.account().await;
         }
-        known.or(self.held().everybody) == Some(true)
+        known.or(self.held().searches) == Some(true)
     }
 }
 

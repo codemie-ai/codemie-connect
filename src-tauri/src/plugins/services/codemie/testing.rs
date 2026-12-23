@@ -170,14 +170,24 @@ impl Server {
     /// auditor) are good, as a cookie or a token;
     /// `more` answers what isn't `/v1/user` or `/v1/config`.
     pub async fn codemie_with(more: impl Fn(&Seen) -> Answer + Send + Sync + 'static) -> Server {
+        let config = json!([
+            {"id": "features:tool_permissions", "settings": {"enabled": true}},
+            {"id": "features:favorites", "settings": {"enabled": true}},
+            {"id": "features:userManagement", "settings": {"enabled": true}},
+            {"id": "features:headroom", "settings": {"enabled": false}},
+            {"id": "idpProvider", "settings": {"enabled": true, "value": "local"}},
+        ]);
+        Server::with_config(config, more).await
+    }
+
+    /// The same with another `/v1/config`.
+    pub async fn with_config(
+        config: Value,
+        more: impl Fn(&Seen) -> Answer + Send + Sync + 'static,
+    ) -> Server {
         Server::start(move |r| {
             if r.path() == "/v1/config" {
-                return Answer::json(json!([
-                    {"id": "features:tool_permissions", "settings": {"enabled": true}},
-                    {"id": "features:favorites", "settings": {"enabled": true}},
-                    {"id": "features:headroom", "settings": {"enabled": false}},
-                    {"id": "idpProvider", "settings": {"enabled": true, "value": "local"}},
-                ]));
+                return Answer::json(config.clone());
             }
             let who = r
                 .header("cookie")

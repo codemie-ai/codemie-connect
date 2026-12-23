@@ -716,16 +716,17 @@ pub(super) struct People {
 }
 
 /// `analytics.people`. The server searches for those who see everybody, also by what it doesn't
-/// show, so what it finds is right. Anybody else gets all they may see, whatever is searched for:
-/// it is asked for once, and searched here.
+/// show, so what it finds is right. Anybody else, and everybody on a server without user
+/// management, gets all they may see, whatever is searched for: it is asked for once, and searched
+/// here.
 pub(super) async fn people(s: &Arc<Services>, ask: People) -> Result<Value, Fail> {
     let search = typed(Some(ask.search))?;
     let mut query = Query::new();
     query.extend(ask.period.map(period).transpose()?);
     query.extend(joined(ask.projects)?.map(|projects| ("projects", projects)));
-    let everybody = s.codemie.sees_everybody().await;
+    let searches = s.codemie.searches_people().await;
     let search = match search {
-        Some(search) if everybody => {
+        Some(search) if searches => {
             query.push(("search", search));
             None
         }

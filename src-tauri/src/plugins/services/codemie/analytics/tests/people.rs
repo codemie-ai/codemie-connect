@@ -91,3 +91,22 @@ async fn people_do_not_wait_for_reports() {
     let people = tokio::time::timeout(Duration::from_secs(5), people).await;
     assert_eq!(people.unwrap().unwrap().as_array().unwrap().len(), 1);
 }
+
+/// Without its user management the server doesn't search, whoever asks: it answers everybody.
+#[tokio::test]
+async fn a_server_without_user_management_does_not_search() {
+    let config = json!([{"id": "features:userManagement", "settings": {"enabled": false}}]);
+    let server = Server::with_config(config, |_| {
+        let users = json!([{"id": "u-1", "name": "Mira Holt"}, {"id": "u-2", "name": "Noor Vale"}]);
+        Answer::json(json!({"data": {"users": users}, "metadata": {}}))
+    })
+    .await;
+    let env = signed_in(&server, "vera");
+    let got = call(&env, "analytics.people", json!({"search": "noor"})).await;
+    assert_eq!(
+        got.unwrap(),
+        json!([{"id": "u-2", "name": "Noor Vale", "email": null}])
+    );
+    let seen = server.seen().pop().unwrap();
+    assert_eq!((seen.path(), seen.asked("search")), (PEOPLE, None));
+}

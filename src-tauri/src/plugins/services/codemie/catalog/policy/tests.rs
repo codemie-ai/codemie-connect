@@ -15,11 +15,16 @@ fn config(settings: &Value) -> Answer {
     })
 }
 
-/// A server with these settings for tool approvals and these answers for assistants, by id.
+/// A server with these settings for tool approvals and these answers for assistants, by id, and for
+/// skills (`s-…`).
 async fn serving(settings: Value, all: Vec<(&str, Answer)>) -> Server {
+    let at = |id: &str| match id.starts_with("s-") {
+        true => format!("/v1/skills/{id}"),
+        false => format!("/v1/assistants/id/{id}"),
+    };
     let all: HashMap<_, _> = all
         .into_iter()
-        .map(|(id, answer)| (format!("/v1/assistants/id/{id}"), answer))
+        .map(|(id, answer)| (at(id), answer))
         .collect();
     Server::start(move |r| match r.path() {
         "/v1/config" => config(&settings),
@@ -70,7 +75,7 @@ fn env() -> Env {
 /// What `server` lets be known of `a-1`, and whether `assistants.get` says the same.
 async fn known(env: &Env, server: &Server) -> AssistantPolicy {
     env.services.codemie.save(account(server, "mira")).unwrap();
-    let got = policy_of(&env.services.codemie, "a-1").await.unwrap();
+    let got = policy_of(&env.services.codemie, "a-1", &[]).await.unwrap();
     assert_eq!(page(env).await, (got.policy.word().into(), got.locked));
     got
 }
@@ -84,6 +89,8 @@ async fn page(env: &Env) -> (String, bool) {
 }
 
 const NOTHING: (Policy, bool, Policy) = (Policy::Auto, true, Policy::Auto);
+/// Nothing is held back, yet somebody else may want a look at whatever does wait.
+const ODD: (Policy, bool, Policy) = (Policy::Auto, true, Policy::Ask);
 
 fn applied(p: &AssistantPolicy) -> (Policy, bool, Policy) {
     (p.policy, p.locked, p.floor)
@@ -136,12 +143,12 @@ async fn the_policy_is_what_really_applies() {
     let server = serving(floor("approve_for_me"), vec![said("a-1", Value::Null, &[])]).await;
     let env = signed_in(&server, "mira");
     let c = &env.services.codemie;
-    assert_eq!(policy_of(c, "a-1").await.unwrap().floor, Smart);
+    assert_eq!(policy_of(c, "a-1", &[]).await.unwrap().floor, Smart);
     // Read afresh each time.
-    policy_of(c, "a-1").await.unwrap();
+    policy_of(c, "a-1", &[]).await.unwrap();
     assert_eq!(server.heard("/v1/assistants/id/a-1"), 2);
     assert_eq!(server.heard("/v1/config"), 2);
-    assert_eq!(policy_of(c, "a/1").await.unwrap_err().code, "bad");
+    assert_eq!(policy_of(c, "a/1", &[]).await.unwrap_err().code, "bad");
     // Whether tools wait isn't known: no answer rather than a guess.
     let server = Server::start(|r| match r.path() {
         "/v1/config" => Answer::error(503, "no"),
@@ -149,7 +156,7 @@ async fn the_policy_is_what_really_applies() {
     })
     .await;
     let env = signed_in(&server, "mira");
-    let got = policy_of(&env.services.codemie, "a-1").await;
+    let got = policy_of(&env.services.codemie, "a-1", &[]).await;
     assert_eq!(got.err().unwrap().code, "server");
 }
 
@@ -171,7 +178,7 @@ async fn an_assistant_outside_codemie_never_waits() {
         a["type"] = kind.clone();
         let server = serving(floor("ask_for_approval"), vec![("a-1", Answer::json(a))]).await;
         let got = known(&env, &server).await;
-        assert_eq!(applied(&got), NOTHING, "{kind}");
+        assert_eq!(applied(&got), ODD, "{kind}");
         assert_eq!(got.tools, [line("a-1")]);
         // A helper of it, whatever the list beside the assistant says.
         let mut helper = with("a-2", own("ask_for_approval", false), &[]);
@@ -182,7 +189,7 @@ async fn an_assistant_outside_codemie_never_waits() {
         ];
         let server = serving(floor("ask_for_approval"), all).await;
         let got = known(&env, &server).await;
-        assert_eq!(applied(&got), NOTHING, "{kind}");
+        assert_eq!(applied(&got), ODD, "{kind}");
         assert!(got.tools.contains(&line("a-2")), "{:?}", got.tools);
     }
 }
@@ -203,34 +210,34 @@ async fn the_weakest_helper_decides() {
         ),
         // It doesn't: the helper keeps its author's.
         (on(), Value::Null, own("auto_approve", false), NOTHING),
-        (on(), Value::Null, own("ask_twice", false), NOTHING),
+        (on(), Value::Null, own("ask_twice", false), ODD),
         (on(), Value::Null, own("auto_approve", "no"), NOTHING),
         (on(), Value::Null, no_word, NOTHING),
         (
             on(),
             own("ask_for_approval", false),
             own("auto_approve", false),
-            NOTHING,
+            ODD,
         ),
         // No message makes all of them stricter than this.
         (
             on(),
             own("ask_for_approval", true),
             own("approve_for_me", false),
-            (Smart, true, Auto),
+            (Smart, true, Smart),
         ),
-        // One that always asks holds nobody back.
+        // One that always asks holds nobody back, and its author wants each of its calls looked at.
         (
             on(),
             Value::Null,
             own("ask_for_approval", false),
-            (Smart, false, Auto),
+            (Smart, false, Ask),
         ),
         (
             on(),
             own("auto_approve", false),
             own("ask_for_approval", false),
-            NOTHING,
+            ODD,
         ),
         // The floor reaches a locked helper too.
         (
@@ -244,6 +251,20 @@ async fn the_weakest_helper_decides() {
             Value::Null,
             own("auto_approve", false),
             (Ask, false, Ask),
+        ),
+        // The strictest of them all.
+        (
+            floor("approve_for_me"),
+            own("approve_for_me", false),
+            own("ask_for_approval", false),
+            (Smart, true, Ask),
+        ),
+        // One that Connect doesn't know may be stricter than all it knows.
+        (
+            floor("ask_twice"),
+            Value::Null,
+            Value::Null,
+            (Smart, false, Ask),
         ),
         (
             Value::Null,
@@ -295,8 +316,8 @@ async fn a_helper_nobody_can_see_may_do_anything() {
             said("a-2", strict(), &["a-3"]),
             ("a-3", Answer::error(status, why)),
         ];
-        let got = known(&env, &serving(floor("ask_for_approval"), all).await).await;
-        assert_eq!(applied(&got), NOTHING, "{status}");
+        let got = known(&env, &serving(on(), all).await).await;
+        assert_eq!(applied(&got), ODD, "{status}");
         let line = "Name of a-3: your account can’t see its tools";
         assert_eq!(got.tools[0], line, "{status}");
     }
@@ -310,15 +331,15 @@ async fn a_helper_nobody_can_see_may_do_anything() {
     ] {
         let mut a = with("a-1", strict(), &[]);
         a["assistant_ids"] = ids.clone();
-        let server = serving(floor("ask_for_approval"), vec![("a-1", Answer::json(a))]).await;
+        let server = serving(on(), vec![("a-1", Answer::json(a))]).await;
         let got = known(&env, &server).await;
-        assert_eq!(applied(&got), NOTHING, "{ids}");
+        assert_eq!(applied(&got), ODD, "{ids}");
         assert_eq!(got.tools, ["An assistant your account can’t see"], "{ids}");
     }
     let mut a = with("a-1", strict(), &[]);
     a["nested_assistants"] = json!([{"name": "Ticket Reader", "type": "codemie"}]);
     let server = serving(floor("ask_for_approval"), vec![("a-1", Answer::json(a))]).await;
-    assert_eq!(applied(&known(&env, &server).await), NOTHING);
+    assert_eq!(applied(&known(&env, &server).await), ODD);
     // One the assistant's answer leaves out can still be read: then it is known.
     let mut a = with("a-1", Value::Null, &[]);
     a["assistant_ids"] = json!(["a-3"]);
@@ -356,7 +377,7 @@ async fn a_helper_that_cannot_be_read_now_is_no_answer() {
         ];
         let server = serving(on(), all).await;
         let env = signed_in(&server, "mira");
-        let got = policy_of(&env.services.codemie, "a-1").await;
+        let got = policy_of(&env.services.codemie, "a-1", &[]).await;
         assert_eq!(got.unwrap_err().code, code);
         // The page still gets the rest, with nothing promised.
         assert_eq!(page(&env).await, ("auto".into(), true));
@@ -372,7 +393,7 @@ async fn helpers_in_a_circle_end() {
     ];
     let server = serving(on(), all).await;
     let env = signed_in(&server, "mira");
-    let got = policy_of(&env.services.codemie, "a-1").await.unwrap();
+    let got = policy_of(&env.services.codemie, "a-1", &[]).await.unwrap();
     assert_eq!(applied(&got), (Policy::Smart, false, Policy::Auto));
     assert_eq!(
         got.tools,
@@ -401,11 +422,11 @@ async fn more_helpers_than_connect_checks_may_do_anything() {
         })
         .await;
         let env = signed_in(&server, "mira");
-        let got = policy_of(&env.services.codemie, "a-1").await.unwrap();
+        let got = policy_of(&env.services.codemie, "a-1", &[]).await.unwrap();
         if held {
             assert_eq!(applied(&got), (Policy::Smart, false, Policy::Auto));
         } else {
-            assert_eq!(applied(&got), NOTHING);
+            assert_eq!(applied(&got), ODD);
         }
         assert_eq!(got.tools.iter().any(|t| t == LINE), !held, "{n}");
         // The assistant, the settings and the helpers.
@@ -424,7 +445,7 @@ async fn more_helpers_than_connect_checks_may_do_anything() {
     all[3] = said("a-4", Value::Null, &["a-5"]);
     let server = serving(on(), all).await;
     let got = known(&env, &server).await;
-    assert_eq!(applied(&got), NOTHING);
+    assert_eq!(applied(&got), ODD);
     assert_eq!(got.tools[0], LINE);
     assert_eq!(server.heard("/v1/assistants/id/a-5"), 0);
 }
@@ -432,7 +453,7 @@ async fn more_helpers_than_connect_checks_may_do_anything() {
 /// Asks beside the test.
 fn asking(env: &Env) -> tokio::task::JoinHandle<Result<AssistantPolicy, Fail>> {
     let s = env.services.clone();
-    tokio::spawn(async move { policy_of(&s.codemie, "a-1").await })
+    tokio::spawn(async move { policy_of(&s.codemie, "a-1", &[]).await })
 }
 
 /// Lets `seconds` go by for everything that waits.
@@ -514,7 +535,7 @@ async fn what_brings_tools_is_named_and_a_change_is_seen() {
         let all = vec![("a-1", Answer::json(a)), ("a-2", Answer::json(helper))];
         let server = serving(on(), all).await;
         let env = signed_in(&server, "mira");
-        policy_of(&env.services.codemie, "a-1").await.unwrap()
+        policy_of(&env.services.codemie, "a-1", &[]).await.unwrap()
     };
     let first = read(detailed(), helper()).await;
     assert_eq!(first.name, "Release Writer");
@@ -544,7 +565,7 @@ async fn what_brings_tools_is_named_and_a_change_is_seen() {
     same["mcp_servers"][2]["config"] = json!({"url": "off anyway"});
     assert_eq!(read(same, helper()).await.fingerprint, first.fingerprint);
     // Everything that can bring a tool does, and so does where an MCP server is.
-    let changes: [fn(&mut Value); 14] = [
+    let changes: [fn(&mut Value); 19] = [
         |a| a["toolkits"][0]["tools"][0]["name"] = json!("delete_branch"),
         |a| a["toolkits"][0]["toolkit"] = json!("Other"),
         |a| {
@@ -560,6 +581,11 @@ async fn what_brings_tools_is_named_and_a_change_is_seen() {
         |a| a["mcp_servers"][0]["mcp_connect_url"] = json!("https://elsewhere.example.com"),
         |a| a["mcp_servers"][0]["mcp_config_id"] = json!("m-2"),
         |a| a["mcp_servers"][0]["command"] = json!("other-server"),
+        |a| a["mcp_servers"][0]["use_custom_config"] = json!(true),
+        |a| a["mcp_servers"][0]["tools"] = json!(["read_page", "drop"]),
+        |a| a["mcp_servers"][0]["settings"]["id"] = json!("i-2"),
+        |a| a["mcp_servers"][0]["integration_alias"] = json!("other"),
+        |a| a["mcp_servers"][0]["allow_user_context"] = json!(true),
         |a| a["skills"][0]["id"] = json!("s-3"),
         |a| a["type"] = json!("A2A"),
         // One this account can't read is named by its id only.
@@ -601,4 +627,128 @@ async fn what_brings_tools_is_named_and_a_change_is_seen() {
     // Nothing at all.
     let none = read(json!({"type": "codemie", "name": null}), helper()).await;
     assert_eq!((none.name.as_str(), none.tools.len()), ("a-1", 0));
+}
+
+/// A skill of the server, with these toolkits and MCP servers.
+fn skill(id: &'static str, name: Value, kits: Value, mcp: Value) -> (&'static str, Answer) {
+    let body = json!({"id": id, "name": name, "description": MARK, "content": MARK, "project": "harbor",
+        "toolkits": kits, "mcp_servers": mcp, "companion_files": [{"path": MARK}]});
+    (id, Answer::json(body))
+}
+
+fn kit(name: &str, tool: &str) -> Value {
+    json!([{"toolkit": name, "settings": {"url": MARK}, "tools": [{"name": tool, "label": MARK}]}])
+}
+
+/// Only a yes to tools that run unasked rests on them, so only then they are read.
+#[tokio::test]
+async fn a_skill_brings_its_own_tools() {
+    let mut root = with("a-1", own("auto_approve", false), &["a-2"]);
+    root["skills"] = json!([{"id": "s-1", "name": "Changelog"}, {"id": "s-2", "name": "Triage"}]);
+    root["skill_ids"] = json!(["s-1", "s-2", "s-3", "s/4"]);
+    let mut helper = with("a-2", Value::Null, &[]);
+    helper["skill_ids"] = json!(["s-1", "s-5"]);
+    let far = |url: &str| json!([{"name": "far", "config": {"url": url}}]);
+    let serve = |mine: Value, url: &'static str, refused: Answer| {
+        let all = vec![
+            ("a-1", Answer::json(mine)),
+            ("a-2", Answer::json(helper.clone())),
+            skill(
+                "s-1",
+                json!("Changelog"),
+                kit("Git", "list_tags"),
+                json!([]),
+            ),
+            ("s-2", refused),
+            skill("s-3", json!("Mailer"), json!([]), far(url)),
+            skill("s-5", json!("Tides"), json!(null), json!(null)),
+            skill("s-6", json!("Added"), kit("Shell", "run"), json!([])),
+        ];
+        serving(on(), all)
+    };
+    let here = "https://far.example.com";
+    let denied = || Answer::error(403, "Access denied");
+    let server = serve(root.clone(), here, denied()).await;
+    let env = signed_in(&server, "mira");
+    let c = &env.services.codemie;
+    let first = policy_of(c, "a-1", &[]).await.unwrap();
+    assert_eq!(
+        first.tools,
+        [
+            "Triage: your account can’t see its tools",
+            "A skill your account can’t see",
+            "Git: list_tags",
+            "far (MCP server)",
+            "Changelog (skill)",
+            "Mailer (skill)",
+            "Name of a-2 (assistant)",
+            "Tides (skill)",
+        ]
+    );
+    assert!(!format!("{first:?}").contains(MARK));
+    // Each is read once, whoever has it.
+    assert_eq!(server.heard("/v1/skills/s-1"), 1);
+    // Those of the message count too.
+    let added = policy_of(c, "a-1", &["s-6".into(), "s-1".into()])
+        .await
+        .unwrap();
+    assert!(added.tools.contains(&"Shell: run".to_string()));
+    assert!(added.tools.contains(&"Added (skill)".to_string()));
+    assert_ne!(added.fingerprint, first.fingerprint);
+    assert_eq!(
+        policy_of(c, "a-1", &["s/6".into()]).await.unwrap_err().code,
+        "bad"
+    );
+    // Another tool or another place of an MCP server is a change, the order isn't.
+    let again = async |mine: Value, url: &'static str, refused: Answer| {
+        let server = serve(mine, url, refused).await;
+        let env = signed_in(&server, "mira");
+        policy_of(&env.services.codemie, "a-1", &[]).await
+    };
+    let mut turned = root.clone();
+    turned["skill_ids"].as_array_mut().unwrap().reverse();
+    turned["skills"].as_array_mut().unwrap().reverse();
+    let same = again(turned, here, denied()).await.unwrap();
+    assert_eq!(same.fingerprint, first.fingerprint);
+    let moved = again(root.clone(), "https://elsewhere.example.com", denied()).await;
+    assert_ne!(moved.unwrap().fingerprint, first.fingerprint);
+    let (_, seen) = skill("s-2", json!("Triage"), kit("Tracker", "close"), json!([]));
+    let seen = again(root.clone(), here, seen).await.unwrap();
+    assert!(seen.tools.contains(&"Tracker: close".to_string()));
+    assert_ne!(seen.fingerprint, first.fingerprint);
+    // One that can't be read just now says nothing about what it brings.
+    let broken = again(root.clone(), here, Answer::error(500, "no")).await;
+    assert_eq!(broken.unwrap_err().code, "server");
+    let odd = again(root.clone(), here, Answer::json(json!([]))).await;
+    assert_eq!(odd.unwrap_err().code, "server");
+    // Tools that wait need none of it.
+    root["tool_permissions"] = Value::Null;
+    let server = serve(root, here, denied()).await;
+    let env = signed_in(&server, "mira");
+    let got = policy_of(&env.services.codemie, "a-1", &[]).await.unwrap();
+    assert_eq!(got.policy, Policy::Smart);
+    assert!(server
+        .seen()
+        .iter()
+        .all(|r| !r.path().starts_with("/v1/skills")));
+}
+
+#[tokio::test]
+async fn more_skills_than_connect_checks_are_said() {
+    let ids: Vec<String> = (0..21).map(|i| format!("s-{i}")).collect();
+    for n in [20, 21] {
+        let mut root = with("a-1", own("auto_approve", false), &[]);
+        root["skill_ids"] = json!(ids[..n]);
+        let server = Server::start(move |r| match r.path() {
+            "/v1/config" => config(&on()),
+            "/v1/assistants/id/a-1" => Answer::json(root.clone()),
+            path => Answer::json(json!({"name": path.rsplit('/').next()})),
+        })
+        .await;
+        let env = signed_in(&server, "mira");
+        let got = policy_of(&env.services.codemie, "a-1", &[]).await.unwrap();
+        let line = "More skills than Connect can check".to_string();
+        assert_eq!(got.tools.contains(&line), n > 20, "{n}");
+        assert_eq!(server.seen().len(), 2 + 20, "{n}");
+    }
 }

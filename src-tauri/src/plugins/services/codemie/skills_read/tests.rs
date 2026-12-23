@@ -357,6 +357,34 @@ fn a_script_is_known_by_its_name() {
     }
 }
 
+/// The usual papers of a project, by the names everybody gives them.
+#[test]
+fn a_licence_is_not_a_script() {
+    for no in [
+        "LICENSE",
+        "docs/README",
+        "NOTICE",
+        "CHANGELOG",
+        "COPYING",
+        "AUTHORS",
+        "VERSION",
+    ] {
+        assert!(!is_script(no), "{no}");
+    }
+    for yes in [
+        "license",
+        "LICENSE.",
+        "LICENSE.sh",
+        "LICENSE ",
+        "LICENSE\u{200b}",
+        "LICENSE2",
+        "README/run",
+        "Makefile",
+    ] {
+        assert!(is_script(yes), "{yes}");
+    }
+}
+
 #[test]
 fn a_script_is_known_by_its_first_bytes() {
     for yes in [&b"#!/bin/sh\nls"[..], b"#!", b"#! /usr/bin/env python3"] {
