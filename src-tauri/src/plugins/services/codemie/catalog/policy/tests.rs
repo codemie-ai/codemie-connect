@@ -6,6 +6,7 @@ use crate::plugins::services::codemie::testing::{
 };
 use crate::plugins::services::testing::Env;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What Connect finds out about an assistant before a message to it.
 #[derive(Clone, Debug, PartialEq)]
@@ -93,6 +94,7 @@ async fn serving(settings: Value, all: Vec<(&str, Answer)>) -> Server {
         .collect();
     Server::start(move |r| match r.path() {
         "/v1/config" => config(&settings),
+        "/v1/user" => Answer::json(json!({"user_id": "u-mira", "name": "Mira Holt"})),
         path => match all.get(path) {
             Some(answer) => answer.clone(),
             None => Answer::error(404, "Not found"),
@@ -451,6 +453,27 @@ async fn a_helper_that_cannot_be_read_now_is_no_answer() {
         // The page still gets the rest, and that nobody knows.
         assert_eq!(page(&env).await, (None, false));
     }
+}
+
+/// Then nobody read what the helper may do, and it isn't one that the account can't see.
+#[tokio::test]
+async fn a_session_that_ends_meanwhile_hides_no_helper() {
+    let (a, has_ended) = (with("a-1", Value::Null, &["a-2"]), AtomicBool::new(false));
+    let server = Server::start(move |r| {
+        has_ended.fetch_or(r.path().ends_with("/a-2"), Ordering::SeqCst);
+        match r.path() {
+            _ if has_ended.load(Ordering::SeqCst) => Answer::error(401, "Authentication failed"),
+            "/v1/config" => config(&on()),
+            "/v1/assistants/id/a-1" => Answer::json(a.clone()),
+            _ => Answer::error(404, "Not found"),
+        }
+    })
+    .await;
+    let env = signed_in(&server, "mira");
+    let c = &env.services.codemie;
+    let got = policy_of(c, "a-1", &[]).await;
+    assert_eq!(got.unwrap_err().code, "expired");
+    assert!(c.held().expired);
 }
 
 #[tokio::test]

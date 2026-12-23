@@ -147,9 +147,16 @@ impl Codemie {
         let now = self.session()?;
         self.still(session)?;
         let client = self.client(&now.account.origin)?;
-        let sent = whose(&client, &now.account, now.by_token).await?;
-        self.renewed(&now, &sent);
-        user_of(sent).await.map(drop)
+        let asked = async {
+            let sent = whose(&client, &now.account, now.by_token).await?;
+            self.renewed(&now, &sent);
+            user_of(sent).await.map(drop)
+        };
+        // Any other refusal says nothing of what the call was about.
+        asked.await.map_err(|f| match f.code {
+            "expired" | "offline" | "slow" => f,
+            _ => Fail::of("server"),
+        })
     }
 }
 

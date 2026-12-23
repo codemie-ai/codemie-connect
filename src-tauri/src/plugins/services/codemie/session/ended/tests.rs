@@ -44,22 +44,46 @@ async fn ten_calls_that_are_refused_ask_once() {
 
 #[tokio::test]
 async fn a_session_that_has_ended_ends_at_once() {
-    let server = Server::start(|_| Answer::error(401, "Authentication failed")).await;
-    let env = signed_in(&server, "mira");
-    let c = &env.services.codemie;
-    assert_eq!(c.json(thing()).await.unwrap_err().code, "expired");
-    assert!(c.held().expired);
-    assert_eq!((server.heard(THING), server.heard(USER)), (1, 1));
-    // Also when the answer is known to be a page only once it was read.
     let page = "<!DOCTYPE html><title>Sign in</title>";
-    let server = Server::start(move |_| Answer::raw(200, page)).await;
-    let env = signed_in(&server, "mira");
-    let c = &env.services.codemie;
-    assert_eq!(c.json(thing()).await.unwrap_err().code, "expired");
-    assert!(c.held().expired);
-    assert_eq!((server.heard(THING), server.heard(USER)), (1, 1));
-    let known = call(&env, "account.get", json!({})).await.unwrap();
-    assert_eq!(known["state"], "expired");
+    for ended in [
+        Answer::error(401, "Authentication failed"),
+        // From a sign-in proxy in front of the server.
+        Answer::raw(302, "").with("location", "https://sign-in.example.com/start"),
+        Answer::raw(403, page).with("content-type", "text/html"),
+        // It is known to be a page only once it was read.
+        Answer::raw(200, page),
+    ] {
+        let server = Server::start(move |_| ended.clone()).await;
+        let env = signed_in(&server, "mira");
+        let c = &env.services.codemie;
+        assert_eq!(c.json(thing()).await.unwrap_err().code, "expired");
+        assert!(c.held().expired);
+        assert_eq!((server.heard(THING), server.heard(USER)), (1, 1));
+        let known = call(&env, "account.get", json!({})).await.unwrap();
+        assert_eq!(known["state"], "expired");
+    }
+}
+
+/// Whoever reads the code of a call must not take it for one about the thing it asked for.
+#[tokio::test]
+async fn a_question_that_is_refused_says_nothing_of_the_call() {
+    for (status, said) in [
+        (401, "Access denied"),
+        (403, "No"),
+        (404, "Not found"),
+        (429, "Later"),
+        (500, "No"),
+    ] {
+        let server = Server::start(move |r| match r.path() {
+            USER => Answer::error(status, said),
+            _ => Answer::error(401, "The tool server said no"),
+        })
+        .await;
+        let env = signed_in(&server, "mira");
+        let c = &env.services.codemie;
+        assert_eq!(c.json(thing()).await.unwrap_err().code, "server", "{said}");
+        assert!(!c.held().expired);
+    }
 }
 
 #[tokio::test]
