@@ -172,7 +172,7 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT, 
     await closeEditor();
   });
 
-  await check('workflow-editor S3: a step and a section added or removed keep the step; taking the selected one away selects the nearest', async () => {
+  await check('workflow-editor S3: a step added opens; a section added or removed keeps the step; taking the selected one away selects the nearest', async () => {
     await openEditor();
     await pick('do');
     await page.fill(`${PANEL} #auto-prompt`, 'Summarize my morning.');
@@ -182,11 +182,10 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT, 
       await page.waitForSelector(`${PANEL} .ws-auto-rail [role="option"][data-step="${key}"]`);
     };
     await addStep('read');
-    await kept('add Read', 'do', 0);
+    assert(await selected() === 'read', `the added step opens: ${await selected()}`);
     await addStep('briefing');
-    await kept('add Briefing', 'do', 0);
+    assert(await selected() === 'briefing', `the added step opens: ${await selected()}`);
     assert(await page.inputValue(`${PANEL} #auto-prompt`) === 'Summarize my morning.', 'typed text kept');
-    await pick('briefing');
     const sections = () => page.locator(`${PANEL} #auto-step-briefing .ws-auto-stage`).count();
     const had = await sections();
     await page.click(`${PANEL} [data-action="automation-brief-add"]`);

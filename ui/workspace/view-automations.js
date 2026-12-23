@@ -3535,6 +3535,11 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
   return { name, body };
 }
 
+/** How the common "leave replies out" subject pattern is written. */
+const REPLY_PATTERN = /^\^(\\s\*)?(\((\?:)?)?re\b/i;
+/** A pattern filter in words. */
+const patternWords = p => (p.negate && p.field === 'subject' && REPLY_PATTERN.test(p.pattern) ? 'not a reply'
+  : `${p.field} ${p.negate ? 'without' : 'with'} the pattern “${p.pattern}”`);
 /** " · " lists read as a sentence. */
 const inWords = text => text.replaceAll(' · ', ', ');
 
@@ -3562,8 +3567,12 @@ export function draftPieces(draft, ctx = {}) {
   const pieces = family === 'schedule' ? [part('when', inWords(whenSummary(draft, family, event)))]
     : [{ text: 'When ' }, part('when', inWords(title('when').text).replace(/ from a (sender|person)$/, ''))];
   if (shown.has('match')) {
-    const free = title('match').text === 'everything it sees';
-    pieces.push({ text: free ? ', with ' : ' ' }, part('match', free ? 'no filter' : null));
+    const t = title('match');
+    const free = t.text === 'everything it sees';
+    const { patterns = [] } = record.trigger || {};
+    const more = [...patterns.map(patternWords), ...(record.meaning ? [`about “${record.meaning.description}”`] : [])];
+    const text = [...(free && more.length ? [] : [free ? 'no filter' : inWords([t.text, t.placeholder].filter(Boolean).join(' '))]), ...more].join(', ');
+    pieces.push({ text: free ? ', with ' : ' ' }, part('match', text, !!t.placeholder));
   }
   const claude = runs && !record.briefing;
   if (shown.has('read') && (claude || title('read').text)) pieces.push({ text: ', Claude reads ' }, part('read'));

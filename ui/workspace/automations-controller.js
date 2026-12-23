@@ -1930,10 +1930,14 @@ export function createAutomationsController({
       // The step pipeline: "+ Add step" (Outcomes adds its first card), and an outcome card added or removed.
       case 'automation-add-step': {
         const form = el.closest('form');
-        if (el.dataset.step === 'outcomes') return form && refreshEditor(form, withOutcomeAdded(editorDraft(formDataOf(form))));
-        if (el.dataset.step === 'briefing') return form && refreshEditor(form, withSectionAdded({ ...editorDraft(formDataOf(form)), briefing: [] }));
-        editorState.added.add(el.dataset.step);
-        return refreshEditor(form);
+        const { step } = el.dataset;
+        if (!form) return undefined;
+        // The step added is the one to fill in, so it opens.
+        editorState.selected = step;
+        if (step === 'outcomes') return refreshEditor(form, withOutcomeAdded(editorDraft(formDataOf(form))), { keepPane: false });
+        if (step === 'briefing') return refreshEditor(form, withSectionAdded({ ...editorDraft(formDataOf(form)), briefing: [] }), { keepPane: false });
+        editorState.added.add(step);
+        return refreshEditor(form, {}, { keepPane: false });
       }
       // The Track step: a stage added, moved or removed, or the whole step taken away.
       case 'automation-add-stage': {

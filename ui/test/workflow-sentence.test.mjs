@@ -364,3 +364,8 @@ test('AC25: the test pane says when nothing would have started it, and when a re
   const daily = testView(newTestState(), { record: { trigger: { kind: 'schedule' }, deliver: { today: true } }, summaryHtml: () => '' });
   assert.match(daily, /Test it now/);
 });
+
+test('AC23: pattern filters and meaning are named in the draft', () => {
+  const trigger = { kind: 'event', event: 'mail_from', senders: ['@corp.test'], patterns: [{ field: 'subject', pattern: '^\\s*(re|fw|fwd)\\s*:', negate: true }, { field: 'body', pattern: 'invoice \\d+' }] };
+  assert.match(words(mailFlow({ trigger })), /from @corp\.test, not a reply, body with the pattern “invoice \\d\+”, Claude reads/);
+});

@@ -1625,9 +1625,10 @@ test('S3: taking away the selected step (Stop tracking) selects the nearest show
   assert.equal(h.ctl.editor().selected, 'do');
   assert.equal(h.ctl.editor().lastProblem, null);
   assert.deepEqual(visibleSteps(form.body.innerHTML), ['do']);
-  // Adding a step keeps the selection where it was.
+  // An added step opens, ready to fill in.
   await h.ctl.handle('automation-add-step', at(form, { step: 'read' }));
-  assert.equal(h.ctl.editor().selected, 'do');
+  assert.equal(h.ctl.editor().selected, 'read');
+  assert.deepEqual(visibleSteps(form.body.innerHTML), ['read']);
 });
 
 test('Previous and Next walk the shown steps and stop at the ends', async () => {
