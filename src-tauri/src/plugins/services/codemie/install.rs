@@ -277,7 +277,7 @@ async fn install(s: &Arc<Services>, who: &Caller, which: Which) -> Result<Reply,
 
 /// What a dialog says of a skill somebody else wrote.
 fn facts_of(who: &Caller, package: &Package, origin: &str) -> Value {
-    /// So many files that are left out, files that an agent may read, and lines that could become a
+    /// So many files that are left out, files that an agent may read, and texts that could become a
     /// command are named.
     const LEFT: usize = 50;
     const READS: usize = 20;

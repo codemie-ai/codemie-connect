@@ -4,7 +4,7 @@ const SKILL = {
   plugin: 'Harbor plugin', kind: 'skill', title: 'Harbor review', by: 'Mira Holt', about: 'Reviews a change of project harbor before it is merged.', server: SERVER, name: 'harbor-review',
   kits: ['Jira'], mcp: ['tides'], asks: null,
   left: [{ path: '.DS_Store' }], leftMore: 0, reads: ['docs/style.md'], readsMore: 0,
-  runs: ['Review `$ARGUMENTS`, then run `check`.'], runsMore: 0,
+  runs: [{ start: ', then run', left: 0, end: '' }], runsMore: 0,
 };
 
 export const FACTS = {

@@ -28,10 +28,13 @@ const ASKS = {
 };
 const startAbout = (dialog, f) => { if (f.about) showText(dialog.querySelector('[data-part="about"]'), { text: f.about }, { label: 'description' }); };
 
+/** A text that could run; of a long one its two ends, and between them in Connect's words how much isn't there. */
+const ran = ({ start, left, end }) => (left ? `${named(start)} <i class="ws-cm-note">… ${count(left, 'character')} left out: open SKILL.md to read it all …</i> ${named(end)}` : named(start));
+
 /** What came along, and what the skill reaches for. */
 const around = f => `${listed('Left out, because these are hidden files or left behind by a system:', f.left.map(l => pathed(l.path)), f.leftMore)}
   ${listed('Claude Code may read these files when the skill loads, also from outside its folder:', f.reads.map(pathed), f.readsMore)}
-  ${listed('If you type a “!” after the skill’s name, Claude Code could run text from these lines as a command, without asking:', f.runs.map(named), f.runsMore)}
+  ${listed('If you type a “!” after the skill’s name, Claude Code could run this text as a command, without asking:', f.runs.map(ran), f.runsMore)}
   ${listed(f.kind === 'skill' ? 'It expects these tools. They aren’t installed with it:' : 'Tools of the assistant:', [...f.kits.map(named), ...f.mcp.map(name => `${named(name)} (MCP server)`)])}`;
 
 // ------------------------------------------------------------------ files

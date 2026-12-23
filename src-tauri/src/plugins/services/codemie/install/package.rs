@@ -352,8 +352,8 @@ impl Package {
         loads::reads(&self.loaded())
     }
 
-    /// The lines of `SKILL.md` where what the user types could become a command.
-    pub(super) fn could_run(&self) -> Vec<String> {
+    /// The texts in `SKILL.md` that could become a command by what the user types.
+    pub(super) fn could_run(&self) -> Vec<loads::Run> {
         loads::could_run(&self.loaded())
     }
 

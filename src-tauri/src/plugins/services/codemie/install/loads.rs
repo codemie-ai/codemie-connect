@@ -11,6 +11,7 @@
 //! `hidden::skill_md_problem`.
 use super::disk::{is_unseen, told};
 use crate::plugins::services::hidden::{running_fence, skill_md_problem};
+use serde::Serialize;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -65,36 +66,66 @@ pub(super) fn reads(text: &str) -> Vec<String> {
     all
 }
 
-/// The lines where a `!` that the user types could still make a command of what the author wrote, as a
-/// dialog names them, each once: `texts` leaves the place there as it is, and another backtick stands
-/// somewhere behind its code span.
-pub(super) fn could_run(text: &str) -> Vec<String> {
-    /// The most of a line that is named before the place, so that this is in sight in any line, and
-    /// the most that is taken of the rest: more than `told` keeps.
-    const BEFORE: usize = 60;
-    const REST: usize = 150;
-    let last = text.rfind('`').unwrap_or_default();
+/// A text that could run as a command, as a dialog shows it: all of it, or its two ends and how many
+/// characters are left out between them.
+#[derive(Debug, PartialEq, Serialize)]
+pub(super) struct Run {
+    start: String,
+    left: usize,
+    end: String,
+}
+
+impl Run {
+    fn of(text: &str) -> Run {
+        /// The most of each end. Hardly an honest text is longer than both: where something is left
+        /// out, that is worth a look.
+        const END: usize = 400;
+        let all: Vec<char> = text.chars().collect();
+        let words = |part: &[char]| part.iter().map(|c| told(&c.to_string())).collect();
+        let left = all.len().saturating_sub(2 * END);
+        let start = if left == 0 { all.len() } else { END };
+        Run {
+            start: words(&all[..start]),
+            left,
+            end: words(&all[start + left..]),
+        }
+    }
+}
+
+/// What a `!` that the user types could still make a command of, each text once. `texts` leaves a
+/// place as it is that stands in a code span of its own; the command would go from behind that span
+/// to the next backtick, however far that is.
+pub(super) fn could_run(text: &str) -> Vec<Run> {
     let (mut all, mut met) = (Vec::new(), HashSet::new());
     for (place, is_named) in marked(text) {
-        let ticks = text[place.end..].bytes().take_while(|b| *b == b'`').count();
-        // Without one, a blank and another place come before the end of the span.
-        if !is_named || ticks == 0 || last < place.end + ticks {
+        let rest = &text[place.end..];
+        // Otherwise a blank and another place come before the end of the span.
+        if !is_named || !rest.starts_with('`') {
             continue;
         }
-        let before = text[..place.start].char_indices().rev().take(BEFORE);
-        let before = before.take_while(|(_, c)| *c != '\n').last();
-        let from = before.map_or(place.start, |(at, _)| at);
-        let is_whole = from == 0 || text[..from].ends_with('\n');
-        let line = text[from..].chars().take_while(|c| *c != '\n');
-        let line: String = line.take(BEFORE + REST).collect();
-        let line = told(&format!(
-            "{}{}",
-            if is_whole { "" } else { "…" },
-            line.trim()
-        ));
-        if met.insert(line.clone()) {
-            all.push(line);
+        let Some((run, _)) = rest.trim_start_matches('`').split_once('`') else {
+            continue;
+        };
+        let run = squeezed(run);
+        if !run.is_empty() && met.insert(run.clone()) {
+            all.push(Run::of(&run));
         }
+    }
+    all
+}
+
+/// The text with one blank for each gap in it, and one line end for a gap with any: a command stays
+/// the same, and nobody can push a part of it out of sight with blanks.
+fn squeezed(text: &str) -> String {
+    let (mut all, mut gap) = (String::new(), "");
+    for c in text.trim().chars() {
+        if c.is_whitespace() {
+            let ends = c == '\n' || gap == " \n ";
+            gap = if ends { " \n " } else { " " };
+            continue;
+        }
+        all.push_str(std::mem::take(&mut gap));
+        all.push(c);
     }
     all
 }
@@ -116,7 +147,8 @@ fn trouble(text: &str) -> Option<(usize, &'static str)> {
 /// `` `$ARGUMENTS` `` is how honest authors name them, so a code span that holds only places keeps
 /// them where the others get a `!`. A known limit: with a backtick behind it, a bad author's span can
 /// still become a command when the user types a `!` at the end behind a blank, or as one of several
-/// arguments, and in an old Claude Code any `!` at the end. The dialogs name those lines (`could_run`).
+/// arguments, and in an old Claude Code any `!` at the end. The dialogs show what that would
+/// run (`could_run`).
 fn texts(text: &str) -> [String; 5] {
     let places = marked(text);
     let with = |words: &str| {
@@ -397,27 +429,36 @@ mod tests {
     /// The spans that stay allowed, and what stands behind them.
     #[test]
     fn what_a_typed_mark_could_run() {
-        for (text, lines) in [
+        for (text, runs) in [
             ("`$ARGUMENTS`", vec![]),
             ("Look at $ARGUMENTS, then at `$1`.", vec![]),
             ("Costs $5 `or so`, `ls`", vec![]),
             ("```\n$ARGUMENTS\n```\n`a`", vec![]),
             // The blank stands between a `!` and the backtick.
             ("`$1\t` or `a`", vec![]),
-            ("`$1` or `", vec!["`$1` or `"]),
-            ("``$1`` or `a`", vec!["``$1`` or `a`"]),
-            ("`$1\t$2` or `a`", vec!["`$1\\u{9}$2` or `a`"]),
-            ("a\n\t`$1`\n\n```sh\nls\n```", vec!["`$1`"]),
-            ("`$1`, `$2` and `a`", vec!["`$1`, `$2` and `a`"]),
+            ("`$1`\n\n```sh\nls\n```", vec![]),
+            ("`$1` or `", vec!["or"]),
+            ("``$1`` or `a`", vec!["or"]),
+            ("`$1\t$2` or `a`", vec!["or"]),
+            ("`$1`, `$2` and `a`", vec![",", "and"]),
+            ("a `$1`\n\n b \t\n`", vec!["b"]),
+            ("`$1` a \t b\r\n\r\n\tc\u{a0}d `", vec!["a b \\u{a} c d"]),
         ] {
             assert_eq!(refused(text), None, "{text:?}");
-            assert_eq!(could_run(text), lines, "{text:?}");
+            let whole = |text: &&str| Run {
+                start: text.to_string(),
+                left: 0,
+                end: String::new(),
+            };
+            let runs: Vec<Run> = runs.iter().map(whole).collect();
+            assert_eq!(could_run(text), runs, "{text:?}");
         }
-        // Each place of a long line is in sight, with what comes behind it.
-        let text = format!("`$1` {} `$2`; touch x `", "é".repeat(300));
-        let first = format!("`$1` {}…", "é".repeat(115));
-        let second = format!("…{} `$2`; touch x `", "é".repeat(58));
-        assert_eq!(could_run(&text), [first, second]);
+        let run = |n: usize| could_run(&format!("`$1`a{}b`", "é".repeat(n))).remove(0);
+        assert_eq!((run(798).left, run(799).left), (0, 1));
+        let cut = run(1_000);
+        assert_eq!(cut.left, 202);
+        assert_eq!(cut.start, format!("a{}", "é".repeat(399)));
+        assert_eq!(cut.end, format!("{}b", "é".repeat(399)));
     }
 
     /// What this thread has had of the processor: on a busy Mac the clock says nothing about the code.
@@ -445,6 +486,7 @@ mod tests {
             long("$1 "),
             long("`$1 $2` "),
             long("`$1`a"),
+            "`$1`".to_string() + &long("a ") + "`",
             long("$$1ARGUMENTS"),
             long("@a\\ "),
             long("@a,"),

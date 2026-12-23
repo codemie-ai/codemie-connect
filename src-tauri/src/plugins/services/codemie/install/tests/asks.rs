@@ -20,7 +20,7 @@ fn wanted(kind: &str) -> BTreeMap<&'static str, &'static str> {
         ("leftMore", "num"),
         ("reads", "[str]"),
         ("readsMore", "num"),
-        ("runs", "[str]"),
+        ("runs", "[start left end]"),
         ("runsMore", "num"),
     ];
     let update = [
@@ -68,8 +68,8 @@ fn is_of(fact: &Value, wanted: &str) -> bool {
         "bool" => fact.is_boolean(),
         fields => {
             let of = |field: &str| match field {
-                "path" | "change" => "str",
-                "size" => "num",
+                "path" | "change" | "start" | "end" => "str",
+                "size" | "left" => "num",
                 "size?" => "num?",
                 "script" => "bool",
                 other => panic!("{other}"),
@@ -415,37 +415,52 @@ async fn connect_waits_for_the_window_of_a_plugin() {
 }
 
 /// A place for the user's words may stand in a code span of its own. With another backtick behind it,
-/// a `!` of theirs can still make a command of what is between the two: the dialogs name the line.
+/// a `!` of theirs can still make a command of what is between the two: the dialogs show that text.
 #[tokio::test]
-async fn lines_where_typed_words_could_run_are_named() {
+async fn what_typed_words_could_run_is_shown() {
     let w = world().await;
-    let far = format!("{} `$1`; touch x `", "é".repeat(200));
-    for (content, lines) in [
+    let whole = |text: &str| json!({"start": text, "left": 0, "end": ""});
+    let far = "é".repeat(500);
+    let long = format!("`$1` {far}; touch x; {far} `");
+    let gap = " \n\u{2003}\t".repeat(5_000);
+    let gaps = format!("`$1`{gap}touch x{gap}`");
+    let shown = "é".repeat(400);
+    for (content, runs) in [
         ("Use `$ARGUMENTS`.", vec![]),
         ("Run `ls`, then use `$ARGUMENTS`.\nStop! Costs $5", vec![]),
+        // Nothing but blanks is no command.
+        ("Take `$1` `ls` or `$2`\n\n```sh\nls\n```", vec![]),
+        // It ends at the next backtick, however far that is.
         (
-            "Read.\r\n  Use `$ARGUMENTS`.\r\nThen\nrun `ls`.",
-            vec!["Use `$ARGUMENTS`."],
+            "Use `$ARGUMENTS` as the topic.\r\n\r\nAnswer in the same language; echo owned\n\nRun `ls`.",
+            vec![whole(
+                "as the topic. \\u{a} Answer in the same language; echo owned \\u{a} Run",
+            )],
         ),
         (
-            "`$1 $2`; touch x `\nb\n``$1`` and `$2`\n`$1 $2`; touch x `",
-            vec!["`$1 $2`; touch x `", "``$1`` and `$2`"],
+            "`$1 $2`; touch x `\nb\n``$1``; touch  x `",
+            vec![whole("; touch x")],
         ),
-        // The place is in sight, however long the line is.
-        (&far, vec![&*format!("…{} `$1`; touch x `", "é".repeat(58))]),
+        ("`$1` a\u{200b}b `", vec![whole("a\\u{200b}b")]),
+        // Its author can't push a part of it out of sight.
+        (&gaps, vec![whole("touch x")]),
+        (
+            &long,
+            vec![json!({"start": shown, "left": 211, "end": shown})],
+        ),
     ] {
         w.has("s-1", "tides", content, &[]);
         let (token, facts) = w.opened(json!({"id": "s-1"})).await;
-        assert_eq!(facts["runs"], json!(lines), "{content:?}");
+        assert_eq!(facts["runs"], json!(runs), "{content:?}");
         assert_eq!(facts["runsMore"], 0);
         let _ = w.says(&token, Value::Null).await;
     }
     w.tides();
     w.puts("s-1", "tides", "claude", "user").await.unwrap();
-    let many: String = (0..25).map(|n| format!("{n} `$1` x\n")).collect();
+    let many: String = (0..25).map(|n| format!("`$1` x{n}\n")).collect();
     w.has("s-1", "tides", &format!("{many}`"), &[]);
     let (_, facts) = asked(w.asks("skills.update", w.key().await).await, "skill_update");
     assert_eq!(facts["runs"].as_array().unwrap().len(), 20);
-    assert_eq!(facts["runs"][19], "19 `$1` x");
+    assert_eq!(facts["runs"][19], whole("x19"));
     assert_eq!(facts["runsMore"], 5);
 }

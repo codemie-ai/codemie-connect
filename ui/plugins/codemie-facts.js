@@ -20,7 +20,7 @@ const lines = list(anything);
 const SKILL = {
   plugin: text, kind: word('skill', 'assistant'), title: text, by: maybe(text), about: maybe(text), server: text, name: text,
   kits: list(text), mcp: list(text), asks: maybe(flag), left: list(all({ path: text })), leftMore: many, reads: list(text), readsMore: many,
-  runs: list(text), runsMore: many,
+  runs: list(all({ start: text, left: many, end: text })), runsMore: many,
 };
 
 const FACTS = {

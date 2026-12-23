@@ -42,19 +42,24 @@ test('a_skill_says_who_wrote_it_where_it_comes_from_and_every_file', async () =>
   bare.close();
 });
 
-test('lines_where_typed_words_could_run_are_named_before_the_yes', () => {
+test('what_typed_words_could_run_is_shown_before_the_yes', () => {
+  const runs = [{ start: 'as the topic. \\u{a} echo owned', left: 0, end: '' }, { start: '<img onerror=x>', left: 1234, end: '; touch x' }];
   for (const kind of ['skill_install', 'skill_update']) {
-    const d = show(kind, facts(kind, { runs: ['Take `$1`; touch x `', '`$2` <img onerror=x> `ls`'] }), { peek: async ask => fine(ask) });
-    assert.match(d.text(), /\nIf you type a “!” after the skill’s name, Claude Code could run text from these lines as a command, without asking:\nTake `\$1`; touch x `\n`\$2` <img onerror=x> `ls`\n/, kind);
+    const d = show(kind, facts(kind, { runs }), { peek: async ask => fine(ask) });
+    const text = d.text();
+    assert.ok(text.includes('\nIf you type a “!” after the skill’s name, Claude Code could run this text as a command, without asking:\nas the topic. \\u{a} echo owned\n<img onerror=x>'), text);
+    assert.match(text, /<img onerror=x>\s*… 1,234 characters left out: open SKILL\.md to read it all …\s*; touch x\n/, kind);
+    // What is Connect's doesn't look like the author's.
+    assert.equal(d.all('.ws-cm-said').some(el => /left out/.test(el.textContent)), false);
     d.close();
   }
 });
 
 test('what_isnt_listed_is_counted', () => {
-  const d = install({ left: Array.from({ length: 50 }, (_, i) => ({ path: `.x${i}` })), leftMore: 7, reads: ['~/.ssh/id'], readsMore: 1200, runs: ['Use `$1`'], runsMore: 5 });
+  const d = install({ left: Array.from({ length: 50 }, (_, i) => ({ path: `.x${i}` })), leftMore: 7, reads: ['~/.ssh/id'], readsMore: 1200, runs: [{ start: '; ls', left: 0, end: '' }], runsMore: 5 });
   assert.match(d.text(), /\.x49\nAnd 7 more/);
   assert.match(d.text(), /~\/\.ssh\/id\nAnd 1,200 more/);
-  assert.match(d.text(), /Use `\$1`\nAnd 5 more/);
+  assert.match(d.text(), /; ls\nAnd 5 more/);
   d.close();
 });
 
