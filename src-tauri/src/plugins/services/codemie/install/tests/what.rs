@@ -515,6 +515,7 @@ async fn what_was_shown_is_what_is_written() {
             ],
             "kits": ["Git"], "mcp": ["docs"], "asks": null,
             "left": [], "leftMore": 0, "reads": [], "readsMore": 0,
+            "runs": [], "runsMore": 0,
         })
     );
     // Now its author changes it.

@@ -36,16 +36,25 @@ test('a_skill_says_who_wrote_it_where_it_comes_from_and_every_file', async () =>
   assert.match(text, /It expects these tools\. They aren’t installed with it[^\n]*\nJira\ntides \(MCP server\)/);
   assert.doesNotMatch(text, /assistant|codemie setup/, 'that is said for an assistant');
   d.close();
-  const bare = install({ by: null, about: null, kits: [], mcp: [], left: [], reads: [], files: [{ path: 'SKILL.md', size: 5, script: false }] });
+  const bare = install({ by: null, about: null, kits: [], mcp: [], left: [], reads: [], runs: [], files: [{ path: 'SKILL.md', size: 5, script: false }] });
   assert.match(bare.text(), /CodeMie doesn’t say who/);
-  assert.doesNotMatch(bare.text(), /null|Left out|may read these|expects|can run/i);
+  assert.doesNotMatch(bare.text(), /null|Left out|may read these|“!”|expects|can run/i);
   bare.close();
 });
 
+test('lines_where_typed_words_could_run_are_named_before_the_yes', () => {
+  for (const kind of ['skill_install', 'skill_update']) {
+    const d = show(kind, facts(kind, { runs: ['Take `$1`; touch x `', '`$2` <img onerror=x> `ls`'] }), { peek: async ask => fine(ask) });
+    assert.match(d.text(), /\nIf you type a “!” after the skill’s name, Claude Code could run text from these lines as a command, without asking:\nTake `\$1`; touch x `\n`\$2` <img onerror=x> `ls`\n/, kind);
+    d.close();
+  }
+});
+
 test('what_isnt_listed_is_counted', () => {
-  const d = install({ left: Array.from({ length: 50 }, (_, i) => ({ path: `.x${i}` })), leftMore: 7, reads: ['~/.ssh/id'], readsMore: 1200 });
+  const d = install({ left: Array.from({ length: 50 }, (_, i) => ({ path: `.x${i}` })), leftMore: 7, reads: ['~/.ssh/id'], readsMore: 1200, runs: ['Use `$1`'], runsMore: 5 });
   assert.match(d.text(), /\.x49\nAnd 7 more/);
   assert.match(d.text(), /~\/\.ssh\/id\nAnd 1,200 more/);
+  assert.match(d.text(), /Use `\$1`\nAnd 5 more/);
   d.close();
 });
 

@@ -349,7 +349,16 @@ impl Package {
 
     /// The files an agent may read when it loads `SKILL.md`.
     pub(super) fn reads(&self) -> Vec<String> {
-        loads::reads(&format!("{}\n{}", self.says, self.text))
+        loads::reads(&self.loaded())
+    }
+
+    /// The lines of `SKILL.md` where what the user types could become a command.
+    pub(super) fn could_run(&self) -> Vec<String> {
+        loads::could_run(&self.loaded())
+    }
+
+    fn loaded(&self) -> String {
+        format!("{}\n{}", self.says, self.text)
     }
 
     /// The name its folder can have.

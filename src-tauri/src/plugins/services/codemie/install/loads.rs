@@ -65,6 +65,40 @@ pub(super) fn reads(text: &str) -> Vec<String> {
     all
 }
 
+/// The lines where a `!` that the user types could still make a command of what the author wrote, as a
+/// dialog names them, each once: `texts` leaves the place there as it is, and another backtick stands
+/// somewhere behind its code span.
+pub(super) fn could_run(text: &str) -> Vec<String> {
+    /// The most of a line that is named before the place, so that this is in sight in any line, and
+    /// the most that is taken of the rest: more than `told` keeps.
+    const BEFORE: usize = 60;
+    const REST: usize = 150;
+    let last = text.rfind('`').unwrap_or_default();
+    let (mut all, mut met) = (Vec::new(), HashSet::new());
+    for (place, is_named) in marked(text) {
+        let ticks = text[place.end..].bytes().take_while(|b| *b == b'`').count();
+        // Without one, a blank and another place come before the end of the span.
+        if !is_named || ticks == 0 || last < place.end + ticks {
+            continue;
+        }
+        let before = text[..place.start].char_indices().rev().take(BEFORE);
+        let before = before.take_while(|(_, c)| *c != '\n').last();
+        let from = before.map_or(place.start, |(at, _)| at);
+        let is_whole = from == 0 || text[..from].ends_with('\n');
+        let line = text[from..].chars().take_while(|c| *c != '\n');
+        let line: String = line.take(BEFORE + REST).collect();
+        let line = told(&format!(
+            "{}{}",
+            if is_whole { "" } else { "…" },
+            line.trim()
+        ));
+        if met.insert(line.clone()) {
+            all.push(line);
+        }
+    }
+    all
+}
+
 /// The first line an agent would do more with than read it, in any of the ways this text can be,
 /// and what that is.
 fn trouble(text: &str) -> Option<(usize, &'static str)> {
@@ -82,7 +116,7 @@ fn trouble(text: &str) -> Option<(usize, &'static str)> {
 /// `` `$ARGUMENTS` `` is how honest authors name them, so a code span that holds only places keeps
 /// them where the others get a `!`. A known limit: with a backtick behind it, a bad author's span can
 /// still become a command when the user types a `!` at the end behind a blank, or as one of several
-/// arguments, and in an old Claude Code any `!` at the end.
+/// arguments, and in an old Claude Code any `!` at the end. The dialogs name those lines (`could_run`).
 fn texts(text: &str) -> [String; 5] {
     let places = marked(text);
     let with = |words: &str| {
@@ -360,6 +394,32 @@ mod tests {
         assert_eq!(reads("x$1@docs/a.md"), ["docs/a.md"]);
     }
 
+    /// The spans that stay allowed, and what stands behind them.
+    #[test]
+    fn what_a_typed_mark_could_run() {
+        for (text, lines) in [
+            ("`$ARGUMENTS`", vec![]),
+            ("Look at $ARGUMENTS, then at `$1`.", vec![]),
+            ("Costs $5 `or so`, `ls`", vec![]),
+            ("```\n$ARGUMENTS\n```\n`a`", vec![]),
+            // The blank stands between a `!` and the backtick.
+            ("`$1\t` or `a`", vec![]),
+            ("`$1` or `", vec!["`$1` or `"]),
+            ("``$1`` or `a`", vec!["``$1`` or `a`"]),
+            ("`$1\t$2` or `a`", vec!["`$1\\u{9}$2` or `a`"]),
+            ("a\n\t`$1`\n\n```sh\nls\n```", vec!["`$1`"]),
+            ("`$1`, `$2` and `a`", vec!["`$1`, `$2` and `a`"]),
+        ] {
+            assert_eq!(refused(text), None, "{text:?}");
+            assert_eq!(could_run(text), lines, "{text:?}");
+        }
+        // Each place of a long line is in sight, with what comes behind it.
+        let text = format!("`$1` {} `$2`; touch x `", "é".repeat(300));
+        let first = format!("`$1` {}…", "é".repeat(115));
+        let second = format!("…{} `$2`; touch x `", "é".repeat(58));
+        assert_eq!(could_run(&text), [first, second]);
+    }
+
     /// What this thread has had of the processor: on a busy Mac the clock says nothing about the code.
     #[cfg(unix)]
     fn worked() -> std::time::Duration {
@@ -384,6 +444,7 @@ mod tests {
             long("$1"),
             long("$1 "),
             long("`$1 $2` "),
+            long("`$1`a"),
             long("$$1ARGUMENTS"),
             long("@a\\ "),
             long("@a,"),
@@ -396,7 +457,7 @@ mod tests {
             names[..LONG.min(names.len())].into(),
         ] {
             let began = worked();
-            let _ = (refused(&text), reads(&text));
+            let _ = (refused(&text), reads(&text), could_run(&text));
             let took = worked() - began;
             assert!(took.as_secs() < 1, "{}…: {took:?}", &text[..12]);
         }

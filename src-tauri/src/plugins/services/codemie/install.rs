@@ -277,16 +277,20 @@ async fn install(s: &Arc<Services>, who: &Caller, which: Which) -> Result<Reply,
 
 /// What a dialog says of a skill somebody else wrote.
 fn facts_of(who: &Caller, package: &Package, origin: &str) -> Value {
-    /// So many files that are left out, and so many that an agent may read, are named.
+    /// So many files that are left out, files that an agent may read, and lines that could become a
+    /// command are named.
     const LEFT: usize = 50;
     const READS: usize = 20;
-    let (left, reads) = (&package.left, package.reads());
+    const RUNS: usize = 20;
+    let (left, reads, runs) = (&package.left, package.reads(), package.could_run());
     let named = left.iter().take(LEFT).map(|path| json!({ "path": path }));
     json!({
         "left": named.collect::<Vec<_>>(),
         "leftMore": left.len().saturating_sub(LEFT),
         "reads": reads.iter().take(READS).collect::<Vec<_>>(),
         "readsMore": reads.len().saturating_sub(READS),
+        "runs": runs.iter().take(RUNS).collect::<Vec<_>>(),
+        "runsMore": runs.len().saturating_sub(RUNS),
         "plugin": who.p.name,
         "kind": package.kind,
         "title": package.title,
