@@ -91,17 +91,17 @@ pub(super) fn in_the_way() -> Fail {
 
 impl Spot {
     /// The places for a skill `name`; `base` is the project's folder, or the user's home. Two that
-    /// the user made one with a link count once.
+    /// somebody made one with a link count once, and by the way that has no link.
     pub(super) fn all(agent: Agent, scope: Scope, base: &Path, name: &str) -> Vec<Spot> {
         let ways: &[[&'static str; 2]] = match (agent, scope) {
             (Agent::Both, Scope::User) => &[CLAUDE, COPILOT],
-            // Copilot reads this one of a project too.
-            (Agent::Claude | Agent::Both, _) => &[CLAUDE],
+            // Some Copilot apps read the first one of a project too, but not all.
+            (Agent::Both, Scope::Project) => &[CLAUDE, GITHUB],
+            (Agent::Claude, _) => &[CLAUDE],
             (Agent::Copilot, Scope::User) => &[COPILOT],
             (Agent::Copilot, Scope::Project) => &[GITHUB],
         };
         let mut spots: Vec<Spot> = Vec::new();
-        let mut met = HashSet::new();
         for way in ways {
             let spot = Spot {
                 base: base.into(),
@@ -109,8 +109,10 @@ impl Spot {
                 name: name.into(),
                 strict: scope == Scope::Project,
             };
-            if met.insert(spot.real()) {
-                spots.push(spot);
+            match spots.iter_mut().find(|same| same.real() == spot.real()) {
+                None => spots.push(spot),
+                Some(same) if same.found() == Found::Other => *same = spot,
+                Some(_) => {}
             }
         }
         spots
@@ -126,8 +128,13 @@ impl Spot {
 
     /// The same with the links to its holder followed, to tell whether two are one.
     pub(super) fn real(&self) -> PathBuf {
-        let holder = fs::canonicalize(self.holder()).unwrap_or_else(|_| self.holder());
-        holder.join(&self.name)
+        let mut at = fs::canonicalize(&self.base).unwrap_or_else(|_| self.base.clone());
+        for part in self.way {
+            at.push(part);
+            // One that isn't there yet leads nowhere else.
+            at = fs::canonicalize(&at).unwrap_or(at);
+        }
+        at.join(&self.name)
     }
 
     /// The folder as a dialog names it.

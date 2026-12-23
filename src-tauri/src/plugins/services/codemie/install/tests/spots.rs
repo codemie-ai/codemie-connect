@@ -28,7 +28,11 @@ async fn where_a_skill_goes() {
         ),
         ("claude", "project", vec!["harbor/.claude/skills"]),
         ("copilot", "project", vec!["harbor/.github/skills"]),
-        ("both", "project", vec!["harbor/.claude/skills"]),
+        (
+            "both",
+            "project",
+            vec!["harbor/.claude/skills", "harbor/.github/skills"],
+        ),
     ];
     for (agent, scope, holders) in table {
         let w = world().await;
@@ -80,6 +84,35 @@ async fn where_a_skill_goes() {
         let holder = w.env.dir.path().join(holders[0]);
         assert_eq!(std::fs::read_dir(holder).unwrap().count(), 1);
     }
+}
+
+/// Whoever made one of the two folders a link to the other has one place, not two. Connect goes the
+/// way without the link.
+#[tokio::test]
+async fn one_copy_where_one_folder_of_a_project_leads_to_the_other() {
+    for (real, way) in [
+        (".claude/skills", ".github/skills"),
+        (".github/skills", ".claude/skills"),
+        (".claude", ".github"),
+        (".github", ".claude"),
+    ] {
+        let w = world().await;
+        w.tides();
+        std::fs::create_dir_all(w.project.join(real)).unwrap();
+        link(&w.project.join(real), &w.project.join(way));
+        w.puts("s-1", "tides", "both", "project").await.unwrap();
+        let top = &real[..7];
+        assert_eq!(tree(&w.project.join(top)).len(), 3);
+        assert_eq!(tree(&w.project.join(top).join("skills/tides")).len(), 3);
+        assert_eq!(w.state().await, "ok", "{way}");
+    }
+    // The same for all projects, before anything stands in either.
+    let w = world().await;
+    w.tides();
+    std::fs::create_dir_all(w.home.join(".claude")).unwrap();
+    link(&w.home.join(".claude"), &w.home.join(".copilot"));
+    w.puts("s-1", "tides", "both", "user").await.unwrap();
+    assert_eq!(tree(&w.claude("tides")).len(), 3);
 }
 
 #[tokio::test]

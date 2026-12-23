@@ -19,7 +19,7 @@ use place::{holds, take_out, Agent, Found, Fresh, Scope, Spot, Swap};
 use record::{Record, Shelf};
 use serde::Serialize;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
