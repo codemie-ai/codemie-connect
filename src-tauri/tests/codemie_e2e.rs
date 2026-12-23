@@ -19,7 +19,7 @@
 //! | `/plugin_call` | `{id, command, args, files}` | the same |
 //! | `/file` | `{path}` | a file under `connect-plugin://`, with the headers Connect sends |
 //! | `/pick` | `{files?, save?}` | nothing: what the user picks next, or the folder they save to |
-//! | `/seen` | | `{opened, log}`: what the browser and the file manager were to open, and the log |
+//! | `/seen` | | `{opened, log, memory}`: what the browser and the file manager were to open, the log, and the bytes this program takes (`{now, most}`, on a Mac) |
 use app_lib::plugins::commands::dispatch;
 use app_lib::plugins::git::CliGit;
 use app_lib::plugins::host::Limits;
@@ -90,6 +90,27 @@ fn failure(code: &str, message: &str) -> Value {
     json!({"code": code, "message": message})
 }
 
+/// What this program itself takes, as Activity Monitor counts it.
+#[cfg(target_os = "macos")]
+fn memory() -> Value {
+    // SAFETY: plain numbers, and the kernel fills in as much as its version 4 has.
+    let (told, info) = unsafe {
+        let mut info: libc::rusage_info_v4 = std::mem::zeroed();
+        let to = (&raw mut info).cast();
+        let told = libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, to);
+        (told, info)
+    };
+    match told {
+        0 => json!({"now": info.ri_phys_footprint, "most": info.ri_lifetime_max_phys_footprint}),
+        _ => Value::Null,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn memory() -> Value {
+    Value::Null
+}
+
 /// The bundled shim, from the checkout this test was built in.
 fn shim_file(rel: &str) -> Option<Vec<u8>> {
     let rel = Path::new(rel);
@@ -126,7 +147,8 @@ impl Harness {
                 Ok(Value::Null)
             }
             "/seen" => {
-                Ok(json!({"opened": self.opened.all(), "log": *self.lines.0.lock().unwrap()}))
+                let log = self.lines.0.lock().unwrap().clone();
+                Ok(json!({"opened": self.opened.all(), "log": log, "memory": memory()}))
             }
             _ => Err(failure("not_found", "There is no such request.")),
         };

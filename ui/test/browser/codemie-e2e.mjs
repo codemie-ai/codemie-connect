@@ -52,12 +52,13 @@ async function startHarness() {
   const own = ['--ignored', '--nocapture'];
   const [program, args] = BUILT ? [BUILT, own]
     : ['cargo', ['test', '--manifest-path', join(ROOT, 'src-tauri/Cargo.toml'), '--test', 'codemie_e2e', '--', ...own]];
-  const child = spawn(program, args, { stdio: ['pipe', 'pipe', 'inherit'] });
+  const child = spawn(program, args, { stdio: ['pipe', 'pipe', 'inherit'], detached: true });
   const gone = new Promise(done => { child.once('close', done); child.once('error', done); });
-  // It ends when its input does, so it goes when this run does, however that ends.
+  // It ends when its input does, so it goes when this run does, however that ends. If it doesn't, its
+  // whole group is ended: cargo starts the test as a program of its own.
   const close = async () => {
     child.stdin.end();
-    const late = setTimeout(() => child.kill('SIGKILL'), 10_000);
+    const late = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }, 10_000);
     await gone;
     clearTimeout(late);
   };
@@ -158,6 +159,8 @@ const plainAnswers = snapshot => ({
 
 // ---------------------------------------------------------------- the run
 
+/** Between two pieces of an answer, ms. */
+const PACE = 8;
 const started = [];
 /** Whatever this run started ends here, also after a failure. */
 async function endAll() {
@@ -176,6 +179,7 @@ let framed = 0;
 const secrets = new Set();
 const results = [];
 const times = [];
+let memory = null;
 let fake;
 let native;
 let ui;
@@ -197,16 +201,23 @@ async function scene(name, run, { always = false } = {}) {
     if (always) throw error;
   }
 }
-/** A time that was measured, and the most it may be. */
-function time(what, ms, most) {
-  times.push(`  ${ms.toFixed(0).padStart(5)} ms  ${what} (at most ${most})`);
-  assert(ms <= most, `${what} took ${ms.toFixed(0)} ms, more than ${most}`);
+/** A time that was measured, and the most it may be if somebody said so. */
+function time(what, ms, most = null) {
+  times.push(`  ${ms.toFixed(0).padStart(5)} ms  ${what} (${most ? `at most ${most}` : 'not judged'})`);
+  assert(most === null || ms <= most, `${what} took ${ms.toFixed(0)} ms, more than ${most}`);
 }
 
 const FRAME = 'iframe[data-plugin-frame="codemie"]';
 /** In the plugin's page. */
 const cm = selector => page.frameLocator(FRAME).locator(selector);
 const inFrame = (run, arg) => page.frames().find(f => f.url().includes(`${FRAMES}codemie/`)).evaluate(run, arg);
+/** How long it takes from a click on this until so many messages are drawn. */
+const drawn = (press, count) => inFrame(([press, count]) => new Promise(done => {
+  const began = performance.now();
+  const look = () => { if (document.querySelectorAll('.cmx .turns article').length === count) done(performance.now() - began); else requestAnimationFrame(look); };
+  document.querySelector(`.cmx ${press}`).click();
+  look();
+}), [press, count]);
 /** In Connect's own dialog. */
 const dialog = selector => page.locator(`.ws-modal[open] ${selector}`);
 /** Its button: takes no click for a moment after the dialog came or changed. */
@@ -242,6 +253,15 @@ async function openWindow({ theme, hash }) {
 }
 /** Goes to a page of the plugin by its address, as a click on a link in Connect does. */
 const goTo = route => page.evaluate(hash => { location.hash = hash; }, `#/p/codemie/${route}`);
+
+/** The plugin's frame has its place. On a page of Settings that just opened it is one pixel high for a
+ *  moment, and a press in it lands beside it. */
+const still = () => until(async () => {
+  const place = async () => JSON.stringify(await page.locator(FRAME).boundingBox());
+  const before = await place();
+  await sleep(150);
+  return before === await place();
+}, 'the frame stands still');
 
 /** Signs in through Connect's dialogs and the browser it opens. */
 async function signIn(person, name) {
@@ -293,7 +313,7 @@ async function answered(words) {
 const under = () => cm(`${last} >> .msg-in`).innerText();
 
 try {
-  fake = await startFake({ pace: 8 });
+  fake = await startFake({ pace: PACE });
   started.push(fake);
   native = await startHarness();
   started.push(native);
@@ -307,6 +327,7 @@ try {
     await cm('.gate').waitFor();
     await signIn('u-mira', 'Mira Holt');
     await cm('.rail-chat[data-id=c-rounds]').waitFor();
+    memory = [(await native.seen()).memory?.now];
   }, { always: true });
 
   await scene('the first page is there at once', async () => {
@@ -318,13 +339,16 @@ try {
     await until(() => page.frames().some(f => f.url().includes(`${FRAMES}codemie/`)), 'the frame');
     await until(() => inFrame(() => document.getElementById('cx-root') !== null).catch(() => false), 'the frame starts');
     await sleep(500);
+    const asked = fake.log.length;
     const began = Date.now();
     await goTo('chat');
     await inFrame(() => new Promise(done => {
       const look = () => { if (document.querySelectorAll('.cmx .rail-chat[data-act=chat]').length > 20) done(); else requestAnimationFrame(look); };
       look();
     }));
-    time('first page: from a click to the list of chats', Date.now() - began, 300);
+    const ms = Date.now() - began;
+    assert(fake.log.slice(asked).some(r => JSON.stringify(r).includes('/v1/conversations')), 'the list of chats was kept from before');
+    time('first page: from a click to the list of chats', ms, 300);
     await page.screenshot({ path: join(OUT, 'chat-light.png') });
   });
 
@@ -340,7 +364,27 @@ try {
     await cm('.turns article.user .files').getByText('berths.csv').waitFor();
     const { body } = fake.state.said.at(-1);
     same(body.file_names?.length, 1, 'files of the message');
-    assert([...fake.state.files].some(([name, bytes]) => name === 'u-mira/berths.csv' && String(bytes).includes('Corvina')), 'the file isn’t in CodeMie');
+    // CodeMie keeps one file per person and name, so Connect puts an id in front.
+    const there = [...fake.state.files].find(([name]) => /^u-mira\/[0-9a-f-]{36}_berths\.csv$/.test(name));
+    assert(there && String(there[1]).includes('Corvina'), 'the file isn’t in CodeMie');
+  });
+
+  await scene('a picture an assistant made is looked at and saved', async () => {
+    await newChat();
+    await send('make a file');
+    await answered('Here are the tides of December');
+    await cm(`${last} >> .answer [data-act=file]`).first().click();
+    const picture = cm('.plug-sheet img.picture');
+    await picture.waitFor();
+    await until(() => picture.evaluate(img => img.complete && img.naturalWidth > 0), 'the picture is drawn');
+    const folder = join(native.home, 'saved');
+    await mkdir(folder);
+    await native.ask('/pick', { save: folder });
+    await cm('.plug-sheet [data-act=save-file]').click();
+    const [name] = await until(async () => { const all = await readdir(folder); return all.some(n => n.endsWith('.png')) && all; }, 'the file is saved');
+    const bytes = await readFile(join(folder, name));
+    assert([...fake.state.files.values()].some(kept => bytes.equals(Buffer.from(kept))), 'the saved file isn’t the one of CodeMie');
+    await cm('.plug-sheet [data-act=close-sheet]').first().click();
   });
 
   await scene('one of two calls is allowed, in a chat that asks', async () => {
@@ -394,6 +438,8 @@ try {
   await scene('only the answer changes while it arrives', async () => {
     await openChat('c-briefing');
     await cm(`${last}`).waitFor();
+    // Connect gathers what comes within 40 ms.
+    fake.control.pace(60);
     await send('look it up');
     await cm('.turns article[aria-busy=true] .answer, .turns article[aria-busy=true] .did').first().waitFor();
     const seen = await inFrame(() => new Promise(done => {
@@ -413,10 +459,12 @@ try {
     assert(seen.count > 5, `only ${seen.count} changes were seen`);
     same(seen.others, [], 'changes outside the answer');
     await answered('High water is at 06:12');
+    fake.control.pace(PACE);
   });
 
   await scene('older turns come in without a jump', async () => {
-    await openChat('c-rounds');
+    await openChat('c-lens');
+    time('a chat of 60 turns, opened for the first time: to its newest 30', await drawn('.rail-chat[data-id=c-rounds]', 60), 300);
     await cm('[data-act=earlier]').waitFor();
     const shown = await cm('.turns article.user').count();
     assert(shown < 60, 'all 60 turns are there at once');
@@ -441,13 +489,7 @@ try {
     await until(async () => await cm('.turns article').count() === 120, 'all 60 turns');
     await openChat('c-lens');
     await until(async () => await cm('.turns article').count() === 2, 'the other chat');
-    const ms = await inFrame(() => new Promise(done => {
-      const began = performance.now();
-      const look = () => { if (document.querySelectorAll('.cmx .turns article').length === 120) done(performance.now() - began); else requestAnimationFrame(look); };
-      document.querySelector('.cmx .rail-chat[data-id=c-rounds]').click();
-      look();
-    }));
-    time('60 turns: from a click to their drawing', ms, 100);
+    time('60 turns the page has: from a click to their drawing', await drawn('.rail-chat[data-id=c-rounds]', 120), 100);
   });
 
   await scene('an answer of 50 KB arrives smoothly', async () => {
@@ -476,7 +518,7 @@ try {
     assert(frames > 20, `only ${frames} frames were drawn`);
     assert((await cm(`${last} >> .answer`).innerText()).length > 30_000, 'the answer is short');
     // The browser tells of tasks from 50 ms on only. The time between two frames also has what other programs took.
-    times.push(`  ${gap.toFixed(0).padStart(5)} ms  a 50 KB answer: the longest time between two of its ${frames} frames (not judged)`);
+    time(`a 50 KB answer: the longest time between two of its ${frames} frames`, gap);
     time('a 50 KB answer: the longest task, 0 when none took 50 ms', most, 50);
   });
 
@@ -528,9 +570,10 @@ try {
     // The first press may only bring the folders into sight.
     for (let i = 0; i < 3 && await page.locator('.ws-modal[open]').count(); i++) { await yes(); await sleep(300); }
     await closed();
+    // Connect writes after its dialog closed.
+    const holds = (path, words) => until(async () => (await read(path).catch(() => '')).includes(words), `“${words}” in ${path}`);
+    await holds('SKILL.md', 'Tide Report');
     same((await readdir(folder)).sort(), ['SKILL.md', 'examples', 'pictures', 'templates'], 'files of the skill');
-    assert((await read('SKILL.md')).includes('Tide Report'), 'the skill has no text');
-
     /** The list of this Mac's skills, compared with CodeMie anew. */
     const onThisMac = async state => {
       await goTo('chat');
@@ -551,8 +594,10 @@ try {
     await page.screenshot({ path: join(OUT, 'update-light.png') });
     await yes();
     await closed();
-    assert((await read('SKILL.md')).includes('spring tide'), 'the update isn’t there');
-    assert((await read('templates/report.md.yours')).includes('My own line.'), 'my file wasn’t kept');
+    await holds('SKILL.md', 'spring tide');
+    await holds('templates/report.md.yours', 'My own line.');
+    assert(!(await read('templates/report.md')).includes('My own line.'), 'the file isn’t CodeMie’s again');
+    await cm('.rows').getByText('Up to date').waitFor();
 
     await cm('[data-act=installed-menu]').click();
     await cm('[data-act=skill-remove]').click();
@@ -584,6 +629,8 @@ try {
   /** Another person signs in, in Connect's dark or light window. */
   async function another(person, name, theme) {
     await page.evaluate(() => { location.hash = '#/settings/plugins/codemie/main'; });
+    await cm('[data-act=sign-out]').waitFor();
+    await still();
     await cm('[data-act=sign-out]').click();
     await isTitled('Sign out of CodeMie?');
     await yes();
@@ -630,20 +677,26 @@ try {
 
   await scene('nothing of the sign-in reaches the window or the log', async () => {
     const { log } = await native.seen();
+    await writeFile(join(OUT, 'log.txt'), log.join('\n'));
     assert(received.some(text => text.includes('Winter rounds')) && secrets.size >= 3 && log.length > 0, 'there is nothing to look through');
     const kept = await page.evaluate(() => JSON.stringify([{ ...localStorage }, document.cookie]));
     const all = { 'the window': [...received, kept].join('\n'), 'the log': log.join('\n') };
     for (const [where, text] of Object.entries(all)) {
       const found = [...secrets].filter(s => text.includes(s) || text.includes(encodeURIComponent(s))).length;
       same(found, 0, `secrets in ${where}`);
-      const said = ['/v1/files/', 'sandbox:', '_oauth2_proxy', 'token=', native.token].filter(s => text.includes(s));
+      const said = [`${fake.url}/v1/`, '_oauth2_proxy', 'token=', native.token].filter(s => text.includes(s));
       same(said, [], `addresses in ${where}`);
     }
+    // An answer names its files (`sandbox:/v1/files/…`), and the page needs that. The log doesn't.
+    same(log.filter(line => /v1\/files|sandbox:/.test(line)), [], 'files in the log');
   });
   await scene('nobody complained, and the frame asked for its own files only', async () => {
     assert(framed > 10, `only ${framed} requests of the frame were seen`);
     same(complaints, [], 'complaints');
   });
+  const { memory: used } = await native.seen();
+  // Only a Mac tells it.
+  memory = used && [...memory, used.now, used.most];
 } catch (error) {
   results.push(false);
   console.error(error, complaints);
@@ -651,6 +704,7 @@ try {
 } finally {
   await endAll();
 }
+if (memory) times.push(`  ${memory.map(n => `${(n / 2 ** 20).toFixed(0)} MB`).join(', ')}  the native half: after the sign-in, after all scenes, at most`);
 if (times.length) console.log(`\n${times.join('\n')}`);
 const failed = results.filter(ok => !ok).length;
 console.log(`\n${results.length - failed} of ${results.length} scenes are fine`);
