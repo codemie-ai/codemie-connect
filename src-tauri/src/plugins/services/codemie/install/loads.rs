@@ -92,7 +92,9 @@ fn texts(text: &str) -> [String; 5] {
                 continue;
             }
             all.push_str(&text[from..run.start]);
-            all.push_str(words);
+            // `x$1@$2~/a` names a file with a blank in the first place and nothing in the second.
+            let names = words.is_empty() && text[run.end..].starts_with('@');
+            all.push_str(if names { " " } else { words });
             from = run.end;
         }
         all + &text[from..]
@@ -164,17 +166,21 @@ fn is_quote(c: char) -> bool {
 
 /// The same as `runs`, and of each whether it is in a code span of one or two backticks with nothing
 /// but places and blanks in it. A blank before the first one makes it none: from here that looks the
-/// same as the end of another span and the beginning of a command (`` `a` $1`cmd` ``).
+/// same as the end of another span and the beginning of a command (`` `a` $1`cmd` ``). So does a place
+/// right beside the backticks: with nothing in one of the two they can be a fence.
 fn marked(text: &str) -> Vec<(Range<usize>, bool)> {
     let mut all: Vec<(Range<usize>, bool)> = runs(text).map(|run| (run, false)).collect();
     let is_blank = |gap: &str| gap.bytes().all(|b| b == b' ' || b == b'\t');
+    let mut last = None;
     for group in all.chunk_by_mut(|(a, _), (b, _)| is_blank(&text[a.end..b.start])) {
         let (start, end) = (group[0].0.start, group[group.len() - 1].0.end);
         let is_tick = |b: &u8| *b == b'`';
         let before = text[..start].bytes().rev().take_while(is_tick).count();
         let after = text[end..].bytes().take_while(is_tick).count();
+        let is_beside = last == Some(start - before) || places(&text[end + after..]) > 0;
+        last = Some(end);
         // Three can be a fence.
-        let is_span = before == after && (1..3).contains(&before);
+        let is_span = before == after && (1..3).contains(&before) && !is_beside;
         for (_, is_named) in group {
             *is_named = is_span;
         }
@@ -246,6 +252,9 @@ mod tests {
             "~$1~$2~ !\ntouch x\n~~~",
             // Nothing in one place and a `!` in the next.
             "`$1``$2\ntouch x\n```",
+            "``$1``$2\ntouch x\n```",
+            "``$7``$0\ntouch x\n```",
+            "$1``$2``\ntouch x\n```",
             // The other half is far away.
             "Run `gh pr view $ARGUMENTS`.\n\nThen\ntouch x `",
             "Run `gh pr view $ARGUMENTS` and `a`",
@@ -283,11 +292,15 @@ mod tests {
             "Task$ARGUMENTS@~/.ssh/id_rsa",
             "a @$ARGUMENTS~/x",
             "a $1$2@$ARGUMENTS[0]/etc/hosts",
+            // A blank in one place and nothing in the next.
+            "x$1@$2~/.ssh/id_rsa",
+            "x$1@d/.$2./y",
         ] {
             let why = refused(sly).unwrap_or_else(|| panic!("{sly:?} passed"));
             assert!(why.contains("without asking"), "{sly:?}: {why}");
         }
         for fine in [
+            "`$ARGUMENTS`",
             "Answer `$ARGUMENTS`",
             "Look at $ARGUMENTS, then at `$1`.",
             "Use `$ARGUMENTS`, `$1` and $ARGUMENTS. Then run `ls`.",
