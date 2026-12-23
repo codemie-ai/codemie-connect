@@ -1,0 +1,657 @@
+// The CodeMie plugin end to end: Connect's real window code, frame shim, native service and plugin
+// host with the plugin's real files, against a CodeMie server that isn't one.
+//
+//   CONNECT_CODEMIE_PLUGINS_DIR=<checkout with marketplace.json> \
+//   PLAYWRIGHT_CORE=/path/to/node_modules/playwright-core node ui/test/browser/codemie-e2e.mjs
+//
+// The native half is `src-tauri/tests/codemie_e2e.rs`, built and started here with `cargo test`;
+// CODEMIE_E2E_HARNESS=<program> starts one that is built already. CODEMIE_E2E_ONLY=<words> runs the
+// scenes whose name has them (and the sign-in). Of Connect only its Tauri window is a stand-in: what
+// the window asks of plugins goes to the native half, all else gets a small answer of its own.
+//
+// Everything is on this computer and invented. Pictures go to output/playwright/codemie-e2e/
+// (git-ignored). Exit code 1 on any failure.
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { appendFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { extname, join, normalize } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { aiStatus, aiUsage, buildSnapshot, dataLocation } from '../fixtures/workspace-fixture.mjs';
+import { startFake } from './codemie-fake-server.mjs';
+import { TALK, WEB_TALK } from './codemie-fake/texts.mjs';
+
+const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+const UI = join(ROOT, 'ui');
+const OUT = join(ROOT, 'output/playwright/codemie-e2e');
+const { CONNECT_CODEMIE_PLUGINS_DIR: PLUGINS, PLAYWRIGHT_CORE: CORE, CODEMIE_E2E_HARNESS: BUILT, CODEMIE_E2E_ONLY: ONLY } = process.env;
+if (!PLUGINS?.trim()) {
+  console.log('skipped: set CONNECT_CODEMIE_PLUGINS_DIR to a codemie-connect-plugins checkout');
+  process.exit(0);
+}
+const playwright = await import(CORE ? pathToFileURL(join(CORE, 'index.js')).href : 'playwright-core');
+const chromium = playwright.chromium || playwright.default.chromium;
+
+const assert = (is, message) => { if (!is) throw new Error(message); };
+const same = (got, want, what) => assert(JSON.stringify(got) === JSON.stringify(want), `${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+/** Waits until `is()` gives something, and gives that. */
+async function until(is, what, ms = 8000) {
+  for (const end = Date.now() + ms; ; await sleep(25)) {
+    const got = await is();
+    if (got) return got;
+    if (Date.now() > end) throw new Error(`${what}: not within ${ms} ms`);
+  }
+}
+
+// ---------------------------------------------------------------- the native half
+
+/** Starts it, and gives `{ask(path, body), file(path), home, close}`. */
+async function startHarness() {
+  const own = ['--ignored', '--nocapture'];
+  const [program, args] = BUILT ? [BUILT, own]
+    : ['cargo', ['test', '--manifest-path', join(ROOT, 'src-tauri/Cargo.toml'), '--test', 'codemie_e2e', '--', ...own]];
+  const child = spawn(program, args, { stdio: ['pipe', 'pipe', 'inherit'] });
+  const gone = new Promise(done => { child.once('close', done); child.once('error', done); });
+  // It ends when its input does, so it goes when this run does, however that ends.
+  const close = async () => {
+    child.stdin.end();
+    const late = setTimeout(() => child.kill('SIGKILL'), 10_000);
+    await gone;
+    clearTimeout(late);
+  };
+  let first = null;
+  createInterface({ input: child.stdout }).on('line', line => {
+    const said = /codemie-e2e (\{.*\})/.exec(line)?.[1];
+    if (said) first = JSON.parse(said); else if (line.trim()) console.log(`  native: ${line}`);
+  });
+  const late = sleep(BUILT ? 60_000 : 20 * 60_000).then(() => 'late');
+  const ready = until(() => first, 'the native half', 20 * 60_000);
+  const how = await Promise.race([ready.then(() => 'ready'), gone.then(() => 'gone'), late]);
+  if (how !== 'ready') { await close(); throw new Error(`the native half didn't start (${how})`); }
+  const { port, token, home } = first;
+  const post = (path, body = {}) => fetch(`http://127.0.0.1:${port}${path}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify(body),
+  });
+  /** As Tauri's `invoke`: a failure comes as `{code, message}`. */
+  const ask = async (path, body) => {
+    const answer = await post(path, body);
+    const value = await answer.json();
+    return answer.ok ? { value } : { error: value };
+  };
+  return { token, home, ask, close, file: path => post('/file', { path }), seen: async () => (await ask('/seen')).value };
+}
+
+// ---------------------------------------------------------------- the window's files
+
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ttf': 'font/ttf', '.json': 'application/json' };
+const FRAMES = '/plugin-frames/';
+
+/** Serves `ui/` and, under `/plugin-frames/`, what the native half serves as `connect-plugin://`. */
+async function startUi(native) {
+  const server = createServer(async (req, res) => {
+    const { origin, pathname, search } = new URL(req.url, base);
+    try {
+      if (pathname.startsWith(FRAMES)) {
+        const got = await native.file(pathname.slice(FRAMES.length) + search);
+        const headers = Object.fromEntries(['content-type', 'x-content-type-options', 'access-control-allow-origin', 'cache-control'].map(k => [k, got.headers.get(k)]).filter(([, v]) => v));
+        // Chrome doesn't know the scheme, so the plugin's origin is this server's.
+        const csp = got.headers.get('content-security-policy').replace(/connect-plugin:\/\/[a-z0-9-]+/g, origin);
+        res.writeHead(got.status, { ...headers, 'content-security-policy': csp });
+        res.end(Buffer.from(await got.arrayBuffer()));
+        return;
+      }
+      const path = normalize(decodeURIComponent(pathname)).replace(/^\/+/, '') || 'index.html';
+      const body = await readFile(join(UI, path));
+      res.writeHead(200, { 'content-type': TYPES[extname(path)] || 'application/octet-stream' });
+      res.end(body);
+    } catch {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  let base = 'http://127.0.0.1';
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  base = `http://127.0.0.1:${server.address().port}`;
+  return { base, close: () => new Promise(done => { server.close(done); server.closeAllConnections(); }) };
+}
+
+// ---------------------------------------------------------------- the window's Tauri
+
+/** Runs in the page. Plugin requests go to `__native`; the workspace is the fixture's, and stands still. */
+function installBridge({ snapshot, plain, frameBase }) {
+  if (window.top !== window) return;
+  const clone = v => JSON.parse(JSON.stringify(v ?? null));
+  const native = async (cmd, args) => {
+    const { value, error } = await window.__native(cmd, clone(args));
+    if (error) throw error;
+    return value;
+  };
+  const invoke = async (cmd, args = {}) => {
+    if (cmd === 'plugins_request' || cmd === 'plugin_call') return native(cmd, args);
+    if (cmd === 'smoke_mode') return { smoke: false, probe: false, dev: true, pluginFrameBase: frameBase };
+    if (cmd === 'workspace_request') {
+      const { op } = args.request;
+      if (op === 'snapshot') return clone({ snapshot, authPending: null, authError: null, scope: 'e2e' });
+      if (Object.hasOwn(plain.workspace, op)) return clone(plain.workspace[op]);
+    } else if (Object.hasOwn(plain.commands, cmd)) return clone(plain.commands[cmd]);
+    throw { code: 'unavailable', message: `Not in this run: ${cmd} ${args.request?.op ?? ''}` };
+  };
+  window.__TAURI__ = { core: { invoke }, event: { listen: async () => () => {} } };
+}
+
+/** What the rest of Connect asks for while it starts. */
+const plainAnswers = snapshot => ({
+  workspace: {
+    revision: { revision: snapshot.revision }, changes_since: { reset: true },
+    ai_status: aiStatus(), ai_usage: aiUsage(),
+  },
+  commands: {
+    get_app_version: '3.2.0', storage_status: { status: 'ready', custom: false }, data_location_get: dataLocation('default'), runtime_ready: true,
+    ensure_runtime: null, check_for_update: null, updates_status: null, codemie_org_defaults: null, codemie_app_states: [], workspace_installer_busy: null,
+    check_handshake_state: { global_found: false, global_version: null, bundled_takes_precedence: false },
+    read_codemie_profiles: { state: 'valid', active: 'work', account: 'mira@example.com', profiles: [{ name: 'work', provider: 'ai-run-sso', model: 'plain', codemieUrl: 'https://codemie.example.com', codemieProject: 'harbor' }] },
+    check_profile_status: { state: 'signed_in', detail: '', code: 0 }, run_capture: { code: 0, stdout: '', stderr: '' }, run_stream: 0,
+  },
+});
+
+// ---------------------------------------------------------------- the run
+
+const started = [];
+/** Whatever this run started ends here, also after a failure. */
+async function endAll() {
+  for (const one of started.splice(0).reverse()) await one.close().catch(error => console.error(error));
+}
+setTimeout(() => { console.error('The run took too long.'); process.exit(1); }, 30 * 60_000).unref();
+
+await mkdir(OUT, { recursive: true });
+/** All that the window was given by the native half, as text. */
+const received = [];
+/** What the browser complained about, and what a frame did that it may not. */
+const complaints = [];
+/** How many files the plugin's frame asked for. */
+let framed = 0;
+/** What the server gives nobody but Connect. */
+const secrets = new Set();
+const results = [];
+const times = [];
+let fake;
+let native;
+let ui;
+let browser;
+let page;
+
+/** A scene: each begins with no dialog open. */
+async function scene(name, run, { always = false } = {}) {
+  if (ONLY && !always && !name.includes(ONLY)) return;
+  try {
+    for (let i = 0; i < 3 && await page.locator('.ws-modal[open]').count(); i++) await page.keyboard.press('Escape');
+    await run();
+    results.push(true);
+    console.log(`✔ ${name}`);
+  } catch (error) {
+    results.push(false);
+    console.log(`✖ ${name} — ${String(error.message).split('\n').slice(0, 3).join(' ')}`);
+    await page.screenshot({ path: join(OUT, `FAIL-${name.replace(/[^a-z0-9]+/gi, '-')}.png`) }).catch(() => {});
+    if (always) throw error;
+  }
+}
+/** A time that was measured, and the most it may be. */
+function time(what, ms, most) {
+  times.push(`  ${ms.toFixed(0).padStart(5)} ms  ${what} (at most ${most})`);
+  assert(ms <= most, `${what} took ${ms.toFixed(0)} ms, more than ${most}`);
+}
+
+const FRAME = 'iframe[data-plugin-frame="codemie"]';
+/** In the plugin's page. */
+const cm = selector => page.frameLocator(FRAME).locator(selector);
+const inFrame = (run, arg) => page.frames().find(f => f.url().includes(`${FRAMES}codemie/`)).evaluate(run, arg);
+/** In Connect's own dialog. */
+const dialog = selector => page.locator(`.ws-modal[open] ${selector}`);
+/** Its button: takes no click for a moment after the dialog came or changed. */
+async function yes(button = '.ws-modal-footer button[type=submit]') {
+  await page.locator('.ws-modal[open]:not([data-still])').waitFor();
+  await dialog(button).click();
+}
+const isTitled = title => page.locator('.ws-modal[open]', { hasText: title }).waitFor();
+const closed = () => until(async () => !await page.locator('.ws-modal[open]').count(), 'the dialog closes');
+
+/** Opens Connect's window in a browser of its own, on one of its pages. */
+async function openWindow({ theme, hash }) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: theme, deviceScaleFactor: 1 });
+  page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  page.on('pageerror', e => complaints.push(`error: ${e.message}`));
+  page.on('console', m => { if (m.type() === 'error' && !/favicon/.test(`${m.text()} ${m.location().url}`)) complaints.push(`console: ${m.text()}`); });
+  page.on('request', r => {
+    if (r.frame() === page.mainFrame()) return;
+    framed++;
+    if (!r.url().startsWith(`${ui.base}${FRAMES}codemie/`)) complaints.push(`the frame asked for ${r.url()}`);
+  });
+  await page.exposeBinding('__native', async ({ frame }, cmd, args) => {
+    if (frame !== page.mainFrame()) { complaints.push('the frame has the native bridge'); return { error: { code: 'permission', message: 'No.' } }; }
+    const answer = await native.ask(`/${cmd}`, args);
+    received.push(JSON.stringify(answer));
+    return answer;
+  });
+  const snapshot = buildSnapshot(Date.now(), { theme });
+  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, plain: plainAnswers(snapshot), frameBase: ui.base + FRAMES })})`);
+  await page.goto(`${ui.base}/index.html${hash}`);
+  await page.locator('.ws-sidebar').waitFor();
+}
+/** Goes to a page of the plugin by its address, as a click on a link in Connect does. */
+const goTo = route => page.evaluate(hash => { location.hash = hash; }, `#/p/codemie/${route}`);
+
+/** Signs in through Connect's dialogs and the browser it opens. */
+async function signIn(person, name) {
+  const before = (await native.seen()).opened.length;
+  await cm('[data-act=sign-in]').first().click();
+  await isTitled('Sign in to CodeMie');
+  await dialog('[name=address]').fill(fake.url);
+  await yes();
+  await isTitled('Waiting for your browser');
+  const address = (await until(async () => (await native.seen()).opened.slice(before), 'the browser opens'))[0];
+  assert(address.startsWith(`${fake.url}/v1/auth/login/`), `the browser was sent to ${address}`);
+  const web = await page.context().newPage();
+  await web.goto(address);
+  await web.locator(`button[value=${person}]`).click();
+  await isTitled('Is this you?');
+  await web.close();
+  assert((await dialog('.ws-modal-body').innerText()).includes(name), 'the dialog doesn’t name who signed in');
+  await yes();
+  await closed();
+  for (const { cookie, bearer } of fake.state.sessions) for (const s of [...cookie.split(','), bearer.replace('Bearer ', '')]) secrets.add(s);
+}
+
+// ---------------------------------------------------------------- the chat page
+
+const box = '.composer textarea';
+const last = '.turns article.bot >> nth=-1';
+const bodies = () => fake.state.said.map(s => s.body);
+async function openChat(id) {
+  await goTo(`chat/${id}`);
+  await cm('.turns article.bot').first().waitFor();
+}
+/** A chat of this run's own, with an assistant. */
+async function newChat(assistant = 'tide-desk') {
+  await goTo(`chat/new/${assistant}`);
+  await cm('.welcome h2').waitFor();
+  await until(async () => await cm('.turns').count() === 0, 'the new chat is empty');
+}
+async function send(text) {
+  const had = fake.state.said.length;
+  await cm(box).fill(text);
+  await cm(box).press('Enter');
+  await until(() => fake.state.said.length > had, 'the message reaches CodeMie');
+}
+/** The newest answer is there, whole. */
+async function answered(words) {
+  await cm(`${last} >> .answer`).filter({ hasText: words }).waitFor({ timeout: 20_000 });
+  await until(async () => await cm('.turns article[aria-busy=true]').count() === 0, 'the answer ends', 20_000);
+}
+const under = () => cm(`${last} >> .msg-in`).innerText();
+
+try {
+  fake = await startFake({ pace: 8 });
+  started.push(fake);
+  native = await startHarness();
+  started.push(native);
+  ui = await startUi(native);
+  started.push(ui);
+  browser = await chromium.launch();
+  started.push(browser);
+  await openWindow({ theme: 'light', hash: '#/p/codemie/chat' });
+
+  await scene('sign in through Connect’s dialogs and the browser', async () => {
+    await cm('.gate').waitFor();
+    await signIn('u-mira', 'Mira Holt');
+    await cm('.rail-chat[data-id=c-rounds]').waitFor();
+  }, { always: true });
+
+  await scene('the first page is there at once', async () => {
+    await page.evaluate(() => { location.hash = '#/today'; });
+    await cm('.rail').waitFor({ state: 'hidden' });
+    // A page that was read before is only shown again: this is one that wasn't.
+    await page.reload();
+    await page.locator('.ws-sidebar').waitFor();
+    await until(() => page.frames().some(f => f.url().includes(`${FRAMES}codemie/`)), 'the frame');
+    await until(() => inFrame(() => document.getElementById('cx-root') !== null).catch(() => false), 'the frame starts');
+    await sleep(500);
+    const began = Date.now();
+    await goTo('chat');
+    await inFrame(() => new Promise(done => {
+      const look = () => { if (document.querySelectorAll('.cmx .rail-chat[data-act=chat]').length > 20) done(); else requestAnimationFrame(look); };
+      look();
+    }));
+    time('first page: from a click to the list of chats', Date.now() - began, 300);
+    await page.screenshot({ path: join(OUT, 'chat-light.png') });
+  });
+
+  await scene('a message with a file', async () => {
+    const file = join(native.home, 'berths.csv');
+    await writeFile(file, 'berth,ship\n1,Corvina\n');
+    await native.ask('/pick', { files: [file] });
+    await newChat();
+    await cm('[data-act=attach]').click();
+    await cm('.composer .files').getByText('berths.csv').waitFor();
+    await send('What is in this file?');
+    await answered(TALK[0][1].slice(0, 13));
+    await cm('.turns article.user .files').getByText('berths.csv').waitFor();
+    const { body } = fake.state.said.at(-1);
+    same(body.file_names?.length, 1, 'files of the message');
+    assert([...fake.state.files].some(([name, bytes]) => name === 'u-mira/berths.csv' && String(bytes).includes('Corvina')), 'the file isn’t in CodeMie');
+  });
+
+  await scene('one of two calls is allowed, in a chat that asks', async () => {
+    await newChat();
+    await send('Good morning');
+    await answered('');
+    await cm('[data-act=toggle-panel]').first().click();
+    await cm('.config [data-act=policy][data-id=ask]').click();
+    await until(() => [...fake.state.chats.values()].some(c => c.tool_call_policy === 'ask_for_approval'), 'CodeMie keeps the chat’s policy');
+    await cm('.config [data-act=toggle-panel]').click();
+    await send('two tools, please');
+    await cm('.ask [data-act=review]').click();
+    await page.locator('.ws-cm-call').nth(1).waitFor();
+    same(await page.locator('.ws-cm-call').count(), 2, 'calls in the dialog');
+    await page.locator('.ws-modal[open]:not([data-still])').waitFor();
+    const first = await page.locator('.ws-cm-call').first().innerText();
+    assert(/notice/i.test(first), `the first call isn’t named: ${first}`);
+    await page.locator('[data-call="0"]').check({ force: true });
+    same(await dialog('button[type=submit]').innerText(), 'Allow 1 of 2', 'the button');
+    await page.screenshot({ path: join(OUT, 'calls-light.png') });
+    await yes();
+    await closed();
+    await answered('I left out what you didn’t want: Send Message');
+    // After a decision the server keeps the question in another form: it is shown as before.
+    await page.reload();
+    await cm('.turns article.user .bubble').last().waitFor();
+    same(await cm('.turns article.user .bubble').last().innerText(), 'two tools, please', 'the question after the decision');
+  });
+
+  await scene('an answer is stopped', async () => {
+    await newChat();
+    await send('slow');
+    await cm(`${last} >> .answer .md >> nth=1`).filter({ hasText: /\w/ }).waitFor();
+    await cm('.composer [data-act=stop]').click();
+    await cm(last).getByText('Stopped before it was done.').waitFor();
+    same(await cm('.composer [data-act=send]').count(), 1, 'Send is back');
+  });
+
+  await scene('the window is loaded again while an answer arrives', async () => {
+    await newChat();
+    await send('slow');
+    await cm(`${last} >> .answer`).filter({ hasText: /\w/ }).waitFor();
+    const had = fake.state.said.length;
+    await page.reload();
+    await cm('.turns article[aria-busy=true]').waitFor();
+    await answered(TALK[1][1].slice(3, 12).replaceAll('*', ''));
+    same(await cm('.turns article.bot').count(), 1, 'answers in the chat');
+    same(fake.state.said.length, had, 'messages at CodeMie');
+  });
+
+  await scene('only the answer changes while it arrives', async () => {
+    await openChat('c-briefing');
+    await cm(`${last}`).waitFor();
+    await send('look it up');
+    await cm('.turns article[aria-busy=true] .answer, .turns article[aria-busy=true] .did').first().waitFor();
+    const seen = await inFrame(() => new Promise(done => {
+      const live = document.querySelector('.cmx .turns article[aria-busy=true]');
+      const [others, all] = [[], { count: 0 }];
+      const watch = new MutationObserver(list => {
+        // Its end draws the page anew: that is no part of this.
+        if (!live.isConnected || !live.hasAttribute('aria-busy')) { watch.disconnect(); done({ others, count: all.count, kept: live.isConnected }); return; }
+        for (const { target, type } of list) {
+          all.count++;
+          if (!live.contains(target)) others.push(`${type} in ${target.nodeName}.${target.className ?? ''}`);
+        }
+      });
+      watch.observe(document.querySelector('.cmx .msgs'), { subtree: true, childList: true, characterData: true, attributes: true });
+    }));
+    assert(seen.kept, 'the answer’s element was replaced');
+    assert(seen.count > 5, `only ${seen.count} changes were seen`);
+    same(seen.others, [], 'changes outside the answer');
+    await answered('High water is at 06:12');
+  });
+
+  await scene('older turns come in without a jump', async () => {
+    await openChat('c-rounds');
+    await cm('[data-act=earlier]').waitFor();
+    const shown = await cm('.turns article.user').count();
+    assert(shown < 60, 'all 60 turns are there at once');
+    /** Where the turn stands that was the first one. */
+    const place = () => inFrame(() => {
+      const first = window.__first ??= document.querySelector('.cmx .turns article');
+      return first.isConnected ? first.getBoundingClientRect().top - document.querySelector('.cmx .msgs').getBoundingClientRect().top : null;
+    });
+    await inFrame(() => { document.querySelector('.cmx .msgs').scrollTop = 0; });
+    await sleep(100);
+    const before = await place();
+    await inFrame(() => document.querySelector('.cmx [data-act=earlier]').click());
+    await until(async () => await cm('.turns article.user').count() === 60, 'all 60 turns');
+    const after = await place();
+    assert(after !== null, 'the first turn is another element now');
+    assert(Math.abs(after - before) <= 1, `the first turn moved by ${after - before} px`);
+  });
+
+  await scene('60 turns are drawn at once', async () => {
+    await openChat('c-rounds');
+    if (await cm('[data-act=earlier]').count()) await cm('[data-act=earlier]').click();
+    await until(async () => await cm('.turns article').count() === 120, 'all 60 turns');
+    await openChat('c-lens');
+    await until(async () => await cm('.turns article').count() === 2, 'the other chat');
+    const ms = await inFrame(() => new Promise(done => {
+      const began = performance.now();
+      const look = () => { if (document.querySelectorAll('.cmx .turns article').length === 120) done(performance.now() - began); else requestAnimationFrame(look); };
+      document.querySelector('.cmx .rail-chat[data-id=c-rounds]').click();
+      look();
+    }));
+    time('60 turns: from a click to their drawing', ms, 100);
+  });
+
+  await scene('an answer of 50 KB arrives smoothly', async () => {
+    await newChat();
+    await inFrame(() => {
+      const seen = window.__e2e = { most: 0, gap: 0, frames: 0, went: true };
+      new PerformanceObserver(list => { for (const { duration } of list.getEntries()) seen.most = Math.max(seen.most, duration); }).observe({ type: 'longtask' });
+      let before = performance.now();
+      const count = () => {
+        const now = performance.now();
+        seen.gap = Math.max(seen.gap, now - before);
+        before = now;
+        seen.frames++;
+        if (seen.went) requestAnimationFrame(count);
+      };
+      requestAnimationFrame(count);
+      // Both have to see one that takes long.
+      setTimeout(() => { for (const began = performance.now(); performance.now() - began < 80;); }, 50);
+    });
+    await until(() => inFrame(() => window.__e2e.most >= 80 && window.__e2e.gap >= 80), 'long frames are seen');
+    await inFrame(() => { Object.assign(window.__e2e, { most: 0, gap: 0, frames: 0 }); });
+    await send('long');
+    await until(async () => await cm(last).count() && !await cm('.turns article[aria-busy=true]').count(), 'the long answer ends', 60_000);
+    await sleep(300);
+    const { most, gap, frames } = await inFrame(() => { window.__e2e.went = false; return window.__e2e; });
+    assert(frames > 20, `only ${frames} frames were drawn`);
+    assert((await cm(`${last} >> .answer`).innerText()).length > 30_000, 'the answer is short');
+    // The browser tells of tasks from 50 ms on only. The time between two frames also has what other programs took.
+    times.push(`  ${gap.toFixed(0).padStart(5)} ms  a 50 KB answer: the longest time between two of its ${frames} frames (not judged)`);
+    time('a 50 KB answer: the longest task, 0 when none took 50 ms', most, 50);
+  });
+
+  await scene('a chat with several assistants', async () => {
+    await openChat('c-briefing');
+    const names = await cm('.turns article.bot').evaluateAll(all => all.slice(0, 3).map(a => a.getAttribute('aria-label')));
+    same(names, ['Tide Desk', 'Tide Desk', 'Berth Clerk'], 'who answered');
+    assert(!(await cm('.rail-chat[data-id=c-briefing]').innerHTML()).includes('Harbor Office'), 'the list names one who never answered');
+  });
+
+  for (const [when, early] of [['before the first word', true], ['in the middle of an answer', false]]) {
+    await scene(`a connection breaks ${when}`, async () => {
+      await newChat();
+      const had = fake.state.said.length;
+      fake.control.breakNext({ early });
+      await send('Good morning');
+      await answered(TALK[0][1].slice(0, 13));
+      same(fake.state.said.length, had + 1, 'messages at CodeMie');
+      same(await cm('.turns article.bot').count(), 1, 'answers in the chat');
+      assert(!/error|can’t be followed/.test(await under()), `it says ${await under()}`);
+      await page.reload();
+      await answered(TALK[0][1].slice(0, 13));
+    });
+  }
+
+  await scene('a chat that began in CodeMie’s own window', async () => {
+    await openChat('c-web');
+    const asked = await cm('.turns article.user .bubble').allInnerTexts();
+    same(asked, WEB_TALK.map(([ask]) => ask), 'the questions');
+    const words = 'First line of "<b>this</b>" & that\n\nThird, it\'s the last';
+    await send(words);
+    await answered('');
+    same([bodies().at(-1).text, bodies().at(-1).content_raw], [words, '<p>First line of "&lt;b&gt;this&lt;/b&gt;" &amp; that</p><p><br></p><p>Third, it\'s the last</p>'], 'the message in both forms');
+    await page.reload();
+    await cm('.turns article.user .bubble').nth(2).waitFor();
+    same((await cm('.turns article.user .bubble').allInnerTexts()).at(-1), words, 'the question, read again');
+  });
+
+  await scene('a skill is installed, edited here, updated and removed', async () => {
+    const folder = join(native.home, '.claude/skills/tide-report');
+    const read = path => readFile(join(folder, path), 'utf8');
+    await goTo('skills/s-tide-report');
+    await cm('[data-act=install]').first().click();
+    await isTitled('Install this skill?');
+    await dialog('[data-agent=claude]').check({ force: true });
+    await dialog('[name=scope][value=user]').check({ force: true });
+    const install = dialog('button[type=submit]');
+    await until(() => install.isEnabled(), 'the folders are shown');
+    // The first press may only bring the folders into sight.
+    for (let i = 0; i < 3 && await page.locator('.ws-modal[open]').count(); i++) { await yes(); await sleep(300); }
+    await closed();
+    same((await readdir(folder)).sort(), ['SKILL.md', 'examples', 'pictures', 'templates'], 'files of the skill');
+    assert((await read('SKILL.md')).includes('Tide Report'), 'the skill has no text');
+
+    /** The list of this Mac's skills, compared with CodeMie anew. */
+    const onThisMac = async state => {
+      await goTo('chat');
+      await cm('.rail').waitFor();
+      await goTo('skills');
+      await cm('.tab[data-id=installed]').click();
+      await cm('.rows').getByText(state).waitFor();
+    };
+    await appendFile(join(folder, 'templates/report.md'), '\nMy own line.\n');
+    await onThisMac('Changed on this Mac');
+    const skill = fake.state.skills.get('s-tide-report');
+    Object.assign(skill, { content: `${skill.content}\nSay when the next spring tide is.\n`, updatedDate: new Date().toISOString() });
+    await onThisMac('Update ready');
+    await cm('.rows [data-act=skill-update]').click();
+    await isTitled('Update this skill?');
+    const said = await dialog('.ws-modal-body').innerText();
+    assert(said.includes('templates/report.md.yours'), 'the dialog doesn’t say where my file is kept');
+    await page.screenshot({ path: join(OUT, 'update-light.png') });
+    await yes();
+    await closed();
+    assert((await read('SKILL.md')).includes('spring tide'), 'the update isn’t there');
+    assert((await read('templates/report.md.yours')).includes('My own line.'), 'my file wasn’t kept');
+
+    await cm('[data-act=installed-menu]').click();
+    await cm('[data-act=skill-remove]').click();
+    await isTitled('Remove this skill?');
+    await yes();
+    await closed();
+    await cm('.rows').waitFor({ state: 'detached' });
+    assert(!existsSync(join(folder, 'SKILL.md')), 'the skill is still there');
+  });
+
+  /** All tabs of the analytics page, as this person sees them. */
+  async function analytics(name, { sees, people }) {
+    await goTo('analytics');
+    for (const tab of ['insights', 'cli', 'ai']) {
+      await cm(`.tab[data-act=an-tab][data-id=${tab}]`).click();
+      for (const sub of tab === 'ai' ? ['overview', ...(people ? ['people'] : []), 'repositories', 'sessions'] : [null]) {
+        if (sub) await cm(`.tab[data-act=an-sub][data-id=${sub}]`).click();
+        await cm('.an-part').first().waitFor();
+        await until(async () => await cm('.an-part[aria-busy=true], .an-wait').count() === 0, `the figures of ${sub ?? tab}`, 20_000);
+        same(await cm('.an-fail, .an-old').allInnerTexts(), [], `parts of ${sub ?? tab} that failed`);
+      }
+      await cm('.an-sees').first().getByText(sees).waitFor();
+      same(await cm('[data-act=an-choose][data-kind=people]').count() > 0, people, 'a choice of people');
+    }
+    await page.screenshot({ path: join(OUT, `analytics-${name}.png`) });
+  }
+  await scene('the analytics of a member', () => analytics('member-light', { sees: 'You see your own usage.', people: false }));
+
+  /** Another person signs in, in Connect's dark or light window. */
+  async function another(person, name, theme) {
+    await page.evaluate(() => { location.hash = '#/settings/plugins/codemie/main'; });
+    await cm('[data-act=sign-out]').click();
+    await isTitled('Sign out of CodeMie?');
+    await yes();
+    await closed();
+    await page.context().close();
+    await openWindow({ theme, hash: '#/p/codemie/chat' });
+    await cm('.gate').waitFor();
+    await signIn(person, name);
+    await cm('.rail').waitFor();
+  }
+  const dark = () => inFrame(() => {
+    const light = c => { const [r, g, b] = c.match(/[\d.]+/g).map(Number); return (r * 299 + g * 587 + b * 114) / 255_000; };
+    const at = getComputedStyle(document.querySelector('.cmx'));
+    let el = document.querySelector('.cmx');
+    while (el && /rgba\(.*, 0\)|transparent/.test(getComputedStyle(el).backgroundColor)) el = el.parentElement;
+    return { words: light(at.color), under: el ? light(getComputedStyle(el).backgroundColor) : null };
+  });
+
+  await scene('the light window is light', async () => {
+    const { words, under: paper } = await dark();
+    assert(words < 0.5 && (paper === null || paper > 0.7), `words ${words} on ${paper}`);
+  });
+  await scene('a project admin, in the dark window', async () => {
+    await another('u-noor', 'Noor Vale', 'dark');
+    const { words, under: paper } = await dark();
+    assert(words > 0.6 && (paper === null || paper < 0.3), `words ${words} on ${paper}`);
+    assert(await cm('.rail-chat[data-id=c-rounds]').count() === 0, 'chats of the person before');
+    await page.screenshot({ path: join(OUT, 'chat-dark.png') });
+    await analytics('project-admin-dark', { sees: 'You see everyone in the projects you manage', people: true });
+  });
+  await scene('an administrator, on a server without user management', async () => {
+    fake.control.feature('userManagement', false);
+    await another('u-vera', 'Vera Lind', 'dark');
+    await goTo('assistants');
+    await cm('[data-act=pick-project]').click();
+    await cm('[data-input=find-project]').fill('beac');
+    await cm('[data-act=project]').getByText('Beacon Works').waitFor();
+    await until(async () => !/Looking for|couldn’t be read/.test(await cm('.pop-list').innerText()), 'the search ends');
+    await cm('[data-act=project]').getByText('Beacon Works').click();
+    await cm('.cards:not([aria-busy]) .card, .blank').first().waitFor();
+    fake.control.feature('userManagement', true);
+    await analytics('admin-dark', { sees: 'You see everyone’s usage.', people: true });
+  });
+
+  await scene('nothing of the sign-in reaches the window or the log', async () => {
+    const { log } = await native.seen();
+    assert(received.some(text => text.includes('Winter rounds')) && secrets.size >= 3 && log.length > 0, 'there is nothing to look through');
+    const kept = await page.evaluate(() => JSON.stringify([{ ...localStorage }, document.cookie]));
+    const all = { 'the window': [...received, kept].join('\n'), 'the log': log.join('\n') };
+    for (const [where, text] of Object.entries(all)) {
+      const found = [...secrets].filter(s => text.includes(s) || text.includes(encodeURIComponent(s))).length;
+      same(found, 0, `secrets in ${where}`);
+      const said = ['/v1/files/', 'sandbox:', '_oauth2_proxy', 'token=', native.token].filter(s => text.includes(s));
+      same(said, [], `addresses in ${where}`);
+    }
+  });
+  await scene('nobody complained, and the frame asked for its own files only', async () => {
+    assert(framed > 10, `only ${framed} requests of the frame were seen`);
+    same(complaints, [], 'complaints');
+  });
+} catch (error) {
+  results.push(false);
+  console.error(error, complaints);
+  await page?.screenshot({ path: join(OUT, 'FAIL.png') }).catch(() => {});
+} finally {
+  await endAll();
+}
+if (times.length) console.log(`\n${times.join('\n')}`);
+const failed = results.filter(ok => !ok).length;
+console.log(`\n${results.length - failed} of ${results.length} scenes are fine`);
+process.exit(failed ? 1 : 0);
