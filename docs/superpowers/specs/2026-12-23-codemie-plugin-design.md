@@ -113,7 +113,7 @@ The grant in a manifest, each part optional but at least one `true`: `"uses": {"
 | `chat.stop` | `{chat}` | `null` |
 | `chat.review` **S D** | `{chat}` | `{stream}`. The dialog lists every waiting call with the arguments from CodeMie; the user picks what may run, once or for the whole chat |
 | `chat.deny` **S** | `{chat}` | `{stream}`, all waiting calls refused. The assistant goes on after a no, so it is **D** where the calls that follow can't be held back |
-| `chat.policy` **S** | `{chat, assistant, policy}` | `{policy, running}`, for that assistant in that chat. Asking less than now is **D**. `running`: an answer under way goes on with the old one |
+| `chat.policy` **S** | `{chat, assistant, policy}` | `{policy, running}`, for that assistant in that chat; one that asks more is kept for every assistant that answers there. Asking less than now is **D**. `running`: an answer under way goes on with the old one |
 | `chat.rename` · `chat.pin` · `chat.move` **S** | `{chat, name}` · `{chat, on}` · `{chat, folder: name\|''}` | `null` |
 | `chat.rate` **S** | `{chat, turn, answer, mark: 'up'\|'down'\|null, comment?}` | `null` |
 | `chat.clear` · `chat.remove` **S D** | `{chat}` | `null` |
@@ -121,7 +121,7 @@ The grant in a manifest, each part optional but at least one `true`: `"uses": {"
 | `chat.export` **S** | `{chat, format: 'docx'\|'pdf'\|'json', turn?, answer?}` | `{saved: name}`, after the system's Save dialog |
 
 `Turn` = `{index, user: {text, files: [File], date}, answers: [Answer]}`; the last answer is the current one.
-`Answer` = `{text, steps: [Step], files: [File], assistant: id, state: 'running'|'waiting'|'done'|'stopped'|'error', date, seconds, input, output, cost, costPending, mark: 'up'|'down'|null}`.
+`Answer` = `{text, steps: [Step], files: [File], assistant: id, state: 'running'|'waiting'|'done'|'stopped'|'error', date, seconds, input, output, cost, costPending, mark: 'up'|'down'|null, error: {code, message}|null}`. `error` goes with the state `error` when Connect knows the reason: `limit` for an answer it gave up on because it is too long. `null` says only that the answer failed: the server doesn't keep why.
 `Step` = `{id, parent, kind: 'tool'|'text', name, input, output, state: 'running'|'waiting'|'done'|'error'|'denied'|'stopped', cut}`. `text` is a remark between tool calls, its words are in `output`. Calls that waited when an answer was stopped are `stopped`. `input` and `output` are cut to 4 KB each (`cut: true`; `chat.step` gives the rest).
 `File` = `{file: token, name, type, picture}`.
 
