@@ -103,6 +103,17 @@ Test-first: yes — `turning_on_tracks_channels_already_read`.
 - [ ] Write it plus `a_team_change_moves_open_items` (add the last replier: the item leaves needs-us), `a_manual_stage_survives_a_save`, `another_flows_conversation_is_left_alone`, `turning_on_queues_no_claude_run`. Run: FAIL.
 - [ ] After a save or toggle that leaves a channel-tracking flow on and changed `enabled`, `trigger` or `track`: replay the cached messages of covered channels in the period. Open unowned conversations; for this flow's own items replace the stage and clock fields, keeping manual fields. No replay result leaves an item as it is. Skip flows with `meaning`, which needs Claude's judgment. `cargo test engine`: PASS.
 
+## Layout change for Tasks 5, 6, 7 and 10 (story D14, AC1 to AC4, AC21)
+
+`mockup-panel.html` replaces the clickable-sentence layout of `mockup.html` in the tasks below. Where they disagree, this section wins.
+
+- **Frame, the same for every workflow:** the name, "What should it do?" (today's `auto-describe` and Build steps, renamed "Fill in the settings"), the preview under it, a compact settings area beside it, and a footer with one plain sentence and the actions. The footer sentence is text, not buttons.
+- **Settings are a list of sections, not a fixed form.** One small registry: each section has a key, a label, when it applies, how it draws, and what it says when it blocks turning on. A workflow kind names its sections and, optionally, its preview. Channel tracking uses: channels, team, time limit, alerts. No plug-in system and no speculative sections: only these four are built.
+- Every section edits the existing `auto-*` inputs, so `editorDraft` and `toAutomation` keep their shape and Advanced shows the same draft.
+- The settings area wraps under the description when the window is narrow. It must hold a longer section, such as the open people list, without pushing the footer away.
+- Follow the app's own components and tokens where they differ from the mockup. Exact sizes, wording and placement are free (D14); the acceptance criteria are not.
+- Alerts: today a time limit always alerts the user. A switch needs a stored field, so say in the task whether it is added or the sentence only states the alert.
+
 ### Task 5: The sentence, its channel and time editors, Advanced (AC1–AC4) — L
 
 **Files:**

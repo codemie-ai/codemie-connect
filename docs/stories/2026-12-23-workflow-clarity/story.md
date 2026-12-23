@@ -4,7 +4,7 @@
 **Status**: Approved
 **Architecture review**: —
 **Ticket**: —
-**Mockup**: mockup.html — clickable mockup with sample data; colours from ui/workspace/workspace.css
+**Mockup**: mockup-panel.html — shows the direction, not an exact design (D14). mockup.html is the first idea, kept for reference
 
 ---
 
@@ -34,12 +34,13 @@ The screen itself is UI work. The preview is the uncertain part: it has to read 
 
 ## Acceptance Criteria
 
-**The sentence**
+**The screen**
 
-- [ ] AC1: Given a workflow that tracks Teams channels, when I open it, then I see one plain sentence saying which channels it watches, whose replies count as an answer, when an answer is late, and what it sends or does not send. Each part I can change is highlighted.
-- [ ] AC2: Given the sentence, when I click a highlighted part, then its editor opens under the sentence, and the sentence updates as I change it.
-- [ ] AC3: Given I use "Describe the flow", when it finishes, then I land on the sentence, and anything it added that I did not ask for (a Claude run, a card, a notification, a report) is named in it.
-- [ ] AC4: Given I need an option the sentence does not cover, when I choose Advanced, then today's steps open with the same workflow, and what I change there shows in the sentence.
+- [ ] AC1: Given a new or saved workflow that tracks Teams channels, when I open it, then its name and what it should do, in my own words, are the main part of the screen. Its settings are all visible in one compact area beside it, with no steps to walk through, and one plain sentence says what will happen, including what it sends and to whom.
+- [ ] AC2: Given the settings, when I change one, then it is edited in place, the sentence and the preview follow at once, and nothing else on the screen moves out of reach.
+- [ ] AC3: Given I describe the workflow, when I ask Connect to fill in the settings, then they are set from my words for me to check. Anything it added that I did not ask for (a Claude run, a card, a notification, a report) is named, and anything it could not work out is marked for me to choose.
+- [ ] AC4: Given I need an option the settings do not show, when I choose Advanced, then today's steps open with the same workflow, and what I change there shows in the settings and the sentence.
+- [ ] AC21: Given another kind of workflow is moved to this screen later, when it is added, then it only has to name which settings and which preview it uses; the frame, the description, the sentence and the footer stay the same.
 
 **The team**
 
@@ -75,7 +76,7 @@ The screen itself is UI work. The preview is the uncertain part: it has to read 
 
 - NG1: A team list shared by several workflows. It stays per workflow for now.
 - NG2: A back-and-forth chat for building workflows.
-- NG3: The sentence and preview for other kinds of workflow (mail, schedules, briefings). They keep the step editor.
+- NG3: Moving other kinds of workflow (mail, schedules, briefings) to this screen. They keep the step editor for now; AC21 makes the move small.
 - NG4: Sending or drafting replies from the preview.
 
 ---
@@ -84,7 +85,7 @@ The screen itself is UI work. The preview is the uncertain part: it has to read 
 
 - D1: One shared team or one per workflow? → Per workflow for now — user
 - D2: How are people picked? → Clickable people cards, not a checkbox list — user
-- D3: Overall direction (sentence, live preview, blocked Turn on)? → As in mockup.html — user
+- D3: Overall direction (plain words, live preview, blocked Turn on)? → Accepted in mockup.html; the layout was then changed (D14) — user
 - D4: Which workflows first? → Those that track Teams channels, the only kind the mockup covers — user
 - D5: What happens to the step editor? → It stays, behind Advanced — user
 - D6: How far back does the preview look? → 14 days — user
@@ -95,6 +96,8 @@ The screen itself is UI work. The preview is the uncertain part: it has to read 
 - D11: Where is the old-thread fix (AC17) made? → In #110 now, ahead of the rest — user
 - D12: Does a thread the team started count as waiting? → Not until someone outside the team replies in it (AC20) — user
 - D13: What comes first? → The noise fixes (AC17, AC18, AC20 and applying a changed team to open conversations), then the screen — user
+- D14: How closely is the mockup followed? → It sets the direction (description first, settings visible beside it, live preview, plain footer). Details may differ where the app or the content asks for it, and the layout must be flexible — user
+- D15: Which workflows use it first? → Those that track Teams channels; the frame is built so that others can follow — proposed
 
 ---
 
