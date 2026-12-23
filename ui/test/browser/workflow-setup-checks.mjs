@@ -101,6 +101,9 @@ export async function workflowSetupChecks({ open, check, assert, settled, OUT, c
       assert(await tabTo(page, '#auto-setup-find'), 'Tab reaches the search');
       await page.keyboard.type('lena');
       assert(await page.locator(`${PANEL} #auto-setup-people [data-card]`).count() === 1, 'one card found');
+      await key('Enter');
+      await page.waitForTimeout(200);
+      assert(await page.locator(PANEL).count() === 1 && (await calls(page, 'automation_save')).length === 0, 'Enter in the search saves nothing');
       assert(await tabTo(page, '#auto-setup-people [data-id="u-lena"]'), 'Tab reaches the card');
       await key('Space');
       await page.waitForSelector(`${PANEL} #auto-setup-people [data-id="u-lena"][aria-pressed="true"]`);

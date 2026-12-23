@@ -263,6 +263,8 @@ export function openPanel({ title = '', name = '', body = '', footer = '', works
   </form>`;
   wireDialog(dialog, { onSubmit, beforeClose, onClose: () => { restore?.focus?.({ preventScroll: true }); onClose?.(); }, validate: false, hold: true, commitSelector: '[data-commit]' });
   dialog.addEventListener('keydown', ev => {
+    // Enter in a search box of the setup screen looks for someone; it must not save the workflow.
+    if (ev.key === 'Enter' && ev.target.matches?.('.ws-auto-setup input[type=search]')) return ev.preventDefault();
     if ((ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') || ev.altKey || ev.metaKey || ev.ctrlKey) return;
     const option = ev.target.closest?.('.ws-auto-rail [role=option]');
     if (!option) return;
