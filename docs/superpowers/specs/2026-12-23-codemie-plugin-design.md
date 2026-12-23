@@ -104,7 +104,7 @@ The grant in a manifest, each part optional but at least one `true`: `"uses": {"
 - At most 4 are fetched at once, on places of their own, each in 10 s; more calls wait. Asking twice for one picture is one request. Up to 32 MB of them stay in memory until the sign-out, none on disk.
 - An address with `/v1/files/` in it, on whatever host, is a file of the server signed in to. Its token is checked and asked for there; the address itself is never opened.
 - Any other address was written by the assistant's author. Connect asks it over `https` on the usual port only, without the sign-in, cookies or where it comes from, and never the CodeMie server's own host. It connects to public addresses only, and to those it has checked itself. It follows at most 3 redirects, each checked the same way. With a system proxy the proxy looks the names up, so there Connect can only refuse names that are plainly local and addresses that aren't public.
-- Connect knows a picture by its first bytes, reads its width and height from its head, and never decodes it. An SVG is never one: one kilobyte of it can hold a picture that keeps a browser busy for hours. Put `data` into the `src` of an `<img>`. A picture can still be 4,096 points on a side: shrink it once and keep only that.
+- Connect knows a picture by its first bytes, reads its width and height from its head, and never decodes it. An SVG is never one: one kilobyte of it can hold a picture that keeps a browser busy for hours. Nor is a JPEG that is drawn in more than 32 passes, since each goes over the whole picture. Put `data` into the `src` of an `<img>`. A picture can still be 4,096 points on a side: shrink it once and keep only that.
 
 ### Chat (grant `chat`)
 

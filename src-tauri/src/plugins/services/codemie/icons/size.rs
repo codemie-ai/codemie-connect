@@ -7,6 +7,10 @@
 /// The most on a side.
 const MOST: u32 = 4096;
 
+/// The most passes a JPEG is drawn in; programs make about ten. Each goes over the whole picture, also
+/// one of 29 bytes that changes nothing, so a small file could keep a window busy for minutes.
+const PASSES: usize = 32;
+
 /// Whether a picture of this type (`files::drawn`) is no larger than an icon may be.
 pub(super) fn is_fair(kind: &str, bytes: &[u8]) -> bool {
     let size = match kind {
@@ -52,6 +56,14 @@ fn jpeg(b: &[u8]) -> Option<(u32, u32)> {
         match b[at] {
             0xc4 | 0xcc | 0xdb | 0xdd | 0xe0..=0xef | 0xfe if long >= 2 => at += 1 + long as usize,
             0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
+                // Every pass begins with these two bytes, and a pass never has them inside. All that
+                // follows is looked through, notes too, so none can hide: rather a picture with
+                // much else behind it is refused. What stood in front, a small picture say, was
+                // passed over and doesn't count.
+                let two = b[at..].windows(2);
+                if two.filter(|two| two == b"\xff\xda").count() > PASSES {
+                    return None;
+                }
                 return Some((down(b.get(at + 6..at + 8)?), down(b.get(at + 4..at + 6)?)));
             }
             _ => return None,
@@ -196,6 +208,23 @@ mod tests {
         ] {
             assert_eq!(size(none), None, "{none:x?}");
         }
+
+        // Its passes: a table before each, and data that has `ff` in it as programs write that.
+        let pass =
+            |begins: &[u8]| [b"\xff\xc4\0\x02", begins, b"\0\x02\x11\xff\0\xda\xff\xd0"].concat();
+        let begins = begins(0xc2, [0, 7]);
+        let drawn = |front: &[u8], passes: &[u8], times| {
+            size(&jpeg(&[front, &begins, &passes.repeat(times)]))
+        };
+        let plain = pass(b"\xff\xda");
+        assert_eq!(drawn(b"", &plain, 32), Some((9, 7)));
+        assert_eq!(drawn(b"", &plain, 33), None);
+        assert_eq!(drawn(b"", &pass(b"\xff\xff\xda"), 33), None);
+        // One that stands in a note counts behind the size, and not in front of it.
+        let inside = [b"\xff\xfe\0\x04\xff\xda", &plain[..]].concat();
+        assert_eq!(drawn(b"", &inside, 17), None);
+        let small = [b"\xff\xe1\x01\x02", &b"\xff\xda".repeat(128)[..]].concat();
+        assert_eq!(drawn(&small, &plain, 32), Some((9, 7)));
 
         // The file says 1 by 1, and its first picture is another one.
         let gif = |more: &[u8], first: [u16; 4]| {
