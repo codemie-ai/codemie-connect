@@ -55,8 +55,9 @@ impl World {
         self.get("c-1").await["assistants"][0]["policy"].clone()
     }
 
-    /// Sends a message in a chat that asks before every tool, and gives what comes of these steps.
-    async fn runs(&self, steps: &[Value]) -> (Value, Feed) {
+    /// Sends a message in a chat that asks before every tool, and gives what comes of these steps:
+    /// the `end` of the answer, or its last words while it goes on.
+    async fn runs(&self, steps: &[Value], end: bool) -> (Value, Feed) {
         let (says, feed) = feeding();
         self.next(says);
         self.chat_wants(json!("ask_for_approval"));
@@ -64,7 +65,11 @@ impl World {
         let steps: Vec<Value> = steps.iter().map(|s| json!({ "thought": s })).collect();
         feed.chunks(&steps);
         feed.chunks(&[says_("The end.")]);
-        let heard = |now: &Value| now["text"] == "The end." || now["error"] != json!(null);
+        let heard = |now: &Value| match end {
+            // The last words can be heard before Connect has stopped it.
+            true => now["state"] != "running",
+            false => now["text"] == "The end." || now["error"] != json!(null),
+        };
         (soon(self.hears(&s, heard)).await, feed)
     }
 }
@@ -162,7 +167,7 @@ async fn a_tool_that_runs_though_connect_wanted_to_be_asked_ends_the_answer() {
         let w = World::new().await;
         assert_eq!(w.policy_shown().await, "smart");
         let begun = step("tool_start", json!({}));
-        let (now, feed) = w.runs(&[begun, ran.clone()]).await;
+        let (now, feed) = w.runs(&[begun, ran.clone()], true).await;
         let why = "CodeMie ran a tool without asking, so Connect stopped this answer";
         assert_eq!(
             (&now["state"], &now["error"]),
@@ -248,7 +253,7 @@ async fn what_the_server_does_by_itself_is_no_tool_that_ran() {
         json!({"id": "t-4", "author_name": "Create Issue", "author_type": "Tool",
             "in_progress": false, "message": "Created."}),
     ];
-    let (now, _feed) = w.runs(&steps).await;
+    let (now, _feed) = w.runs(&steps, false).await;
     assert_eq!(
         (&now["state"], &now["error"]),
         (&json!("running"), &json!(null))
