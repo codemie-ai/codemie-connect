@@ -7,22 +7,25 @@
 //! project comes from the system's dialog, and the plugin learns neither.
 //!
 //! - `package`: what may be installed, and the skill that asks an assistant.
-//! - `place`: where it goes, and how a folder gets there, changes and goes.
+//! - `place`: where it goes, and what stands there.
+//! - `change`: how a folder gets there, changes and goes.
 //! - `record`: what is installed.
 //!
 //! What only looks at this computer works signed out and offline.
 use super::confirm;
 use super::*;
+use change::{take_out, written, Next};
 use futures_util::StreamExt;
 use package::{check_name, Kind, Package};
-use place::{holds, take_out, Agent, Found, Fresh, Scope, Spot, Swap};
-use record::{Record, Shelf};
+use place::{holds, Agent, Scope, Spot};
+use record::{Record, Shelf, Stand};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+mod change;
 mod package;
 mod place;
 mod record;
@@ -42,6 +45,8 @@ pub(super) struct Turns {
     checking: tokio::sync::Mutex<()>,
     /// Held while the list and the folders on it are looked at or changed.
     disk: Mutex<()>,
+    #[cfg(test)]
+    steps: Mutex<record::Steps>,
 }
 
 /// What an open dialog is about.
@@ -57,13 +62,18 @@ pub(super) enum Then {
     },
     Update {
         package: Arc<Package>,
-        /// What it was made for: when it is another one now, the dialog showed something else.
+        /// The account it was fetched for.
+        under: u64,
+        /// What it was made for, and what stood in its folders: when that is another now, the
+        /// dialog showed something else.
         record: Arc<Record>,
+        stand: Arc<Stand>,
     },
     Remove {
         key: String,
-        /// What the dialog said.
+        /// What the dialog said, and what stood in the folders.
         facts: Value,
+        stand: Arc<Stand>,
     },
 }
 
@@ -127,7 +137,11 @@ async fn with<T: Send + 'static>(
         let c = &s.codemie;
         let _only = lock(&c.install.disk);
         let file = c.paths.codemie_state().join("installed.json");
-        work(&mut Shelf::open(file, c.wire.home.clone())?)
+        let mut shelf = Shelf::open(file, c.wire.home.clone())?;
+        #[cfg(test)]
+        shelf.steps.clone_from(&lock(&c.install.steps));
+        shelf.settle();
+        work(&mut shelf)
     };
     api::aside(done).await?
 }
@@ -152,11 +166,12 @@ pub(super) async fn run(
         "skills.remove" => {
             let Key { key } = arguments(op, args)?;
             let (name, of) = (who.p.name.clone(), key.clone());
-            let facts = move |shelf: &mut Shelf| Ok(shelf.get(&of)?.leaving(&shelf.home, &name));
-            let facts = with(s, facts).await?;
+            let facts = move |shelf: &mut Shelf| shelf.get(&of)?.leaving(&shelf.home, &name);
+            let (facts, stand) = with(s, facts).await?;
             let then = confirm::Then::Skill(Then::Remove {
                 key,
                 facts: facts.clone(),
+                stand: Arc::new(stand),
             });
             s.codemie.ask(&who.p.id, "skill_remove", facts, then)
         }
@@ -164,7 +179,7 @@ pub(super) async fn run(
             let Key { key } = arguments(op, args)?;
             let show = s.codemie.wire.reveal.clone();
             let shown = move |shelf: &mut Shelf| {
-                let there = shelf.get(&key)?.there(&shelf.home);
+                let there = shelf.get(&key)?.reach(&shelf.home)?;
                 let folder = there.first().ok_or_else(missing)?;
                 show(folder).map_err(|_| Fail::new("server", "Connect can't show this folder"))
             };
@@ -254,18 +269,8 @@ fn facts_of(who: &Caller, package: &Package, origin: &str) -> Value {
 /// `skills.update`: shows what is another now, or answers at once when nothing is.
 async fn update(s: &Arc<Services>, who: &Caller, Key { key }: Key) -> Result<Reply, Fail> {
     let c = &s.codemie;
-    let now = move |shelf: &mut Shelf| {
-        let record = shelf.get(&key)?.clone();
-        let there = record.there(&shelf.home);
-        if there.is_empty() {
-            return Err(missing());
-        }
-        let whole = there.len() == record.spots(&shelf.home).len();
-        let changed = record.changed(&there);
-        let folders = record.shown(&shelf.home);
-        Ok((record, whole, changed, folders))
-    };
-    let (record, whole, changed, folders) = with(s, now).await?;
+    let now = move |shelf: &mut Shelf| shelf.present(&key).cloned();
+    let record = with(s, now).await?;
     let _turn = turn(c)?;
     let session = c.session()?;
     if session.account.origin != record.origin {
@@ -274,10 +279,19 @@ async fn update(s: &Arc<Services>, who: &Caller, Key { key }: Key) -> Result<Rep
             "This skill came from another CodeMie server. Sign in there to update it",
         ));
     }
-    let of = (record.kind, record.id.as_str());
-    let package = Package::fetch(c, of, session.generation, AT_ONCE).await?;
+    let (of, under) = ((record.kind, record.id.as_str()), session.generation);
+    let package = Package::fetch(c, of, under, AT_ONCE).await?;
     let (package, new) = printed(package, &record.name).await?;
-    if new == record.files && whole && changed.edited.is_empty() && changed.gone.is_empty() {
+    // Looked at now, since getting the skill took a while.
+    let (key, files) = (record.key.clone(), new.clone());
+    let now = move |shelf: &mut Shelf| {
+        let record = shelf.present(&key)?;
+        let stand = record.stand(&shelf.home, Some(&files));
+        Ok((record.clone(), stand, record.shown(&shelf.home)))
+    };
+    let (record, stand, folders) = with(s, now).await?;
+    let is_same = stand.whole && stand.edited.is_empty() && stand.gone.is_empty();
+    if new == record.files && is_same {
         let same = move |shelf: &mut Shelf| {
             let at = shelf.at(&record.key)?;
             if shelf.items[at].files == new {
@@ -306,11 +320,14 @@ async fn update(s: &Arc<Services>, who: &Caller, Key { key }: Key) -> Result<Rep
     facts["name"] = json!(record.name);
     facts["files"] = json!(files);
     facts["folders"] = json!(folders);
-    facts["edited"] = json!(changed.edited);
-    facts["gone"] = json!(changed.gone);
+    facts["edited"] = json!(stand.edited);
+    facts["gone"] = json!(stand.gone);
+    facts["aside"] = json!(stand.aside);
     let then = Then::Update {
         package: Arc::new(package),
+        under,
         record: Arc::new(record),
+        stand: Arc::new(stand),
     };
     c.ask(&who.p.id, "skill_update", facts, confirm::Then::Skill(then))
 }
@@ -363,7 +380,12 @@ pub(super) async fn peek(
             };
             with(s, named).await
         }
-        (Then::Update { package, record }, Look::File(OfFile { file })) => {
+        (
+            Then::Update {
+                package, record, ..
+            },
+            Look::File(OfFile { file }),
+        ) => {
             let both = move |shelf: &mut Shelf| {
                 let now = package.shows(&record.name, &file);
                 let print = record.files.get(&file);
@@ -458,22 +480,29 @@ pub(super) async fn answer(
             let put = move |shelf: &mut Shelf| put(shelf, &package, &origin, target, project);
             with(s, put).await.map(Reply::Value)
         }
-        Then::Update { package, record } => {
+        Then::Update {
+            package,
+            under,
+            record,
+            stand,
+        } => {
             said_yes(&choice)?;
-            let renew = move |shelf: &mut Shelf| renew(shelf, &package, &record);
+            s.codemie.still_under(under)?;
+            let renew = move |shelf: &mut Shelf| renew(shelf, &package, &record, &stand);
             with(s, renew).await.map(Reply::Value)
         }
-        Then::Remove { key, facts } => {
+        Then::Remove { key, facts, stand } => {
             said_yes(&choice)?;
             let (name, of) = (who.p.name.clone(), key.clone());
-            let gone = with(s, move |shelf| remove(shelf, &of, &name, &facts)).await?;
+            let gone = with(s, move |shelf| remove(shelf, &of, &name, (&facts, &stand))).await?;
             match gone {
                 Ok(list) => Ok(Reply::Value(list)),
                 // Something is another since the dialog said it: it says so first.
-                Err(facts) => {
+                Err((facts, stand)) => {
                     let then = Then::Remove {
                         key,
                         facts: facts.clone(),
+                        stand: Arc::new(stand),
                     };
                     place.ask("skill_remove", facts, confirm::Then::Skill(then))
                 }
@@ -484,7 +513,8 @@ pub(super) async fn answer(
 
 // ------------------------------------------------------------------ on the disk
 
-/// Installs it where nothing is.
+/// Installs it where nothing is. It goes on the list first: a folder that isn't there would be
+/// nobody's when Connect is ended in between.
 fn put(
     shelf: &mut Shelf,
     package: &Package,
@@ -494,12 +524,13 @@ fn put(
 ) -> Result<Value, Fail> {
     let spots = target.spots(project.as_deref(), &shelf.home)?;
     shelf.vacant(&spots, (package.kind, &package.id, origin))?;
-    let mut record = Record {
+    shelf.items.push(Record {
         key: uuid::Uuid::new_v4().simple().to_string(),
         kind: package.kind,
         id: package.id.clone(),
         origin: origin.into(),
-        title: String::new(),
+        title: package.title.clone(),
+        next: Some(Next::of(package, &target.name)),
         name: target.name,
         agent: target.agent,
         scope: target.scope,
@@ -508,90 +539,72 @@ fn put(
         seen: None,
         newer: false,
         files: BTreeMap::new(),
-    };
-    record.renew(package);
-    let before = shelf.items.clone();
-    shelf.give_up(&spots);
-    shelf.items.push(record.clone());
-    written(shelf, before, package, &record, None)
+    });
+    written(shelf, shelf.items.len() - 1, package)?;
+    Ok(shelf.listed())
 }
 
 /// Writes the new copy over the old one, and keeps what is the user's.
-fn renew(shelf: &mut Shelf, package: &Package, shown: &Record) -> Result<Value, Fail> {
+fn renew(
+    shelf: &mut Shelf,
+    package: &Package,
+    shown: &Record,
+    stand: &Stand,
+) -> Result<Value, Fail> {
     let at = shelf.at(&shown.key)?;
     if shelf.items[at].files != shown.files {
         return Err(Fail::of("cancelled"));
     }
-    if shown.there(&shelf.home).is_empty() {
-        return Err(missing());
+    let next = Next::of(package, &shown.name);
+    let now = shelf.present(&shown.key)?;
+    if now.stand(&shelf.home, Some(&next.files)) != *stand {
+        return Err(moved());
     }
-    let before = shelf.items.clone();
-    shelf.items[at].renew(package);
-    let record = shelf.items[at].clone();
-    written(shelf, before, package, &record, Some(&shown.files))
-}
-
-/// Writes the folders of `record`, which is on the list by now; `old`: what Connect wrote there
-/// before. The list goes first: a folder that isn't on it would be nobody's when Connect is ended
-/// in between. When anything fails, all is as it was, and the list is `before` again.
-fn written(
-    shelf: &mut Shelf,
-    before: Vec<Record>,
-    package: &Package,
-    record: &Record,
-    old: Option<&BTreeMap<String, String>>,
-) -> Result<Value, Fail> {
-    let spots = record.spots(&shelf.home);
-    if spots.iter().any(|spot| spot.found() == Found::Other) {
-        return Err(place::in_the_way());
-    }
-    let files = package.files(&record.name);
-    let fresh = spots.iter().map(|spot| Fresh::write(spot, &files));
-    let fresh: Vec<Fresh> = fresh.collect::<Result<_, _>>()?;
-    shelf.save()?;
-    let none = BTreeMap::new();
-    let mut swaps = Vec::new();
-    let done = spots.into_iter().zip(fresh).try_for_each(|(spot, fresh)| {
-        let mut swap = Swap::put(spot, fresh, old.is_some())?;
-        let kept = swap.keep(old.unwrap_or(&none), &record.files);
-        swaps.push(swap);
-        kept
-    });
-    if let Err(f) = done {
-        drop(swaps);
-        shelf.items = before;
-        shelf.save()?;
-        return Err(f);
-    }
-    for swap in swaps {
-        swap.done(old.unwrap_or(&none));
-    }
+    shelf.items[at].next = Some(next);
+    written(shelf, at, package)?;
     Ok(shelf.listed())
 }
 
-/// Deletes what Connect wrote and takes it off the list, or gives the facts back when they aren't
-/// those the user said yes to. A folder that a link leads to now is left alone.
+/// The folders of a skill aren't what a dialog said any more.
+fn moved() -> Fail {
+    Fail::new(
+        "cancelled",
+        "Files of this skill were changed on your computer while this question was open. Nothing was updated. Start the update again to see them",
+    )
+}
+
+/// Deletes what Connect wrote and takes it off the list, or gives new facts back when something
+/// isn't what the user said yes to. A folder that a link leads to now is left alone.
 fn remove(
     shelf: &mut Shelf,
     key: &str,
     plugin: &str,
-    shown: &Value,
-) -> Result<Result<Value, Value>, Fail> {
+    (facts, stand): (&Value, &Stand),
+) -> Result<Result<Value, (Value, Stand)>, Fail> {
     let at = shelf.at(key)?;
-    let record = &shelf.items[at];
-    let facts = record.leaving(&shelf.home, plugin);
-    if facts != *shown {
-        return Ok(Err(facts));
+    let now = shelf.items[at].leaving(&shelf.home, plugin)?;
+    if (&now.0, &now.1) != (facts, stand) {
+        return Ok(Err(now));
     }
-    for folder in record.there(&shelf.home) {
-        let files = record.files.keys().map(String::as_str);
-        take_out(&folder, files).map_err(|e| {
-            log::info!("[codemie] a skill's files: {:?}", e.kind());
-            Fail::new("server", "Connect can't delete all files of this skill")
-        })?;
+    shelf.did()?;
+    let mut all = true;
+    for spot in shelf.items[at].spots(&shelf.home) {
+        if let Some(files) = stand.files.get(&spot.folder()) {
+            all &= take_out(&spot, files);
+        }
     }
+    if !all {
+        return Err(Fail::new(
+            "server",
+            "Connect couldn't delete all files of this skill: some were changed at the same moment, or can't be deleted. The skill stays on the list with what is left of it",
+        ));
+    }
+    shelf.did()?;
     shelf.items.remove(at);
-    shelf.save()?;
+    shelf.save().map_err(|f| {
+        let why = format!("The files of this skill are deleted, but {}", f.message);
+        Fail::new(f.code, why)
+    })?;
     Ok(Ok(shelf.listed()))
 }
 
@@ -624,12 +637,23 @@ async fn compare(s: &Arc<Services>) {
     };
     let over = AtomicBool::new(false);
     let verdicts = Mutex::new(Vec::new());
-    let one = async |record| {
+    let one = async |record: Record| {
         if over.load(Ordering::SeqCst) {
             return;
         }
+        let (key, files) = (record.key.clone(), record.files.clone());
         match judge(c, record, under).await {
             Ok(verdict) => lock(&verdicts).extend(verdict),
+            // Nobody can have an update of a skill that this account doesn't see any more. Without
+            // the date it is compared again when it comes back.
+            Err(f) if ["not_found", "permission"].contains(&f.code) => {
+                lock(&verdicts).push(Verdict {
+                    key,
+                    files,
+                    seen: None,
+                    newer: false,
+                })
+            }
             // The others would fare no better.
             Err(f) => {
                 let codes = ["offline", "expired", "signed_out", "cancelled"];

@@ -3,10 +3,14 @@
 //! it. It stays when a plugin goes or the user signs out: the skills are the user's.
 //!
 //! The list says which files to delete, so it is checked like anything else that is read, and one
-//! that can't be read is never taken for an empty one, nor written over.
-use super::package::{check_name, is_safe, Kind, Package, MAIN};
-use super::place::{changes, in_the_way, others, words_of, Agent, Changes, Found, Scope, Spot};
+//! that can't be read is never taken for an empty one, nor written over. A single record that isn't
+//! one of Connect's stays in the file, and nothing it says is done.
+use super::change::{Next, Own};
+use super::disk::{is_reserved, told};
+use super::package::{is_safe, Kind, Package, MAIN};
+use super::place::{denied, others, prints, words_of, Agent, Found, Scope, Spot};
 use super::*;
+use crate::plugins::services::hidden::skill_name;
 use crate::plugins::services::settings::write_private;
 use std::io::{ErrorKind, Read};
 
@@ -35,14 +39,32 @@ pub struct Record {
     pub seen: Option<String>,
     /// That copy was another one than this.
     pub newer: bool,
-    /// The files Connect wrote, with their fingerprints.
+    /// The files Connect wrote, with their fingerprints. None: the first copy is on its way.
     pub files: BTreeMap<String, String>,
+    /// A change Connect is about to make, or was ended in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Next>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct List {
     version: u32,
-    items: Vec<Record>,
+    items: Vec<Value>,
+}
+
+/// What stands in the folders of a skill at one moment. A yes is for exactly this.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stand {
+    /// The files Connect wrote, folder by folder, with their fingerprints now, without those that
+    /// are gone.
+    pub files: BTreeMap<PathBuf, BTreeMap<String, String>>,
+    /// Of these, those with other words in them, and those that aren't there any more.
+    pub edited: BTreeSet<String>,
+    pub gone: BTreeSet<String>,
+    /// What gets another name because the new copy uses the one it has.
+    pub aside: BTreeSet<String>,
+    /// Whether all folders are there.
+    pub whole: bool,
 }
 
 /// The list, read just now, and where its skills are.
@@ -50,7 +72,16 @@ pub(super) struct Shelf {
     file: PathBuf,
     pub home: PathBuf,
     pub items: Vec<Record>,
+    /// Records that Connect didn't write like this.
+    odd: Vec<Value>,
+    #[cfg(test)]
+    pub steps: Steps,
 }
+
+/// Told after each step of a change; `false` lets it fail. A test sees there what Connect finds
+/// when it was ended in between.
+#[cfg(test)]
+pub(super) type Steps = Option<Arc<dyn Fn() -> bool + Send + Sync>>;
 
 fn unread() -> Fail {
     Fail::new(
@@ -68,36 +99,64 @@ fn unlisted() -> Fail {
 
 impl Shelf {
     pub(super) fn open(file: PathBuf, home: PathBuf) -> Result<Shelf, Fail> {
-        let items = match std::fs::symlink_metadata(&file) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+        let (mut items, mut odd) = (Vec::new(), Vec::new());
+        match std::fs::symlink_metadata(&file) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
             Ok(m) if m.is_file() && m.len() <= LONGEST => {
                 let mut bytes = Vec::new();
                 let read = std::fs::File::open(&file).map(|f| f.take(LONGEST));
                 let read = read.and_then(|mut f| f.read_to_end(&mut bytes));
                 read.map_err(|_| unread())?;
                 let list: List = serde_json::from_slice(&bytes).map_err(|_| unread())?;
-                if list.version != VERSION || !list.items.iter().all(Record::is_sound) {
+                if list.version != VERSION {
                     return Err(unread());
                 }
-                list.items
+                for item in list.items {
+                    match Record::deserialize(&item) {
+                        Ok(record) if record.is_sound() => items.push(record),
+                        _ => odd.push(item),
+                    }
+                }
             }
             _ => return Err(unread()),
         };
-        Ok(Shelf { file, home, items })
+        if !odd.is_empty() {
+            log::warn!("[codemie] {} odd records of installed skills", odd.len());
+        }
+        Ok(Shelf {
+            file,
+            home,
+            items,
+            odd,
+            #[cfg(test)]
+            steps: None,
+        })
+    }
+
+    /// One step of a change is over.
+    #[cfg(not(test))]
+    pub(super) fn did(&self) -> Result<(), Fail> {
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn did(&self) -> Result<(), Fail> {
+        match self.steps.as_ref().is_none_or(|step| step()) {
+            true => Ok(()),
+            false => Err(Fail::new("server", "This step fails")),
+        }
     }
 
     pub(super) fn save(&self) -> Result<(), Fail> {
+        let items = self.items.iter().map(serde_json::to_value);
+        let items: Result<Vec<_>, _> = items.chain(self.odd.iter().cloned().map(Ok)).collect();
         let list = List {
             version: VERSION,
-            items: self.items.clone(),
+            items: items.map_err(|_| Fail::of("server"))?,
         };
         let list = serde_json::to_value(list).map_err(|_| Fail::of("server"))?;
-        write_private(&self.file, &list).map_err(|_| {
-            Fail::new(
-                "server",
-                "Connect can't write its list of installed skills. Nothing was changed",
-            )
-        })
+        write_private(&self.file, &list)
+            .map_err(|_| Fail::new("server", "Connect can't write its list of installed skills"))
     }
 
     /// The place on the list of the skill with this key.
@@ -108,6 +167,15 @@ impl Shelf {
 
     pub(super) fn get(&self, key: &str) -> Result<&Record, Fail> {
         Ok(&self.items[self.at(key)?])
+    }
+
+    /// The same, when at least one of its folders is there.
+    pub(super) fn present(&self, key: &str) -> Result<&Record, Fail> {
+        let record = self.get(key)?;
+        match record.reach(&self.home)?.is_empty() {
+            true => Err(missing()),
+            false => Ok(record),
+        }
     }
 
     /// `[Installed]` of the design.
@@ -125,35 +193,31 @@ impl Shelf {
     ) -> Result<(), Fail> {
         for spot in spots {
             let found = spot.found();
-            if found == Found::Other {
-                return Err(in_the_way());
+            match found {
+                Found::Other => return Err(spot.in_the_way()),
+                Found::Denied => return Err(Fail::new("bad", denied().message)),
+                _ => {}
             }
             let owner = self.items.iter().find(|r| {
                 r.owns(&spot.real(), &self.home)
                     && (found == Found::Folder || r.is_there(&self.home))
             });
+            let folder = told(&spot.shown());
             let words = match owner {
                 Some(r) if (r.kind, r.id.as_str(), r.origin.as_str()) == (kind, id, origin) => {
-                    "This skill is there already. Update it instead"
+                    format!("This skill is there already, in “{folder}”. Update it instead")
                 }
-                Some(_) => "Another skill from CodeMie has this name there. Choose another name",
-                None if found == Found::Folder => {
-                    "A folder with this name is there, and Connect didn't make it. Choose another name"
-                }
+                Some(_) => format!(
+                    "Another skill from CodeMie is in “{folder}” already. Choose another name"
+                ),
+                None if found == Found::Folder => format!(
+                    "The folder “{folder}” is there already, and Connect didn't make it. Choose another name"
+                ),
                 None => continue,
             };
             return Err(Fail::new("bad", words));
         }
         Ok(())
-    }
-
-    /// Takes those off the list whose folders are gone and whose place one of these is now.
-    pub(super) fn give_up(&mut self, spots: &[Spot]) {
-        let home = self.home.clone();
-        self.items.retain(|r| {
-            let owns = spots.iter().any(|spot| r.owns(&spot.real(), &home));
-            !owns || r.is_there(&home)
-        });
     }
 }
 
@@ -169,13 +233,21 @@ impl Record {
             (Some(folder), Scope::Project) => folder.is_absolute(),
             _ => false,
         };
-        let mut files = self.files.iter();
+        let are_good = |files: &BTreeMap<String, String>| {
+            let mut all = files.iter();
+            files.contains_key(MAIN)
+                && all.all(|(path, print)| (path == MAIN || is_safe(path)) && is_print(print))
+        };
+        let next = self.next.as_ref();
+        let is_id = |id: &str| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
         project
             && api::id(&self.key).is_ok()
             && api::id(&self.id).is_ok()
-            && check_name(&self.name).is_ok()
-            && self.files.contains_key(MAIN)
-            && files.all(|(path, print)| (path == MAIN || is_safe(path)) && is_print(print))
+            // Not `check_name`: a name an agent keeps for itself since then is still this skill's.
+            && skill_name(&self.name)
+            && !is_reserved(&self.name)
+            && next.is_none_or(|next| is_id(&next.id) && are_good(&next.files))
+            && (are_good(&self.files) || (self.files.is_empty() && next.is_some()))
     }
 
     pub(super) fn spots(&self, home: &Path) -> Vec<Spot> {
@@ -190,36 +262,67 @@ impl Record {
         there.map(|spot| spot.folder()).collect()
     }
 
+    /// The same, or a failure when Connect may not look into one of them: that one isn't gone.
+    pub(super) fn reach(&self, home: &Path) -> Result<Vec<PathBuf>, Fail> {
+        let mut spots = self.spots(home).into_iter();
+        match spots.any(|spot| spot.found() == Found::Denied) {
+            true => Err(denied()),
+            false => Ok(self.there(home)),
+        }
+    }
+
     fn is_there(&self, home: &Path) -> bool {
         !self.there(home).is_empty()
     }
 
-    fn owns(&self, folder: &Path, home: &Path) -> bool {
+    pub(super) fn owns(&self, folder: &Path, home: &Path) -> bool {
         self.spots(home).iter().any(|spot| spot.real() == folder)
     }
 
-    /// What became of its files, in all its folders.
-    pub(super) fn changed(&self, there: &[PathBuf]) -> Changes {
-        let mut all = Changes::default();
+    /// What stands in its folders now, seen from the files of a new copy when there is one.
+    pub(super) fn stand(&self, home: &Path, new: Option<&BTreeMap<String, String>>) -> Stand {
+        let there = self.there(home);
+        let mut stand = Stand {
+            whole: there.len() == self.spots(home).len(),
+            files: BTreeMap::new(),
+            edited: BTreeSet::new(),
+            gone: BTreeSet::new(),
+            aside: BTreeSet::new(),
+        };
         for folder in there {
-            let one = changes(folder, &self.files);
-            all.edited.extend(one.edited);
-            all.gone.extend(one.gone);
+            let now = prints(&folder, self.files.keys());
+            let gone = self.files.keys().filter(|path| !now.contains_key(*path));
+            stand.gone.extend(gone.cloned());
+            match new {
+                None => {
+                    let edited = now
+                        .iter()
+                        .filter(|(path, now)| self.files.get(*path) != Some(now));
+                    stand.edited.extend(edited.map(|(path, _)| path.clone()));
+                }
+                Some(new) => {
+                    let own = Own::of(&folder, &self.files, new);
+                    stand.aside.extend(own.aside());
+                    stand.edited.extend(own.edited);
+                }
+            }
+            stand.files.insert(folder, now);
         }
-        all
+        stand
     }
 
     fn state(&self, home: &Path) -> &'static str {
-        let there = self.there(home);
+        let Ok(there) = self.reach(home) else {
+            return "denied";
+        };
         if there.is_empty() {
             return "missing";
         }
         if self.newer {
             return "update";
         }
-        let changed = self.changed(&there);
-        let whole = changed.edited.is_empty() && changed.gone.is_empty();
-        match whole && there.len() == self.spots(home).len() {
+        let stand = self.stand(home, None);
+        match stand.whole && stand.edited.is_empty() && stand.gone.is_empty() {
             true => "ok",
             false => "edited",
         }
@@ -241,29 +344,33 @@ impl Record {
         })
     }
 
-    /// The facts of the dialog that removes it.
-    pub(super) fn leaving(&self, home: &Path, plugin: &str) -> Value {
+    /// The facts of the dialog that removes it, and what they are about.
+    pub(super) fn leaving(&self, home: &Path, plugin: &str) -> Result<(Value, Stand), Fail> {
         /// The most of the user's own things that are named.
         const NAMED: usize = 50;
-        let there = self.there(home);
+        let there = self.reach(home)?;
+        let stand = self.stand(home, None);
         let known: BTreeSet<&str> = self.files.keys().map(String::as_str).collect();
         let theirs = there
             .iter()
             .flat_map(|folder| others(folder, &self.files, &known));
-        let theirs: BTreeSet<String> = theirs.map(|path| words_of(&path)).collect();
+        let mut theirs: BTreeSet<String> = theirs.map(|path| words_of(&path)).collect();
+        // A folder of a change that Connect knows nothing of: somebody's words can be in it.
+        theirs.extend(self.spots(home).iter().flat_map(Spot::left_behind));
         let named: Vec<&String> = theirs.iter().take(NAMED).collect();
-        json!({
+        let facts = json!({
             "plugin": plugin,
             "kind": self.kind,
             "title": self.title,
             "name": self.name,
             "folders": self.shown(home),
             "files": self.files.len(),
-            "edited": self.changed(&there).edited,
+            "edited": stand.edited,
             "more": theirs.len() - named.len(),
             "others": named,
             "missing": there.is_empty(),
-        })
+        });
+        Ok((facts, stand))
     }
 
     /// Its folders, as a dialog names them.
@@ -271,10 +378,9 @@ impl Record {
         self.spots(home).iter().map(Spot::shown).collect()
     }
 
-    /// The new copy is on the disk.
+    /// The copy on the disk is the one on the server, whatever its date and its title.
     pub(super) fn renew(&mut self, package: &Package) {
         self.title = package.title.clone();
-        self.files = package.prints(&self.name);
         self.seen = package.updated.clone();
         self.newer = false;
     }

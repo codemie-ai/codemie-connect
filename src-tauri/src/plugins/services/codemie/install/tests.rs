@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
+mod ends;
 mod later;
 mod spots;
 mod what;
@@ -19,6 +20,8 @@ struct Kept {
     /// The companion files of a skill, by its id and their paths.
     files: HashMap<(String, String), Vec<u8>>,
     assistants: HashMap<String, Value>,
+    /// A skill that isn't there is one the account may not see.
+    hidden: bool,
     /// Skills are answered one by one, when told.
     gate: Option<Arc<Notify>>,
 }
@@ -34,7 +37,10 @@ struct World {
 }
 
 fn respond(kept: &Kept, r: &super::super::testing::Seen) -> Answer {
-    let none = || Answer::error(404, "Not found");
+    let none = || match kept.hidden {
+        true => Answer::error(403, "Forbidden"),
+        false => Answer::error(404, "Not found"),
+    };
     let parts: Vec<&str> = r.path().trim_start_matches("/v1/").split('/').collect();
     let found = match parts[..] {
         ["skills", id] => kept.skills.get(id).cloned(),

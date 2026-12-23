@@ -420,9 +420,9 @@ async fn a_broken_list_is_not_written_over() {
     let good = text_of(&list);
     let secret = ["mira@example.com", "_oauth2_proxy", MARK];
     assert!(!secret.iter().any(|s| good.contains(s)));
-    let out = good.replace("\"docs/guide.md\"", "\"../../../../evil.md\"");
-    assert_ne!(out, good);
-    for broken in ["{", "[]", "{\"items\": [{}]}", &out] {
+    let newer = good.replace("\"version\":1", "\"version\":2");
+    assert_ne!(newer, good);
+    for broken in ["{", "[]", "{\"items\": [{}]}", &newer] {
         write(&list, broken);
         for (op, args) in [
             ("skills.installed", json!({})),
@@ -437,4 +437,209 @@ async fn a_broken_list_is_not_written_over() {
     write(&list, &good);
     assert_eq!(w.state().await, "ok");
     assert!(!w.claude("tides-2").exists());
+}
+
+/// One record that Connect didn't write like this holds nobody up. It is never followed, and stays.
+#[tokio::test]
+async fn an_odd_record_is_left_alone() {
+    let w = world().await;
+    w.tides();
+    w.has("s-2", "waves", "Listen.\n", &[GUIDE]);
+    w.puts("s-1", "tides", "claude", "user").await.unwrap();
+    w.puts("s-2", "waves", "claude", "user").await.unwrap();
+    let list = w.env.dir.path().join("private/codemie/installed.json");
+    let good: Value = serde_json::from_str(&text_of(&list)).unwrap();
+    write(w.env.dir.path().join("evil.md"), "keep");
+    let guide = good["items"][0]["files"]["docs/guide.md"].clone();
+    for odd in [
+        json!({"files": {"SKILL.md": guide, "../../../../evil.md": guide}}),
+        json!({"files": {"docs/guide.md": guide}}),
+        json!({"files": {}}),
+        json!({"name": "../../x"}),
+        json!({"key": 7}),
+        json!({"project": "/tmp"}),
+        json!({"next": {"id": "../x", "stage": "ready", "title": "x", "seen": null, "files": {}}}),
+    ] {
+        let mut now = good.clone();
+        let record = now["items"][0].as_object_mut().unwrap();
+        let key = json!({"key": record["key"]});
+        record.extend(odd.as_object().unwrap().clone());
+        let kept = now["items"][0].clone();
+        write(&list, &now.to_string());
+        let all = w.installed().await;
+        assert_eq!(all.len(), 1, "{odd}");
+        assert_eq!(
+            (&all[0]["name"], &all[0]["state"]),
+            (&json!("waves"), &json!("ok"))
+        );
+        assert_eq!(refused(&w.env, "skills.remove", key).await, "not_found");
+        // Its folder is nobody's now.
+        let f = w.puts("s-1", "tides", "claude", "user").await.unwrap_err();
+        assert_eq!(f.code, "bad", "{odd}");
+        // The others can be changed, and it is still in the file.
+        w.puts("s-1", "tides-2", "claude", "user").await.unwrap();
+        let now: Value = serde_json::from_str(&text_of(&list)).unwrap();
+        let items = now["items"].as_array().unwrap();
+        assert!(items.contains(&kept), "{odd}");
+        assert_eq!(items.len(), 3, "{odd}");
+        std::fs::remove_dir_all(w.claude("tides-2")).unwrap();
+    }
+    assert_eq!(tree(&w.claude("tides")).len(), 3);
+    assert_eq!(text_of(w.env.dir.path().join("evil.md")), "keep");
+    // A name that an agent keeps for itself by now is still that of a skill that is there.
+    let mut old = good.clone();
+    old["items"][0]["name"] = json!("synced");
+    std::fs::rename(w.claude("tides"), w.claude("synced")).unwrap();
+    write(&list, &old.to_string());
+    let all = w.installed().await;
+    assert_eq!((all.len(), &all[0]["state"]), (2, &json!("ok")));
+}
+
+/// The author uses a name the user has there already: said before the yes, and nothing is lost.
+#[tokio::test]
+async fn names_the_author_uses_now_are_said() {
+    let w = world().await;
+    w.has("s-1", "tides", "Read.\n", &[GUIDE]);
+    w.puts("s-1", "tides", "claude", "user").await.unwrap();
+    let folder = w.claude("tides");
+    for (path, words) in [
+        ("docs/own.md", "own"),
+        ("docs/deep/more.md", "more"),
+        ("table", "a file"),
+        ("Notes.md", "notes"),
+        ("free.md", "free"),
+        ("lists/a.md", "a"),
+    ] {
+        write(folder.join(path), words);
+    }
+    let theirs = [
+        ("docs", b"a file now".as_slice()),
+        ("table/b.csv", b"b"),
+        ("notes.md", b"theirs"),
+        ("lists/b.md", b"b"),
+    ];
+    w.has("s-1", "tides", "Read.\n", &theirs);
+    let (token, facts) = updating(&w).await;
+    assert_eq!(facts["aside"], json!(["Notes.md", "docs", "table"]));
+    w.says(&token, json!(true)).await.unwrap();
+    let mut want = [
+        ("SKILL.md", None),
+        ("docs", Some("a file now")),
+        ("docs.yours/own.md", Some("own")),
+        ("docs.yours/deep/more.md", Some("more")),
+        ("table/b.csv", Some("b")),
+        ("table.yours", Some("a file")),
+        ("notes.md", Some("theirs")),
+        ("Notes.md.yours", Some("notes")),
+        ("free.md", Some("free")),
+        ("lists/a.md", Some("a")),
+        ("lists/b.md", Some("b")),
+    ];
+    want.sort();
+    assert_eq!(tree(&folder), want.map(|(path, _)| path));
+    for (path, words) in want {
+        let words = words.map_or_else(|| text_of(folder.join(path)), str::to_string);
+        assert_eq!(text_of(folder.join(path)), words, "{path}");
+    }
+    assert_eq!(w.state().await, "ok");
+}
+
+/// What Python keeps of the scripts it ran is nobody's.
+#[tokio::test]
+async fn what_python_leaves_behind_holds_nobody_back() {
+    let w = world().await;
+    w.tides();
+    w.puts("s-1", "tides", "claude", "user").await.unwrap();
+    let folder = w.claude("tides");
+    let cache = folder.join("scripts/__pycache__");
+    write(cache.join("run.cpython-312.pyc"), "x");
+    let (token, facts) = removing(&w).await;
+    assert_eq!(facts["others"], json!([]));
+    w.says(&token, json!(true)).await.unwrap();
+    assert!(!folder.exists());
+    // With something else in it, it is the user's.
+    w.puts("s-1", "tides", "claude", "user").await.unwrap();
+    write(cache.join("run.cpython-312.pyc"), "x");
+    write(cache.join("mine.py"), "mine");
+    w.has("s-1", "tides", "New.\n", &[RUN]);
+    let (token, _) = updating(&w).await;
+    w.says(&token, json!(true)).await.unwrap();
+    let (token, facts) = removing(&w).await;
+    assert_eq!(facts["others"], json!(["scripts/__pycache__"]));
+    w.says(&token, json!(true)).await.unwrap();
+    assert_eq!(text_of(cache.join("mine.py")), "mine");
+}
+
+/// A folder Connect may not look into isn't gone.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_is_shut_is_not_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    for shut in [".claude", ".claude/skills", ".claude/skills/tides"] {
+        let w = world().await;
+        w.tides();
+        w.puts("s-1", "tides", "both", "project").await.unwrap();
+        let key = w.key().await;
+        let at = w.project.join(shut);
+        let set = |mode| std::fs::set_permissions(&at, PermissionsExt::from_mode(mode)).unwrap();
+        w.has("s-1", "tides", "New.\n", &[]);
+        set(0o000);
+        let state = w.state().await;
+        let mut said = Vec::new();
+        for op in ["skills.update", "skills.remove", "skills.reveal"] {
+            let f = w.asks(op, key.clone()).await.unwrap_err();
+            assert!(f.message.contains("may not look"), "{}", f.message);
+            said.push(f.code);
+        }
+        let taken = w.puts("s-1", "tides", "claude", "project").await;
+        set(0o755);
+        assert_eq!(state, "denied", "{shut}");
+        assert_eq!(said, ["permission"; 3], "{shut}");
+        let f = taken.unwrap_err();
+        assert_eq!(f.code, "bad");
+        assert!(f.message.contains("may not look"), "{}", f.message);
+        assert_eq!(w.state().await, "ok", "{shut}");
+        assert_eq!(w.installed().await.len(), 1);
+    }
+}
+
+/// A skill that isn't there for the account any more has no update.
+#[tokio::test]
+async fn an_update_that_is_gone_is_none() {
+    let w = world().await;
+    let check = async || {
+        let list = call(&w.env, "skills.installed", json!({"check": true})).await;
+        list.unwrap()[0]["state"].as_str().unwrap().to_string()
+    };
+    w.tides();
+    w.puts("s-1", "tides", "claude", "user").await.unwrap();
+    for hidden in [false, true] {
+        w.has("s-1", "tides", "New.\n", &[GUIDE, RUN]);
+        assert_eq!(check().await, "update");
+        let was = lock(&w.kept).skills.remove("s-1").unwrap();
+        lock(&w.kept).hidden = hidden;
+        assert_eq!(check().await, "ok", "{hidden}");
+        // When the server is only unwell, what is known stays.
+        lock(&w.kept).hidden = false;
+        lock(&w.kept).skills.insert("s-1".into(), was);
+        assert_eq!(check().await, "update");
+        w.down.store(true, Ordering::SeqCst);
+        assert_eq!(check().await, "update");
+        w.down.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The skill was shown to one account, and another one said yes.
+#[tokio::test]
+async fn an_update_belongs_to_its_account() {
+    let w = world().await;
+    w.tides();
+    w.puts("s-1", "tides", "claude", "user").await.unwrap();
+    w.has("s-1", "tides", "New.\n", &[]);
+    let (token, _) = updating(&w).await;
+    let c = &w.env.services.codemie;
+    c.save(account(&w.server, "noor")).unwrap();
+    let f = w.says(&token, json!(true)).await.unwrap_err();
+    assert_eq!(f.code, "cancelled");
+    assert!(text_of(w.claude("tides").join("SKILL.md")).ends_with("Read the table.\n"));
 }

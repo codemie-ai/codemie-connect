@@ -100,7 +100,7 @@ fn slug(title: &str) -> String {
 }
 
 /// How a disk that doesn't tell cases apart may see a name: `ſ` is an s there, and `ß` two.
-fn folded(name: &str) -> String {
+pub(super) fn folded(name: &str) -> String {
     name.to_uppercase().to_lowercase()
 }
 

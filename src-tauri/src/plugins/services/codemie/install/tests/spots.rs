@@ -2,14 +2,14 @@
 use super::*;
 
 #[cfg(unix)]
-fn link(to: &Path, at: &Path) {
+pub(super) fn link(to: &Path, at: &Path) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(to, at).unwrap();
 }
 
 /// A junction, which needs no rights.
 #[cfg(windows)]
-fn link(to: &Path, at: &Path) {
+pub(super) fn link(to: &Path, at: &Path) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
     let mut run = std::process::Command::new("cmd");
     let run = run.args(["/C", "mklink", "/J"]).arg(at).arg(to);

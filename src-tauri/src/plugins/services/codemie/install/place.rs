@@ -1,17 +1,14 @@
-//! Where a skill goes on this computer, and how its folder gets there, changes and goes again.
+//! Where a skill goes on this computer, and what stands there.
 //!
 //! In a project everything below the project's folder can be changed by whoever changes the
 //! project, so each part of the way has to be a real folder, and that is looked at again each time:
-//! a link there, or a junction, and Connect keeps away. Files are written to a fresh folder beside
-//! their place, which takes the place when all of them are whole. What was there stands aside until
-//! then and comes back when anything fails. Only files Connect wrote are ever deleted.
-use super::disk::{is_folder, write_new};
-use super::package::MAIN;
+//! a link there, or a junction, and Connect keeps away.
+use super::disk::{is_folder, told};
 use super::*;
-use crate::plugins::services::hidden::skill_md_problem;
 use crate::plugins::tree::open_plain;
+use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{self, ErrorKind, Read};
+use std::io::{ErrorKind, Read};
 
 /// The coding agents a skill is for.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,42 +47,25 @@ pub(super) struct Spot {
 pub(super) enum Found {
     Nothing,
     Folder,
-    /// A link, a file, or something Connect can't look at.
+    /// A link or a file.
     Other,
+    /// Connect may not look: macOS asks the user about some folders, and they said no.
+    Denied,
 }
 
-/// What became of the files Connect wrote into a folder.
-#[derive(Default)]
-pub(super) struct Changes {
-    /// Those with other words in them now.
-    pub edited: BTreeSet<String>,
-    /// Those that aren't there any more.
-    pub gone: BTreeSet<String>,
+/// A folder beside a skill's own while that one changes: the copy that takes its place, and the one
+/// that had it.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Beside {
+    New,
+    Old,
 }
 
-/// The fingerprint of a file.
-pub(super) fn sha(bytes: &[u8]) -> String {
-    crate::plugins::services::cas::sha_hex(bytes)
-}
-
-fn unwritten(e: &io::Error) -> Fail {
-    log::info!("[codemie] a skill's folder: {:?}", e.kind());
-    match e.kind() {
-        ErrorKind::AlreadyExists => Fail::new(
-            "bad",
-            "Two files of this skill have the same name on your computer. Nothing was changed",
-        ),
-        _ => Fail::new(
-            "server",
-            "Connect can't write into the folder of the skills. Nothing was changed",
-        ),
-    }
-}
-
-pub(super) fn in_the_way() -> Fail {
+/// What Connect says when it may not look into a skill's folder.
+pub(super) fn denied() -> Fail {
     Fail::new(
-        "bad",
-        "A link or a file is in the way. Connect puts skills into real folders only",
+        "permission",
+        "Connect may not look into the folder of this skill. Allow it in the privacy settings of your computer, then try again",
     )
 }
 
@@ -139,37 +119,70 @@ impl Spot {
 
     /// The folder as a dialog names it.
     pub(super) fn shown(&self) -> String {
+        self.words(&[self.way[0], self.way[1], &self.name])
+    }
+
+    /// A path below the project's folder or the user's home as a dialog names it.
+    fn words(&self, parts: &[&str]) -> String {
         match self.strict {
-            true => self.folder().display().to_string(),
-            false => {
-                let way = [self.way[0], self.way[1], &self.name];
-                format!("~/{}", way.join("/"))
+            true => {
+                let below: PathBuf = parts.iter().collect();
+                self.base.join(below).display().to_string()
             }
+            false => format!("~/{}", parts.join("/")),
         }
     }
 
-    pub(super) fn found(&self) -> Found {
-        let mut at = self.base.clone();
-        for part in [None, Some(self.way[0]), Some(self.way[1]), Some(&self.name)] {
-            at.extend(part);
-            let is_last = part == Some(&self.name);
-            let seen = match self.strict || is_last {
+    /// The first part of the way where no real folder is, and what is there; `None`: all are.
+    fn first_other(&self) -> Option<(Vec<&str>, Found)> {
+        let parts = [self.way[0], self.way[1], self.name.as_str()];
+        (0..=parts.len()).find_map(|n| {
+            let mut at = self.base.clone();
+            at.extend(&parts[..n]);
+            let seen = match self.strict || n == parts.len() {
                 true => fs::symlink_metadata(&at),
                 false => fs::metadata(&at),
             };
-            match seen {
-                Ok(m) if m.is_dir() => {}
-                Err(e) if e.kind() == ErrorKind::NotFound => return Found::Nothing,
-                _ => return Found::Other,
-            }
+            let found = match seen {
+                Ok(m) if m.is_dir() => return None,
+                Ok(_) => Found::Other,
+                Err(e) if e.kind() == ErrorKind::NotFound => Found::Nothing,
+                Err(e) if e.kind() == ErrorKind::PermissionDenied => Found::Denied,
+                Err(_) => Found::Other,
+            };
+            Some((parts[..n].to_vec(), found))
+        })
+    }
+
+    pub(super) fn found(&self) -> Found {
+        match self.first_other() {
+            Some((_, found)) => found,
+            // It may be seen from outside and still be shut.
+            None => match fs::read_dir(self.folder()) {
+                Err(e) if e.kind() == ErrorKind::PermissionDenied => Found::Denied,
+                _ => Found::Folder,
+            },
         }
-        Found::Folder
+    }
+
+    /// Why nothing can be put there, by the name of what is in the way.
+    pub(super) fn in_the_way(&self) -> Fail {
+        let what = self.first_other().map(|(parts, _)| self.words(&parts));
+        let what = what.unwrap_or_else(|| self.shown());
+        Fail::new(
+            "bad",
+            format!(
+                "“{}” is in the way: it isn't a folder but a link or a file. Connect puts skills into real folders only",
+                told(&what)
+            ),
+        )
     }
 
     /// The folder that holds it, made when it isn't there.
-    fn made(&self) -> Result<PathBuf, Fail> {
+    pub(super) fn made(&self) -> Result<PathBuf, Fail> {
+        let unmade = |_| Fail::new("server", "Connect can't make the folder of the skills");
         if !self.strict {
-            fs::create_dir_all(self.holder()).map_err(|e| unwritten(&e))?;
+            fs::create_dir_all(self.holder()).map_err(unmade)?;
             return Ok(self.holder());
         }
         let mut at = self.base.clone();
@@ -177,90 +190,90 @@ impl Spot {
             if let Some(part) = part {
                 at.push(part);
                 match fs::create_dir(&at) {
-                    Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(unwritten(&e)),
+                    Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(unmade(e)),
                     _ => {}
                 }
             }
             if !is_folder(&at) {
-                return Err(in_the_way());
+                return Err(self.in_the_way());
             }
         }
         Ok(at)
     }
 
-    /// A name beside the skill's folder that nothing has.
-    fn beside(&self) -> PathBuf {
-        let name = format!(".connect-{}", uuid::Uuid::new_v4().simple());
-        self.holder().join(name)
-    }
-}
-
-/// A folder with all its files, beside its place and not there for anybody yet. It is gone when
-/// this is dropped.
-pub(super) struct Fresh {
-    at: PathBuf,
-}
-
-impl Drop for Fresh {
-    fn drop(&mut self) {
-        // Nothing but what Connect just wrote is in it; when it took its place, nothing is here.
-        let _ = fs::remove_dir_all(&self.at);
-    }
-}
-
-impl Fresh {
-    /// Writes `files`, `SKILL.md` first, each where nothing is yet: two names that this disk holds
-    /// for one end it.
-    pub(super) fn write(spot: &Spot, files: &[(&str, Cow<'_, [u8]>)]) -> Result<Fresh, Fail> {
-        spot.made()?;
-        let fresh = Fresh { at: spot.beside() };
-        fs::create_dir(&fresh.at).map_err(|e| unwritten(&e))?;
-        for (path, bytes) in files {
-            let folder = folder_of(&fresh.at, path).ok_or_else(in_the_way)?;
-            let name = path.rsplit('/').next().unwrap_or_default();
-            write_new(&folder.join(name), bytes).map_err(|e| unwritten(&e))?;
-        }
-        fresh.checked(files)
+    /// Whether all folders on the way to it are what they have to be, just now.
+    pub(super) fn is_open(&self) -> bool {
+        self.first_other()
+            .is_none_or(|(parts, found)| parts.len() == 3 && found == Found::Nothing)
     }
 
-    /// Reads `SKILL.md` back: that is what an agent will find under this very name.
-    fn checked(self, files: &[(&str, Cow<'_, [u8]>)]) -> Result<Fresh, Fail> {
-        let written = files.iter().find(|(path, _)| *path == MAIN);
-        let mut there = fs::read_dir(&self.at).map_err(|e| unwritten(&e))?;
-        let is_there = there.any(|e| e.is_ok_and(|e| e.file_name() == MAIN));
-        let read = content(&self.at.join(MAIN)).filter(|_| is_there);
-        let same = written.is_some_and(|(_, bytes)| read.as_deref() == Some(bytes));
-        let safe = read
-            .as_deref()
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .is_some_and(|text| skill_md_problem(text).is_none());
-        match same && safe {
-            true => Ok(self),
-            false => Err(Fail::new(
-                "server",
-                "SKILL.md isn't what Connect wrote. Nothing was changed",
-            )),
+    /// The folder beside it in the change `id`.
+    pub(super) fn beside(&self, which: Beside, id: &str) -> PathBuf {
+        self.holder()
+            .join(format!("{}{id}-{}", self.begins(which), self.name))
+    }
+
+    fn begins(&self, which: Beside) -> &'static str {
+        match which {
+            Beside::New => ".connect-new-",
+            Beside::Old => ".connect-old-",
         }
     }
+
+    /// Folders beside it from a change that isn't on the list any more, as a dialog names them.
+    pub(super) fn left_behind(&self) -> Vec<String> {
+        if !self.is_open() {
+            return Vec::new();
+        }
+        let ends = format!("-{}", self.name);
+        let is_left = |name: &str| {
+            let id = [Beside::New, Beside::Old]
+                .iter()
+                .find_map(|which| name.strip_prefix(self.begins(*which)))
+                .and_then(|rest| rest.strip_suffix(&ends));
+            id.is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        };
+        let names = fs::read_dir(self.holder()).into_iter().flatten().flatten();
+        let names = names.map(|e| e.file_name().to_string_lossy().into_owned());
+        names
+            .filter(|name| is_left(name))
+            .map(|name| self.words(&[self.way[0], self.way[1], &name]))
+            .collect()
+    }
 }
 
-/// The real folder a file of `root` stands in, made when it isn't there; `None`: something else is.
-fn folder_of(root: &Path, path: &str) -> Option<PathBuf> {
-    let mut at = root.to_path_buf();
-    let mut parts: Vec<&str> = path.split('/').collect();
-    parts.pop();
-    for part in parts {
-        at.push(part);
-        let _ = fs::create_dir(&at);
-        if !is_folder(&at) {
-            return None;
+/// The fingerprint of these bytes.
+pub(super) fn sha(bytes: &[u8]) -> String {
+    crate::plugins::services::cas::sha_hex(bytes)
+}
+
+/// The fingerprint of a whole file.
+pub(super) fn whole_sha(file: &Path) -> Option<String> {
+    let mut file = open_plain(file).ok()?;
+    let mut hash = Sha256::new();
+    let mut piece = vec![0; 64 * 1024];
+    loop {
+        match file.read(&mut piece).ok()? {
+            0 => break,
+            n => hash.update(&piece[..n]),
         }
     }
-    Some(at)
+    Some(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// What tells a file from another one, and from itself after a change. Connect never wrote one
+/// over the limit: such a one goes by its size and its date, so that nobody waits for it. One that
+/// can't be read is like no other.
+pub(super) fn print(file: &Path) -> String {
+    match file.symlink_metadata() {
+        Ok(m) if m.len() <= skills_read::LIMIT as u64 => whole_sha(file).unwrap_or_default(),
+        Ok(m) => format!("{} bytes, {:?}", m.len(), m.modified().ok()),
+        Err(_) => String::new(),
+    }
 }
 
 /// The file at this path of `root`, when it is one and no part of the way is a link.
-fn plain(root: &Path, path: &str) -> Option<PathBuf> {
+pub(super) fn plain(root: &Path, path: &str) -> Option<PathBuf> {
     let mut at = root.to_path_buf();
     let mut parts = path.split('/').peekable();
     while let Some(part) = parts.next() {
@@ -274,35 +287,46 @@ fn plain(root: &Path, path: &str) -> Option<PathBuf> {
         .then_some(at)
 }
 
-/// What a file holds. Connect never wrote a longer one, so of such only the beginning.
-fn content(file: &Path) -> Option<Vec<u8>> {
+/// What a file of a skill's folder holds now. Of one over the limit only the beginning.
+pub(super) fn holds(folder: &Path, path: &str) -> Option<Vec<u8>> {
     let most = skills_read::LIMIT as u64 + 1;
     let mut bytes = Vec::new();
-    let file = open_plain(file).ok()?;
+    let file = open_plain(&plain(folder, path)?).ok()?;
     file.take(most).read_to_end(&mut bytes).ok()?;
     Some(bytes)
 }
 
-/// What a file of a skill's folder holds now.
-pub(super) fn holds(folder: &Path, path: &str) -> Option<Vec<u8>> {
-    content(&plain(folder, path)?)
+/// The fingerprints of these files as they are now, without those that are gone.
+pub(super) fn prints<'a>(
+    folder: &Path,
+    paths: impl Iterator<Item = &'a String>,
+) -> BTreeMap<String, String> {
+    let there = paths.filter_map(|path| Some((path.clone(), print(&plain(folder, path)?))));
+    there.collect()
 }
 
-/// What became of the files Connect wrote there, by their fingerprints.
-pub(super) fn changes(folder: &Path, prints: &BTreeMap<String, String>) -> Changes {
-    let mut changes = Changes::default();
-    for (path, print) in prints {
-        match plain(folder, path).map(|file| content(&file)) {
-            None => changes.gone.insert(path.clone()),
-            Some(bytes) if bytes.as_deref().map(sha).as_ref() == Some(print) => continue,
-            Some(_) => changes.edited.insert(path.clone()),
-        };
-    }
-    changes
-}
-
-/// The file manager's own notes, which are nobody's.
+/// The file manager's notes.
 const NOTES: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
+/// Where Python keeps what it made of the scripts it ran.
+const CACHE: &str = "__pycache__";
+
+/// Whether this is something a system leaves behind by itself, which nobody misses: the file
+/// manager's notes, and Python's cache when nothing else is in it.
+pub(super) fn is_note(at: &Path) -> bool {
+    let is_file = |at: &Path| at.symlink_metadata().is_ok_and(|m| m.is_file());
+    let is_cached = |at: &Path| {
+        let inside = at.parent().and_then(Path::file_name);
+        inside.is_some_and(|name| name == CACHE)
+            && at.extension().is_some_and(|e| e == "pyc")
+            && is_file(at)
+    };
+    let name = at.file_name().unwrap_or_default();
+    if name == CACHE && is_folder(at) {
+        let mut inside = fs::read_dir(at).into_iter().flatten();
+        return inside.all(|e| e.is_ok_and(|e| is_cached(&e.path())));
+    }
+    is_cached(at) || (NOTES.iter().any(|n| name == *n) && is_file(at))
+}
 
 /// What else is in the folder than the files Connect wrote (`ours`), by the paths below it: a file,
 /// a link, or a whole folder. One with something of `known` in it, or with a place for that, is
@@ -325,7 +349,7 @@ pub(super) fn others(
             let is_known = first.is_some_and(|k| k.starts_with(&below));
             if is_known && is_folder(&root.join(&path)) {
                 walk(root, &path, known, all);
-            } else if !NOTES.iter().any(|n| entry.file_name() == *n) {
+            } else {
                 all.push(path);
             }
         }
@@ -334,7 +358,7 @@ pub(super) fn others(
     walk(folder, Path::new(""), known, &mut all);
     // A link or a folder in the place of a file of Connect's is somebody else's.
     let is_ours = |path: &str| ours.contains_key(path) && plain(folder, path).is_some();
-    all.retain(|path| !is_ours(&words_of(path)));
+    all.retain(|path| !is_ours(&words_of(path)) && !is_note(&folder.join(path)));
     all.sort();
     all
 }
@@ -345,239 +369,9 @@ pub(super) fn words_of(path: &Path) -> String {
     parts.collect::<Vec<_>>().join("/")
 }
 
-/// Deletes the files Connect wrote, and then the folders that are empty. What isn't Connect's
-/// stays, with the folders around it.
-pub(super) fn take_out<'a>(folder: &Path, paths: impl Iterator<Item = &'a str>) -> io::Result<()> {
-    let mut done = Ok(());
-    let mut folders = BTreeSet::new();
-    for path in paths {
-        if let Some(file) = plain(folder, path) {
-            done = fs::remove_file(file).and(done);
-        }
-        folders.extend(path.match_indices('/').map(|(end, _)| &path[..end]));
-    }
-    // A folder comes after the one it is in, so the last ones go first.
-    for inside in folders.iter().rev() {
-        let parts: Vec<&str> = inside.split('/').collect();
-        let up = |n: usize| folder.join(parts[..n].join("/"));
-        if (1..=parts.len()).all(|n| is_folder(&up(n))) {
-            clear(&up(parts.len()));
-        }
-    }
-    if is_folder(folder) {
-        clear(folder);
-    }
-    done
-}
-
-/// Removes a folder in which nothing is, or nothing but the file manager's notes.
-fn clear(folder: &Path) {
-    let inside: Vec<_> = fs::read_dir(folder).into_iter().flatten().collect();
-    let is_note = |e: &io::Result<fs::DirEntry>| {
-        let name = e.as_ref().map(|e| e.file_name()).unwrap_or_default();
-        NOTES.iter().any(|n| name == *n)
-    };
-    if inside.iter().all(is_note) {
-        for note in inside.into_iter().flatten() {
-            let _ = fs::remove_file(note.path());
-        }
-        let _ = fs::remove_dir(folder);
-    }
-}
-
-/// A fresh folder in its place, and what was there aside. Unless it is `done`, dropping it brings
-/// all of that back.
-pub(super) struct Swap {
-    spot: Spot,
-    aside: Option<PathBuf>,
-    placed: bool,
-    /// Files of the user that went to the new folder: from where, and to where.
-    moved: Vec<(PathBuf, PathBuf)>,
-    done: bool,
-}
-
-impl Swap {
-    /// `over`: Connect's own folder may be there. Looked at now, whatever was so before.
-    pub(super) fn put(spot: Spot, fresh: Fresh, over: bool) -> Result<Swap, Fail> {
-        let mut swap = Swap {
-            aside: None,
-            placed: false,
-            moved: Vec::new(),
-            done: false,
-            spot,
-        };
-        let folder = swap.spot.folder();
-        match swap.spot.found() {
-            Found::Nothing => {}
-            Found::Folder if over => {
-                let aside = swap.spot.beside();
-                fs::rename(&folder, &aside).map_err(|e| unwritten(&e))?;
-                swap.aside = Some(aside);
-            }
-            _ => return Err(in_the_way()),
-        }
-        fs::rename(&fresh.at, &folder).map_err(|e| unwritten(&e))?;
-        swap.placed = true;
-        Ok(swap)
-    }
-
-    /// Brings the user's own files along: those they changed as `<file>.yours`, and all that
-    /// Connect didn't write. `prints` is what Connect wrote there before, `new` what it wrote now.
-    pub(super) fn keep(
-        &mut self,
-        prints: &BTreeMap<String, String>,
-        new: &BTreeMap<String, String>,
-    ) -> Result<(), Fail> {
-        let Some(aside) = self.aside.clone() else {
-            return Ok(());
-        };
-        for path in changes(&aside, prints).edited {
-            self.bring(&aside, Path::new(&path), true)?;
-        }
-        let known = prints.keys().chain(new.keys()).map(String::as_str);
-        for path in others(&aside, prints, &known.collect()) {
-            self.bring(&aside, &path, false)?;
-        }
-        Ok(())
-    }
-
-    /// Moves one thing of the user's into the new folder, where nothing has its name.
-    fn bring(&mut self, aside: &Path, path: &Path, edited: bool) -> Result<(), Fail> {
-        let root = self.spot.folder();
-        let words = words_of(path);
-        let (folder, name) = match folder_of(&root, &words) {
-            Some(folder) => (folder, path.file_name().unwrap_or_default().to_owned()),
-            // A file has the name of its folder now.
-            None => (root, words.replace('/', "-").into()),
-        };
-        let called = |n: usize| {
-            let mut name = name.clone();
-            match n {
-                0 => {}
-                1 => name.push(".yours"),
-                _ => name.push(format!(".yours.{n}")),
-            }
-            folder.join(name)
-        };
-        let free = (usize::from(edited)..)
-            .map(called)
-            .find(|to| to.symlink_metadata().is_err());
-        let (from, to) = (aside.join(path), free.unwrap_or_default());
-        fs::rename(&from, &to).map_err(|e| unwritten(&e))?;
-        self.moved.push((from, to));
-        Ok(())
-    }
-
-    /// All of it worked: what stood aside goes, as far as Connect wrote it.
-    pub(super) fn done(mut self, prints: &BTreeMap<String, String>) {
-        self.done = true;
-        if let Some(aside) = &self.aside {
-            let _ = take_out(aside, prints.keys().map(String::as_str));
-        }
-    }
-}
-
-impl Drop for Swap {
-    fn drop(&mut self) {
-        if self.done {
-            return;
-        }
-        let back = |(from, to): &(PathBuf, PathBuf)| fs::rename(to, from).is_ok();
-        let all_back = self.moved.iter().rev().all(back);
-        let folder = self.spot.folder();
-        // Only when nothing of the user's is left in it.
-        if self.placed && all_back {
-            let _ = fs::remove_dir_all(&folder);
-        }
-        if let Some(aside) = &self.aside {
-            if !all_back || fs::rename(aside, &folder).is_err() {
-                log::warn!("[codemie] a skill's old folder couldn't be put back");
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn all(folder: &Path) -> BTreeMap<String, String> {
-        let nothing = BTreeMap::new();
-        let mut all = BTreeMap::new();
-        for path in others(folder, &nothing, &BTreeSet::new()) {
-            let at = folder.join(&path);
-            let name = path.to_string_lossy().into_owned();
-            match is_folder(&at) {
-                true => all.extend(
-                    self::all(&at)
-                        .into_iter()
-                        .map(|(p, t)| (format!("{name}/{p}"), t)),
-                ),
-                false => drop(all.insert(name, fs::read_to_string(at).unwrap())),
-            }
-        }
-        all
-    }
-
-    fn files<'a>(main: &'a str, more: &[(&'a str, &'a str)]) -> Vec<(&'a str, Cow<'a, [u8]>)> {
-        let all = [(MAIN, main)].into_iter().chain(more.iter().copied());
-        all.map(|(path, text)| (path, Cow::Borrowed(text.as_bytes())))
-            .collect()
-    }
-
-    fn prints(files: &[(&str, Cow<'_, [u8]>)]) -> BTreeMap<String, String> {
-        files
-            .iter()
-            .map(|(path, b)| (path.to_string(), sha(b)))
-            .collect()
-    }
-
-    /// The first of two places was changed already when the second one fails.
-    #[test]
-    fn what_was_there_comes_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let spot = || Spot::all(Agent::Claude, Scope::User, dir.path(), "tides").remove(0);
-        let old = files("old", &[("docs/a.md", "a"), ("b.md", "b")]);
-        let new = files("new", &[("docs", "a file now"), ("c.md", "c")]);
-        let fresh = Fresh::write(&spot(), &old).unwrap();
-        Swap::put(spot(), fresh, false)
-            .unwrap()
-            .done(&BTreeMap::new());
-        let folder = spot().folder();
-        fs::write(folder.join("b.md"), "mine").unwrap();
-        fs::write(folder.join("docs/own.md"), "own").unwrap();
-        fs::write(folder.join("c.md"), "my c").unwrap();
-        let before = all(&folder);
-        assert_eq!(before.len(), 5);
-
-        let swapped = || {
-            let fresh = Fresh::write(&spot(), &new).unwrap();
-            let mut swap = Swap::put(spot(), fresh, true).unwrap();
-            swap.keep(&prints(&old), &prints(&new)).unwrap();
-            swap
-        };
-        let swap = swapped();
-        assert_ne!(all(&folder), before);
-        drop(swap);
-        assert_eq!(all(&folder), before);
-        let beside = || fs::read_dir(folder.parent().unwrap()).unwrap().count();
-        assert_eq!(beside(), 1);
-
-        // And when nothing fails, all of the user's is there beside the new files.
-        swapped().done(&prints(&old));
-        let after = all(&folder);
-        for (path, text) in [
-            (MAIN, "new"),
-            ("docs", "a file now"),
-            ("docs-own.md", "own"),
-            ("b.md.yours", "mine"),
-            ("c.md", "c"),
-            ("c.md.yours", "my c"),
-        ] {
-            assert_eq!(after.get(path).map(String::as_str), Some(text), "{path}");
-        }
-        assert_eq!((after.len(), beside()), (6, 1));
-    }
 
     /// Whoever made `~/.copilot` a link to `~/.claude` has one place, not two.
     #[cfg(unix)]
@@ -590,17 +384,5 @@ mod tests {
         std::os::unix::fs::symlink(".claude", dir.path().join(".copilot")).unwrap();
         let shown: Vec<String> = both().iter().map(Spot::shown).collect();
         assert_eq!(shown, ["~/.claude/skills/tides"]);
-    }
-
-    /// Something that took the place at the last moment stays.
-    #[test]
-    fn a_place_that_was_taken_meanwhile_is_left_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        let spot = || Spot::all(Agent::Copilot, Scope::Project, dir.path(), "tides").remove(0);
-        let fresh = Fresh::write(&spot(), &files("x", &[])).unwrap();
-        fs::create_dir(spot().folder()).unwrap();
-        fs::write(spot().folder().join("own.md"), "own").unwrap();
-        assert!(Swap::put(spot(), fresh, false).is_err());
-        assert_eq!(all(&dir.path().join(".github/skills")).len(), 1);
     }
 }
