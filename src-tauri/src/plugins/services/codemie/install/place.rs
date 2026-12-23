@@ -61,6 +61,15 @@ impl Way {
     }
 }
 
+/// Who reads the name of a place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Reader {
+    /// The user, in a dialog of Connect's: a project's whole path.
+    Dialog,
+    /// The plugin, in the answer to its call: only the last part of the project's folder.
+    Plugin,
+}
+
 /// The place of one skill's folder.
 pub(super) struct Spot {
     /// The project's folder, or the user's home.
@@ -143,23 +152,33 @@ impl Spot {
 
     /// The folder as a dialog names it.
     pub(super) fn shown(&self) -> String {
-        self.beside_it(&self.name)
+        self.named(Reader::Dialog)
     }
 
-    /// What has this name in the folder that holds it, as a dialog names it.
-    fn beside_it(&self, name: &str) -> String {
+    /// The folder, in the words for `reader`.
+    pub(super) fn named(&self, reader: Reader) -> String {
+        self.beside_it(&self.name, reader)
+    }
+
+    /// What has this name in the folder that holds it.
+    fn beside_it(&self, name: &str, reader: Reader) -> String {
         let [top, skills] = self.way.parts();
-        self.words(&[top, skills, name])
+        self.words(&[top, skills, name], reader)
     }
 
-    /// A path below the project's folder or the user's home as a dialog names it.
-    fn words(&self, parts: &[&str]) -> String {
-        match self.strict {
-            true => {
+    /// A path below the project's folder or the user's home.
+    fn words(&self, parts: &[&str], reader: Reader) -> String {
+        let below = parts.join("/");
+        match (self.strict, reader) {
+            (false, _) => format!("~/{below}"),
+            (true, Reader::Dialog) => {
                 let below: PathBuf = parts.iter().collect();
                 self.base.join(below).display().to_string()
             }
-            false => format!("~/{}", parts.join("/")),
+            (true, Reader::Plugin) => {
+                let folder = self.base.file_name().unwrap_or_default();
+                format!("{}/{below}", folder.to_string_lossy())
+            }
         }
     }
 
@@ -197,9 +216,10 @@ impl Spot {
     }
 
     /// Why nothing can be put there, by the name of what is in the way.
-    pub(super) fn in_the_way(&self) -> Fail {
-        let what = self.first_other().map(|(parts, _)| self.words(&parts));
-        let what = what.unwrap_or_else(|| self.shown());
+    pub(super) fn in_the_way(&self, reader: Reader) -> Fail {
+        let what = self.first_other();
+        let what = what.map(|(parts, _)| self.words(&parts, reader));
+        let what = what.unwrap_or_else(|| self.named(reader));
         Fail::new(
             "bad",
             format!(
@@ -210,12 +230,12 @@ impl Spot {
     }
 
     /// What Connect says when it may not look into it.
-    pub(super) fn denied(&self) -> Fail {
+    pub(super) fn denied(&self, reader: Reader) -> Fail {
         Fail::new(
             "permission",
             format!(
                 "Connect may not look into “{}”. Allow it in the privacy settings of your computer, then try again",
-                told(&self.shown())
+                told(&self.named(reader))
             ),
         )
     }
@@ -233,9 +253,9 @@ impl Spot {
         }
     }
 
-    /// The folder beside it in the change `id`, as a dialog names it.
-    pub(super) fn shown_beside(&self, which: Beside, id: &str) -> String {
-        self.beside_it(&self.called(which, id))
+    /// The folder beside it in the change `id`, in the words for `reader`.
+    pub(super) fn named_beside(&self, which: Beside, id: &str, reader: Reader) -> String {
+        self.beside_it(&self.called(which, id), reader)
     }
 
     /// The name of that folder.
@@ -265,7 +285,7 @@ impl Spot {
         names
             .map(|name| name.to_string_lossy().into_owned())
             .filter(|name| is_left(name))
-            .map(|name| self.beside_it(&name))
+            .map(|name| self.beside_it(&name, Reader::Dialog))
             .collect()
     }
 }
@@ -289,7 +309,9 @@ impl Place {
         match spot.held(true) {
             Ok(holder) => Ok(Place { spot, holder }),
             Err(e) => Err(match e.kind() {
-                ErrorKind::NotADirectory | ErrorKind::NotFound if spot.strict => spot.in_the_way(),
+                ErrorKind::NotADirectory | ErrorKind::NotFound if spot.strict => {
+                    spot.in_the_way(Reader::Plugin)
+                }
                 _ => Fail::new("server", "Connect can't make the folder of the skills"),
             }),
         }
@@ -303,12 +325,14 @@ impl Place {
                 ..
             }) => Ok(Some(folder)),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) if e.kind() == ErrorKind::PermissionDenied => Err(self.spot.denied()),
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                Err(self.spot.denied(Reader::Plugin))
+            }
             Ok(Thing {
                 what: What::Folder(None),
                 ..
-            }) => Err(self.spot.denied()),
-            _ => Err(self.spot.in_the_way()),
+            }) => Err(self.spot.denied(Reader::Plugin)),
+            _ => Err(self.spot.in_the_way(Reader::Plugin)),
         }
     }
 

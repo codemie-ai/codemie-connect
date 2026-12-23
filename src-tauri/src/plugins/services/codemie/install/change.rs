@@ -13,7 +13,7 @@ use super::disk::told;
 use super::held::{Held, Id, Thing, What};
 use super::package::{folded, Package, MAIN};
 use super::place::{clear, holds, is_note, others, plain, print, prints, words_of};
-use super::place::{Beside, Place};
+use super::place::{Beside, Place, Reader};
 use super::*;
 use crate::plugins::services::hidden::skill_md_problem;
 use std::cell::OnceCell;
@@ -476,7 +476,7 @@ pub(super) fn unsettled(spots: Vec<Spot>, next: &Next) -> Fail {
         "bad",
         format!(
             "Connect was ended in an update of this skill, and another folder has come to its place since. What was there before is in “{}”. Move one of the two somewhere else, then try again",
-            told(&place.spot.shown_beside(Beside::Old, &next.id))
+            told(&place.spot.named_beside(Beside::Old, &next.id, Reader::Plugin))
         ),
     )
 }

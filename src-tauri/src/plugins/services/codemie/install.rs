@@ -20,7 +20,7 @@ use super::*;
 use change::{take_out, written, Next};
 use futures_util::StreamExt;
 use package::{check_name, Kind, Package};
-use place::{Agent, Scope, Spot, Way};
+use place::{Agent, Reader, Scope, Spot, Way};
 use record::{Record, Shelf, Stand};
 use serde::Serialize;
 use std::borrow::Cow;
@@ -404,7 +404,8 @@ pub(super) async fn peek(s: &Arc<Services>, then: Then, ask: Value) -> Result<Va
             let project = lock(&project).clone();
             let named = move |shelf: &mut Shelf| {
                 let spots = target.spots(project.as_deref(), &shelf.home)?;
-                shelf.vacant(&spots, (package.kind, &package.id, &origin))?;
+                let of = (package.kind, package.id.as_str(), origin.as_str());
+                shelf.vacant(Reader::Dialog, &spots, of)?;
                 let takes = takes::takes(shelf, &target, project.as_deref());
                 Ok(json!({"folders": shown(&spots), "takes": takes}))
             };
@@ -577,7 +578,7 @@ fn put(
             "The skill would go to other folders by now than the ones that were shown. Nothing was changed. Start again",
         ));
     }
-    shelf.vacant(&spots, (package.kind, &package.id, origin))?;
+    shelf.vacant(Reader::Plugin, &spots, (package.kind, &package.id, origin))?;
     shelf.items.push(Record {
         key: uuid::Uuid::new_v4().simple().to_string(),
         kind: package.kind,

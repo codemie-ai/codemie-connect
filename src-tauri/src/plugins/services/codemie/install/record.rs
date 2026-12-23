@@ -9,7 +9,7 @@ use super::change::{Next, Own};
 use super::disk::{is_reserved, told};
 use super::held::Held;
 use super::package::{is_safe, Kind, Package, MAIN};
-use super::place::{others, prints, words_of, Agent, Found, Place, Scope, Spot, Way};
+use super::place::{others, prints, words_of, Agent, Found, Place, Reader, Scope, Spot, Way};
 use super::*;
 use crate::plugins::services::hidden::skill_name;
 use crate::plugins::services::settings::write_private;
@@ -205,21 +205,22 @@ impl Shelf {
     /// is there, or belongs there.
     pub(super) fn vacant(
         &self,
+        reader: Reader,
         spots: &[Spot],
         (kind, id, origin): (Kind, &str, &str),
     ) -> Result<(), Fail> {
         for spot in spots {
             let found = spot.found();
             match found {
-                Found::Other => return Err(spot.in_the_way()),
-                Found::Denied => return Err(Fail::new("bad", spot.denied().message)),
+                Found::Other => return Err(spot.in_the_way(reader)),
+                Found::Denied => return Err(Fail::new("bad", spot.denied(reader).message)),
                 _ => {}
             }
             let owner = self.items.iter().find(|r| {
                 r.owns(&spot.real(), &self.home)
                     && (found == Found::Folder || r.is_there(&self.home))
             });
-            let folder = told(&spot.shown());
+            let folder = told(&spot.named(reader));
             let words = match owner {
                 Some(r) if (r.kind, r.id.as_str(), r.origin.as_str()) == (kind, id, origin) => {
                     match r.is_there(&self.home) {
@@ -301,7 +302,7 @@ impl Record {
     pub(super) fn reach(&self, home: &Path) -> Result<Vec<PathBuf>, Fail> {
         let mut spots = self.spots(home).into_iter();
         match spots.find(|spot| spot.found() == Found::Denied) {
-            Some(spot) => Err(spot.denied()),
+            Some(spot) => Err(spot.denied(Reader::Plugin)),
             None => Ok(self.there(home)),
         }
     }

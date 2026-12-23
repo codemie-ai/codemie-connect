@@ -152,7 +152,8 @@ async fn a_folder_that_is_shut_is_not_missing() {
         let mut said = Vec::new();
         for op in ["skills.update", "skills.remove", "skills.reveal"] {
             let f = w.asks(op, key.clone()).await.unwrap_err();
-            assert!(f.message.contains("may not look"), "{}", f.message);
+            let place = "may not look into “harbor/.claude/skills/tides”";
+            assert!(f.message.contains(place), "{}", f.message);
             said.push(f.code);
         }
         let taken = w.puts("s-1", "tides", "claude", "project").await;
@@ -161,7 +162,10 @@ async fn a_folder_that_is_shut_is_not_missing() {
         assert_eq!(said, ["permission"; 3], "{shut}");
         let f = taken.unwrap_err();
         assert_eq!(f.code, "bad");
-        assert!(f.message.contains("may not look"), "{}", f.message);
+        // Connect's own dialog says all of the path.
+        let place = w.project.join(".claude/skills/tides");
+        let place = format!("may not look into “{}”", place.display());
+        assert!(f.message.contains(&place), "{}", f.message);
         assert_eq!(w.state().await, "ok", "{shut}");
         assert_eq!(w.installed().await.len(), 1);
     }

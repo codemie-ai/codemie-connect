@@ -175,7 +175,7 @@ At most 20 files and 100 MB each. Rust streams them from disk. The server keeps 
 `Skill` = `{id, name, about, project, visibility, by, likes, usedBy, categories: [name], updated, favorite}`.
 `skills.installed`, `skills.remove` and `skills.reveal` work signed out and offline; `check` is then left undone. `skills.update` of a `missing` one is `not_found`, `skills.remove` of it forgets the record.
 
-`Installed` = `{key, kind: 'skill'|'assistant', id, name, agent: 'claude'|'copilot'|'both', scope: 'user'|'project', folder: name\|null, installed, state: 'ok'|'edited'|'update'|'missing'|'unknown'|'unreadable'}`. `ok` only after Connect has compared this very skill with CodeMie since it started (it then stays until Connect ends, also after signing out); `unknown` when it hasn't (signed out, offline, from another server, gone in CodeMie, not asked yet); `unreadable` when Connect may not look into the folder.
+`Installed` = `{key, kind: 'skill'|'assistant', id, name, agent: 'claude'|'copilot'|'both', scope: 'user'|'project', folder: name\|null, installed, state: 'ok'|'edited'|'update'|'missing'|'unknown'|'unreadable'}`. `ok` only after Connect has compared this very skill with CodeMie since it started (it then stays until Connect ends, also after signing out); `unknown` when it hasn't (signed out, offline, from another server, gone in CodeMie, not asked yet); `unreadable` when Connect may not look into the folder. A message that goes back to the plugin names a place the same way, by the last part of the project's folder (`harbor/.claude/skills/tides`), or from the home folder on (`~/.claude/skills/tides`); only Connect's dialogs show a project's whole path.
 
 Where it goes:
 

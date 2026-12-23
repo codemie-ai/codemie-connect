@@ -236,7 +236,8 @@ async fn links_in_a_project_are_refused() {
         link(&away, &w.project.join(at));
         let f = w.says(&token, ask).await.unwrap_err();
         assert_eq!(f.code, "bad", "{at}");
-        assert!(f.message.contains("in the way"), "{}", f.message);
+        let words = format!("“harbor/{at}” is in the way");
+        assert!(f.message.contains(&words), "{}", f.message);
         assert!(tree(&away).is_empty(), "{at}");
     }
     // The user's own `~/.claude` may be a link: that is how some keep their settings.
@@ -480,6 +481,61 @@ async fn a_failed_write_leaves_the_old_copy() {
     assert!(w.puts("s-2", "waves", "both", "user").await.is_err());
     set(0o755);
     assert_eq!((tree(&w.home), w.installed().await), before);
+}
+
+/// A refusal is the answer to the plugin's own call: of a project it has the last part of the folder,
+/// like the list. Connect's dialog says all of the path.
+#[tokio::test]
+async fn a_plugin_is_not_told_where_a_project_lies() {
+    let w = world().await;
+    w.tides();
+    w.has("s-2", "waves", "Listen.\n", &[]);
+    w.puts("s-1", "tides", "claude", "project").await.unwrap();
+    w.puts("s-2", "waves", "claude", "project").await.unwrap();
+    let holder = w.project.join(".claude").join("skills");
+    write(holder.join("own/own.md"), "own");
+    write(holder.join("file"), "x");
+    for (name, words) in [
+        ("tides", "Update it instead"),
+        ("waves", "Another skill"),
+        ("own", "isn't on Connect's list"),
+        ("file", "is in the way"),
+    ] {
+        let (token, _) = w.opened(json!({"id": "s-1"})).await;
+        w.env.picker.next(&w.project);
+        w.peeks(&token, json!({"folder": true})).await.unwrap();
+        let mut ask = json!({"name": name, "agent": "claude", "scope": "project"});
+        let whole = holder.join(name).display().to_string();
+        let shown = w.peeks(&token, ask.clone()).await.unwrap_err();
+        ask["folders"] = json!([whole]);
+        let told = w.says(&token, ask).await.unwrap_err();
+        for (f, place) in [
+            (shown, whole),
+            (told, format!("harbor/.claude/skills/{name}")),
+        ] {
+            assert!(f.message.contains(words), "{}", f.message);
+            let place = format!("“{place}”");
+            assert!(f.message.contains(&place), "{place}: {}", f.message);
+        }
+    }
+    // Connect was ended when the old folder had made room for the new one, and another came there.
+    let list = w.env.dir.path().join("private/codemie/installed.json");
+    let mut now: Value = serde_json::from_str(&text_of(&list)).unwrap();
+    let (id, item) = ("a".repeat(32), &mut now["items"][0]);
+    assert_eq!(item["name"], "tides");
+    item["next"] =
+        json!({"id": id, "stage": "ready", "title": "tides", "seen": null, "files": item["files"]});
+    let key = json!({"key": item["key"]});
+    write(&list, &now.to_string());
+    let old = format!(".connect-old-{id}-tides");
+    std::fs::rename(holder.join("tides"), holder.join(&old)).unwrap();
+    let new = holder.join(format!(".connect-new-{id}-tides"));
+    write(new.join("SKILL.md"), "new");
+    write(holder.join("tides/own.md"), "own");
+    let (token, _) = asked(w.asks("skills.update", key).await, "skill_update");
+    let f = w.says(&token, json!(true)).await.unwrap_err();
+    let place = format!("“harbor/.claude/skills/{old}”");
+    assert!(f.message.contains(&place), "{}", f.message);
 }
 
 /// The dialog goes on with the project the user picked last; a folder that isn't one is refused.
