@@ -10,7 +10,7 @@
 //! is compared right before.
 use super::disk::{is_folder, mark, told, write_new};
 use super::package::{folded, Package, MAIN};
-use super::place::{is_note, others, plain, print, prints, whole_sha, words_of, Beside, Found};
+use super::place::{is_note, others, plain, print, prints, words_of, Beside, Found};
 use super::*;
 use crate::plugins::services::hidden::skill_md_problem;
 use crate::plugins::tree::open_plain;
@@ -145,7 +145,7 @@ impl Shelf {
         let written: HashSet<&str> = written.map(String::as_str).collect();
         let spots = record.spots(&self.home);
         for spot in &spots {
-            sweep(spot, Beside::Old, &next.id, &written);
+            sweep(self, spot, Beside::Old, &next.id, &written);
             let _ = self.did();
         }
         // Those whose folders were gone have lost their place to this one.
@@ -184,7 +184,7 @@ impl Shelf {
                     let _ = fs::remove_dir_all(spot.beside(Beside::New, &next.id));
                 }
                 Stage::Writing => {}
-                _ => sweep(spot, Beside::New, &next.id, &written),
+                _ => sweep(self, spot, Beside::New, &next.id, &written),
             }
             let _ = self.did();
         }
@@ -396,6 +396,13 @@ fn bring(
     Ok(())
 }
 
+/// Whether `root` and each folder between it and what is at `path` below it is a real one, just now.
+/// Whoever can write into a project can put a link in the place of one at any moment.
+fn is_real(root: &Path, path: &Path) -> bool {
+    let mut up = path.ancestors().skip(1);
+    is_folder(root) && up.all(|inside| is_folder(&root.join(inside)))
+}
+
 /// Makes the path `to` of one folder the same as the path `from` of another, which stays. A file is
 /// the same one under a second name, so that not even a word is lost that goes into it while the
 /// folders change; where a disk can't do that, a copy. The way is looked at again for each.
@@ -404,10 +411,6 @@ fn also(
     (folder, from): (&Path, &Path),
     (fresh, to): (&Path, &Path),
 ) -> io::Result<()> {
-    let is_real = |root: &Path, path: &Path| {
-        let mut up = path.ancestors().skip(1);
-        is_folder(root) && up.all(|inside| is_folder(&root.join(inside)))
-    };
     if !(spot.is_open() && is_real(folder, from) && is_real(fresh, to)) {
         return Err(ErrorKind::NotADirectory.into());
     }
@@ -435,6 +438,8 @@ fn copied(from: &Path, to: &Path) -> io::Result<()> {
     let seen = file.metadata()?;
     let mut copy = super::disk::create(to)?;
     io::copy(&mut file, &mut copy)?;
+    // A long file is told by its size and its date (`print`).
+    let _ = seen.modified().and_then(|date| copy.set_modified(date));
     drop(copy);
     mark(to)?;
     fs::set_permissions(to, seen.permissions())
@@ -523,10 +528,11 @@ impl Kept {
             return true;
         }
         let shas = self.shas.get_or_init(|| {
-            let files = self.files.iter().map(|f| self.root.join(f));
-            files.filter_map(|f| whole_sha(&f)).collect()
+            let shas = self.files.iter().map(|f| print(&self.root.join(f)));
+            // One that can't be read is like no other.
+            shas.filter(|sha| !sha.is_empty()).collect()
         });
-        whole_sha(at).is_some_and(|sha| shas.contains(&sha))
+        shas.contains(&print(at))
     }
 }
 
@@ -543,6 +549,10 @@ fn below(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let entries = fs::read_dir(root.join(inside)).into_iter().flatten();
         for entry in entries.flatten() {
             let path = inside.join(entry.file_name());
+            // A folder that became a link just now can lead to all of the disk.
+            if !is_real(root, &path) {
+                return;
+            }
             match is_folder(&root.join(&path)) {
                 true => {
                     walk(root, &path, all);
@@ -561,22 +571,24 @@ fn below(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
 /// what the skill's folder has too, goes. Anything else is the user's, from the very moment of the
 /// change, and moves to the skill's folder. What can't be moved stays, and is named when the skill is
 /// removed (`Spot::left_behind`).
-fn sweep(spot: &Spot, which: Beside, id: &str, written: &HashSet<&str>) {
+fn sweep(shelf: &Shelf, spot: &Spot, which: Beside, id: &str, written: &HashSet<&str>) {
     let (left, folder) = (spot.beside(which, id), spot.folder());
-    let is_there = || spot.is_open() && is_folder(&left);
-    if !is_there() {
+    // Asked right before each change: looking at the files takes a while.
+    let is_there = |path: &Path| spot.is_open() && is_real(&left, path);
+    if !(spot.is_open() && is_folder(&left)) {
         return;
     }
     let kept = Kept::of(folder.clone());
     let (files, folders) = below(&left);
+    let _ = shelf.did();
     for path in files {
         let at = left.join(&path);
         let is_ours = is_note(&at) || kept.has(&at) || written.contains(print(&at).as_str());
-        if !is_there() {
-            return;
-        }
+        let _ = shelf.did();
         if is_ours {
-            let _ = fs::remove_file(at);
+            if is_there(&path) {
+                let _ = fs::remove_file(at);
+            }
             continue;
         }
         // Without its folder it would be a skill without `SKILL.md`.
@@ -585,19 +597,25 @@ fn sweep(spot: &Spot, which: Beside, id: &str, written: &HashSet<&str>) {
         }
         let words = words_of(&path);
         let to = match folder.join(&path).symlink_metadata() {
-            Err(_) => path,
+            Err(_) => path.clone(),
             Ok(_) => yours(&folder, &words).into(),
         };
-        let moved = folder_of(&folder, &to)
-            .and_then(|holder| fs::rename(at, holder.join(to.file_name().unwrap_or_default())));
+        let moved = folder_of(&folder, &to).and_then(|holder| match is_there(&path) {
+            true => fs::rename(at, holder.join(to.file_name().unwrap_or_default())),
+            false => Err(ErrorKind::NotADirectory.into()),
+        });
         if moved.is_err() {
             log::warn!("[codemie] something of the user's stays beside a skill's folder");
         }
     }
     for inside in folders {
-        let _ = fs::remove_dir(left.join(inside));
+        if is_there(&inside) {
+            let _ = fs::remove_dir(left.join(inside));
+        }
     }
-    let _ = fs::remove_dir(left);
+    if spot.is_open() {
+        let _ = fs::remove_dir(left);
+    }
 }
 
 /// Deletes the files Connect wrote, each only when it is still the one with this fingerprint, and
@@ -666,6 +684,13 @@ mod tests {
         assert!(!kept.has(&b.join("other.md")));
         // Never over another one.
         assert!(copied(&b.join("other.md"), &a.join("own.md")).is_err());
+        // Nobody reads a long one to its end.
+        let long = fs::File::create(a.join("long.bin")).unwrap();
+        long.set_len(skills_read::LIMIT as u64 + 1).unwrap();
+        copied(&a.join("long.bin"), &b.join("long.bin")).unwrap();
+        assert!(Kept::of(a.clone()).has(&b.join("long.bin")));
+        long.set_len(skills_read::LIMIT as u64 + 2).unwrap();
+        assert!(!Kept::of(a.clone()).has(&b.join("long.bin")));
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("x", a.join("way")).unwrap();
@@ -675,5 +700,25 @@ mod tests {
             assert!(kept.has(&b.join("same")) && !kept.has(&b.join("another")));
             assert!(copied(&a.join("way"), &b.join("no")).is_err());
         }
+    }
+
+    /// Of a folder that is a link nothing is listed, however far it leads.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_listed_behind_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, away) = (dir.path().join("root"), dir.path().join("away"));
+        fs::create_dir_all(root.join("docs/deep")).unwrap();
+        fs::create_dir_all(away.join("deep")).unwrap();
+        fs::write(root.join("docs/deep/a.md"), "a").unwrap();
+        assert!(is_real(&root, Path::new("docs/deep/a.md")));
+        assert_eq!(below(&root).0, [PathBuf::from("docs/deep/a.md")]);
+        fs::rename(root.join("docs"), dir.path().join("docs")).unwrap();
+        std::os::unix::fs::symlink(&away, root.join("docs")).unwrap();
+        assert!(!is_real(&root, Path::new("docs/deep/a.md")));
+        assert!(!is_real(&root, Path::new("docs/deep")));
+        assert!(is_real(&root, Path::new("docs")));
+        // The link itself is one thing in the folder.
+        assert_eq!(below(&root).0, [PathBuf::from("docs")]);
     }
 }

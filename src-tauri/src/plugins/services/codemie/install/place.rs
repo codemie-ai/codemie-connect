@@ -250,18 +250,24 @@ pub(super) fn sha(bytes: &[u8]) -> String {
     crate::plugins::services::cas::sha_hex(bytes)
 }
 
-/// The fingerprint of a whole file.
-pub(super) fn whole_sha(file: &Path) -> Option<String> {
-    let mut file = open_plain(file).ok()?;
+/// The fingerprint of a whole file up to the limit. One that gets longer while it is read has none.
+fn whole_sha(file: &Path) -> Option<String> {
+    let limit = skills_read::LIMIT as u64;
+    let mut file = open_plain(file).ok()?.take(limit + 1);
     let mut hash = Sha256::new();
     let mut piece = vec![0; 64 * 1024];
+    let mut size = 0;
     loop {
         match file.read(&mut piece).ok()? {
             0 => break,
-            n => hash.update(&piece[..n]),
+            n => {
+                hash.update(&piece[..n]);
+                size += n as u64;
+            }
         }
     }
-    Some(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    let hash = hash.finalize();
+    (size <= limit).then(|| hash.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// What tells a file from another one, and from itself after a change. Connect never wrote one

@@ -237,7 +237,7 @@ async fn a_step_that_fails_leaves_everything_as_it_was() {
 /// An editor saves a file while the folders change places.
 #[tokio::test]
 async fn words_of_the_last_moment_are_kept() {
-    for n in 0..8 {
+    for n in 0..16 {
         let w = to_update("claude", true).await;
         let folder = w.claude("tides");
         steps(&w, move |step| {
@@ -378,6 +378,52 @@ async fn a_deletion_looks_again_right_before() {
         // It is still on the list, so the user can go on.
         assert_eq!(w.installed().await.len(), 1);
     }
+}
+
+/// Whoever can write into the project alone, a container for one, puts a link in the place of a folder
+/// while Connect tidies up after an update: what that leads to is neither deleted nor brought along.
+#[tokio::test]
+async fn tidying_up_follows_no_link() {
+    let mut met = 0;
+    for n in 0..16 {
+        let w = world().await;
+        w.tides();
+        w.puts("s-1", "tides", "claude", "project").await.unwrap();
+        write(w.project.join(".claude/skills/tides/docs/own.md"), "my own");
+        w.has("s-1", "tides", "New.\n", &[GUIDE]);
+        // One that isn't Connect's, and one that looks like its own.
+        let away = w.env.dir.path().join("away");
+        write(away.join("own.md"), "a secret");
+        write(away.join("guide.md"), "# Guide\n");
+        let (holder, to) = (w.project.join(".claude/skills"), away.clone());
+        let swapped = Arc::new(AtomicBool::new(false));
+        let done = swapped.clone();
+        steps(&w, move |step| {
+            let all = std::fs::read_dir(&holder).unwrap().flatten();
+            let mut old = all.filter(|e| e.file_name().to_string_lossy().contains("-old-"));
+            let docs = old.next().map(|e| e.path().join("docs"));
+            let docs = docs.filter(|at| step == n && disk::is_folder(at));
+            if let Some(docs) = docs {
+                std::fs::remove_dir_all(&docs).unwrap();
+                spots::link(&to, &docs);
+                done.store(true, Ordering::SeqCst);
+            }
+            true
+        });
+        updates(&w).await.unwrap();
+        no_steps(&w);
+        assert_eq!(tree(&away), ["guide.md", "own.md"], "step {n}");
+        assert_eq!(text_of(away.join("own.md")), "a secret");
+        // The link may have come along; what it leads to didn't.
+        let folder = w.project.join(".claude/skills/tides");
+        let all = tree(&folder).into_iter();
+        let all = all.filter_map(|f| std::fs::read_to_string(folder.join(f)).ok());
+        let all: Vec<String> = all.collect();
+        assert!(!all.contains(&"a secret".into()), "step {n}");
+        assert!(all.contains(&"my own".into()), "step {n}");
+        met += usize::from(swapped.load(Ordering::SeqCst));
+    }
+    assert!(met >= 4, "{met}");
 }
 
 /// What is said after a failure is true.
