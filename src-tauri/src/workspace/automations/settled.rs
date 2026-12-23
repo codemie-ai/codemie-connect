@@ -26,6 +26,8 @@ enum Part {
     /// "Yes, thanks" may accept an offer, so it is not mere thanks.
     Yes,
     Now,
+    /// "Looks like", "seems that": opens "it was fixed" or "it works", and says nothing alone.
+    Hedge,
     Filler,
 }
 
@@ -78,6 +80,20 @@ const SOLVED: &[&str] = &[
     "fixed",
     "it's fixed",
     "it is fixed",
+    "it was fixed",
+    "it was solved",
+    "it was resolved",
+    "it has been fixed",
+    "it has been solved",
+    "it has been resolved",
+    "it got fixed",
+    "the issue was fixed",
+    "the issue was resolved",
+    "the issue is fixed",
+    "the issue has been fixed",
+    "the issue has been resolved",
+    "the problem was fixed",
+    "the problem is fixed",
     "i have access now",
     "now i have access",
     "i got access",
@@ -95,6 +111,12 @@ const SOLVED: &[&str] = &[
     "проблема решена",
     "вопрос решен",
     "доступ появился",
+    "исправлено",
+    "было исправлено",
+    "исправили",
+    "починили",
+    "проблему решили",
+    "проблему исправили",
     "запрацювало",
     "допомогло",
     "вийшло",
@@ -102,6 +124,12 @@ const SOLVED: &[&str] = &[
     "проблему вирішено",
     "питання вирішено",
     "доступ з'явився",
+    "виправлено",
+    "було виправлено",
+    "виправили",
+    "полагодили",
+    "проблему вирішили",
+    "проблему виправили",
 ];
 const WORKS: &[&str] = &[
     "it works",
@@ -113,6 +141,8 @@ const WORKS: &[&str] = &[
     "everything is working",
     "all works",
     "all works fine",
+    "seems to work",
+    "seems to be working",
     "i have access",
     "i can log in",
     "i can login",
@@ -120,9 +150,14 @@ const WORKS: &[&str] = &[
     "работает",
     "все работает",
     "доступ есть",
+    "есть доступ",
+    "у меня есть доступ",
     "працює",
     "все працює",
     "доступ є",
+    "є доступ",
+    "у мене є доступ",
+    "маю доступ",
 ];
 const TRYING: &[&str] = &[
     "i'll try",
@@ -140,6 +175,75 @@ const TRYING: &[&str] = &[
 ];
 const YES: &[&str] = &["yes", "yep", "yeah", "sure", "да", "ага", "так"];
 const NOW: &[&str] = &["now", "теперь", "сейчас", "уже", "тепер", "зараз", "вже"];
+const HEDGE: &[&str] = &[
+    "looks like",
+    "it looks like",
+    "seems",
+    "seems like",
+    "seems that",
+    "seems to be",
+    "it seems",
+    "it seems like",
+    "it seems that",
+    "похоже",
+    "кажется",
+    "вроде",
+    "вроде бы",
+    "схоже",
+    "здається",
+    "начебто",
+    "ніби",
+];
+/// What may follow a hedge, also after a comma: "Похоже, что исправили".
+const THAT: &[&str] = &["что", "що"];
+/// "I have access to the project": words that open what the access is to, and what it may be to
+/// when more than one word names it.
+const TO: &[&str] = &["to", "к", "ко", "до"];
+const THING_OPENING: &[&str] = &["the", "your", "our", "my", "this"];
+const THINGS: &[&str] = &[
+    "account",
+    "app",
+    "application",
+    "board",
+    "channel",
+    "cluster",
+    "dashboard",
+    "environment",
+    "folder",
+    "group",
+    "page",
+    "portal",
+    "project",
+    "repo",
+    "repository",
+    "server",
+    "site",
+    "space",
+    "system",
+    "tool",
+    "wiki",
+    "workspace",
+    "аккаунту",
+    "группе",
+    "папке",
+    "порталу",
+    "проекту",
+    "репозиторию",
+    "серверу",
+    "системе",
+    "акаунта",
+    "групи",
+    "папки",
+    "порталу",
+    "проекту",
+    "репозиторію",
+    "сервера",
+    "системи",
+];
+/// Words that make it access to less than was asked for.
+const NOT_THINGS: &[&str] = &[
+    "old", "wrong", "other", "some", "part", "half", "first", "second", "none",
+];
 const FILLER: &[&str] = &[
     "all",
     "everyone",
@@ -402,6 +506,41 @@ fn words(text: &str) -> Option<Vec<Word>> {
     Some(out)
 }
 
+/// How many words of `words` say what an access just named is to ("to the billing portal"). An
+/// article and any one word, or up to two words before a known thing; 0 when it is neither.
+fn access_to(words: &[Word]) -> usize {
+    let together = |len: usize| words[..len - 1].iter().all(|w| w.after == Gap::Space);
+    if !words
+        .first()
+        .is_some_and(|w| TO.contains(&w.lower.as_str()))
+    {
+        return 0;
+    }
+    let from = 1 + words
+        .get(1)
+        .is_some_and(|w| THING_OPENING.contains(&w.lower.as_str())) as usize;
+    let thing = |i: usize| {
+        words
+            .get(i)
+            .is_some_and(|w| THINGS.contains(&w.lower.as_str()))
+    };
+    let plain = |i: usize| {
+        words.get(i).is_some_and(|w| {
+            let w = w.lower.as_str();
+            !NOT_NAMES.contains(&w) && !NOT_THINGS.contains(&w)
+        })
+    };
+    let len = (from..from + 3)
+        .find(|&i| thing(i) && (from..i).all(plain))
+        .or_else(|| plain(from).then_some(from))
+        .map_or(0, |i| i + 1);
+    if len > 0 && together(len) {
+        len
+    } else {
+        0
+    }
+}
+
 /// The longest known phrase that starts `words`, and how many words it has.
 fn phrase(words: &[Word]) -> Option<(usize, Part)> {
     let lists = [
@@ -411,6 +550,7 @@ fn phrase(words: &[Word]) -> Option<(usize, Part)> {
         (TRYING, Part::Trying),
         (YES, Part::Yes),
         (NOW, Part::Now),
+        (HEDGE, Part::Hedge),
         (FILLER, Part::Filler),
     ];
     let known = |p: &str| {
@@ -428,7 +568,34 @@ fn phrase(words: &[Word]) -> Option<(usize, Part)> {
     let found = lists
         .iter()
         .flat_map(|(list, part)| list.iter().filter_map(|p| Some((known(p)?, *part))))
-        .max_by_key(|(len, _)| *len);
+        .max_by_key(|(len, _)| *len)
+        .map(|(len, part)| match part {
+            Part::Hedge => {
+                let that = words
+                    .get(len)
+                    .is_some_and(|w| THAT.contains(&w.lower.as_str()));
+                (len + that as usize, part)
+            }
+            _ if words[len - 1].after == Gap::Space
+                && ["access", "доступ"].contains(&words[len - 1].lower.as_str()) =>
+            {
+                (len + access_to(&words[len..]), part)
+            }
+            _ => (len, part),
+        });
+    // "Доступ к проекту появился" names the thing before the verb.
+    let found = found.or_else(|| {
+        let first = words.first().filter(|w| w.lower == "доступ")?;
+        let to = access_to(&words[1..]);
+        let end = words
+            .get(1 + to)
+            .filter(|_| to > 0 && first.after == Gap::Space && words[to].after == Gap::Space)?;
+        match end.lower.as_str() {
+            "появился" | "з'явився" => Some((to + 2, Part::Solved)),
+            "есть" | "є" => Some((to + 2, Part::Works)),
+            _ => None,
+        }
+    });
     found.or_else(|| {
         let (_, rest) = words.split_first().filter(|(w, _)| w.lower == "for")?;
         let skip = rest
@@ -486,7 +653,9 @@ fn read(text: &str) -> Option<Said> {
         at += len;
     }
     let has = |p: Part| parts.contains(&p);
-    if has(Part::Trying) {
+    if has(Part::Hedge) && !has(Part::Solved) && !has(Part::Works) {
+        None
+    } else if has(Part::Trying) {
         Some(Said::Trying)
     } else if has(Part::Solved)
         || has(Part::Works) && (has(Part::Thanks) || has(Part::Now) || has(Part::Yes))
@@ -545,6 +714,21 @@ mod tests {
             "Теперь всё работает",
             "Вже працює, дякую",
             "Дякую, допомогло!",
+            "Alex Kim now I have access to repository, thanks for the help.",
+            "I have access to staging now, thanks",
+            "I got access to the billing portal, thank you!",
+            "looks like it was fixed",
+            "It seems the issue has been resolved",
+            "seems that it works) Thanks a lot 🙂🎉",
+            "Seems to work now, thanks",
+            "Похоже, что исправили",
+            "Кажется, всё починили, спасибо",
+            "Вроде работает, спасибо",
+            "Теперь есть доступ к репозиторию, спасибо",
+            "Доступ к проекту появился",
+            "Схоже, виправили",
+            "Здається, що вже працює)",
+            "Тепер маю доступ до репозиторію, дякую",
         ] {
             assert_eq!(read(text), Some(Said::Solved), "{text}");
         }
@@ -583,8 +767,27 @@ mod tests {
             "Tuesday works",
             "Urgent, thanks",
             "Access Request, thanks",
-            "I have access to staging now, thanks",
             "Is it solved",
+            "looks like it was fixed, but the second one fails",
+            "Looks like it was not fixed",
+            "Looks like it was fixed?",
+            "Looks like it was fixed only on staging",
+            "Seems that it works",
+            "Looks like the login page is down, thanks",
+            "Looks like Alex, thanks",
+            "thanks, I hope it lands this year",
+            "I hope it was fixed",
+            "Was it fixed",
+            "I have access to nothing, thanks",
+            "I have access to the old repository, thanks",
+            "Now I have access to staging, please add production",
+            "Now I have access to repository but the build fails",
+            "Now I have access to repository builds fail, thanks",
+            "Похоже, не исправили",
+            "Что исправили",
+            "Кажется, исправили, но вторая не работает",
+            "Теперь есть доступ только к тесту, спасибо",
+            "Схоже, ще не виправили",
             "Thanks, see https://status.example.test/1",
             "Не работает, спасибо",
             "Спасибо, но не помогло",
