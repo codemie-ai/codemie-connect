@@ -12,6 +12,10 @@
 // - VS Code Claude Code extension: `Code/User/settings.json` sets
 //   `claudeCode.environmentVariables` with `ANTHROPIC_BASE_URL`.
 // - Codex app: `~/.codex/config.toml` has `[model_providers.codemie]`.
+//
+// Claude Desktop and Codex install on Windows as packages (MSIX), which leave no
+// folder of their own to look for, so Windows is asked for them by family name.
+// Codex now ships inside the ChatGPT app, which is what the CLI looks for too.
 use serde::Serialize;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -35,7 +39,12 @@ pub struct AppDirs {
     pub local_app_data: PathBuf,
     /// macOS `/Applications` and `~/Applications`; empty on Windows.
     pub applications: Vec<PathBuf>,
+    /// Which of the `*_PACKAGE` families Windows has for this user; empty on macOS.
+    pub packages: Vec<&'static str>,
 }
+
+const CLAUDE_PACKAGE: &str = "Claude_pzs8sxrjxfjjc";
+const CODEX_PACKAGE: &str = "OpenAI.Codex_2p2nqsd0c76g0";
 
 const READ_CAP: u64 = 256 * 1024;
 
@@ -120,14 +129,17 @@ pub fn app_states(env: &AppDirs) -> Vec<AppStateInfo> {
     vec![
         row(
             "claude-desktop",
-            installed(env, "Claude.app", "AnthropicClaude"),
+            installed(env, "Claude.app", "AnthropicClaude")
+                || env.packages.contains(&CLAUDE_PACKAGE),
             claude_desktop_configured(env),
         ),
         row("vscode-copilot", vscode, vscode_copilot_configured(env)),
         row("vscode-claude", vscode, vscode_claude_configured(env)),
         row(
             "codex-desktop",
-            installed(env, "Codex.app", "Programs/Codex"),
+            installed(env, "ChatGPT.app", "Programs/ChatGPT")
+                || installed(env, "Codex.app", "Programs/Codex")
+                || env.packages.contains(&CODEX_PACKAGE),
             codex_configured(env),
         ),
     ]
@@ -140,6 +152,25 @@ fn env_path(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Whether Windows has a package of this family for the current user.
+#[cfg(windows)]
+fn package_registered(family: &str) -> bool {
+    use windows_sys::Win32::Storage::Packaging::Appx::GetPackagesByPackageFamily;
+    let family: Vec<u16> = family.encode_utf16().chain([0]).collect();
+    let (mut count, mut len) = (0u32, 0u32);
+    // SAFETY: `family` ends in 0; with no buffers and lengths of 0, only the counts are written.
+    unsafe {
+        GetPackagesByPackageFamily(
+            family.as_ptr(),
+            &mut count,
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+        )
+    };
+    count > 0
+}
+
 fn app_dirs() -> AppDirs {
     let home = crate::ai::discover::home_dir();
     #[cfg(windows)]
@@ -148,6 +179,10 @@ fn app_dirs() -> AppDirs {
             app_support: env_path("APPDATA").unwrap_or_else(|| home.join("AppData/Roaming")),
             local_app_data: env_path("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData/Local")),
             applications: Vec::new(),
+            packages: [CLAUDE_PACKAGE, CODEX_PACKAGE]
+                .into_iter()
+                .filter(|family| package_registered(family))
+                .collect(),
             home,
         }
     }
@@ -158,6 +193,7 @@ fn app_dirs() -> AppDirs {
             local_app_data: app_support.clone(),
             app_support,
             applications: vec![PathBuf::from("/Applications"), home.join("Applications")],
+            packages: Vec::new(),
             home,
         }
     }
@@ -168,6 +204,7 @@ fn app_dirs() -> AppDirs {
             local_app_data: config.clone(),
             app_support: config,
             applications: Vec::new(),
+            packages: Vec::new(),
             home,
         }
     }
@@ -197,6 +234,7 @@ mod tests {
             app_support: base.join("support"),
             local_app_data: base.join("support"),
             applications: vec![base.join("Applications"), base.join("home/Applications")],
+            packages: Vec::new(),
         };
         Fixture { _root: root, dirs }
     }
@@ -276,6 +314,37 @@ mod tests {
             "model_provider = \"codemie\"\n[model_providers.codemie]\nbase_url = \"http://localhost:4001\"\n",
         );
         assert!(find(&app_states(d), "codex-desktop").configured);
+    }
+
+    #[test]
+    fn codex_is_found_inside_the_chatgpt_app() {
+        let f = dirs_in_temp();
+        let d = &f.dirs;
+        std::fs::create_dir_all(d.applications[0].join("ChatGPT.app")).unwrap();
+        assert!(find(&app_states(d), "codex-desktop").installed);
+    }
+
+    #[test]
+    fn windows_packages_count_as_installed() {
+        let mut f = dirs_in_temp();
+        f.dirs.packages = vec![CLAUDE_PACKAGE];
+        let states = app_states(&f.dirs);
+        assert!(find(&states, "claude-desktop").installed);
+        assert!(!find(&states, "codex-desktop").installed);
+        f.dirs.packages = vec![CODEX_PACKAGE];
+        let states = app_states(&f.dirs);
+        assert!(!find(&states, "claude-desktop").installed);
+        assert!(find(&states, "codex-desktop").installed);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_is_asked_for_a_package_by_family() {
+        // Windows Settings: a package every desktop Windows has.
+        assert!(package_registered(
+            "windows.immersivecontrolpanel_cw5n1h2txyewy"
+        ));
+        assert!(!package_registered("CodeMie.NoSuchApp_cw5n1h2txyewy"));
     }
 
     #[test]
