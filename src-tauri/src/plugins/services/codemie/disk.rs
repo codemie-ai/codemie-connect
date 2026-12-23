@@ -1,8 +1,8 @@
 //! Files by somebody else on this computer: what they may be called, that none is written over
 //! another or through a link, and the mark every one gets that it came from the internet.
 use std::fs::{File, OpenOptions};
-use std::io;
-use std::path::Path;
+use std::io::{self, Read, Seek};
+use std::path::{Path, PathBuf};
 
 /// The longest name Connect offers for a file, in bytes.
 const NAME: usize = 200;
@@ -113,36 +113,112 @@ pub(super) fn create(at: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(at)
 }
 
+/// Why a file couldn't be written over.
+#[derive(Debug, Default)]
+pub(super) struct Unwritten {
+    /// What was in it couldn't be put back either, and is in this file.
+    pub kept: Option<PathBuf>,
+}
+
+impl From<io::Error> for Unwritten {
+    fn from(_: io::Error) -> Unwritten {
+        Unwritten::default()
+    }
+}
+
 /// Puts what is in `from` into the file at `to`, which can be there already, as one by somebody else.
-/// Never through a link: what that leads to isn't what the user chose.
-pub(super) fn write_into(from: &Path, to: &Path) -> io::Result<()> {
+/// Never through a link: what that leads to isn't what the user chose. After a failure the file has
+/// what it had, or a copy of that stays.
+pub(super) fn write_into(from: &Path, to: &Path) -> Result<(), Unwritten> {
+    write_over(&mut File::open(from)?, to)
+}
+
+fn write_over(from: &mut impl Read, to: &Path) -> Result<(), Unwritten> {
     let is_new = match to.symlink_metadata() {
         Ok(there) if there.is_file() => false,
-        Ok(_) => return Err(io::ErrorKind::InvalidInput.into()),
+        Ok(_) => return Err(Unwritten::default()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => true,
-        Err(e) => return Err(e),
+        Err(e) => return Err(e.into()),
     };
-    let mut from = File::open(from)?;
-    let mut file = match is_new {
-        true => create(to)?,
-        false => OpenOptions::new().write(true).open(to)?,
-    };
+    if is_new {
+        let mut file = create(to)?;
+        let done = mark(to).and_then(|()| fill(&mut file, from));
+        if done.is_err() {
+            let _ = std::fs::remove_file(to);
+        }
+        return Ok(done?);
+    }
+    let mut file = OpenOptions::new().read(true).write(true).open(to)?;
+    let before = file.metadata()?.permissions();
+    let copy = Copy::of(&mut file, to)?;
     let done = (|| {
         mark(to)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = file.metadata()?.permissions().mode() & !0o111;
+            let mode = before.mode() & !0o111;
             file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         }
-        file.set_len(0)?;
-        io::copy(&mut from, &mut file)?;
-        file.sync_all()
+        fill(&mut file, from)
     })();
-    if done.is_err() && is_new {
-        let _ = std::fs::remove_file(to);
+    if done.is_ok() {
+        return Ok(());
     }
-    done
+    let back = File::open(&copy.at).and_then(|mut kept| fill(&mut file, &mut kept));
+    let _ = file.set_permissions(before);
+    Err(Unwritten {
+        kept: back.is_err().then(|| copy.stay()),
+    })
+}
+
+/// Makes what is in `from` all that is in `file`.
+fn fill(file: &mut File, from: &mut impl Read) -> io::Result<()> {
+    file.set_len(0)?;
+    file.rewind()?;
+    io::copy(from, file)?;
+    file.sync_all()
+}
+
+/// What was in a file that is written over, among the system's temporary files, by the file's own
+/// name in a folder nobody else can open. It goes when this is dropped.
+struct Copy {
+    at: PathBuf,
+}
+
+impl Copy {
+    fn of(file: &mut File, name: &Path) -> io::Result<Copy> {
+        let id = uuid::Uuid::new_v4().simple();
+        let folder = std::env::temp_dir().join(format!("CodeMie Connect {id}"));
+        let mut new = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+        new.create(&folder)?;
+        let copy = Copy {
+            at: folder.join(name.file_name().unwrap_or_default()),
+        };
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut kept = options.open(&copy.at)?;
+        io::copy(file, &mut kept)?;
+        kept.sync_all()?;
+        Ok(copy)
+    }
+
+    /// Leaves it there, and says where.
+    fn stay(mut self) -> PathBuf {
+        std::mem::take(&mut self.at)
+    }
+}
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        if let Some(folder) = self.at.parent() {
+            let _ = std::fs::remove_file(&self.at);
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
 }
 
 /// Marks a file as one from the internet, so that the system asks before it runs it. On a disk that
@@ -328,6 +404,98 @@ mod tests {
         {
             assert!(!is_unseen(c), "{c:?}");
         }
+    }
+
+    /// Gives some of a file, then does something and fails, as a full disk does.
+    struct Breaks<F: FnMut()>(bool, F);
+
+    impl<F: FnMut()> Read for Breaks<F> {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            if std::mem::replace(&mut self.0, true) {
+                (self.1)();
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            into[..4].copy_from_slice(b"new!");
+            Ok(4)
+        }
+    }
+
+    /// The copies of a file with this name that lie among the system's temporary files.
+    fn copies(name: &str) -> Vec<PathBuf> {
+        let all = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
+        let own = |folder: &std::fs::DirEntry| {
+            folder
+                .file_name()
+                .to_string_lossy()
+                .starts_with("CodeMie Connect ")
+        };
+        let all = all.filter(own).map(|folder| folder.path().join(name));
+        all.filter(|copy| copy.exists()).collect()
+    }
+
+    #[test]
+    fn a_file_keeps_what_it_has_when_writing_over_it_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = format!("tides {}.csv", uuid::Uuid::new_v4().simple());
+        let to = dir.path().join(&name);
+        std::fs::write(&to, "the user's, and longer than what came").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o754)).unwrap();
+        }
+        let mut seen = 0;
+        let failed = write_over(&mut Breaks(false, || seen = copies(&name).len()), &to);
+        assert!(failed.unwrap_err().kept.is_none());
+        assert_eq!(seen, 1);
+        let now = std::fs::read_to_string(&to).unwrap();
+        assert_eq!(now, "the user's, and longer than what came");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&to).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o754);
+        }
+        // A new one goes again, and a copy is there no longer than it is needed.
+        let new = dir.path().join("new.csv");
+        assert!(write_over(&mut Breaks(false, || ()), &new).is_err());
+        assert!(!new.exists());
+        write_over(&mut &b"tides"[..], &to).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "tides");
+        assert!(copies(&name).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_put_back_stays_in_its_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |at: &Path| std::fs::metadata(at).unwrap().permissions().mode() & 0o777;
+        let may = |at: &Path, mode| {
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let name = format!("tides {}.csv", uuid::Uuid::new_v4().simple());
+        let to = dir.path().join(&name);
+        std::fs::write(&to, "the user's").unwrap();
+        may(&to, 0o644);
+        // Only the user can read it, and it can't be read when it is needed.
+        let shut = || {
+            let copy = copies(&name).remove(0);
+            assert_eq!((mode(&copy), mode(copy.parent().unwrap())), (0o600, 0o700));
+            may(&copy, 0);
+        };
+        let failed = write_over(&mut Breaks(false, shut), &to).unwrap_err();
+        let kept = failed.kept.unwrap();
+        assert_eq!(copies(&name), [kept.clone()]);
+        may(&kept, 0o600);
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "the user's");
+        std::fs::remove_dir_all(kept.parent().unwrap()).unwrap();
+        // Where no copy can be made nothing is touched.
+        std::fs::write(&to, "the user's").unwrap();
+        may(&to, 0o200);
+        assert!(write_over(&mut &b"tides"[..], &to).is_err());
+        may(&to, 0o600);
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "the user's");
     }
 
     #[cfg(windows)]

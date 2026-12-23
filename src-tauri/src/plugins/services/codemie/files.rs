@@ -663,12 +663,12 @@ impl Partial {
     }
 
     /// Brings it to its place.
-    fn place(&self, target: &Path) -> std::io::Result<()> {
+    fn place(&self, target: &Path) -> Result<(), disk::Unwritten> {
         if !self.is_beside {
             return disk::write_into(&self.at, target);
         }
         disk::mark(&self.at)?;
-        std::fs::rename(&self.at, target)
+        Ok(std::fs::rename(&self.at, target)?)
     }
 }
 
@@ -725,8 +725,29 @@ async fn save(
     file.sync_all().await.map_err(|_| unsaved())?;
     drop(file);
     let done = move || partial.place(&to);
-    api::aside(done).await?.map_err(|_| unsaved())?;
-    Ok(json!({ "saved": saved }))
+    match api::aside(done).await? {
+        Ok(()) => Ok(json!({ "saved": saved })),
+        Err(failed) => Err(unwritten(c, failed, &saved).await),
+    }
+}
+
+/// Why the file `name` wasn't saved. A plugin gets these words, so where the copy lies isn't in
+/// them: the user is shown it.
+async fn unwritten(c: &Codemie, failed: disk::Unwritten, name: &str) -> Fail {
+    let Some(kept) = failed.kept else {
+        return unsaved();
+    };
+    log::warn!("[codemie] what was in a file couldn't be put back: its copy stays");
+    let show = c.wire.reveal.clone();
+    let _ = api::aside(move || show(&kept)).await;
+    let name = disk::told(name);
+    Fail::new(
+        "server",
+        format!(
+            "Connect couldn't save the file, nor put back what was in “{name}” before. That is in \
+             a copy with the same name, in the folder Connect shows you now. Move it to a safe place",
+        ),
+    )
 }
 
 // ------------------------------------------------------------------ chats

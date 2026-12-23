@@ -382,6 +382,23 @@ async fn a_file_is_saved_where_none_can_be_made_beside_it() {
     }
 }
 
+/// The user learns where the only copy of their file is, and the plugin doesn't.
+#[tokio::test]
+async fn a_copy_that_stays_is_shown_to_the_user() {
+    let env = Env::new();
+    let c = &env.services.codemie;
+    let none = unwritten(c, disk::Unwritten::default(), "tides.csv").await;
+    assert_eq!((none.code, none.message), ("server", unsaved().message));
+    assert!(env.opened.all().is_empty());
+    let at = env.dir.path().join("CodeMie Connect 1/tides.csv");
+    let kept = Some(at.clone());
+    let f = unwritten(c, disk::Unwritten { kept }, "tides.csv").await;
+    assert_eq!(f.code, "server");
+    assert!(f.message.contains("“tides.csv”"), "{}", f.message);
+    assert!(!f.message.contains('/'), "{}", f.message);
+    assert_eq!(env.opened.all(), [at.display().to_string()]);
+}
+
 /// The sign-in and the file both stay with the server Connect is signed in to.
 #[tokio::test]
 async fn a_download_never_goes_to_another_server() {
