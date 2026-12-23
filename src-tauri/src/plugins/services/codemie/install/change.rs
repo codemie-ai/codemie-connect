@@ -576,26 +576,27 @@ fn id_of(file: &Path) -> Option<(u64, u64)> {
 
 /// Every file and link below a folder, and every folder after those in it; no link is followed.
 fn below(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    fn walk(root: &Path, inside: &Path, all: &mut (Vec<PathBuf>, Vec<PathBuf>)) {
-        let entries = fs::read_dir(root.join(inside)).into_iter().flatten();
-        for entry in entries.flatten() {
-            let path = inside.join(entry.file_name());
-            // A folder that became a link just now can lead to all of the disk.
-            if !is_real(root, &path) {
-                return;
-            }
-            match is_folder(&root.join(&path)) {
-                true => {
-                    walk(root, &path, all);
-                    all.1.push(path);
-                }
-                false => all.0.push(path),
-            }
-        }
-    }
     let mut all = Default::default();
     walk(root, Path::new(""), &mut all);
     all
+}
+
+fn walk(root: &Path, inside: &Path, all: &mut (Vec<PathBuf>, Vec<PathBuf>)) {
+    let entries = fs::read_dir(root.join(inside)).into_iter().flatten();
+    for entry in entries.flatten() {
+        let path = inside.join(entry.file_name());
+        // A folder that became a link just now can lead to all of the disk.
+        if !is_real(root, &path) {
+            return;
+        }
+        match is_folder(&root.join(&path)) {
+            true => {
+                walk(root, &path, all);
+                all.1.push(path);
+            }
+            false => all.0.push(path),
+        }
+    }
 }
 
 /// Clears the folder of a change that is over. What Connect wrote (`written`: the fingerprints), or
@@ -751,5 +752,9 @@ mod tests {
         assert!(is_real(&root, Path::new("docs")));
         // The link itself is one thing in the folder.
         assert_eq!(below(&root).0, [PathBuf::from("docs")]);
+        // It became one after it was seen as a folder.
+        let mut all = Default::default();
+        walk(&root, Path::new("docs"), &mut all);
+        assert_eq!(all, Default::default());
     }
 }
