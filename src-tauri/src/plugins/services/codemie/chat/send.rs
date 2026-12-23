@@ -6,7 +6,7 @@
 //! is what counts. Nothing is ever sent a second time by itself.
 use super::super::stream::{Ended, Live, Splitter};
 use super::streams::{About, Stream};
-use super::tools::{self, Adds, Go, Sent};
+use super::tools::{self, Adds, Go, Paused, Sent, Where};
 use super::*;
 use reqwest::Response;
 
@@ -109,6 +109,7 @@ impl Message {
                 web: ask.web,
                 code: ask.code,
                 images: ask.images,
+                files: Vec::new(),
             },
             ask: ask.ask == Some(true),
             turn: ask.turn,
@@ -197,15 +198,15 @@ pub(super) async fn go(
             None => Ok(None),
         }
     };
-    let (chat, tree) = tokio::join!(read, Tree::read(c, &message.assistant, under));
-    let (chat, tree) = (chat?, tree?);
+    let (chat, crew) = tokio::join!(read, Crew::read(c, &message.assistant, under));
+    let (chat, crew) = (chat?, crew?);
     let chat = chat.as_deref();
     if let Some(chat) = chat {
         streams::agree(c, chat, under, began);
         if chat.finished {
             return Err(Fail::new("bad", "This chat is finished. Start a new one"));
         }
-        let waits = !tools::waiting_in(chat).is_empty();
+        let waits = tools::paused(chat).is_some();
         if chat.is_running() || (waits && !c.held().chats.tools.is_stopped(chat)) {
             return Err(Fail::new(
                 "busy",
@@ -214,16 +215,33 @@ pub(super) async fn go(
         }
     }
     let turn = message.turn(chat)?;
+    let models = [
+        message.model.as_deref(),
+        chat.and_then(|chat| chat.model.as_deref()),
+    ];
+    let tree = crew.with(c, models).await?;
     let policy = match message.ask {
         true => Policy::Ask,
-        false => tools::wanted(c, under, chat, &message.assistant, tree.own()),
+        false => tools::wanted(c, &who.p.id, under, chat, &message.assistant, tree.own()),
     };
     let sent = Sent {
         policy,
         ask: message.ask,
-        adds: message.adds.clone(),
+        adds: Adds {
+            // Those of a turn that is answered again too.
+            files: turn.user.files.clone(),
+            ..message.adds.clone()
+        },
+        model: message.model.clone(),
     };
-    if let Some(question) = tools::unheld(c, who, &message.assistant, &tree, &sent, under).await? {
+    let at = Where {
+        who,
+        assistant: &message.assistant,
+        tree: &tree,
+        chat: message.chat.as_deref(),
+        under,
+    };
+    if let Some(question) = tools::unheld(c, at, &sent).await? {
         return question.ask(c, who, place, Go::Send(Box::new(message)));
     }
     if let Some(place) = place {
@@ -258,7 +276,10 @@ pub(super) async fn go(
         )
     };
     match c.open(call).await {
-        Ok(response) => follow(s, &stream, Begin::Opened(response)),
+        Ok(response) => {
+            c.held_under(under, |held| held.chats.tools.is_sent(&id));
+            follow(s, &stream, Begin::Opened(response));
+        }
         // Whether the server has it or not, the page reads the chat again.
         Err(f) => {
             c.drop_stream(&stream);
@@ -344,14 +365,13 @@ pub(super) async fn stop(s: &Arc<Services>, chat: String) -> Result<Value, Fail>
             (streams.going_in(id), streams.is_answering(id))
         };
         if !answering {
-            let calls = tools::waiting_in(&*super::read(c, id, under).await?);
-            if calls.is_empty() {
+            let Some(pause) = tools::paused(&*super::read(c, id, under).await?) else {
                 // Here nothing goes on. In CodeMie's own window something may.
                 return abort(c, id, under).await.map(|()| Value::Null);
-            }
+            };
             // Nothing runs while calls wait, and to refuse them would let the assistant go on. So
             // it is over here, and on the server with the next message.
-            if pause_is_over(c, id, under, calls)? {
+            if pause_is_over(c, id, under, pause)? {
                 let waiting = going.iter().filter(|s| s.state() == State::Waiting);
                 waiting.for_each(|s| s.finish_as_heard(State::Stopped, None));
                 clear_later(s);
@@ -375,14 +395,14 @@ pub(super) async fn stop(s: &Arc<Services>, chat: String) -> Result<Value, Fail>
 }
 
 /// Notes that nobody decides on these calls any more. `false`: something begins there right now.
-fn pause_is_over(c: &Codemie, chat: &str, under: u64, calls: Vec<String>) -> Result<bool, Fail> {
+fn pause_is_over(c: &Codemie, chat: &str, under: u64, pause: Paused) -> Result<bool, Fail> {
     let mut held = c.held();
     if held.generation != under {
         return Err(Fail::of("cancelled"));
     }
     let free = !held.chats.streams.is_answering(chat);
     if free {
-        held.chats.tools.stop(chat, calls);
+        held.chats.tools.stop(chat, pause);
     }
     Ok(free)
 }
@@ -478,6 +498,9 @@ async fn to_the_end(c: &Codemie, stream: &Stream, begin: Begin) {
             Some(answer) if answer.state == State::Waiting => {
                 let calls: Vec<String> = answer.waiting().map(|step| step.id.clone()).collect();
                 if stream.look(Live::waiting) != calls {
+                    if ended == Ended::Waiting {
+                        stream.is_foreign();
+                    }
                     stream.change(|live| live.restart(answer));
                 }
                 alone += 1;
@@ -487,7 +510,8 @@ async fn to_the_end(c: &Codemie, stream: &Stream, begin: Begin) {
                 };
                 let Some(response) = more else {
                     if !stream.wait() {
-                        c.held_under(stream.under, |held| held.chats.tools.stop(&chat.id, calls));
+                        let pause = (answer.at, calls);
+                        c.held_under(stream.under, |held| held.chats.tools.stop(&chat.id, pause));
                         stream.finish_as_heard(State::Stopped, None);
                     }
                     return;

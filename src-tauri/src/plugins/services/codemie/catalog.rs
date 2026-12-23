@@ -5,12 +5,16 @@
 //! people's keys, and the server doesn't mask them all. So every answer here is put together field
 //! by field, and of a tool only its name is taken.
 use super::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use futures_util::future::join_all;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 use tokio::time::Instant;
 
+mod brings;
+pub(super) mod models;
 mod policy;
-pub use policy::{strictly, Applied, Policy, Tree};
+pub use brings::line;
+pub use policy::{strictly, Applied, Crew, Policy, Tree};
 
 /// The two kinds of things with cards, as the server's addresses and its favourites name them.
 pub(super) const ASSISTANTS: &str = "assistants";
@@ -460,12 +464,13 @@ fn card(a: &Value, beside: &Beside) -> Option<Value> {
 pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
     let id = api::id(&id)?;
     let all = async {
-        let now = policy::Now::read(c, id, c.generation()).await?;
-        let helpers = now.helpers(c).await;
-        Ok((now, helpers))
+        let now = Arc::new(policy::Now::read(c, id, c.generation()).await?);
+        let tree = async { Crew::of(c, now.clone()).await?.with(c, [None, None]).await };
+        let tree = tree.await;
+        Ok((now, tree))
     };
     let (all, beside) = tokio::join!(all, Beside::read(c, ASSISTANTS));
-    let (now, helpers) = all?;
+    let (now, tree) = all?;
     c.still_under(now.under)?;
     let a = &now.assistant;
     let mut answer = card(a, &beside).ok_or_else(|| Fail::of("server"))?;
@@ -480,10 +485,10 @@ pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
     let variables: Vec<Value> = items(&a["prompt_variables"])
         .filter_map(|v| Some(json!({"key": text(&v["key"])?, "about": prose(&v["description"])})))
         .collect();
-    // Nothing is promised while its helpers can't be read.
+    // Nothing is promised while its helpers or the models can't be read.
     let sent = strictly(policy::own(a)).max(Policy::Smart);
-    let (policy, locked) = helpers.map_or((Policy::Auto, true), |helpers| {
-        let applied = now.applied(&helpers, sent);
+    let (policy, locked) = tree.map_or((Policy::Auto, true), |tree| {
+        let applied = tree.applied(sent);
         (applied.policy, applied.locked)
     });
     // The first of these fields that holds a date.
@@ -512,53 +517,7 @@ pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
     Ok(answer)
 }
 
-// ------------------------------------------------------------------ models, sources, projects
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Models {
-    project: Option<String>,
-    makes: Option<Makes>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Makes {
-    Images,
-}
-
-/// `models.list`: those a chat can use, of the project when one is named, or those that make
-/// pictures.
-pub(super) async fn models(c: &Codemie, ask: Models) -> Result<Value, Fail> {
-    let mut query = Vec::new();
-    if let Some(project) = ask.project {
-        query.push(("project_id", named(project)?));
-    }
-    let mut path = vec!["v1", "llm_models"];
-    match ask.makes {
-        Some(Makes::Images) => path.push("image_generation"),
-        None => query.push(("include_all", "false".into())),
-    }
-    let call = Call {
-        query,
-        ..Call::new(Method::GET, &path)
-    };
-    let models = match c.json(call).await {
-        // A server without such models may not know the question.
-        Err(f) if f.code == "not_found" && ask.makes.is_some() => json!([]),
-        models => models?,
-    };
-    let models = each(&models, |m| {
-        let id = text(&m["base_name"]).filter(|_| m["enabled"] != json!(false))?;
-        Some(json!({
-            "id": id,
-            "name": text(&m["label"]).unwrap_or(id.clone()),
-            "default": m["default"] == json!(true),
-            "images": m["multimodal"] == json!(true),
-        }))
-    })?;
-    Ok(json!(models))
-}
+// ------------------------------------------------------------------ sources, projects
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -25,25 +25,51 @@ pub(in super::super) async fn policy_of(
     assistant: &str,
     skills: &[String],
 ) -> Result<AssistantPolicy, Fail> {
-    let tree = Tree::read(c, assistant, c.generation()).await?;
+    let crew = Crew::read(c, assistant, c.generation()).await?;
+    let tree = crew.with(c, [None, None]).await?;
     let applied = tree.applied(tree.own().max(Policy::Smart));
     let (tools, fingerprint) = match applied.policy {
         Policy::Auto => tree.brings(c, skills).await?,
-        _ => Tools::of(
-            &tree.now.assistant,
-            &tree.helpers,
-            skills,
-            &Skills::default(),
-        ),
+        _ => tree.lines(skills, &Skills::default()),
     };
     Ok(AssistantPolicy {
         policy: applied.policy,
         locked: applied.locked,
         floor: applied.floor,
         name: tree.name(),
-        tools,
+        tools: tools.iter().map(in_words).collect(),
         fingerprint,
     })
+}
+
+/// A line as somebody might read it.
+fn in_words(line: &Value) -> String {
+    let name = line["name"].as_str();
+    let or = |none: &str| name.unwrap_or(none).to_string();
+    match line["kind"].as_str().unwrap() {
+        "tool" => match line["kit"].as_str() {
+            Some(kit) => format!("{kit}: {}", or("a tool without a name")),
+            None => or("A tool without a name"),
+        },
+        "kit" => or("A tool kit without a name"),
+        "mcp" => name.map_or("An MCP server without a name".into(), |n| {
+            format!("{n} (MCP server)")
+        }),
+        "skill" => name.map_or("A skill without a name".into(), |n| format!("{n} (skill)")),
+        "assistant" => format!("{} (assistant)", name.unwrap()),
+        "outside" => format!(
+            "{}: runs outside CodeMie, its tools aren’t known",
+            name.unwrap()
+        ),
+        "hidden_assistant" | "hidden_skill" if name.is_some() => {
+            format!("{}: your account can’t see its tools", name.unwrap())
+        }
+        "hidden_assistant" => "An assistant your account can’t see".into(),
+        "hidden_skill" => "A skill your account can’t see".into(),
+        "more_assistants" => "More helpers than Connect can check".into(),
+        "more_skills" => "More skills than Connect can check".into(),
+        kind => format!("{kind} {name:?}"),
+    }
 }
 
 /// `/v1/config` with this about tool approvals; `Null`: the server doesn't have them.
@@ -455,8 +481,9 @@ async fn more_helpers_than_connect_checks_may_do_anything() {
             "/v1/config" => config(&on()),
             "/v1/assistants/id/a-1" => Answer::json(root.clone()),
             path => {
-                let id = path.strip_prefix("/v1/assistants/id/").unwrap();
-                Answer::json(with(id, Value::Null, &[]))
+                let id = path.strip_prefix("/v1/assistants/id/");
+                let one = |id| Answer::json(with(id, Value::Null, &[]));
+                id.map_or(Answer::error(404, "Not found"), one)
             }
         })
         .await;
@@ -468,8 +495,8 @@ async fn more_helpers_than_connect_checks_may_do_anything() {
             assert_eq!(applied(&got), ODD);
         }
         assert_eq!(got.tools.iter().any(|t| t == LINE), !held, "{n}");
-        // The assistant, the settings and the helpers.
-        assert_eq!(server.seen().len(), 2 + asked, "{n}");
+        // The assistant, the settings, the models and the helpers.
+        assert_eq!(server.seen().len(), 3 + asked, "{n}");
     }
     // Three levels are looked at, and a fourth isn't.
     let mut all = vec![
@@ -771,13 +798,16 @@ async fn more_skills_than_connect_checks_are_said() {
         let server = Server::start(move |r| match r.path() {
             "/v1/config" => config(&on()),
             "/v1/assistants/id/a-1" => Answer::json(root.clone()),
-            path => Answer::json(json!({"name": path.rsplit('/').next()})),
+            path if path.starts_with("/v1/skills/") => {
+                Answer::json(json!({"name": path.rsplit('/').next()}))
+            }
+            _ => Answer::error(404, "Not found"),
         })
         .await;
         let env = signed_in(&server, "mira");
         let got = policy_of(&env.services.codemie, "a-1", &[]).await.unwrap();
         let line = "More skills than Connect can check".to_string();
         assert_eq!(got.tools.contains(&line), n > 20, "{n}");
-        assert_eq!(server.seen().len(), 2 + 20, "{n}");
+        assert_eq!(server.seen().len(), 3 + 20, "{n}");
     }
 }

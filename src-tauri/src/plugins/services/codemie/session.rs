@@ -13,7 +13,7 @@
 //! line is a credential and is never logged.
 use super::analytics::Reports;
 use super::api::{self, Call, Fail, Sent};
-use super::catalog::Category;
+use super::catalog::{models, Category};
 use super::chat;
 use super::Codemie;
 use crate::commands::codemie_server::valid_origin;
@@ -250,6 +250,7 @@ pub(super) struct Held {
     pub searches: Option<bool>,
     /// The categories of assistants and of skills, and when they were read.
     pub categories: HashMap<&'static str, (Instant, Arc<Vec<Category>>)>,
+    pub models: models::Kept,
     pub reports: Reports,
     /// Its chats: answers on their way, histories, and which tools may run.
     pub chats: chat::Kept,

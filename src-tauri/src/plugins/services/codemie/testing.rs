@@ -178,6 +178,9 @@ impl Server {
                     // Noted first, so that one nobody expects is seen too.
                     lock(&heard).push(request.clone());
                     let mut a = answer(&request);
+                    if request.path() == "/v1/llm_models" && a.status == 404 {
+                        a = Answer::json(models());
+                    }
                     if let Some((path, go)) = &*lock(&holds) {
                         if path == request.path() {
                             a = a.after(go);
@@ -345,6 +348,14 @@ fn person(session: &str) -> Option<Value> {
         ],
         "is_admin": session == "vera", "is_maintainer": false, "is_auditor": session == "otto",
     }))
+}
+
+/// The models of a server whose test says nothing about them. Tools can wait on both.
+fn models() -> Value {
+    json!([
+        {"base_name": "model-large", "label": "Model Large", "enabled": true, "default": true},
+        {"base_name": "m-1", "label": "Model One", "enabled": true},
+    ])
 }
 
 /// What the server puts into the browser's address for these cookies and this `authorization`.

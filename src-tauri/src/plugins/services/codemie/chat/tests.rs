@@ -7,8 +7,10 @@ use crate::plugins::services::testing::Env;
 use std::collections::VecDeque;
 
 mod lists;
+mod models;
 mod streams;
 mod tools;
+mod yes;
 
 /// What the server has. A message and a decision change its chats as the real one's do.
 #[derive(Default)]
@@ -18,6 +20,8 @@ struct Kept {
     skills: HashMap<String, Value>,
     /// The next answers to a message or a decision, with what the stored answer is then.
     says: VecDeque<(Answer, Value)>,
+    /// The answer about the models, when it isn't the usual one.
+    models: Option<Answer>,
     /// The next answers to somebody who joins a running answer; none: an empty body.
     joins: VecDeque<Answer>,
 }
@@ -176,6 +180,10 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
     match (r.method.as_str(), &path[..]) {
         ("GET", ["assistants", "id", id]) => one(kept.assistants.get(*id)),
         ("GET", ["skills", id]) => one(kept.skills.get(*id)),
+        ("GET", ["llm_models"]) => {
+            let usual = || Answer::error(404, "Not found");
+            kept.models.clone().unwrap_or_else(usual)
+        }
         ("GET", ["assistants", "metrics", _]) => Answer::json(json!({
             "total_input_tokens": 1200, "total_output_tokens": 300, "total_money_spent": 0.02,
             "conversation_id": MARK,

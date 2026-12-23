@@ -249,11 +249,12 @@ impl Codemie {
         Ok(kept.get_or_init(|| client).clone())
     }
 
-    /// The plugin was unloaded (turned off, updated or removed): its dialog and streams go. When no installed
-    /// plugin has the grant any more, so does the account.
+    /// The plugin was unloaded (turned off, updated or removed): its dialog and streams go, and what
+    /// the user allowed it. When no installed plugin has the grant any more, so does the account.
     pub fn forget(&self, id: &str) {
         *lock(&self.ends).unloads.entry(id.into()).or_default() += 1;
         lock(&self.held).chats.streams.end_plugin(id);
+        self.forget_plugin(id);
         self.close(|a| a.plugin == id);
         self.sign_out_unused();
     }
@@ -406,7 +407,7 @@ async fn read(s: &Arc<Services>, op: &'static str, args: Value) -> Result<Value,
             let Mark { id, on } = arguments(op, args)?;
             catalog::mark(c, catalog::ASSISTANTS, &id, on).await
         }
-        "models.list" => catalog::models(c, arguments(op, args)?).await,
+        "models.list" => catalog::models::offered(c, arguments(op, args)?).await,
         "sources.list" => catalog::sources(c, arguments(op, args)?).await,
         "skills.list" => skills_read::list(c, arguments(op, args)?).await,
         "skills.categories" => {

@@ -566,8 +566,8 @@ async fn models_that_make_pictures_are_another_list() {
     assert_eq!(
         call(&env, "models.list", makes).await.unwrap(),
         json!([
-            {"id": "painter", "name": "Painter", "default": true, "images": false},
-            {"id": "sketcher", "name": "sketcher", "default": false, "images": true},
+            {"id": "painter", "name": "Painter", "default": true, "images": false, "waits": true},
+            {"id": "sketcher", "name": "sketcher", "default": false, "images": true, "waits": true},
         ])
     );
     let asked = last(&server, "/v1/llm_models/image_generation");
@@ -625,13 +625,19 @@ async fn models_sources_and_projects_have_only_their_fields() {
             .await
             .unwrap(),
         json!([
-            {"id": "model-large", "name": "Model Large", "default": true, "images": true},
-            {"id": "model-auto", "name": "model-auto", "default": false, "images": false},
+            {"id": "model-large", "name": "Model Large", "default": true, "images": true, "waits": true},
+            {"id": "model-auto", "name": "model-auto", "default": false, "images": false, "waits": false},
         ])
     );
-    let asked = last(&server, "/v1/llm_models");
-    assert_eq!(asked.asked("project_id").as_deref(), Some("har&bor"));
-    assert_eq!(asked.asked("include_all").as_deref(), Some("false"));
+    // First those to offer; the whole list only tells what a router picks from.
+    let seen = server.seen();
+    let asked = seen.iter().filter(|r| r.path() == "/v1/llm_models");
+    let asked: Vec<_> = asked
+        .map(|r| (r.asked("project_id"), r.asked("include_all")))
+        .collect();
+    let said = |word: &str| Some(word.to_string());
+    let want = [(said("har&bor"), said("false")), (None, said("true"))];
+    assert_eq!(asked, want);
     call(&env, "models.list", json!({"project": null}))
         .await
         .unwrap();

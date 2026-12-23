@@ -4,10 +4,11 @@
 //!
 //! - *These calls may run*: `review` has it.
 //! - *All tools may run in this chat with this assistant* (`Choice`), kept in
-//!   `<private>/codemie/tools.json` until the account signs out. It holds as long as nobody made
-//!   the chat or the assistant stricter since.
-//! - *This assistant's tools run without asking* (`Question`), where nobody can hold them back. It
-//!   is kept in memory, for one plugin and one list of what brings tools.
+//!   `<private>/codemie/tools.json` until the account signs out or the plugin goes that asked. It
+//!   holds as long as nobody made the chat or the assistant stricter since.
+//! - *These tools run without asking* (`Question`), where nobody can hold them back, or more of
+//!   them come than the user knew (`Why`). It is kept in memory, for one plugin and one list of
+//!   what brings tools.
 //!
 //! Everything else follows from the server's word, read afresh, and where that isn't clear the
 //! stricter reading counts.
@@ -15,7 +16,6 @@ use super::super::session::{private_file, Held};
 use super::*;
 use crate::plugins::services::cas::sha_hex;
 use crate::plugins::services::settings::write_private;
-use std::collections::HashSet;
 
 /// The most chats with a choice, and yeses and stopped pauses that are remembered.
 const CHOICES: usize = 500;
@@ -31,22 +31,40 @@ pub(super) struct Adds {
     pub web: Option<bool>,
     pub code: Option<bool>,
     pub images: Option<bool>,
+    /// As tokens.
+    pub files: Vec<String>,
 }
 
 impl Adds {
-    /// In words for a dialog, the skills aside.
-    fn words(&self) -> Vec<String> {
-        let on = |on: Option<bool>, word: &str| (on == Some(true)).then(|| word.to_string());
-        let sources = match self.sources.len() {
-            0 => None,
-            1 => Some("A data source this message adds".into()),
-            n => Some(format!("{n} data sources this message adds")),
+    /// What tells it from other additions. The tools for a file depend on its type only.
+    fn mark(&self) -> Value {
+        let types = self.files.iter();
+        let mut types: Vec<_> = types
+            .map(|f| history::file(f)["type"].to_string())
+            .collect();
+        types.sort_unstable();
+        types.dedup();
+        json!([self.sources, self.web, self.code, self.images, types])
+    }
+
+    fn brings_tools(&self) -> bool {
+        !self.skills.is_empty() || !self.lines().is_empty()
+    }
+
+    /// As lines for a dialog, the skills aside.
+    fn lines(&self) -> Vec<Value> {
+        let on = |on: Option<bool>, kind: &str| (on == Some(true)).then(|| line(kind, None));
+        let many = |n: usize, kind: &str| {
+            let mut one = line(kind, None);
+            one["count"] = json!(n);
+            (n > 0).then_some(one)
         };
         let all = [
-            on(self.web, "Web search"),
-            on(self.code, "Code interpreter"),
-            on(self.images, "Pictures"),
-            sources,
+            on(self.web, "web"),
+            on(self.code, "code"),
+            on(self.images, "images"),
+            many(self.sources.len(), "sources"),
+            many(self.files.len(), "files"),
         ];
         all.into_iter().flatten().collect()
     }
@@ -59,6 +77,8 @@ pub(super) struct Sent {
     /// The message itself asked to wait before every tool.
     pub ask: bool,
     pub adds: Adds,
+    /// The model it asked for.
+    pub model: Option<String>,
 }
 
 // ------------------------------------------------------------------ what the user chose
@@ -66,6 +86,8 @@ pub(super) struct Sent {
 /// What the user chose for an assistant in a chat, less strict than what is set there.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Choice {
+    /// The id of the plugin whose dialog said so.
+    pub plugin: String,
     pub chat: String,
     pub assistant: String,
     pub policy: Policy,
@@ -77,7 +99,7 @@ pub(super) struct Choice {
 impl Choice {
     fn json(&self) -> Value {
         json!({
-            "chat": self.chat, "assistant": self.assistant, "policy": self.policy.word(),
+            "plugin": self.plugin, "chat": self.chat, "assistant": self.assistant, "policy": self.policy.word(),
             "over": [self.over.0.word(), self.over.1.word()],
         })
     }
@@ -85,6 +107,7 @@ impl Choice {
     fn of(v: &Value) -> Option<Choice> {
         let word = |v: &Value| v.as_str().and_then(Policy::called);
         Some(Choice {
+            plugin: v["plugin"].as_str()?.into(),
             chat: api::id(v["chat"].as_str()?).ok()?.into(),
             assistant: api::id(v["assistant"].as_str()?).ok()?.into(),
             policy: word(&v["policy"])?,
@@ -99,32 +122,42 @@ pub(in super::super) struct Choices {
     /// The file was read.
     loaded: bool,
     chosen: Vec<Choice>,
-    /// The questions that were answered with yes, by their keys.
-    agreed: HashSet<String>,
-    /// The calls that waited in a chat until the user stopped the answer. The server lets them
-    /// wait until the next message.
-    stopped: HashMap<String, Vec<String>>,
+    /// The questions that were answered with yes, by their keys, and the plugins that asked.
+    agreed: HashMap<String, String>,
+    /// The pauses the user ended by stopping the answer. The server lets the calls wait until the
+    /// next message.
+    stopped: HashMap<String, Paused>,
 }
 
+/// Where an answer waits for the user: its place on the server, and the ids of the calls.
+pub(super) type Paused = (Option<usize>, Vec<String>);
+
 impl Choices {
-    /// Whether the last answer of this chat waited for the user until they stopped it.
+    /// Whether the last answer of this chat, read as a whole, waited for the user until they
+    /// stopped it.
     pub fn is_stopped(&self, chat: &Chat) -> bool {
-        let calls = self.stopped.get(&chat.id);
-        calls.is_some_and(|calls| *calls == waiting_in(chat))
+        let pause = self.stopped.get(&chat.id);
+        pause.is_some() && pause == paused(chat).as_ref()
     }
 
-    pub fn stop(&mut self, chat: &str, calls: Vec<String>) {
+    pub fn stop(&mut self, chat: &str, pause: Paused) {
         if self.stopped.len() >= CHOICES {
             self.stopped.clear();
         }
-        self.stopped.insert(chat.into(), calls);
+        self.stopped.insert(chat.into(), pause);
+    }
+
+    /// Another answer begins in this chat.
+    pub fn is_sent(&mut self, chat: &str) {
+        self.stopped.remove(chat);
     }
 }
 
-/// The ids of the calls that wait in a chat.
-pub(super) fn waiting_in(chat: &Chat) -> Vec<String> {
-    let last = chat.last().into_iter().flat_map(|(_, a)| a.waiting());
-    last.map(|step| step.id.clone()).collect()
+/// Where a chat waits for the user; `None`: it doesn't.
+pub(super) fn paused(chat: &Chat) -> Option<Paused> {
+    let (_, answer) = chat.last()?;
+    let calls: Vec<String> = answer.waiting().map(|step| step.id.clone()).collect();
+    (!calls.is_empty()).then_some((answer.at, calls))
 }
 
 impl Codemie {
@@ -188,6 +221,7 @@ impl Codemie {
     /// Notes what the user chose for an assistant in a chat; `None`: what is set there holds.
     pub(super) fn note(
         &self,
+        who: &Caller,
         under: u64,
         chat: &str,
         assistant: &str,
@@ -197,17 +231,34 @@ impl Codemie {
         if held.generation != under {
             return Err(Fail::of("cancelled"));
         }
+        self.still_loaded(who)?;
+        let of = (who.p.id.as_str(), chat, assistant);
         self.choose(&mut held, |all| {
-            all.retain(|c| (c.chat.as_str(), c.assistant.as_str()) != (chat, assistant));
+            all.retain(|c| (c.plugin.as_str(), c.chat.as_str(), c.assistant.as_str()) != of);
             all.extend(choice);
         })
     }
 
-    /// The chat is gone.
+    /// The plugin is gone, and with it all that the user said in its dialogs: another one may come
+    /// by its name.
+    pub(in super::super) fn forget_plugin(&self, plugin: &str) {
+        let mut held = self.held();
+        held.chats.tools.agreed.retain(|_, p| p != plugin);
+        let others = |all: &mut Vec<Choice>| all.retain(|c| c.plugin != plugin);
+        if self.choose(&mut held, others).is_err() {
+            // Better none than one too many.
+            others(&mut held.chats.tools.chosen);
+            let _ = self.forget_tools();
+        }
+    }
+
+    /// The chat is gone, or all that was said in it.
     pub(super) fn forget_choices(&self, held: &mut Held, chat: &str) {
         held.chats.tools.stopped.remove(chat);
-        // When the file can't be written now, a choice stays for a chat that doesn't exist.
-        let _ = self.choose(held, |all| all.retain(|c| c.chat != chat));
+        let others = |all: &mut Vec<Choice>| all.retain(|c| c.chat != chat);
+        if self.choose(held, others).is_err() {
+            others(&mut held.chats.tools.chosen);
+        }
     }
 }
 
@@ -218,10 +269,11 @@ fn usual(chat: Option<&Chat>, own: Policy) -> Policy {
     theirs.max(own).max(Policy::Smart)
 }
 
-/// The policy for the messages to an assistant (`own`: what its author wants) in a chat (`None`: a
-/// new one).
+/// The policy for a plugin's messages to an assistant (`own`: what its author wants) in a chat
+/// (`None`: a new one).
 pub(super) fn wanted(
     c: &Codemie,
+    plugin: &str,
     under: u64,
     chat: Option<&Chat>,
     assistant: &str,
@@ -233,7 +285,9 @@ pub(super) fn wanted(
             return None;
         }
         let mut all = c.choices(&mut held).chosen.iter();
-        let one = all.find(|c| c.chat == chat.id && c.assistant == assistant)?;
+        let of = (plugin, chat.id.as_str(), assistant);
+        let is = |c: &&Choice| (c.plugin.as_str(), c.chat.as_str(), c.assistant.as_str()) == of;
+        let one = all.find(is)?;
         let holds = strictly(&chat.policy) <= one.over.0 && own <= one.over.1;
         holds.then_some(one.policy)
     });
@@ -258,10 +312,34 @@ pub(super) fn ask(
 
 // ------------------------------------------------------------------ tools that nobody holds back
 
-/// “The tools of this assistant run without asking.”
+/// Why tools run with fewer questions than the user may think.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Why {
+    /// Nobody can hold them back as far as that. True for every chat.
+    Unheld,
+    /// The user lets all tools run in this chat, and this message brings more of them.
+    Adds,
+    /// The answer goes on with the policy its message was sent with.
+    Before,
+    /// Connect didn't send the message, so nobody here knows with which.
+    Elsewhere,
+}
+
+impl Why {
+    fn word(self) -> &'static str {
+        match self {
+            Why::Unheld => "unheld",
+            Why::Adds => "adds",
+            Why::Before => "before",
+            Why::Elsewhere => "elsewhere",
+        }
+    }
+}
+
+/// “These tools run without asking.”
 #[derive(Debug)]
 pub(in super::super) struct Question {
-    /// One plugin, one assistant and one list of what brings tools.
+    /// One plugin, one assistant, one reason and one list of what brings tools.
     pub key: String,
     under: u64,
     facts: Value,
@@ -308,67 +386,131 @@ impl Question {
         )
     }
 
-    /// What brings the tools, for a dialog about something else.
+    /// What brings the tools, for a dialog about something else. What was left out is the last line.
     pub fn lines(&self) -> Vec<Value> {
         let mut lines: Vec<Value> = items(&self.facts["tools"]).cloned().collect();
         if self.facts["more"] != json!(0) {
-            lines.push(json!(format!("And {} more", self.facts["more"])));
+            let mut more = line("more", None);
+            more["count"] = self.facts["more"].clone();
+            lines.push(more);
         }
         lines
     }
 
-    /// The user said yes, as the account it gives. It is good until that one signs out.
-    pub fn agreed(self, c: &Codemie) -> Result<u64, Fail> {
+    /// The user said yes, as the account it gives. It is good until that one signs out or the
+    /// plugin goes.
+    pub fn agreed(self, c: &Codemie, who: &Caller) -> Result<u64, Fail> {
         c.still_under(self.under)?;
         let mut held = c.held();
         if held.generation != self.under {
             return Err(Fail::of("cancelled"));
         }
+        c.still_loaded(who)?;
         let agreed = &mut held.chats.tools.agreed;
         if agreed.len() >= AGREED {
             agreed.clear();
         }
-        agreed.insert(self.key);
+        agreed.insert(self.key, who.p.id.clone());
         Ok(self.under)
     }
 }
 
-/// The question to ask before an answer goes on with this policy, unless its tools can be held
-/// back that far, or the user said yes already.
+/// Where a question comes up.
+#[derive(Clone, Copy)]
+pub(super) struct Where<'a> {
+    pub who: &'a Caller,
+    pub assistant: &'a str,
+    pub tree: &'a Tree,
+    /// `None`: a new one.
+    pub chat: Option<&'a str>,
+    pub under: u64,
+}
+
+/// The question to ask before a message is sent like this, unless its tools can be held back that
+/// far, or the user said yes already.
 pub(super) async fn unheld(
     c: &Codemie,
-    who: &Caller,
-    assistant: &str,
-    tree: &Tree,
+    at: Where<'_>,
     sent: &Sent,
-    under: u64,
 ) -> Result<Option<Question>, Fail> {
-    let applies = tree.applied(sent.policy).policy;
+    let applies = at.tree.applied(sent.policy).policy;
     // Where the user lets all tools run, that was about tools that could be held back.
-    let can_wait = tree.applied(Policy::Smart).policy > Policy::Auto;
-    if can_wait && applies >= sent.policy {
+    let can_wait = at.tree.applied(Policy::Smart).policy > Policy::Auto;
+    let (why, of) = if !can_wait || applies < sent.policy {
+        (Why::Unheld, Value::Null)
+    } else if applies == Policy::Auto && sent.adds.brings_tools() {
+        (Why::Adds, json!(at.chat))
+    } else {
         return Ok(None);
+    };
+    question(c, at, why, applies, &sent.adds, of).await
+}
+
+/// The question to ask before an answer goes on that waits at `place`. `sent`: how its message was
+/// sent, when Connect knows. The server keeps to that, whatever is `wanted` by now.
+pub(super) async fn goes_on(
+    c: &Codemie,
+    at: Where<'_>,
+    place: usize,
+    sent: Option<&Sent>,
+    wanted: Policy,
+) -> Result<Option<Question>, Fail> {
+    let of = json!([at.chat, place]);
+    let weakest = |policy| at.tree.applied(policy).policy;
+    match sent {
+        None => {
+            // All that isn't asked for in any case.
+            let applies = weakest(Policy::Auto).min(Policy::Smart);
+            question(c, at, Why::Elsewhere, applies, &Adds::default(), of).await
+        }
+        Some(sent) if weakest(sent.policy) < weakest(wanted) => {
+            question(c, at, Why::Before, weakest(sent.policy), &sent.adds, of).await
+        }
+        Some(sent) => unheld(c, at, sent).await,
     }
-    let (mut tools, print) = tree.brings(c, &sent.adds.skills).await?;
-    let adds = &sent.adds;
-    let more = json!([adds.sources, adds.web, adds.code, adds.images]);
-    let key = json!([who.p.id, assistant, applies.word(), print, more]).to_string();
-    let key = sha_hex(key.as_bytes());
+}
+
+/// Asks unless the user said yes to just this: for these reasons, of this chat or answer (`of`),
+/// with these tools.
+async fn question(
+    c: &Codemie,
+    at: Where<'_>,
+    why: Why,
+    applies: Policy,
+    adds: &Adds,
+    of: Value,
+) -> Result<Option<Question>, Fail> {
+    let (mut tools, print) = at.tree.brings(c, &adds.skills).await?;
+    let plugin = &at.who.p;
+    let key = json!([
+        plugin.id,
+        at.assistant,
+        why.word(),
+        of,
+        applies.word(),
+        print,
+        adds.mark(),
+    ]);
+    let key = sha_hex(key.to_string().as_bytes());
     {
         let held = c.held();
-        if held.generation == under && held.chats.tools.agreed.contains(&key) {
+        if held.generation == at.under && held.chats.tools.agreed.contains_key(&key) {
             return Ok(None);
         }
     }
-    let words = adds.words();
-    let left_out = (tools.len() + words.len()).saturating_sub(LINES);
-    tools.truncate(LINES.saturating_sub(words.len()));
-    tools.extend(words);
+    let lines = adds.lines();
+    let left_out = (tools.len() + lines.len()).saturating_sub(LINES);
+    tools.truncate(LINES.saturating_sub(lines.len()));
+    tools.extend(lines);
     let facts = json!({
-        "plugin": who.p.name, "assistant": tree.name(), "policy": applies.word(),
-        "tools": tools, "more": left_out,
+        "plugin": plugin.name, "assistant": at.tree.name(), "why": why.word(),
+        "policy": applies.word(), "tools": tools, "more": left_out,
     });
-    Ok(Some(Question { key, under, facts }))
+    Ok(Some(Question {
+        key,
+        under: at.under,
+        facts,
+    }))
 }
 
 // ------------------------------------------------------------------ the policy of a chat
@@ -418,14 +560,15 @@ impl Change {
         place: Option<&Place<'_>>,
     ) -> Result<Reply, Fail> {
         let under = self.under;
-        let (chat, tree) = tokio::join!(
+        let (chat, crew) = tokio::join!(
             super::head(c, &self.chat, under),
-            Tree::read(c, &self.assistant, under)
+            Crew::read(c, &self.assistant, under)
         );
-        let (chat, tree) = (chat?, tree?);
+        let (chat, crew) = (chat?, crew?);
+        let tree = crew.with(c, [chat.model.as_deref(), None]).await?;
         let own = tree.own();
         let over = (strictly(&chat.policy), own);
-        let now = wanted(c, under, Some(&chat), &self.assistant, own);
+        let now = wanted(c, &who.p.id, under, Some(&chat), &self.assistant, own);
         if self.policy < now && self.over != Some(over) {
             let facts = json!({
                 "plugin": who.p.name, "chat": chat.name, "assistant": tree.name(),
@@ -437,6 +580,7 @@ impl Change {
         }
         let usual = usual(Some(&chat), own);
         let choice = (self.policy < usual).then(|| Choice {
+            plugin: who.p.id.clone(),
             chat: self.chat.clone(),
             assistant: self.assistant.clone(),
             policy: self.policy,
@@ -448,10 +592,38 @@ impl Change {
             let policy = json!({ "toolCallPolicy": self.policy.wire() });
             put(c, &self.chat, under, policy).await?;
         }
-        c.note(under, &self.chat, &self.assistant, choice)?;
+        c.note(who, under, &self.chat, &self.assistant, choice)?;
         c.held().chats.histories.forget(&self.chat);
-        Ok(Reply::Value(
-            json!({ "policy": tree.applied(self.policy).policy.word() }),
-        ))
+        Ok(Reply::Value(json!({
+            "policy": tree.applied(self.policy).policy.word(),
+            "running": self.is_outrun(c, &chat, &tree),
+        })))
+    }
+
+    /// Whether an answer is under way that goes on with another policy, or one nobody knows.
+    fn is_outrun(&self, c: &Codemie, chat: &Chat, tree: &Tree) -> bool {
+        let held = c.held();
+        let going = held.chats.streams.going_in(&chat.id);
+        let of = |assistant: &str| assistant == self.assistant;
+        let applies = |policy| tree.applied(policy).policy;
+        if !going.is_empty() {
+            let mut own = going.iter().filter(|s| of(&s.about.assistant));
+            return own.any(|s| match s.sent() {
+                Some(sent) => applies(sent.policy) != applies(self.policy),
+                None => true,
+            });
+        }
+        let Some((_, last)) = chat.last() else {
+            return false;
+        };
+        // Of a chat's end only the calls can be told, not its place.
+        let stopped = held
+            .chats
+            .tools
+            .stopped
+            .get(&chat.id)
+            .map(|(_, calls)| calls);
+        let waits = paused(chat).is_some_and(|(_, calls)| Some(&calls) != stopped);
+        (last.state == State::Running || waits) && last.assistant.as_deref().is_none_or(of)
     }
 }

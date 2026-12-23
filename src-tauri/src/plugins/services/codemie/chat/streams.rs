@@ -28,7 +28,7 @@ pub(super) struct About {
     pub assistant: String,
     /// The question, with the answers it had before.
     pub turn: Turn,
-    /// Its place in the server's list, or a later one.
+    /// Its place in the server's list; when Connect sent the message (`sent`), the first it can have.
     pub from: usize,
     /// How the message was sent; `None`: not from here, or before Connect was started.
     pub sent: Option<Sent>,
@@ -63,6 +63,11 @@ struct Run {
     stopping: bool,
     /// The user let all later calls of this answer run.
     whole: bool,
+    /// The answer's place in the server's list, once it was seen there. Another answer of the same
+    /// turn, given in CodeMie's own window, has another one.
+    place: Option<usize>,
+    /// Nobody can say that the message of this answer is the one Connect sent.
+    foreign: bool,
 }
 
 impl Stream {
@@ -80,6 +85,7 @@ impl Stream {
             version: live.version(),
             gone: None,
         };
+        let place = about.sent.is_none().then_some(about.from);
         Arc::new(Stream {
             id: random.iter().map(|b| format!("{b:02x}")).collect(),
             plugin: who.p.id.clone(),
@@ -94,6 +100,8 @@ impl Stream {
                 since: Instant::now(),
                 stopping: false,
                 whole: false,
+                place,
+                foreign: false,
             }),
             stop: Notify::new(),
         })
@@ -203,11 +211,35 @@ impl Stream {
 
     /// This answer as the stored chat has it.
     pub fn stored<'a>(&self, chat: &'a Chat) -> Option<&'a Answer> {
-        let turn = chat.turn(self.about.turn.index)?;
-        turn.answers
-            .iter()
-            .rev()
-            .find(|a| a.at >= Some(self.about.from))
+        let answers = &chat.turn(self.about.turn.index)?.answers;
+        let mut run = lock(&self.run);
+        if run.place.is_none() {
+            let mut new = answers.iter().filter(|a| a.at >= Some(self.about.from));
+            let first = new.clone().next()?;
+            // Somebody else may have asked something in this very moment.
+            let own = new.find(|a| a.asked == self.about.turn.user.text);
+            run.foreign |= own.is_none();
+            run.place = own.unwrap_or(first).at;
+        }
+        answers.iter().find(|a| a.at == run.place)
+    }
+
+    /// How its message was sent; `None`: Connect doesn't know.
+    pub fn sent(&self) -> Option<Sent> {
+        let is_foreign = lock(&self.run).foreign;
+        self.about.sent.clone().filter(|_| !is_foreign)
+    }
+
+    /// The same for the answer at this place.
+    pub fn sent_at(&self, place: usize) -> Option<Sent> {
+        let is_there = lock(&self.run).place == Some(place);
+        self.sent().filter(|_| is_there)
+    }
+
+    /// What is stored isn't what was heard.
+    pub fn is_foreign(&self) {
+        let mut run = lock(&self.run);
+        (run.foreign, run.whole) = (true, false);
     }
 
     pub fn name(&self, chat: &Chat) {
@@ -479,11 +511,7 @@ impl Slot<'_> {
     pub fn keep(&self, who: &Caller, stream: Arc<Stream>, join: bool) -> Result<Arc<Stream>, Fail> {
         let mut held = self.c.held();
         self.still_in(&held)?;
-        // `forget` counts the unload first and then ends the plugin's streams, so none slips by.
-        let unloads = lock(&self.c.ends).unloads.get(&who.p.id).copied();
-        if unloads.unwrap_or(0) != who.unloads {
-            return Err(Fail::of("cancelled"));
-        }
+        self.c.still_loaded(who)?;
         let streams = &mut held.chats.streams;
         let own = streams.going(&who.p.id, &stream.chat);
         if let Some(own) = own.filter(|_| join) {
@@ -505,6 +533,16 @@ impl Codemie {
         held.chats.streams.clear();
         let n = held.chats.streams.take(chat, answers)?;
         Ok(Slot { c: self, under, n })
+    }
+
+    /// Fails when the plugin was unloaded since the call began. `forget` counts that first and then
+    /// drops what it had, so with `held` in hand nothing slips by.
+    pub(super) fn still_loaded(&self, who: &Caller) -> Result<(), Fail> {
+        let unloads = lock(&self.ends).unloads.get(&who.p.id).copied();
+        match unloads.unwrap_or(0) == who.unloads {
+            true => Ok(()),
+            false => Err(Fail::of("cancelled")),
+        }
     }
 
     /// Reserves a chat for an answer (`None`: a new one, or one that is on its way already), and a

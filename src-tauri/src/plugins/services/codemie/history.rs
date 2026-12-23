@@ -104,11 +104,10 @@ impl Step {
         // A call that waits is shown as one, whatever it calls itself.
         let name = self.name.as_deref().unwrap_or_default();
         self.is_text = name.ends_with(" Thoughts") && self.state != State::Waiting;
-        let input = match &t["input_text"] {
-            Value::Null => &t["metadata"]["tool_args_text"],
-            said => said,
-        };
-        if let Some(input) = said(input).filter(|input| !input.is_empty()) {
+        // An empty text says nothing: a call without arguments has `{}`.
+        let given = |v| said(v).filter(|input| !input.trim().is_empty());
+        let input = given(&t["input_text"]).or_else(|| given(&t["metadata"]["tool_args_text"]));
+        if let Some(input) = input {
             let (input, over) = up_to(&input, WHOLE);
             self.input = Some(input.into());
             self.over.0 = over;

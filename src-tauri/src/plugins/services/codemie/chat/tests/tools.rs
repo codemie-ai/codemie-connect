@@ -46,7 +46,7 @@ impl World {
         let (token, _) = asked(self.policy(chat, "auto").await, "policy");
         assert_eq!(
             value(self.choose(&token, json!(true)).await),
-            json!({"policy": "auto"})
+            json!({"policy": "auto", "running": false})
         );
     }
 }
@@ -137,7 +137,8 @@ async fn tools_that_cannot_be_held_need_a_yes_first() {
     assert_eq!(
         facts,
         json!({"plugin": "codemie plugin", "assistant": "Release Writer", "policy": "auto",
-            "tools": ["Mail: send_mail", "Courier (assistant)"], "more": 0})
+            "why": "unheld", "tools": [{"kind": "tool", "name": "send_mail", "kit": "Mail"},
+                {"kind": "assistant", "name": "Courier"}], "more": 0})
     );
     let e = w.choose(&token, Value::Null).await.unwrap_err();
     assert_eq!((e.code, w.messages().len()), ("cancelled", 0));
@@ -167,7 +168,8 @@ async fn tools_that_cannot_be_held_need_a_yes_first() {
     let mut more = text("c-1");
     more["web"] = json!(true);
     let (token, facts) = asked(w.ask("chat.send", more).await, "tools_unasked");
-    assert!(facts["tools"].to_string().contains("Web search"), "{facts}");
+    let line = json!({"kind": "web", "name": null});
+    assert!(items(&facts["tools"]).any(|l| *l == line), "{facts}");
     let _ = w.choose(&token, Value::Null).await;
     helper["toolkits"][0]["tools"] = json!([{"name": "burn_mail"}]);
     w.assistant("a-2", "Courier", helper);
@@ -215,11 +217,8 @@ async fn a_yes_that_nothing_is_known_of_is_asked_for() {
     for more in [json!({"type": "a2a"}), json!({"assistant_ids": ["a-7"]})] {
         w.assistant("a-1", "Release Writer", more);
         let (token, facts) = asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
-        let first = facts["tools"][0].as_str().unwrap();
-        assert!(
-            first.contains("aren’t known") || first.contains("can’t see"),
-            "{facts}"
-        );
+        let first = facts["tools"][0]["kind"].as_str().unwrap();
+        assert!(["outside", "hidden_assistant"].contains(&first), "{facts}");
         let _ = w.choose(&token, Value::Null).await;
     }
     assert_eq!(w.messages().len(), 0);
@@ -272,10 +271,11 @@ async fn review_shows_the_calls_the_server_sent_not_the_plugins() {
         json!({
             "plugin": "codemie plugin", "chat": "Release notes", "assistant": "Release Writer",
             "calls": [
-                {"call": 0, "tool": "delete_everything", "assistant": "Release Writer",
-                 "input": input, "cut": false, "tooLong": false},
-                {"call": 1, "tool": "Send Mail", "assistant": "Courier",
-                 "input": "{\"to\":\"all\"}", "cut": false, "tooLong": false},
+                {"call": 0, "tool": "delete_everything", "label": false,
+                 "assistant": "Release Writer", "input": input, "cut": false, "tooLong": false,
+                 "missing": false},
+                {"call": 1, "tool": "Send Mail", "label": true, "assistant": "Courier",
+                 "input": "{\"to\":\"all\"}", "cut": false, "tooLong": false, "missing": false},
             ],
             "whole": true, "unasked": null,
         })
@@ -392,7 +392,10 @@ async fn a_call_that_changed_is_asked_about_again() {
     let (token, facts) = asked(w.choose(&token, json!({"allow": [0, 1]})).await, "tools");
     assert_eq!(
         (&facts["unasked"][0], &facts["whole"]),
-        (&json!("Jira: create_issue"), &json!(false))
+        (
+            &json!({"kind": "tool", "name": "create_issue", "kit": "Jira"}),
+            &json!(false)
+        )
     );
     // Somebody answered it in CodeMie.
     w.store("c-1", json!({"thoughts": [], "message": "Done there."}));
@@ -710,7 +713,7 @@ async fn a_yes_for_the_whole_chat_can_be_taken_back() {
     w.allow_all(true).await;
     // While it goes on the user wants to be asked again, which needs no yes.
     let now = value(w.policy("c-1", "smart").await);
-    assert_eq!(now, json!({"policy": "smart"}));
+    assert_eq!(now, json!({"policy": "smart", "running": false}));
     let step = waiting_step("t-2", "Send Mail", "{}");
     w.store("c-1", json!({"inProgress": false, "thoughts": [step]}));
     feed.chunks(&[json!({"thought": step, "last": true})]);

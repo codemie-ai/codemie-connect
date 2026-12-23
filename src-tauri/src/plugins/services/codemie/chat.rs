@@ -9,7 +9,7 @@
 //! chat and assistant as they are read just before, never on the plugin's word. The calls that
 //! belong together (reading a policy, sending the message) go to one account: `under` is the
 //! generation they began with, and none of them reaches another one.
-use super::catalog::{strictly, Policy, Tree, BESIDE};
+use super::catalog::{line, strictly, Crew, Policy, Tree, BESIDE};
 use super::history::{settle, window, Answer, Chat, State, Turn};
 use super::*;
 use futures_util::future::join_all;
@@ -143,7 +143,7 @@ pub(super) async fn answer(
     match then {
         Then::Unasked(question, go) => {
             said_yes(&choice)?;
-            let under = question.agreed(c)?;
+            let under = question.agreed(c, who)?;
             go.on(s, who, under, place).await
         }
         Then::Review(review) => review.answered(s, who, place, choice).await,
@@ -379,7 +379,7 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
             let began = Instant::now();
             let (chat, totals) = tokio::join!(read(c, id, under), totals(c, id, under));
             let chat = chat?;
-            let beside = Arc::new((members(c, &chat, under).await, totals));
+            let beside = Arc::new((members(c, who, &chat, under).await, totals));
             c.still_under(under)?;
             let histories = &mut c.held().chats.histories;
             if let Some(h) = histories.0.iter_mut().find(|h| Arc::ptr_eq(&h.chat, &chat)) {
@@ -426,17 +426,29 @@ fn as_stopped(turn: &Turn) -> Turn {
     turn
 }
 
+/// An assistant with its helpers and the models that may run them.
+async fn tree(
+    c: &Codemie,
+    assistant: &str,
+    under: u64,
+    picks: [Option<&str>; 2],
+) -> Result<Tree, Fail> {
+    Crew::read(c, assistant, under).await?.with(c, picks).await
+}
+
 /// The assistants of a chat with the policy that applies to each. One that can't be read, or isn't
 /// looked at because they are many, may do anything.
-async fn members(c: &Codemie, chat: &Chat, under: u64) -> Value {
+async fn members(c: &Codemie, who: &Caller, chat: &Chat, under: u64) -> Value {
     let all = chat.assistants.iter().enumerate().map(async |(n, a)| {
         let tree = match n < MEMBERS {
-            true => Tree::read(c, &a.id, under).await.ok(),
+            true => tree(c, &a.id, under, [chat.model.as_deref(), None])
+                .await
+                .ok(),
             false => None,
         };
         let (policy, locked) = match tree {
             Some(tree) => {
-                let wanted = tools::wanted(c, under, Some(chat), &a.id, tree.own());
+                let wanted = tools::wanted(c, &who.p.id, under, Some(chat), &a.id, tree.own());
                 let applied = tree.applied(wanted);
                 (applied.policy, applied.locked)
             }
@@ -646,9 +658,7 @@ async fn delete(c: &Codemie, doomed: Doomed) -> Result<Value, Fail> {
     if held.generation == *under {
         held.chats.histories.forget(chat);
         held.chats.streams.end_chat(chat);
-        if !doomed.clear {
-            c.forget_choices(&mut held, chat);
-        }
+        c.forget_choices(&mut held, chat);
     }
     Ok(Value::Null)
 }
