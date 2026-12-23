@@ -91,7 +91,7 @@ The grant in a manifest, each part optional but at least one `true`: `"uses": {"
 | `assistants.categories` | | `[{id, name}]` |
 | `assistants.get` | `{id}` | `Assistant` + `{instructions, model, starters: [], tools: [{kit, tools: []}], mcp: [], sources: [{name, kind}], skills: [{id, name}], helpers: [{id, name}], variables: [{key, about}], policy: 'ask'\|'smart'\|'auto', policyLocked, hidesSteps, takesFiles, created, updated}` |
 | `assistants.favorite` **S** | `{id, on}` | `{on}` |
-| `models.list` | `{project?}` | `[{id, name, default, images}]` |
+| `models.list` | `{project?, makes?: 'images'}` | `[{id, name, default, images}]`; `images`: the model reads pictures. With `makes` the models that make pictures, `[]` when the server has none |
 | `sources.list` | `{project}` | `[{id, name, kind}]` |
 
 `Assistant` = `{id, name, about, project, type, by, users, likes, copies, shared, global, categories: [name], favorite}`.
@@ -106,7 +106,7 @@ The grant in a manifest, each part optional but at least one `true`: `"uses": {"
 | `chat.newFolder` **S** | `{name}` | `null` |
 | `chat.get` | `{chat, before?}` | `{id, name, folder, pinned, project, model, assistants: [{id, name, hidesSteps, starters, policy: 'ask'\|'smart'\|'auto', policyLocked}], turns: [Turn], earlier: index\|null, totals: {input, output, cost, partial}, running: stream\|null, busy}`; the last 30 turns, or 30 before index `before`; `earlier` is what to pass as `before` next. While `running` is set, the last answer of the last turn is that stream's: draw it from `chat.next`. `busy`: the server is answering and Connect has no stream, call `chat.join` |
 | `chat.step` | `{chat, turn, answer, step}` | `{input, output}` in full, each at most 512 KB. `turn` is `Turn.index`, `answer` the 0-based place in `Turn.answers`, `step` is `Step.id` |
-| `chat.send` **S**, at times **D** | `{chat?, assistant, text?, files?: [token], model?, skills?: [id ≤10], sources?: [id], web?, code?, images?, ask?: true, turn?}` | `{chat, stream}`. No `chat`: a new one. `turn` (a `Turn.index`): answers that turn again as a new variant; without `text` the stored text and files are used. Without `turn`, `text` is needed. `ask: true`: this message waits before every tool; else the chat's setting holds. Rust adds the earlier turns itself (the last variant of each), since the server doesn't |
+| `chat.send` **S**, at times **D** | `{chat?, assistant, text?, files?: [token], model?, skills?: [id ≤10], sources?: [id], web?, code?, images?, ask?: true, turn?}` | `{chat, stream}`. No `chat`: a new one. `turn` (a `Turn.index`): answers that turn again as a new variant; without `text` the stored text and files are used. Without `turn`, `text` is needed. `ask: true`: this message waits before every tool; else the chat's setting holds. `web`, `code` and `images` (make pictures) left out: the assistant's and the chat's own settings hold. Rust adds the earlier turns itself (the last variant of each), since the server doesn't |
 | `chat.next` | `{stream, after, epoch, length}` | see below |
 | `chat.join` | `{chat}` | `{stream}` for an answer still running on the server |
 | `chat.running` **H** | | `[{chat, name, stream, state}]`: this plugin's streams, ended ones too for as long as they are kept; `name` is `null` for a chat the server hasn't named yet |
@@ -122,7 +122,7 @@ The grant in a manifest, each part optional but at least one `true`: `"uses": {"
 
 `Turn` = `{index, user: {text, files: [File], date}, answers: [Answer]}`; the last answer is the current one.
 `Answer` = `{text, steps: [Step], files: [File], assistant: id, state: 'running'|'waiting'|'done'|'stopped'|'error', date, seconds, input, output, cost, costPending, mark: 'up'|'down'|null}`.
-`Step` = `{id, parent, kind: 'tool'|'text', name, input, output, state: 'running'|'waiting'|'done'|'error'|'denied'|'stopped', cut}`. `text` is a remark between tool calls. `input` and `output` are cut to 4 KB each (`cut: true`; `chat.step` gives the rest).
+`Step` = `{id, parent, kind: 'tool'|'text', name, input, output, state: 'running'|'waiting'|'done'|'error'|'denied'|'stopped', cut}`. `text` is a remark between tool calls, its words are in `output`. Calls that waited when an answer was stopped are `stopped`. `input` and `output` are cut to 4 KB each (`cut: true`; `chat.step` gives the rest).
 `File` = `{file: token, name, type, picture}`.
 
 **Tools never run on the server's say-so.** An assistant without a policy runs every tool, so Connect always sends one: the assistant's or the chat's when it is stricter, else `smart` (tools not known as safe wait), and `auto` only for a chat *and* assistant for which the user chose it in Connect's dialog (kept in `<private>/codemie/tools.json`, forgotten at sign-out). An unknown value counts as `ask`. The policy goes with every message, and the server keeps it when a paused answer goes on. After a yes “for the whole chat”, Rust allows the later calls of that same answer itself, but only when Connect's own `smart` is why they wait. With a floor set by the server's administrator, a stricter locked assistant or `ask: true`, each pause stays a dialog.
