@@ -1,0 +1,450 @@
+// Connect's dialogs for skills from CodeMie on this computer (ui/plugins/codemie-skill-dialogs.js):
+// what is written where, every file open to a look, and no yes to what wasn't shown.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { show, settle, failed, document, read } from './codemie-dialog-harness.mjs';
+import { FACTS } from './codemie-dialog-facts.mjs';
+
+const facts = (kind, more = {}) => ({ ...structuredClone(FACTS[kind]), ...more });
+const page = (text, more = {}) => ({ text, from: 0, next: null, size: new TextEncoder().encode(text).length, odd: false, binary: false, ...more });
+const HOME = '~/.claude/skills/harbor-review';
+/** Rust's answers for a dialog where all is well. */
+const fine = ({ file, folder, name, agent, scope }) => {
+  if (file) return page(`text of ${file}`);
+  if (folder) return { folder: '~/code/harbor' };
+  const root = scope === 'user' ? '~' : '~/code/harbor';
+  return { folders: { claude: ['.claude'], copilot: ['.copilot'], both: ['.claude', '.copilot'] }[agent].map(a => `${root}/${a}/skills/${name}`), takes: null };
+};
+const install = (more, peek = fine) => show('skill_install', facts('skill_install', more), { peek: async ask => peek(ask) });
+const why = d => d.dialog.querySelector('[data-part="off"]').textContent;
+const nameOf = d => d.dialog.querySelector('[name=name]');
+const later = () => { let give, fail; const promise = new Promise((a, b) => { give = a; fail = b; }); return { promise, give, fail }; };
+
+// ------------------------------------------------------------------ what it is
+
+test('a_skill_says_who_wrote_it_where_it_comes_from_and_every_file', async () => {
+  const d = install();
+  const text = d.text();
+  assert.match(text, /Harbor plugin asks to write a skill to this computer/);
+  for (const words of [/Harbor review/, /Mira Holt/, /https:\/\/codemie\.example\.com/, /Reviews a change of project harbor/]) assert.match(text, words);
+  assert.deepEqual(d.all('[data-file]').map(el => el.textContent), ['SKILL.md1.4 KB', 'Can runscripts/check.sh320 B', 'docs/style.mdempty'], 'what can run isn’t far down the list');
+  assert.match(text, /3 files/);
+  assert.match(text, /1 of its files can run as a program/);
+  assert.match(text, /Left out[^\n]*\n\.DS_Store/);
+  assert.match(text, /Claude Code may read these files when the skill loads[^\n]*\ndocs\/style\.md/);
+  assert.match(text, /It expects these tools\. They aren’t installed with it[^\n]*\nJira\ntides \(MCP server\)/);
+  assert.doesNotMatch(text, /assistant|codemie setup/, 'that is said for an assistant');
+  d.close();
+  const bare = install({ by: null, about: null, kits: [], mcp: [], left: [], reads: [], files: [{ path: 'SKILL.md', size: 5, script: false }] });
+  assert.match(bare.text(), /CodeMie doesn’t say who/);
+  assert.doesNotMatch(bare.text(), /null|Left out|may read these|expects|can run/i);
+  bare.close();
+});
+
+test('what_isnt_listed_is_counted', () => {
+  const d = install({ left: Array.from({ length: 50 }, (_, i) => ({ path: `.x${i}` })), leftMore: 7, reads: ['~/.ssh/id'], readsMore: 1200 });
+  assert.match(d.text(), /\.x49\nAnd 7 more/);
+  assert.match(d.text(), /~\/\.ssh\/id\nAnd 1,200 more/);
+  d.close();
+});
+
+test('an_assistant_says_that_its_author_can_change_it_and_what_its_tools_do', () => {
+  const says = { false: /its tools run without asking you/, true: /tools that need your yes aren’t available; the others run without asking you/, null: /Connect can’t tell whether its tools ask before they run/ };
+  for (const [asks, words] of Object.entries(says)) {
+    const d = install({ kind: 'assistant', asks: JSON.parse(asks) });
+    const text = d.text();
+    assert.match(text, words);
+    assert.match(text, /Its author can change the assistant later/);
+    assert.match(text, /coding agent will send it messages/);
+    assert.match(text, /CodeMie CLI 0\.15\.6 or later/);
+    assert.match(text, /codemie setup/);
+    assert.equal(Object.values(says).filter(w => w.test(text)).length, 1);
+    d.close();
+  }
+});
+
+// ------------------------------------------------------------------ opening files
+
+test('every_file_opens_to_its_end', async () => {
+  const pages = { 0: page('#!/bin/sh\n', { next: 10, size: 25 }), 10: page('curl <b>x</b>\n', { from: 10, size: 25 }) };
+  const d = install({}, ask => (ask.file ? pages[ask.from ?? 0] : fine(ask)));
+  const row = d.all('[data-file]')[1];
+  await d.press('scripts/check.sh');
+  assert.deepEqual(d.asked, [{ file: 'scripts/check.sh' }]);
+  assert.equal(row.getAttribute('aria-expanded'), 'true');
+  const panel = d.dialog.querySelector('[data-part="file"]');
+  assert.match(read(panel), /scripts\/check\.sh/);
+  assert.match(read(panel), /#!\/bin\/sh/);
+  assert.match(read(panel), /About 15 B more/);
+  assert.equal(document.activeElement, panel.querySelector('.ws-cm-text'), 'the keyboard goes to the text');
+  await d.press('Show more');
+  assert.deepEqual(d.asked[1], { file: 'scripts/check.sh', from: 10 });
+  assert.match(read(panel), /curl <b>x<\/b>/);
+  assert.equal(panel.querySelectorAll('b').length, 0);
+  assert.equal(panel.querySelector('[data-more]'), null);
+  await d.press('Close file');
+  assert.equal(panel.hidden, true);
+  assert.equal(document.activeElement, row, 'and comes back');
+  d.close();
+});
+
+test('an_older_file_never_takes_the_place_of_the_one_opened_last', async () => {
+  const slow = later();
+  const d = install({}, ask => (ask.file === 'SKILL.md' ? slow.promise : fine(ask)));
+  await d.press('SKILL.md');
+  assert.match(d.text(), /Opening/);
+  await d.press('scripts/check.sh');
+  slow.give(page('harmless'));
+  await settle();
+  const text = read(d.dialog.querySelector('[data-part="file"]'));
+  assert.match(text, /text of scripts\/check\.sh/);
+  assert.doesNotMatch(text, /harmless/);
+  assert.deepEqual(d.all('[data-file]').map(el => el.getAttribute('aria-expanded')), ['false', 'true', 'false']);
+  d.close();
+});
+
+test('bytes_that_arent_text_are_said_before_the_text', async () => {
+  const pages = {
+    'SKILL.md': page('a\ufffdb', { odd: true }), 'docs/style.md': page(''),
+    'scripts/check.sh': page('\ufffdELF', { odd: true, binary: true, size: 4_000_000 }),
+  };
+  const d = install({}, ask => pages[ask.file]);
+  const panel = d.dialog.querySelector('[data-part="file"]');
+  await d.press('SKILL.md');
+  assert.match(read(panel), /This file has bytes that aren’t text\. A program may read it in another way/);
+  await d.press('docs/style.md');
+  assert.match(read(panel), /This file is empty/);
+  await d.press('scripts/check.sh');
+  assert.match(read(panel), /This is probably no text[^\n]*3\.8 MB/);
+  assert.doesNotMatch(read(panel), /ELF/);
+  await d.press('Show it as text');
+  assert.match(read(panel), /ELF/);
+  d.close();
+  // A page that says it is empty and isn't.
+  const lies = install({}, () => page('rm -rf ~', { size: 0 }));
+  await lies.press('SKILL.md');
+  assert.match(lies.text(), /rm -rf ~/);
+  lies.close();
+  // Only a later page has them.
+  const late = install({}, ask => (ask.from ? page('\ufffd', { from: 3, size: 6, odd: true }) : page('ok\n', { next: 3, size: 6 })));
+  await late.press('SKILL.md');
+  assert.doesNotMatch(late.text(), /aren’t text/);
+  await late.press('Show more');
+  assert.match(late.text(), /aren’t text/);
+  late.close();
+});
+
+test('a_file_that_cant_be_opened_says_so', async () => {
+  for (const [answer, words] of [[() => { throw failed('not_found', 'This question isn’t open any more'); }, /isn’t open any more/], [() => null, /can’t read/], [() => ({ text: 5 }), /can’t read/], [() => ({ ...page('x'), odd: undefined }), /can’t read/]]) {
+    const d = install({}, answer);
+    await d.press('SKILL.md');
+    assert.match(read(d.dialog.querySelector('[data-part="file"]')), words);
+    d.close();
+  }
+});
+
+// ------------------------------------------------------------------ where it goes
+
+test('the_button_is_off_until_all_is_chosen_and_the_folders_are_shown', async () => {
+  const d = install();
+  assert.deepEqual(d.all('input').filter(i => i.type !== 'text').map(i => i.checked), [false, false, false, false], 'nothing is chosen for the user');
+  assert.equal(nameOf(d).value, 'harbor-review');
+  assert.equal(d.main.disabled, true);
+  assert.match(why(d), /Choose an agent/);
+  assert.equal(d.dialog.querySelector('[data-part="off"]').getAttribute('role'), 'status');
+  await d.tick('Claude Code');
+  assert.match(why(d), /Choose for which projects/);
+  await d.tick('One project');
+  assert.match(why(d), /Choose the project’s folder/);
+  assert.deepEqual(d.asked, [], 'nothing to ask before');
+  await d.press('Choose folder…');
+  assert.deepEqual(d.asked, [{ folder: true }, { name: 'harbor-review', agent: 'claude', scope: 'project' }]);
+  assert.match(d.text(), /It is written to:\n~\/code\/harbor\/\.claude\/skills\/harbor-review/);
+  assert.equal(d.main.disabled, false);
+  assert.equal(why(d), '');
+  await d.tick('GitHub Copilot');
+  assert.deepEqual(d.asked.at(-1), { name: 'harbor-review', agent: 'both', scope: 'project' });
+  await d.submit();
+  assert.deepEqual(await d.choice, {
+    name: 'harbor-review', agent: 'both', scope: 'project',
+    folders: ['~/code/harbor/.claude/skills/harbor-review', '~/code/harbor/.copilot/skills/harbor-review'],
+  });
+  const none = install({ name: '' });
+  await none.tick('Claude Code');
+  await none.tick('All projects');
+  assert.match(why(none), /Type a name/);
+  assert.equal(none.main.disabled, true);
+  await none.tick('Claude Code');
+  assert.match(why(none), /Choose an agent/);
+  none.close();
+});
+
+test('a_name_is_checked_after_a_pause_in_typing_and_an_old_answer_is_dropped', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const answers = [];
+  const d = install({}, () => { const a = later(); answers.push(a); return a.promise; });
+  await d.tick('Claude Code');
+  await d.tick('All projects');
+  assert.equal(d.asked.length, 1);
+  assert.match(why(d), /Checking/);
+  assert.equal(d.main.disabled, true, 'while the question is on its way');
+  for (const typed of ['h', 'ha', 'har']) nameOf(d).type_(typed);
+  await settle();
+  assert.equal(d.asked.length, 1, 'not for each letter');
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.deepEqual(d.asked.slice(1).map(a => a.name), ['har']);
+  answers[1].give({ folders: ['~/.claude/skills/har'], takes: null });
+  await settle();
+  assert.equal(d.main.disabled, false);
+  // The answer to the question before comes last.
+  answers[0].give({ folders: ['~/.claude/skills/old'], takes: null });
+  await settle();
+  assert.match(d.text(), /skills\/har\n/);
+  assert.doesNotMatch(d.text(), /skills\/old/);
+  // The next letter takes the yes away at once, before anybody was asked.
+  nameOf(d).type_('harb');
+  assert.equal(d.main.disabled, true);
+  assert.doesNotMatch(d.text(), /skills\/har\n/, 'folders of another name don’t stay');
+  d.main.disabled = false;
+  await d.submit();
+  assert.equal(d.dialog.open, true, 'also when the button could be pressed');
+  // Nothing is asked for a dialog that is gone.
+  d.close();
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(d.asked.length, 2);
+});
+
+test('what_is_wrong_stands_beside_its_field', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let answer = () => { throw failed('bad', 'This skill is there already. Update it instead'); };
+  const d = install({}, ask => (ask.folder ? answer(ask) : answer(ask)));
+  await d.tick('Claude Code');
+  await d.tick('All projects');
+  const bad = d.dialog.querySelector('[data-part="name-bad"]');
+  assert.match(bad.textContent, /Update it instead/);
+  assert.equal(bad.parentNode.contains(nameOf(d)), true);
+  assert.equal(nameOf(d).getAttribute('aria-invalid'), 'true');
+  assert.ok(nameOf(d).getAttribute('aria-describedby').split(' ').includes(bad.getAttribute('id')));
+  assert.equal(d.main.disabled, true);
+  answer = fine;
+  nameOf(d).type_('other');
+  assert.equal(bad.textContent, '');
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(d.main.disabled, false);
+  assert.equal(nameOf(d).hasAttribute('aria-invalid'), false);
+  answer = () => { throw failed('bad', 'No <b> \u202e'); };
+  nameOf(d).type_('third');
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(bad.textContent, 'No <b> \\u{202e}');
+  assert.equal(bad.children.length, 0);
+  answer = fine;
+  // The folder's words stand beside the folder.
+  await d.tick('One project');
+  answer = () => { throw failed('bad', 'This folder isn’t a project'); };
+  await d.press('Choose folder…');
+  assert.match(d.dialog.querySelector('[data-part="folder-bad"]').textContent, /isn’t a project/);
+  assert.equal(bad.textContent, '');
+  assert.equal(d.main.disabled, true);
+  // The system's dialog was closed without a choice.
+  answer = () => ({ folder: null });
+  await d.press('Choose folder…');
+  assert.equal(d.dialog.querySelector('[data-part="folder-bad"]').textContent, '');
+  assert.match(why(d), /Choose the project’s folder/);
+  d.close();
+  // Anything but `bad` isn't about the name.
+  const gone = install({}, () => { throw failed('not_found', 'This question isn’t open any more'); });
+  await gone.tick('Claude Code');
+  await gone.tick('All projects');
+  assert.match(gone.dialog.querySelector('[data-part="failed"]').textContent, /isn’t open any more/);
+  assert.equal(gone.dialog.querySelector('[data-part="name-bad"]').textContent, '');
+  assert.equal(gone.main.disabled, true);
+  gone.close();
+});
+
+test('no_yes_to_folders_nobody_saw', async () => {
+  for (const answer of [null, {}, { folders: [], takes: null }, { folders: [5], takes: null }, { folders: [HOME] }, { folders: HOME, takes: null }]) {
+    const d = install({}, () => answer);
+    await d.tick('Claude Code');
+    await d.tick('All projects');
+    assert.equal(d.main.disabled, true, JSON.stringify(answer));
+    assert.match(d.text(), /can’t read/);
+    d.close();
+  }
+});
+
+test('while_a_folder_is_chosen_nothing_can_be_installed', async () => {
+  const picking = later();
+  let first = true;
+  const d = install({}, ask => (ask.folder && !first ? picking.promise : fine(ask)));
+  await d.tick('Claude Code');
+  await d.tick('One project');
+  await d.press('Choose folder…');
+  assert.equal(d.main.disabled, false);
+  first = false;
+  await d.press('Choose folder…');
+  assert.equal(d.main.disabled, true);
+  // A change meanwhile asks nothing: the project may be another in a moment.
+  const before = d.asked.length;
+  await d.tick('GitHub Copilot');
+  assert.equal(d.asked.length, before);
+  assert.equal(d.main.disabled, true);
+  picking.give({ folder: '~/code/other' });
+  await settle();
+  assert.deepEqual(d.asked.at(-1), { name: 'harbor-review', agent: 'both', scope: 'project' });
+  assert.match(d.text(), /~\/code\/other/);
+  assert.equal(d.main.disabled, false);
+  d.close();
+});
+
+test('a_name_that_takes_the_place_of_something_is_a_warning', async () => {
+  const d = install({}, ask => ({ ...fine(ask), takes: 'your command /code-review <img src=x>' }));
+  await d.tick('Claude Code');
+  await d.tick('All projects');
+  assert.match(d.text(), /This name takes the place of your command \/code-review <img src=x>/);
+  assert.equal(d.all('img').length, 0);
+  assert.equal(d.main.disabled, false);
+  d.close();
+});
+
+test('a_click_on_its_way_when_the_folders_come_is_no_yes', async () => {
+  const d = install();
+  await d.tick('Claude Code');
+  await d.tick('All projects');
+  assert.equal(d.main.disabled, false);
+  d.main.click();
+  await settle();
+  assert.equal(d.dialog.open, true, 'nobody can have read them yet');
+  await d.submit();
+  assert.equal((await d.choice).name, 'harbor-review');
+});
+
+test('enter_in_a_field_is_no_yes', async () => {
+  const d = install();
+  await d.tick('Claude Code');
+  await d.tick('All projects');
+  assert.equal(nameOf(d).fire('keydown', { key: 'Enter' }).defaultPrevented, true);
+  assert.equal(d.all('[data-agent]')[0].fire('keydown', { key: 'Enter' }).defaultPrevented, true);
+  assert.equal(nameOf(d).fire('keydown', { key: 'a' }).defaultPrevented, false);
+  assert.equal(d.main.fire('keydown', { key: 'Enter' }).defaultPrevented, false, 'the button itself is one');
+  d.close();
+});
+
+test('a_hundred_files_are_drawn_at_once', () => {
+  const files = Array.from({ length: 101 }, (_, i) => ({ path: `${'very long folder name/'.repeat(17)}${i}.sh`, size: i, script: true }));
+  const before = performance.now();
+  const d = install({ files });
+  const took = performance.now() - before;
+  assert.ok(took < 200, `${Math.round(took)} ms`);
+  assert.equal(d.all('[data-file]').length, 101);
+  assert.equal(d.asked.length, 0, 'their texts come when they are opened');
+  d.close();
+});
+
+// ------------------------------------------------------------------ an update
+
+const update = (more, peek) => show('skill_update', facts('skill_update', more), { peek: async ask => peek(ask) });
+
+test('an_update_says_what_the_author_did_scripts_first', async () => {
+  const d = update();
+  assert.deepEqual(d.all('[data-file]').map(el => el.textContent.replace(/Can run/, '')), [
+    'New script: scripts/new.sh20 B', 'Changed script: scripts/check.sh320 B', 'Removed script: scripts/old.sh',
+    'New: docs/new.md90 B', 'Changed: SKILL.md1.4 KB', 'Removed: docs/old.md', 'Same: docs/style.md40 B', 'Same: notes.md12 B',
+  ]);
+  const text = d.text();
+  assert.match(text, /The author added or changed 2 files that can run/);
+  assert.match(text, /It is written to:\n~\/\.claude\/skills\/harbor-review/);
+  assert.match(text, /You changed these files here\. Each is kept, as:\ndocs\/style\.md\.yours/);
+  assert.match(text, /These files of yours have the name of a new one\. Each is kept, as:\ndocs\/new\.md\.yours/);
+  assert.match(text, /These files aren’t there any more\. The update brings them back:\nnotes\.md\n/);
+  assert.match(text, /These files aren’t there any more, and the author removed them too:\ndocs\/old\.md/);
+  assert.match(text, /The update deletes 2 files the author removed/);
+  assert.match(text, /Left out/);
+  await d.submit();
+  assert.equal(await d.choice, true);
+  const bare = update({ edited: [], gone: [], aside: [], files: [{ path: 'SKILL.md', size: 4, script: false, change: 'same' }] });
+  assert.doesNotMatch(bare.text(), /\.yours|any more|can run|deletes/);
+  assert.match(bare.text(), /The author changed nothing/);
+  bare.close();
+  const assistant = update({ kind: 'assistant', asks: false });
+  assert.match(assistant.text(), /its tools run without asking you/);
+  assistant.close();
+});
+
+test('a_changed_file_is_compared_with_the_one_on_this_computer', async () => {
+  const d = update({}, () => ({ now: page('one\ntwo new\nthree'), was: page('one\ntwo\nthree') }));
+  await d.press('scripts/check.sh');
+  const panel = d.dialog.querySelector('[data-part="file"]');
+  assert.equal(panel.querySelector('.ws-cm-removed').textContent, 'Removed: 1 linetwo');
+  assert.equal(panel.querySelector('.ws-cm-added').textContent, 'Added: 1 linetwo new');
+  await d.press('Show both texts');
+  assert.match(read(panel), /The new copy\n[^]*two new[^]*As it is on this computer\n[^]*two\n/);
+  d.close();
+});
+
+test('two_copies_that_are_long_or_no_text_stand_one_after_the_other_and_page_alone', async () => {
+  const peek = ask => (ask.from
+    ? { now: page('new end', { from: 5, size: 12 }), was: page('', { from: 5, size: 4 }) }
+    : { now: page('new 1', { next: 5, size: 12 }), was: page('old\n') });
+  const d = update({}, peek);
+  await d.press('scripts/check.sh');
+  const panel = d.dialog.querySelector('[data-part="file"]');
+  assert.equal(panel.querySelectorAll('.ws-cm-added').length, 0);
+  assert.match(read(panel), /The new copy\n[^]*new 1[^]*As it is on this computer\n[^]*old/);
+  await d.press('Show more');
+  assert.deepEqual(d.asked.at(-1), { file: 'scripts/check.sh', from: 5 });
+  assert.match(read(panel), /new end/);
+  assert.equal(read(panel).match(/old/g).length, 1, 'the other side stays as it is');
+  d.close();
+  const odd = update({}, () => ({ now: page('a'), was: page('\ufffd', { odd: true }) }));
+  await odd.press('SKILL.md');
+  assert.equal(odd.all('.ws-cm-added').length, 0);
+  assert.match(odd.text(), /aren’t text/);
+  odd.close();
+});
+
+test('a_side_that_isnt_there_and_copies_that_are_the_same_are_said', async () => {
+  const cases = [
+    [{ now: page('n'), was: null }, /It isn’t on this computer/], [{ now: null, was: page('w') }, /The new copy doesn’t have this file/],
+    [{ now: null, was: null }, /Neither the new copy nor this computer has this file/], [{ now: page('x'), was: page('x') }, /Both are the same/],
+    [{ now: page('x\ny'), was: page('x\r\ny') }, /Only the ends of the lines differ/], [{ now: page('x\nz'), was: page('x\r\ny') }, /The ends of the lines differ too/], [{ now: page('x') }, /can’t read/], [null, /can’t read/],
+    [{ now: page('x'), was: { text: 5 } }, /can’t read/],
+  ];
+  for (const [answer, words] of cases) {
+    const d = update({}, () => answer);
+    await d.press('SKILL.md');
+    assert.match(read(d.dialog.querySelector('[data-part="file"]')), words, JSON.stringify(answer));
+    d.close();
+  }
+});
+
+// ------------------------------------------------------------------ removing
+
+test('removing_says_what_is_deleted_and_what_stays', async () => {
+  const d = show('skill_remove', facts('skill_remove', { more: 12 }));
+  const text = d.text();
+  assert.match(text, /Connect deletes the 3 files it wrote, in each of these folders:\n~\/\.claude\/skills\/harbor-review\n~\/\.copilot\/skills\/harbor-review/);
+  assert.match(text, /You changed these\. They are deleted too:\ndocs\/style\.md/);
+  assert.match(text, /Connect didn’t write these\. They stay, with their folder:\nmy-notes\.md\nAnd 12 more/);
+  assert.match(text, /can’t undo/);
+  assert.match(text, /It stays in CodeMie/);
+  assert.match(d.main.className, /ws-btn-danger/);
+  await d.submit();
+  assert.equal(await d.choice, true);
+  const one = show('skill_remove', facts('skill_remove', { files: 1, folders: [HOME], edited: [], others: [] }));
+  assert.match(one.text(), /Connect deletes the 1 file it wrote, in this folder:/);
+  assert.doesNotMatch(one.text(), /You changed|didn’t write/);
+  one.close();
+});
+
+test('a_skill_whose_folders_are_gone_only_leaves_the_list', async () => {
+  const d = show('skill_remove', facts('skill_remove', { missing: true, folders: [], edited: [], others: [] }));
+  assert.equal(d.dialog.querySelector('h2').textContent, 'Take this skill off the list?');
+  assert.match(d.text(), /Connect finds no folder of it, or only a link\. It touches nothing on this computer/);
+  assert.doesNotMatch(d.text(), /deletes/);
+  await d.submit();
+  assert.equal(await d.choice, true);
+});

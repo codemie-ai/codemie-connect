@@ -1,0 +1,49 @@
+// Opens one of Connect's CodeMie dialogs in the window's real `openModal` over a small document
+// (mini-dom.mjs), so a test ticks, presses and reads what a person would. Rust is `peek`.
+import assert from 'node:assert/strict';
+import { installDocument } from './mini-dom.mjs';
+import { openModal } from '../workspace/ui.js';
+import { createCodemieDialogs } from '../plugins/codemie-dialogs.js';
+
+export const document = installDocument();
+export const settle = () => new Promise(resolve => setImmediate(resolve));
+export const failed = (code, message = code) => Object.assign(new Error(message), { code });
+
+const BLOCKS = new Set(['P', 'LI', 'DIV', 'BUTTON', 'H2', 'H3', 'LABEL', 'SMALL']);
+/** The text a person sees, a line for each block; what is hidden is left out. */
+export function read(el) {
+  if (!el.childNodes) return el.textContent;
+  if (el.hidden) return '';
+  return el.childNodes.map(read).join('') + (BLOCKS.has(el.tagName) ? '\n' : '');
+}
+
+/** `peek(ask)` gives the value Rust would, or throws. Its questions are in `asked`. */
+export function show(kind, facts, { peek = async ask => assert.fail(`asked ${JSON.stringify(ask)}`), early = false } = {}) {
+  const asked = [];
+  const page = new AbortController();
+  const choice = createCodemieDialogs({ openModal }).open(kind, facts, {
+    signal: page.signal,
+    peek: async ask => { asked.push(ask); return { value: await peek(ask) }; },
+  });
+  choice.catch(() => {});
+  const dialog = document.querySelectorAll('dialog').at(-1);
+  // As if the moment had passed in which a dialog takes no yes.
+  if (dialog && !early) dialog.armedAt = -Infinity;
+  const all = selector => dialog.querySelectorAll(selector);
+  const one = (selector, words) => {
+    const found = all(selector).filter(el => read(el).includes(words));
+    assert.equal(found.length, 1, `${found.length} of ${selector} “${words}” in:\n${read(dialog)}`);
+    return found[0];
+  };
+  return {
+    dialog, choice, asked, page, all,
+    text: () => read(dialog).replace(/[ \n]*\n[ \n]*/g, '\n').replace(/ {2,}/g, ' '),
+    button: words => one('button', words),
+    box: words => one('label', words).querySelector('input'),
+    get main() { return dialog.querySelector('[type=submit]'); },
+    press: async words => { one('button', words).click(); await settle(); },
+    tick: async words => { one('label', words).querySelector('input').click(); await settle(); },
+    submit: async () => { if (!early) dialog.armedAt = -Infinity; dialog.querySelector('[type=submit]').click(); await settle(); },
+    close: () => dialog.close(),
+  };
+}

@@ -1,0 +1,166 @@
+// A small document for tests of dialogs: enough of the DOM for `openModal` and for scripts that
+// draw with `innerHTML` and listen for clicks, so a test can press what a person presses and read
+// what they read. It parses the markup, so text that was escaped stays text and text that wasn't
+// becomes an element a test can find. No layout, no styles; `node:test` has no DOM of its own.
+
+const VOID = new Set(['input', 'br', 'img', 'hr', 'path', 'rect', 'circle', 'line', 'meta', 'link']);
+const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" };
+const decode = text => text.replace(/&(?:amp|lt|gt|quot|#39);/g, c => ENTITIES[c]);
+const kebab = name => name.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`);
+
+class Text {
+  constructor(value) { this.value = value; this.parentNode = null; }
+  get textContent() { return this.value; }
+}
+
+/** `input[type=text]:not(:disabled)`: one part of a selector, as a check of an element. */
+function compound(selector) {
+  const checks = [];
+  let rest = selector;
+  while (rest) {
+    let m;
+    if ((m = /^:not\(((?:[^()])*)\)/.exec(rest))) { const inner = compound(m[1]); checks.push(el => !inner(el)); }
+    else if ((m = /^\[([\w-]+)(?:=(?:"([^"]*)"|([^\]"]*)))?\]/.exec(rest))) { const [, name, quoted, bare] = m; const value = quoted ?? bare; checks.push(el => (value === undefined ? el.hasAttribute(name) : el.getAttribute(name) === value)); }
+    else if ((m = /^\.([\w-]+)/.exec(rest))) { const [, name] = m; checks.push(el => el.className.split(/\s+/).includes(name)); }
+    else if ((m = /^#([\w-]+)/.exec(rest))) { const [, id] = m; checks.push(el => el.getAttribute('id') === id); }
+    else if ((m = /^:(checked|disabled)/.exec(rest))) { const [, state] = m; checks.push(el => el[state] === true); }
+    else if ((m = /^[\w-]+/.exec(rest))) { const [name] = m; checks.push(el => el.localName === name); }
+    else throw new Error(`mini-dom can't read the selector ${selector}`);
+    rest = rest.slice(m[0].length);
+  }
+  return el => checks.every(check => check(el));
+}
+function selects(el, selector) {
+  return selector.split(',').some(one => {
+    const parts = one.trim().split(/\s+/).map(compound);
+    if (!parts.pop()(el)) return false;
+    let at = el.parentNode;
+    while (parts.length && at) { if (at instanceof Element && parts.at(-1)(at)) parts.pop(); at = at.parentNode; }
+    return !parts.length;
+  });
+}
+
+export class Element {
+  constructor(name, document) {
+    Object.assign(this, { localName: name, tagName: name.toUpperCase(), document, parentNode: null, childNodes: [], attrs: new Map(), heard: [] });
+    this.dataset = new Proxy(this, {
+      get: (el, key) => el.getAttribute(`data-${kebab(String(key))}`) ?? undefined,
+      set: (el, key, value) => { el.setAttribute(`data-${kebab(key)}`, value); return true; },
+      has: (el, key) => el.hasAttribute(`data-${kebab(String(key))}`),
+      deleteProperty: (el, key) => { el.removeAttribute(`data-${kebab(key)}`); return true; },
+    });
+  }
+
+  getAttribute(name) { return this.attrs.get(name) ?? null; }
+  hasAttribute(name) { return this.attrs.has(name); }
+  setAttribute(name, value) { this.attrs.set(name, String(value)); }
+  removeAttribute(name) { this.attrs.delete(name); }
+  toggleAttribute(name, on = !this.hasAttribute(name)) { if (on) this.setAttribute(name, ''); else this.removeAttribute(name); }
+  get className() { return this.getAttribute('class') || ''; }
+  set className(value) { this.setAttribute('class', value); }
+  get type() { return this.getAttribute('type') || ''; }
+  get name() { return this.getAttribute('name') || ''; }
+  get value() { return this.typed ?? this.getAttribute('value') ?? (this.type === 'checkbox' ? 'on' : ''); }
+  set value(text) { this.typed = String(text); }
+  get checked() { return this.ticked ?? this.hasAttribute('checked'); }
+  set checked(on) { this.ticked = !!on; }
+  get disabled() { return this.hasAttribute('disabled'); }
+  set disabled(on) { this.toggleAttribute('disabled', !!on); }
+  get hidden() { return this.hasAttribute('hidden'); }
+  set hidden(on) { this.toggleAttribute('hidden', !!on); }
+
+  get children() { return this.childNodes.filter(c => c instanceof Element); }
+  get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
+  set textContent(value) { this.replace([new Text(String(value))]); }
+  set innerHTML(html) { this.replace(parse(html, this.document)); }
+  insertAdjacentHTML(where, html) {
+    if (where !== 'beforeend') throw new Error(`mini-dom can't insert ${where}`);
+    this.append(...parse(html, this.document));
+  }
+  replace(nodes) {
+    for (const c of this.childNodes) c.parentNode = null;
+    this.childNodes = [];
+    this.append(...nodes);
+  }
+  append(...nodes) { for (const n of nodes) { n.parentNode?.drop(n); n.parentNode = this; this.childNodes.push(n); } }
+  drop(node) { this.childNodes = this.childNodes.filter(c => c !== node); node.parentNode = null; }
+  remove() { this.parentNode?.drop(this); }
+  get all() { return this.children.flatMap(c => [c, ...c.all]); }
+  querySelectorAll(selector) { return this.all.filter(el => selects(el, selector)); }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  matches(selector) { return selects(this, selector); }
+  closest(selector) { return selects(this, selector) ? this : this.parentNode instanceof Element ? this.parentNode.closest(selector) : null; }
+  contains(el) { return el === this || this.all.includes(el); }
+  scrollIntoView() {}
+  focus() { if (!this.disabled) this.document.activeElement = this; }
+
+  addEventListener(type, run, options) { this.heard.push({ type, run, once: options?.once }); }
+  removeEventListener(type, run) { this.heard = this.heard.filter(h => h.type !== type || h.run !== run); }
+  /** Runs what listens for `type` here and, as events bubble, in what this is in. */
+  fire(type, more = {}) {
+    const event = { type, target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, ...more };
+    for (let el = this; el instanceof Element; el = el.parentNode) {
+      el[`on${type}`]?.(event);
+      for (const h of [...el.heard]) if (h.type === type) { if (h.once) el.removeEventListener(type, h.run); h.run(event); }
+    }
+    return event;
+  }
+  /** A press with the pointer or the keyboard: nothing on what is off. */
+  click() {
+    if (this.disabled) return;
+    this.focus();
+    if (this.type === 'checkbox') this.checked = !this.checked;
+    if (this.type === 'radio') { for (const other of this.closest('form').querySelectorAll(`input[name="${this.name}"]`)) other.checked = false; this.checked = true; }
+    this.fire('click');
+    if (this.localName === 'input') { this.fire('input'); this.fire('change'); }
+    if (this.type === 'submit') this.closest('form').onsubmit({ submitter: this, preventDefault() {} });
+  }
+  /** Types into a field, as one change. */
+  type_(text) { this.value = text; this.fire('input'); }
+
+  // A <form>'s and a <dialog>'s own.
+  get elements() { return this.querySelectorAll('input, button, textarea, select'); }
+  get willValidate() { return this.localName === 'input' && !this.disabled; }
+  checkValidity() { return !(this.hasAttribute('required') && !this.value); }
+  get open() { return this.hasAttribute('open'); }
+  showModal() { this.setAttribute('open', ''); }
+  close() { if (this.open) { this.removeAttribute('open'); this.fire('close'); } }
+}
+
+function parse(html, document) {
+  const root = new Element('template', document);
+  let at = root;
+  for (const [, comment, end, name, attrs, text] of html.matchAll(/(<!--.*?-->)|<\/([\w-]+)\s*>|<([\w-]+)((?:\s+[\w:-]+(?:="[^"]*"|=[^\s">]+)?)*)\s*\/?>|([^<]+|<)/gs)) {
+    if (comment) continue;
+    if (text !== undefined) { at.append(new Text(decode(text))); continue; }
+    if (end) {
+      if (at.localName !== end.toLowerCase()) throw new Error(`mini-dom: </${end}> closes <${at.localName}> in ${html.slice(0, 200)}`);
+      at = at.parentNode;
+      continue;
+    }
+    const el = new Element(name.toLowerCase(), document);
+    for (const [, key, quoted, bare] of attrs.matchAll(/([\w:-]+)(?:="([^"]*)"|=([^\s">]+))?/g)) el.setAttribute(key, decode(quoted ?? bare ?? ''));
+    at.append(el);
+    if (!VOID.has(el.localName)) at = el;
+  }
+  if (at !== root) throw new Error(`mini-dom: <${at.localName}> isn't closed`);
+  return [...root.childNodes];
+}
+
+/** Puts a document where scripts look for one; `openModal` works after it. */
+export function installDocument() {
+  const document = { activeElement: null, createElement: name => new Element(name, document) };
+  document.body = document.createElement('body');
+  document.querySelector = selector => document.body.querySelector(selector);
+  document.querySelectorAll = selector => document.body.querySelectorAll(selector);
+  globalThis.document = document;
+  // Node's own takes no form.
+  globalThis.FormData = class {
+    constructor(form) { this.form = form; }
+    get(name) {
+      const field = this.form.elements.find(el => el.name === name && (!['checkbox', 'radio'].includes(el.type) || el.checked));
+      return field ? field.value : null;
+    }
+  };
+  return document;
+}

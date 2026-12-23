@@ -1,0 +1,293 @@
+// Connect's dialogs for skills from CodeMie: installing, updating and removing one. A skill tells a
+// coding agent what to do on this computer, and may bring programs, so everything it consists of is
+// named and can be opened before the yes; the folders are the ones Rust says a yes would write.
+// Everything else about these dialogs: codemie-dialogs.js. No DOM access at import.
+import { badge, button, checkbox, radio } from '../workspace/ui.js';
+import { shown, named, pathed, count, sizeOf, showText, differences, isPage, unreadable, failure, line, warning, head, PART } from './codemie-text.js';
+
+/** How long nobody types before a name is checked. */
+const PAUSE_MS = 300;
+
+/** Names or paths under Connect's words, which end with a colon. The list scrolls, so a long one hides nothing after it. */
+const listed = (words, items, more = 0) => (items.length || more ? `<div>${line(words)}<ul class="ws-cm-paths" tabindex="0" aria-label="${words.slice(0, -1)}">
+  ${items.map(html => `<li>${html}</li>`).join('')}${more ? `<li>And ${more.toLocaleString('en-US')} more</li>` : ''}</ul></div>` : '');
+
+const fact = (word, html) => `<div><dt>${word}</dt><dd>${html}</dd></div>`;
+
+/** Who made it and what it is; the same for a new one and an update. */
+const about = f => `<dl class="ws-cm-facts">${fact(f.kind === 'skill' ? 'Skill' : 'Assistant', named(f.title))}
+    ${fact('Author', f.by === null ? 'CodeMie doesn’t say who' : named(f.by))}${fact('From', named(f.server))}</dl>
+  ${f.about ? `<div>${head('How its author describes it')}<div data-part="about"></div></div>` : ''}
+  ${f.kind === 'skill' ? '' : `${warning('Its author can change the assistant later, and nobody asks you then. A coding agent will send it messages, with whatever the agent finds fit to send.')}
+    ${line(ASKS[f.asks])}
+    ${line('Connect writes one file, which tells the agent how to ask the assistant. That needs the CodeMie CLI 0.15.6 or later, signed in with <code>codemie setup</code>.')}`}`;
+const ASKS = {
+  false: 'Asked this way, its tools run without asking you.',
+  true: 'Asked this way, tools that need your yes aren’t available; the others run without asking you.',
+  null: 'Connect can’t tell whether its tools ask before they run.',
+};
+const startAbout = (dialog, f) => { if (f.about) showText(dialog.querySelector('[data-part="about"]'), { text: f.about }, { label: 'Description' }); };
+
+/** What came along, and what the skill reaches for. */
+const around = f => `${listed('Left out, because these are hidden files or left behind by a system:', f.left.map(l => pathed(l.path)), f.leftMore)}
+  ${listed('Claude Code may read these files when the skill loads, also from outside its folder:', f.reads.map(pathed), f.readsMore)}
+  ${listed(f.kind === 'skill' ? 'It expects these tools. They aren’t installed with it:' : 'Tools of the assistant:', [...f.kits.map(named), ...f.mcp.map(name => `${named(name)} (MCP server)`)])}`;
+
+// ------------------------------------------------------------------ files
+
+const fileList = (files, word = () => '') => `<div>${head(count(files.length, 'file'))}
+  <ul class="ws-cm-files">${files.map((f, i) => `<li><button type="button" class="ws-cm-file" data-file="${i}" aria-expanded="false">${f.script ? badge('Can run', 'warning') : ''}<span>${word(f)}${pathed(f.path)}</span><small>${f.size === null ? '' : sizeOf(f.size)}</small></button></li>`).join('')}</ul>
+  <section class="ws-cm-open" data-part="file" aria-label="Open file" hidden></section></div>`;
+
+/** Opens the file whose row is pressed, one at a time: `draw(box, value, load)` gets Rust's answer
+ *  about it, and `load(from)` asks for a later page. */
+function openFiles(dialog, files, peek, draw) {
+  const panel = dialog.querySelector('[data-part="file"]');
+  let opened = 0;
+  const shut = () => {
+    opened++;
+    panel.hidden = true;
+    panel.innerHTML = '';
+    for (const row of dialog.querySelectorAll('[aria-expanded=true]')) row.setAttribute('aria-expanded', 'false');
+  };
+  dialog.addEventListener('click', async ({ target }) => {
+    const row = target.closest('[data-file]');
+    if (!row) return;
+    const again = row.getAttribute('aria-expanded') === 'true';
+    shut();
+    if (again) return;
+    const mine = opened;
+    const { path } = files[row.dataset.file];
+    row.setAttribute('aria-expanded', 'true');
+    panel.hidden = false;
+    panel.innerHTML = `<div class="ws-cm-bar"><h3>${pathed(path)}</h3>${button('Close file', { size: 'sm', attrs: { 'data-shut': true } })}</div><div><p role="status">Opening…</p></div>`;
+    const [bar, box] = panel.children;
+    bar.querySelector('[data-shut]').onclick = () => { shut(); row.focus(); };
+    try {
+      const { value } = await peek({ file: path });
+      // Another file was opened meanwhile, or this one closed.
+      if (mine !== opened) return;
+      draw(box, value, async from => (await peek({ file: path, from })).value);
+    } catch (e) {
+      if (mine !== opened) return;
+      box.innerHTML = warning(failure(e));
+    }
+    panel.scrollIntoView({ block: 'nearest' });
+    (box.querySelector('.ws-cm-text') ?? bar.querySelector('button')).focus({ preventScroll: true });
+  });
+}
+
+/** A copy of a file, from its first page on. */
+function showPage(box, page, load) {
+  if (!isPage(page, 0)) throw unreadable();
+  if (!page.size && !page.text) { box.innerHTML = line('This file is empty.'); return; }
+  box.innerHTML = `${warning('This file has bytes that aren’t text. A program may read it in another way.')}<div></div>`;
+  const [odd, text] = box.children;
+  odd.hidden = !page.odd;
+  const draw = () => showText(text, page, {
+    label: 'Text of the file',
+    load: async from => {
+      const next = await load(from);
+      if (next?.odd || next?.binary) odd.hidden = false;
+      return next;
+    },
+  });
+  if (!page.binary) return draw();
+  text.innerHTML = `${line(`This is probably no text, but a picture or a program: ${sizeOf(page.size)}.`)}${button('Show it as text', { size: 'sm', attrs: { 'data-as-text': true } })}`;
+  text.querySelector('[data-as-text]').onclick = () => { draw(); text.querySelector('.ws-cm-text').focus(); };
+}
+
+/** The new copy of a file and the one on this computer: line by line when both are short texts,
+ *  else one after the other, each with its own “Show more”. */
+function showBoth(box, value, load) {
+  const { now, was } = value ?? {};
+  for (const page of [now, was]) if (page !== null && !isPage(page, 0)) throw unreadable();
+  const oneByOne = () => {
+    const sides = [['The new copy', 'now', now, 'The new copy doesn’t have this file.'], ['As it is on this computer', 'was', was, 'It isn’t on this computer.']];
+    box.innerHTML = sides.map(([title, , page, none]) => `<div>${page ? head(title) : line(none)}<div></div></div>`).join('');
+    sides.forEach(([, side, page], i) => { if (page) showPage(box.children[i].children[1], page, async from => (await load(from))?.[side]); });
+  };
+  if (!now && !was) { box.innerHTML = line('Neither the new copy nor this computer has this file.'); return; }
+  const short = page => page && page.next === null && !page.odd && !page.binary && page.text.length <= PART;
+  if (!short(now) || !short(was)) return oneByOne();
+  const [a, b] = [was, now].map(page => page.text.replaceAll('\r\n', '\n'));
+  if (a === b) {
+    box.innerHTML = `${line(now.text === was.text ? 'Both are the same.' : 'Only the ends of the lines differ.')}<div></div>`;
+    showPage(box.children[1], now, load);
+    return;
+  }
+  const ends = [was, now].map(page => page.text.includes('\r\n'));
+  box.innerHTML = `${line(`What is on this computer, and what the update makes of it.${ends[0] === ends[1] ? '' : ' The ends of the lines differ too.'}`)}
+    <div class="ws-cm-text" role="region" tabindex="0" aria-label="Differences">${differences(a, b)}</div>
+    <p class="ws-cm-more">${button('Show both texts', { size: 'sm', attrs: { 'data-both': true } })}</p>`;
+  box.querySelector('[data-both]').onclick = () => { oneByOne(); box.querySelector('.ws-cm-text')?.focus(); };
+}
+
+// ------------------------------------------------------------------ installing
+
+function install(f, peek) {
+  // SKILL.md, then what can run, so no script waits at the end of a long list.
+  const rank = file => (file.path === 'SKILL.md' ? 0 : file.script ? 1 : 2);
+  const files = [...f.files].sort((a, b) => rank(a) - rank(b));
+  const scripts = files.filter(file => file.script).length;
+  return {
+    title: f.kind === 'skill' ? 'Install this skill?' : 'Install this assistant as a skill?',
+    size: 'lg',
+    submit: 'Install',
+    footerExtra: '<p class="ws-cm-off" role="status" data-part="off"></p>',
+    body: `${line(`${named(f.plugin)} asks to write a skill to this computer. A coding agent follows what a skill says, with every right you give the agent.`)}
+      ${scripts ? warning(`${scripts} of its files can run as ${scripts === 1 ? 'a program' : 'programs'}. An agent may start ${scripts === 1 ? 'it' : 'them'} on this computer: look inside before you install.`) : ''}
+      ${about(f)}
+      ${fileList(files)}
+      ${around(f)}
+      <fieldset class="ws-cm-choice"><legend>Agent</legend>
+        ${checkbox({ label: 'Claude Code', attrs: { 'data-agent': 'claude' } })}${checkbox({ label: 'GitHub Copilot', attrs: { 'data-agent': 'copilot' } })}</fieldset>
+      <fieldset class="ws-cm-choice"><legend>Where it works</legend>
+        ${radio({ name: 'scope', value: 'user', label: 'All projects' })}${radio({ name: 'scope', value: 'project', label: 'One project' })}
+        <div data-part="project" hidden>${button('Choose folder…', { size: 'sm', iconName: 'folder', attrs: { 'data-folder': true } })} <span data-part="folder" role="status"></span>
+          <p class="ws-field-error" role="alert" data-part="folder-bad"></p></div></fieldset>
+      <div class="ws-field"><label class="ws-field-label" for="ws-cm-name">Name of the skill here</label>
+        <input class="ws-input" id="ws-cm-name" name="name" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ws-cm-name-hint ws-cm-name-bad" value="${shown(f.name)}">
+        <span class="ws-field-hint" id="ws-cm-name-hint">Its folder gets this name, and the line <code>name:</code> in SKILL.md.</span>
+        <p class="ws-field-error" role="alert" id="ws-cm-name-bad" data-part="name-bad"></p></div>
+      <div data-part="folders" role="status"></div>
+      <p class="ws-field-error" role="alert" data-part="failed"></p>`,
+    start(dialog) {
+      const part = name => dialog.querySelector(`[data-part="${name}"]`);
+      const main = dialog.querySelector('[type=submit]');
+      const name = dialog.querySelector('[name=name]');
+      const pick = dialog.querySelector('[data-folder]');
+      /** What a yes would give: only what Rust's newest answer was about, folders and all. */
+      let ready = null;
+      let asked = 0;
+      let timer;
+      let project = null;
+      let picking = false;
+      /** Said once, not again with each letter. */
+      const say = (el, words) => { if (el.textContent !== words) el.textContent = words; };
+
+      function check(pause = 0) {
+        const mine = ++asked;
+        clearTimeout(timer);
+        ready = null;
+        main.disabled = true;
+        part('folders').innerHTML = '';
+        for (const el of ['name-bad', 'failed']) say(part(el), '');
+        name.removeAttribute('aria-invalid');
+        const agents = [...dialog.querySelectorAll('[data-agent]:checked')].map(box => box.dataset.agent);
+        const scope = dialog.querySelector('[name=scope]:checked')?.value;
+        part('project').hidden = scope !== 'project';
+        const missing = picking ? 'Choose the project’s folder.' : !agents.length ? 'Choose an agent.' : !scope ? 'Choose for which projects.'
+          : scope === 'project' && project === null ? 'Choose the project’s folder.' : !name.value ? 'Type a name.' : '';
+        say(part('off'), missing || 'Checking the name and the folders…');
+        if (missing) return;
+        const ask = { name: name.value, agent: agents.length > 1 ? 'both' : agents[0], scope };
+        const run = async () => {
+          if (!dialog.open) return;
+          try {
+            const { folders, takes } = (await peek(ask)).value ?? {};
+            if (mine !== asked) return;
+            if (!Array.isArray(folders) || !folders.length || !folders.every(p => typeof p === 'string') || (takes !== null && typeof takes !== 'string')) throw unreadable();
+            part('folders').innerHTML = `${listed('It is written to:', folders.map(pathed))}${takes ? warning(`This name takes the place of ${named(takes)}.`) : ''}`;
+            // They stand under the fields, so they may come up below the edge. A click that was on
+            // its way before they came is no yes to them.
+            part('folders').scrollIntoView({ block: 'nearest' });
+            dialog.arm();
+            ready = { ...ask, folders };
+            main.disabled = false;
+            say(part('off'), '');
+          } catch (e) {
+            if (mine !== asked) return;
+            const bad = e?.code === 'bad';
+            if (bad) name.setAttribute('aria-invalid', 'true');
+            part(bad ? 'name-bad' : 'failed').innerHTML = failure(e);
+            say(part('off'), bad ? 'Another name is needed.' : 'Connect can’t check the folders.');
+          }
+        };
+        if (pause) timer = setTimeout(run, pause);
+        else run();
+      }
+
+      pick.onclick = async () => {
+        picking = true;
+        pick.disabled = true;
+        say(part('folder-bad'), '');
+        check();
+        try {
+          const { folder } = (await peek({ folder: true })).value ?? {};
+          if (folder !== null && typeof folder !== 'string') throw unreadable();
+          project = folder;
+          part('folder').innerHTML = folder === null ? '' : pathed(folder);
+        } catch (e) {
+          part('folder-bad').innerHTML = failure(e);
+        }
+        picking = false;
+        pick.disabled = false;
+        pick.focus();
+        check();
+      };
+      name.oninput = () => check(PAUSE_MS);
+      dialog.addEventListener('change', ({ target }) => { if (target !== name) check(); });
+      openFiles(dialog, files, peek, showPage);
+      startAbout(dialog, f);
+      check();
+      return async () => {
+        if (!ready) throw new Error('Wait until the folders are shown.');
+        return ready;
+      };
+    },
+  };
+}
+
+// ------------------------------------------------------------------ updating
+
+const CHANGES = { added: 'New', changed: 'Changed', removed: 'Removed', same: 'Same' };
+const ORDER = Object.keys(CHANGES);
+
+function update(f, peek) {
+  // Scripts the author touched come first, then the other files they touched.
+  const rank = file => (file.change === 'same' ? 9 : ORDER.indexOf(file.change) + (file.script ? 0 : 4));
+  const files = [...f.files].sort((a, b) => rank(a) - rank(b));
+  const removed = files.filter(file => file.change === 'removed').map(file => file.path);
+  const scripts = files.filter(file => file.script && ['added', 'changed'].includes(file.change)).length;
+  const kept = path => pathed(`${path}.yours`);
+  return {
+    title: 'Update this skill?',
+    size: 'lg',
+    submit: 'Update',
+    body: `${line(`${named(f.plugin)} asks to update the skill ${named(f.name)} on this computer. A coding agent follows what a skill says, with every right you give the agent.`)}
+      ${scripts ? warning(`The author added or changed ${count(scripts, 'file')} that can run. An agent may start ${scripts === 1 ? 'it' : 'them'} on this computer: look inside before you update.`) : ''}
+      ${about(f)}
+      ${listed('It is written to:', f.folders.map(pathed))}
+      ${files.every(file => file.change === 'same') ? line('The author changed nothing. The update puts back what is different on this computer.') : ''}
+      ${removed.length ? line(`The update deletes ${count(removed.length, 'file')} the author removed.`) : ''}
+      ${fileList(files, file => `${CHANGES[file.change]}${file.script && file.change !== 'same' ? ' script' : ''}: `)}
+      ${listed('You changed these files here. Each is kept, as:', f.edited.map(kept))}
+      ${listed('These files of yours have the name of a new one. Each is kept, as:', f.aside.map(kept))}
+      ${listed('These files aren’t there any more. The update brings them back:', f.gone.filter(path => !removed.includes(path)).map(pathed))}
+      ${listed('These files aren’t there any more, and the author removed them too:', f.gone.filter(path => removed.includes(path)).map(pathed))}
+      ${around(f)}`,
+    start(dialog) {
+      openFiles(dialog, files, peek, showBoth);
+      startAbout(dialog, f);
+      return async () => true;
+    },
+  };
+}
+
+// ------------------------------------------------------------------ removing
+
+const remove = f => ({
+  title: f.missing ? 'Take this skill off the list?' : 'Remove this skill?',
+  size: 'md',
+  submit: f.missing ? 'Take off the list' : 'Remove',
+  variant: 'danger',
+  body: `${line(`${named(f.plugin)} asks to remove ${f.kind === 'skill' ? 'the skill' : 'the skill for the assistant'} ${named(f.title)}, which is called ${named(f.name)} here. It stays in CodeMie.`)}
+    ${f.missing ? line('Connect finds no folder of it, or only a link. It touches nothing on this computer and only forgets the skill.')
+    : listed(`Connect deletes the ${count(f.files, 'file')} it wrote, in ${f.folders.length === 1 ? 'this folder' : 'each of these folders'}:`, f.folders.map(pathed))}
+    ${listed('You changed these. They are deleted too:', f.edited.map(pathed))}
+    ${listed('Connect didn’t write these. They stay, with their folder:', f.others.map(pathed), f.more)}
+    ${f.missing ? '' : line('You can’t undo this.')}`,
+});
+
+export const SKILL_DIALOGS = { skill_install: install, skill_update: update, skill_remove: remove };

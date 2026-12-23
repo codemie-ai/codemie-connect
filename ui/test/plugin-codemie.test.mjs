@@ -1,9 +1,11 @@
 // The window's side of `ctx.codemie` (ui/plugins/codemie.js): the confirm loop between a frame's
-// call, Connect's own dialogs and Rust, and what those dialogs show. Rust and the dialog itself
-// are stand-ins; the bridge's own tests (plugin-bridge.test.mjs) cover the way through the frame.
+// call, Connect's own dialogs and Rust, and the dialogs of the account. Rust and the dialog itself
+// are stand-ins; the other dialogs have files of their own (plugin-codemie-*.test.mjs); the bridge's own tests (plugin-bridge.test.mjs) cover the way through the frame.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCodemieBridge, createCodemieDialogs, shown, MAX_CALLS } from '../plugins/codemie.js';
+import { createCodemieBridge, MAX_CALLS } from '../plugins/codemie.js';
+import { createCodemieDialogs } from '../plugins/codemie-dialogs.js';
+import { shown } from '../plugins/codemie-text.js';
 
 const REC = { id: 'harbor', name: 'Harbor' };
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));

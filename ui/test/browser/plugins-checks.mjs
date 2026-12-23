@@ -116,6 +116,28 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       await settle(page);
       await shot(page, `plugins-${tag}-page`);
 
+      // Its page asks about tools that wait (ctx.codemie): Connect's own dialog shows the calls. The
+      // cut one can be allowed only after all of it was opened, and exactly what is ticked goes back.
+      await frame.locator('[data-hello-review]').click();
+      await page.waitForSelector(`${dialog} .ws-cm-call`);
+      const tools = await page.locator(dialog).innerText();
+      assert(tools.includes('delete_branch') && tools.includes('"name": "harbor <b>old</b>"') && tools.includes('This isn’t all of it'), tools);
+      assert(await page.evaluate(() => document.activeElement?.matches('.ws-modal[open] [data-modal-close]')), 'Not now has the focus');
+      const mail = page.locator(`${dialog} [data-call="1"]`);
+      assert(await mail.isDisabled() && await page.locator(submit).isDisabled(), 'a call can be allowed unread');
+      await page.click(`${dialog} [data-open="1"]`);
+      await page.waitForFunction(() => document.querySelector('.ws-modal[open] [data-call="1"]')?.disabled === false);
+      assert((await page.locator(`${dialog} .ws-cm-call`).nth(1).innerText()).includes('Bye"'), 'the end of the call isn’t there');
+      await mail.check({ force: true });
+      assert((await page.locator(submit).innerText()) === 'Allow 1 of 2', 'the button says how many');
+      await page.waitForTimeout(450);
+      await shot(page, `plugins-${tag}-tools`);
+      await page.click(submit);
+      await page.waitForSelector(dialog, { state: 'detached' });
+      await frame.locator('#hello-out:has-text("Went on: s-1")').waitFor();
+      const sent = await page.evaluate(() => window.__codemieSent);
+      assert(JSON.stringify(sent) === JSON.stringify([['peek', { id: 'hello', token: 't-1', ask: { call: 1 } }], ['answer', { id: 'hello', token: 't-1', choice: { allow: [1] } }]]), JSON.stringify(sent));
+
       // A link in its page (ruling R41): Connect asks first in its own dialog, with the whole
       // address; Cancel opens nothing, Open asks native to open it (recorded by the stand-in).
       const LINK = 'https://example.com/hello?from=connect&x=1';

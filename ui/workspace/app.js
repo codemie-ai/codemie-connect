@@ -57,7 +57,7 @@ import { createDataLocationFlow } from './data-location-flow.js';
 import { withAppOrigin } from './app-invoke.js';
 import { pluginUrl } from '../plugins/frame-url.js';
 import { createPluginHost, internalRoute, openableUrl } from '../plugins/host.js';
-import { createCodemieDialogs } from '../plugins/codemie.js';
+import { createCodemieDialogs } from '../plugins/codemie-dialogs.js';
 import { createPluginsController } from './settings-plugins.js';
 import { createRecordingController } from './recording-settings-controller.js';
 import { clockOf, recorderView } from './recorder-model.js';

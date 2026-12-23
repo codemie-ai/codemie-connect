@@ -4372,3 +4372,51 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 .rec-del-list{display:grid;padding:2px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
 .rec-del-list>.ws-check{padding:8px 2px}
 .rec-del-list>.ws-check+.ws-check{border-top:1px solid var(--ws-border)}
+
+/* ---------- Connect's dialogs for CodeMie (ui/plugins/codemie-dialogs.js) ----------
+   What somebody else wrote stands in .ws-cm-said (names, paths) or .ws-cm-text (texts); nothing
+   Connect says does. Long names wrap: they can't push a button or a line out of sight. */
+.ws-cm-said{padding:1px 5px;border-radius:4px;background:var(--ws-raised);box-shadow:inset 0 0 0 1px var(--ws-border);-webkit-box-decoration-break:clone;box-decoration-break:clone;color:var(--ws-text);font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere}
+.ws-cm-note{font:600 11px/18px var(--font-ui);color:var(--ws-blue)}
+.ws-cm-text{max-height:min(320px,45vh);overflow:auto;padding:10px 12px;box-sizing:border-box;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-raised);color:var(--ws-text);font-family:var(--font-mono);font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+.ws-cm-whole{max-height:none}
+/* The parts of a long text: one that isn't in sight costs nothing when the next is drawn. */
+.ws-cm-part{content-visibility:auto;contain-intrinsic-block-size:auto 9000px}
+.ws-cm-text:focus-visible,.ws-cm-paths:focus-visible,.ws-cm-file:focus-visible{outline:2px solid var(--ws-focus);outline-offset:-2px}
+.ws-cm-more{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:8px 0 0;font-size:12px;line-height:18px;color:var(--ws-muted)}
+.ws-cm-head{margin:0 0 6px;font-size:13px;line-height:18px;font-weight:600;color:var(--ws-text)}
+.ws-cm-small{margin:0;font-size:12px;line-height:18px;color:var(--ws-muted)}
+.ws-modal-body .ws-inline-note[hidden],.ws-cm-open[hidden]{display:none}
+.ws-cm-lines,.ws-cm-notes{display:grid;gap:6px;margin:6px 0 0;padding:0 0 0 18px;font-size:13px;line-height:20px;color:var(--ws-text-2)}
+.ws-cm-notes{margin:0;font-size:12px;line-height:18px;color:var(--ws-muted)}
+.ws-cm-calls{display:grid;gap:12px;margin:0;padding:0;list-style:none}
+.ws-cm-call{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px;border:1px solid var(--ws-border);border-radius:8px}
+.ws-cm-call h3,.ws-cm-bar h3{min-width:0;margin:0;font-size:13px;line-height:20px;font-weight:600}
+:is(.ws-cm-call,.ws-cm-all)>.ws-check:has(input:disabled){color:var(--ws-faint)}
+.ws-cm-all{display:grid;gap:4px;padding-top:12px;border-top:1px solid var(--ws-border)}
+.ws-cm-all>.ws-cm-small{padding-left:26px}
+.ws-cm-facts{display:grid;gap:4px;margin:0;font-size:13px;line-height:20px}
+.ws-cm-facts>div{display:grid;grid-template-columns:72px minmax(0,1fr);gap:8px}
+.ws-cm-facts dt{color:var(--ws-muted)}
+.ws-cm-facts dd{margin:0;min-width:0}
+.ws-cm-paths{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;max-height:180px;overflow:auto;margin:6px 0 0;padding:2px 0;list-style:none;font-size:12px;line-height:20px;color:var(--ws-text-2)}
+.ws-cm-paths li{padding-right:6px}
+.ws-cm-files{max-height:240px;overflow:auto;margin:0;padding:0;border:1px solid var(--ws-border);border-radius:8px;list-style:none}
+.ws-cm-files li+li{border-top:1px solid var(--ws-border)}
+.ws-cm-file{display:flex;align-items:flex-start;gap:8px;width:100%;padding:7px 10px;border:0;background:none;color:var(--ws-text);font:inherit;font-size:12px;line-height:20px;text-align:left;cursor:pointer}
+.ws-cm-file:hover,.ws-cm-file[aria-expanded=true]{background:var(--ws-card-2)}
+.ws-cm-file[aria-expanded=true]{box-shadow:inset 3px 0 0 var(--ws-focus)}
+.ws-cm-file>span:not(.ws-badge){flex:1;min-width:0}
+.ws-cm-file>.ws-badge,.ws-cm-file>small{flex:none}
+.ws-cm-file>small{font-size:11px;color:var(--ws-muted)}
+.ws-cm-open{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin-top:10px;font-size:12px;line-height:18px}
+.ws-cm-open>div:last-child,.ws-cm-open>div:last-child>div{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-content:start}
+.ws-cm-bar{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.ws-cm-bar .ws-btn{flex:none}
+.ws-cm-removed,.ws-cm-added{margin:2px -12px;padding:2px 12px;border-left:3px solid var(--ws-red);background:var(--ws-red-bg)}
+.ws-cm-added{border-color:var(--ws-green);background:var(--ws-green-bg)}
+.ws-cm-removed>b,.ws-cm-added>b{display:block}
+.ws-cm-choice{display:flex;flex-wrap:wrap;gap:8px 20px;min-width:0;margin:0;padding:0;border:0}
+.ws-cm-choice legend{margin-bottom:6px;padding:0;font-size:12px;line-height:16px;font-weight:600;color:var(--ws-muted)}
+.ws-cm-choice [data-part=project]{flex:1 0 100%;min-width:0;font-size:12px;line-height:24px}
+.ws-cm-off{flex:1 1 160px;margin:0;font-size:12px;line-height:18px;color:var(--ws-muted)}
