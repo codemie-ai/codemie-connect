@@ -78,53 +78,6 @@ fn is_of(fact: &Value, wanted: &str) -> bool {
     }
 }
 
-/// The names right inside the first object of this JavaScript, and the lists it takes in.
-fn names_in(object: &str) -> (BTreeSet<String>, Vec<String>) {
-    let (mut names, mut others) = (BTreeSet::new(), Vec::new());
-    let (mut depth, mut word, mut quoted) = (0, String::new(), false);
-    for c in object.chars() {
-        match c {
-            '\'' => quoted = !quoted,
-            _ if quoted => {}
-            '{' | '(' | '[' => depth += 1,
-            ':' if depth == 1 => {
-                names.insert(std::mem::take(&mut word));
-            }
-            ',' | '}' | ')' | ']' => {
-                if let Some(other) = word.strip_prefix("...").filter(|_| depth == 1) {
-                    others.push(other.into());
-                }
-                depth -= if c == ',' { 0 } else { 1 };
-                word.clear();
-                if depth == 0 {
-                    break;
-                }
-            }
-            c if c.is_alphanumeric() || c == '.' => word.push(c),
-            _ => {}
-        }
-    }
-    (names, others)
-}
-
-/// The window's own list.
-fn listed_by_the_window(kind: &str) -> BTreeSet<String> {
-    let file = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../ui/plugins/codemie-facts.js"
-    );
-    let text = std::fs::read_to_string(file).expect("the window's list of facts");
-    let object = |begins: &str| {
-        let at = text.find(begins).unwrap_or_else(|| panic!("{begins}"));
-        names_in(&text[at + begins.len()..])
-    };
-    let (mut names, others) = object(&format!("  {kind}: "));
-    for other in others {
-        names.extend(object(&format!("const {other} = ")).0);
-    }
-    names
-}
-
 fn is_whole(kind: &str, facts: &Value) {
     let wanted = wanted(kind);
     let names: BTreeSet<&str> = facts
@@ -137,9 +90,6 @@ fn is_whole(kind: &str, facts: &Value) {
     for (name, of) in &wanted {
         assert!(is_of(&facts[name], of), "{kind}.{name}: {}", facts[name]);
     }
-    let listed = listed_by_the_window(kind);
-    let listed: BTreeSet<&str> = listed.iter().map(String::as_str).collect();
-    assert_eq!(names, listed, "{kind} in the window");
 }
 
 #[tokio::test]

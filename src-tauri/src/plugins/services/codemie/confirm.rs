@@ -341,7 +341,8 @@ mod tests {
         assert_eq!(sign_in(&env, "other").await.unwrap_err().code, "busy");
         assert!(c.take("codemie", &token).is_err());
         assert!(c.look("codemie", &token, |_| ()).is_err());
-        let next = place.ask("sign_out", json!({}), Then::SignOut);
+        let facts = json!({"plugin": "CodeMie", "name": "Mira Holt", "server": "x"});
+        let next = place.ask("sign_out", facts, Then::SignOut);
         let (token, _) = asked(next, "sign_out");
         drop(place);
         // The next dialog has it now.

@@ -6,6 +6,7 @@ use super::*;
 use crate::plugins::services::lock;
 use crate::plugins::services::testing::Env;
 use base64::Engine;
+use std::collections::{BTreeMap, BTreeSet};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Notify};
@@ -433,7 +434,56 @@ pub(crate) fn value(reply: Result<Reply, Fail>) -> Value {
     }
 }
 
-/// The token and facts of a reply that asks `kind`.
+/// What is right inside the first object of this JavaScript, by name, and the lists it takes in.
+fn names_in(object: &str) -> (BTreeMap<String, String>, Vec<String>) {
+    let (mut names, mut others) = (BTreeMap::new(), Vec::new());
+    let (mut depth, mut part, mut quoted) = (0, String::new(), false);
+    for c in object.chars() {
+        match c {
+            '\'' => quoted = !quoted,
+            _ if quoted => {}
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => depth -= 1,
+            _ => {}
+        }
+        if quoted || depth > 1 || (depth == 1 && c != ',') {
+            part.push(c);
+            continue;
+        }
+        let said = std::mem::take(&mut part);
+        let said = said.trim_start_matches('{').trim();
+        if let Some(other) = said.strip_prefix("...") {
+            others.push(other.into());
+        } else if let Some((name, check)) = said.split_once(':') {
+            names.insert(name.trim().into(), check.trim().into());
+        }
+        if depth == 0 {
+            break;
+        }
+    }
+    (names, others)
+}
+
+/// The facts the window wants for a dialog, and how it checks each: with one missing, one too many
+/// or a word it doesn't know, it shows no dialog at all.
+fn wanted_by_the_window(kind: &str) -> BTreeMap<String, String> {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ui/plugins/codemie-facts.js"
+    );
+    let text = std::fs::read_to_string(file).expect("the window's list of facts");
+    let object = |begins: &str| {
+        let at = text.find(begins).unwrap_or_else(|| panic!("{begins}"));
+        names_in(&text[at + begins.len()..])
+    };
+    let (mut names, others) = object(&format!("\n  {kind}: "));
+    for other in others {
+        names.extend(object(&format!("\nconst {other} = ")).0);
+    }
+    names
+}
+
+/// The token and facts of a reply that asks `kind`, which are the ones the window knows.
 pub(crate) fn asked(reply: Result<Reply, Fail>, kind: &str) -> (String, Value) {
     match reply.unwrap() {
         Reply::Confirm {
@@ -442,6 +492,17 @@ pub(crate) fn asked(reply: Result<Reply, Fail>, kind: &str) -> (String, Value) {
             facts,
         } => {
             assert_eq!(k, kind);
+            let wanted = wanted_by_the_window(kind);
+            let names: BTreeSet<_> = facts.as_object().unwrap().keys().collect();
+            assert_eq!(names, wanted.keys().collect(), "{kind} in the window");
+            for (name, check) in &wanted {
+                let Some(words) = check.strip_prefix("word(") else {
+                    continue;
+                };
+                let mut words = words.split('\'').skip(1).step_by(2);
+                let fact = facts[name].as_str();
+                assert!(words.any(|w| Some(w) == fact), "{kind}.{name}: {fact:?}");
+            }
             (token, facts)
         }
         Reply::Value(v) => panic!("answered {v} instead of asking {kind}"),
