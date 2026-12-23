@@ -148,7 +148,7 @@ test('a_sign_in_goes_from_the_address_to_the_browser_to_the_name', async () => {
   ]);
   // Waiting: no button but Cancel, and it goes on by itself.
   const wait = m.last();
-  assert.notEqual(wait, address);
+  assert.ok(wait !== address, 'a dialog of its own');
   assert.equal(wait.opts.submit, '');
   assert.match(wait.opts.body, /codemie\.example\.com/);
   assert.deepEqual(r.sent[4], ['frame_codemie_peek', { id: 'harbor', token: 't-sign_in_wait', ask: { wait: true } }]);
@@ -275,7 +275,7 @@ test('a_dialog_that_comes_after_cancel_is_answered_no', async () => {
 test('a_dialog_goes_with_the_page_that_asked', async () => {
   let late;
   const r = rust({
-    frame_codemie: [confirm('sign_out', { name: 'Mira Holt' }, 't-1'), () => new Promise(resolve => { late = resolve; }), confirm('sign_out', {}, 't-3')],
+    frame_codemie: [confirm('sign_out', KINDS.sign_out, 't-1'), () => new Promise(resolve => { late = resolve; }), confirm('sign_out', KINDS.sign_out, 't-3')],
     frame_codemie_answer: [failed('not_found'), failed('cancelled'), { value: 'out' }],
   });
   const m = modals();
@@ -292,7 +292,7 @@ test('a_dialog_goes_with_the_page_that_asked', async () => {
   const second = bridge.call(REC, 'account.signOut', {}, true);
   await settle();
   bridge.end(REC);
-  late(confirm('sign_out', {}, 't-2'));
+  late(confirm('sign_out', KINDS.sign_out, 't-2'));
   await assert.rejects(second, { code: 'cancelled' });
   assert.equal(m.all.length, 1);
   assert.deepEqual(r.sent.filter(([op]) => op === 'frame_codemie_answer').map(([, d]) => [d.token, d.choice]), [['t-1', null], ['t-2', null]]);
@@ -311,7 +311,7 @@ test('right_after_a_cancel_the_next_question_is_a_no', async () => {
   const m = modals();
   const bridge = createCodemieBridge({ send: r.send, dialogs: createCodemieDialogs({ openModal: m.openModal }), now: () => time });
   const ask = async (rec = REC) => {
-    asks.frame_codemie.push(confirm('sign_out', { name: 'Mira Holt' }, `t-${r.sent.length}`));
+    asks.frame_codemie.push(confirm('sign_out', KINDS.sign_out, `t-${r.sent.length}`));
     asks.frame_codemie_answer.push(failed('cancelled'));
     const call = bridge.call(rec, 'account.signOut', {}, true);
     call.catch(() => {});

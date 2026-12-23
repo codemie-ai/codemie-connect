@@ -1,15 +1,22 @@
 // A small document for tests of dialogs: enough of the DOM for `openModal` and for scripts that
 // draw with `innerHTML` and listen for clicks, so a test can press what a person presses and read
 // what they read. It parses the markup, so text that was escaped stays text and text that wasn't
-// becomes an element a test can find. No layout, no styles; `node:test` has no DOM of its own.
+// becomes an element a test can find; markup it can't read is an error, never text. No styles, and
+// no layout but what a test sets (`offsetHeight`); `node:test` has no DOM of its own.
+
+import assert from 'node:assert/strict';
 
 const VOID = new Set(['input', 'br', 'img', 'hr', 'path', 'rect', 'circle', 'line', 'meta', 'link']);
 const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" };
 const decode = text => text.replace(/&(?:amp|lt|gt|quot|#39);/g, c => ENTITIES[c]);
 const kebab = name => name.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`);
 
+/** Links of a node that nothing prints: all of the document hangs on each, and Node compares what a
+ *  failed test prints line by line, which took more memory than a computer has. */
+const unseen = (node, links) => { for (const [key, value] of Object.entries(links)) Object.defineProperty(node, key, { value, writable: true, enumerable: false }); };
+
 class Text {
-  constructor(value) { this.value = value; this.parentNode = null; }
+  constructor(value) { this.value = value; unseen(this, { parentNode: null }); }
   get textContent() { return this.value; }
 }
 
@@ -42,13 +49,14 @@ function selects(el, selector) {
 
 export class Element {
   constructor(name, document) {
-    Object.assign(this, { localName: name, tagName: name.toUpperCase(), document, parentNode: null, childNodes: [], attrs: new Map(), heard: [] });
-    this.dataset = new Proxy(this, {
+    Object.assign(this, { localName: name, tagName: name.toUpperCase(), attrs: new Map(), style: {}, offsetHeight: 0, scrollTop: 0 });
+    const dataset = new Proxy(this, {
       get: (el, key) => el.getAttribute(`data-${kebab(String(key))}`) ?? undefined,
       set: (el, key, value) => { el.setAttribute(`data-${kebab(key)}`, value); return true; },
       has: (el, key) => el.hasAttribute(`data-${kebab(String(key))}`),
       deleteProperty: (el, key) => { el.removeAttribute(`data-${kebab(key)}`); return true; },
     });
+    unseen(this, { document, parentNode: null, childNodes: [], heard: [], dataset });
   }
 
   getAttribute(name) { return this.attrs.get(name) ?? null; }
@@ -65,7 +73,8 @@ export class Element {
   get checked() { return this.ticked ?? this.hasAttribute('checked'); }
   set checked(on) { this.ticked = !!on; }
   get disabled() { return this.hasAttribute('disabled'); }
-  set disabled(on) { this.toggleAttribute('disabled', !!on); }
+  /** What is off can't keep the focus. */
+  set disabled(on) { this.toggleAttribute('disabled', !!on); if (on) this.blurs(); }
   get hidden() { return this.hasAttribute('hidden'); }
   set hidden(on) { this.toggleAttribute('hidden', !!on); }
 
@@ -78,12 +87,13 @@ export class Element {
     this.append(...parse(html, this.document));
   }
   replace(nodes) {
-    for (const c of this.childNodes) c.parentNode = null;
-    this.childNodes = [];
+    for (const c of [...this.childNodes]) this.drop(c);
     this.append(...nodes);
   }
   append(...nodes) { for (const n of nodes) { n.parentNode?.drop(n); n.parentNode = this; this.childNodes.push(n); } }
-  drop(node) { this.childNodes = this.childNodes.filter(c => c !== node); node.parentNode = null; }
+  drop(node) { if (node instanceof Element) node.blurs(); this.childNodes = this.childNodes.filter(c => c !== node); node.parentNode = null; }
+  /** The focus is nowhere when what has it goes. */
+  blurs() { if (this.contains(this.document.activeElement)) this.document.activeElement = this.document.body; }
   remove() { this.parentNode?.drop(this); }
   get all() { return this.children.flatMap(c => [c, ...c.all]); }
   querySelectorAll(selector) { return this.all.filter(el => selects(el, selector)); }
@@ -92,6 +102,7 @@ export class Element {
   closest(selector) { return selects(this, selector) ? this : this.parentNode instanceof Element ? this.parentNode.closest(selector) : null; }
   contains(el) { return el === this || this.all.includes(el); }
   scrollIntoView() {}
+  getBoundingClientRect() { return { top: 0, bottom: 0 }; }
   focus() { if (!this.disabled) this.document.activeElement = this; }
 
   addEventListener(type, run, options) { this.heard.push({ type, run, once: options?.once }); }
@@ -105,13 +116,16 @@ export class Element {
     }
     return event;
   }
-  /** A press with the pointer or the keyboard: nothing on what is off. */
-  click() {
+  /** A press: nothing on what is off. `detail` is how many clicks of the pointer it ends, 0 for the
+   *  keyboard. A click that is prevented changes no box. */
+  click(detail = 1) {
     if (this.disabled) return;
     this.focus();
+    const group = this.type === 'radio' ? this.closest('form').querySelectorAll(`input[name="${this.name}"]`) : [this];
+    const were = group.map(el => el.checked);
     if (this.type === 'checkbox') this.checked = !this.checked;
-    if (this.type === 'radio') { for (const other of this.closest('form').querySelectorAll(`input[name="${this.name}"]`)) other.checked = false; this.checked = true; }
-    this.fire('click');
+    if (this.type === 'radio') { for (const other of group) other.checked = false; this.checked = true; }
+    if (this.fire('click', { detail }).defaultPrevented) { if (this.localName === 'input') group.forEach((el, i) => { el.checked = were[i]; }); return; }
     if (this.localName === 'input') { this.fire('input'); this.fire('change'); }
     if (this.type === 'submit') this.closest('form').onsubmit({ submitter: this, preventDefault() {} });
   }
@@ -130,8 +144,9 @@ export class Element {
 function parse(html, document) {
   const root = new Element('template', document);
   let at = root;
-  for (const [, comment, end, name, attrs, text] of html.matchAll(/(<!--.*?-->)|<\/([\w-]+)\s*>|<([\w-]+)((?:\s+[\w:-]+(?:="[^"]*"|=[^\s">]+)?)*)\s*\/?>|([^<]+|<)/gs)) {
+  for (const { 1: comment, 2: end, 3: name, 4: attrs, 5: text, 6: odd, index } of html.matchAll(/(<!--.*?-->)|<\/([\w-]+)\s*>|<([a-z][\w-]*)((?:[\s/]+[^\s"'<>/=]+(?:="[^"]*"|='[^']*'|=[^\s"'>]+)?)*)[\s/]*>|([^<]+|<(?![a-z/!?]))|(<)/gis)) {
     if (comment) continue;
+    if (odd) throw new Error(`mini-dom can't read ${html.slice(index, index + 80)}`);
     if (text !== undefined) { at.append(new Text(decode(text))); continue; }
     if (end) {
       if (at.localName !== end.toLowerCase()) throw new Error(`mini-dom: </${end}> closes <${at.localName}> in ${html.slice(0, 200)}`);
@@ -139,7 +154,7 @@ function parse(html, document) {
       continue;
     }
     const el = new Element(name.toLowerCase(), document);
-    for (const [, key, quoted, bare] of attrs.matchAll(/([\w:-]+)(?:="([^"]*)"|=([^\s">]+))?/g)) el.setAttribute(key, decode(quoted ?? bare ?? ''));
+    for (const [, key, double, single, bare] of attrs.matchAll(/([^\s"'<>/=]+)(?:="([^"]*)"|='([^']*)'|=([^\s"'>]+))?/g)) el.setAttribute(key.toLowerCase(), decode(double ?? single ?? bare ?? ''));
     at.append(el);
     if (!VOID.has(el.localName)) at = el;
   }
@@ -147,10 +162,18 @@ function parse(html, document) {
   return [...root.childNodes];
 }
 
+const brief = el => (el instanceof Element
+  ? `<${[el.localName, ...[...el.attrs].filter(([key]) => /^(id|name|data-.*)$/.test(key)).map(([key, value]) => `${key}="${value.slice(0, 40)}"`)].join(' ')}>` : String(el));
+/** Whether this is that very element, or both are `null`. Never `assert.equal` two elements: see `unseen`. */
+export function sameElement(actual, expected, why = 'another element') {
+  if (actual !== expected) assert.fail(`${why}: ${brief(actual)}, not ${brief(expected)}`);
+}
+
 /** Puts a document where scripts look for one; `openModal` works after it. */
 export function installDocument() {
-  const document = { activeElement: null, createElement: name => new Element(name, document) };
+  const document = { createElement: name => new Element(name, document) };
   document.body = document.createElement('body');
+  document.activeElement = document.body;
   document.querySelector = selector => document.body.querySelector(selector);
   document.querySelectorAll = selector => document.body.querySelectorAll(selector);
   globalThis.document = document;

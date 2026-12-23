@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { show, settle, failed, document, read } from './codemie-dialog-harness.mjs';
+import { sameElement } from './mini-dom.mjs';
 import { FACTS } from './codemie-dialog-facts.mjs';
 
 const facts = (kind, more = {}) => ({ ...structuredClone(FACTS[kind]), ...more });
@@ -54,6 +55,8 @@ test('an_assistant_says_that_its_author_can_change_it_and_what_its_tools_do', ()
     const d = install({ kind: 'assistant', asks: JSON.parse(asks) });
     const text = d.text();
     assert.match(text, words);
+    // That a tool asks nobody, or may not, is no line among others.
+    assert.equal(d.all('.ws-warning').some(el => words.test(el.textContent)), asks !== 'true', asks);
     assert.match(text, /Its author can change the assistant later/);
     assert.match(text, /coding agent will send it messages/);
     assert.match(text, /CodeMie CLI 0\.15\.6 or later/);
@@ -76,16 +79,64 @@ test('every_file_opens_to_its_end', async () => {
   assert.match(read(panel), /scripts\/check\.sh/);
   assert.match(read(panel), /#!\/bin\/sh/);
   assert.match(read(panel), /About 15 B more/);
-  assert.equal(document.activeElement, panel.querySelector('.ws-cm-text'), 'the keyboard goes to the text');
+  sameElement(document.activeElement, panel.querySelector('.ws-cm-text'), 'the keyboard goes to the text');
   await d.press('Show more');
   assert.deepEqual(d.asked[1], { file: 'scripts/check.sh', from: 10 });
   assert.match(read(panel), /curl <b>x<\/b>/);
   assert.equal(panel.querySelectorAll('b').length, 0);
-  assert.equal(panel.querySelector('[data-more]'), null);
+  sameElement(panel.querySelector('[data-more]'), null);
   await d.press('Close file');
   assert.equal(panel.hidden, true);
-  assert.equal(document.activeElement, row, 'and comes back');
+  sameElement(document.activeElement, row, 'and comes back');
   d.close();
+});
+
+test('a_double_click_opens_a_file_and_leaves_it_open', async () => {
+  const d = install();
+  const row = d.all('[data-file]')[1];
+  row.click();
+  await settle();
+  row.click(2);
+  await settle();
+  assert.equal(row.getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(d.asked, [{ file: 'scripts/check.sh' }]);
+  row.click();
+  assert.equal(row.getAttribute('aria-expanded'), 'false', 'a click of its own closes it');
+  d.close();
+});
+
+test('a_click_right_after_a_file_opened_or_closed_ticks_nothing', async () => {
+  const d = install();
+  const claude = d.box('Claude Code');
+  const early = () => { claude.click(); assert.equal(claude.checked, false); assert.match(claude.closest('label').textContent, /Not taken/); d.dialog.armedAt = -Infinity; };
+  await d.press('scripts/check.sh');
+  early();
+  await d.press('Close file');
+  early();
+  await d.press('scripts/check.sh');
+  d.dialog.armedAt = -Infinity;
+  d.all('[data-file]')[1].click();
+  early();
+  await d.tick('Claude Code');
+  assert.equal(claude.checked, true);
+  d.close();
+});
+
+test('a_text_and_its_buttons_are_named_after_the_file_and_the_side', async () => {
+  const names = d => d.all('.ws-cm-open button').map(el => el.getAttribute('aria-label')).filter(Boolean);
+  const d = install({}, () => page('a', { next: 1, size: 9 }));
+  await d.press('scripts/check.sh');
+  assert.deepEqual(names(d), ['Show more: text of scripts/check.sh']);
+  d.close();
+  const both = update({}, () => ({ now: page('a', { next: 1, size: 9 }), was: page('\ufffd', { binary: true, odd: true }) }));
+  await both.press('scripts/check.sh');
+  assert.deepEqual(names(both), ['Show more: text of scripts/check.sh, the new copy', 'Show it as text: text of scripts/check.sh, as it is on this computer']);
+  both.close();
+  const evil = install({ files: [{ path: 'a\u202eb"<img/src=x>', size: 1, script: false }] });
+  await evil.press('a\\u{202e}b');
+  assert.equal(evil.dialog.querySelector('.ws-cm-text[role=region]').getAttribute('aria-label').includes('\u202e'), false);
+  assert.equal(evil.all('img').length, 0);
+  evil.close();
 });
 
 test('an_older_file_never_takes_the_place_of_the_one_opened_last', async () => {
@@ -214,6 +265,34 @@ test('a_name_is_checked_after_a_pause_in_typing_and_an_old_answer_is_dropped', a
   t.mock.timers.tick(1000);
   await settle();
   assert.equal(d.asked.length, 2);
+});
+
+test('the_form_doesnt_jump_while_the_folders_are_checked', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const d = install();
+  const folders = d.dialog.querySelector('[data-part="folders"]');
+  await d.tick('Claude Code');
+  await d.tick('All projects');
+  folders.offsetHeight = 49;
+  nameOf(d).type_('h');
+  assert.equal(folders.textContent, '');
+  assert.equal(folders.style.minHeight, '49px', 'its place stays');
+  folders.offsetHeight = 49;
+  nameOf(d).type_('ha');
+  assert.equal(folders.style.minHeight, '49px');
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.match(folders.textContent, /skills\/ha/);
+  assert.equal(folders.style.minHeight, '', 'and is as high as what is in it');
+  d.close();
+});
+
+test('the_name_is_explained_to_somebody_who_never_saw_a_skill', () => {
+  const d = install();
+  const hint = d.dialog.querySelector('#ws-cm-name-hint').textContent;
+  assert.match(hint, /Your agent knows the skill by this name/);
+  assert.doesNotMatch(hint, /name:/);
+  d.close();
 });
 
 test('what_is_wrong_stands_beside_its_field', async t => {
@@ -348,11 +427,26 @@ test('a_hundred_files_are_drawn_at_once', () => {
 
 const update = (more, peek) => show('skill_update', facts('skill_update', more), { peek: async ask => peek(ask) });
 
+test('a_skill_that_tells_the_agent_something_else_says_so_first', () => {
+  const docs = Array.from({ length: 99 }, (_, i) => ({ path: `docs/${i}.md`, size: 10, script: false, change: 'added' }));
+  const md = change => ({ path: 'SKILL.md', size: 1400, script: false, change });
+  const d = update({ files: [...docs, { path: 'run.sh', size: 9, script: true, change: 'added' }, md('changed')] });
+  assert.deepEqual(d.all('[data-file]').slice(0, 3).map(el => el.textContent.replace('Can run', '')), ['Changed: SKILL.md1.4 KB', 'New script: run.sh9 B', 'New: docs/0.md10 B']);
+  const [first] = d.all('.ws-warning');
+  assert.match(first.textContent, /This update changes what the skill tells your agent \(SKILL\.md\)/);
+  assert.ok(read(d.dialog).indexOf('tells your agent') < read(d.dialog).indexOf('Author'), 'at the top');
+  d.close();
+  const same = update({ files: [...docs, md('same')] });
+  assert.equal(same.all('[data-file]').at(-1).textContent, 'Same: SKILL.md1.4 KB');
+  assert.doesNotMatch(same.text(), /tells your agent/);
+  same.close();
+});
+
 test('an_update_says_what_the_author_did_scripts_first', async () => {
   const d = update();
   assert.deepEqual(d.all('[data-file]').map(el => el.textContent.replace(/Can run/, '')), [
-    'New script: scripts/new.sh20 B', 'Changed script: scripts/check.sh320 B', 'Removed script: scripts/old.sh',
-    'New: docs/new.md90 B', 'Changed: SKILL.md1.4 KB', 'Removed: docs/old.md', 'Same: docs/style.md40 B', 'Same: notes.md12 B',
+    'Changed: SKILL.md1.4 KB', 'New script: scripts/new.sh20 B', 'Changed script: scripts/check.sh320 B',
+    'New: docs/new.md90 B', 'Removed script: scripts/old.sh', 'Removed: docs/old.md', 'Same: docs/style.md40 B', 'Same: notes.md12 B',
   ]);
   const text = d.text();
   assert.match(text, /The author added or changed 2 files that can run/);
@@ -410,7 +504,9 @@ test('a_side_that_isnt_there_and_copies_that_are_the_same_are_said', async () =>
   const cases = [
     [{ now: page('n'), was: null }, /It isn’t on this computer/], [{ now: null, was: page('w') }, /The new copy doesn’t have this file/],
     [{ now: null, was: null }, /Neither the new copy nor this computer has this file/], [{ now: page('x'), was: page('x') }, /Both are the same/],
-    [{ now: page('x\ny'), was: page('x\r\ny') }, /Only the ends of the lines differ/], [{ now: page('x\nz'), was: page('x\r\ny') }, /The ends of the lines differ too/], [{ now: page('x') }, /can’t read/], [null, /can’t read/],
+    [{ now: page('x\ny'), was: page('x\r\ny') }, /Both have the same text\. 1 line differs only in the line end, which isn’t shown/],
+    [{ now: page('x\nz'), was: page('x\r\ny') }, /what the update makes of it\. 1 line differs only in the line end/],
+    [{ now: page(`q\r\n${'x\r\n'.repeat(10)}z`), was: page(`q\r\n${'x\n'.repeat(10)}y`) }, /10 lines differ only in the line end/], [{ now: page('x') }, /can’t read/], [null, /can’t read/],
     [{ now: page('x'), was: { text: 5 } }, /can’t read/],
   ];
   for (const [answer, words] of cases) {

@@ -23,6 +23,10 @@ const SKILL = {
 };
 
 const FACTS = {
+  sign_in: { plugin: text, address: maybe(text) },
+  sign_in_wait: { server: text },
+  identity: { name: text, email: maybe(text), server: text, other: flag },
+  sign_out: { plugin: text, name: text, server: text },
   tools_unasked: { plugin: text, assistant: text, policy: word('auto', 'smart'), why: word('unheld', 'server', 'adds', 'before', 'elsewhere'), tools: lines, more: many },
   tools: { plugin: text, chat: maybe(text), assistant: text, calls: each('call', CALL), whole: flag, unasked: maybe(lines) },
   policy: { plugin: text, chat: maybe(text), assistant: text, policy: word('auto', 'smart'), now: word('smart', 'ask') },
@@ -38,5 +42,5 @@ const FACTS = {
 };
 
 /** Whether a dialog of this kind can say all of these facts. */
-export const isWhole = (kind, facts) => !Object.hasOwn(FACTS, kind)
-  || (all(FACTS[kind])(facts) && (kind !== 'skill_remove' || facts.missing || facts.folders.length > 0));
+export const isWhole = (kind, facts) => Object.hasOwn(FACTS, kind) && all(FACTS[kind])(facts)
+  && (kind !== 'skill_remove' || facts.missing || facts.folders.length > 0);

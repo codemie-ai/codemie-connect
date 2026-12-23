@@ -13,15 +13,17 @@ export const PART = 32_000;
 const PAIRS = 4_000_000;
 
 /** Characters nobody sees, or that turn the text around: control, format (zero-width, direction,
- *  tags), separators, lone surrogates, fillers and variation selectors. */
-const UNSEEN = '\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}\\u2800';
+ *  tags), separators, lone surrogates, fillers, variation selectors, and signs that fonts leave
+ *  out. And every blank but the space, which looks like one: two lines would seem the same. */
+const UNSEEN = '\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}\\u2800\\ufffc\\u{110b1}\\u{11d45}\\u{11d97}'
+  + '\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000';
 /** In a name a picture keeps its variation selector. */
 const IN_NAME = new RegExp(`(\\p{Extended_Pictographic}[\\ufe0e\\ufe0f])|[${UNSEEN}]+`, 'gu');
 /** In a text tabs stay; its lines are taken apart before. */
 const IN_TEXT = new RegExp(`(?:(?!\\t)[${UNSEEN}])+`, 'gu');
-/** Blanks and tabs, and nothing that could be a message to a program or an agent. */
-const EMPTY = /^[\p{Zs}\t]*$/u;
-const GAP = /([\p{Zs}\t]{100,})/u;
+/** Spaces and tabs, and nothing that could be a message to a program or an agent. */
+const EMPTY = /^[ \t]*$/;
+const GAP = /([ \t]{100,})/;
 
 /** Characters as codes; the same one many times is counted. */
 function codes(run) {
@@ -39,10 +41,13 @@ function codes(run) {
 /** Marks pile up on a letter, over the lines around it: four are enough for any script. */
 const unpiled = text => text.replace(/\p{M}{5,}/gu, run => { const marks = [...run]; return marks.slice(0, 4).join('') + codes(marks.slice(4)); });
 
-/** A name as text of a dialog: nothing of it is HTML, hidden, or a gap that parts it in two. */
-export const shown = fact => escapeHtml(unpiled(String(fact ?? '')
+/** A name with nothing hidden, and no gap that parts it in two. Not HTML yet: for an attribute that
+ *  is escaped where it is set. */
+export const plain = fact => unpiled(String(fact ?? '')
   .replace(IN_NAME, (run, picture) => picture ?? codes(run))
-  .replace(/\s{5,}/gu, codes)));
+  .replace(/ {5,}/g, codes));
+/** A name as text of a dialog: nothing of it is HTML either. */
+export const shown = fact => escapeHtml(plain(fact));
 
 /** Connect's own words in these dialogs. */
 export const line = html => `<p class="ws-modal-text">${html}</p>`;
@@ -102,44 +107,80 @@ function part(text) {
 export const isPage = (page, from) => typeof page?.text === 'string' && page.from === from && Number.isInteger(page.size)
   && (page.next === null || (Number.isInteger(page.next) && page.next > from)) && typeof page.odd === 'boolean' && typeof page.binary === 'boolean';
 
+/** Something came or moved in a dialog: for a moment it takes no yes and no tick, for a click that
+ *  was on its way meant what stood there before (`openModal`). */
+export const stir = el => el.closest('dialog')?.arm();
+
+/** Gives the focus back to a button that was off for a while, unless it went elsewhere. */
+export const back = el => { if (!document.activeElement || document.activeElement === document.body) el.focus({ preventScroll: true }); };
+
+/** The text above `row` has another height now. Keeps `row` where it stood in the window (`top`), so
+ *  that a second click meets nothing from below, and then brings a text that is new into sight. */
+function hold(text, row, top) {
+  const body = row.closest('.ws-modal-body');
+  if (!body) return;
+  const off = () => row.getBoundingClientRect().top - top;
+  body.scrollTop += off();
+  // No way to scroll any more: the text stays as high as it needs to be.
+  if (off() < -1) text.style.minHeight = `${text.offsetHeight - off()}px`;
+  if (text.children.length === 1) text.scrollIntoView({ block: 'nearest' });
+}
+
 /**
  * Draws a text into `box`, a part at a time, with “Show more” until its end. `page` is `{text}`, or
  * the first page of a file with `load(from)` for the others. `end` is called once, when all of it
- * was drawn, and never when a part didn't come. `label` is Connect's word for it.
+ * was drawn and is in sight, and never when a part didn't come. `label` says what text it is. A
+ * line with a button that is in `box` already keeps its place in the window.
  */
-export function showText(box, page, { label, load, end = () => {} }) {
+export function showText(box, page, { label, load, end }) {
   let { text: rest, next = null, size = 0 } = page;
-  box.innerHTML = `<div class="ws-cm-text" role="region" tabindex="0" aria-label="${escapeHtml(label)}"></div>
-    <p class="ws-cm-more"><span role="status"></span>${button('Show more', { size: 'sm', attrs: { 'data-more': true } })}</p>`;
+  const place = box.querySelector('.ws-cm-more')?.getBoundingClientRect().top;
+  const long = next !== null || rest.length > PART;
+  box.innerHTML = `<div class="ws-cm-text${long ? ' ws-cm-long' : ''}" role="region" tabindex="0" aria-label="${escapeHtml(label)}"></div>
+    <p class="ws-cm-more"><span role="status"></span>${button('Show more', { size: 'sm', attrs: { 'data-more': true, 'aria-label': `Show more: ${label}` } })}</p>`;
   const [text, foot, says, more] = ['.ws-cm-text', '.ws-cm-more', '.ws-cm-more span', '[data-more]'].map(s => box.querySelector(s));
-  const draw = () => {
+  const draw = top => {
     const [now, later] = part(rest);
     rest = later;
     text.insertAdjacentHTML('beforeend', `<div class="ws-cm-part">${written(now.replace(/\r?\n$/, ''))}</div>`);
-    if (rest || next !== null) {
-      says.textContent = `About ${sizeOf((next === null ? 0 : size - next) + new TextEncoder().encode(rest).length)} more`;
-      return;
-    }
-    if (document.activeElement === more) text.focus();
-    foot.remove();
-    end();
+    const all = !rest && next === null;
+    if (!all) says.textContent = `About ${sizeOf((next === null ? 0 : size - next) + new TextEncoder().encode(rest).length)} more`;
+    else if (end || text.children.length > 1) {
+      // The line stays, or what is below would move up under the pointer.
+      if (document.activeElement === more) text.focus({ preventScroll: true });
+      more.remove();
+      says.textContent = 'This is all of it.';
+    } else foot.remove();
+    if (top !== undefined) hold(text, foot, top);
+    stir(box);
+    if (all) end?.();
   };
   more.onclick = async () => {
-    if (rest) return draw();
+    const top = () => foot.getBoundingClientRect().top;
+    if (rest) return draw(top());
     more.disabled = true;
     try {
       const page = await load(next);
       if (!isPage(page, next)) throw unreadable();
-      ({ text: rest, next, size } = page);
+      if (page.size !== size) {
+        // What stands here is the beginning of another copy than this is the end of.
+        box.innerHTML = `<div tabindex="-1">${warning('This file changed meanwhile. Open it again.')}</div>`;
+        stir(box);
+        back(box.children[0]);
+        return;
+      }
+      ({ text: rest, next } = page);
       more.disabled = false;
-      more.focus();
-      draw();
+      back(more);
+      draw(top());
     } catch (e) {
       says.innerHTML = failure(e);
       more.disabled = false;
+      back(more);
+      stir(box);
     }
   };
-  draw();
+  draw(place);
 }
 
 /** Two texts line by line: runs of `[sign, lines]`, with ' ' for lines in both, '-' for those only
@@ -180,11 +221,26 @@ export function compare(was, now) {
   return runs;
 }
 
+/** How many lines that both texts have end in another way there: `\r\n` in one, `\n` in the other.
+ *  `runs` is what `compare` found in them, without the `\r`. */
+export function otherEnds(runs, was, now) {
+  const [a, b] = [was, now].map(text => text.split('\n').slice(0, -1).map(line => line.endsWith('\r')));
+  let i = 0;
+  let j = 0;
+  let other = 0;
+  for (const [sign, lines] of runs) {
+    for (let n = 0; sign === ' ' && n < lines.length; n++) if (i + n < a.length && j + n < b.length && a[i + n] !== b[j + n]) other++;
+    if (sign !== '+') i += lines.length;
+    if (sign !== '-') j += lines.length;
+  }
+  return other;
+}
+
 /** What `compare` found, as HTML: lines that go and lines that come, each run under Connect's word
  *  for it, and long runs of the same lines counted. */
-export function differences(was, now) {
+export function differences(runs) {
   const run = (kind, word, lines) => `<div class="${kind}">${word ? `<b class="ws-cm-note">${word}: ${count(lines.length, 'line')}</b>` : ''}${written(lines.join('\n'))}</div>`;
-  return compare(was, now).map(([sign, lines]) => {
+  return runs.map(([sign, lines]) => {
     if (sign === '-') return run('ws-cm-removed', 'Removed', lines);
     if (sign === '+') return run('ws-cm-added', 'Added', lines);
     if (lines.length <= 8) return run('ws-cm-same', '', lines);

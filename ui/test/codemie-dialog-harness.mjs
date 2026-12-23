@@ -1,11 +1,14 @@
 // Opens one of Connect's CodeMie dialogs in the window's real `openModal` over a small document
 // (mini-dom.mjs), so a test ticks, presses and reads what a person would. Rust is `peek`.
+import { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { installDocument } from './mini-dom.mjs';
 import { openModal } from '../workspace/ui.js';
 import { createCodemieDialogs } from '../plugins/codemie-dialogs.js';
 
 export const document = installDocument();
+// A test that fails leaves no dialog for the next one.
+afterEach(() => { for (const dialog of document.querySelectorAll('dialog')) dialog.close(); });
 export const settle = () => new Promise(resolve => setImmediate(resolve));
 export const failed = (code, message = code) => Object.assign(new Error(message), { code });
 
@@ -42,7 +45,8 @@ export function show(kind, facts, { peek = async ask => assert.fail(`asked ${JSO
     box: words => one('label', words).querySelector('input'),
     get main() { return dialog.querySelector('[type=submit]'); },
     press: async words => { one('button', words).click(); await settle(); },
-    tick: async words => { one('label', words).querySelector('input').click(); await settle(); },
+    // By hand, so after the moment in which a dialog takes no tick.
+    tick: async words => { if (!early) dialog.armedAt = -Infinity; one('label', words).querySelector('input').click(); await settle(); },
     submit: async () => { if (!early) dialog.armedAt = -Infinity; dialog.querySelector('[type=submit]').click(); await settle(); },
     close: () => dialog.close(),
   };

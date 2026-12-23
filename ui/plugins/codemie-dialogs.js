@@ -6,7 +6,7 @@
 import { button, checkbox, COMMIT_GUARD_MS } from '../workspace/ui.js';
 import { isWhole } from './codemie-facts.js';
 import { SKILL_DIALOGS } from './codemie-skill-dialogs.js';
-import { shown, named, count, showText, written, line, warning, head, unreadable, failure } from './codemie-text.js';
+import { shown, named, count, showText, written, line, warning, head, unreadable, failure, stir, back } from './codemie-text.js';
 
 /** What can bring tools, by Rust's word for it. The name is somebody else's. */
 const LINES = {
@@ -42,13 +42,13 @@ const theChat = name => (name === null ? 'a chat without a name' : `the chat ${n
 
 /** Why tools run without asking, and how long a yes to that holds. */
 const EVERYWHERE = f => `Your yes holds in every chat you have with this assistant in ${named(f.plugin)}, until this list changes, you sign out or close Connect.`;
-const ONCE = () => 'Your yes holds for this one answer.';
+const ONCE = () => 'Your yes holds for this one answer, until the chat is cleared.';
 const WHY = {
   unheld: [f => `CodeMie can’t make all tools of ${named(f.assistant)} wait for you.`, EVERYWHERE],
   server: [() => 'This CodeMie server ran a tool without asking before. Connect can’t hold tools back there.', EVERYWHERE],
   adds: [() => 'You let all tools run in this chat. This message brings more of them.', () => 'Your yes holds for the same additions in this chat, until you clear it, sign out or close Connect.'],
   before: [() => 'This answer goes on with the setting its message was sent with, not with the one you chose since.', ONCE],
-  elsewhere: [() => 'Connect didn’t send this message: it came from CodeMie’s own window, or from before Connect was started. So later tools of this answer may run without asking. Connect can’t list what the message itself brought, or its model.', ONCE],
+  elsewhere: [() => 'Connect didn’t send this message: it came from CodeMie’s own window, or from before Connect was started. So later tools of this answer may run without asking. The list shows what the assistant has: Connect can’t list what the message itself brought (skills, files, data sources), or its model.', ONCE],
 };
 const APPLIES = {
   auto: 'Every tool can run without asking you, also one that changes, sends or deletes something.',
@@ -62,12 +62,13 @@ function tools({ plugin, chat, assistant, calls, whole, unasked }, peek) {
   /** The places in `calls` of those with a tick. */
   const ticked = new Set();
   const never = c => c.tooLong || c.missing;
+  const given = i => `what ${one ? 'this call' : `call ${i + 1}`} was given`;
   const call = (c, i) => `<li class="ws-cm-call">
     <h3>${one ? '' : `Call ${i + 1}: `}${named(c.tool)}</h3>
     ${c.assistant === assistant ? '' : `<p class="ws-cm-small">asked for by the helper ${named(c.assistant)}</p>`}
     ${c.label ? '<p class="ws-cm-small">CodeMie doesn’t say the tool’s exact name. Another tool may be shown with the same one.</p>' : ''}
     <div class="ws-cm-given" data-part="given-${i}">${c.missing ? '' : `<div class="ws-cm-text ws-cm-whole">${written(c.input)}</div>`}
-      ${c.cut && !never(c) ? `<p class="ws-cm-more"><span role="status">This isn’t all of it.</span>${button('Show all of it', { size: 'sm', attrs: { 'data-open': i } })}</p>` : ''}</div>
+      ${c.cut && !never(c) ? `<p class="ws-cm-more"><span role="status">This isn’t all of it.</span>${button('Show all of it', { size: 'sm', attrs: { 'data-open': i, 'aria-label': `Show all of it: ${given(i)}` } })}</p>` : ''}</div>
     ${c.tooLong ? warning('This is more than Connect can show, so it can’t be allowed.') : ''}
     ${c.missing ? warning('CodeMie doesn’t say what this call was given, so it can’t be allowed.') : ''}
     ${c.script ? warning('This script can use the assistant’s other tools without asking you.') : ''}
@@ -84,11 +85,11 @@ function tools({ plugin, chat, assistant, calls, whole, unasked }, peek) {
       <ol class="ws-cm-calls">${calls.map(call).join('')}</ol>
       ${line(`CodeMie doesn’t say where ${one ? 'this tool comes' : 'these tools come'} from.`)}
       ${unasked === null ? '' : `<div>${warning(unasked.length ? 'Once the answer goes on, these can run without asking you:' : 'Once the answer goes on, tools can run without asking you. Connect can’t say which.')}${unasked.length ? linesOf(unasked) : ''}</div>`}
-      ${whole ? `<div class="ws-cm-all">${checkbox({ label: 'Let all tools run in this chat', hint: 'It covers later messages too, whatever the tools are given, until you change it, clear the chat or sign out. Connect still asks before a script that can use other tools.', attrs: { 'data-whole': true, disabled: true } })}
+      ${whole ? `<div class="ws-cm-all">${checkbox({ label: 'Let all tools run in this chat', hint: 'Only for this assistant, and only for messages you send with this plugin. It covers later messages too, whatever the tools are given, until you change it, clear the chat or sign out. Connect still asks before a script that can use other tools.', attrs: { 'data-whole': true, disabled: true } })}
         <p class="ws-cm-small" data-part="whole-why">${calls.some(never) ? 'Not possible here: one of the calls can’t be allowed.' : 'Tick every call first.'}</p></div>` : ''}
       <ul class="ws-cm-notes"><li>Calls without a tick are refused when you allow others, and the assistant goes on without them.</li>
         <li>CodeMie runs calls it takes for safe in any case, also after a no.</li>
-        <li>If you close this window, the calls go on waiting.</li></ul>`,
+        <li>If you choose Not now, the calls go on waiting.</li></ul>`,
     start(dialog, answer) {
       const find = selector => dialog.querySelector(selector);
       const main = find('[type=submit]');
@@ -104,23 +105,25 @@ function tools({ plugin, chat, assistant, calls, whole, unasked }, peek) {
         main.disabled = !ticked.size;
       };
       const openWhole = async (el, i) => {
-        const given = find(`[data-part="given-${i}"]`);
+        const box = find(`[data-part="given-${i}"]`);
         el.disabled = true;
         try {
           const text = (await peek({ call: calls[i].call })).value?.input;
           if (typeof text !== 'string') throw unreadable();
-          showText(given, { text }, {
-            label: `All that call ${i + 1} was given`,
-            // Only now all of it was on the screen.
+          showText(box, { text }, {
+            label: given(i),
+            // Only now all of it is there, and in sight.
             end: () => {
               find(`[data-call="${i}"]`).disabled = false;
               find('[data-part="status"]').textContent = `You can allow call ${i + 1} now`;
             },
           });
-          given.querySelector('.ws-cm-text').focus({ preventScroll: true });
+          box.querySelector('.ws-cm-text').focus({ preventScroll: true });
         } catch (e) {
           el.disabled = false;
-          given.querySelector('[role=status]').innerHTML = failure(e);
+          box.querySelector('[role=status]').innerHTML = failure(e);
+          back(el);
+          stir(box);
         }
       };
       dialog.addEventListener('change', ({ target }) => {
@@ -237,9 +240,22 @@ export function createCodemieDialogs({ openModal, canAsk = () => true }) {
       });
       signal?.addEventListener('abort', close);
       if (start) {
+        const early = () => performance.now() - dialog.armedAt < COMMIT_GUARD_MS;
+        // As the main button, a box takes no click that was on its way when the dialog opened or
+        // something in it came or moved, and says so. The keyboard's have no `detail`: they go to
+        // what has the focus, wherever it moves.
+        dialog.addEventListener('click', ev => {
+          const label = ev.detail > 0 && ev.target.closest('.ws-check');
+          dialog.querySelector('.ws-cm-early')?.remove();
+          if (!label || label.querySelector('input').disabled || !early()) return;
+          ev.preventDefault();
+          label.insertAdjacentHTML('beforeend', '<span class="ws-cm-early" role="alert">Not taken: something here had just changed. Click again.</span>');
+          // It hangs below the box, which may be at the edge. It takes clicks as the box does: once
+          // it was scrolled into sight, the next click on the same spot lands on it.
+          dialog.querySelector('.ws-cm-early').scrollIntoView({ block: 'nearest' });
+        }, true);
         choose = start(dialog, choice => {
-          // As the main button: not by a click that was meant for the page.
-          if (performance.now() - dialog.armedAt < COMMIT_GUARD_MS) return;
+          if (early()) return;
           resolve(choice);
           close();
         });

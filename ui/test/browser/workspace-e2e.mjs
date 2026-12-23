@@ -1640,15 +1640,16 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       if (d.items) pl.storage[d.id] = clone(d.items);
       return { items: clone(pl.storage[d.id] || {}) };
     },
-    // `ctx.codemie`: any call finds two tools that wait for a yes, the second one cut short.
+    // `ctx.codemie`: any call finds two tools that wait for a yes, the second one cut short, or what
+    // a check put into `__codemieAsk` (`{kind, facts}`); a look at more of it gives `__codemieLook`.
     // `__codemieSent` records what the window asked and sent back.
     frame_codemie_start: () => null,
-    frame_codemie: () => ({ confirm: { token: 't-1', kind: 'tools', facts: {
+    frame_codemie: () => ({ confirm: window.__codemieAsk ? { token: 't-1', ...window.__codemieAsk } : { token: 't-1', kind: 'tools', facts: {
       plugin: 'Hello', chat: 'Release notes', assistant: 'Harbor guide', whole: true, unasked: null,
       calls: [['delete_branch', '{\n  "name": "harbor <b>old</b>"\n}', false], ['send_mail', codemieMail.slice(0, 2000), true]]
         .map(([tool, input, cut], call) => ({ call, tool, label: false, assistant: 'Harbor guide', input, cut, tooLong: false, missing: false, script: false })),
     } } }),
-    frame_codemie_peek: d => { window.__codemieSent.push(['peek', clone(d)]); return { value: { input: codemieMail } }; },
+    frame_codemie_peek: d => { window.__codemieSent.push(['peek', clone(d)]); return { value: window.__codemieLook || { input: codemieMail } }; },
     frame_codemie_answer: d => {
       window.__codemieSent.push(['answer', clone(d)]);
       return d.choice ? { value: { stream: 's-1' } } : fail('cancelled', 'Cancelled');

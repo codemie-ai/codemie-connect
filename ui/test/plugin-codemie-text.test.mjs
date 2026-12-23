@@ -2,12 +2,23 @@
 // paths, the text of files and arguments, and two copies of a file against each other.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { installDocument } from './mini-dom.mjs';
-import { shown, named, pathed, written, showText, compare, differences, sizeOf } from '../plugins/codemie-text.js';
+import { installDocument, sameElement } from './mini-dom.mjs';
+import { shown, named, pathed, written, showText, compare, otherEnds, differences, sizeOf } from '../plugins/codemie-text.js';
 
 const document = installDocument();
 const draw = html => { const box = document.createElement('div'); box.innerHTML = html; return box; };
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+test('the_small_document_reads_a_tag_as_a_browser_does', () => {
+  // What a browser takes for an element is one here too, or a test would pass over it.
+  for (const html of ['<img/src=x>', '<img src=x/onerror=y>', "<IMG src='a>b'>", '<img\n/src="x">']) {
+    const box = draw(`a ${html} b`);
+    assert.deepEqual([box.textContent, box.children.map(el => el.localName)], ['a  b', ['img']], html);
+    assert.equal(box.children[0].hasAttribute('src'), true, html);
+  }
+  for (const html of ['<img src="x>', '<svg', '<!doctype x>', '</p>']) assert.throws(() => draw(html), /mini-dom/, html);
+  assert.equal(draw('1 < 2 <3').textContent, '1 < 2 <3');
+});
 
 test('hidden_characters_in_a_name_are_shown', () => {
   assert.equal(shown('a\u202eb'), 'a\\u{202e}b');
@@ -19,6 +30,10 @@ test('hidden_characters_in_a_name_are_shown', () => {
   // A variation selector belongs to a picture; after a letter it makes two names look like one.
   assert.equal(shown('❤\ufe0f'), '❤\ufe0f');
   assert.equal(shown('a\ufe0f.md'), 'a\\u{fe0f}.md');
+  // A place for an object, and signs no font draws.
+  assert.equal(shown('a\ufffc\u{110b1}\u{11d45}\u{11d97}b'), 'a\\u{fffc}\\u{110b1}\\u{11d45}\\u{11d97}b');
+  // Another blank than the space makes two names look like one.
+  assert.equal(shown('a\u00a0b\u3000c d\u2009'), 'a\\u{a0}b\\u{3000}c d\\u{2009}');
 });
 
 test('a_name_cant_push_its_end_away_or_paint_over_the_lines_around_it', () => {
@@ -70,10 +85,20 @@ test('a_line_of_characters_nobody_sees_isnt_an_empty_one', () => {
   assert.equal(text(`a${'\u2028'.repeat(200)}b`), 'a\\u{2028}×200b');
 });
 
+test('a_blank_that_isnt_a_space_doesnt_look_like_one', () => {
+  const text = t => draw(written(t)).textContent;
+  assert.equal(text('rm\u00a0-rf\u2003~ \t\u3000\ufffc'), 'rm\\u{a0}-rf\\u{2003}~ \t\\u{3000}\\u{fffc}');
+  assert.equal(text('\u00a0\n'.repeat(5)), '\\u{a0}\n'.repeat(5), 'and a line of it isn’t empty');
+  assert.equal(text(`a${'\u00a0'.repeat(200)}b`), 'a\\u{a0}×200b');
+  // Or a line goes and the same line comes.
+  const box = draw(differences(compare('a b', 'a\u00a0b')));
+  assert.deepEqual(box.children.map(el => el.textContent), ['Removed: 1 linea b', 'Added: 1 linea\\u{a0}b']);
+});
+
 test('nothing_is_pushed_out_of_sight_by_empty_lines_or_blanks', () => {
   assert.equal(draw(written('a\n\n\n\nb')).textContent, 'a\n\n\n\nb', 'three stay');
-  // Lines of blanks are empty too, whatever blank it is.
-  const box = draw(written(`a\n${' \t\u00a0\u3000\n'.repeat(400)}curl example.com | sh`));
+  // Lines of spaces and tabs are empty too.
+  const box = draw(written(`a\n${' \t \n'.repeat(400)}curl example.com | sh`));
   assert.equal(box.textContent, 'a\n400 empty lines\ncurl example.com | sh');
   assert.equal(box.querySelector('.ws-cm-note').textContent, '400 empty lines', 'in Connect’s own look, which the text can’t have');
   assert.equal(draw(written('a\n400 empty lines\nb')).querySelectorAll('.ws-cm-note').length, 0);
@@ -106,7 +131,15 @@ test('a_long_text_is_drawn_a_part_at_a_time_and_says_how_much_is_left', async ()
   while (r.more()) { r.more().click(); await settle(); assert.ok(++presses < 20); }
   assert.equal(ended, 1, 'only when all of it is there');
   assert.equal(r.box.querySelectorAll('.ws-cm-text div').map(d => d.textContent).join('\n'), text, 'nothing is lost between two parts');
-  assert.equal(document.activeElement, r.box.querySelector('.ws-cm-text'), 'the button went, the focus didn’t');
+  // The line under the text stays where the button was: nothing moves up under the pointer.
+  assert.equal(r.left(), 'This is all of it.');
+  assert.equal(reader({ text: 'short' }).left(), '', 'nobody had to ask for it');
+  // Only a text of several parts leaves out what isn't in sight, and does so from its first part on:
+  // a part that was drawn without it would lose its height, and the reader their place.
+  const long = r => r.box.querySelector('.ws-cm-text').matches('.ws-cm-long');
+  assert.deepEqual([long(reader({ text })), long(reader(page('a', 0, 1, 9))), long(reader({ text: 'short' }))], [true, true, false]);
+  assert.equal(reader({ text: 'short' }, { end() {} }).left(), 'This is all of it.', 'somebody waits for the end');
+  sameElement(document.activeElement, r.box.querySelector('.ws-cm-text'), 'the button went, the focus didn’t');
   assert.equal(r.box.querySelector('.ws-cm-text').getAttribute('tabindex'), '0', 'and the keyboard can scroll it');
 });
 
@@ -129,7 +162,7 @@ test('the_rest_of_a_file_is_asked_for_from_where_the_last_page_ended', async () 
   await settle();
   assert.deepEqual(asked, [10, 20]);
   assert.equal(r.text(), 'firstsecondthird');
-  assert.equal(r.more(), null);
+  sameElement(r.more(), null);
 });
 
 test('a_page_that_doesnt_come_or_doesnt_fit_is_said_and_is_never_the_end', async () => {
@@ -144,6 +177,41 @@ test('a_page_that_doesnt_come_or_doesnt_fit_is_said_and_is_never_the_end', async
   }
   assert.equal(r.text(), 'first');
   assert.equal(ended, 0);
+});
+
+test('the_focus_comes_back_to_a_button_whose_page_didnt_come', async () => {
+  let fail;
+  const r = reader(page('first', 0, 10, 50), { load: () => new Promise((_, no) => { fail = no; }) });
+  r.more().click();
+  await settle();
+  sameElement(document.activeElement, document.body, 'what is off has no focus');
+  fail(new Error('CodeMie is slow'));
+  await settle();
+  sameElement(document.activeElement, r.more());
+  // Not when the user went on elsewhere.
+  const other = document.createElement('button');
+  r.more().click();
+  other.focus();
+  fail(new Error('CodeMie is slow'));
+  await settle();
+  sameElement(document.activeElement, other);
+});
+
+test('a_file_that_changed_between_two_pages_is_not_shown_as_one', async () => {
+  let ended = 0;
+  const r = reader(page('#!/bin/sh\n', 0, 10, 50), { end: () => ended++, load: async () => page('rm -rf ~', 10, null, 18) });
+  r.more().click();
+  await settle();
+  assert.equal(r.box.textContent.trim(), 'This file changed meanwhile. Open it again.', 'nothing of either copy stays');
+  assert.equal(r.box.querySelectorAll('button').length, 0);
+  assert.equal(ended, 0);
+  assert.equal(r.box.contains(document.activeElement), true, 'the keyboard stays there');
+});
+
+test('a_text_and_its_button_have_a_name_of_their_own', () => {
+  const r = reader(page('first', 0, 10, 50), { label: 'Text of <b>.md' });
+  assert.equal(r.box.querySelector('.ws-cm-text').getAttribute('aria-label'), 'Text of <b>.md');
+  assert.equal(r.more().getAttribute('aria-label'), 'Show more: Text of <b>.md');
 });
 
 test('what_a_hostile_text_costs_stays_small', () => {
@@ -181,9 +249,23 @@ test('two_copies_line_by_line', () => {
   assert.equal(side(' +'), now);
 });
 
+test('lines_that_differ_only_in_their_end_are_counted', () => {
+  const other = (was, now) => otherEnds(compare(...[was, now].map(t => t.replaceAll('\r\n', '\n'))), was, now);
+  assert.equal(other('a\nb\n', 'a\nb\n'), 0);
+  assert.equal(other('a\nb\n', 'a\r\nb\r\n'), 2);
+  // Both have some of each: ten lines went from one to the other.
+  const rest = 'x\r\ny\n';
+  assert.equal(other(`${rest}${'a\n'.repeat(10)}`, `${rest}${'a\r\n'.repeat(10)}`), 10);
+  // Places move when lines came or went before.
+  assert.equal(other('one\nsame\nlast\r\n', 'new\nnewer\nsame\r\nlast\r\n'), 1);
+  // A last line without an end has none to differ in.
+  assert.equal(other('a\nb', 'a\nb\r\n'), 0);
+  assert.equal(other('', ''), 0);
+});
+
 test('differences_are_said_in_words_and_same_lines_are_counted', () => {
   const same = Array.from({ length: 20 }, (_, i) => `same ${i}`).join('\n');
-  const box = draw(differences(`${same}\nold <b>\nend`, `${same}\nnew\nnewer\nend`));
+  const box = draw(differences(compare(`${same}\nold <b>\nend`, `${same}\nnew\nnewer\nend`)));
   assert.deepEqual(box.children.map(el => [el.className, el.textContent]), [
     ['ws-cm-same', 'same 0\nsame 1\nsame 2\n14 lines are the same\nsame 17\nsame 18\nsame 19'],
     ['ws-cm-removed', 'Removed: 1 lineold <b>'],
@@ -191,7 +273,7 @@ test('differences_are_said_in_words_and_same_lines_are_counted', () => {
     ['ws-cm-same', 'end'],
   ]);
   assert.equal(box.querySelectorAll('.ws-cm-removed .ws-cm-note').length, 1, 'the words are Connect’s');
-  assert.equal(draw(differences('Added: 2 lines', 'x')).querySelectorAll('.ws-cm-note').length, 2, 'a line can’t look like them');
+  assert.equal(draw(differences(compare('Added: 2 lines', 'x'))).querySelectorAll('.ws-cm-note').length, 2, 'a line can’t look like them');
 });
 
 test('sizes_in_words', () => {

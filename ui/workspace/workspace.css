@@ -4378,12 +4378,14 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
    Connect says does. Long names wrap: they can't push a button or a line out of sight. */
 .ws-cm-said{padding:1px 5px;border-radius:4px;background:var(--ws-raised);box-shadow:inset 0 0 0 1px var(--ws-border);-webkit-box-decoration-break:clone;box-decoration-break:clone;color:var(--ws-text);font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere}
 .ws-cm-note{font:600 11px/18px var(--font-ui);color:var(--ws-blue)}
-.ws-cm-text{max-height:min(320px,45vh);overflow:auto;padding:10px 12px;box-sizing:border-box;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-raised);color:var(--ws-text);font-family:var(--font-mono);font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+.ws-cm-text{max-height:min(320px,45vh);overflow:auto;scroll-margin-top:36px;padding:10px 12px;box-sizing:border-box;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-raised);color:var(--ws-text);font-family:var(--font-mono);font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
 .ws-cm-whole{max-height:none}
-/* The parts of a long text: one that isn't in sight costs nothing when the next is drawn. */
-.ws-cm-part{content-visibility:auto;contain-intrinsic-block-size:auto 9000px}
+/* The parts of a long text: one that isn't in sight costs nothing when the next is drawn. A text of
+   one part is as high as it is, also before it comes into sight. */
+.ws-cm-long>.ws-cm-part{content-visibility:auto;contain-intrinsic-block-size:auto 9000px}
 .ws-cm-text:focus-visible,.ws-cm-paths:focus-visible,.ws-cm-file:focus-visible{outline:2px solid var(--ws-focus);outline-offset:-2px}
-.ws-cm-more{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:8px 0 0;font-size:12px;line-height:18px;color:var(--ws-muted)}
+/* As high without its button as with it: nothing below moves when the button goes. */
+.ws-cm-more{min-height:24px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:8px 0 0;font-size:12px;line-height:18px;color:var(--ws-muted)}
 .ws-cm-head{margin:0 0 6px;font-size:13px;line-height:18px;font-weight:600;color:var(--ws-text)}
 .ws-cm-small{margin:0;font-size:12px;line-height:18px;color:var(--ws-muted)}
 .ws-modal-body .ws-inline-note[hidden],.ws-cm-open[hidden]{display:none}
@@ -4392,7 +4394,11 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 .ws-cm-calls{display:grid;gap:12px;margin:0;padding:0;list-style:none}
 .ws-cm-call{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px;border:1px solid var(--ws-border);border-radius:8px}
 .ws-cm-call h3,.ws-cm-bar h3{min-width:0;margin:0;font-size:13px;line-height:20px;font-weight:600}
+/* Only as wide as its words: a click beside them ticks nothing. */
+:is(.ws-cm-call,.ws-cm-all)>.ws-check{justify-self:start}
 :is(.ws-cm-call,.ws-cm-all)>.ws-check:has(input:disabled){color:var(--ws-faint)}
+/* Over what is below, so it moves nothing. */
+.ws-cm-early{position:absolute;z-index:1;top:calc(100% + 4px);left:0;width:max-content;max-width:260px;padding:6px 10px;border:1px solid var(--ws-amber);border-radius:6px;background:var(--ws-card);box-shadow:var(--ws-shadow);color:var(--ws-amber);font-size:12px;line-height:16px}
 .ws-cm-all{display:grid;gap:4px;padding-top:12px;border-top:1px solid var(--ws-border)}
 .ws-cm-all>.ws-cm-small{padding-left:26px}
 .ws-cm-facts{display:grid;gap:4px;margin:0;font-size:13px;line-height:20px}

@@ -3,7 +3,7 @@
 // named and can be opened before the yes; the folders are the ones Rust says a yes would write.
 // Everything else about these dialogs: codemie-dialogs.js. No DOM access at import.
 import { badge, button, checkbox, radio } from '../workspace/ui.js';
-import { shown, named, pathed, count, sizeOf, showText, differences, isPage, unreadable, failure, line, warning, head, PART } from './codemie-text.js';
+import { shown, plain, named, pathed, count, sizeOf, showText, compare, otherEnds, differences, isPage, unreadable, failure, line, warning, head, back, PART } from './codemie-text.js';
 
 /** How long nobody types before a name is checked. */
 const PAUSE_MS = 300;
@@ -19,14 +19,14 @@ const about = f => `<dl class="ws-cm-facts">${fact(f.kind === 'skill' ? 'Skill' 
     ${fact('Author', f.by === null ? 'CodeMie doesn’t say who' : named(f.by))}${fact('From', named(f.server))}</dl>
   ${f.about ? `<div>${head('How its author describes it')}<div data-part="about"></div></div>` : ''}
   ${f.kind === 'skill' ? '' : `${warning('Its author can change the assistant later, and nobody asks you then. A coding agent will send it messages, with whatever the agent finds fit to send.')}
-    ${line(ASKS[f.asks])}
+    ${(f.asks ? line : warning)(ASKS[f.asks])}
     ${line('Connect writes one file, which tells the agent how to ask the assistant. That needs the CodeMie CLI 0.15.6 or later, signed in with <code>codemie setup</code>.')}`}`;
 const ASKS = {
   false: 'Asked this way, its tools run without asking you.',
   true: 'Asked this way, tools that need your yes aren’t available; the others run without asking you.',
   null: 'Connect can’t tell whether its tools ask before they run.',
 };
-const startAbout = (dialog, f) => { if (f.about) showText(dialog.querySelector('[data-part="about"]'), { text: f.about }, { label: 'Description' }); };
+const startAbout = (dialog, f) => { if (f.about) showText(dialog.querySelector('[data-part="about"]'), { text: f.about }, { label: 'description' }); };
 
 /** What came along, and what the skill reaches for. */
 const around = f => `${listed('Left out, because these are hidden files or left behind by a system:', f.left.map(l => pathed(l.path)), f.leftMore)}
@@ -39,8 +39,8 @@ const fileList = (files, word = () => '') => `<div>${head(count(files.length, 'f
   <ul class="ws-cm-files">${files.map((f, i) => `<li><button type="button" class="ws-cm-file" data-file="${i}" aria-expanded="false">${f.script ? badge('Can run', 'warning') : ''}<span>${word(f)}${pathed(f.path)}</span><small>${f.size === null ? '' : sizeOf(f.size)}</small></button></li>`).join('')}</ul>
   <section class="ws-cm-open" data-part="file" aria-label="Open file" hidden></section></div>`;
 
-/** Opens the file whose row is pressed, one at a time: `draw(box, value, load)` gets Rust's answer
- *  about it, and `load(from)` asks for a later page. */
+/** Opens the file whose row is pressed, one at a time: `draw(box, value, load, label)` gets Rust's
+ *  answer about it, `load(from)` asks for a later page, and `label` says what text it is. */
 function openFiles(dialog, files, peek, draw) {
   const panel = dialog.querySelector('[data-part="file"]');
   let opened = 0;
@@ -48,11 +48,13 @@ function openFiles(dialog, files, peek, draw) {
     opened++;
     panel.hidden = true;
     panel.innerHTML = '';
+    dialog.arm();
     for (const row of dialog.querySelectorAll('[aria-expanded=true]')) row.setAttribute('aria-expanded', 'false');
   };
-  dialog.addEventListener('click', async ({ target }) => {
+  dialog.addEventListener('click', async ({ target, detail }) => {
     const row = target.closest('[data-file]');
-    if (!row) return;
+    // The second click of a double one would close what the first one opened.
+    if (!row || detail > 1) return;
     const again = row.getAttribute('aria-expanded') === 'true';
     shut();
     if (again) return;
@@ -67,25 +69,33 @@ function openFiles(dialog, files, peek, draw) {
       const { value } = await peek({ file: path });
       // Another file was opened meanwhile, or this one closed.
       if (mine !== opened) return;
-      draw(box, value, async from => (await peek({ file: path, from })).value);
+      draw(box, value, async from => (await peek({ file: path, from })).value, `text of ${plain(path)}`);
     } catch (e) {
       if (mine !== opened) return;
       box.innerHTML = warning(failure(e));
     }
     panel.scrollIntoView({ block: 'nearest' });
+    dialog.arm();
     (box.querySelector('.ws-cm-text') ?? bar.querySelector('button')).focus({ preventScroll: true });
   });
 }
 
+/** Brings the (first) text that was just drawn in `box` into sight, and the keyboard to it. */
+function lookAt(box) {
+  const text = box.querySelector('.ws-cm-text');
+  text?.scrollIntoView({ block: 'nearest' });
+  if (text) back(text);
+}
+
 /** A copy of a file, from its first page on. */
-function showPage(box, page, load) {
+function showPage(box, page, load, label) {
   if (!isPage(page, 0)) throw unreadable();
   if (!page.size && !page.text) { box.innerHTML = line('This file is empty.'); return; }
   box.innerHTML = `${warning('This file has bytes that aren’t text. A program may read it in another way.')}<div></div>`;
   const [odd, text] = box.children;
   odd.hidden = !page.odd;
   const draw = () => showText(text, page, {
-    label: 'Text of the file',
+    label,
     load: async from => {
       const next = await load(from);
       if (next?.odd || next?.binary) odd.hidden = false;
@@ -93,34 +103,36 @@ function showPage(box, page, load) {
     },
   });
   if (!page.binary) return draw();
-  text.innerHTML = `${line(`This is probably no text, but a picture or a program: ${sizeOf(page.size)}.`)}${button('Show it as text', { size: 'sm', attrs: { 'data-as-text': true } })}`;
-  text.querySelector('[data-as-text]').onclick = () => { draw(); text.querySelector('.ws-cm-text').focus(); };
+  text.innerHTML = `${line(`This is probably no text, but a picture or a program: ${sizeOf(page.size)}.`)}${button('Show it as text', { size: 'sm', attrs: { 'data-as-text': true, 'aria-label': `Show it as text: ${label}` } })}`;
+  text.querySelector('[data-as-text]').onclick = () => { draw(); lookAt(text); };
 }
 
 /** The new copy of a file and the one on this computer: line by line when both are short texts,
  *  else one after the other, each with its own “Show more”. */
-function showBoth(box, value, load) {
+function showBoth(box, value, load, label) {
   const { now, was } = value ?? {};
   for (const page of [now, was]) if (page !== null && !isPage(page, 0)) throw unreadable();
   const oneByOne = () => {
     const sides = [['The new copy', 'now', now, 'The new copy doesn’t have this file.'], ['As it is on this computer', 'was', was, 'It isn’t on this computer.']];
     box.innerHTML = sides.map(([title, , page, none]) => `<div>${page ? head(title) : line(none)}<div></div></div>`).join('');
-    sides.forEach(([, side, page], i) => { if (page) showPage(box.children[i].children[1], page, async from => (await load(from))?.[side]); });
+    sides.forEach(([, side, page], i) => { if (page) showPage(box.children[i].children[1], page, async from => (await load(from))?.[side], `${label}, ${side === 'now' ? 'the new copy' : 'as it is on this computer'}`); });
   };
   if (!now && !was) { box.innerHTML = line('Neither the new copy nor this computer has this file.'); return; }
   const short = page => page && page.next === null && !page.odd && !page.binary && page.text.length <= PART;
   if (!short(now) || !short(was)) return oneByOne();
   const [a, b] = [was, now].map(page => page.text.replaceAll('\r\n', '\n'));
+  const runs = compare(a, b);
+  const other = otherEnds(runs, was.text, now.text);
+  const ends = other ? ` ${count(other, 'line')} ${other === 1 ? 'differs' : 'differ'} only in the line end, which isn’t shown.` : '';
   if (a === b) {
-    box.innerHTML = `${line(now.text === was.text ? 'Both are the same.' : 'Only the ends of the lines differ.')}<div></div>`;
-    showPage(box.children[1], now, load);
+    box.innerHTML = `${line(ends ? `Both have the same text.${ends}` : 'Both are the same.')}<div></div>`;
+    showPage(box.children[1], now, load, label);
     return;
   }
-  const ends = [was, now].map(page => page.text.includes('\r\n'));
-  box.innerHTML = `${line(`What is on this computer, and what the update makes of it.${ends[0] === ends[1] ? '' : ' The ends of the lines differ too.'}`)}
-    <div class="ws-cm-text" role="region" tabindex="0" aria-label="Differences">${differences(a, b)}</div>
+  box.innerHTML = `${line(`What is on this computer, and what the update makes of it.${ends}`)}
+    <div class="ws-cm-text" role="region" tabindex="0" aria-label="Differences">${differences(runs)}</div>
     <p class="ws-cm-more">${button('Show both texts', { size: 'sm', attrs: { 'data-both': true } })}</p>`;
-  box.querySelector('[data-both]').onclick = () => { oneByOne(); box.querySelector('.ws-cm-text')?.focus(); };
+  box.querySelector('[data-both]').onclick = () => { oneByOne(); lookAt(box); };
 }
 
 // ------------------------------------------------------------------ installing
@@ -148,7 +160,7 @@ function install(f, peek) {
           <p class="ws-field-error" role="alert" data-part="folder-bad"></p></div></fieldset>
       <div class="ws-field"><label class="ws-field-label" for="ws-cm-name">Name of the skill here</label>
         <input class="ws-input" id="ws-cm-name" name="name" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ws-cm-name-hint ws-cm-name-bad" value="${shown(f.name)}">
-        <span class="ws-field-hint" id="ws-cm-name-hint">Its folder gets this name, and the line <code>name:</code> in SKILL.md.</span>
+        <span class="ws-field-hint" id="ws-cm-name-hint">Your agent knows the skill by this name, and its folder gets it too.</span>
         <p class="ws-field-error" role="alert" id="ws-cm-name-bad" data-part="name-bad"></p></div>
       <div data-part="folders" role="status"></div>
       <p class="ws-field-error" role="alert" data-part="failed"></p>`,
@@ -171,6 +183,8 @@ function install(f, peek) {
         clearTimeout(timer);
         ready = null;
         main.disabled = true;
+        // Their place stays until the next ones come, or the form would jump with each letter.
+        part('folders').style.minHeight = `${part('folders').offsetHeight}px`;
         part('folders').innerHTML = '';
         for (const el of ['name-bad', 'failed']) say(part(el), '');
         name.removeAttribute('aria-invalid');
@@ -189,6 +203,7 @@ function install(f, peek) {
             if (mine !== asked) return;
             if (!Array.isArray(folders) || !folders.length || !folders.every(p => typeof p === 'string') || (takes !== null && typeof takes !== 'string')) throw unreadable();
             part('folders').innerHTML = `${listed('It is written to:', folders.map(pathed))}${takes ? warning(`This name takes the place of ${named(takes)}.`) : ''}`;
+            part('folders').style.minHeight = '';
             // They stand under the fields, so they may come up below the edge. A click that was on
             // its way before they came is no yes to them.
             part('folders').scrollIntoView({ block: 'nearest' });
@@ -202,6 +217,7 @@ function install(f, peek) {
             if (bad) name.setAttribute('aria-invalid', 'true');
             part(bad ? 'name-bad' : 'failed').innerHTML = failure(e);
             say(part('off'), bad ? 'Another name is needed.' : 'Connect can’t check the folders.');
+            dialog.arm();
           }
         };
         if (pause) timer = setTimeout(run, pause);
@@ -245,8 +261,8 @@ const CHANGES = { added: 'New', changed: 'Changed', removed: 'Removed', same: 'S
 const ORDER = Object.keys(CHANGES);
 
 function update(f, peek) {
-  // Scripts the author touched come first, then the other files they touched.
-  const rank = file => (file.change === 'same' ? 9 : ORDER.indexOf(file.change) + (file.script ? 0 : 4));
+  // What the agent obeys comes first, then scripts it may start, then what else the author touched.
+  const rank = ({ path, change, script }) => (change === 'same' ? 9 : path === 'SKILL.md' ? 0 : ORDER.indexOf(change) + (script && change !== 'removed' ? 1 : 3) + (script ? 0 : 0.5));
   const files = [...f.files].sort((a, b) => rank(a) - rank(b));
   const removed = files.filter(file => file.change === 'removed').map(file => file.path);
   const scripts = files.filter(file => file.script && ['added', 'changed'].includes(file.change)).length;
@@ -256,6 +272,7 @@ function update(f, peek) {
     size: 'lg',
     submit: 'Update',
     body: `${line(`${named(f.plugin)} asks to update the skill ${named(f.name)} on this computer. A coding agent follows what a skill says, with every right you give the agent.`)}
+      ${files.some(file => file.path === 'SKILL.md' && file.change !== 'same') ? warning('This update changes what the skill tells your agent (SKILL.md): read it before you update.') : ''}
       ${scripts ? warning(`The author added or changed ${count(scripts, 'file')} that can run. An agent may start ${scripts === 1 ? 'it' : 'them'} on this computer: look inside before you update.`) : ''}
       ${about(f)}
       ${listed('It is written to:', f.folders.map(pathed))}

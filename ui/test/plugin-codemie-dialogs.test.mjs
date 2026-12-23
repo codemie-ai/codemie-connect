@@ -3,12 +3,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { show, settle, failed, document } from './codemie-dialog-harness.mjs';
+import { sameElement } from './mini-dom.mjs';
 import { FACTS } from './codemie-dialog-facts.mjs';
 import { createCodemieBridge } from '../plugins/codemie.js';
 import { createCodemieDialogs } from '../plugins/codemie-dialogs.js';
 import { openModal } from '../workspace/ui.js';
 
-const HOSTILE = '<img src=x onerror="window.pwned=1">\u202e';
+const HOSTILE = '<img src=x onerror="window.pwned=1"><img/src=x>\u202e';
 const facts = (kind, more = {}) => ({ ...structuredClone(FACTS[kind]), ...more });
 const calls = (...changes) => facts('tools').calls.map((c, i) => ({ ...c, ...changes[i] }));
 
@@ -20,14 +21,14 @@ test('every_dialog_starts_on_cancel_takes_no_yes_at_once_and_closes_with_escape'
     before.focus();
     const d = show(kind, facts(kind), { peek: () => new Promise(() => {}), early: true });
     assert.equal(d.dialog.querySelectorAll('.ws-modal-footer [data-modal-close]').length, 1, kind);
-    assert.equal(document.activeElement, d.dialog.querySelector('.ws-modal-footer [data-modal-close]'), kind);
+    sameElement(document.activeElement, d.dialog.querySelector('.ws-modal-footer [data-modal-close]'), kind);
     // A click meant for the page, or Enter held down.
     if (d.main) { d.main.disabled = false; await d.submit(); }
     assert.equal(d.dialog.open, true, `${kind} took a yes at once`);
     d.dialog.fire('cancel');
     await settle();
     assert.equal(await d.choice, null, kind);
-    assert.equal(document.activeElement, before, `${kind}: the focus comes back`);
+    sameElement(document.activeElement, before, `${kind}: the focus comes back`);
     assert.equal(document.querySelectorAll('dialog').length, 0);
   }
 });
@@ -68,16 +69,16 @@ test('nothing_somebody_else_wrote_is_html_hidden_or_in_the_look_of_connects_word
 });
 
 test('a_fact_of_another_type_is_no_dialog_with_a_hole_in_it', async () => {
-  const older = ['sign_in', 'sign_in_wait', 'identity', 'sign_out'];
-  for (const kind of Object.keys(FACTS).filter(k => !older.includes(k))) {
+  for (const kind of Object.keys(FACTS)) {
     for (const key of Object.keys(FACTS[kind])) {
       for (const wrong of [undefined, { a: 1 }, 'neither', [7]]) {
         // A text may say anything.
         if (wrong === 'neither' && typeof FACTS[kind][key] === 'string' && !OWN[key]) continue;
-        if (wrong === 'neither' && ['chat', 'by', 'about', 'name'].includes(key)) continue;
+        if (wrong === 'neither' && ['chat', 'by', 'about', 'name', 'address', 'email'].includes(key)) continue;
         // A line that can't be read is said in the list itself.
         if (Array.isArray(wrong) && ['tools', 'unasked'].includes(key)) continue;
         const d = show(kind, facts(kind, { [key]: wrong }));
+        d.dialog?.close();
         await assert.rejects(d.choice, { code: 'server', message: /can’t show/ }, `${kind}.${key} = ${JSON.stringify(wrong)}`);
         assert.equal(document.querySelectorAll('dialog').length, 0);
       }
@@ -145,7 +146,7 @@ test('no_call_is_ticked_at_first_and_only_ticked_ones_go_back', async () => {
 
 test('refusing_all_is_a_button_of_its_own_and_closing_refuses_nothing', async () => {
   const d = show('tools', facts('tools'), { early: true });
-  await d.tick('Allow call 1');
+  d.box('Allow call 1').click(0);
   await d.press('Refuse all');
   assert.equal(d.dialog.open, true, 'not by a click that was meant for the page');
   d.dialog.armedAt = -Infinity;
@@ -153,7 +154,7 @@ test('refusing_all_is_a_button_of_its_own_and_closing_refuses_nothing', async ()
   assert.deepEqual(await d.choice, { allow: [] }, 'whatever is ticked');
   const closed = show('tools', facts('tools'));
   await closed.tick('Allow call 1');
-  assert.match(closed.text(), /the calls go on waiting/);
+  assert.match(closed.text(), /If you choose Not now, the calls go on waiting/, 'the button has that name');
   closed.dialog.querySelector('.ws-modal-footer [data-modal-close]').click();
   await settle();
   assert.equal(await closed.choice, null);
@@ -174,10 +175,57 @@ test('a_cut_call_cant_be_ticked_before_all_of_it_was_drawn', async () => {
   assert.equal(box.checked, false, 'opening is no yes');
   assert.equal(d.all('.ws-cm-call')[0].querySelector('.ws-cm-text').textContent, whole);
   assert.doesNotMatch(d.all('.ws-cm-call')[0].textContent, /This isn’t all of it/);
+  assert.match(d.all('.ws-cm-call')[0].textContent, /This is all of it/);
   assert.match(d.dialog.querySelector('[role=status][data-part=status]').textContent, /You can allow call 1 now/);
   await d.tick('Allow call 1');
   await d.submit();
   assert.deepEqual(await d.choice, { allow: [0] });
+});
+
+test('a_click_too_many_ticks_nothing_and_says_so', async () => {
+  const cut = { calls: calls({ cut: true }) };
+  const d = show('tools', facts('tools', cut), { peek: async () => ({ input: 'all of it' }) });
+  await d.press('Show all of it');
+  // The box was switched on this moment, and may have come under the pointer; so may another one.
+  for (const words of ['Allow call 1', 'Allow call 2']) {
+    const box = d.box(words);
+    assert.equal(box.disabled, false);
+    box.click();
+    assert.equal(box.checked, false, words);
+    assert.match(box.closest('label').textContent, /Not taken/, 'it can be seen');
+    assert.equal(d.all('.ws-cm-early')[0].fire('click', { detail: 1 }).defaultPrevented, true, 'a click on these words is one on the box');
+    assert.equal(d.all('[role=alert].ws-cm-early').length, 1, 'once');
+  }
+  assert.equal(d.main.disabled, true);
+  assert.equal(d.main.textContent, 'Allow 0 of 3');
+  // The keyboard goes to what has the focus, which no text can move.
+  d.box('Allow call 3').click(0);
+  assert.equal(d.box('Allow call 3').checked, true);
+  assert.equal(d.all('.ws-cm-early').length, 0, 'said until the next click');
+  await d.tick('Allow call 1');
+  await d.submit();
+  assert.deepEqual(await d.choice, { allow: [0, 2] });
+  // A text whose end comes with the third press, and a dialog that has just opened.
+  const long = show('tools', facts('tools', cut), { peek: async () => ({ input: 'word '.repeat(12_000) }) });
+  await long.press('Show all of it');
+  long.dialog.armedAt = -Infinity;
+  await long.press('Show more');
+  long.box('Allow call 1').click();
+  assert.equal(long.box('Allow call 1').checked, false);
+  long.close();
+  const early = show('tools', facts('tools'), { early: true });
+  await early.tick('Allow call 1');
+  assert.equal(early.box('Allow call 1').checked, false, 'a click meant for the page');
+  early.close();
+});
+
+test('each_button_says_which_call_it_opens', async () => {
+  const d = show('tools', facts('tools', { calls: calls({ cut: true }, { cut: true }) }), { peek: async () => ({ input: 'word '.repeat(12_000) }) });
+  assert.deepEqual(d.all('[data-open]').map(el => el.getAttribute('aria-label')), ['Show all of it: what call 1 was given', 'Show all of it: what call 2 was given']);
+  d.all('[data-open]')[1].click();
+  await settle();
+  assert.equal(d.button('Show more').getAttribute('aria-label'), 'Show more: what call 2 was given');
+  d.close();
 });
 
 test('a_cut_call_that_cant_be_opened_stays_off', async () => {
@@ -188,6 +236,7 @@ test('a_cut_call_that_cant_be_opened_stays_off', async () => {
     assert.match(d.text(), says);
     assert.equal(d.box('Allow call 1').disabled, true);
     assert.equal(d.button('Show all of it').disabled, false);
+    sameElement(document.activeElement, d.button('Show all of it'), 'the keyboard is where it was');
   }
   d.close();
 });
@@ -214,6 +263,7 @@ test('all_tools_of_a_chat_is_off_at_first_needs_every_call_and_says_it_covers_la
   const d = show('tools', facts('tools'));
   const whole = d.box('Let all tools run in this chat');
   assert.deepEqual([whole.checked, whole.disabled], [false, true]);
+  assert.match(d.text(), /Only for this assistant, and only for messages you send with this plugin/);
   assert.match(d.text(), /later messages too/);
   assert.match(d.text(), /Connect still asks before a script that can use other tools/);
   assert.match(d.text(), /Tick every call first/);
@@ -264,6 +314,7 @@ test('the_bridge_sends_exactly_the_call_that_was_opened_and_ticked', async () =>
   dialog.armedAt = -Infinity;
   dialog.querySelector('[data-open="1"]').click();
   await settle();
+  dialog.armedAt = -Infinity;
   dialog.querySelector('[data-call="1"]').click();
   dialog.querySelector('[type=submit]').click();
   assert.deepEqual(await reply, { stream: 's-1' });
@@ -293,8 +344,8 @@ test('each_reason_has_its_own_words_and_says_how_long_a_yes_holds', () => {
     unheld: [/CodeMie can’t make all tools of Harbor guide wait for you/, /in every chat .* until this list changes, you sign out or close Connect/],
     server: [/This CodeMie server ran a tool without asking before\. Connect can’t hold tools back there/, /in every chat .* until this list changes, you sign out or close Connect/],
     adds: [/You let all tools run in this chat\. This message brings more of them/, /the same additions in this chat, until you clear it, sign out or close Connect/],
-    before: [/goes on with the setting its message was sent with, not with the one you chose since/, /for this one answer/],
-    elsewhere: [/Connect didn’t send this message.*Connect can’t list what the message itself brought, or its model/s, /for this one answer/],
+    before: [/goes on with the setting its message was sent with, not with the one you chose since/, /for this one answer, until the chat is cleared/],
+    elsewhere: [/Connect didn’t send this message.*The list shows what the assistant has.*can’t list what the message itself brought \(skills, files, data sources\), or its model/s, /for this one answer, until the chat is cleared/],
   };
   const seen = new Set();
   for (const [why, [reason, until]] of Object.entries(says)) {

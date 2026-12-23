@@ -4,6 +4,8 @@
 // see plugin widgets and held messages on Today, and turn it off. Both themes; 1440, 1000 and
 // 1680 px. It proves the window's side and the shim in a real browser, not native isolation (the
 // native smoke `CODEMIE_PLUGIN_SMOKE=isolation` does that).
+import { FACTS } from '../codemie-dialog-facts.mjs';
+
 const dialog = '.ws-modal[open]';
 const submit = `${dialog} .ws-modal-footer button[type=submit]`;
 const FRAME = 'iframe[data-plugin-frame="hello"]';
@@ -128,6 +130,8 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       await page.click(`${dialog} [data-open="1"]`);
       await page.waitForFunction(() => document.querySelector('.ws-modal[open] [data-call="1"]')?.disabled === false);
       assert((await page.locator(`${dialog} .ws-cm-call`).nth(1).innerText()).includes('Bye"'), 'the end of the call isn’t there');
+      // For a moment after a text came the box takes no click.
+      await page.waitForTimeout(450);
       await mail.check({ force: true });
       assert((await page.locator(submit).innerText()) === 'Allow 1 of 2', 'the button says how many');
       await page.waitForTimeout(450);
@@ -296,6 +300,8 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
     });
 
     await check(`${theme}: plugin frames have no page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
+
+    await codemieChecks({ open, check, assert, shot, theme });
 
     // The plugin manager says a reload finished (native `plugins:reloaded`): the window reads the
     // installed list again, so a host half that didn't load shows without reopening Settings, and
@@ -475,6 +481,166 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
     });
     await context.close().catch(() => {});
   }
+}
+
+const lines = (n, word = 'The harbor release is out and here is line') => Array.from({ length: n }, (_, i) => `${word} ${i + 1}`).join('\n');
+const DELETE = ['delete_branch', '{\n  "repository": "harbor",\n  "name": "main",\n  "force": true,\n  "reason": "old",\n  "notify": false\n}'];
+
+/** Connect's dialogs for `ctx.codemie` with a real layout and a real mouse: what comes into sight,
+ *  what moves, and where a click lands. The tests with mini-dom.mjs have the rest. */
+async function codemieChecks({ open, check, assert, shot, theme }) {
+  let page = null;
+  let context = null;
+  /** Lets hello's page ask, and gives Rust's answers: the facts, and what a closer look gives. */
+  const ask = async (kind, facts, look) => {
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await page.evaluate(([kind, facts, look]) => { window.__codemieAsk = { kind, facts: { ...facts, plugin: 'Hello' } }; window.__codemieLook = look; }, [kind, facts, look]);
+    await page.frameLocator(FRAME).locator('[data-hello-review]').click();
+    await page.waitForSelector(dialog);
+  };
+  /** A question about a mail that is cut short, and `more` other calls. */
+  const askTools = (whole, cut, more) => ask('tools', {
+    ...FACTS.tools,
+    calls: [['send_mail', cut], ...Array.from({ length: more }, () => DELETE)].map(([tool, input], call) => ({ call, tool, label: false, assistant: 'Harbor guide', input, cut: call === 0, tooLong: false, missing: false, script: false })),
+  }, { input: whole });
+  const refuse = async () => {
+    await page.waitForTimeout(450);
+    await page.click(`${dialog} [data-refuse]`);
+    await page.waitForSelector(dialog, { state: 'detached' });
+  };
+  /** The middle of an element, for clicks that stay on one spot whatever comes under it. */
+  const spot = async selector => {
+    const el = page.locator(`${dialog} ${selector}`).first();
+    await el.scrollIntoViewIfNeeded();
+    const { x, y, width, height } = await el.boundingBox();
+    return [Math.round(x + width / 2), Math.round(y + height / 2)];
+  };
+  const nothingTicked = async what => {
+    const ticked = await page.locator(`${dialog} .ws-check input`).evaluateAll(all => all.filter(el => el.checked).map(el => el.closest('label').innerText));
+    assert(ticked.length === 0, `${what} ticked ${ticked.join(', ')}`);
+  };
+  /** How much of an element is in sight in the dialog, and how high it is. */
+  const inSight = selector => page.locator(`${dialog} ${selector}`).first().evaluate(el => {
+    const [r, b] = [el, el.closest('.ws-modal-body')].map(x => x.getBoundingClientRect());
+    return [Math.round(Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top)), Math.round(r.height)];
+  });
+
+  await check(`${theme}: plugins: a click too many in a tools dialog ticks nothing`, async () => {
+    ({ page, context } = await open({ theme, width: 1440, height: 900, hash: '#/settings/plugins' }));
+    await installHello(page);
+    await page.click('.ws-plugin-nav [data-action="plugin-page"][data-plugin-id="hello"]');
+    await page.frameLocator(FRAME).locator('h1:text("Hello page")').waitFor();
+
+    // A long text: two presses of “Show more” finish it, the third and fourth are too many.
+    const long = lines(1400);
+    await askTools(long, long.slice(0, 2000), 1);
+    await page.waitForTimeout(450);
+    await page.mouse.click(...await spot('[data-open="0"]'));
+    await page.waitForSelector(`${dialog} [data-more]`);
+    const box = page.locator(`${dialog} [data-call="0"]`);
+    // The box is the lower of the two: once it is in sight, both stay where they are.
+    const allow = await spot('[data-call="0"]');
+    const more = await spot('[data-more]');
+    for (let i = 0; i < 4; i++) await page.mouse.click(...more);
+    assert((await page.locator(`${dialog} .ws-cm-more`).innerText()) === 'This is all of it.' && !(await box.isDisabled()), 'the text isn’t at its end');
+    await nothingTicked('a click where “Show more” was');
+    // The box is on now, and where it was; a click right after the text came is still none.
+    assert(JSON.stringify(await spot('[data-call="0"]')) === JSON.stringify(allow), 'the box moved');
+    await page.evaluate(() => document.querySelector('.ws-modal[open]').arm());
+    await page.mouse.click(...allow);
+    await nothingTicked('a click right after the text came');
+    assert((await page.locator(`${dialog} .ws-cm-early`).innerText()).startsWith('Not taken'), 'nobody says why');
+    const [told, high] = await inSight('.ws-cm-early');
+    assert(high > 10 && told >= high - 1, `${told} of ${high} px of the reason are in sight`);
+    await shot(page, `plugins-${theme}-1000-tools-early`);
+    // Beside its words the box takes none at any time, and on them it does.
+    await page.waitForTimeout(450);
+    const at = await spot('[data-call="0"]');
+    await page.mouse.click(more[0], at[1]);
+    await nothingTicked('a click beside the words');
+    await page.mouse.click(...await spot('[data-call="0"]'));
+    assert(await box.isChecked(), 'a click of its own ticks it');
+    await refuse();
+
+    // A text that gets lower when all of it is there: the call below must not come under the pointer.
+    for (const [width, height] of [[1000, 700], [480, 600], [1440, 900]]) {
+      await askTools(lines(120), lines(30), 1);
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(450);
+      const at = await spot('[data-open="0"]');
+      await page.mouse.click(...at);
+      await page.waitForTimeout(157);
+      await page.mouse.click(...at);
+      await page.waitForFunction(() => document.querySelector('.ws-modal[open] [data-call="0"]')?.disabled === false);
+      await page.waitForTimeout(450);
+      await page.mouse.click(...at);
+      await nothingTicked(`${width}x${height}: a second click on “Show all of it”`);
+      await refuse();
+    }
+  });
+
+  await check(`${theme}: plugins: a text that was opened is in sight, and stays where it is read`, async () => {
+    assert(page, 'no page from the check before');
+    for (const more of [1, 2, 4]) {
+      await askTools(lines(120), lines(30), more);
+      await page.setViewportSize({ width: 480, height: 600 });
+      await page.waitForTimeout(450);
+      // Looked at in the moment in which the call can be allowed.
+      await page.evaluate(() => {
+        const box = document.querySelector('.ws-modal[open] [data-call="0"]');
+        new MutationObserver(() => {
+          const [r, b] = [box.closest('.ws-cm-call').querySelector('.ws-cm-text'), box.closest('.ws-modal-body')].map(el => el.getBoundingClientRect());
+          window.__seen ??= [Math.round(Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top)), Math.round(r.height)];
+        }).observe(box, { attributes: true, attributeFilter: ['disabled'] });
+        window.__seen = null;
+      });
+      await page.mouse.click(...await spot('[data-open="0"]'));
+      await page.waitForFunction(() => window.__seen);
+      const [seen, high] = await page.evaluate(() => window.__seen);
+      assert(high > 100 && seen >= high - 1, `${more + 1} calls: ${seen} of ${high} px of the text are in sight`);
+      if (more === 4) await shot(page, `plugins-${theme}-480-tools-opened`);
+      await refuse();
+    }
+
+    // At the end of a part “Show more” adds the next one below, and the lines somebody reads stay.
+    const long = lines(1400);
+    await askTools(long, long.slice(0, 2000), 1);
+    await page.waitForTimeout(450);
+    await page.mouse.click(...await spot('[data-open="0"]'));
+    await page.waitForSelector(`${dialog} [data-more]`);
+    const place = () => page.locator(`${dialog} .ws-cm-text`).first().evaluate(el => [el.scrollTop, el.children[0].getBoundingClientRect().height].map(Math.round));
+    await page.waitForTimeout(100);
+    await page.locator(`${dialog} .ws-cm-text`).first().evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await page.waitForTimeout(100);
+    const before = await place();
+    await page.mouse.click(...await spot('[data-more]'));
+    await page.waitForFunction(() => document.querySelectorAll('.ws-modal[open] .ws-cm-part').length === 2);
+    await page.waitForTimeout(100);
+    const after = await place();
+    assert(before[0] > 1000 && JSON.stringify(after) === JSON.stringify(before), `the reader’s place went from ${before} to ${after}`);
+    await refuse();
+
+    // A file of a skill, its differences, and both of its texts.
+    const file = text => ({ text, from: 0, next: null, size: text.length, odd: false, binary: false });
+    await ask('skill_update', FACTS.skill_update, { now: file(lines(60)), was: file(lines(50)) });
+    await page.setViewportSize({ width: 480, height: 600 });
+    await page.waitForTimeout(450);
+    assert((await page.locator(`${dialog} .ws-warning`).first().innerText()).includes('changes what the skill tells your agent'), 'nobody says that SKILL.md is another');
+    const row = await spot('[data-file]');
+    await page.mouse.click(...row);
+    await page.waitForSelector(`${dialog} [data-both]`);
+    let [seen, high] = await inSight('.ws-cm-open .ws-cm-text');
+    assert(high > 100 && seen >= high - 1, `a file: ${seen} of ${high} px are in sight`);
+    await page.mouse.click(...await spot('[data-both]'));
+    await page.waitForSelector(`${dialog} [data-both]`, { state: 'detached' });
+    [seen, high] = await inSight('.ws-cm-open .ws-cm-text');
+    assert(high > 100 && seen >= high - 1, `both texts: ${seen} of ${high} px of the first are in sight`);
+    await shot(page, `plugins-${theme}-480-skill-file`);
+    await page.waitForTimeout(450);
+    await page.click(submit);
+    await page.waitForSelector(dialog, { state: 'detached' });
+  });
+  await context?.close().catch(() => {});
 }
 
 /** Adds the folder marketplace and installs hello, agreeing to every line of its sheet. */
