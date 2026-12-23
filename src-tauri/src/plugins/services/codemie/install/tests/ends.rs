@@ -23,17 +23,58 @@ fn disk(w: &World) -> Disk {
     all
 }
 
+/// What is on the disk at one moment, and which of the names are one file.
+#[derive(Clone)]
+struct Moment {
+    disk: Disk,
+    numbers: BTreeMap<String, u64>,
+}
+
+impl std::ops::Deref for Moment {
+    type Target = Disk;
+
+    fn deref(&self) -> &Disk {
+        &self.disk
+    }
+}
+
+/// What the system calls a file, whatever names it has.
+#[cfg(unix)]
+fn number_of(file: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    file.symlink_metadata().ok().map(|m| m.ino())
+}
+
+#[cfg(not(unix))]
+fn number_of(_: &Path) -> Option<u64> {
+    None
+}
+
 /// The disk is as it was then.
-fn put_back(w: &World, disk: &Disk) {
+fn put_back(w: &World, then: &Moment) {
     let root = w.env.dir.path();
     for top in ["home", "harbor", "private/codemie"] {
         std::fs::remove_dir_all(root.join(top)).unwrap();
         std::fs::create_dir_all(root.join(top)).unwrap();
     }
-    for (path, holds) in disk {
-        std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
-        std::fs::write(root.join(path), holds).unwrap();
+    let mut made: HashMap<u64, PathBuf> = HashMap::new();
+    for (path, holds) in &then.disk {
+        let at = root.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let number = then.numbers.get(path);
+        if let Some(same) = number.and_then(|number| made.get(number)) {
+            std::fs::hard_link(same, at).unwrap();
+            continue;
+        }
+        std::fs::write(&at, holds).unwrap();
+        made.extend(number.map(|number| (*number, at)));
     }
+}
+
+#[cfg(unix)]
+fn has_twins(then: &Moment) -> bool {
+    let all: BTreeSet<&u64> = then.numbers.values().collect();
+    all.len() < then.numbers.len()
 }
 
 /// Without what is Connect's own.
@@ -59,12 +100,17 @@ fn no_steps(w: &World) {
 }
 
 /// Goes on after each step, and keeps what is on the disk then.
-fn watched(w: &World) -> Arc<Mutex<Vec<Disk>>> {
-    let all: Arc<Mutex<Vec<Disk>>> = Arc::default();
+fn watched(w: &World) -> Arc<Mutex<Vec<Moment>>> {
+    watched_but(w, usize::MAX)
+}
+
+/// The same, but the step with this number fails.
+fn watched_but(w: &World, fails: usize) -> Arc<Mutex<Vec<Moment>>> {
+    let all: Arc<Mutex<Vec<Moment>>> = Arc::default();
     let (kept, root) = (all.clone(), w.env.dir.path().to_path_buf());
     let project = w.project.clone();
-    steps(w, move |_| {
-        let mut disk = Disk::new();
+    steps(w, move |step| {
+        let (mut disk, mut numbers) = (Disk::new(), BTreeMap::new());
         let tops = [
             ("home", root.join("home")),
             ("harbor", project.clone()),
@@ -72,14 +118,13 @@ fn watched(w: &World) -> Arc<Mutex<Vec<Disk>>> {
         ];
         for (top, at) in tops {
             for file in tree(&at) {
-                disk.insert(
-                    format!("{top}/{file}"),
-                    std::fs::read(at.join(&file)).unwrap(),
-                );
+                let (path, at) = (format!("{top}/{file}"), at.join(&file));
+                numbers.extend(number_of(&at).map(|number| (path.clone(), number)));
+                disk.insert(path, std::fs::read(at).unwrap());
             }
         }
-        lock(&kept).push(disk);
-        true
+        lock(&kept).push(Moment { disk, numbers });
+        step != fails
     });
     all
 }
@@ -120,9 +165,16 @@ async fn connect_can_end_after_each_step_of_an_update() {
         assert!(!after.keys().any(|path| path.contains(".connect")));
         let seen = std::mem::take(&mut *lock(&seen));
         assert!(seen.len() >= 8, "{}", seen.len());
+        // Files of the user are in both copies under one number, or, on some disks, as two.
+        #[cfg(unix)]
+        assert_eq!(edited, seen.iter().any(has_twins));
+        let copies = seen.iter().cloned().map(|then| Moment {
+            numbers: BTreeMap::new(),
+            ..then
+        });
         let mut met = BTreeSet::new();
-        for (n, then) in seen.iter().enumerate() {
-            put_back(&w, then);
+        for (n, then) in seen.iter().cloned().chain(copies).enumerate() {
+            put_back(&w, &then);
             let state = w.state().await;
             let whole = match state.as_str() {
                 "update" => &before,
@@ -139,6 +191,76 @@ async fn connect_can_end_after_each_step_of_an_update() {
             }
         }
         assert_eq!(met.len(), 2, "both ends were met");
+    }
+}
+
+/// Also while it takes a change back that failed.
+#[tokio::test]
+async fn connect_can_end_while_a_change_is_taken_back() {
+    /// More steps than any change has.
+    const MANY: usize = 40;
+    let mut stages = BTreeSet::new();
+    let mut fails = 0;
+    loop {
+        let w = to_update("both", true).await;
+        let before = folders(&disk(&w));
+        let seen = watched_but(&w, fails);
+        let done = updates(&w).await;
+        no_steps(&w);
+        if done.is_ok() {
+            break;
+        }
+        let seen = std::mem::take(&mut *lock(&seen));
+        // Those until then are the ones of a change that goes well.
+        for (n, then) in seen.iter().enumerate().skip(fails + 1) {
+            let stage = &list_of(then)["items"][0]["next"]["stage"];
+            stages.extend(stage.as_str().map(str::to_string));
+            put_back(&w, then);
+            assert_eq!(w.state().await, "update", "{fails}: after step {n}");
+            assert_eq!(folders(&disk(&w)), before, "{fails}: after step {n}");
+        }
+        fails += 1;
+        assert!(fails < MANY);
+    }
+    assert_eq!(
+        stages.iter().collect::<Vec<_>>(),
+        ["back", "ready", "writing"]
+    );
+}
+
+/// Or in a removal: the skill stays on the list, and can be removed again.
+#[tokio::test]
+async fn connect_can_end_in_a_removal() {
+    let w = world().await;
+    w.tides();
+    w.puts("s-1", "tides", "both", "user").await.unwrap();
+    write(w.claude("tides").join("docs/own.md"), "my own");
+    let removes = async || {
+        let (token, _) = asked(w.asks("skills.remove", w.key().await).await, "skill_remove");
+        w.says(&token, json!(true)).await
+    };
+    let seen = watched(&w);
+    removes().await.unwrap();
+    no_steps(&w);
+    let after = folders(&disk(&w));
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        ["home/.claude/skills/tides/docs/own.md"]
+    );
+    let seen = std::mem::take(&mut *lock(&seen));
+    let [first, last] = &seen[..] else {
+        panic!("{}", seen.len());
+    };
+    // Between the two, some of the files are deleted.
+    let mut some = first.clone();
+    let is_gone = |path: &str| path.contains(".copilot/") || path.ends_with("tides/SKILL.md");
+    some.disk.retain(|path, _| !is_gone(path));
+    for then in [first, &some, last] {
+        put_back(&w, then);
+        assert_eq!(w.installed().await.len(), 1);
+        assert_eq!(removes().await.unwrap(), json!([]));
+        assert_eq!(folders(&disk(&w)), after);
+        assert!(w.installed().await.is_empty());
     }
 }
 
@@ -275,7 +397,8 @@ async fn a_copy_that_somebody_deleted_takes_nothing_along() {
     let seen = std::mem::take(&mut *lock(&seen));
     for (n, mut then) in seen.into_iter().enumerate() {
         let all = then.len();
-        then.retain(|path, _| !path.starts_with("home/.claude/skills/.connect-new-"));
+        let is_new = |path: &str| path.starts_with("home/.claude/skills/.connect-new-");
+        then.disk.retain(|path, _| !is_new(path));
         if then.len() == all {
             continue;
         }
@@ -313,7 +436,8 @@ async fn what_comes_to_an_empty_place_is_not_connects() {
         met += 1;
         for is_cleared in [false, true] {
             let mut then = then.clone();
-            then.retain(|path, _| !(is_cleared && path.contains(".claude/skills/.connect-new-")));
+            let is_new = |path: &str| path.contains(".claude/skills/.connect-new-");
+            then.disk.retain(|path, _| !(is_cleared && is_new(path)));
             put_back(&w, &then);
             let folder = w.claude("tides");
             write(folder.join("notes.md"), "something else");
