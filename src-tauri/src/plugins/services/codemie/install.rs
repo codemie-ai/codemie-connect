@@ -730,8 +730,11 @@ async fn compare(s: &Arc<Services>) {
                     ..unknown
                 })
             }
-            // There is another copy, and it can't be installed.
-            Err(f) if ["bad", "limit"].contains(&f.code) => lock(&verdicts).push(unknown),
+            // There is another copy, and it can't be installed. Too many questions, or one the
+            // server can't read, have the same codes.
+            Err(f) if !f.refused && ["bad", "limit"].contains(&f.code) => {
+                lock(&verdicts).push(unknown)
+            }
             Err(_) => {}
         }
     };

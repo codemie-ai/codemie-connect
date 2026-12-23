@@ -30,6 +30,8 @@ pub struct Fail {
     pub code: &'static str,
     /// For the user: Connect's own words.
     pub message: String,
+    /// The server refused the request itself: that says nothing of what is there.
+    pub refused: bool,
 }
 
 impl Fail {
@@ -37,6 +39,7 @@ impl Fail {
         Fail {
             code,
             message: message.into(),
+            refused: false,
         }
     }
 
@@ -264,7 +267,11 @@ async fn judged(response: Response) -> Result<Response, Fail> {
     let code = refusal(status.as_u16(), html, said.as_deref());
     log::info!("[codemie] the server answered {status}: {code}");
     let known = said.and_then(|said| about(code, &said));
-    Err(known.map_or_else(|| Fail::of(code), |words| Fail::new(code, words)))
+    let fail = known.map_or_else(|| Fail::of(code), |words| Fail::new(code, words));
+    Err(Fail {
+        refused: true,
+        ..fail
+    })
 }
 
 /// What a refusal is about, where that can be told: the code alone says less.

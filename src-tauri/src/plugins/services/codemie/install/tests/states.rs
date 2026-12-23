@@ -96,6 +96,23 @@ async fn a_copy_that_cannot_be_judged_is_unknown() {
     assert_eq!(check(&w).await, "update");
 }
 
+/// A server that has enough of the questions says nothing of the skill.
+#[tokio::test]
+async fn a_question_that_is_refused_changes_nothing() {
+    let w = world().await;
+    w.tides();
+    w.puts("s-1", "tides", "claude", "user").await.unwrap();
+    for status in [400, 413, 422, 429] {
+        lock(&w.kept).refuses = Some(status);
+        assert_eq!(check(&w).await, "ok", "{status}");
+        lock(&w.kept).refuses = None;
+    }
+    // It isn't compared by that either.
+    started(&w);
+    lock(&w.kept).refuses = Some(429);
+    assert_eq!(check(&w).await, "unknown");
+}
+
 /// Somebody else signs in while the list is compared: what that account doesn't see says nothing.
 #[tokio::test]
 async fn another_account_takes_no_known_update_away() {

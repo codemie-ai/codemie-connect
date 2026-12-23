@@ -27,6 +27,8 @@ struct Kept {
     assistants: HashMap<String, Value>,
     /// A skill that isn't there is one the account may not see.
     hidden: bool,
+    /// All that is asked for is refused like this.
+    refuses: Option<u16>,
     /// Skills are answered one by one, when told.
     gate: Option<Arc<Notify>>,
 }
@@ -46,6 +48,9 @@ fn respond(kept: &Kept, r: &super::super::testing::Seen) -> Answer {
         true => Answer::error(403, "Forbidden"),
         false => Answer::error(404, "Not found"),
     };
+    if let Some(status) = kept.refuses {
+        return Answer::error(status, MARK);
+    }
     let parts: Vec<&str> = r.path().trim_start_matches("/v1/").split('/').collect();
     let found = match parts[..] {
         ["skills", id] => kept.skills.get(id).cloned(),
