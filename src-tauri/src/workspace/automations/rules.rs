@@ -905,6 +905,8 @@ pub struct MessageIn {
     pub mentions_me: bool,
     /// What a name match reads (the Twin's relevance text: subject and text).
     pub mention_text: String,
+    /// The Teams message shows a picture.
+    pub has_pictures: bool,
 }
 #[derive(Debug, Clone)]
 pub struct MeetingIn {
@@ -2784,6 +2786,7 @@ impl MessageIn {
             surface: surface.into(),
             mentions_me: r.data["mentionsMe"] == true,
             mention_text: relevance_text_for_message(r),
+            has_pictures: r.data["pictures"].as_array().is_some_and(|p| !p.is_empty()),
         }
     }
 }

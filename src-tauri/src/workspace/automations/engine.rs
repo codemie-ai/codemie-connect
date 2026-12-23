@@ -88,11 +88,7 @@ fn track_round(
                     .iter()
                     .filter(|m| m.at >= i.last_message_at && m.id != i.last_source_id)
                     .collect();
-                if !fresh.is_empty()
-                    && fresh
-                        .iter()
-                        .all(|m| crate::workspace::twin::triage::is_pure_ack(&tracked::own_text(m)))
-                {
+                if !fresh.is_empty() && fresh.iter().all(|m| tracked::asks_nothing(m)) {
                     acks.insert(key.clone());
                 }
                 (i, false)
@@ -5423,6 +5419,150 @@ mod engine_tests {
             assert_eq!(synced(&flow, &asked, false).await, Some(want.clone()));
             assert_eq!(synced(&flow, &asked, true).await, Some(want));
         }
+    }
+
+    #[tokio::test]
+    async fn settled_messages_close_answered_threads() {
+        let flow = client_flow(&[TEAMMATE]);
+        let ask = (CLIENT, "The export page is empty, can you check?");
+        let fix = (TEAMMATE, "Please open it again");
+        let cases: [(&[((&str, &str), &str)], &str); 17] = [
+            (
+                &[
+                    ask,
+                    fix,
+                    (CLIENT, "I'll try it"),
+                    (CLIENT, "Thank you, that helped"),
+                ],
+                "set",
+            ),
+            (
+                &[
+                    ask,
+                    fix,
+                    (CLIENT, "I'll try it"),
+                    (CLIENT, "Thank you Ann Lee! 🙂"),
+                ],
+                "set",
+            ),
+            (
+                &[
+                    ask,
+                    fix,
+                    (CLIENT, "Спробую"),
+                    (CLIENT, "Дуже дякую за допомогу!"),
+                ],
+                "set",
+            ),
+            (&[ask, (CLIENT, "It works now, thanks")], "set"),
+            (&[ask, (CLIENT, "Заработало, спасибо")], "set"),
+            (
+                &[
+                    ask,
+                    (OUTSIDER, "Try again"),
+                    (CLIENT, "Alex Kim now I have access, thanks for the help."),
+                ],
+                "set",
+            ),
+            (
+                &[
+                    ask,
+                    (ME, "Fixed on our side"),
+                    (CLIENT, "Thanks a lot, Taylor!"),
+                ],
+                "set",
+            ),
+            (
+                &[ask, (OUTSIDER, "Try another browser"), (CLIENT, "Thanks!")],
+                "needs",
+            ),
+            (
+                &[
+                    ask,
+                    (OUTSIDER, "Try another browser"),
+                    (CLIENT, "Thank you Casey Moss!"),
+                ],
+                "needs",
+            ),
+            (&[ask, fix, (CLIENT, "Thanks, but it still fails")], "needs"),
+            (&[ask, fix, (CLIENT, "Дякую, але не працює")], "needs"),
+            (
+                &[
+                    ask,
+                    fix,
+                    (CLIENT, "Also the import page is empty"),
+                    (CLIENT, "Thanks!"),
+                ],
+                "needs",
+            ),
+            (
+                &[
+                    ask,
+                    fix,
+                    (CLIENT, "And the import page?"),
+                    (CLIENT, "thanks in advance"),
+                ],
+                "needs",
+            ),
+            (&[ask, fix, (CLIENT, "not solved")], "needs"),
+            (
+                &[
+                    ask,
+                    fix,
+                    (CLIENT, "Thank you, can you also check the import page?"),
+                ],
+                "needs",
+            ),
+            (&[ask, fix, (CLIENT, "Не решено")], "needs"),
+            (
+                &[
+                    ask,
+                    fix,
+                    (CLIENT, "Thank you Ann Lee!"),
+                    (CLIENT, "The page is empty again"),
+                ],
+                "needs",
+            ),
+        ];
+        for (posts, stage) in cases {
+            let posts = thread("t", now() - 3_600, posts);
+            let said: Vec<&str> = posts
+                .iter()
+                .map(|p| p.data["text"].as_str().unwrap())
+                .collect();
+            let want = replayed(&flow, &posts).unwrap();
+            assert_eq!(want.stage_id, stage, "{said:?}");
+            assert_eq!(synced(&flow, &posts, true).await, Some(want), "{said:?}");
+        }
+        for lone in ["Thanks all", "It works now, thanks", "👍", "Дякую, Анно!"] {
+            let posts = thread(
+                "t",
+                now() - 60,
+                &[(TEAMMATE, "Release is out"), (CLIENT, lone)],
+            );
+            assert_eq!(replayed(&flow, &posts), None, "{lone}");
+        }
+    }
+
+    #[tokio::test]
+    async fn thanks_keep_the_wait_where_it_started() {
+        // A mention of the user is what this flow answers at once; naming them in thanks is not.
+        let mut flow = client_flow(&[TEAMMATE]);
+        flow["track"]["mentionsAtOnce"] = true.into();
+        let mut posts = thread(
+            "t",
+            now() - 3_600,
+            &[
+                (CLIENT, "The export page is empty"),
+                (OUTSIDER, "Try another browser"),
+                (CLIENT, "Thank you Taylor Reed!"),
+            ],
+        );
+        posts[2].data["mentionsMe"] = true.into();
+        let waiting = replayed(&flow, &posts).unwrap();
+        assert_eq!(waiting.needs_us_since, posts[0].data["at"].as_i64());
+        posts[1].data["isMine"] = true.into();
+        assert_eq!(replayed(&flow, &posts).unwrap().stage_id, "set");
     }
 
     #[tokio::test]

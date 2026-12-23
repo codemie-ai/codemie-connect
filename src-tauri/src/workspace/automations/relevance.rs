@@ -523,6 +523,7 @@ fn tracked_source(repo: &Repository, conn: &str, post: &ReadPost) -> MessageIn {
         surface: if post.is_channel() { "channel" } else { "" }.into(),
         mentions_me: false,
         mention_text: String::new(),
+        has_pictures: false,
     }
 }
 

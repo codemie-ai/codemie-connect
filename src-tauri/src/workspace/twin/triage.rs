@@ -269,6 +269,11 @@ fn is_emoji_base(c: char) -> bool {
     )
 }
 
+/// Whether `c` is part of an emoji.
+pub(crate) fn is_emoji(c: char) -> bool {
+    is_emoji_base(c) || is_emoji_modifier_or_joiner(c)
+}
+
 fn is_ack_punctuation(c: char) -> bool {
     matches!(
         c,

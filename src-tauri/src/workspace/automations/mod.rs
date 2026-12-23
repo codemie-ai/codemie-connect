@@ -18,6 +18,7 @@ mod patterns;
 mod relevance;
 mod rules;
 mod run;
+mod settled;
 mod tracked;
 
 pub(in crate::workspace) use engine::hold_automation_sends;

@@ -5,6 +5,7 @@ use super::rules::{
     conversation_or_id, invalid_at, opens_tracked, Automation, EventBatch, EventKind, MessageIn,
     Trigger,
 };
+use super::settled::{said, text_is_all, Said};
 use crate::workspace::models::{Record, Result};
 use crate::workspace::repository::Repository;
 use crate::workspace::tasks;
@@ -174,6 +175,12 @@ pub struct TrackedItem {
     /// is derived (`approval::unapproved`), never stored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flag_cleared_at: Option<i64>,
+    /// Channel threads: when our side last answered, and when someone else last wrote more than
+    /// thanks (unset: when the item opened). Thanks close only what was answered since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<i64>,
 }
 
 const DAY: i64 = 86_400;
@@ -338,9 +345,21 @@ pub fn open_tracked_among(
 }
 
 /// Whether channel post `m` opens nothing for `flow`: a thread we started waits for someone
-/// else to write in it.
+/// else to write in it, and thanks ask for nothing.
 fn passes_over(flow: &Automation, m: &MessageIn) -> bool {
-    m.is_channel && (m.is_mine || flow.track.as_ref().is_some_and(|t| on_our_side(t, m)))
+    m.is_channel
+        && (m.is_mine || flow.track.as_ref().is_some_and(|t| on_our_side(t, m)) || asks_nothing(m))
+}
+
+/// Whether `m` only acknowledges, thanks or says it is solved, so it is no event for a run.
+pub(super) fn asks_nothing(m: &MessageIn) -> bool {
+    acknowledges(m, &own_text(m))
+        || m.is_channel && matches!(said(m), Some(Said::Thanks | Said::Solved))
+}
+
+/// [`is_pure_ack`], for a channel post only when its text is all it shows.
+fn acknowledges(m: &MessageIn, text: &str) -> bool {
+    is_pure_ack(text) && (!m.is_channel || text_is_all(m))
 }
 
 /// The first of one conversation's messages (in `(at, id)` order) that opens an item, with the
@@ -503,6 +522,17 @@ pub fn apply_messages(
             item.channel = m.channel.clone();
         }
         let event = classify(item, track, m, &own_text(m), aliases);
+        if m.is_channel {
+            let ours = m.is_mine || on_our_side(track, m);
+            match event {
+                Event::Mine | Event::OurSide | Event::Closing if ours => {
+                    item.answered_at = Some(m.at)
+                }
+                Event::Ack | Event::Closing => {}
+                _ if said(m) == Some(Said::Trying) => {}
+                _ => item.asked_at = Some(m.at),
+            }
+        }
         if event != Event::Ack {
             let was = shown_kind(item, track);
             let was_done = was == Some(StageKind::Done);
@@ -780,7 +810,8 @@ pub fn own_text(m: &MessageIn) -> String {
     m.text[..cut].trim().to_string()
 }
 
-/// Sorts a new message of a tracked conversation, in order: acknowledgement; closing phrase
+/// Sorts a new message of a tracked conversation, in order: in a channel, someone else's "it
+/// works" (closing) or thanks (closing once we answered, else an acknowledgement); acknowledgement; closing phrase
 /// (from me or our side unless `anyone_may_close`, and no question); mine; a mention of the user
 /// (`mentions_at_once`); our side (not older than the item's latest message); theirs. Pure: no store, no I/O. `text` is the message's own
 /// text (`own_text`, or the text read on demand).
@@ -791,10 +822,19 @@ pub fn classify(
     text: &str,
     aliases: &[String],
 ) -> Event {
-    if is_pure_ack(text) {
+    let ours = on_our_side(track, m);
+    if m.is_channel && !m.is_mine && !ours {
+        let answered = item.answered_at > Some(item.asked_at.unwrap_or(item.opened_at));
+        match said(m) {
+            Some(Said::Solved) => return Event::Closing,
+            Some(Said::Thanks) if answered => return Event::Closing,
+            Some(Said::Thanks) => return Event::Ack,
+            Some(Said::Trying) | None => {}
+        }
+    }
+    if acknowledges(m, text) {
         return Event::Ack;
     }
-    let ours = on_our_side(track, m);
     let lower = text.to_lowercase();
     if (m.is_mine || ours || track.anyone_may_close)
         && !text.contains('?')
