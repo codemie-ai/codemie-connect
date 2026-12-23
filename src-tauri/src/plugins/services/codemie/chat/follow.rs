@@ -297,11 +297,19 @@ async fn rejoin(c: &Codemie, stream: &Stream, mut chat: Arc<Chat>) -> Result<Arc
     let (mut read, mut differs) = (Instant::now(), false);
     let (mut same, mut size) = (Instant::now(), 0);
     loop {
-        if looks == 0 || looks >= QUICK {
+        // Not before the chat was looked at again: what is on its way there can be another one.
+        if away == 0 && (looks == 0 || looks >= QUICK) {
             let own = chat.open(LIFE);
             if let Some(own) = own.filter(|own| joins && stream.is(&own.key)) {
+                let began = Instant::now();
                 match join(c, stream, own, &mut stops).await {
-                    Ok(is_use) => (joins, looks) = (is_use, 0),
+                    Ok(is_use) => {
+                        joins = is_use;
+                        // One that broke at once is tried again no faster than the chat is looked at.
+                        if began.elapsed() > POLL {
+                            looks = 0;
+                        }
+                    }
                     // Later, when the server can be reached again.
                     Err(f) => joins = is_away(&f),
                 }

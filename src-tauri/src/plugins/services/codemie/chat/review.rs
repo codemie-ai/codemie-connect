@@ -68,10 +68,6 @@ impl Pause {
     /// `not_found` when nothing waits.
     pub fn of(chat: &Chat, under: u64) -> Result<Pause, Fail> {
         let (turn, answer) = chat.last().ok_or_else(nothing)?;
-        // A yes is for one answer, not for one that nobody can tell from others.
-        if answer.key.is_none() {
-            return Err(nothing());
-        }
         let assistant = answer
             .assistant
             .as_ref()
@@ -112,6 +108,13 @@ impl Pause {
             .collect();
         if calls.is_empty() {
             return Err(nothing());
+        }
+        // A yes is for one answer, not for one that nobody can tell from others.
+        if answer.key.is_none() {
+            return Err(Fail::new(
+                "not_found",
+                "Connect can't tell which answer this is. Decide in CodeMie",
+            ));
         }
         let ids: HashSet<&str> = calls.iter().map(|call| call.id.as_str()).collect();
         if ids.len() < calls.len() {

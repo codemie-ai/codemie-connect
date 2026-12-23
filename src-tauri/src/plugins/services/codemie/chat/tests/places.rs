@@ -13,8 +13,10 @@ fn it() -> Value {
 const STREAM: &str = "/v1/conversations/c-1/stream";
 const ABORT: &str = "/v1/conversations/c-1/abort";
 
+const LOOKS: &str = "/v1/conversations/c-1";
+
 fn looks(w: &World) -> usize {
-    w.server.heard("/v1/conversations/c-1")
+    w.server.heard(LOOKS)
 }
 
 impl World {
@@ -498,20 +500,18 @@ async fn an_answer_is_joined_again_after_a_longer_loss() {
     drop(feed);
     first.chunks(&[says("m-1", "Mine, one")]);
     w.hears(&s, |now| now["text"] == "Mine, one").await;
-    // The network goes, for long enough that joining is tried meanwhile.
+    // The network goes, for longer than it is looked at often.
     let second = w.joins(&own);
     w.set(|k| k.broken = vec!["/c-1", "/c-1/stream"]);
     drop(first);
-    soon(async {
-        while w.server.heard(STREAM) < 2 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await;
+    w.server.hears(LOOKS, looks(&w) + 8).await;
+    // What is on its way there now can be another answer: it is looked at before it is joined.
+    assert_eq!(w.server.heard(STREAM), 1);
     w.set(|k| k.broken.clear());
     second.chunks(&[says("m-1", "Mine, two")]);
     let now = w.hears(&s, |now| now["text"] == "Mine, two").await;
     assert_eq!(now["state"], "running");
+    assert_eq!(w.server.heard(STREAM), 2);
 }
 
 #[tokio::test]
@@ -578,4 +578,24 @@ async fn an_answer_is_known_after_a_decision_whatever_became_of_its_words() {
         );
         assert!(looks(&w) <= before + 3, "{}", looks(&w) - before);
     }
+}
+
+#[tokio::test]
+async fn an_answer_nobody_can_tell_is_not_decided_on_here() {
+    // It has neither a number nor a date.
+    let w = World::new().await;
+    w.set(|k| k.numberless = true);
+    w.history(|all| {
+        let mut answer = answers(2, "");
+        answer["thoughts"] = json!([waiting_step("t-1", "Send Mail", "{}")]);
+        all.extend([asks(2, "x"), answer]);
+        all.iter_mut().for_each(|e| e["date"] = json!(null));
+    });
+    let e = w.ask("chat.review", it()).await.unwrap_err();
+    assert_eq!(e.code, "not_found");
+    assert!(e.message.contains("Decide in CodeMie"), "{}", e.message);
+    // Where nothing waits, that is what it says.
+    w.store("c-1", json!({"thoughts": []}));
+    let e = w.ask("chat.review", it()).await.unwrap_err();
+    assert!(e.message.contains("Nothing waits"), "{}", e.message);
 }
