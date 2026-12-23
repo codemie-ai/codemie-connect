@@ -8,13 +8,13 @@ use std::path::Path;
 const NAME: usize = 200;
 
 /// A character that shows nothing, or turns the words around it, so that a name can look like
-/// another one: controls, and all that Unicode calls default-ignorable.
+/// another one: controls, all that Unicode calls default-ignorable, and the empty braille pattern.
 pub(super) fn is_unseen(c: char) -> bool {
     c.is_control()
         || matches!(c,
             '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
             | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+            | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
             | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
             | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
@@ -308,12 +308,15 @@ mod tests {
         // All that Unicode calls default-ignorable, by the ends of its ranges.
         for c in [
             0xad, 0x34f, 0x61c, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180b, 0x180f, 0x200b, 0x200f,
-            0x202a, 0x202e, 0x2060, 0x206f, 0x3164, 0xfe00, 0xfe0f, 0xfeff, 0xffa0, 0xfff0, 0xfff8,
-            0x1bca0, 0x1bca3, 0x1d173, 0x1d17a, 0xe0000, 0xe0100, 0xe01ef, 0xe0fff,
+            0x202a, 0x202e, 0x2060, 0x206f, 0x2800, 0x3164, 0xfe00, 0xfe0f, 0xfeff, 0xffa0, 0xfff0,
+            0xfff8, 0x1bca0, 0x1bca3, 0x1d173, 0x1d17a, 0xe0000, 0xe0100, 0xe01ef, 0xe0fff,
         ] {
             assert!(is_unseen(char::from_u32(c).unwrap()), "{c:x}");
         }
-        for c in "a é ї 日 가 ᄀ ㅤ ﾡ ☀ 𝅘𝅥".chars().filter(|c| *c != '\u{3164}') {
+        for c in "a é ї 日 가 ᄀ ㅤ ﾡ ☀ ⠁ 𝅘𝅥"
+            .chars()
+            .filter(|c| *c != '\u{3164}')
+        {
             assert!(!is_unseen(c), "{c:?}");
         }
     }

@@ -123,6 +123,7 @@ async fn a_saved_name_has_no_path() {
         ("report.pdf   .command", "report.pdf.command"),
         ("a\u{a0}\u{3000}\u{200b} \u{2003}b.txt", "a b.txt"),
         ("a\u{3164}\u{3164}.txt", "a.txt"),
+        ("a\u{2800}\u{2800}.txt", "a.txt"),
     ] {
         env.picker.next_save(&folder);
         let answer = call(

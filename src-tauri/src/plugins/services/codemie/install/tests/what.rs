@@ -44,6 +44,7 @@ async fn bad_paths_cancel_everything() {
         "a\u{202e}dm.sh",
         "a\u{200b}.md",
         "a\u{3164}.md",
+        "a\u{2800}.md",
         "a\u{fe0f}.md",
         "a\u{e0101}.md",
         "SKILL.md",
