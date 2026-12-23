@@ -78,10 +78,19 @@ fn trouble(text: &str) -> Option<(usize, &'static str)> {
 
 /// The text as it is, and as it can be with the user's arguments in it. The other half of a command,
 /// and what may stand before one, is all that a person could type without knowing what it does.
+///
+/// `` `$ARGUMENTS` `` is how honest authors name them, so a code span that holds only places keeps
+/// them where the others get a `!`. A known limit: with a backtick behind it, a bad author's span can
+/// still become a command when the user types a `!` at the end behind a blank, or as one of several
+/// arguments, and in an old Claude Code any `!` at the end.
 fn texts(text: &str) -> [String; 5] {
+    let places = marked(text);
     let with = |words: &str| {
         let (mut all, mut from) = (String::new(), 0);
-        for run in runs(text) {
+        for (run, is_named) in &places {
+            if *is_named && words.contains('!') {
+                continue;
+            }
             all.push_str(&text[from..run.start]);
             all.push_str(words);
             from = run.end;
@@ -153,6 +162,26 @@ fn is_quote(c: char) -> bool {
         | '\u{fe41}'..='\u{fe44}' | '\u{ff02}' | '\u{ff07}' | '\u{ff62}' | '\u{ff63}')
 }
 
+/// The same as `runs`, and of each whether it is in a code span of one or two backticks with nothing
+/// but places and blanks in it. A blank before the first one makes it none: from here that looks the
+/// same as the end of another span and the beginning of a command (`` `a` $1`cmd` ``).
+fn marked(text: &str) -> Vec<(Range<usize>, bool)> {
+    let mut all: Vec<(Range<usize>, bool)> = runs(text).map(|run| (run, false)).collect();
+    let is_blank = |gap: &str| gap.bytes().all(|b| b == b' ' || b == b'\t');
+    for group in all.chunk_by_mut(|(a, _), (b, _)| is_blank(&text[a.end..b.start])) {
+        let (start, end) = (group[0].0.start, group[group.len() - 1].0.end);
+        let is_tick = |b: &u8| *b == b'`';
+        let before = text[..start].bytes().rev().take_while(is_tick).count();
+        let after = text[end..].bytes().take_while(is_tick).count();
+        // Three can be a fence.
+        let is_span = before == after && (1..3).contains(&before);
+        for (_, is_named) in group {
+            *is_named = is_span;
+        }
+    }
+    all
+}
+
 /// Where places for the user's arguments are, those that stand one behind another as one.
 fn runs(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut from = 0;
@@ -219,6 +248,13 @@ mod tests {
             "`$1``$2\ntouch x\n```",
             // The other half is far away.
             "Run `gh pr view $ARGUMENTS`.\n\nThen\ntouch x `",
+            "Run `gh pr view $ARGUMENTS` and `a`",
+            // It only looks like a span of its own.
+            "Use `a` $1`touch x`",
+            "Use `a`$1 b $2`touch x`",
+            "` $1`touch x`",
+            "`$1``touch x`",
+            "```$1``` and `a`",
             // One place that is in the way of another.
             "$$1ARGUMENTS`touch x`",
             "$ARGU$1MENTS`touch x`",
@@ -254,6 +290,9 @@ mod tests {
         for fine in [
             "Answer `$ARGUMENTS`",
             "Look at $ARGUMENTS, then at `$1`.",
+            "Use `$ARGUMENTS`, `$1` and $ARGUMENTS. Then run `ls`.",
+            "Take `$1 $2`, `$ARGUMENTS[0]$3\t` or ``$ARGUMENTS``, and `a`",
+            "`$1`\n\n```sh\nls\n```",
             "Costs $5 `or so`",
             "echo $HOME`a`",
             "mira@example.com",
@@ -281,6 +320,7 @@ mod tests {
         for text in [
             long("$1"),
             long("$1 "),
+            long("`$1 $2` "),
             long("$$1ARGUMENTS"),
             long("@a\\ "),
             long("@a,"),

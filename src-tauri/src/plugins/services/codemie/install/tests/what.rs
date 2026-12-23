@@ -279,6 +279,7 @@ async fn arguments_cannot_become_a_command() {
         assert!(f.message.contains("command"), "{sly:?}: {}", f.message);
     }
     for fine in [
+        "Use `$ARGUMENTS`, `$1` and $ARGUMENTS.",
         "Costs $5 `or so`, and $ARGUMENTS or `$1`",
         "echo $HOME`a`",
         "```sh\necho $1\n```",
