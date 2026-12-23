@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 /// How long a Build may take; the editor stays read-only meanwhile.
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Characters of the description Claude sees.
+const PERSONAL: &str = "personal";
 const DESCRIPTION_MAX: usize = 4_000;
 
 /// The flow templates' bodies, read once from the file the editor's template list is built from
@@ -212,6 +213,14 @@ impl Core {
         a.normalize();
         unresolved.extend(ground(&mut a, &people, &r.checks, &r.chats));
         unresolved.extend(ground_library(&*self.repo()?, &mut a)?);
+        {
+            let repo = self.repo()?;
+            let catalog = match repo.workspace(PERSONAL)?.connection_id {
+                Some(cid) => crate::workspace::graph::catalog_channels(&repo, &cid),
+                None => Vec::new(),
+            };
+            unresolved.extend(ground_rule_teams(&mut a, &catalog));
+        }
         // A budget request is never approved without the user: its flow keeps an outcome that
         // approves a request, so that reply always asks (`validate`).
         if base_id.as_deref() == Some("budget-requests")
@@ -324,8 +333,10 @@ fn lay_over(built: Built, current: Option<Automation>, base: Option<&Automation>
             ..
         }
     );
+    // An empty block is no choice: the builder sends one when it has nothing to match by.
     a.meaning = built
         .meaning
+        .filter(|m| !m.description.trim().is_empty())
         .or_else(|| a.meaning.take().filter(|_| on_message));
     // The builder never writes a Track block, and a trigger that cannot track takes it away.
     if !super::tracked::trackable(&a) {
@@ -469,6 +480,50 @@ fn ground_library(
             missing.join(", ")
         ),
     }])
+}
+
+/// Turns the team names of the builder's channel name rules into the ids the rules match by, from
+/// the Teams channel list (`catalog`). A team that is not listed, or whose name several teams
+/// have, is taken out and named; a rule left with no team is dropped.
+fn ground_rule_teams(a: &mut Automation, catalog: &[CatalogChannel]) -> Vec<Unresolved> {
+    let Trigger::Event {
+        channel_patterns, ..
+    } = &mut a.trigger
+    else {
+        return Vec::new();
+    };
+    let same = |x: &str, y: &str| x.trim().to_lowercase() == y.trim().to_lowercase();
+    let mut unknown: Vec<String> = Vec::new();
+    channel_patterns.retain_mut(|p| {
+        let named = !p.teams.is_empty();
+        let mut ids: Vec<String> = Vec::new();
+        for team in &p.teams {
+            let mut found: Vec<&str> = catalog
+                .iter()
+                .filter(|c| same(&c.team_id, team) || same(&c.team_name, team))
+                .map(|c| c.team_id.as_str())
+                .collect();
+            found.sort_unstable();
+            found.dedup();
+            match found[..] {
+                [id] if ids.iter().any(|i| i == id) => {}
+                [id] => ids.push(id.to_string()),
+                _ if unknown.contains(team) => {}
+                _ => unknown.push(team.clone()),
+            }
+        }
+        p.teams = ids;
+        !named || !p.teams.is_empty()
+    });
+    if unknown.is_empty() {
+        return Vec::new();
+    }
+    vec![Unresolved {
+        field: "channels",
+        index: None,
+        part: None,
+        hint: format!("Choose the team. Description said: {}", unknown.join(", ")),
+    }]
 }
 
 /// Fits the draft to what the editor knows: people by address (by name only when exactly one
@@ -1271,6 +1326,65 @@ mod tests {
                 .unwrap()
                 .contains("Add the senders or domain to watch"),
             "{unresolved:?}"
+        );
+    }
+
+    /// The builder writes a name rule's team as the description does; the rule matches by id.
+    #[tokio::test]
+    async fn rule_team_names_become_ids_and_an_empty_meaning_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let rule = |teams: Value| json!({"teams": teams, "match": "ends_with", "text": "support"});
+        let mut output = budget_output();
+        output["meaning"] = json!({"description": " ", "examples": []});
+        output["trigger"] = json!({"kind": "event", "event": "channel_message", "senders": [],
+            "channels": [], "keywords": [], "channelPatterns": [
+                rule(json!(["client delivery", "Nowhere"])), rule(json!(["Twins"])), rule(json!(["team-b"]))]});
+        fake.push_json(output);
+        let core = core_with(fake, dir.path());
+        let channel = |team: &str, name: &str, id: &str| {
+            json!({"teamId": team, "teamName": name,
+            "channelId": id, "channelName": "Acme support"})
+        };
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "channels".into(),
+                kind: "catalog".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: "catalog".into(),
+                revision: "1".into(),
+                updated_at: 1,
+                data: json!({"values": [channel("team-a", "Client Delivery", "c1"),
+                    channel("team-a", "Client Delivery", "c2"), channel("team-b", "Ops", "c3"),
+                    channel("twin-1", "Twins", "c4"), channel("twin-2", "Twins", "c5")]}),
+            })
+            .unwrap();
+        let out = core
+            .request(describe(json!({
+                "description": "Track the support channels of Client Delivery",
+                "checks": [], "chats": [],
+            })))
+            .await
+            .unwrap();
+        let a = &out["automation"];
+        assert_eq!(
+            a["trigger"]["channelPatterns"],
+            json!([rule(json!(["team-a"])), rule(json!(["team-b"]))]),
+            "an ambiguous or unknown team is taken out, and a rule left without one is dropped"
+        );
+        assert!(a["meaning"].is_null(), "{a}");
+        let hints: Vec<&Value> = out["unresolved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|u| u["field"] == "channels")
+            .map(|u| &u["hint"])
+            .collect();
+        assert_eq!(
+            hints,
+            [&json!("Choose the team. Description said: Nowhere, Twins")]
         );
     }
 

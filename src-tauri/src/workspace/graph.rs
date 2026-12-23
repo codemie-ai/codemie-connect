@@ -2410,7 +2410,7 @@ pub struct Watched {
 }
 
 /// The connection's stored channel catalog, in its order; empty when there is none.
-fn catalog_channels(
+pub(super) fn catalog_channels(
     repo: &super::repository::Repository,
     cid: &str,
 ) -> Vec<super::automations::CatalogChannel> {
