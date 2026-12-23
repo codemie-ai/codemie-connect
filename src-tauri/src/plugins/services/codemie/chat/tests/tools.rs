@@ -99,14 +99,14 @@ async fn a_send_never_leaves_the_policy_to_the_server() {
         }
         assert_eq!(sent(&w), [policy, policy], "{own} {chats}");
     }
-    // A new chat, and one message that asks for more.
+    // A new chat, and one that asks for more.
     let w = World::new().await;
     w.next(saying("ok"));
     let s = w.send(json!({"assistant": "a-1", "text": "x"})).await;
     w.over(&s).await;
     w.next(saying("ok"));
     let s = w
-        .send(json!({"chat": "c-1", "assistant": "a-1", "text": "x", "ask": true}))
+        .send(json!({"assistant": "a-1", "text": "x", "ask": true}))
         .await;
     w.over(&s).await;
     assert_eq!(sent(&w), ["approve_for_me", "ask_for_approval"]);
@@ -180,9 +180,8 @@ async fn tools_that_cannot_be_held_need_a_yes_first() {
     // Its author locked it since the page last read it. The server would run tools that it knows
     // as safe although the user wants to be asked for each.
     w.assistant("a-1", "Release Writer", locked("approve_for_me"));
-    let mut strict = text("c-1");
-    strict["ask"] = json!(true);
-    let (_, facts) = asked(w.ask("chat.send", strict).await, "tools_unasked");
+    w.chat_wants(json!("ask_for_approval"));
+    let (_, facts) = asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
     assert_eq!(facts["policy"], "smart");
     assert_eq!(w.messages().len(), 2);
 }
@@ -515,7 +514,7 @@ async fn a_yes_for_the_whole_chat_covers_the_rest_of_that_answer() {
 }
 
 #[tokio::test]
-async fn an_auto_chat_still_asks_when_the_server_the_assistant_or_the_message_demands_it() {
+async fn an_auto_chat_still_asks_when_the_server_the_assistant_or_the_chat_demands_it() {
     // The server's floor.
     let floor = config(json!({"enabled": true, "min_tool_call_policy": "approve_for_me"}));
     let w = World::with(floor).await;
@@ -528,12 +527,13 @@ async fn an_auto_chat_still_asks_when_the_server_the_assistant_or_the_message_de
     w.assistant("a-2", "Courier", locked("ask_for_approval"));
     w.assistant("a-1", "Release Writer", json!({"assistant_ids": ["a-2"]}));
     w.auto_is(&["auto"]).await;
-    // The message.
+    // The chat, by now.
     let w = World::new().await;
     w.auto("c-1").await;
-    let mut strict = text("c-1");
-    strict["ask"] = json!(true);
-    let s = w.paused(strict, &[("t-1", "Create Issue", "{}")]).await;
+    w.chat_wants(json!("ask_for_approval"));
+    let s = w
+        .paused(text("c-1"), &[("t-1", "Create Issue", "{}")])
+        .await;
     assert_eq!(sent(&w), ["ask_for_approval"]);
     w.asks_each_time(&s).await;
 }
@@ -762,49 +762,62 @@ async fn the_whole_chat_is_offered_only_for_connects_own_question() {
     let floor = |word: &str| config(json!({"enabled": true, "min_tool_call_policy": word}));
     let on = || config(json!({"enabled": true}));
     let helped = json!({"assistant_ids": ["a-2"]});
-    let mut strict = text("c-1");
-    strict["ask"] = json!(true);
-    // (the server, the assistant, its helper, the message): somebody else wants the question too.
-    for (server, own, helper, message, whole) in [
-        (on(), json!({}), json!({}), text("c-1"), true),
-        (on(), helped.clone(), json!({}), text("c-1"), true),
+    let (none, ask) = (json!(null), json!("ask_for_approval"));
+    // (the server, the assistant, its helper, the chat): somebody else wants the question too.
+    for (server, own, helper, chats, whole) in [
+        (on(), json!({}), json!({}), none.clone(), true),
+        (on(), helped.clone(), json!({}), none.clone(), true),
         (
             floor("approve_for_me"),
             json!({}),
             json!({}),
-            text("c-1"),
+            none.clone(),
             false,
         ),
         (
             floor("ask_for_approval"),
             json!({}),
             json!({}),
-            text("c-1"),
+            none.clone(),
             false,
         ),
-        (floor("ask_twice"), json!({}), json!({}), text("c-1"), false),
+        (
+            floor("ask_twice"),
+            json!({}),
+            json!({}),
+            none.clone(),
+            false,
+        ),
         (
             on(),
             locked("approve_for_me"),
             json!({}),
-            text("c-1"),
+            none.clone(),
             false,
         ),
         (
             on(),
             helped.clone(),
             locked("approve_for_me"),
-            text("c-1"),
+            none.clone(),
             false,
         ),
-        (on(), helped, locked("ask_for_approval"), text("c-1"), false),
-        (on(), json!({}), json!({}), strict, false),
+        (
+            on(),
+            helped,
+            locked("ask_for_approval"),
+            none.clone(),
+            false,
+        ),
+        (on(), json!({}), json!({}), ask, false),
     ] {
-        let words = format!("{server} {own} {helper} {message}");
+        let words = format!("{server} {own} {helper} {chats}");
         let w = World::with(server).await;
         w.assistant("a-2", "Courier", helper);
         w.assistant("a-1", "Release Writer", own);
-        w.paused(message, &[("t-1", "Create Issue", "{}")]).await;
+        w.chat_wants(chats);
+        w.paused(text("c-1"), &[("t-1", "Create Issue", "{}")])
+            .await;
         let (token, facts) = asked(w.ask("chat.review", review()).await, "tools");
         assert_eq!(facts["whole"], whole, "{words}");
         if !whole {

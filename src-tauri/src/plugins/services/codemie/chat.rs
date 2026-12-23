@@ -461,7 +461,7 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
         json!({
             "id": chat.id, "name": chat.name, "folder": chat.folder, "pinned": chat.pinned,
             "project": chat.project, "model": chat.model,
-            "assistants": members, "turns": turns,
+            "asks": strictly(&chat.policy) == Policy::Ask, "assistants": members, "turns": turns,
             "earlier": earlier, "totals": totals, "running": stream.map(|s| s.id.clone()),
             "busy": busy,
         })
@@ -600,7 +600,22 @@ async fn change(c: &Codemie, chat: &str, fields: Value) -> Result<Value, Fail> {
     Ok(Value::Null)
 }
 
-async fn put(c: &Codemie, chat: &str, under: u64, fields: Value) -> Result<(), Fail> {
+/// Has the server keep how strict a chat is, for all who answer there. An older one takes what it
+/// doesn't know with a yes.
+async fn keep(c: &Codemie, chat: &str, under: u64, policy: Policy) -> Result<(), Fail> {
+    let word = policy.wire();
+    let now = put(c, chat, under, json!({ "toolCallPolicy": word })).await?;
+    if now["tool_call_policy"] != word {
+        return Err(Fail::new(
+            "server",
+            "CodeMie didn't save that this chat asks before tools run",
+        ));
+    }
+    Ok(())
+}
+
+/// Changes a chat, and gives it as the server has it then.
+async fn put(c: &Codemie, chat: &str, under: u64, fields: Value) -> Result<Value, Fail> {
     let call = Call {
         under: Some(under),
         body: Some(fields),
@@ -609,9 +624,9 @@ async fn put(c: &Codemie, chat: &str, under: u64, fields: Value) -> Result<(), F
         timeout: HISTORY_TIME,
         ..Call::new(Method::PUT, &["v1", CHATS, chat])
     };
-    c.json(call).await?;
+    let now = c.json(call).await?;
     c.held().chats.histories.forget(chat);
-    Ok(())
+    Ok(now)
 }
 
 #[derive(Deserialize)]

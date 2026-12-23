@@ -269,7 +269,7 @@ fn models<'a>(sent: &'a Option<Sent>, chat: &'a Chat) -> [Option<&'a str>; 2] {
 /// that the user can let all of them run at once. `now`: what is wanted for the next message.
 fn goes_on_alone(tree: &Tree, sent: &Sent, now: Policy) -> bool {
     let Applied { policy, floor, .. } = tree.applied(Policy::Smart);
-    (sent.policy, sent.ask) == (Policy::Smart, false)
+    sent.policy == Policy::Smart
         && (policy, floor) == (Policy::Smart, Policy::Auto)
         && now <= Policy::Smart
 }

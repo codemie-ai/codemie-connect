@@ -79,11 +79,11 @@ impl World {
 #[tokio::test]
 async fn a_model_without_a_gate_is_asked_about_wherever_it_comes_from() {
     let small = json!(["Model Small"]);
-    // The message's, also when it asks to wait before every tool.
+    // The message's, also where the chat asks before every tool.
     let w = World::of_models().await;
-    let mut strict = with("model", "model-small");
-    strict["ask"] = json!(true);
-    for args in [with("model", "model-small"), strict] {
+    for chats in [json!(null), json!("ask_for_approval")] {
+        w.chat_wants(chats);
+        let args = with("model", "model-small");
         assert_eq!(json!(w.asks_first(args).await), small);
     }
     // The chat's.

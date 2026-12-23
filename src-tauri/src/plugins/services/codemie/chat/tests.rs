@@ -13,6 +13,7 @@ mod lists;
 mod models;
 mod places;
 mod streams;
+mod strict;
 mod tools;
 mod yes;
 
@@ -30,10 +31,12 @@ struct Kept {
     offers: Option<Answer>,
     /// The next answers to somebody who joins a running answer; none: an empty body.
     joins: VecDeque<Answer>,
-    /// The server fails where a path ends like this.
+    /// The server fails where a request (method and path) ends like this.
     broken: Vec<&'static str>,
     /// A stop is taken with a yes and reaches nobody, as on a server of several processes.
     deaf: bool,
+    /// It takes a policy for a chat with a yes and doesn't keep it.
+    forgets: bool,
 }
 
 type Shared = Arc<Mutex<Kept>>;
@@ -175,7 +178,8 @@ fn body(r: &Seen) -> Value {
 }
 
 fn respond(kept: &mut Kept, r: &Seen) -> Answer {
-    if kept.broken.iter().any(|end| r.path().ends_with(end)) {
+    let what = format!("{} {}", r.method, r.path());
+    if kept.broken.iter().any(|end| what.ends_with(end)) {
         return Answer::error(500, "no");
     }
     let path: Vec<&str> = r.path().split('/').skip(2).collect();
@@ -253,7 +257,7 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
         }
         ("PUT", ["conversations", id]) => {
             let c = kept.chats.get_mut(*id).unwrap();
-            if let Some(policy) = body(r).get("toolCallPolicy") {
+            if let Some(policy) = body(r).get("toolCallPolicy").filter(|_| !kept.forgets) {
                 c["tool_call_policy"] = policy.clone();
             }
             Answer::json(c.clone())

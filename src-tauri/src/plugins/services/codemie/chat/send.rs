@@ -64,6 +64,7 @@ pub(in super::super) struct Message {
     files: Vec<String>,
     model: Option<String>,
     adds: Adds,
+    /// The new chat asks before every tool.
     ask: bool,
     /// The turn it answers again.
     turn: Option<usize>,
@@ -98,6 +99,9 @@ impl Message {
         }
         if ask.turn.is_some() && ask.chat.is_none() {
             return bad("A new chat has nothing to answer again");
+        }
+        if ask.ask == Some(true) && ask.chat.is_some() {
+            return bad("chat.policy sets what a chat asks for");
         }
         Ok(Message {
             chat: ask.chat,
@@ -235,7 +239,6 @@ pub(super) async fn go(
     };
     let sent = Sent {
         policy,
-        ask: message.ask,
         adds: Adds {
             // Those of a turn that is answered again too.
             files: turn.user.files.clone(),
@@ -259,7 +262,7 @@ pub(super) async fn go(
     }
     let id = match &chat {
         Some(chat) => chat.id.clone(),
-        None => create(c, &message.assistant, under).await?,
+        None => create(c, &message, under).await?,
     };
     let from = chat.as_ref().map_or(0, |chat| chat.length());
     let name = chat.as_ref().and_then(|chat| chat.name.clone());
@@ -306,19 +309,27 @@ pub(super) async fn go(
     Ok(Reply::Value(json!({"chat": id, "stream": stream.id})))
 }
 
-/// A new chat with this assistant.
-async fn create(c: &Codemie, assistant: &str, under: u64) -> Result<String, Fail> {
+/// A new chat for this message. When it is to ask before every tool, the server keeps that before
+/// anything is said there, or the chat goes again.
+async fn create(c: &Codemie, message: &Message, under: u64) -> Result<String, Fail> {
     let call = Call {
         under: Some(under),
         body: Some(json!({
-            "initialAssistantId": assistant, "mcpServerSingleUsage": false, "isWorkflow": false,
+            "initialAssistantId": message.assistant, "mcpServerSingleUsage": false,
+            "isWorkflow": false,
         })),
         ..Call::new(Method::POST, &["v1", CHATS])
     };
     let made = c.json(call).await?;
-    id_of(&made)
-        .map(String::from)
-        .ok_or_else(|| Fail::of("server"))
+    let chat = id_of(&made).ok_or_else(|| Fail::of("server"))?.to_string();
+    if message.ask {
+        if let Err(f) = super::keep(c, &chat, under, Policy::Ask).await {
+            let one = One { chat, under };
+            let _ = super::delete(c, Doomed { one, clear: false }).await;
+            return Err(f);
+        }
+    }
+    Ok(chat)
 }
 
 /// `chat.join`: a stream for an answer that is on its way.

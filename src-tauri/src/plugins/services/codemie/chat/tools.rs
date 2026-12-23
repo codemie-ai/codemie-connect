@@ -74,8 +74,6 @@ impl Adds {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Sent {
     pub policy: Policy,
-    /// The message itself asked to wait before every tool.
-    pub ask: bool,
     pub adds: Adds,
     /// The model it asked for.
     pub model: Option<String>,
@@ -616,11 +614,13 @@ impl Change {
             policy: self.policy,
             over,
         });
-        if self.policy > usual {
-            // More questions are for everybody who writes in this chat, in CodeMie too. Fewer never
-            // are: that stays Connect's own note.
-            let policy = json!({ "toolCallPolicy": self.policy.wire() });
-            put(c, &self.chat, under, policy).await?;
+        // More questions than the chat asks are for all who answer there, in CodeMie too. Fewer
+        // never are: that stays Connect's own note. The server takes a chat's word instead of an
+        // assistant's, so where a chat has none only the strictest is more for every one of them.
+        let is_more = self.policy > strictly(&chat.policy)
+            && (self.policy == Policy::Ask || !chat.policy.is_null());
+        if choice.is_none() && is_more {
+            keep(c, &self.chat, under, self.policy).await?;
         }
         c.note(who, under, &self.chat, &self.assistant, choice)?;
         c.held().chats.histories.forget(&self.chat);

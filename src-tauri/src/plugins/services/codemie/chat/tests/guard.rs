@@ -8,10 +8,6 @@ fn text() -> Value {
     json!({"chat": "c-1", "assistant": "a-1", "text": "x"})
 }
 
-fn strict() -> Value {
-    json!({"chat": "c-1", "assistant": "a-1", "text": "x", "ask": true})
-}
-
 fn it() -> Value {
     json!({"chat": "c-1"})
 }
@@ -59,11 +55,12 @@ impl World {
         self.get("c-1").await["assistants"][0]["policy"].clone()
     }
 
-    /// Sends a message that wants to wait before every tool, and gives what comes of these steps.
+    /// Sends a message in a chat that asks before every tool, and gives what comes of these steps.
     async fn runs(&self, steps: &[Value]) -> (Value, Feed) {
         let (says, feed) = feeding();
         self.next(says);
-        let s = self.send(strict()).await;
+        self.chat_wants(json!("ask_for_approval"));
+        let s = self.send(text()).await;
         let steps: Vec<Value> = steps.iter().map(|s| json!({ "thought": s })).collect();
         feed.chunks(&steps);
         feed.chunks(&[says_("The end.")]);
@@ -185,17 +182,15 @@ async fn a_tool_that_runs_though_connect_wanted_to_be_asked_ends_the_answer() {
         assert_eq!(chat["assistants"][0]["policy"], "auto");
         let page = call(&w.env, "assistants.get", json!({"id": "a-1"}));
         assert_eq!(page.await.unwrap()["policy"], "auto");
-        for args in [strict(), text()] {
-            let (token, facts) = asked(w.ask("chat.send", args).await, "tools_unasked");
-            assert_eq!(
-                (&facts["why"], &facts["policy"]),
-                (&json!("server"), &json!("auto"))
-            );
-            let _ = w.choose(&token, Value::Null).await;
-        }
+        let (token, facts) = asked(w.ask("chat.send", text()).await, "tools_unasked");
+        assert_eq!(
+            (&facts["why"], &facts["policy"]),
+            (&json!("server"), &json!("auto"))
+        );
+        let _ = w.choose(&token, Value::Null).await;
         assert_eq!(w.messages().len(), 1);
         // A yes holds, and then nothing is stopped any more: the user knows.
-        let (token, _) = asked(w.ask("chat.send", strict()).await, "tools_unasked");
+        let (token, _) = asked(w.ask("chat.send", text()).await, "tools_unasked");
         let (says, feed) = feeding();
         w.next(says);
         let done = value(w.choose(&token, json!(true)).await);
@@ -207,7 +202,7 @@ async fn a_tool_that_runs_though_connect_wanted_to_be_asked_ends_the_answer() {
         // Another sign-in begins anew.
         let mira = account(&w.server, "mira");
         w.env.services.codemie.save(mira).unwrap();
-        assert_eq!(w.policy_shown().await, "smart");
+        assert_eq!(w.policy_shown().await, "ask");
     }
 }
 
@@ -220,7 +215,8 @@ async fn an_answer_that_couldnt_be_stopped_isnt_said_to_be() {
         w.set(|k| (k.broken, k.deaf) = (broken, deaf));
         let (says, feed) = feeding();
         w.next(says);
-        let s = w.send(strict()).await;
+        w.chat_wants(json!("ask_for_approval"));
+        let s = w.send(text()).await;
         feed.chunks(&[json!({ "thought": step("tool_end", json!({})) })]);
         let now = soon(w.over(&s)).await;
         let why = now["error"]["message"].as_str().unwrap();
@@ -273,8 +269,9 @@ async fn a_tool_that_may_run_doesnt_end_the_answer() {
     assert_eq!(now["state"], "running");
     // Allowed by the user.
     let w = World::new().await;
+    w.chat_wants(json!("ask_for_approval"));
     w.next(pausing(&[("t-1", "Create Issue", "{}")]));
-    let s = w.send(strict()).await;
+    let s = w.send(text()).await;
     soon(w.follow(&s, &["waiting"])).await;
     let (says, feed) = feeding();
     w.next(says);
@@ -287,7 +284,8 @@ async fn a_tool_that_may_run_doesnt_end_the_answer() {
     w.assistant("a-2", "Courier", locked("auto_approve"));
     let writer = json!({"assistant_ids": ["a-2"]});
     w.assistant("a-1", "Release Writer", writer);
-    let (token, facts) = asked(w.ask("chat.send", strict()).await, "tools_unasked");
+    w.chat_wants(json!("ask_for_approval"));
+    let (token, facts) = asked(w.ask("chat.send", text()).await, "tools_unasked");
     assert_eq!(facts["why"], "unheld");
     let (says, feed) = feeding();
     w.next(says);
