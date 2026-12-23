@@ -5,7 +5,7 @@
 import { records } from './selectors.js';
 
 /** Channels added by name rules, plain names and team-only entries, at most, per account. */
-export const RULE_CHANNELS_MAX = 20;
+export const RULE_CHANNELS_MAX = 50;
 
 /** A name rule's kinds, as `trigger.channelPatterns[].match` spells them. */
 export const PATTERN_MATCHES = [['starts_with', 'Name starts with'], ['ends_with', 'Name ends with'], ['contains', 'Name contains'], ['is', 'Name is']];

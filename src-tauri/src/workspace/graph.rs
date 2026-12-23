@@ -2396,7 +2396,7 @@ pub fn parse_channel_ref(value: &str) -> Option<(String, String)> {
 }
 /// Channels added by name rules, plain names, team-only entries and Inbox FYI reads, at most,
 /// per account.
-pub const MAX_RULE_CHANNELS: usize = 20;
+pub const MAX_RULE_CHANNELS: usize = 50;
 
 /// The Teams channels a connection's sync watches.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -4672,10 +4672,10 @@ mod tests {
     }
 
     #[test]
-    fn watched_set_resolves_rules_through_the_catalog_and_caps_additions_at_20() {
+    fn watched_set_resolves_rules_through_the_catalog_and_caps_additions_at_50() {
         let dir = tempfile::tempdir().unwrap();
         let core = watched_repo(dir.path());
-        let values: Vec<Value> = (1..=25)
+        let values: Vec<Value> = (1..=55)
             .map(|i| {
                 json!({"teamId": "T", "channelId": format!("c{i}"),
                        "channelName": format!("ch{i:02}-support")})
@@ -4712,23 +4712,23 @@ mod tests {
         let w = watched_channels_for_connection(&core.repo().unwrap(), "conn-1").unwrap();
         let pair = |t: &str, c: String| (t.to_string(), c);
         let mut expected = vec![pair("T2", "ops".into()), pair("T", "c1".into())];
-        expected.extend((2..=21).map(|i| pair("T", format!("c{i}"))));
+        expected.extend((2..=51).map(|i| pair("T", format!("c{i}"))));
         assert_eq!(w.pairs, expected);
         assert_eq!(
             w.over_cap,
-            (22..=25)
+            (52..=55)
                 .map(|i| pair("T", format!("c{i}")))
                 .collect::<Vec<_>>()
         );
         assert!(w.needs_catalog);
-        assert_eq!(MAX_RULE_CHANNELS, 20);
+        assert_eq!(MAX_RULE_CHANNELS, 50);
     }
 
     #[test]
-    fn inbox_fyi_channels_count_toward_20_limit() {
+    fn inbox_fyi_channels_count_toward_50_limit() {
         let dir = tempfile::tempdir().unwrap();
         let core = watched_repo(dir.path());
-        let values: Vec<Value> = (1..=15)
+        let values: Vec<Value> = (1..=45)
             .map(|i| {
                 json!({"teamId": "T", "channelId": format!("c{i}"),
                        "channelName": format!("ch{i:02}-support")})
@@ -4746,7 +4746,7 @@ mod tests {
             data: json!({ "values": values, "teams": [] }),
         })
         .unwrap();
-        // A name rule adds 15 channels.
+        // A name rule adds 45 channels.
         r.put_record(&local(
             "auto-rule",
             "automation",
@@ -4779,7 +4779,7 @@ mod tests {
 
         let w = watched_channels_for_connection(&core.repo().unwrap(), "conn-1").unwrap();
         let pair = |t: &str, c: String| (t.to_string(), c);
-        let mut expected: Vec<_> = (1..=15).map(|i| pair("T", format!("c{i}"))).collect();
+        let mut expected: Vec<_> = (1..=45).map(|i| pair("T", format!("c{i}"))).collect();
         expected.extend((1..=5).map(|i| pair("F", format!("f{i}"))));
         assert_eq!(w.pairs, expected);
         assert_eq!(

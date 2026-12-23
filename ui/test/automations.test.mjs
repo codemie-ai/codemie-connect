@@ -1978,8 +1978,8 @@ test('the run log names each conversation read only in part, from the run record
 
 /** A snapshot-like object whose channel catalog holds `values`. */
 const catalogOf = values => ({ records: [{ kind: 'catalog', id: 'channels', data: { values } }] });
-/** Task 3's watched-set scenario: 25 channels named chNN-support in team T. */
-const SUPPORT = Array.from({ length: 25 }, (_, i) => ({ teamId: 'T', channelId: `c${i + 1}`, channelName: `ch${String(i + 1).padStart(2, '0')}-support` }));
+/** Task 3's watched-set scenario: 55 channels named chNN-support in team T. */
+const SUPPORT = Array.from({ length: 55 }, (_, i) => ({ teamId: 'T', channelId: `c${i + 1}`, channelName: `ch${String(i + 1).padStart(2, '0')}-support` }));
 const ruleTrigger = { kind: 'event', event: 'channel_message', senders: [], channels: ['T:c1'], channelPatterns: [{ teams: ['T'], match: 'ends_with', text: 'support' }], keywords: [] };
 const TEAMS = [
   { teamId: 'team-eng', channelId: 'chan-release', teamName: 'Engineering', channelName: 'Release' },
@@ -1989,14 +1989,14 @@ const TEAMS = [
 ];
 const channelCtx = (values, automations = [], extra = {}) => ({ zone: 'UTC', ai: AI, channels: { catalog: channelCatalog(catalogOf(values)), automations, pinned: [], ...extra } });
 
-test('overCapChannels copies the watched-set cap: exact picks first, then the first 20 additions', () => {
+test('overCapChannels copies the watched-set cap: exact picks first, then the first 50 additions', () => {
   const catalog = channelCatalog(catalogOf(SUPPORT));
   const automations = [{ id: 'auto-rule', enabled: true, trigger: ruleTrigger }];
-  assert.deepEqual(overCapChannels(automations, catalog, { pinned: ['T2:ops'] }), ['T:c22', 'T:c23', 'T:c24', 'T:c25']);
+  assert.deepEqual(overCapChannels(automations, catalog, { pinned: ['T2:ops'] }), ['T:c52', 'T:c53', 'T:c54', 'T:c55']);
   // A disabled flow adds nothing; exact picks never count toward the cap.
   assert.deepEqual(overCapChannels([{ ...automations[0], enabled: false }], catalog), []);
-  const picks = { id: 'auto-picks', enabled: true, trigger: { kind: 'event', event: 'channel_message', channels: SUPPORT.slice(0, 22).map(c => `T:${c.channelId}`) } };
-  assert.deepEqual(overCapChannels([picks, automations[0]], catalog), [], '22 exact picks are not counted; the rule adds the 3 left');
+  const picks = { id: 'auto-picks', enabled: true, trigger: { kind: 'event', event: 'channel_message', channels: SUPPORT.slice(0, 52).map(c => `T:${c.channelId}`) } };
+  assert.deepEqual(overCapChannels([picks, automations[0]], catalog), [], '52 exact picks are not counted; the rule adds the 3 left');
 });
 
 test('a name rule matches catalogued channels of its teams by kind, ignoring case', () => {
@@ -2046,7 +2046,7 @@ test('a name rule round-trips as channelPatterns through the record and the form
   assert.equal('channelPatterns' in toAutomation({ ...draftFromAutomation(v2(WORKFLOWS.channel)), channelPatterns: [{ teams: [], match: 'contains', text: '' }] }).trigger, false);
 });
 
-test('under each name rule the editor lists its matches, says when none, and marks those over the 20 cap', () => {
+test('under each name rule the editor lists its matches, says when none, and marks those over the 50 cap', () => {
   const a = v2({ ...WORKFLOWS.channel, channelPatterns: [{ teams: ['team-eng', 'team-ops'], match: 'starts_with', text: 'release' }, { teams: ['team-eng'], match: 'is', text: 'Nope' }] });
   const html = unescape(automationEditor(draftFromAutomation(a), channelCtx(TEAMS)));
   const rule0 = html.match(/data-rule-preview="0"[^>]*>([^]*?)<\/div>/)?.[1] || '';
@@ -2058,8 +2058,8 @@ test('under each name rule the editor lists its matches, says when none, and mar
   const capped = v2({ ...ruleTrigger });
   const preview = automationEditor(draftFromAutomation(capped), channelCtx(SUPPORT, [{ id: 'auto-x', ...capped }])).match(/data-rule-preview="0"[^>]*>([^]*?)<\/div>/)?.[1] || '';
   const over = [...preview.matchAll(/<li[^>]*data-over-cap[^>]*>([^<]*)/g)].map(m => m[1]);
-  assert.deepEqual(over, ['T · #ch22-support', 'T · #ch23-support', 'T · #ch24-support', 'T · #ch25-support']);
-  assert.match(preview, /left out: over the 20-channel limit/);
+  assert.deepEqual(over, ['T · #ch52-support', 'T · #ch53-support', 'T · #ch54-support', 'T · #ch55-support']);
+  assert.match(preview, /left out: over the 50-channel limit/);
 });
 
 test('a saved ambiguous plain name shows as an “is” rule asking for teams', () => {
