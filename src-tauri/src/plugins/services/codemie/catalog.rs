@@ -264,11 +264,14 @@ pub(super) async fn categories(
 // ------------------------------------------------------------------ favourites
 
 impl Codemie {
-    /// The account in use, as its generation, and its user's id on the server.
+    /// The account in use, as its generation, and its user's id on the server. That is whatever the
+    /// sign-in provider calls them, an e-mail address too; it enters an address as one part.
     fn me(&self) -> Result<(u64, String), Fail> {
         let session = self.session()?;
-        let id = api::id(session.account.user.id()).map_err(|_| Fail::of("server"))?;
-        Ok((session.generation, id.to_string()))
+        let id = session.account.user.id();
+        let fits = !id.is_empty() && cut(id, 200) == id && !id.chars().any(char::is_control);
+        fits.then(|| (session.generation, id.to_string()))
+            .ok_or_else(|| Fail::of("server"))
     }
 }
 

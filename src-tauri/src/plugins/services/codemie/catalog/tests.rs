@@ -408,6 +408,41 @@ async fn favourites_are_read_changed_and_written_back() {
     );
 }
 
+/// The sign-in provider says how a user is called, often by an e-mail address.
+#[tokio::test]
+async fn favourites_go_to_whatever_id_the_user_has() {
+    let server = Server::codemie_with(|_| Answer::json(preferences())).await;
+    let env = signed_in(&server, "mira");
+    let long = "ü".repeat(200);
+    let part = "%C3%BC".repeat(200);
+    for (id, path) in [
+        ("mira.holt@example.com", Some("mira.holt%40example.com")),
+        ("idp|mira/holt", Some("idp%7Cmira%2Fholt")),
+        (long.as_str(), Some(part.as_str())),
+        (format!("{long}ü").as_str(), None),
+        ("mira\nholt", None),
+    ] {
+        let user = json!({"user_id": id, "name": "Mira Holt"});
+        let cookies = [("_oauth2_proxy", "mira")];
+        let account = Account::sample(&server.origin, &cookies, None, &user);
+        env.services.codemie.save(account).unwrap();
+        let before = server.seen().len();
+        let args = json!({"id": "a-2", "on": true});
+        let marked = call(&env, "assistants.favorite", args).await;
+        assert_eq!(
+            marked.map_err(|f| f.code).err(),
+            path.map_or(Some("server"), |_| None)
+        );
+        let seen: Vec<_> = server.seen().split_off(before);
+        let paths: Vec<_> = seen.iter().map(|r| (r.method.as_str(), r.path())).collect();
+        let path = path.map(|part| format!("/v1/preferences/{part}"));
+        let wanted = path
+            .iter()
+            .flat_map(|path| ["GET", "PUT"].map(|m| (m, path.as_str())));
+        assert_eq!(paths, wanted.collect::<Vec<_>>());
+    }
+}
+
 #[tokio::test]
 async fn two_quick_favourites_both_stay() {
     let (server, kept) = keeping(preferences()).await;
