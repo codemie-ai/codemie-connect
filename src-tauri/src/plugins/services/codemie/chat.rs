@@ -11,7 +11,7 @@
 //! belong together (reading a policy, sending the message) go to one account: `under` is the
 //! generation they began with, and none of them reaches another one.
 use super::catalog::{line, strictly, Crew, Ground, Policy, Tree, BESIDE};
-use super::history::{settle, window, Answer, Chat, State, Turn};
+use super::history::{settle, window, Answer, Chat, Names, State, Turn};
 use super::*;
 use futures_util::future::join_all;
 use std::borrow::Cow;
@@ -473,7 +473,8 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
         let mut turns: Vec<_> = part.iter().map(|turn| ended(turn, &known)).collect();
         let own = stream.as_ref().filter(|_| ask.before.is_none());
         let own = own.map(|stream| (stream.join_in(&chat, &mut turns), &stream.id));
-        let mut turns: Vec<Value> = turns.iter().map(|turn| turn.json()).collect();
+        let names = Names::of(&chat.turns);
+        let mut turns: Vec<Value> = turns.iter().map(|turn| turn.json(&names)).collect();
         if let Some((index, id)) = own {
             let its = turns.iter_mut().find(|turn| turn["index"] == index);
             its.into_iter().for_each(|turn| turn["stream"] = json!(id));

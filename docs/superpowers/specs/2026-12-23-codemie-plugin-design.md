@@ -145,7 +145,7 @@ Server rules the reader follows: objects arrive back to back without newlines; t
 | `files.picture` | `{file}` | `{data: 'data:image/…'}`: PNG, JPEG, GIF or WebP by content, ≤ 8 MB |
 | `files.save` **S** | `{file}` | `{saved: name}` after the system's Save dialog; the file is marked as downloaded from the internet |
 
-At most 20 files and 100 MB each. Rust streams them from disk. The server keeps one file per user and name and writes over it, so Connect sends `<uuid>_<name>`; the server, the web app and Connect show the name without the id. The plugin never sees a path. A token is `[A-Za-z0-9+/=._~-]{1,4096}` with no leading `/` and no `.` or `..` part, and goes into the address as one encoded part. A `sandbox:/v1/files/<token>` link in an answer is a `File` too; every other address in an answer is a link the user may open, never a request.
+At most 20 files and 100 MB each. Rust streams them from disk. The server keeps one file per user and name and writes over it, so Connect sends `<uuid>_<name>`; the server, the web app and Connect show the name without the id. The model hears the long name and repeats it: in the text of a stored answer Connect puts the plain names of this chat's own files, for the window only. Steps, arguments and dialogs show what really runs, a text that is still coming can have the long name, and the model and the server get the text as it was. The plugin never sees a path. A token is `[A-Za-z0-9+/=._~-]{1,4096}` with no leading `/` and no `.` or `..` part, and goes into the address as one encoded part. A `sandbox:/v1/files/<token>` link in an answer is a `File` too; every other address in an answer is a link the user may open, never a request.
 
 ### Skills (grant `skills`)
 

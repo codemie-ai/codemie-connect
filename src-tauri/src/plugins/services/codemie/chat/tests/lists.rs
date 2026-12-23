@@ -299,6 +299,33 @@ async fn a_chat_is_renamed_pinned_and_moved() {
     assert_eq!(w.server.seen().len(), before);
 }
 
+/// The server's own name of a file is for the server and the model, not for the user.
+#[tokio::test]
+async fn only_the_window_gets_the_plain_name_of_a_file() {
+    use base64::Engine;
+    let w = World::new().await;
+    let long = "0b9e6f0a-5c0e-4a53-9d53-1f0c2f0f7a11_plan.pdf";
+    let token = format!("15~application/pdf6~u-mira{}~{long}", long.len());
+    let token = base64::engine::general_purpose::STANDARD.encode(token);
+    let says = format!("It stands in {long}.");
+    w.set(|k| {
+        let history = &mut k.chats.get_mut("c-1").unwrap()["history"];
+        history[2]["fileNames"] = json!([token]);
+        history[3]["message"] = json!(says);
+    });
+    let plain = json!("It stands in plan.pdf.");
+    assert_eq!(w.get("c-1").await["turns"][1]["answers"][0]["text"], plain);
+    let rate = json!({"chat": "c-1", "turn": 1, "answer": 0, "mark": "up"});
+    call(&w.env, "chat.rate", rate).await.unwrap();
+    assert_eq!(w.posts("/v1/feedback")[0]["response"], json!(says));
+    // A later answer about the same file, as its stream ends.
+    w.next(saying(&says));
+    let send = json!({"chat": "c-1", "assistant": "a-1", "text": "Where?"});
+    let end = w.over(&w.send(send).await).await;
+    assert_eq!(end["turn"]["answers"][0]["text"], plain);
+    assert_eq!(w.messages()[0]["history"][3]["message"], json!(says));
+}
+
 #[tokio::test]
 async fn a_rating_goes_to_the_very_answer() {
     let w = World::new().await;

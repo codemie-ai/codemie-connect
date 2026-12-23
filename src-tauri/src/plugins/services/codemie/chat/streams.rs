@@ -248,7 +248,7 @@ impl Stream {
             stored.clone_from(&answer);
         }
         self.name(chat);
-        self.finish(&answer, turn.json());
+        self.finish(&answer, turn.json(&Names::of(&chat.turns)));
         true
     }
 
@@ -266,7 +266,9 @@ impl Stream {
     fn finish_with(&self, answer: Answer) {
         let mut turn = self.about.turn.clone();
         turn.answers.push(answer.clone());
-        self.finish(&answer, turn.json());
+        // The files of earlier turns get their plain names when the chat is read again.
+        let names = Names::of(std::slice::from_ref(&turn));
+        self.finish(&answer, turn.json(&names));
     }
 
     /// This answer as the stored chat has it, which was read as a whole; with its turn.

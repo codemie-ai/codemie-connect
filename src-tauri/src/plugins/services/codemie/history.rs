@@ -7,6 +7,7 @@
 //! a rating needs an answer's place in that whole list (`Answer::at`).
 use super::*;
 use base64::Engine;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// Turns in one answer of `chat.get`.
@@ -360,9 +361,9 @@ impl Answer {
     }
 
     /// `Answer` of the design, in a turn whose question is `now`.
-    fn json(&self, now: &str) -> Value {
+    fn json(&self, now: &str, names: &Names) -> Value {
         json!({
-            "text": self.text,
+            "text": names.plain(&self.text),
             "steps": self.steps.iter().map(Step::json).collect::<Vec<_>>(),
             "files": self.files.iter().map(|token| file(token)).collect::<Vec<_>>(),
             "assistant": self.assistant,
@@ -468,8 +469,8 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-    /// `Turn` of the design.
-    pub fn json(&self) -> Value {
+    /// `Turn` of the design, of a chat with these files.
+    pub fn json(&self, names: &Names) -> Value {
         json!({
             "index": self.index,
             "user": {
@@ -477,7 +478,7 @@ impl Turn {
                 "files": self.user.files.iter().map(|token| file(token)).collect::<Vec<_>>(),
                 "date": self.user.date,
             },
-            "answers": self.answers.iter().map(|a| a.json(&self.user.text)).collect::<Vec<_>>(),
+            "answers": self.answers.iter().map(|a| a.json(&self.user.text, names)).collect::<Vec<_>>(),
         })
     }
 
@@ -687,6 +688,7 @@ fn files_of(e: &Value) -> Vec<String> {
 /// `File` of the design. The token says what the file is; when it can't be read, it is a file.
 pub(super) fn file(token: &str) -> Value {
     let (kind, name) = read_token(token).unwrap_or_default();
+    let name = parts(&name).map_or(&*name, |(_, plain)| plain);
     let picture = matches!(
         kind.as_str(),
         "image/png" | "image/jpeg" | "image/gif" | "image/webp"
@@ -699,8 +701,45 @@ pub(super) fn file(token: &str) -> Value {
     })
 }
 
-/// The type and the name in a token: base64 of three texts (type, owner, name), each behind its
-/// length in characters and a `~`.
+/// The user's files of a chat: the id in front of each name on the server, and the name behind it.
+#[derive(Default)]
+pub(super) struct Names(HashMap<String, String>);
+
+impl Names {
+    pub fn of(turns: &[Turn]) -> Names {
+        let files = turns.iter().flat_map(|turn| &turn.user.files);
+        let names = files.filter_map(|token| {
+            let (_, name) = read_token(token)?;
+            let (id, plain) = parts(&name)?;
+            Some((id.into(), plain.into()))
+        });
+        Names(names.collect())
+    }
+
+    /// The text of an answer as the user reads it. The server tells the model the names it has
+    /// itself, and the model repeats them. Only for the window: the model and the server hear the
+    /// text as it is.
+    fn plain<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        let (mut plain, mut from) = (String::new(), 0);
+        let marks = text.match_indices('_').filter(|_| !self.0.is_empty());
+        for (end, _) in marks {
+            let start = end.checked_sub(UUID).filter(|start| *start >= from);
+            let id = start.and_then(|start| text.get(start..end));
+            let name = id.and_then(|id| self.0.get(id));
+            if name.is_some_and(|name| text[end + 1..].starts_with(name)) {
+                plain.push_str(&text[from..end - UUID]);
+                from = end + 1;
+            }
+        }
+        match from {
+            0 => Cow::Borrowed(text),
+            _ => Cow::Owned(plain + &text[from..]),
+        }
+    }
+}
+
+/// The type and the name in a token, the name as the server has it: base64 of three texts (type,
+/// owner, name), each behind its length in characters and a `~`.
 fn read_token(token: &str) -> Option<(String, String)> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(token)
@@ -716,14 +755,22 @@ fn read_token(token: &str) -> Option<(String, String)> {
     };
     let (kind, _owner, name) = (part()?, part()?, part()?);
     let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    // Connect and CodeMie's own window put an id in front, so that no file takes another's place.
-    let bare = name.split_once('_').filter(|(id, _)| is_uuid(id));
-    Some((kind.into(), bare.map_or(name, |(_, name)| name).into()))
+    Some((kind.into(), name.into()))
 }
+
+/// The id in front of a file's name on the server, and the name behind it. Connect puts one there,
+/// so that no file takes another's place, and the server does with files that assistants make.
+/// CodeMie's own window sends the bare name.
+fn parts(name: &str) -> Option<(&str, &str)> {
+    name.split_once('_').filter(|(id, _)| is_uuid(id))
+}
+
+/// The length of an id.
+const UUID: usize = 36;
 
 fn is_uuid(text: &str) -> bool {
     let dash = |at: usize| matches!(at, 8 | 13 | 18 | 23);
-    text.len() == 36
+    text.len() == UUID
         && text.bytes().enumerate().all(|(at, b)| {
             if dash(at) {
                 b == b'-'

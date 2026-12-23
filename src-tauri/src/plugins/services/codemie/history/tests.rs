@@ -36,7 +36,7 @@ fn an_answer_to_other_words_says_which() {
     };
     let all = [pair(&long, 1), pair("newer", 2), pair("newer", 3)].concat();
     let turns = turns(&json!(all));
-    let json = turns[0].json();
+    let json = turns[0].json(&Names::default());
     let asked: Vec<_> = items(&json["answers"])
         .map(|a| a["asked"].clone())
         .collect();
@@ -73,7 +73,7 @@ fn only_listed_fields_come_through() {
     ]);
     let turns = turns(&list);
     assert_eq!(turns.len(), 1);
-    let json = turns[0].json();
+    let json = turns[0].json(&Names::default());
     assert!(!json.to_string().contains(MARK), "{json}");
     assert_eq!(
         json,
@@ -96,7 +96,7 @@ fn only_listed_fields_come_through() {
     );
     // What is missing is null, never 0.
     let bare = super::turns(&json!([{"role": "Assistant", "message": "x", "historyIndex": 4}]));
-    let answer = &bare[0].json()["answers"][0];
+    let answer = &bare[0].json(&Names::default())["answers"][0];
     for field in [
         "seconds",
         "input",
@@ -405,6 +405,40 @@ fn a_file_is_named_by_its_token() {
     for odd in ["not base64!", "MTV+", "OTk5OTk5OTk5OTk5OTk5OTk5OTk5fg=="] {
         assert_eq!(file(odd)["name"], "File", "{odd}");
     }
+}
+
+#[test]
+fn an_answer_names_a_file_as_the_user_does() {
+    let (id, other) = (
+        "0b9e6f0a-5c0e-4a53-9d53-1f0c2f0f7a11",
+        "5a1d2c3b-0f0e-4d4c-8b8a-7f6e5d4c3b2a",
+    );
+    let long = format!("{id}_a_b.txt");
+    let mut first = asks(0, "Read them");
+    first["fileNames"] = json!([token("text/plain", &long), token("text/plain", "c_d.txt")]);
+    // Told by the server, and by the model in a later turn too.
+    let says =
+        format!("🙂{long}, `{long}` and c_d.txt; {other}_a_b.txt, {id}_x.txt, {id}, _{long}_");
+    let plain =
+        format!("🙂a_b.txt, `a_b.txt` and c_d.txt; {other}_a_b.txt, {id}_x.txt, {id}, _a_b.txt_");
+    let mut second = answers(1, &says);
+    second["thoughts"] = json!([{"id": "t-1", "author_name": "Read", "author_type": "Tool",
+        "input_text": long, "message": long, "in_progress": false, "children": []}]);
+    let turns = super::turns(&json!([first, answers(0, "Done"), asks(1, &long), second]));
+    let names = Names::of(&turns);
+    let json = turns[1].json(&names);
+    let answer = &json["answers"][0];
+    assert_eq!(answer["text"], json!(plain));
+    // What a tool got and gave, and the user's own words, are shown as they are.
+    let step = &answer["steps"][0];
+    assert_eq!(
+        (&step["input"], &step["output"]),
+        (&json!(long), &json!(long))
+    );
+    assert_eq!(json["user"]["text"], json!(long));
+    assert_eq!(turns[0].json(&names)["user"]["files"][0]["name"], "a_b.txt");
+    // The model hears its own words again.
+    assert_eq!(earlier(&turns, None)[3]["message"], json!(says));
 }
 
 #[test]
