@@ -243,6 +243,19 @@ function sectionHtml(key, record, ctx) {
 
 // ---------------------------------------------------------------- the preview
 
+/** `track` with the conversation `key`, whose last message came at `at`, set aside until its next one, or (`undo`) taken back. */
+export function withAside(track, { key, at }, undo = false) {
+  const rest = (track.setAside || []).filter(x => x.conversation !== key);
+  return { ...track, setAside: undo ? rest : [...rest, { conversation: key, at: Number(at) }] };
+}
+
+/** A conversation's state as the draft has it now: a mark just made or taken back shows before native answers. */
+function stateNow(c, track) {
+  const marked = (track.setAside || []).some(x => x.conversation === c.key && x.at >= c.at);
+  if (marked && c.state === 'waiting') return 'set_aside';
+  return !marked && c.state === 'set_aside' ? 'waiting' : c.state;
+}
+
 /** Why a channel is missing from the preview, by native's reason. */
 const MISSING = {
   throttled: 'not read yet', offline: 'Connect is offline', permission_required: 'you have no access to it', not_found: 'it no longer exists',
@@ -266,7 +279,7 @@ function previewRow(c, team) {
   return `<li class="ws-auto-preview-row"${c.late ? ' data-late="true"' : ''}>
     <div class="ws-auto-preview-head"><strong>${e(c.channel)}</strong><span class="ws-auto-preview-wait">${c.late ? 'Late, waiting' : 'Waiting'} ${wait}</span></div>
     <p>${e(c.text || 'A message without text')}</p>
-    <div class="ws-auto-preview-foot"><small>Asked by ${e(c.by)}</small>${ask}</div>
+    <div class="ws-auto-preview-foot"><small>Asked by ${e(c.by)}</small>${ask}<span class="ws-spacer"></span>${button('Not a client question', { action: 'automation-setup-aside', size: 'sm', variant: 'ghost', title: 'Leave it out until someone writes in it again', attrs: { 'data-key': c.key, 'data-at': c.at } })}</div>
   </li>`;
 }
 
@@ -274,7 +287,7 @@ function previewRow(c, team) {
 function previewFold(key, title, rows, note, openMore) {
   if (!rows.length) return '';
   return `<details class="ws-auto-more" data-more="preview-${key}"${openMore?.has(`preview-${key}`) ? ' open' : ''}><summary class="ws-auto-more-summary">${icon('chevron-right')}<span>${title}</span></summary>
-    <ul class="ws-auto-preview-list">${rows.map(c => `<li><strong>${e(c.channel)}</strong><span>${e(c.text)}</span><small>${note(c)}</small></li>`).join('')}</ul></details>`;
+    <ul class="ws-auto-preview-list">${rows.map(c => `<li><strong>${e(c.channel)}</strong><span>${e(c.text)}</span><div>${note(c)}</div></li>`).join('')}</ul></details>`;
 }
 
 /**
@@ -286,7 +299,7 @@ export function previewView(preview, { track = {}, zone = 'UTC', openMore } = {}
   const { data, loading, error } = preview || {};
   const team = new Set((track.ourSide || []).map(p => p.userId).filter(Boolean));
   const all = data?.conversations || [];
-  const of = state => all.filter(c => c.state === state);
+  const of = state => all.filter(c => stateNow(c, track) === state);
   const waiting = of('waiting');
   const late = waiting.filter(c => c.late).length;
   const read = (data?.channels || []).filter(c => c.state === 'ok').length;
@@ -298,6 +311,7 @@ export function previewView(preview, { track = {}, zone = 'UTC', openMore } = {}
     else if (read && read === data.channels.length) empty = 'Every client has an answer.';
     else if (read) empty = `Nobody is waiting in the ${count(read, 'channel')} that could be read.`;
   }
+  const undo = c => button('Undo', { action: 'automation-setup-aside', size: 'sm', variant: 'ghost', title: 'Show it as waiting again', attrs: { 'data-key': c.key, 'data-at': c.at, 'data-undo': '1' } });
   const answered = c => (c.answeredBy ? `answered by ${e(c.answeredBy === 'You' ? 'you' : c.answeredBy)}` : 'solved');
   return `<header class="ws-auto-preview-title"><h3 id="auto-preview-title" tabindex="-1" aria-live="polite">${title}</h3>
       ${late ? `<span class="ws-auto-preview-late">${late} late</span>` : ''}
@@ -309,6 +323,7 @@ export function previewView(preview, { track = {}, zone = 'UTC', openMore } = {}
     ${data ? missingNote(data, zone) : ''}
     ${waiting.length ? `<ul class="ws-auto-preview-rows">${waiting.map(c => previewRow(c, team)).join('')}</ul>` : empty ? `<p class="ws-auto-preview-empty">${empty}</p>` : ''}
     ${previewFold('answered', `${of('answered').length} answered`, of('answered'), answered, openMore)}
+    ${previewFold('aside', `${of('set_aside').length} not a client question`, of('set_aside'), undo, openMore)}
     ${previewFold('elsewhere', `${of('elsewhere').length} followed by another workflow`, of('elsewhere'), c => e(c.trackedBy || 'Another workflow'), openMore)}`;
 }
 

@@ -266,3 +266,23 @@ test('an opened fold stays open when the preview is drawn again', () => {
   const html = view({ data: contract }, { openMore: new Set(['preview-answered']) });
   assert.match(html, /<details[^>]*data-more="preview-answered" open/);
 });
+
+test('a waiting conversation can be set aside in one click, and taken back', () => {
+  const data = answerOf({ conversations: [row('a'), row('b'), row('c', { state: 'answered' })] });
+  const { track } = tracked({});
+  const html = view({ data });
+  assert.equal(html.match(/>Not a client question</g).length, 2, 'on every waiting row');
+  const marked = S.withAside(track, { key: 'a', at: '10' });
+  assert.deepEqual(marked.setAside, [{ conversation: 'a', at: 10 }]);
+  // Shown at once, before native answers; and once it has.
+  for (const conversations of [data.conversations, [row('a', { state: 'set_aside' }), row('b')]]) {
+    const after = view({ data: { ...data, conversations } }, { track: marked });
+    assert.match(after, /see 1 conversation waiting/);
+    assert.match(after, /data-more="preview-aside"[^]*1 not a client question[^]*data-undo="1"/);
+  }
+  const back = S.withAside(marked, { key: 'a', at: 10 }, true);
+  assert.deepEqual(back.setAside, []);
+  assert.match(view({ data: answerOf({ conversations: [row('a', { state: 'set_aside' })] }) }, { track: back }), /see 1 conversation waiting/);
+  // A newer message is a new question.
+  assert.match(view({ data: answerOf({ conversations: [row('a', { at: 11 })] }) }, { track: marked }), /see 1 conversation waiting/);
+});

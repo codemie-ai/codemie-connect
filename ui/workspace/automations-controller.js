@@ -11,7 +11,7 @@ import {
   conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, withStageMoved, withSectionAdded, withSectionMoved, automationList, triggerContext, PROMPT_MAX, channelRulePreviewAt,
   automationEditorParts, tracksOnly, editorLayout, selectedStep, setupRecord, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts, unresolvedId,
 } from './view-automations.js';
-import { channelsText, isChannelTracking, previewView, sentenceHtml, teamListHtml, withTeamToggled } from './workflow-sentence.js';
+import { channelsText, isChannelTracking, previewView, sentenceHtml, teamListHtml, withAside, withTeamToggled } from './workflow-sentence.js';
 import { draftProblems } from './automation-problems.js';
 import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
 import { records } from './selectors.js';
@@ -1714,6 +1714,15 @@ export function createAutomationsController({
         Object.assign(editorState, { open: editorState.open === part ? '' : part, find: '', teamError: '' });
         refreshEditor(form);
         return form.querySelector(`#auto-setup-${part}-open`)?.focus?.({ preventScroll: true });
+      }
+      // "Not a client question" on a waiting conversation, and its Undo: the row moves, so the title takes the focus.
+      case 'automation-setup-aside': {
+        const form = el.closest('form');
+        const { track } = editorDraft(formDataOf(form));
+        const { key, at, undo } = el.dataset;
+        const body = track && changeTrack(form, { setAside: withAside(track, { key, at }, !!undo).setAside });
+        form.querySelector('#auto-preview-title')?.focus?.({ preventScroll: true });
+        return body;
       }
       case 'automation-preview-refresh': return loadPreview(el.closest('form'), { refresh: true });
       case 'automation-setup-limit': return changeTrack(el.closest('form'), { limitMins: el.dataset.mins });

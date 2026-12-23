@@ -2290,3 +2290,19 @@ test('the steps ask for no preview, and going back asks only when something chan
   const other = await openedSetup({ template: 'daily-9am', answers: { automation_preview: previewContract() } });
   assert.equal(previews(other).length, 0);
 });
+
+test('"Not a client question" is kept in the draft, asks the preview again and is saved, also before the first save', async () => {
+  for (const template of [undefined, 'client-support']) {
+    const h = await openedSetup({ template, answers: { automation_preview: previewContract() } });
+    const [c, other] = previewContract().conversations;
+    await h.act('automation-setup-aside', { key: c.key, at: String(c.at) });
+    await h.act('automation-setup-aside', { key: other.key, at: String(other.at) });
+    await h.act('automation-setup-aside', { key: other.key, at: String(other.at), undo: '1' });
+    await pass(h);
+    assert.deepEqual(previews(h).at(-1).automation.track.setAside, [{ conversation: c.key, at: c.at }]);
+    assert.equal(previews(h).at(-1).refresh, false);
+    if (template) continue;
+    await h.panel.onSubmit(h.form);
+    assert.deepEqual(savedOf(h).track.setAside, [{ conversation: c.key, at: c.at }]);
+  }
+});

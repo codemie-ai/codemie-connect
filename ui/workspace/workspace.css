@@ -1781,7 +1781,7 @@ button.ws-auto-setup-person:hover{background:var(--ws-hover)}
 .ws-auto-preview-list li>:is(strong,span){grid-column:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ws-auto-preview-list strong{font-weight:600;color:var(--ws-text-2)}
 .ws-auto-preview-list span{color:var(--ws-muted)}
-.ws-auto-preview-list li>:is(small,.ws-btn){grid-column:2;grid-row:1/span 2;align-self:center;color:var(--ws-muted)}
+.ws-auto-preview-list li>div{grid-column:2;grid-row:1/span 2;align-self:center;color:var(--ws-muted)}
 .ws-auto-setup-asks{display:grid;gap:6px;margin:0;padding:0;list-style:none}
 .ws-auto-setup-asks .ws-auto-unresolved{margin:0}
 .ws-auto-setup-sentence{margin:0;font-size:12.5px;line-height:18px;color:var(--ws-text-2);text-wrap:pretty}
