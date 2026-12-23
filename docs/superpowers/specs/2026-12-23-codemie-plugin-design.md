@@ -79,7 +79,7 @@ The grant in a manifest, each part optional but at least one `true`: `"uses": {"
 
 | Op | Args | Answer |
 |---|---|---|
-| `account.get` **H** | | `{state: 'in'\|'out'\|'expired', origin, name, username, role: 'member'\|'project_admin'\|'auditor'\|'admin', projects: [{name, title, admin}], features: {approvals, webSearch, codeInterpreter, favorites, insights, cliInsights, attribution, people, routing, headroom}}`. `username` is only to match personal budget rows. Offline it answers what it knew last while Connect runs, else `offline`. With `out` every other field is `null` or empty |
+| `account.get` **H** | | `{state: 'in'\|'out'\|'expired', origin, name, username, role: 'member'\|'project_admin'\|'auditor'\|'admin', projects: [{name, title, admin}], features: {approvals, webSearch, codeInterpreter, favorites, insights, cliInsights, attribution, people, routing, headroom}}`. `username` is only to match personal budget rows and to tell one account from the next: where CodeMie gives an account none, it is the account's id there. Offline it answers what it knew last while Connect runs, else `offline`. With `out` every other field is `null` or empty |
 | `account.signIn` **S D** · `account.signOut` **S D** | | as `account.get` |
 | `projects.search` | `{search}` | `[{name, title}]`, at most 20 |
 

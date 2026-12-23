@@ -242,7 +242,8 @@ async fn account_get_says_what_it_knows() {
     status.store(200, Ordering::SeqCst);
     let known = value(get().await);
     assert_eq!(known["role"], "project_admin");
-    assert_eq!(known["username"], Value::Null);
+    // It has no user name, and is still told from others.
+    assert_eq!(known["username"], "u-noor");
     assert_eq!(
         known["projects"],
         json!([{"name": "harbor", "title": null, "admin": true}])
@@ -257,6 +258,16 @@ async fn account_get_says_what_it_knows() {
     // And signed in again, it is in.
     status.store(200, Ordering::SeqCst);
     assert_eq!(value(get().await), known);
+}
+
+#[tokio::test]
+async fn an_account_from_before_without_a_user_name_has_its_id() {
+    let server = Server::start(|_| Answer::error(401, "no")).await;
+    let env = signed_in(&server, "zoe");
+    let get = request(&env.services, "codemie", "account.get", json!({}), false);
+    let known = value(get.await);
+    assert_eq!(known["state"], "expired");
+    assert_eq!(known["username"], "zoe");
 }
 
 #[tokio::test]

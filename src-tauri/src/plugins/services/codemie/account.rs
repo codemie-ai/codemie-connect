@@ -116,7 +116,7 @@ fn signed_in(account: &Account, user: &Value, config: &Value) -> Result<Value, F
     };
     Ok(json!({
         "state": "in", "origin": account.origin,
-        "name": text(&user["name"]), "username": text(&user["username"]),
+        "name": text(&user["name"]), "username": text(&user["username"]).as_deref().unwrap_or(account.user.id()),
         "role": role, "projects": projects, "features": features,
     }))
 }
@@ -125,7 +125,7 @@ fn signed_in(account: &Account, user: &Value, config: &Value) -> Result<Value, F
 pub(super) fn by_name(state: &str, account: &Account) -> Value {
     json!({
         "state": state, "origin": account.origin,
-        "name": account.user.name, "username": account.user.username,
+        "name": account.user.name, "username": account.user.username.as_deref().unwrap_or(account.user.id()),
         "role": null, "projects": [], "features": {},
     })
 }

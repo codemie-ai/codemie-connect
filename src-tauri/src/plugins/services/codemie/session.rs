@@ -93,6 +93,7 @@ impl Secret {
 pub(super) struct User {
     id: String,
     pub name: Option<String>,
+    /// Some have none. A plugin gets the id then: it has to tell one person from the next.
     pub username: Option<String>,
     pub email: Option<String>,
 }
