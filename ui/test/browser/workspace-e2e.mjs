@@ -3669,6 +3669,7 @@ for (const theme of ['dark', 'light']) {
     await check(`${tag}: the Teams and critical sender fields say what they match`, async () => {
       await page.click('[data-action="automation-new"]');
       await editorOpen(page);
+      await editorStep(page, 'when');
       await page.click('.ws-modal[open] [data-action="automation-kind"][data-kind="message"]');
       await page.waitForSelector('.ws-modal[open] select#auto-event-message');
       const hintOf = () => page.evaluate(() => document.querySelector('.ws-modal[open] #auto-senders')?.closest('.ws-field')?.querySelector('.ws-field-hint')?.textContent || '');

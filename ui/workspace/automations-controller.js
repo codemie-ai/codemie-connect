@@ -711,7 +711,7 @@ export function createAutomationsController({
   }
 
   /** The editor for a new or saved workflow (`draft` from `draftFromAutomation`). */
-  async function openEditor(draft, { title } = {}) {
+  async function openEditor(draft, { title, describe = false } = {}) {
     // Profiles and models for the AI choice; a failure leaves "Default" to choose.
     if (state.ai?.status !== 'ready') {
       await store.query('ai_status', {}).then(status => Object.assign(state.ai, { status: 'ready', profiles: status.profiles, settings: status.settings })).catch(() => {});
@@ -723,8 +723,8 @@ export function createAutomationsController({
     editorState = newEditorState();
     editorChannels = { loading: false, error: null };
     const creating = !draft.id;
-    // Every workflow opens on its first step (AC1).
-    editorState.selected = selectedStep(editorState, editorLayout(draft, { ai: state.ai, editor: editorState }));
+    // A blank workflow opens on Describe the flow; every other opens on its first step (AC1).
+    editorState.selected = describe ? 'describe' : selectedStep(editorState, editorLayout(draft, { ai: state.ai, editor: editorState }));
     const parts = automationEditorParts(draft, editorCtx());
     const dialog = openPanel({
       title: title || (creating ? 'New workflow / report' : `Edit “${draft.name}”`),
@@ -808,6 +808,7 @@ export function createAutomationsController({
     });
     const form = dialog.querySelector('form');
     if (form) editorState.snapshot = JSON.stringify(editorDraft(formDataOf(form)));
+    if (describe) form?.querySelector?.('#auto-describe')?.focus?.();
     return dialog;
   }
 
@@ -1431,7 +1432,7 @@ export function createAutomationsController({
       // The section tab of that page tab (`runs` is `auto-runs` …), wherever it sits.
       case 'automations-tab': return openTab(el);
       case 'twin-rule-mode': return conversationMode(id, el.dataset.mode);
-      case 'automation-new': return openEditor(newAutomationDraft());
+      case 'automation-new': return openEditor(newAutomationDraft(), { describe: true });
       case 'automation-template': {
         const template = WORKFLOW_TEMPLATES.find(t => t.id === id) || TEMPLATES.find(t => t.id === id);
         if (!template) return undefined;
@@ -1443,7 +1444,7 @@ export function createAutomationsController({
           const saved = await mutate('check_set_save', { ...template.checkSet, reuseByName: true });
           draft.libraryChecks = [...draft.libraryChecks, { set: saved.record.id }];
         }
-        return openEditor(draft, { title: template.id === 'custom' ? 'New workflow / report' : `New workflow: ${template.name}` });
+        return openEditor(draft, { title: template.id === 'custom' ? 'New workflow / report' : `New workflow: ${template.name}`, describe: template.id === 'custom' });
       }
       case 'automation-copy-set': {
         const form = el.closest('form');

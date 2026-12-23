@@ -39,6 +39,11 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT, 
       }
     }
     await pause();
+    // A blank workflow opens on Describe the flow, ready to type; these checks start at its first step.
+    if (!id) {
+      assert(await selected() === 'describe' && (await caret())[0] === 'auto-describe', 'a blank workflow does not open on Describe the flow');
+      await pick('when');
+    }
   };
   // A changed draft asks before Cancel closes it; these checks are done with the draft, so discard.
   const closeEditor = async () => {

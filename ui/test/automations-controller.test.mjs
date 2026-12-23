@@ -1549,7 +1549,7 @@ function panelForm(fields = {}) {
   return fd;
 }
 
-test('AC1: the editor opens as the panel, with the name in its header and the first step selected', async () => {
+test('AC1: the editor opens as the panel, with the name in its header; a blank workflow starts on Describe the flow, a template on its first step', async () => {
   const h = await openedEditor();
   const [panel] = h.calls.modals;
   assert.match(panel.name, /id="automation-editor-name"[^]*id="auto-name"/, 'the name field in the header');
@@ -1557,9 +1557,13 @@ test('AC1: the editor opens as the panel, with the name in its header and the fi
   assert.match(panel.body, /id="automation-editor"/);
   assert.match(panel.body, /<div class="ws-auto-rail">\s*<div class="ws-auto-rail-list" role="listbox" aria-label="Steps">/);
   assert.match(panel.footer, /type="submit"[^>]*data-commit/);
-  assert.equal(h.ctl.editor().selected, 'when');
-  assert.deepEqual(visibleSteps(panel.body), ['when']);
+  assert.equal(h.ctl.editor().selected, 'describe');
+  assert.deepEqual(visibleSteps(panel.body), ['describe']);
   assert.ok(!('size' in panel), 'not the 720px dialog');
+  await h.ctl.handle('automation-template', control({ id: 'custom' }));
+  assert.equal(h.ctl.editor().selected, 'describe', 'Custom workflow is a blank one too');
+  await h.ctl.handle('automation-template', control({ id: 'daily-9am' }));
+  assert.equal(h.ctl.editor().selected, 'when', 'a template has its steps already');
 });
 
 test('S3: a redraw keeps the selected step, the rail and pane scroll, focus and the caret', async () => {
@@ -1625,6 +1629,7 @@ test('S3: taking away the selected step (Stop tracking) selects the nearest show
 test('Previous and Next walk the shown steps and stop at the ends', async () => {
   const h = await openedEditor();
   const form = editorForm(MAIL);
+  await h.ctl.handle('automation-select-step', at(form, { step: 'when' }));
   await h.ctl.handle('automation-step-next', at(form));
   assert.equal(h.ctl.editor().selected, 'match');
   await h.ctl.handle('automation-step-next', at(form));
