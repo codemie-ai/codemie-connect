@@ -407,7 +407,7 @@ async fn a_late_cookie_does_not_bring_back_an_account() {
     let call = |s: &Arc<crate::plugins::services::Services>, path: &'static str| {
         let s = s.clone();
         tokio::spawn(async move {
-            let call = api::Call::new(reqwest::Method::GET, &["v1", path]);
+            let call = super::super::api::Call::new(reqwest::Method::GET, &["v1", path]);
             s.codemie.json(call).await
         })
     };

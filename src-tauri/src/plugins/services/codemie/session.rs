@@ -12,7 +12,7 @@
 //! server is asked whose session it is, and only the user's yes to that name saves it. The request
 //! line is a credential and is never logged.
 use super::analytics::Reports;
-use super::api::{self, Call, Fail, Sent};
+use super::api::{Fail, Sent};
 use super::catalog::{models, Category};
 use super::chat;
 use super::Codemie;
@@ -22,7 +22,7 @@ use crate::plugins::services::lock;
 use crate::plugins::services::settings::write_private;
 use base64::Engine;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, COOKIE, SET_COOKIE};
-use reqwest::{Client, Method};
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -36,6 +36,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
+
+mod ended;
 
 /// How long the listener waits for the browser.
 pub(super) const LIFE: Duration = Duration::from_secs(120);
@@ -244,6 +246,8 @@ pub(super) struct Held {
     by_token: bool,
     /// The last answer said that the session has ended.
     pub expired: bool,
+    /// What the server said when it was asked about that.
+    ended: ended::Asked,
     /// The last answer of `account.get`.
     pub known: Option<Value>,
     /// Whether the server searches people for the account; `None`: it didn't say yet.
@@ -284,6 +288,7 @@ pub(super) struct Session {
     pub generation: u64,
     pub account: Arc<Account>,
     pub by_token: bool,
+    ended: ended::Asked,
 }
 
 impl Codemie {
@@ -303,7 +308,7 @@ impl Codemie {
         Ok(Session {
             generation: held.generation,
             account,
-            by_token: held.by_token,
+            ended: held.ended.clone(),
         })
     }
 
@@ -637,11 +642,9 @@ impl Door {
 
 /// The account with its user, asked from the server.
 async fn named(client: &Client, account: Account) -> Result<Account, Fail> {
-    let call = Call::new(Method::GET, &["v1", "user"]);
-    let sent = api::send(client, &account, false, &call).await?;
+    let sent = ended::whose(client, &account, false).await?;
     let account = account.renewed(sent.response.headers()).unwrap_or(account);
-    let user = api::parsed(&api::read(sent.response, call.limit).await?)?;
-    let user = User::of(&user).ok_or_else(|| Fail::of("server"))?;
+    let user = ended::user_of(sent).await?;
     Ok(Account { user, ..account })
 }
 

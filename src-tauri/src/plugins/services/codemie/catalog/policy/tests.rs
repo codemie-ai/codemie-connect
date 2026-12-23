@@ -376,6 +376,8 @@ async fn a_helper_nobody_can_see_may_do_anything() {
     // Refused, though the assistant's own answer names it.
     for (status, why) in [
         (401, "Access denied"),
+        // Something else than the user's sign-in.
+        (401, "The tool server said no"),
         (403, "Permission denied"),
         (404, "Not found"),
     ] {
@@ -428,7 +430,6 @@ async fn a_helper_that_cannot_be_read_now_is_no_answer() {
         (Answer::error(500, "no"), "server"),
         (Answer::error(504, "no"), "slow"),
         (Answer::error(429, "no"), "limit"),
-        (Answer::error(401, "Authentication failed"), "expired"),
         (Answer::raw(200, ""), "server"),
         (Answer::json(json!([])), "server"),
         // Something between Connect and CodeMie doesn't know what CodeMie has.

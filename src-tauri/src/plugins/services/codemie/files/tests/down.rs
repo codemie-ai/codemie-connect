@@ -305,7 +305,7 @@ async fn a_download_never_goes_to_another_server() {
         for op in ["files.picture", "files.save"] {
             let file = json!({"file": token("image/png", "tide.png")});
             let code = refused(&env, op, file).await;
-            assert!(matches!(code, "expired" | "server"), "{status} {code}");
+            assert!(matches!(code, "permission" | "server"), "{status} {code}");
         }
         assert!(names_in(&folder).is_empty());
     }
@@ -359,11 +359,11 @@ async fn a_page_that_is_a_file_is_saved() {
     call(&env, "files.save", file.clone()).await.unwrap();
     let saved = std::fs::read_to_string(folder.join("tides.html")).unwrap();
     assert_eq!(saved, page);
-    // Without a name it is the sign-in page of something in between.
+    // Without a name it is a page of something in between.
     let server = having(html).await;
     env.services.codemie.save(account(&server, "mira")).unwrap();
     env.picker.next_save(&folder);
-    assert_eq!(refused(&env, "files.save", file).await, "expired");
+    assert_eq!(refused(&env, "files.save", file).await, "permission");
 }
 
 // ------------------------------------------------------------------ chats

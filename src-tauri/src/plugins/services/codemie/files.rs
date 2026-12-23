@@ -520,7 +520,7 @@ async fn sent(upload: Upload) -> Result<Value, Fail> {
     let body = tokio::time::timeout(NEXT, api::read(response, api::LONG));
     let body = body.await.map_err(|_| Fail::of("slow"))??;
     owner.still()?;
-    let v = api::parsed(&body)?;
+    let v = api::parsed(&body).map_err(|_| Fail::of("server"))?;
     taken(&upload.parts, &v).ok_or_else(|| Fail::of("server"))
 }
 

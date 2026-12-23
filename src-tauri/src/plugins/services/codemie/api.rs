@@ -199,41 +199,33 @@ pub(super) struct Sent {
     pub by_token: bool,
 }
 
-/// Sends `call` as `account`: with its cookies, and when those are refused and it has a token
-/// too, once more with that alone. `by_token`: the cookies are known to be refused.
+/// Sends `call` as `account`, with its cookies or (`by_token`) with its token.
 pub(super) async fn send(
     client: &Client,
     account: &Account,
     by_token: bool,
     call: &Call<'_>,
 ) -> Result<Sent, Fail> {
-    let first = by_token || account.cookies.is_empty();
-    let sent = |by_token| async move {
-        let (name, value) = account.credential(by_token)?;
-        let url = address(&account.origin, &call.path, &call.query)?;
-        let mut request = client
-            .request(call.method.clone(), url)
-            .header(name, value)
-            .header("x-codemie-client", "codemie-connect");
-        if let Some(body) = &call.body {
-            request = request.json(body);
-        }
-        if let Some(upload) = call.upload {
-            request = request
-                .header(CONTENT_TYPE, upload.kind())
-                .header(CONTENT_LENGTH, upload.length())
-                .body(upload.body());
-        }
-        let response = request.send().await.map_err(|e| unreached(&e))?;
-        Ok::<_, Fail>(Sent {
-            response: judged(response).await?,
-            by_token,
-        })
-    };
-    match sent(first).await {
-        Err(f) if f.code == "expired" && !first && account.token.is_some() => sent(true).await,
-        result => result,
+    let (name, value) = account.credential(by_token)?;
+    let url = address(&account.origin, &call.path, &call.query)?;
+    let mut request = client
+        .request(call.method.clone(), url)
+        .header(name, value)
+        .header("x-codemie-client", "codemie-connect");
+    if let Some(body) = &call.body {
+        request = request.json(body);
     }
+    if let Some(upload) = call.upload {
+        request = request
+            .header(CONTENT_TYPE, upload.kind())
+            .header(CONTENT_LENGTH, upload.length())
+            .body(upload.body());
+    }
+    let response = request.send().await.map_err(|e| unreached(&e))?;
+    Ok(Sent {
+        response: judged(response).await?,
+        by_token,
+    })
 }
 
 /// The answer when it is one, else what the server's refusal means.
@@ -311,7 +303,8 @@ fn said(body: &[u8]) -> Option<String> {
 }
 
 /// The code of an answer that isn't one. An ended session shows as a redirect to a sign-in page,
-/// that page itself, or a 401 that isn't “Access denied”.
+/// that page itself, or a 401 that isn't “Access denied”. Other things look the same, so of any call
+/// but `/v1/user` this is only a guess (`session/ended.rs`).
 fn refusal(status: u16, html: bool, said: Option<&str>) -> &'static str {
     let ours = said.is_some();
     let said = said.unwrap_or_default();
@@ -387,8 +380,10 @@ impl Codemie {
                 true => aside(move || parsed(&body)).await?,
                 false => parsed(&body),
             };
-            self.heard(&session, answer.as_ref().err());
-            answer
+            match answer {
+                Err(f) => Err(self.truly(&session, &call, f).await),
+                answer => answer,
+            }
         };
         tokio::time::timeout(call.timeout, work)
             .await
@@ -412,16 +407,6 @@ impl Codemie {
             Some(under) if under != session.generation => Err(Fail::of("cancelled")),
             _ => Ok(session),
         }
-    }
-
-    async fn sent(&self, session: &Session, call: &Call<'_>) -> Result<Response, Fail> {
-        let client = self.client(&session.account.origin)?;
-        let sent = send(&client, &session.account, session.by_token, call).await;
-        self.still(session)?;
-        self.heard(session, sent.as_ref().err());
-        let sent = sent?;
-        self.renewed(session, &sent);
-        Ok(sent.response)
     }
 }
 
@@ -507,9 +492,9 @@ mod tests {
         for status in [301, 302, 303, 307, 308] {
             let to = format!("{}/v1/user", other.origin);
             let code = code_of(Answer::raw(status, "").with("location", &to)).await;
-            assert!(matches!(code, "expired" | "server"), "{status} {code}");
+            assert!(matches!(code, "permission" | "server"), "{status} {code}");
             if status == 302 {
-                assert_eq!(code, "expired");
+                assert_eq!(code, "permission");
             }
         }
         assert!(other.seen().is_empty());
@@ -517,22 +502,16 @@ mod tests {
 
     #[tokio::test]
     async fn access_denied_is_not_expired() {
-        let server = Server::codemie_with(|r| match r.path() {
-            "/v1/denied" => Answer::error(401, "Access denied"),
-            _ => Answer::error(401, "Authentication failed"),
-        })
-        .await;
+        let server = Server::codemie_with(|_| Answer::error(401, "Access denied")).await;
         let env = signed_in(&server, "mira");
         let c = &env.services.codemie;
         assert_eq!(
             c.json(get(&["v1", "denied"])).await.unwrap_err().code,
             "permission"
         );
+        // The words say it, so nobody has to be asked.
+        assert_eq!(server.heard("/v1/user"), 0);
         assert_eq!(c.account().await.unwrap()["state"], "in");
-        assert_eq!(
-            c.json(get(&["v1", "ended"])).await.unwrap_err().code,
-            "expired"
-        );
 
         for (status, said, code) in [
             (403, "Access denied", "permission"),
@@ -561,16 +540,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn html_is_expired() {
+    async fn a_page_is_no_answer() {
         let page = "<!DOCTYPE html><title>Sign in</title>";
         let typed =
             |status| Answer::raw(status, page).with("content-type", "text/html; charset=utf-8");
-        assert_eq!(code_of(typed(200)).await, "expired");
-        assert_eq!(code_of(typed(403)).await, "expired");
+        // The session holds, so it isn't a sign-in page.
+        assert_eq!(code_of(typed(200)).await, "permission");
+        assert_eq!(code_of(typed(403)).await, "permission");
         assert_eq!(code_of(typed(502)).await, "server");
         assert_eq!(
             code_of(Answer::raw(200, format!("\n {page}"))).await,
-            "expired"
+            "permission"
         );
         assert_eq!(code_of(Answer::raw(200, "not json")).await, "server");
         // Only CodeMie knows what it doesn't have; a proxy's 404 is a problem.
@@ -624,12 +604,12 @@ mod tests {
             let call = get(&["v1", &part]);
             assert_eq!(
                 env.services.codemie.json(call).await.unwrap_err().code,
-                "expired"
+                "permission"
             );
         }
         assert!(other.seen().is_empty());
         let seen = server.seen();
-        assert_eq!(seen.len(), 4);
+        assert_eq!(seen.len() - server.heard("/v1/user"), 4);
         assert!(seen.iter().all(|r| r.method == "GET"
             && r.path().starts_with("/v1/")
             && r.header("cookie") == Some("_oauth2_proxy=mira")));
@@ -638,7 +618,7 @@ mod tests {
     #[tokio::test]
     async fn cookies_and_the_token_are_never_sent_together() {
         let server = Server::start(|r| match r.header("authorization") {
-            Some("Bearer jwt.good") => Answer::json(json!({"ok": true})),
+            Some("Bearer jwt.good") => Answer::json(json!({"user_id": "u-mira"})),
             _ => Answer::error(401, "Authentication failed"),
         })
         .await;
@@ -656,39 +636,41 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(
                 c.json(get(&["v1", "thing"])).await.unwrap(),
-                json!({"ok": true})
+                json!({"user_id": "u-mira"})
             );
         }
-        // The cookies first, the token once they are refused, and then the token only.
-        let sent: Vec<(Option<String>, Option<String>)> = server
+        // The cookies first, the token once `/v1/user` refuses them too, and then the token only.
+        let sent: Vec<(String, Option<String>, Option<String>)> = server
             .seen()
             .iter()
             .map(|r| {
                 (
+                    r.path().trim_start_matches("/v1/").to_string(),
                     r.header("cookie").map(str::to_string),
                     r.header("authorization").map(str::to_string),
                 )
             })
             .collect();
-        let token = (None, Some("Bearer jwt.good".to_string()));
+        let cookies = "_oauth2_proxy=ended; _oauth2_proxy_1=b";
+        let by_cookies = |what: &str| (what.to_string(), Some(cookies.to_string()), None);
+        let by_token = |what: &str| (what.to_string(), None, Some("Bearer jwt.good".to_string()));
         assert_eq!(
             sent,
             [
-                (
-                    Some("_oauth2_proxy=ended; _oauth2_proxy_1=b".to_string()),
-                    None
-                ),
-                token.clone(),
-                token
+                by_cookies("thing"),
+                by_cookies("user"),
+                by_token("user"),
+                by_token("thing"),
+                by_token("thing"),
             ]
         );
-        // Refused both ways: one try each.
+        // Refused both ways: one try each, and none for the call itself.
         c.save(both("jwt.bad")).unwrap();
         assert_eq!(
             c.json(get(&["v1", "thing"])).await.unwrap_err().code,
             "expired"
         );
-        assert_eq!(server.seen().len(), 5);
+        assert_eq!(server.seen().len(), 5 + 3);
     }
 
     /// What one account's answer said isn't sent as another one.
