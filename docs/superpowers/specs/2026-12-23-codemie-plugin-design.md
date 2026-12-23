@@ -16,7 +16,7 @@ People use CodeMie in a browser tab beside Connect. They want to chat with their
 
 ## Not goals
 
-Workflows, Leaderboard, Usage Attribution, templates, creating or editing assistants and skills (those open CodeMie in the browser), dictation (a sandboxed frame has no microphone; macOS dictation works in the message box), pictures from other sites, a general HTTP proxy to CodeMie.
+Workflows, Leaderboard, Usage Attribution, templates, creating or editing assistants and skills (those open CodeMie in the browser), dictation (a sandboxed frame has no microphone; macOS dictation works in the message box), pictures from other sites (but for the icons of assistants, see there), a general HTTP proxy to CodeMie.
 
 ## Must never happen
 
@@ -89,22 +89,32 @@ The grant in a manifest, each part optional but at least one `true`: `"uses": {"
 |---|---|---|
 | `assistants.list` | `{scope: 'project'\|'marketplace'\|'favorites'\|'mine', search?, project?, category?, sort?: 'usage'\|'name', page?}` or `{ids: [≤50]}` | `{items: [Assistant], page, pages, total}`, 24 a page. `sort` works in the marketplace only; `category` is an id |
 | `assistants.categories` | | `[{id, name}]` |
-| `assistants.get` | `{id}` | `Assistant` + `{instructions, model, starters: [], tools: [{kit, tools: []}], mcp: [], sources: [{name, kind}], skills: [{id, name}], helpers: [{id, name}], variables: [{key, about}], policy: 'ask'\|'smart'\|'auto', policyLocked, hidesSteps, takesFiles, created, updated}` |
+| `assistants.get` | `{id}` | `Assistant` + `{instructions, model, starters: [], tools: [{kit, tools: []}], mcp: [], sources: [{name, kind}], skills: [{id, name}], helpers: [{id, name, icon}], variables: [{key, about}], policy: 'ask'\|'smart'\|'auto', policyLocked, hidesSteps, takesFiles, created, updated}` |
+| `assistants.icon` | `{assistant: id}` | `{data: 'data:image/…;base64,…'}` or `null`: PNG, JPEG, GIF, WebP or SVG by content, ≤ 1 MB. See “Icons” |
 | `assistants.favorite` **S** | `{id, on}` | `{on}` |
 | `models.list` | `{project?, makes?: 'images'}` | `[{id, name, default, images, waits}]`; `images`: the model reads pictures; `waits`: its tools can be made to wait. With `makes` the models that make pictures, `[]` when the server has none |
 | `sources.list` | `{project}` | `[{id, name, kind}]` |
 
-`Assistant` = `{id, name, about, project, type, by, users, likes, copies, shared, global, categories: [name], favorite}`.
+`Assistant` = `{id, name, about, project, type, by, users, likes, copies, shared, global, categories: [name], favorite, icon}`.
+
+**Icons.** `icon: true` says that Connect knows a picture of that assistant which it may ask for; `false`, that it knows none. It is never `null` and never an address. It stands wherever an answer names an assistant with its name: on `Assistant`, in `helpers`, in `chat.list` (`assistant: {id, name, icon}`), in the `assistants` of `chat.get`, and in the `assistants` of `skills.get`. An `Answer` has the id only: look in the chat's `assistants`. In `chat.list` a row can say `false` for an assistant whose card says `true` later, since CodeMie gives there the icon of the assistant a chat began with.
+
+- `assistants.icon` goes by what Connect read of that assistant since the sign-in (the last 2,000 of them). An id it hasn't read is `null`, without a request. So ask only after an answer said `icon: true`.
+- `null` is every failure too: no such picture, too big, too slow, not a picture, no network. A picture and a `null` are both kept, the `null` for 5 minutes: asking again sooner changes nothing. Its codes are only `bad` (the arguments), `permission` (no grant), `signed_out`, and `cancelled` (another account signed in meanwhile).
+- At most 4 are fetched at once, on places of their own, each in 10 s; more calls wait. Asking twice for one picture is one request. Up to 32 MB of them stay in memory until the sign-out, none on disk.
+- An address with `/v1/files/` in it, on whatever host, is a file of the server signed in to. Its token is checked and asked for there; the address itself is never opened.
+- Any other address was written by the assistant's author. Connect asks it over `https` on the usual port only, without the sign-in, cookies or where it comes from, and never the CodeMie server's own host. It connects to public addresses only, and to those it has checked itself. It follows at most 3 redirects, each checked the same way. With a system proxy the proxy looks the names up, so there Connect can only refuse names that are plainly local and addresses that aren't public.
+- Connect knows a picture by its first bytes and never decodes it. **The plugin may put `data` into the `src` of an `<img>` and nowhere else**: an SVG there runs no script and loads nothing; as markup, or in an `<object>`, `<iframe>` or a page of its own, it could. A small file can hold a huge picture: shrink it once and keep only that.
 
 ### Chat (grant `chat`)
 
 | Op | Args | Answer |
 |---|---|---|
-| `chat.list` **H** | `{page?}` | `{items: [{id, name, folder, pinned, updated, assistant: {id, name}}], more}`, 200 a page, newest first, no workflow chats |
+| `chat.list` **H** | `{page?}` | `{items: [{id, name, folder, pinned, updated, assistant: {id, name, icon}}], more}`, 200 a page, newest first, no workflow chats |
 | `chat.search` | `{query}` | `[item]`, the same shape with `assistant` and `pinned` `null`; under 3 characters `[]` |
 | `chat.folders` | | `[name]` |
 | `chat.newFolder` **S** | `{name}` | `null` |
-| `chat.get` | `{chat, before?}` | `{id, name, folder, pinned, project, model, asks, assistants: [{id, name, hidesSteps, starters, policy: 'ask'\|'smart'\|'auto', policyLocked}], turns: [Turn], earlier: index\|null, totals: {input, output, cost, partial}, running: stream\|null, busy}`; the last 30 turns, or 30 before index `before`, or as many of them as fit into 8 MB of JSON, and always one (a turn that is longer shows less of each step, `cut: true`, and then of its texts); `earlier` is what to pass as `before` next. `asks: true`: the chat itself asks before every tool, whoever answers, as far as an assistant's author allows it (`policy` says what applies to each). The first of `assistants` is the one the chat answers with now. While `running` is set, the last answer of the last turn is that stream's: draw it from `chat.next`. `busy`: the server is answering and Connect has no stream, call `chat.join` |
+| `chat.get` | `{chat, before?}` | `{id, name, folder, pinned, project, model, asks, assistants: [{id, name, icon, hidesSteps, starters, policy: 'ask'\|'smart'\|'auto', policyLocked}], turns: [Turn], earlier: index\|null, totals: {input, output, cost, partial}, running: stream\|null, busy}`; the last 30 turns, or 30 before index `before`, or as many of them as fit into 8 MB of JSON, and always one (a turn that is longer shows less of each step, `cut: true`, and then of its texts); `earlier` is what to pass as `before` next. `asks: true`: the chat itself asks before every tool, whoever answers, as far as an assistant's author allows it (`policy` says what applies to each). The first of `assistants` is the one the chat answers with now. While `running` is set, the last answer of the last turn is that stream's: draw it from `chat.next`. `busy`: the server is answering and Connect has no stream, call `chat.join` |
 | `chat.step` | `{chat, turn, answer, step}` | `{input, output}` in full, each at most 512 KB. `turn` is `Turn.index`, `answer` the 0-based place in `Turn.answers`, `step` is `Step.id` |
 | `chat.send` **S**, at times **D** | `{chat?, assistant, text?, files?: [token], model?, skills?: [id ≤10], sources?: [id], web?, code?, images?, ask?: true, turn?}` | `{chat, stream}`. No `chat`: a new one. `turn` (a `Turn.index`): answers that turn again as a new variant; without `text` the stored text and files are used. Without `turn`, `text` is needed. `ask: true` only without `chat`: the new chat asks before every tool, for everybody who answers in it. Connect makes the chat, has the server keep that, and only then sends the message; if it can't be kept, nothing is sent and the empty chat is removed. In a chat that exists `chat.policy` says it. `web`, `code` and `images` (make pictures) left out: the assistant's and the chat's own settings hold. Rust adds the earlier turns itself (the last variant of each), since the server doesn't |
 | `chat.next` | `{stream, after, epoch, length}` | see below |
@@ -143,6 +153,7 @@ Server rules the reader follows: objects arrive back to back without newlines; t
 | `files.upload` **S** | `{handles: [≤20]}`, the `file` strings `ctx.onFileDrop` gave | same |
 | `files.paste` **S** | `{name, type, data: base64}`, ≤ 8 MB | same |
 | `files.picture` | `{file}` | `{data: 'data:image/…'}`: PNG, JPEG, GIF or WebP by content, ≤ 8 MB |
+| `files.diagram` **S**, grant `chat` | `{code}`, 1 to 20,000 characters of Mermaid | `{data: 'data:image/png;base64,…'}`, ≤ 8 MB. CodeMie draws it, and keeps the picture among the user's files as it does for its own window: hence **S**, and one request for each call. `bad`: no code, or CodeMie can't read this diagram. `limit`: the code or the picture is too long. `server`: this CodeMie draws no diagrams, or what came isn't a PNG. `slow` after 60 s |
 | `files.save` **S** | `{file}` | `{saved: name}` after the system's Save dialog; the file is marked as downloaded from the internet |
 
 At most 20 files and 100 MB each. Rust streams them from disk. The server keeps one file per user and name and writes over it, so Connect sends `<uuid>_<name>`; the server, the web app and Connect show the name without the id. The model hears the long name and repeats it: in the text of a stored answer Connect puts the plain names of this chat's own files, for the window only. Steps, arguments and dialogs show what really runs, a text that is still coming can have the long name, and the model and the server get the text as it was. The plugin never sees a path. A token is `[A-Za-z0-9+/=._~-]{1,4096}` with no leading `/` and no `.` or `..` part, and goes into the address as one encoded part. A `sandbox:/v1/files/<token>` link in an answer is a `File` too; every other address in an answer is a link the user may open, never a request.
@@ -153,7 +164,7 @@ At most 20 files and 100 MB each. Rust streams them from disk. The server keeps 
 |---|---|---|
 | `skills.list` | `{scope: 'project'\|'marketplace'\|'favorites', search?, project?, category?, page?}` | `{items: [Skill], page, pages, total}` |
 | `skills.categories` | | `[{id, name}]` |
-| `skills.get` | `{id}` | `Skill` + `{content, kits: [], mcp: [], files: [{path, size, script}], assistants: [{id, name}], created, updated}` |
+| `skills.get` | `{id}` | `Skill` + `{content, kits: [], mcp: [], files: [{path, size, script}], assistants: [{id, name, icon}], created, updated}` |
 | `skills.file` | `{id, path}` | `{text}` or `{binary: true}` |
 | `skills.favorite` **S** | `{id, on}` | `{on}` |
 | `skills.installed` | `{check?: true}` | `[Installed]`; `check` asks the server which changed |
@@ -226,6 +237,7 @@ Where it goes:
 
 - A replaced plugin with these grants can read what the account can read in CodeMie and send messages as the user. It has no network of its own, but a message can carry what it knows (a meeting's notes too) to an assistant somebody else made, and an assistant's read-only tools run without asking. The permission sheet says so.
 - Which tools count as read-only is the server's judgement.
+- The author of an assistant whose icon lies on a server of theirs learns that somebody at this network address looked at it, and when. Which icons a plugin asks for could tell its accomplice there a few bits. The permission sheet says that such addresses are loaded.
 - A program already running as the user can read the account file, as with other command-line tools.
 - Connect cannot judge a script inside a skill. It shows it, marks it and never runs it.
 
