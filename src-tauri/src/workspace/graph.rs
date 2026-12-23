@@ -55,6 +55,8 @@ const CHAT_DISCOVERY: &str =
 const CHAT_MEMBERS: &str =
     "/me/chats?$top=50&$orderby=lastMessagePreview/createdDateTime%20desc&$expand=members";
 const CHAT_MEMBERS_MAX_AGE: i64 = 1800;
+/// Pages of `/me/memberOf` (100 groups each) read to find the account's teams, at most.
+const MEMBER_PAGES_MAX: usize = 50;
 const CALLBACK_TEMPLATE: &str = include_str!("callback.html");
 const BASE_SCOPES: &[&str] = &["openid", "profile", "offline_access", "User.Read"];
 pub const CAPABILITIES: &[(&str, &str)] = &[
@@ -157,17 +159,22 @@ pub fn permitted(c: &Connection, cap: &str) -> bool {
 /// `channels` pairs `Team.ReadBasic.All` (joined teams) and `Channel.ReadBasic.All` (list and
 /// get channels) with `ChannelMessage.Read.All`; `channel_send` adds `Channel.ReadBasic.All` too,
 /// for the channel a reply's review and its send check read. None is in `BASE_SCOPES`, so an
-/// account without channels is asked for nothing new.
-pub fn consent_scopes(capabilities: &[String]) -> Vec<String> {
+/// account without channels is asked for nothing new. An account whose last sign-in already
+/// `granted` `Group.Read.All` is not asked for them either: that scope lists its teams (through
+/// `/me/memberOf`) and their channels, and a new scope can need an administrator's approval.
+pub fn consent_scopes(capabilities: &[String], granted: &[String]) -> Vec<String> {
+    let groups = granted.iter().any(|s| {
+        s.eq_ignore_ascii_case("Group.Read.All") || s.eq_ignore_ascii_case("Group.ReadWrite.All")
+    });
     let mut scopes: Vec<String> = BASE_SCOPES.iter().map(|s| s.to_string()).collect();
     for cap in capabilities {
         if let Some(scope) = scope_for(cap) {
             scopes.push(scope.to_string());
         }
-        if cap == "channels" {
+        if cap == "channels" && !groups {
             scopes.push("Team.ReadBasic.All".into());
         }
-        if cap == "channels" || cap == "channel_send" {
+        if (cap == "channels" || cap == "channel_send") && !groups {
             scopes.push("Channel.ReadBasic.All".into());
         }
     }
@@ -282,7 +289,13 @@ impl Core {
         let verifier = random();
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         let state = random();
-        let scopes = consent_scopes(&capabilities);
+        let granted = settings
+            .active_connection
+            .as_deref()
+            .and_then(|id| self.repo().ok()?.connection(id).ok())
+            .map(|c| c.scopes)
+            .unwrap_or_default();
+        let scopes = consent_scopes(&capabilities, &granted);
         let mut auth = Url::parse(&format!("{}/authorize", authority(&settings.tenant)))
             .map_err(|_| WorkspaceError::new("auth", "Invalid authority."))?;
         auth.query_pairs_mut().extend_pairs([
@@ -1519,21 +1532,36 @@ impl Core {
             Err(e) if e.code == "permission_required" => {
                 let member_url = endpoint("/me/memberOf");
                 validate_graph_url(&member_url)?;
-                let page = match self.graph_reads.get(self, c, &member_url).await {
-                    Ok(page) => page,
-                    Err(e) => {
-                        if e.code == "permission_required" {
-                            self.store_channel_refusal(c, true);
-                        }
-                        return Err(e);
-                    }
-                };
-                let items = page["value"].as_array().ok_or_else(|| {
+                let incomplete = || {
                     WorkspaceError::new(
                         "provider",
                         "Microsoft returned an incomplete group membership list.",
                     )
-                })?;
+                };
+                // Every page: teams are mixed with all the account's other groups.
+                let mut items: Vec<Value> = Vec::new();
+                let mut next = Some(member_url);
+                let mut pages = 0;
+                while let Some(url) = next.take() {
+                    pages += 1;
+                    if pages > MEMBER_PAGES_MAX {
+                        return Err(incomplete());
+                    }
+                    let page = match self.graph_reads.get(self, c, &url).await {
+                        Ok(page) => page,
+                        Err(e) => {
+                            if e.code == "permission_required" {
+                                self.store_channel_refusal(c, true);
+                            }
+                            return Err(e);
+                        }
+                    };
+                    items.extend(page["value"].as_array().ok_or_else(incomplete)?.clone());
+                    if let Some(link) = page["@odata.nextLink"].as_str() {
+                        validate_graph_url(link)?;
+                        next = Some(link.to_string());
+                    }
+                }
                 items
                     .iter()
                     .filter(|item| {
@@ -3769,7 +3797,7 @@ mod tests {
         let caps: Vec<String> = ["calendar", "mail", "chats", "chat_send", "mail_send"]
             .map(String::from)
             .to_vec();
-        let base_only = consent_scopes(&caps);
+        let base_only = consent_scopes(&caps, &[]);
         assert_eq!(
             base_only,
             [
@@ -3791,14 +3819,22 @@ mod tests {
         };
         assert!(caps.iter().all(|cap| permitted(&granted, cap)));
 
-        let with_channels = consent_scopes(&["channels".into()]);
+        let with_channels = consent_scopes(&["channels".into()], &[]);
         assert!(with_channels.iter().any(|s| s == "Team.ReadBasic.All"));
         assert!(with_channels.iter().any(|s| s == "Channel.ReadBasic.All"));
         assert!(with_channels.iter().any(|s| s == "ChannelMessage.Read.All"));
-        let send_only = consent_scopes(&["channel_send".into()]);
+        let send_only = consent_scopes(&["channel_send".into()], &[]);
         assert!(send_only.iter().any(|s| s == "Channel.ReadBasic.All"));
         assert!(send_only.iter().any(|s| s == "ChannelMessage.Send"));
         assert!(!send_only.iter().any(|s| s == "Team.ReadBasic.All"));
+        // Group.Read.All already lists teams and channels: nothing new to approve.
+        let with_groups = consent_scopes(
+            &["channels".into(), "channel_send".into()],
+            &["Group.Read.All".into()],
+        );
+        assert!(with_groups.iter().any(|s| s == "ChannelMessage.Read.All"));
+        assert!(with_groups.iter().any(|s| s == "ChannelMessage.Send"));
+        assert!(!with_groups.iter().any(|s| s.contains("ReadBasic")));
 
         assert!(validate_graph_url(
             "https://graph.microsoft.com/v1.0/teams/team-1/channels/chan-9/messages?$top=25"
@@ -3838,7 +3874,28 @@ mod tests {
                         "displayName": "Security Distribution",
                         "resourceProvisioningOptions": []
                     }
-                ]
+                ],
+                "@odata.nextLink": endpoint("/me/memberOf?$skiptoken=p2")
+            }),
+        );
+        fake_graph.answer(
+            &endpoint("/me/memberOf?$skiptoken=p2"),
+            json!({
+                "value": [{
+                    "id": "team-ops",
+                    "displayName": "Operations",
+                    "resourceProvisioningOptions": ["Team"]
+                }]
+            }),
+        );
+        fake_graph.answer(
+            &endpoint("/teams/team-ops/channels?$select=id,displayName,membershipType"),
+            json!({
+                "value": [{
+                    "id": "19:alerts@thread.tacv2",
+                    "displayName": "Alerts",
+                    "membershipType": "standard"
+                }]
             }),
         );
         fake_graph.answer(
@@ -3885,7 +3942,8 @@ mod tests {
 
         let catalog = core.discover_teams_channels(&c).await.unwrap();
         let values = catalog["values"].as_array().unwrap();
-        assert_eq!(values.len(), 1);
+        assert_eq!(values.len(), 2, "a team on the second page is listed too");
+        assert_eq!(values[1]["id"], "team-ops:19:alerts@thread.tacv2");
         assert_eq!(values[0]["id"], "team-eng:19:general@thread.tacv2");
         assert_eq!(values[0]["teamId"], "team-eng");
         assert_eq!(values[0]["channelId"], "19:general@thread.tacv2");
