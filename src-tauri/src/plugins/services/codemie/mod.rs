@@ -252,6 +252,8 @@ pub struct Codemie {
     /// Held while favourites are read, changed and written back.
     marking: tokio::sync::Mutex<()>,
     held: Mutex<session::Held>,
+    /// Sign-ins that are over, and still have their port.
+    over: Arc<session::Over>,
     asked: Mutex<Option<confirm::Ask>>,
     ends: Mutex<Ends>,
 }
@@ -287,6 +289,7 @@ impl Codemie {
             install: install::Turns::default(),
             marking: tokio::sync::Mutex::default(),
             held: Mutex::default(),
+            over: Arc::default(),
             asked: Mutex::default(),
             ends: Mutex::default(),
         }
@@ -544,7 +547,7 @@ pub async fn peek(s: &Arc<Services>, id: &str, token: &str, ask: Value) -> Resul
 
 /// Sends the user's browser to sign in at `origin`, and waits for it in a dialog.
 async fn browser(c: &Codemie, place: &Place<'_>, origin: &str) -> Result<Reply, Fail> {
-    let attempt = Arc::new(Attempt::start(c.client(origin)?, origin).await?);
+    let attempt = Arc::new(Attempt::start(c.client(origin)?, origin, &c.over).await?);
     let url = format!("{}/v1/auth/login/{}", api_base(origin), attempt.port());
     let reply = wait(place, attempt)?;
     let open = c.wire.open_browser.clone();

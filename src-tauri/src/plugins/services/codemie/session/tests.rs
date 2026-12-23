@@ -99,7 +99,8 @@ fn only_the_expected_cookies_are_kept() {
 
 async fn attempt(server: &Server) -> Attempt {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    Attempt::start(client, &server.origin).await.unwrap()
+    let over = Arc::default();
+    Attempt::start(client, &server.origin, &over).await.unwrap()
 }
 
 /// Nothing came back yet, and nothing ended it.
@@ -204,8 +205,28 @@ async fn a_no_to_the_name_keeps_it_waiting() {
     assert_eq!(facts["server"], json!(server.origin));
     let now = value(answer(s, "codemie", &token, json!(true)).await);
     assert_eq!(now["name"], "Mira Holt");
-    // Signed in: nobody listens any more.
-    assert!(gone(port).await);
+    // Signed in: nobody can bring another one.
+    let before = server.seen().len();
+    is_over(port).await;
+    assert_eq!(server.seen().len(), before);
+}
+
+/// A session that is brought to this port is thrown away, and the browser hears why.
+async fn is_over(port: u16) {
+    let said = say(port, &coming_back(port, "vera")).await;
+    assert!(said.contains("\r\nLocation: /over\r\n"), "{said}");
+    let page = say(port, &navigation(port, "/over", "")).await;
+    assert!(page.contains("This sign-in is over"), "{page}");
+    assert!(page.contains("start again"), "{page}");
+    assert!(!page.contains("token"), "{page}");
+}
+
+/// Nobody else on this computer can have the port.
+fn is_held(port: u16) -> bool {
+    let taken = |at| std::net::TcpListener::bind(at).is_err();
+    let v6 = std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok();
+    taken(std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+        && (!v6 || taken((Ipv6Addr::LOCALHOST, port).into()))
 }
 
 /// Nobody listens at this port any more.
@@ -236,7 +257,7 @@ async fn a_taken_ipv6_port_is_not_used() {
 }
 
 #[tokio::test]
-async fn the_listener_ends_when_cancelled_and_after_two_minutes() {
+async fn a_sign_in_ends_when_cancelled_and_after_two_minutes() {
     let server = Server::codemie().await;
     let env = Env::new();
     env.plugin("codemie", all(), json!([]));
@@ -252,7 +273,8 @@ async fn the_listener_ends_when_cancelled_and_after_two_minutes() {
         .unwrap_err();
     assert_eq!(e.code, "cancelled");
     assert_eq!(waiter.await.unwrap().unwrap_err().code, "cancelled");
-    assert!(gone(port).await);
+    let before = server.seen().len();
+    is_over(port).await;
 
     let (token, port) = waiting(&env, &server).await;
     tokio::time::pause();
@@ -264,12 +286,57 @@ async fn the_listener_ends_when_cancelled_and_after_two_minutes() {
         .unwrap_err();
     assert_eq!(e.code, "slow");
     tokio::time::resume();
-    assert!(gone(port).await);
+    is_over(port).await;
+    assert_eq!(server.seen().len(), before);
+    assert_eq!(s.codemie.generation(), 0);
     // Its dialog went with it.
     asked(
         request(&s, "codemie", "account.signIn", json!({}), true).await,
         "sign_in",
     );
+}
+
+/// The page of a login can still be open when its sign-in is over, and the server then sends the
+/// session to the port: to somebody else on this computer, if they had it by then.
+#[tokio::test]
+async fn a_port_is_kept_from_others_for_a_while() {
+    let server = Server::codemie().await;
+    let over = Arc::default();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let start = async || {
+        let attempt = Attempt::start(client.clone(), &server.origin, &over);
+        attempt.await.unwrap()
+    };
+    // Four of them, and the oldest goes for one more. None of them is another's port.
+    let mut ports = Vec::new();
+    for _ in 0..HELD + 1 {
+        let attempt = start().await;
+        assert!(!ports.contains(&attempt.port()));
+        assert!(ports.iter().all(|port| is_held(*port)));
+        ports.push(attempt.port());
+    }
+    assert!(gone(ports[0]).await);
+    for port in &ports[1..] {
+        is_over(*port).await;
+        assert!(is_held(*port));
+    }
+    assert!(server.seen().is_empty());
+
+    // The time counts from the start, whenever the sign-in ended.
+    let attempt = start().await;
+    let (port, door) = (attempt.port(), attempt.door.clone());
+    say(port, &coming_back(port, "mira")).await;
+    assert_eq!(lock(&door.came).accounts.len(), 1);
+    tokio::time::pause();
+    tokio::time::advance(LIFE).await;
+    drop(attempt);
+    // No session stays with it.
+    assert!(lock(&door.came).accounts.is_empty());
+    tokio::time::advance(HOLD - LIFE - Duration::from_secs(1)).await;
+    assert!(is_held(port));
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
+    assert!(gone(port).await);
 }
 
 #[tokio::test]

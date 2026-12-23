@@ -7,7 +7,9 @@
 //! A sign-in (`Attempt`) listens on a random port of this computer for two minutes while the
 //! user's browser signs in. The server then sends the browser to
 //! `http://localhost:<port>/auth?token=<base64 JSON>` with the session itself, and with nothing
-//! that ties it to our request, so any page or program here could send one too. Hence: only a
+//! that ties it to our request, so any page or program here could send one too, and whoever has the
+//! port gets it. Hence: the port stays Connect's for as long as the page of the login may still be
+//! open (`HOLD`), and what comes after the sign-in is over is thrown away; only a
 //! browser's own navigation to that address counts, a wrong one leaves the listener waiting, the
 //! server is asked whose session it is, and only the user's yes to that name saves it. The request
 //! line is a credential and is never logged.
@@ -35,13 +37,17 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, Semaphore};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::Instant;
 
 mod ended;
 
 /// How long the listener waits for the browser.
 pub(super) const LIFE: Duration = Duration::from_secs(120);
+/// How long it keeps its port in all, from the start.
+const HOLD: Duration = Duration::from_secs(15 * 60);
+/// Ports that are kept after their sign-in at once.
+const HELD: usize = 4;
 /// A request to the listener: at most this long, and read (or answered) within this time.
 const HEAD_LIMIT: usize = 32 * 1024;
 const HEAD_TIME: Duration = Duration::from_secs(5);
@@ -511,21 +517,48 @@ pub(super) fn percent_decoded(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The listeners of sign-ins that are over, the oldest first. They go with Connect.
+#[derive(Default)]
+pub(super) struct Over(Mutex<VecDeque<AbortHandle>>);
+
+impl Over {
+    fn keep(&self, listener: AbortHandle) {
+        let mut all = lock(&self.0);
+        all.retain(|one| !one.is_finished());
+        all.push_back(listener);
+        while all.len() > HELD {
+            all.pop_front().iter().for_each(AbortHandle::abort);
+        }
+    }
+}
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        lock(&self.0).iter().for_each(AbortHandle::abort);
+    }
+}
+
 /// A sign-in under way. It ends with `end`, when dropped, or after two minutes.
 pub(super) struct Attempt {
     door: Arc<Door>,
-    task: JoinHandle<()>,
+    listener: AbortHandle,
+    over: Arc<Over>,
 }
 
 impl Drop for Attempt {
     fn drop(&mut self) {
         self.end();
+        self.over.keep(self.listener.clone());
     }
 }
 
 impl Attempt {
     /// Starts to listen for a browser that signs in at `origin`.
-    pub(super) async fn start(client: Client, origin: &str) -> Result<Attempt, Fail> {
+    pub(super) async fn start(
+        client: Client,
+        origin: &str,
+        over: &Arc<Over>,
+    ) -> Result<Attempt, Fail> {
         let (v4, v6) = bind().await.map_err(|e| {
             log::warn!("[codemie] no port for a sign-in: {e}");
             Fail::new(
@@ -541,14 +574,26 @@ impl Attempt {
             came: Mutex::default(),
             changed: Notify::new(),
         });
-        let task = tokio::spawn({
+        let began = Instant::now();
+        let listener = tokio::spawn({
             let door = door.clone();
             async move {
-                let _ = tokio::time::timeout(LIFE, listen(v4, v6, &door)).await;
-                door.shut("slow");
+                let late = async {
+                    tokio::time::sleep_until(began + LIFE).await;
+                    door.shut("slow");
+                    tokio::time::sleep_until(began + HOLD).await;
+                };
+                tokio::select! {
+                    () = listen(v4, v6, &door) => {}
+                    () = late => {}
+                }
             }
         });
-        Ok(Attempt { door, task })
+        Ok(Attempt {
+            door,
+            listener: listener.abort_handle(),
+            over: over.clone(),
+        })
     }
 
     pub(super) fn port(&self) -> u16 {
@@ -561,12 +606,12 @@ impl Attempt {
 
     /// Whether a browser may still come.
     pub(super) fn is_open(&self) -> bool {
-        lock(&self.door.came).over.is_none()
+        !self.door.is_over()
     }
 
     pub(super) fn end(&self) {
         self.door.shut("cancelled");
-        self.task.abort();
+        lock(&self.door.came).accounts.clear();
     }
 
     /// The next session a browser brings, with its name from the server.
@@ -617,6 +662,10 @@ impl Door {
     fn shut(&self, why: &'static str) {
         lock(&self.came).over.get_or_insert(why);
         self.changed.notify_waiters();
+    }
+
+    fn is_over(&self) -> bool {
+        lock(&self.came).over.is_some()
     }
 
     /// Whether this session is good: the server says whose it is, and it is kept for the user to
@@ -710,18 +759,32 @@ async fn talk(mut stream: TcpStream, door: &Door) {
         return;
     };
     let answer = match asked(&head, door.port) {
-        Asked::SignIn(login) => {
-            if door.enter(login).await {
-                MOVED.to_string()
-            } else {
-                no_sign_in()
+        // What it brings isn't looked at, and the server never hears of it.
+        Asked::SignIn(_) if door.is_over() => moved("/over"),
+        Asked::SignIn(query) => {
+            let is_good = match Login::read(query) {
+                Some(login) => door.enter(login).await,
+                None => false,
+            };
+            match is_good {
+                true => moved("/done"),
+                false if door.is_over() => moved("/over"),
+                false => page(
+                    "400 Bad Request",
+                    "This sign-in didn’t work",
+                    "Go back to CodeMie Connect and try again.",
+                ),
             }
         }
-        Asked::Unreadable => no_sign_in(),
         Asked::Done => page(
             "200 OK",
             "Go back to CodeMie Connect",
             "It asks you there who you are. You can close this page.",
+        ),
+        Asked::Over => page(
+            "200 OK",
+            "This sign-in is over",
+            "Go back to CodeMie Connect and start again. You can close this page.",
         ),
         Asked::Nothing => page("404 Not Found", "Nothing here", "You can close this page."),
     };
@@ -750,17 +813,17 @@ async fn head(stream: &mut TcpStream) -> Option<String> {
     }
 }
 
-enum Asked {
-    SignIn(Login),
-    /// `/auth` with something that is no session.
-    Unreadable,
+enum Asked<'a> {
+    /// The query, which should hold a session.
+    SignIn(&'a str),
     Done,
+    Over,
     Nothing,
 }
 
 /// What a request asks for. Only a page the browser itself opens at this very address counts: not
 /// what a script, a picture or a frame of another page sends, nor another name for this computer.
-fn asked(head: &str, port: u16) -> Asked {
+fn asked(head: &str, port: u16) -> Asked<'_> {
     let mut lines = head.split("\r\n");
     let first: Vec<&str> = lines.next().unwrap_or("").split(' ').collect();
     let ["GET", target, "HTTP/1.1" | "HTTP/1.0"] = first[..] else {
@@ -789,22 +852,17 @@ fn asked(head: &str, port: u16) -> Asked {
         return Asked::Nothing;
     }
     match target.split_once('?') {
-        Some(("/auth", query)) => Login::read(query).map_or(Asked::Unreadable, Asked::SignIn),
-        None if target == "/auth" => Asked::Unreadable,
+        Some(("/auth", query)) => Asked::SignIn(query),
+        None if target == "/auth" => Asked::SignIn(""),
         None if target == "/done" => Asked::Done,
+        None if target == "/over" => Asked::Over,
         _ => Asked::Nothing,
     }
 }
 
 /// Takes the browser off the address that holds the session.
-const MOVED: &str = "HTTP/1.1 302 Found\r\nLocation: /done\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
-
-fn no_sign_in() -> String {
-    page(
-        "400 Bad Request",
-        "This sign-in didn’t work",
-        "Go back to CodeMie Connect and try again.",
-    )
+fn moved(to: &str) -> String {
+    format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 }
 
 /// A static page that loads nothing.
