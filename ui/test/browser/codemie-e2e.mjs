@@ -544,6 +544,17 @@ try {
     });
   }
 
+  await scene('a tool that refuses its own sign-in ends nobody’s session', async () => {
+    await newChat();
+    await cm(box).fill('no sign-in');
+    await cm(box).press('Enter');
+    await cm('.cmx').getByText('though you are still signed in').first().waitFor();
+    same(await cm('.gate').count(), 0, 'pages that ask to sign in');
+    same(fake.log.filter(r => r.path.endsWith('/model') && r.status === 401).length, 1, 'times the message was sent');
+    await send('Good morning');
+    await answered('');
+  });
+
   await scene('a chat that began in CodeMie’s own window', async () => {
     await openChat('c-web');
     const asked = await cm('.turns article.user .bubble').allInnerTexts();

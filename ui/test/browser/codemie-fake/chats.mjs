@@ -172,7 +172,9 @@ function send(w, { me, params: [id], body: said, ...conn }) {
   if (assistant.bedrock && (body.file_names?.length || body.llm_model)) throw refuse(400, 'Not possible for an assistant that runs elsewhere');
   const strange = body.context_override?.find((s) => !SOURCES.some((known) => known.id === s));
   if (strange) throw refuse(422, `No such data source: ${strange}`);
-  if (wordIn(body.text ?? '')?.[0] === 'blocked') throw refuse(422, 'A guardrail stopped this message');
+  const [word] = wordIn(body.text ?? '') ?? [];
+  if (word === 'blocked') throw refuse(422, 'A guardrail stopped this message');
+  if (word === 'no sign-in') throw refuse(401, 'The tool server wants a sign-in', 'It refused the one it has.');
   // A chat that isn't there is made on the way.
   const chatId = body.conversation_id || randomUUID();
   if (!w.chats.has(chatId)) w.chats.set(chatId, newChat(me.id, id, { id: chatId }));

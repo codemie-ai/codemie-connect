@@ -214,6 +214,7 @@ test('an answer can fail, be long, be refused, and be given again', async () => 
   assert.equal((await said(chat, 'error')).at(-1).success, false);
   assert.ok(Buffer.byteLength((await said(chat, 'long', { history_index: 0 })).at(-1).generated) > 50_000);
   assert.equal((await send(chat, 'blocked')).status, 422);
+  assert.equal((await send(chat, 'no sign-in')).status, 401);
   const { history } = await mira.get(`/v1/conversations/${chat}`);
   assert.deepEqual(history.map((e) => [e.historyIndex, e.status]), [[0, undefined], [0, 'error'], [0, undefined], [0, 'success']]);
 });
