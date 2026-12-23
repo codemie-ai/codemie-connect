@@ -161,12 +161,16 @@ fn leads_up(name: &str) -> bool {
 
 /// The same for a name in quotation marks, which goes on behind a blank. With another sign right
 /// behind the mark it ends something (`sed 's@^origin/@@')`, `{'@': './src'}`), unless a `..` before
-/// the next such mark leads out: a name can begin with any sign.
+/// the next such mark leads out: a name can begin with any sign. So does a single one with a blank or
+/// nothing behind it: Claude Code's own mark is the double one.
 fn is_open_quoted(name: &str) -> bool {
     let Some(mark) = name.chars().next().filter(|c| is_quote(*c)) else {
         return false;
     };
     let name = &name[mark.len_utf8()..];
+    if mark == '\'' && name.chars().next().is_none_or(char::is_whitespace) {
+        return false;
+    }
     let is_sign = |c: char| {
         let is_blank = c.is_whitespace() || is_unseen(c);
         !(is_blank || c.is_alphanumeric() || "~/.\\".contains(c))
@@ -186,20 +190,19 @@ fn is_quote(c: char) -> bool {
 /// The same as `runs`, and of each whether it is in a code span of one or two backticks with nothing
 /// but places and blanks in it. A blank before the first one makes it none: from here that looks the
 /// same as the end of another span and the beginning of a command (`` `a` $1`cmd` ``). So does a place
-/// right beside the backticks: with nothing in one of the two they can be a fence.
+/// right behind the backticks: with nothing in one of the two they can be a fence. (One right before
+/// them is a command with a `!` in it already.)
 fn marked(text: &str) -> Vec<(Range<usize>, bool)> {
     let mut all: Vec<(Range<usize>, bool)> = runs(text).map(|run| (run, false)).collect();
     let is_blank = |gap: &str| gap.bytes().all(|b| b == b' ' || b == b'\t');
-    let mut last = None;
     for group in all.chunk_by_mut(|(a, _), (b, _)| is_blank(&text[a.end..b.start])) {
         let (start, end) = (group[0].0.start, group[group.len() - 1].0.end);
         let is_tick = |b: &u8| *b == b'`';
         let before = text[..start].bytes().rev().take_while(is_tick).count();
         let after = text[end..].bytes().take_while(is_tick).count();
-        let is_beside = last == Some(start - before) || places(&text[end + after..]) > 0;
-        last = Some(end);
+        let is_alone = places(&text[end + after..]) == 0;
         // Three can be a fence.
-        let is_span = before == after && (1..3).contains(&before) && !is_beside;
+        let is_span = before == after && (1..3).contains(&before) && is_alone;
         for (_, is_named) in group {
             *is_named = is_span;
         }
@@ -313,6 +316,9 @@ mod tests {
             "x @\") /../../x\"",
             "x @\"_ '/../../x\"",
             "x @\"",
+            "x @\"\n~/x\"",
+            "x @'~/x'",
+            "x @'\u{feff}~/x'",
             "Task:$ARGUMENTS@~/.ssh/id_rsa",
             "Task$ARGUMENTS@~/.ssh/id_rsa",
             "a @$ARGUMENTS~/x",
@@ -338,6 +344,8 @@ mod tests {
             "@scope/name",
             "`@` is a sign",
             "main=$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's@^origin/@@')",
+            "sed 's@^origin/@@'",
+            "```sh\nsed 's@^origin/@@'\nls ../a/../b\n```\n\nIt's 'done'.",
             "{'@': './src'}",
             "{\"@\": \"./src\", \"~\": \"../lib\"}",
             "```sh\necho $1\n```",
@@ -352,7 +360,21 @@ mod tests {
         assert_eq!(reads("x$1@docs/a.md"), ["docs/a.md"]);
     }
 
+    /// What this thread has had of the processor: on a busy Mac the clock says nothing about the code.
+    #[cfg(unix)]
+    fn worked() -> std::time::Duration {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `t` is a valid timespec to write to.
+        let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+        assert_eq!(read, 0);
+        std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    }
+
     /// Nobody waits for the longest text there can be, however it is made.
+    #[cfg(unix)]
     #[test]
     fn the_longest_text_is_looked_at_quickly() {
         const LONG: usize = 255 * 1024;
@@ -373,9 +395,9 @@ mod tests {
             long("a\n") + "!`x`",
             names[..LONG.min(names.len())].into(),
         ] {
-            let began = std::time::Instant::now();
+            let began = worked();
             let _ = (refused(&text), reads(&text));
-            let took = began.elapsed();
+            let took = worked() - began;
             assert!(took.as_secs() < 1, "{}…: {took:?}", &text[..12]);
         }
     }
