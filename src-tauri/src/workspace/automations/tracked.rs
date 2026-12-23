@@ -1,7 +1,10 @@
 //! Tracked items (spec `2026-12-17-flow-blocks-tracked-state`): the Track block a workflow
 //! may carry, its validation and where each event moves an item. The classifier, the stored
 //! item and the projection arrive in later tasks beside this model.
-use super::rules::{invalid_at, Automation, EventKind, MessageIn, Trigger};
+use super::rules::{
+    conversation_or_id, invalid_at, opens_tracked, Automation, EventBatch, EventKind, MessageIn,
+    Trigger,
+};
 use crate::workspace::models::{Record, Result};
 use crate::workspace::repository::Repository;
 use crate::workspace::tasks;
@@ -271,6 +274,26 @@ pub fn save_tracked_completing(
     Ok(())
 }
 
+/// A new item for `key` in `flow`'s first needs-us stage; `None` when the flow has no stages.
+fn new_item(flow: &Automation, key: &str, at: i64, source_id: &str) -> Option<TrackedItem> {
+    let stages = &flow.track.as_ref()?.stages;
+    let stage = stages
+        .iter()
+        .find(|s| s.kind == StageKind::NeedsUs)
+        .or_else(|| stages.first())?;
+    Some(TrackedItem {
+        automation_id: flow.id.clone(),
+        conversation_key: key.into(),
+        stage_id: stage.id.clone(),
+        stage_since: at,
+        needs_us_since: (stage.kind == StageKind::NeedsUs).then_some(at),
+        opened_at: at,
+        last_message_at: at,
+        last_source_id: source_id.into(),
+        ..TrackedItem::default()
+    })
+}
+
 /// Opens an item for `key` in `flow`'s first needs-us stage, unless a flow owns the
 /// conversation already (then `None`, and nothing changes). `title` and `channel` are filled
 /// by the first `apply_messages`.
@@ -283,30 +306,11 @@ pub fn open_tracked(
     at: i64,
     source_id: &str,
 ) -> Result<Option<TrackedItem>> {
-    let Some(track) = &flow.track else {
-        return Ok(None);
-    };
     if repo.record(KIND, key, Some(conn), Some(ws)).is_ok() {
         return Ok(None);
     }
-    let stage = track
-        .stages
-        .iter()
-        .find(|s| s.kind == StageKind::NeedsUs)
-        .or_else(|| track.stages.first());
-    let Some(stage) = stage else {
+    let Some(item) = new_item(flow, key, at, source_id) else {
         return Ok(None);
-    };
-    let item = TrackedItem {
-        automation_id: flow.id.clone(),
-        conversation_key: key.into(),
-        stage_id: stage.id.clone(),
-        stage_since: at,
-        needs_us_since: (stage.kind == StageKind::NeedsUs).then_some(at),
-        opened_at: at,
-        last_message_at: at,
-        last_source_id: source_id.into(),
-        ..TrackedItem::default()
     };
     save_tracked(repo, conn, ws, &item)?;
     Ok(Some(item))
@@ -331,6 +335,47 @@ pub fn open_tracked_among(
         }
     }
     Ok(None)
+}
+
+/// Whether channel post `m` opens nothing for `flow`: a thread we started waits for someone
+/// else to write in it.
+fn passes_over(flow: &Automation, m: &MessageIn) -> bool {
+    m.is_channel && (m.is_mine || flow.track.as_ref().is_some_and(|t| on_our_side(t, m)))
+}
+
+/// The first of one conversation's messages (in `(at, id)` order) that opens an item, with the
+/// `flows` whose trigger takes it.
+pub(super) fn opener<'m, 'a>(
+    flows: &[&'a Automation],
+    batch: &EventBatch<'_>,
+    msgs: &'m [MessageIn],
+) -> Option<(&'m MessageIn, Vec<&'a Automation>)> {
+    msgs.iter().find_map(|m| {
+        let matched: Vec<&Automation> = flows
+            .iter()
+            .copied()
+            .filter(|a| opens_tracked(a, batch, m) && !passes_over(a, m))
+            .collect();
+        (!matched.is_empty()).then_some((m, matched))
+    })
+}
+
+/// The item `flow` would hold after reading one conversation's messages from its start, as the
+/// sync rounds build it. `None` when none of them opens one. No store.
+#[allow(dead_code)] // Called when a workflow is turned on, in the task after next.
+pub(super) fn replay(
+    flow: &Automation,
+    batch: &EventBatch<'_>,
+    msgs: &mut [MessageIn],
+    move_to: &MoveTo,
+) -> Option<TrackedItem> {
+    msgs.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
+    let (first, _) = opener(&[flow], batch, msgs)?;
+    let mut item = new_item(flow, conversation_or_id(first), first.at, &first.id)?;
+    item.title = first.title.clone();
+    item.channel = first.channel.clone();
+    apply_messages(&mut item, flow, msgs, batch.me_aliases, move_to);
+    Some(item)
 }
 
 /// `m` with a mail's own text when it was read (`Core::read_tracked_mail_texts`), else as is:
@@ -705,6 +750,11 @@ pub fn person_matches(p: &Person, m: &MessageIn) -> bool {
     }
 }
 
+/// Whether the sender of `m` is on the flow's "our side" list.
+fn on_our_side(track: &Track, m: &MessageIn) -> bool {
+    track.our_side.iter().any(|p| person_matches(p, m))
+}
+
 /// The message's own text: for mail, the text before the first quoted-history marker
 /// (`-----Original Message-----`, a `From:` header line, an `On ... wrote:` line) or signature
 /// delimiter (`-- `). Other channels are read whole.
@@ -744,7 +794,7 @@ pub fn classify(
     if is_pure_ack(text) {
         return Event::Ack;
     }
-    let ours = track.our_side.iter().any(|p| person_matches(p, m));
+    let ours = on_our_side(track, m);
     let lower = text.to_lowercase();
     if (m.is_mine || ours || track.anyone_may_close)
         && !text.contains('?')

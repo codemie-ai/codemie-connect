@@ -44,8 +44,8 @@ pub(super) fn load_automations(r: &Repository) -> Result<Vec<(Record, Automation
 /// filters; a conversation no flow owns is opened by the first message a tracking flow's
 /// trigger takes (ties: name, then id). Outside the cooldown, the hourly cap and Claude.
 /// A mail is classified on its own text when it was read (`Core::read_tracked_mail_texts`), else
-/// on its preview. Returns the tracked conversations whose new messages were all
-/// acknowledgements: no event, so no run either (spec Approach 3).
+/// on its preview. Returns the conversations a tracking flow starts no run for: tracked ones whose
+/// new messages were all acknowledgements (spec Approach 3), and those that opened nothing.
 fn track_round(
     r: &mut Repository,
     conn: &str,
@@ -98,15 +98,9 @@ fn track_round(
                 (i, false)
             }
             None => {
-                let first = msgs.iter().find_map(|m| {
-                    let matched: Vec<&Automation> = openers
-                        .iter()
-                        .copied()
-                        .filter(|a| opens_tracked(a, batch, m))
-                        .collect();
-                    (!matched.is_empty()).then_some((m, matched))
-                });
-                let Some((m, matched)) = first else {
+                let Some((m, matched)) = tracked::opener(&openers, batch, &msgs) else {
+                    // Nothing here needs us (our own thread, say), so no run either.
+                    acks.insert(key);
                     continue;
                 };
                 // A judgment released the message after later ones arrived: the late open
@@ -5263,6 +5257,193 @@ mod engine_tests {
         );
         assert_eq!(jobs[0].key, key);
         assert_eq!(jobs[0].policy, r.policy(Some(PERSONAL), None).unwrap());
+    }
+
+    // ---- Teams channel threads ----
+
+    const THREADS: &str = "team-1:chan-1";
+    const CLIENT: (&str, &str) = ("u-client", "Robin Vale");
+    const TEAMMATE: (&str, &str) = ("u-ann", "Ann Lee");
+    const OUTSIDER: (&str, &str) = ("u-out", "Casey Moss");
+    const ME: (&str, &str) = ("me-1", "Taylor Reed");
+
+    /// The test account with Teams channels allowed.
+    fn seed_channels(core: &Core) {
+        seed(core);
+        let mut r = core.repo().unwrap();
+        let mut c = r.connection("acct").unwrap();
+        c.enabled.push("channels".into());
+        c.scopes.push("ChannelMessage.Read.All".into());
+        r.save_connection(&c).unwrap();
+    }
+    /// A flow that only tracks the threads of [`THREADS`], with `team` on our side.
+    fn client_flow(team: &[(&str, &str)]) -> Value {
+        let mut track = track_json();
+        track["ourSide"] = team
+            .iter()
+            .map(|(id, name)| json!({"name": name, "userId": id}))
+            .collect();
+        json!({"id": "auto-clients", "name": "Client channels", "enabled": true,
+            "trigger": {"kind": "event", "event": "channel_message", "channels": [THREADS]},
+            "prompt": "", "deliver": {}, "track": track})
+    }
+    fn post(id: &str, thread: &str, from: (&str, &str), text: &str, at: i64) -> Record {
+        Record {
+            id: id.into(),
+            kind: "message".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: format!("channel:{THREADS}"),
+            revision: "v1".into(),
+            updated_at: at,
+            data: json!({"channel": "chat", "chatKind": "team_channel", "chatType": "channel",
+                "teamId": "team-1", "channelId": "chan-1", "channelName": "acme-support",
+                "title": "Acme · #acme-support",
+                "conversationId": format!("channel:{THREADS}:{thread}"),
+                "from": from.1, "fromId": from.0, "isMine": from.0 == ME.0, "at": at, "text": text}),
+        }
+    }
+    /// One thread's posts a minute apart from `start`, ids `<thread>-0`, `<thread>-1`...
+    fn thread(name: &str, start: i64, posts: &[((&str, &str), &str)]) -> Vec<Record> {
+        posts
+            .iter()
+            .enumerate()
+            .map(|(n, (from, text))| {
+                post(
+                    &format!("{name}-{n}"),
+                    name,
+                    *from,
+                    text,
+                    start + 60 * n as i64,
+                )
+            })
+            .collect()
+    }
+    fn put_all(core: &Core, posts: &[Record]) {
+        let mut r = core.repo().unwrap();
+        for p in posts {
+            r.put_record(p).unwrap();
+        }
+    }
+    async fn save_flow(core: &Arc<Core>, flow: Value) {
+        core.request(mutation(core, Operation::AutomationSave, flow))
+            .await
+            .unwrap();
+    }
+    /// `posts` through `tracked::replay` with `flow`.
+    fn replayed(flow: &Value, posts: &[Record]) -> Option<super::super::tracked::TrackedItem> {
+        let mut a: Automation = serde_json::from_value(flow.clone()).unwrap();
+        a.normalize();
+        let mut msgs: Vec<MessageIn> = posts.iter().map(MessageIn::from_record).collect();
+        tracked::replay(
+            &a,
+            &EventBatch::default(),
+            &mut msgs,
+            &tracked::MoveTo::new(),
+        )
+    }
+    /// What the flow stores for `posts`: all read in one sync round, or one round per post.
+    async fn synced(
+        flow: &Value,
+        posts: &[Record],
+        round_each: bool,
+    ) -> Option<super::super::tracked::TrackedItem> {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed_channels(&core);
+        save_flow(&core, flow.clone()).await;
+        core.automations_after_sync().unwrap();
+        for round in posts.chunks(if round_each { 1 } else { posts.len() }) {
+            put_all(&core, round);
+            core.automations_after_sync().unwrap();
+        }
+        assert!(jobs_of(&core).is_empty(), "a tracking flow runs nothing");
+        items(&core).pop()
+    }
+
+    #[tokio::test]
+    async fn replay_matches_the_sync_round() {
+        let flow = client_flow(&[TEAMMATE]);
+        let ask = (CLIENT, "The export page is empty, can you check?");
+        let fix = (TEAMMATE, "Please try again, the filter was wrong");
+        let cases: [(&str, Vec<((&str, &str), &str)>, &str); 5] = [
+            ("question", vec![ask], "needs"),
+            ("team answer", vec![ask, fix], "set"),
+            (
+                "outsider answer",
+                vec![ask, (OUTSIDER, "Same on my side")],
+                "needs",
+            ),
+            (
+                "answer, new question",
+                vec![ask, fix, (CLIENT, "And the import page?")],
+                "needs",
+            ),
+            ("my answer", vec![ask, (ME, "Fixed it")], "wait"),
+        ];
+        for (name, posts, stage) in cases {
+            let posts = thread("t", now() - 3_600, &posts);
+            let want = replayed(&flow, &posts).unwrap();
+            assert_eq!(want.stage_id, stage, "{name}");
+            for round_each in [false, true] {
+                let got = synced(&flow, &posts, round_each).await.unwrap();
+                assert_eq!(got, want, "{name}, a round each: {round_each}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_thread_our_side_started_waits_for_someone_else_to_write() {
+        let flow = client_flow(&[TEAMMATE]);
+        for starter in [TEAMMATE, ME] {
+            let notice = [
+                (starter, "Maintenance tonight at 22:00"),
+                (TEAMMATE, "It will take an hour"),
+            ];
+            let quiet = thread("t", now() - 3_600, &notice);
+            assert_eq!(replayed(&flow, &quiet), None);
+            assert_eq!(synced(&flow, &quiet, false).await, None);
+            assert_eq!(synced(&flow, &quiet, true).await, None);
+
+            let asked = thread(
+                "t",
+                now() - 3_600,
+                &[
+                    notice[0],
+                    notice[1],
+                    (CLIENT, "Will the reports work then?"),
+                ],
+            );
+            let want = replayed(&flow, &asked).unwrap();
+            assert_eq!(
+                (want.stage_id.as_str(), want.last_source_id.as_str()),
+                ("needs", "t-2")
+            );
+            assert_eq!(want.needs_us_since, asked[2].data["at"].as_i64());
+            assert_eq!(synced(&flow, &asked, false).await, Some(want.clone()));
+            assert_eq!(synced(&flow, &asked, true).await, Some(want));
+        }
+    }
+
+    #[tokio::test]
+    async fn our_sides_own_thread_starts_no_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed_channels(&core);
+        let mut flow = client_flow(&[TEAMMATE]);
+        flow["prompt"] = "Summarize the question.".into();
+        flow["deliver"] = json!({"today": true});
+        save_flow(&core, flow).await;
+        core.automations_after_sync().unwrap();
+        put_all(
+            &core,
+            &thread("t", now() - 60, &[(TEAMMATE, "Maintenance tonight")]),
+        );
+        core.automations_after_sync().unwrap();
+        assert!(jobs_of(&core).is_empty());
+        put_all(&core, &thread("q", now(), &[(CLIENT, "Is it down?")]));
+        core.automations_after_sync().unwrap();
+        assert_eq!(jobs_of(&core).len(), 1);
     }
 }
 

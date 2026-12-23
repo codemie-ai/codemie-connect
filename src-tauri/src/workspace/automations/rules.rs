@@ -2438,7 +2438,7 @@ pub fn opens_tracked(a: &Automation, batch: &EventBatch<'_>, m: &MessageIn) -> b
 }
 
 /// A message's conversation key; a message with none is its own conversation.
-fn conversation_or_id(m: &MessageIn) -> &str {
+pub(super) fn conversation_or_id(m: &MessageIn) -> &str {
     if m.conversation.is_empty() {
         &m.id
     } else {
