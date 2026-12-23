@@ -1,5 +1,6 @@
 //! What the page is told of an installed skill, and when.
 use super::*;
+use futures_util::FutureExt;
 
 async fn check(w: &World) -> String {
     let list = call(&w.env, "skills.installed", json!({"check": true})).await;
@@ -80,9 +81,40 @@ async fn a_copy_that_cannot_be_judged_is_unknown() {
     let w = world().await;
     w.tides();
     w.puts("s-1", "tides", "claude", "user").await.unwrap();
-    started(&w);
-    w.has("s-1", "tides", "Now: !`date`", &[]);
-    assert_eq!(check(&w).await, "unknown");
+    let long = "a ".repeat(128 * 1024);
+    for text in ["Now: !`date`", &long] {
+        w.tides();
+        assert_eq!(check(&w).await, "ok");
+        w.has("s-1", "tides", text, &[]);
+        assert_eq!(check(&w).await, "unknown");
+        assert_eq!(w.state().await, "unknown");
+    }
+    // An update that was known is still there to be asked for.
+    w.has("s-1", "tides", "New.\n", &[]);
+    assert_eq!(check(&w).await, "update");
+    w.has("s-1", "tides", &long, &[]);
+    assert_eq!(check(&w).await, "update");
+}
+
+/// Somebody else signs in while the list is compared: what that account doesn't see says nothing.
+#[tokio::test]
+async fn another_account_takes_no_known_update_away() {
+    let w = world().await;
+    w.tides();
+    w.puts("s-1", "tides", "claude", "user").await.unwrap();
+    w.has("s-1", "tides", "New.\n", &[]);
+    assert_eq!(check(&w).await, "update");
+    lock(&w.kept).skills.remove("s-1");
+    let c = &w.env.services.codemie;
+    let mut checking = std::pin::pin!(check(&w));
+    {
+        // It has begun, and waits for the list.
+        let _list = lock(&c.install.disk);
+        assert!(checking.as_mut().now_or_never().is_none());
+        assert!(c.install.checking.try_lock().is_err());
+        c.save(account(&w.server, "noor")).unwrap();
+    }
+    assert_eq!(checking.await, "update");
 }
 
 /// A folder Connect may not look into isn't gone.

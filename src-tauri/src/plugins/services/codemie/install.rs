@@ -697,31 +697,39 @@ async fn compare(s: &Arc<Services>) {
     let Ok(ours) = with(s, ours).await else {
         return;
     };
+    let lost = ["offline", "expired", "signed_out", "cancelled"];
     let over = AtomicBool::new(false);
     let verdicts = Mutex::new(Vec::new());
     let one = async |record: Record| {
         if over.load(Ordering::SeqCst) {
             return;
         }
-        let (key, files) = (record.key.clone(), record.files.clone());
-        match judge(c, record, under).await {
+        let unknown = Verdict {
+            key: record.key.clone(),
+            files: record.files.clone(),
+            seen: record.seen.clone(),
+            newer: record.newer,
+            compared: false,
+        };
+        let judged = judge(c, record, under).await;
+        // Another account may not see what this one did.
+        let is_ours = c.still_under(under).is_ok();
+        match judged {
             Ok(verdict) => lock(&verdicts).push(verdict),
+            // The others would fare no better.
+            Err(f) if !is_ours || lost.contains(&f.code) => over.store(true, Ordering::SeqCst),
             // Nobody can have an update of a skill that this account doesn't see any more. Without
             // the date it is compared again when it comes back.
             Err(f) if ["not_found", "permission"].contains(&f.code) => {
                 lock(&verdicts).push(Verdict {
-                    key,
-                    files,
                     seen: None,
                     newer: false,
-                    compared: false,
+                    ..unknown
                 })
             }
-            // The others would fare no better.
-            Err(f) => {
-                let codes = ["offline", "expired", "signed_out", "cancelled"];
-                over.fetch_or(codes.contains(&f.code), Ordering::SeqCst);
-            }
+            // There is another copy, and it can't be installed.
+            Err(f) if ["bad", "limit"].contains(&f.code) => lock(&verdicts).push(unknown),
+            Err(_) => {}
         }
     };
     let each: Vec<_> = ours.into_iter().map(one).collect();
