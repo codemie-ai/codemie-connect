@@ -291,6 +291,59 @@ async fn a_copy_that_somebody_deleted_takes_nothing_along() {
     }
 }
 
+/// Connect ends when the old folder has made room, and something else comes there before it looks
+/// again: that isn't Connect's, also when somebody cleared its new copy. The old folder is named.
+#[tokio::test]
+async fn what_comes_to_an_empty_place_is_not_connects() {
+    let w = to_update("both", true).await;
+    let before = folders(&disk(&w));
+    let seen = watched(&w);
+    updates(&w).await.unwrap();
+    no_steps(&w);
+    let seen = std::mem::take(&mut *lock(&seen));
+    let is_in = |disk: &Disk, name: &str| {
+        let at = format!("home/.claude/skills/{name}");
+        disk.keys().any(|path| path.starts_with(&at))
+    };
+    let mut met = 0;
+    for then in seen {
+        if !is_in(&then, ".connect-old-") || is_in(&then, "tides/") {
+            continue;
+        }
+        met += 1;
+        for is_cleared in [false, true] {
+            let mut then = then.clone();
+            then.retain(|path, _| !(is_cleared && path.contains(".claude/skills/.connect-new-")));
+            put_back(&w, &then);
+            let folder = w.claude("tides");
+            write(folder.join("notes.md"), "something else");
+            for _ in 0..2 {
+                assert_eq!(w.installed().await.len(), 1);
+                assert_eq!(tree(&folder), ["notes.md"], "{is_cleared}");
+            }
+            let mut hidden = std::fs::read_dir(w.claude("")).unwrap();
+            let hidden = hidden.find_map(|e| {
+                let name = e.unwrap().file_name().to_string_lossy().into_owned();
+                name.starts_with(".connect-old-").then_some(name)
+            });
+            let hidden = hidden.unwrap();
+            let f = updates(&w).await.unwrap_err();
+            assert_eq!(f.code, "bad");
+            assert!(f.message.contains(&hidden), "{}", f.message);
+            assert_eq!(tree(&folder), ["notes.md"], "{is_cleared}");
+            let (token, facts) =
+                asked(w.asks("skills.remove", w.key().await).await, "skill_remove");
+            assert!(facts["others"].to_string().contains(&hidden), "{facts}");
+            let _ = w.says(&token, Value::Null).await;
+            // As the message says.
+            std::fs::remove_dir_all(&folder).unwrap();
+            assert_eq!(w.state().await, "update");
+            assert_eq!(folders(&disk(&w)), before, "{is_cleared}");
+        }
+    }
+    assert!(met > 0);
+}
+
 /// Something that takes the place of a new skill at the last moment stays.
 #[tokio::test]
 async fn a_place_that_is_taken_meanwhile_is_left_alone() {

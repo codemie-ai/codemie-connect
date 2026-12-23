@@ -212,8 +212,16 @@ impl Spot {
 
     /// The folder beside it in the change `id`.
     pub(super) fn beside(&self, which: Beside, id: &str) -> PathBuf {
-        self.holder()
-            .join(format!("{}{id}-{}", self.begins(which), self.name))
+        self.holder().join(self.called(which, id))
+    }
+
+    /// The same as a dialog names it.
+    pub(super) fn shown_beside(&self, which: Beside, id: &str) -> String {
+        self.words(&[self.way[0], self.way[1], &self.called(which, id)])
+    }
+
+    fn called(&self, which: Beside, id: &str) -> String {
+        format!("{}{id}-{}", self.begins(which), self.name)
     }
 
     fn begins(&self, which: Beside) -> &'static str {

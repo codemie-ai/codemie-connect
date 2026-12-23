@@ -483,14 +483,45 @@ fn back(spot: &Spot, next: &Next) -> bool {
     if !spot.is_open() {
         return false;
     }
-    // The new one isn't beside its place any more. It is in it when the old one made room, or when
-    // there was none; otherwise somebody deleted it, and the old one is where it always was.
-    let is_next = || is_folder(&old) || prints(&folder, next.files.keys()) == next.files;
+    // The new one isn't beside its place any more. It is in it, or somebody deleted it: then the old
+    // one is where it always was, or it made room already and something else has come there. That
+    // stays, and the old one waits.
+    let is_next = || {
+        let now = prints(&folder, next.files.keys());
+        let mut same = now
+            .iter()
+            .filter(|(path, now)| next.files.get(*path) == Some(now));
+        match is_folder(&old) {
+            // Some of its files can have been changed since.
+            true => same.next().is_some(),
+            false => same.count() == next.files.len(),
+        }
+    };
     let is_in = !is_folder(&new) && is_folder(&folder) && is_next();
     if is_in && fs::rename(&folder, &new).is_err() {
         return false;
     }
     !is_folder(&old) || fs::rename(&old, &folder).is_ok()
+}
+
+/// Why nothing can be changed in a skill whose last change is neither made nor taken back.
+pub(super) fn unsettled(spots: &[Spot], next: &Next) -> Fail {
+    let mut hidden = spots
+        .iter()
+        .filter(|spot| is_folder(&spot.beside(Beside::Old, &next.id)));
+    let Some(spot) = hidden.next() else {
+        return Fail::new(
+            "server",
+            "Connect was ended in an update of this skill and can't take it back now. Nothing was changed. Try again later",
+        );
+    };
+    Fail::new(
+        "bad",
+        format!(
+            "Connect was ended in an update of this skill, and another folder has come to its place since. What was there before is in “{}”. Move one of the two somewhere else, then try again",
+            told(&spot.shown_beside(Beside::Old, &next.id))
+        ),
+    )
 }
 
 /// What stands in the skill's folder, to tell whether something beside it is there too.

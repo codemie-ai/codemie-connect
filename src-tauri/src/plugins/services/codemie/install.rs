@@ -609,6 +609,10 @@ fn renew(
     }
     let next = Next::of(package, &shown.name);
     let now = shelf.present(&shown.key)?;
+    // Another change would forget where the user's files of this one are.
+    if let Some(next) = &now.next {
+        return Err(change::unsettled(&now.spots(&shelf.home), next));
+    }
     if now.stand(&shelf.home, Some(&next.files)) != *stand {
         return Err(moved());
     }
