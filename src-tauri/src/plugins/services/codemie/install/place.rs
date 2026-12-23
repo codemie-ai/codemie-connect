@@ -132,6 +132,15 @@ impl Spot {
         at.join(&self.name)
     }
 
+    /// The folder that a change has just taken. In a project no link was on the way to it, and one that
+    /// came since leads to somebody else's.
+    pub(super) fn taken(&self) -> PathBuf {
+        match self.strict {
+            true => self.folder(),
+            false => self.real(),
+        }
+    }
+
     /// The folder as a dialog names it.
     pub(super) fn shown(&self) -> String {
         self.beside_it(&self.name)

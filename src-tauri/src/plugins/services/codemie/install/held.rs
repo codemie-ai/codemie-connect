@@ -46,21 +46,24 @@ enum Sort {
 pub(super) struct Held(sys::Dir, usize);
 
 /// Somebody can make folders in folders without an end. Connect goes no deeper than this.
-const DEEPEST: usize = 64;
+const DEEPEST: usize = 32;
 
-/// Before each single thing Connect does on the disk. A test puts a link in the place of a folder
-/// then.
+/// Before each single thing Connect does in a folder, with the name it is about. A test puts a link
+/// in the way then.
 #[cfg(not(test))]
-fn before() {}
+fn before(_: &Held, _: &OsStr) {}
 
 #[cfg(test)]
-fn before() {
-    BEFORE.with_borrow_mut(|swap| swap.iter_mut().for_each(|swap| swap()));
+fn before(dir: &Held, name: &OsStr) {
+    BEFORE.with_borrow_mut(|swap| swap.iter_mut().for_each(|swap| swap(dir, name)));
 }
 
 #[cfg(test)]
+type Swap = Box<dyn FnMut(&Held, &OsStr)>;
+
+#[cfg(test)]
 thread_local! {
-    pub(super) static BEFORE: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+    pub(super) static BEFORE: std::cell::RefCell<Option<Swap>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -81,7 +84,7 @@ fn allowed<T>(opened: io::Result<T>) -> io::Result<Option<T>> {
 
 /// Fails when something else has this name by now.
 fn same(dir: &Held, name: &OsStr, id: Id) -> io::Result<()> {
-    before();
+    before(dir, name);
     match sys::seen(&dir.0, name)?.1 == id {
         true => Ok(()),
         false => Err(io::Error::other("something else has this name by now")),
@@ -89,10 +92,14 @@ fn same(dir: &Held, name: &OsStr, id: Id) -> io::Result<()> {
 }
 
 impl Held {
-    /// The folder at this path itself: a link is none.
+    /// The folder at a path that had no link in it when it was chosen: when one is on the way now, it
+    /// leads to another folder.
     pub(super) fn open(path: &Path) -> io::Result<Held> {
-        before();
-        Ok(Held(sys::open(path)?, 0))
+        let held = Held(sys::open(path)?, 0);
+        match dunce::canonicalize(path)? == path {
+            true => Ok(held),
+            false => Err(ErrorKind::NotADirectory.into()),
+        }
     }
 
     /// The folder that a path of the user's own leads to. `make`: with all that isn't there yet.
@@ -111,7 +118,7 @@ impl Held {
         if self.1 == DEEPEST {
             return Err(ErrorKind::PermissionDenied.into());
         }
-        before();
+        before(self, name);
         Ok(Held(sys::inside(&self.0, name)?, self.1 + 1))
     }
 
@@ -129,7 +136,7 @@ impl Held {
         for part in parts(path) {
             let (dir, name) = (at.as_ref().unwrap_or(self), part?);
             if make {
-                before();
+                before(dir, name);
                 match sys::make(&dir.0, name) {
                     Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
                     _ => {}
@@ -159,8 +166,9 @@ impl Held {
         let name = parts(path).last().unwrap_or_else(none)?;
         let up = path.parent().filter(|up| !up.as_os_str().is_empty());
         let holder = up.map(|up| self.inside(up)).transpose()?;
-        before();
-        work(holder.as_ref().unwrap_or(self), name)
+        let holder = holder.as_ref().unwrap_or(self);
+        before(holder, name);
+        work(holder, name)
     }
 
     /// A new folder.
@@ -173,7 +181,7 @@ impl Held {
 
     /// The names of all that is in it, in one order on every disk.
     pub(super) fn names(&self) -> io::Result<Vec<OsString>> {
-        before();
+        before(self, OsStr::new(""));
         let mut names = sys::names(&self.0)?;
         names.sort();
         Ok(names)
@@ -185,7 +193,7 @@ impl Held {
             // Another one can have come there just now: what is open counts.
             let (what, id) = match sort {
                 Sort::File => {
-                    before();
+                    before(dir, name);
                     let file = allowed(sys::read(&dir.0, name))?;
                     let id = file.as_ref().map(sys::id);
                     (What::File(file), id)
@@ -196,7 +204,7 @@ impl Held {
                     (What::Folder(folder), id)
                 }
                 Sort::Link => {
-                    before();
+                    before(dir, name);
                     (What::Link(sys::leads(&dir.0, name)?), None)
                 }
                 Sort::Other => (What::Other, None),
@@ -208,8 +216,17 @@ impl Held {
 
     /// Whether a folder is there, one that Connect may not open too.
     pub(super) fn has_folder(&self, path: &Path) -> bool {
-        let it = self.look(path);
-        it.is_ok_and(|it| matches!(it.what, What::Folder(_)))
+        let seen = self.at(path, |dir, name| sys::seen(&dir.0, name));
+        seen.is_ok_and(|(sort, _)| matches!(sort, Sort::Folder))
+    }
+
+    /// Whether nothing has this name. When that can't be told, somebody's file can have it.
+    pub(super) fn is_free(&self, path: &Path) -> io::Result<bool> {
+        match self.at(path, |dir, name| sys::seen(&dir.0, name)) {
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+            Err(e) => Err(e),
+        }
     }
 
     /// Writes a file by somebody else, where none is yet. Nobody may run it, as with every file made
@@ -218,7 +235,7 @@ impl Held {
         self.at(path, |dir, name| {
             let mut file = sys::create(&dir.0, name)?;
             file.write_all(bytes)?;
-            before();
+            before(dir, name);
             sys::mark(&dir.0, name, &file)
         })
     }
@@ -231,7 +248,7 @@ impl Held {
             io::copy(&mut file, &mut copy)?;
             // A long file is told by its size and its date (`print`).
             let _ = seen.modified().and_then(|date| copy.set_modified(date));
-            before();
+            before(dir, name);
             sys::mark(&dir.0, name, &copy)?;
             copy.set_permissions(seen.permissions())
         })
@@ -249,7 +266,7 @@ impl Held {
                     let name = Path::new(&name);
                     here.also(name, &folder, name)?;
                 }
-                before();
+                before(&here, OsStr::new(""));
                 sys::rights(&here.0, &folder.0)
             }
             What::Link(leads) => from.at(there, |dir, name| {
@@ -268,18 +285,20 @@ impl Held {
         from.at(there, |dir, name| {
             self.at(path, |to, new| {
                 same(dir, name, id)?;
-                before();
+                before(dir, name);
+                before(to, new);
                 sys::twin(&dir.0, name, &to.0, new)
             })
         })
     }
 
-    /// Moves what has this number.
+    /// Moves what has this number to where nothing is.
     pub(super) fn rename(&self, path: &Path, id: Id, to: &Held, there: &Path) -> io::Result<()> {
         self.at(path, |dir, name| {
             to.at(there, |to, new| {
                 same(dir, name, id)?;
-                before();
+                before(dir, name);
+                before(to, new);
                 sys::rename(&dir.0, name, &to.0, new)
             })
         })
@@ -289,7 +308,7 @@ impl Held {
     pub(super) fn remove(&self, path: &Path, id: Id) -> io::Result<()> {
         self.at(path, |dir, name| {
             same(dir, name, id)?;
-            before();
+            before(dir, name);
             sys::remove(&dir.0, name)
         })
     }
@@ -304,7 +323,7 @@ impl Held {
 #[cfg(unix)]
 mod sys {
     use super::{Id, Sort};
-    use rustix::fs::{self as at, AtFlags, FileType, Mode, OFlags};
+    use rustix::fs::{self as at, AtFlags, FileType, Mode, OFlags, RenameFlags};
     use rustix::io::Errno;
     use std::ffi::{OsStr, OsString};
     use std::fs::File;
@@ -331,8 +350,16 @@ mod sys {
         }
     }
 
+    /// Fails when any part of the way is a link, from macOS 11 on.
+    #[cfg(target_os = "macos")]
+    const WAY: OFlags = OFlags::from_bits_retain(libc::O_NOFOLLOW_ANY as u32);
+    #[cfg(not(target_os = "macos"))]
+    const WAY: OFlags = OFlags::NOFOLLOW;
+
     pub(super) fn open(path: &Path) -> io::Result<Dir> {
-        let dir = at::open(path, FOLDER, Mode::empty()).map_err(no_folder)?;
+        // The system takes only one of the two.
+        let flags = FOLDER.difference(OFlags::NOFOLLOW).union(WAY);
+        let dir = at::open(path, flags, Mode::empty()).map_err(no_folder)?;
         Ok(dir.into())
     }
 
@@ -426,8 +453,18 @@ mod sys {
         at::symlinkat(leads, to, new).map_err(io::Error::from)
     }
 
+    /// Never over something that is there.
     pub(super) fn rename(dir: &Dir, name: &OsStr, to: &Dir, new: &OsStr) -> io::Result<()> {
-        at::renameat(dir, name, to, new).map_err(io::Error::from)
+        let done = match at::renameat_with(dir, name, to, new, RenameFlags::NOREPLACE) {
+            // A disk that can't promise that: a look right before has to do.
+            Err(Errno::NOTSUP | Errno::INVAL | Errno::NOSYS) => match seen(to, new) {
+                Err(e) if e.kind() == ErrorKind::NotFound => at::renameat(dir, name, to, new),
+                Err(e) => return Err(e),
+                Ok(_) => Err(Errno::EXIST),
+            },
+            done => done,
+        };
+        done.map_err(io::Error::from)
     }
 
     pub(super) fn remove(dir: &Dir, name: &OsStr) -> io::Result<()> {
@@ -548,7 +585,11 @@ mod sys {
     }
 
     pub(super) fn rename(dir: &Dir, name: &OsStr, to: &Dir, new: &OsStr) -> io::Result<()> {
-        fs::rename(dir.join(name)?, to.join(new)?)
+        match seen(to, new) {
+            Err(e) if e.kind() == ErrorKind::NotFound => fs::rename(dir.join(name)?, to.join(new)?),
+            Err(e) => Err(e),
+            Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+        }
     }
 
     pub(super) fn remove(dir: &Dir, name: &OsStr) -> io::Result<()> {
@@ -565,21 +606,34 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// A folder without a link on the way to it.
+    fn temporary() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        (dir, root)
+    }
+
     #[test]
     fn a_file_is_never_written_over() {
-        let dir = tempfile::tempdir().unwrap();
-        let held = Held::open(dir.path()).unwrap();
+        let (_dir, root) = temporary();
+        let held = Held::open(&root).unwrap();
         let file = Path::new("a.md");
         held.write(file, b"first").unwrap();
         assert!(held.write(file, b"second").is_err());
-        let copy = File::open(dir.path().join(file)).unwrap();
+        let copy = File::open(root.join(file)).unwrap();
         assert!(held.copy(file, &copy).is_err());
-        assert_eq!(fs::read(dir.path().join(file)).unwrap(), b"first");
+        held.write(Path::new("c.md"), b"third").unwrap();
+        let it = held.look(Path::new("c.md")).unwrap();
+        let moved = held.rename(Path::new("c.md"), it.id, &held, file);
+        assert_eq!(moved.unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert!(held.is_free(Path::new("d.md")).unwrap());
+        assert!(!held.is_free(file).unwrap());
+        assert_eq!(fs::read(root.join(file)).unwrap(), b"first");
         #[cfg(any(target_os = "macos", windows))]
         {
             held.copy(Path::new("b.md"), &copy).unwrap();
             for name in ["a.md", "b.md"] {
-                let file = dir.path().join(name);
+                let file = root.join(name);
                 assert!(super::super::super::testing::is_marked(&file), "{name}");
             }
         }
@@ -587,11 +641,11 @@ mod tests {
 
     #[test]
     fn no_path_leads_out() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("in")).unwrap();
-        fs::write(dir.path().join("a.md"), "a").unwrap();
-        let held = Held::open(&dir.path().join("in")).unwrap();
-        let whole = dir.path().join("a.md");
+        let (_dir, root) = temporary();
+        fs::create_dir(root.join("in")).unwrap();
+        fs::write(root.join("a.md"), "a").unwrap();
+        let held = Held::open(&root.join("in")).unwrap();
+        let whole = root.join("a.md");
         for path in ["", "..", "../a.md", "x/../../a.md", whole.to_str().unwrap()] {
             let path = Path::new(path);
             assert!(held.look(path).is_err(), "{path:?}");
@@ -605,12 +659,12 @@ mod tests {
 
     #[test]
     fn a_folder_is_only_so_deep() {
-        let dir = tempfile::tempdir().unwrap();
-        let held = Held::open(dir.path()).unwrap();
+        let (_dir, root) = temporary();
+        let held = Held::open(&root).unwrap();
         let deep: PathBuf = std::iter::repeat_n("d", DEEPEST).collect();
         let deeper = deep.join("d");
         held.made(&deep).unwrap();
-        fs::create_dir(dir.path().join(&deeper)).unwrap();
+        fs::create_dir(root.join(&deeper)).unwrap();
         assert!(held.inside(&deeper).is_err());
         let it = held.look(&deeper).unwrap();
         assert!(matches!(it.what, What::Folder(None)));
@@ -621,8 +675,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn another_one_with_the_same_name_is_another_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let at = |path: &str| dir.path().join(path);
+        let (_dir, root) = temporary();
+        let at = |path: &str| root.join(path);
         fs::create_dir_all(at("skill/docs")).unwrap();
         fs::create_dir(at("away")).unwrap();
         fs::write(at("skill/docs/a.md"), "a").unwrap();
@@ -651,6 +705,21 @@ mod tests {
         assert!(at("moved/here.md").is_file());
         assert!(Held::open(&at("skill")).is_err());
         assert_eq!(fs::read_dir(at("away")).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_above_a_folder_leads_to_another_one() {
+        let (_dir, root) = temporary();
+        fs::create_dir_all(root.join("work/harbor")).unwrap();
+        fs::create_dir_all(root.join("home/harbor")).unwrap();
+        assert!(Held::open(&root.join("work/harbor")).is_ok());
+        fs::rename(root.join("work"), root.join("was")).unwrap();
+        std::os::unix::fs::symlink("home", root.join("work")).unwrap();
+        assert!(Held::open(&root.join("work/harbor")).is_err());
+        let led = Held::led_to(&root.join("work/harbor"), false).unwrap();
+        let home = Held::open(&root.join("home/harbor")).unwrap();
+        assert_eq!(led.id(), home.id());
     }
 
     /// Whatever changes a skill's folder goes through a folder that is held.

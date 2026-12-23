@@ -168,7 +168,7 @@ impl Shelf {
         // Those whose folders were gone have lost their place to this one.
         let (home, spots) = (self.home.clone(), record.spots(&self.home));
         self.items.retain(|r| {
-            r.key == record.key || !spots.iter().any(|spot| r.owns(&spot.real(), &home))
+            r.key == record.key || !spots.iter().any(|spot| r.owns(&spot.taken(), &home))
         });
         // When this fails, the next look does it again.
         let _ = self.save();
@@ -353,13 +353,15 @@ impl Own {
 }
 
 /// `path` with `.yours` behind it, or with a number too: a name nothing has in `root`.
-fn yours(root: &Held, path: &str) -> String {
-    let names = (1..).map(|n| match n {
-        1 => format!("{path}.yours"),
-        _ => format!("{path}.yours.{n}"),
-    });
-    let mut free = names.filter(|name| root.look(Path::new(name)).is_err());
-    free.next().unwrap_or_default()
+fn yours(root: &Held, path: &str) -> io::Result<String> {
+    let mut name = format!("{path}.yours");
+    for n in 2.. {
+        if root.is_free(Path::new(&name))? {
+            break;
+        }
+        name = format!("{path}.yours.{n}");
+    }
+    Ok(name)
 }
 
 /// Gives the new folder what is the user's in the old one, which keeps it: what they changed as
@@ -394,26 +396,32 @@ fn bring(
     // Those that keep their names go first, so that no other gets one of them.
     let (free, clash): (Vec<_>, Vec<_>) = own.others.iter().partition(|(_, clash)| clash.is_none());
     let mut names: BTreeMap<&String, String> = BTreeMap::new();
-    for (path, clash) in free.into_iter().chain(clash) {
-        let to = match clash {
+    let mut name_of = |path: &PathBuf, clash| {
+        let Some(part) = clash else {
             // The disk has the last word on which names are one.
-            None if fresh.look(path).is_err() => path.clone(),
-            None => yours(fresh, &words_of(path)).into(),
-            Some(part) => {
-                let name = names.entry(part).or_insert_with(|| yours(fresh, part));
-                let rest = path.iter().skip(Path::new(part).iter().count());
-                Path::new(name).iter().chain(rest).collect()
-            }
+            return match fresh.is_free(path)? {
+                true => Ok(path.clone()),
+                false => yours(fresh, &words_of(path)).map(PathBuf::from),
+            };
         };
-        give(path, &to).map_err(|e| failed(path, &e))?;
+        if !names.contains_key(part) {
+            names.insert(part, yours(fresh, part)?);
+        }
+        let rest = path.iter().skip(Path::new(part).iter().count());
+        Ok(Path::new(&names[part]).iter().chain(rest).collect())
+    };
+    for (path, clash) in free.into_iter().chain(clash) {
+        let to: io::Result<PathBuf> = name_of(path, clash.as_ref());
+        let given = to.and_then(|to| give(path, &to));
+        given.map_err(|e| failed(path, &e))?;
     }
     for path in &own.edited {
         let blocked = |e: &io::Error| e.kind() == ErrorKind::NotADirectory;
         let from = Path::new(path);
-        let to = yours(fresh, path);
-        let given = match give(from, Path::new(&to)) {
+        let as_yours = |path: &str| give(from, Path::new(&yours(fresh, path)?));
+        let given = match as_yours(path) {
             // A file has the name of its folder now.
-            Err(e) if blocked(&e) => give(from, Path::new(&yours(fresh, &path.replace('/', "-")))),
+            Err(e) if blocked(&e) => as_yours(&path.replace('/', "-")),
             given => given,
         };
         given.map_err(|e| failed(from, &e))?;
@@ -570,15 +578,17 @@ fn empty(
             let _ = left.remove(name, it.id);
         } else if let Some(folder) = folder {
             // Without that folder it stays: it would be a skill without `SKILL.md`.
-            let to = match folder.look(&path) {
-                Err(_) => path,
-                Ok(_) => yours(folder, &words_of(&path)).into(),
+            let go = |to: &Path| {
+                folder.room_for(to)?;
+                left.rename(name, it.id, folder, to)
             };
-            let room = folder.room_for(&to);
-            if room
-                .and_then(|()| left.rename(name, it.id, folder, &to))
-                .is_err()
-            {
+            let gone = match go(&path) {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    yours(folder, &words_of(&path)).and_then(|to| go(Path::new(&to)))
+                }
+                gone => gone,
+            };
+            if gone.is_err() {
                 log::warn!("[codemie] something of the user's stays beside a skill's folder");
             }
         }
@@ -619,7 +629,8 @@ mod tests {
     #[test]
     fn a_copy_is_the_same_to_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let (a, b) = (root.join("a"), root.join("b"));
         fs::create_dir(&a).unwrap();
         fs::create_dir(&b).unwrap();
         fs::write(a.join("own.md"), "own").unwrap();

@@ -1,11 +1,12 @@
 //! Whoever can write into a project, a container that has nothing else for one, puts a link in the
-//! place of one of its folders while Connect changes a skill: at any moment, and any folder. Where
-//! the link leads to, nothing comes, changes or goes.
+//! place of a folder or a file while Connect changes a skill: right before anything it does, and on
+//! the way to that. Where the link leads to, nothing comes, changes or goes.
 use super::super::held::{Held, BEFORE};
 use super::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
@@ -18,9 +19,8 @@ const EDITED: &str = "my words in the author's page";
 enum Does {
     Install,
     Update,
-    /// The step of an update with this number fails, so all goes back.
-    GoBack(usize),
-    /// Connect was ended after that step, and looks at the list again.
+    /// Connect was ended after the step of an update with this number, and looks at the list again. A
+    /// step that fails is taken back in the same way.
     Settle(usize),
     Remove,
 }
@@ -34,6 +34,13 @@ impl Does {
             _ => &[OWN, EDITED],
         }
     }
+}
+
+/// A folder without a link on the way to it.
+fn temporary() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    (dir, root)
 }
 
 /// Rights and words, by the path.
@@ -69,6 +76,24 @@ fn folders(at: &Path) -> Vec<PathBuf> {
     inside.into_iter().flat_map(with).collect()
 }
 
+/// The folders from the one that is held up to the project, without the project.
+fn way(project: &Path, held: &Held) -> Vec<PathBuf> {
+    let is_it = |at: &PathBuf| {
+        let seen = at.symlink_metadata().unwrap();
+        held.id() == Some((seen.dev(), seen.ino()))
+    };
+    let folder = folders(project).into_iter().find(is_it);
+    let up = folder.iter().flat_map(|at| at.ancestors());
+    let up = up.take_while(|at| *at != project);
+    up.map(PathBuf::from).collect()
+}
+
+fn moved(at: &Path) {
+    let mut moved = at.as_os_str().to_owned();
+    moved.push(".moved");
+    fs::rename(at, moved).unwrap();
+}
+
 /// Puts a link in the place of `folder`. It leads to `outside`, where the very same files are, so
 /// that Connect would know them for its own, and one more.
 fn swap(folder: &Path, outside: &Path) {
@@ -88,24 +113,41 @@ fn swap(folder: &Path, outside: &Path) {
     }
     copy(folder, outside);
     fs::write(outside.join("secret.md"), SECRET).unwrap();
-    let mut moved = folder.as_os_str().to_owned();
-    moved.push(".moved");
-    fs::rename(folder, moved).unwrap();
-    std::os::unix::fs::symlink(outside, folder).unwrap();
+    moved(folder);
+    symlink(outside, folder).unwrap();
 }
 
-/// Does that when Connect is about to do the thing with this number. What is outside then comes
-/// into the answer.
-fn swap_at(
-    moment: usize,
-    folder: impl Fn() -> PathBuf + 'static,
-    outside: &Path,
-) -> Rc<RefCell<All>> {
+/// The same for a file: its link leads to the secret.
+fn swap_file(file: &Path, outside: &Path) {
+    fs::create_dir(outside).unwrap();
+    fs::write(outside.join("secret.md"), SECRET).unwrap();
+    moved(file);
+    symlink(outside.join("secret.md"), file).unwrap();
+}
+
+#[derive(Clone, Copy, Debug)]
+enum What {
+    /// One on the way to where Connect is about to do something. For what it does then it is the same
+    /// which one, so it is another each time.
+    Folder,
+    /// The very file it is about, when the last thing was about it too: before that, a link there is
+    /// one that was there all the time.
+    File,
+}
+
+/// Swaps it when Connect is about to do the thing with this number. What is outside then comes into
+/// the answer.
+fn swap_at(moment: usize, what: What, project: &Path, outside: &Path) -> Rc<RefCell<All>> {
     let was: Rc<RefCell<All>> = Rc::default();
-    let (seen, outside, mut now) = (was.clone(), outside.to_path_buf(), 0);
-    BEFORE.set(Some(Box::new(move || {
+    let (project, outside) = (project.to_path_buf(), outside.to_path_buf());
+    let (seen, mut now) = (was.clone(), 0);
+    BEFORE.set(Some(Box::new(move |held: &Held, name: &OsStr| {
         if now == moment {
-            swap(&folder(), &outside);
+            let way = way(&project, held);
+            match what {
+                What::Folder => swap(&way[moment % way.len()], &outside),
+                What::File => swap_file(&way[0].join(name), &outside),
+            }
             *seen.borrow_mut() = all_in(&outside);
         }
         now += 1;
@@ -113,10 +155,28 @@ fn swap_at(
     was
 }
 
+/// What can be swapped before each thing that `work` does.
+fn moments(project: &Path, work: impl FnOnce()) -> Vec<Vec<What>> {
+    let all: Rc<RefCell<Vec<Vec<What>>>> = Rc::default();
+    let (seen, project, mut last) = (all.clone(), project.to_path_buf(), None);
+    BEFORE.set(Some(Box::new(move |held: &Held, name: &OsStr| {
+        let way = way(&project, held);
+        let folder = way.first().map(|_| What::Folder);
+        let file = way.first().map(|at| at.join(name));
+        let file = file.filter(|at| at.symlink_metadata().is_ok_and(|m| m.is_file()));
+        let again = file.is_some() && file == last;
+        last = file;
+        let both = folder.into_iter().chain(again.then_some(What::File));
+        seen.borrow_mut().push(both.collect());
+    })));
+    work();
+    BEFORE.set(None);
+    all.take()
+}
+
 fn package(text: &str) -> Package {
     let about = json!({"name": "Tides", "description": text});
-    let files = [("docs/guide.md", text), ("docs/more.md", text)];
-    Package::asking("s-1", &about).with(&files)
+    Package::asking("s-1", &about).with(&[("docs/guide.md", text)])
 }
 
 /// A project with the skill in it, and a list that has it.
@@ -130,8 +190,7 @@ struct Set {
 impl Set {
     /// Right before Connect does it.
     fn before(does: Does) -> Set {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let (dir, root) = temporary();
         let shelf = Shelf::open(root.join("installed.json"), root.join("home"));
         let mut set = Set {
             project: root.join("harbor"),
@@ -144,34 +203,38 @@ impl Set {
         if does == Does::Install {
             return set;
         }
-        set.installs().unwrap();
+        set.installs(Scope::Project).unwrap();
         let docs = set.project.join(".claude/skills/tides/docs");
         fs::write(docs.join("own.md"), OWN).unwrap();
         if does.words().contains(&EDITED) {
             fs::write(docs.join("guide.md"), EDITED).unwrap();
         }
         if let Does::Settle(step) = does {
-            set.after(step, || resume_unwind(Box::new(())));
-            assert!(catch_unwind(AssertUnwindSafe(|| set.updates().is_ok())).is_err());
+            let count = AtomicUsize::new(0);
+            set.shelf.steps = Some(Arc::new(move || {
+                match count.fetch_add(1, Ordering::SeqCst) == step {
+                    true => resume_unwind(Box::new(())),
+                    false => true,
+                }
+            }));
+            let update = set.asked(Does::Update);
+            assert!(catch_unwind(AssertUnwindSafe(|| update(&mut set).is_ok())).is_err());
             set.shelf.steps = None;
         }
         set
     }
 
-    /// `end` says how the step with this number ends.
-    fn after(&mut self, step: usize, end: fn() -> bool) {
-        let count = AtomicUsize::new(0);
-        let step = move || count.fetch_add(1, Ordering::SeqCst) != step || end();
-        self.shelf.steps = Some(Arc::new(step));
-    }
-
-    fn installs(&mut self) -> Result<Value, Fail> {
+    fn installs(&mut self, scope: Scope) -> Result<Value, Fail> {
         let folder = self.project.join(".claude/skills/tides");
+        let folder = match scope {
+            Scope::User => "~/.claude/skills/tides".into(),
+            Scope::Project => folder.display().to_string(),
+        };
         let choice = Choice {
             name: "tides".into(),
             agent: Agent::Claude,
-            scope: Scope::Project,
-            folders: vec![folder.display().to_string()],
+            scope,
+            folders: vec![folder],
         };
         let (from, project) = ("https://codemie.example.com", self.project.clone());
         put(
@@ -183,68 +246,67 @@ impl Set {
         )
     }
 
-    fn updates(&mut self) -> Result<Value, Fail> {
-        let (record, new) = (self.shelf.items[0].clone(), package("New"));
-        let stand = record.stand(&self.shelf.home, Some(&new.prints("tides")));
-        renew(&mut self.shelf, &new, &record, &stand)
-    }
-
-    fn removes(&mut self) -> Result<Value, Fail> {
-        let record = self.shelf.items[0].clone();
-        let (facts, stand) = record.leaving(&self.shelf.home, "harbor")?;
-        let done = remove(&mut self.shelf, &record.key, "harbor", (&facts, &stand))?;
-        done.map_err(|_| Fail::of("cancelled"))
-    }
-
-    fn does(&mut self, does: Does) -> Result<Value, Fail> {
-        match does {
-            Does::Install => self.installs(),
-            Does::Update => self.updates(),
-            Does::GoBack(step) => {
-                self.after(step, || false);
-                self.updates()
+    /// What is done when the user says yes to what stands there now.
+    fn asked(&self, does: Does) -> Box<dyn FnOnce(&mut Set) -> Result<Value, Fail>> {
+        let (home, record) = (&self.shelf.home, self.shelf.items.first().cloned());
+        match (does, record) {
+            (Does::Update, Some(record)) => {
+                let new = package("New");
+                let stand = record.stand(home, Some(&new.prints("tides")));
+                Box::new(move |set| renew(&mut set.shelf, &new, &record, &stand))
             }
-            Does::Settle(_) => {
-                self.shelf.settle();
-                Ok(self.shelf.listed())
+            (Does::Remove, Some(record)) => {
+                let (facts, stand) = record.leaving(home, "harbor").unwrap();
+                Box::new(move |set| {
+                    let shown = (&facts, &stand);
+                    let done = remove(&mut set.shelf, &record.key, "harbor", shown)?;
+                    done.map_err(|_| Fail::of("cancelled"))
+                })
             }
-            Does::Remove => self.removes(),
+            (Does::Settle(_), _) => Box::new(|set| {
+                set.shelf.settle();
+                Ok(Value::Null)
+            }),
+            _ => Box::new(|set| set.installs(Scope::Project)),
         }
     }
 }
 
-/// Does it again and again, with a link in the place of another folder, or from another moment on.
+fn has(all: &All, words: &str) -> bool {
+    all.values().any(|(_, holds)| holds == words.as_bytes())
+}
+
+/// Does it again and again, each time with a link in the way of the next thing.
 fn nothing_goes_outside(does: Does) {
     let mut calm = Set::before(does);
-    let counts: Rc<RefCell<Vec<usize>>> = Rc::default();
-    let (seen, project) = (counts.clone(), calm.project.clone());
-    BEFORE.set(Some(Box::new(move || {
-        seen.borrow_mut().push(folders(&project).len());
-    })));
-    let done = calm.does(does);
-    BEFORE.set(None);
-    assert_eq!(done.is_err(), matches!(does, Does::GoBack(_)), "{does:?}");
-    let counts = counts.take();
+    let (project, asked) = (calm.project.clone(), calm.asked(does));
+    let mut moments = moments(&project, || {
+        asked(&mut calm).unwrap();
+    });
     // A folder is opened, looked into, and changed.
-    assert!(counts.len() > 20, "{does:?}: {}", counts.len());
-    for (moment, count) in counts.into_iter().enumerate() {
-        for which in 0..count {
-            let at = format!("{does:?}, folder {which} at {moment}");
+    assert!(moments.len() > 20, "{does:?}: {}", moments.len());
+    if !matches!(does, Does::Update | Does::Remove) {
+        // These two do all that is done with a file.
+        let only = |what: &What| matches!(what, What::Folder);
+        moments.iter_mut().for_each(|all| all.retain(only));
+    }
+    println!("RUNS {does:?}: {}", moments.iter().flatten().count());
+    for (moment, what) in moments.into_iter().enumerate() {
+        for what in what {
+            let at = format!("{does:?}, {what:?} at {moment}");
             let mut set = Set::before(does);
-            let project = set.project.clone();
-            let folder = move || folders(&project).swap_remove(which);
-            let was = swap_at(moment, folder, &set.outside);
-            let _ = set.does(does);
+            let asked = set.asked(does);
+            let was = swap_at(moment, what, &set.project, &set.outside);
+            let _ = asked(&mut set);
             // And the next look at the list.
             set.shelf.settle();
             BEFORE.set(None);
             assert!(!was.borrow().is_empty(), "{at}: too late");
             assert_eq!(all_in(&set.outside), *was.borrow(), "{at}");
             let inside = all_in(&set.project);
-            let has = |words: &str| inside.values().any(|(_, holds)| holds == words.as_bytes());
-            assert!(!has(SECRET), "{at}");
+            assert!(!has(&inside, SECRET), "{at}");
             for words in does.words() {
-                assert!(has(words), "{at}: {words}");
+                assert!(has(&inside, words), "{at}: {words}");
             }
         }
     }
@@ -260,19 +322,11 @@ fn an_update_never_leaves_the_project() {
     nothing_goes_outside(Does::Update);
 }
 
-/// While the new copy is written, and when the old one has made room.
-#[test]
-fn an_update_that_goes_back_never_leaves_the_project() {
-    nothing_goes_outside(Does::GoBack(2));
-    nothing_goes_outside(Does::GoBack(4));
-}
-
-/// The new copy was half written, or the old one had made room, or the new one was in its place.
+/// The new copy was half written, or the old one had made room. An update that ends has the rest.
 #[test]
 fn a_look_after_the_end_never_leaves_the_project() {
-    for step in [1, 4, 5] {
-        nothing_goes_outside(Does::Settle(step));
-    }
+    nothing_goes_outside(Does::Settle(1));
+    nothing_goes_outside(Does::Settle(4));
 }
 
 #[test]
@@ -283,20 +337,95 @@ fn a_removal_never_leaves_the_project() {
 /// Where a disk has no second names for a file, it is copied, and a long one gives somebody time.
 #[test]
 fn a_copy_never_leaves_its_folder() {
-    // The folder is opened, the file is made, and it gets its mark and its rights.
-    for moment in 0..3 {
-        let dir = tempfile::tempdir().unwrap();
-        let (own, new) = (dir.path().join("own.md"), dir.path().join("new"));
+    let set = || {
+        let (dir, root) = temporary();
+        let (own, new) = (root.join("own.md"), root.join("new"));
         fs::write(&own, OWN).unwrap();
         fs::set_permissions(&own, fs::Permissions::from_mode(0o600)).unwrap();
         fs::create_dir_all(new.join("docs")).unwrap();
         fs::write(new.join("docs/own.md.yours"), "x").unwrap();
-        let held = Held::open(&new).unwrap();
-        let (docs, outside) = (new.join("docs"), dir.path().join("outside"));
-        let was = swap_at(moment, move || docs.clone(), &outside);
-        let _ = held.copy(Path::new("docs/own.md"), &fs::File::open(&own).unwrap());
-        BEFORE.set(None);
-        assert!(!was.borrow().is_empty(), "{moment}");
-        assert_eq!(all_in(&outside), *was.borrow(), "{moment}");
+        (dir, own, new)
+    };
+    let copies = |own: &Path, new: &Path| {
+        let (held, own) = (Held::open(new).unwrap(), fs::File::open(own).unwrap());
+        let _ = held.copy(Path::new("docs/own.md"), &own);
+    };
+    let (_dir, own, new) = set();
+    let all = moments(&new, || copies(&own, &new));
+    // The folder is opened, the file is made, and it gets its mark and its rights.
+    assert_eq!(all.len(), 3);
+    for (moment, what) in all.into_iter().enumerate() {
+        for what in what {
+            let (dir, own, new) = set();
+            let outside = dir.path().join("outside");
+            let was = swap_at(moment, what, &new, &outside);
+            copies(&own, &new);
+            BEFORE.set(None);
+            assert!(!was.borrow().is_empty(), "{what:?} at {moment}");
+            assert_eq!(all_in(&outside), *was.borrow(), "{what:?} at {moment}");
+        }
     }
+}
+
+/// An editor saves a file in the new copy just when Connect moves one of that name there.
+#[test]
+fn a_move_never_takes_the_place_of_a_file() {
+    for moment in 0.. {
+        let mut set = Set::before(Does::Settle(5));
+        let skills = set.project.join(".claude/skills");
+        let late = skills.join("tides/docs/late.md");
+        let old = folders(&skills).swap_remove(0);
+        assert!(old.to_str().unwrap().contains(".connect-old-"));
+        fs::write(old.join("docs/late.md"), "late").unwrap();
+        let wrote: Rc<Cell<Option<bool>>> = Rc::default();
+        let (seen, mut now) = (wrote.clone(), 0);
+        BEFORE.set(Some(Box::new(move |_: &Held, name: &OsStr| {
+            if name != "late.md" {
+                return;
+            }
+            if now == moment {
+                seen.set(Some(!late.exists()));
+                if !late.exists() {
+                    fs::write(&late, "later").unwrap();
+                }
+            }
+            now += 1;
+        })));
+        set.shelf.settle();
+        BEFORE.set(None);
+        let Some(wrote) = wrote.get() else {
+            println!("RUNS of an editor: {moment}");
+            // It is looked at, and moved.
+            assert!(moment > 3, "{moment}");
+            break;
+        };
+        let inside = all_in(&set.project);
+        assert!(has(&inside, "late"), "{moment}");
+        assert_eq!(has(&inside, "later"), wrote, "{moment}");
+    }
+}
+
+/// While an update ends, the project's folder becomes a link to the user's own, where a skill of the
+/// same name is. That one stays on the list.
+#[test]
+fn a_link_takes_no_other_skill_off_the_list() {
+    let mut calm = Set::before(Does::Settle(5));
+    let project = calm.project.clone();
+    let last = moments(&project, || calm.shelf.settle()).len() - 1;
+    let mut set = Set::before(Does::Settle(5));
+    set.installs(Scope::User).unwrap();
+    let (own, theirs) = (set.shelf.home.join(".claude"), set.project.join(".claude"));
+    let mut now = 0;
+    BEFORE.set(Some(Box::new(move |_: &Held, _: &OsStr| {
+        if now == last {
+            moved(&theirs);
+            symlink(&own, &theirs).unwrap();
+        }
+        now += 1;
+    })));
+    set.shelf.settle();
+    BEFORE.set(None);
+    assert!(set.project.join(".claude").is_symlink());
+    assert!(set.shelf.items.iter().all(|r| r.next.is_none()));
+    assert_eq!(set.shelf.items.len(), 2);
 }
