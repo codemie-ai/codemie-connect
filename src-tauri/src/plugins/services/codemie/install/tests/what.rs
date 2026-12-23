@@ -234,14 +234,15 @@ async fn a_skill_cannot_read_the_users_files_when_it_loads() {
 
     // What stays in the project is said.
     let content = "See @docs/guide.md, @package.json. Again @docs/guide.md\n\
-        mira@example.com, a@~/b, import x from \"@/x\" and @ alone, @@x\n\
+        mira@example.com, a@~/b and @ alone, @@x\n\
         (@not.md) @scope/name: @$1 @Component({\n@звіт.md!\n";
     w.has("s-1", "tides", content, &[]);
     let (token, facts) = w.opened(json!({"id": "s-1"})).await;
     let reads = [
         "docs/guide.md",
         "package.json",
-        "@x",
+        "x",
+        "not.md",
         "scope/name",
         "$1",
         "Component",
@@ -277,9 +278,7 @@ async fn arguments_cannot_become_a_command() {
         assert!(f.message.contains("command"), "{sly:?}: {}", f.message);
     }
     for fine in [
-        "Use `$ARGUMENTS`, `$1` and $ARGUMENTS.",
-        "Costs $5 `or so`",
-        "x$1`a`",
+        "Costs $5 `or so`, and $ARGUMENTS or `$1`",
         "echo $HOME`a`",
         "```sh\necho $1\n```",
         "```\n$1\n```",

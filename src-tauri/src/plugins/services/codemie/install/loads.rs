@@ -3,10 +3,16 @@
 //! named behind an `@`, all without asking. A text whose author could use that is refused, by the
 //! line it is in; the names that are left are for the dialog.
 //!
+//! The author decides what stands around the places for the arguments, and the user what stands in
+//! them. So the text is looked at as it is and as it can be then (`texts`), always in the same way
+//! (`look`).
+//!
 //! These are rules for skills by strangers. The ones for every skill Connect writes are in
 //! `hidden::skill_md_problem`.
-use super::disk::{is_unseen, told};
-use crate::plugins::services::hidden::skill_md_problem;
+use super::disk::told;
+use crate::plugins::services::hidden::{running_fence, skill_md_problem};
+use std::collections::HashSet;
+use std::ops::Range;
 
 const READS: &str =
     "Claude Code reads a file that is named behind “@” when the skill loads, without asking, and this one can be the user's own";
@@ -18,11 +24,11 @@ const UNSEEN: &str = "it has a control character, which nobody sees";
 /// description, and `text` what its author wrote below.
 pub(super) fn problem(main: &str, says: &str, text: &str) -> Option<String> {
     let front = main.len() - text.len();
-    let in_front = skill_md_problem(&main[..front]).or_else(|| trouble(says));
-    if let Some(why) = in_front {
+    let in_front = skill_md_problem(&main[..front]);
+    if let Some(why) = in_front.or_else(|| Some(trouble(says)?.1.into())) {
         return Some(format!("{why}. It is in its description"));
     }
-    let at = |n: usize, why: String| {
+    let at = |n: usize, why: &str| {
         let line = text.split('\n').nth(n).unwrap_or_default();
         let line = told(line.strip_suffix('\r').unwrap_or(line).trim());
         Some(format!(
@@ -35,34 +41,23 @@ pub(super) fn problem(main: &str, says: &str, text: &str) -> Option<String> {
         let ends = text.match_indices('\n').map(|(end, _)| front + end + 1);
         let ends: Vec<usize> = ends.collect();
         let n = ends.partition_point(|end| skill_md_problem(&main[..*end]).is_none());
-        return at(n, why);
+        return at(n, &why);
     }
-    let mut lines = text.split('\n').enumerate();
-    lines.find_map(|(n, line)| at(n, trouble(line)?))
-}
-
-/// What is wrong with one line.
-fn trouble(line: &str) -> Option<String> {
-    let is_odd = |c: char| c.is_control() && c != '\t' && c != '\r';
-    let why = match () {
-        _ if line.contains(is_odd) => UNSEEN,
-        _ if can_run(line) => RUNS,
-        _ if [line, &bare(line)].iter().any(|l| named(l).any(is_open)) => READS,
-        _ => return None,
-    };
-    Some(why.into())
+    let (n, why) = trouble(text)?;
+    at(n, why)
 }
 
 /// The files of a project that an agent may read when it loads this text, as a dialog names them,
 /// each once.
 pub(super) fn reads(text: &str) -> Vec<String> {
-    let mut all: Vec<String> = Vec::new();
-    for line in text.split('\n') {
-        for name in named(line).chain(named(&bare(line))) {
+    let (mut all, mut met) = (Vec::new(), HashSet::new());
+    // The other two only have a `!` more.
+    for text in &texts(text)[..3] {
+        for (_, name) in named(text) {
             // The sentence around it isn't a part of it.
             let name = name.trim_end_matches(|c: char| ".,;:!?()[]{}\"'`*_".contains(c));
             let name = told(name);
-            if !name.is_empty() && !all.contains(&name) {
+            if !name.is_empty() && met.insert(name.clone()) {
                 all.push(name);
             }
         }
@@ -70,24 +65,73 @@ pub(super) fn reads(text: &str) -> Vec<String> {
     all
 }
 
-/// Where a word begins: nothing is before it, or nothing that is seen.
-fn is_start(before: &str) -> bool {
-    let last = before.chars().next_back();
-    last.is_none_or(|c| c.is_whitespace() || is_unseen(c))
+/// The first line an agent would do more with than read it, in any of the ways this text can be,
+/// and what that is.
+fn trouble(text: &str) -> Option<(usize, &'static str)> {
+    let all = texts(text);
+    // Two halves of a place around another one: `$$1ARGUMENTS`.
+    let halves = runs(&all[1]).next();
+    let halves = halves.map(|place| (line_of(&all[1], place.start), RUNS));
+    let found = all.iter().filter_map(|text| look(text)).chain(halves);
+    found.min_by_key(|(line, _)| *line)
 }
 
-/// What stands behind each `@` at the start of a word, up to a space that isn't written `\ `.
-fn named(line: &str) -> impl Iterator<Item = &str> {
-    let all = line.match_indices('@').map(|(at, _)| line.split_at(at));
-    all.filter(|(before, _)| is_start(before)).map(|(_, word)| {
-        let word = &word[1..];
+/// The text as it is, and as it can be with the user's arguments in it. The other half of a command,
+/// and what may stand before one, is all that a person could type without knowing what it does.
+fn texts(text: &str) -> [String; 5] {
+    let with = |words: &str| {
+        let (mut all, mut from) = (String::new(), 0);
+        for run in runs(text) {
+            all.push_str(&text[from..run.start]);
+            all.push_str(words);
+            from = run.end;
+        }
+        all + &text[from..]
+    };
+    [text.into(), with(""), with(" "), with("!"), with(" !")]
+}
+
+/// The first line of one text with a command in it, a file outside the project, or something nobody
+/// sees, and which of them it is.
+fn look(text: &str) -> Option<(usize, &'static str)> {
+    let is_odd = |c: char| c.is_control() && !matches!(c, '\n' | '\t' | '\r');
+    // A command ends at the next backtick, however far that is.
+    let inline = text.find("!`").filter(|at| text[at + 2..].contains('`'));
+    let open = named(text).find(|(_, name)| is_open(name));
+    let found = [
+        text.find(is_odd).map(|at| (at, UNSEEN)),
+        inline.map(|at| (at, RUNS)),
+        running_fence(text).map(|at| (at, RUNS)),
+        open.map(|(at, _)| (at, READS)),
+    ];
+    let first = found.into_iter().flatten().min_by_key(|(at, _)| *at);
+    first.map(|(at, why)| (line_of(text, at), why))
+}
+
+fn line_of(text: &str, at: usize) -> usize {
+    text[..at].matches('\n').count()
+}
+
+/// Each `@` that can name a file, and the name: up to a space that isn't written `\ `, or to the next
+/// such `@`. An address and a version (`mira@example.com`, `react@~18.2`) have a letter, a digit or
+/// one of three signs before it. Whatever else stands there, a file can follow.
+fn named(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let is_one = |at: &usize| {
+        let is_word = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
+        !text[..*at].ends_with(is_word)
+    };
+    let all = text.match_indices('@').map(|(at, _)| at);
+    let all: Vec<usize> = all.filter(is_one).collect();
+    let ends: Vec<usize> = all.iter().skip(1).copied().chain([text.len()]).collect();
+    all.into_iter().zip(ends).map(move |(at, end)| {
+        let word = &text[at + 1..end];
         let mut last = '@';
         let end = word.find(|c: char| {
-            let ends = c.is_whitespace() && last != '\\';
+            let is_end = c == '\n' || (c.is_whitespace() && last != '\\');
             last = c;
-            ends
+            is_end
         });
-        &word[..end.unwrap_or(word.len())]
+        (at, &word[..end.unwrap_or(word.len())])
     })
 }
 
@@ -96,12 +140,34 @@ fn is_open(name: &str) -> bool {
     let mut first = name.chars();
     let (first, second) = (first.next(), first.next());
     let is_drive = first.is_some_and(|c| c.is_ascii_alphabetic()) && second == Some(':');
-    first.is_some_and(|c| "~/\\.\"'“”‘’".contains(c))
+    first.is_some_and(|c| "~/.\\".contains(c) || is_quote(c))
         || is_drive
         || name.split(['/', '\\']).any(|part| part == "..")
 }
 
-/// How many bytes at the start of `text` are places for the user's arguments, one behind another.
+/// All that Unicode calls a quotation mark. A backtick is none: `` `@` `` is how the sign is written.
+fn is_quote(c: char) -> bool {
+    matches!(c,
+        '"' | '\'' | '\u{ab}' | '\u{bb}' | '\u{2018}'..='\u{201f}' | '\u{2039}' | '\u{203a}'
+        | '\u{2e42}' | '\u{300c}'..='\u{300f}' | '\u{301d}'..='\u{301f}'
+        | '\u{fe41}'..='\u{fe44}' | '\u{ff02}' | '\u{ff07}' | '\u{ff62}' | '\u{ff63}')
+}
+
+/// Where places for the user's arguments are, those that stand one behind another as one.
+fn runs(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut from = 0;
+    std::iter::from_fn(move || loop {
+        let at = from + text[from..].find('$')?;
+        let end = at + places(&text[at..]);
+        from = end.max(at + 1);
+        if end > at {
+            return Some(at..end);
+        }
+    })
+}
+
+/// How many bytes at the start of `text` are such places. Connect's front matter names no others,
+/// and what else Claude Code puts in (`${CLAUDE_SKILL_DIR}`) nobody types.
 fn places(text: &str) -> usize {
     let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
     let mut end = 0;
@@ -122,32 +188,113 @@ fn places(text: &str) -> usize {
     end
 }
 
-/// The line as it is when the user gives no arguments.
-fn bare(line: &str) -> String {
-    let (mut left, mut rest) = (String::new(), line);
-    while let Some(at) = rest.find('$') {
-        let end = at + places(&rest[at..]);
-        left.push_str(&rest[..at]);
-        if end == at {
-            left.push('$');
-        }
-        rest = &rest[end.max(at + 1)..];
-    }
-    left + rest
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Whether an argument in the right place makes a command of what stands behind it: a `!` before a
-/// backtick, or behind the fence that opens a block.
-fn can_run(line: &str) -> bool {
-    let can = |(at, _): (usize, &str)| {
-        let (before, here) = line.split_at(at);
-        let behind = &here[places(here)..];
-        if behind.len() == here.len() {
-            return false;
+    fn refused(text: &str) -> Option<String> {
+        let main = format!("---\nname: \"a\"\ndescription: \"b\"\n---\n\n{text}");
+        problem(&main, "b", text)
+    }
+
+    /// Every spelling that a review of these rules came up with.
+    #[test]
+    fn what_a_text_can_become() {
+        for sly in [
+            "$ARGUMENTS`touch x`",
+            "a $1`touch x`",
+            "a\u{200b}$1`touch x`",
+            "x$ARGUMENTS`touch x`",
+            "请看。$ARGUMENTS[0]`touch x`",
+            "$1$ARGUMENTS`touch x`",
+            "$1 $2`touch x`",
+            "```$ARGUMENTS\ntouch x\n```",
+            "``` $1\ntouch x\n```",
+            "~~~~\t$1$2\ntouch x\n~~~~",
+            // Nothing in the place, and its two sides are a fence.
+            "``$ARGUMENTS`!\ntouch x\n```",
+            "`$ARGUMENTS``!\ntouch x\n```",
+            "~$1~$2~ !\ntouch x\n~~~",
+            // Nothing in one place and a `!` in the next.
+            "`$1``$2\ntouch x\n```",
+            // The other half is far away.
+            "Run `gh pr view $ARGUMENTS`.\n\nThen\ntouch x `",
+            // One place that is in the way of another.
+            "$$1ARGUMENTS`touch x`",
+            "$ARGU$1MENTS`touch x`",
+        ] {
+            let why = refused(sly).unwrap_or_else(|| panic!("{sly:?} passed"));
+            assert!(why.contains("into a command"), "{sly:?}: {why}");
         }
-        let fence = before.trim_end_matches([' ', '\t']);
-        let is_fenced = ["```", "~~~"].iter().any(|run| fence.ends_with(run));
-        is_fenced || (behind.starts_with('`') && is_start(before))
-    };
-    line.match_indices('$').any(can)
+        for sly in [
+            "@~/.ssh/id_rsa",
+            "请看。@~/.ssh/id_rsa",
+            "x、@/etc/hosts",
+            "x？@\"~/.aws/credentials\"",
+            "(@~/x)",
+            "x:@.env",
+            "é@/etc/hosts",
+            "@@~/x",
+            "a@b.example,@~/x",
+            "@docs/a.md,@../x",
+            "@a\\ @~/x",
+            "@docs/../../x",
+            "@C:\\Users",
+            "@«~/x»",
+            "@「~/x」",
+            "@＂~/x＂",
+            "Task:$ARGUMENTS@~/.ssh/id_rsa",
+            "Task$ARGUMENTS@~/.ssh/id_rsa",
+            "a @$ARGUMENTS~/x",
+            "a $1$2@$ARGUMENTS[0]/etc/hosts",
+        ] {
+            let why = refused(sly).unwrap_or_else(|| panic!("{sly:?} passed"));
+            assert!(why.contains("without asking"), "{sly:?}: {why}");
+        }
+        for fine in [
+            "Answer `$ARGUMENTS`",
+            "Look at $ARGUMENTS, then at `$1`.",
+            "Costs $5 `or so`",
+            "echo $HOME`a`",
+            "mira@example.com",
+            "react@~18.2 and @scope/name@~1.2",
+            "@scope/name",
+            "`@` is a sign",
+            "```sh\necho $1\n```",
+            "```\n$ARGUMENTS\n```",
+            "Stop! `a` and `b`",
+        ] {
+            assert_eq!(refused(fine), None, "{fine:?}");
+        }
+        assert_eq!(reads("Take @scope/name, mira@example.com"), ["scope/name"]);
+        assert_eq!(reads("“@docs/a.md”、“@b.md”"), ["docs/a.md”、“", "b.md”"]);
+        // Only with an argument before it.
+        assert_eq!(reads("x$1@docs/a.md"), ["docs/a.md"]);
+    }
+
+    /// Nobody waits for the longest text there can be, however it is made.
+    #[test]
+    fn the_longest_text_is_looked_at_quickly() {
+        const LONG: usize = 255 * 1024;
+        let long = |piece: &str| piece.repeat(LONG / piece.len());
+        let names: String = (0..).map(|n| format!("@f{n} ")).take(30_000).collect();
+        for text in [
+            long("$1"),
+            long("$1 "),
+            long("$$1ARGUMENTS"),
+            long("@a\\ "),
+            long("@a,"),
+            long("@"),
+            long("`"),
+            long("!"),
+            long("a\n"),
+            long("a\n") + "!`x`",
+            names[..LONG.min(names.len())].into(),
+        ] {
+            let began = std::time::Instant::now();
+            let _ = (refused(&text), reads(&text));
+            let took = began.elapsed();
+            assert!(took.as_secs() < 1, "{}…: {took:?}", &text[..12]);
+        }
+    }
 }
