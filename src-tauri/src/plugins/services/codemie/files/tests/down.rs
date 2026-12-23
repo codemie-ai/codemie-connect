@@ -383,6 +383,28 @@ async fn a_file_is_saved_where_none_can_be_made_beside_it() {
 }
 
 /// The user learns where the only copy of their file is, and the plugin doesn't.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_takes_its_place_only_when_it_is_on_the_disk() {
+    use crate::storage::FLUSH_FAILURE;
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("tides.csv");
+    std::fs::write(&to, "the user's").unwrap();
+    let mut said = Vec::new();
+    for lost in [Some((0, libc::EIO)), None] {
+        let (partial, file) = Partial::of(&to).unwrap();
+        let file = file.into_std().await;
+        FLUSH_FAILURE.with(|f| f.set(lost));
+        let done = partial.place(file, &to);
+        FLUSH_FAILURE.with(|f| f.set(None));
+        drop(partial);
+        said.push((done.is_ok(), std::fs::read_to_string(&to).unwrap()));
+        // Nothing but the user's file is left there.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    assert_eq!(said, [(false, "the user's".into()), (true, String::new())]);
+}
+
 #[tokio::test]
 async fn a_copy_that_stays_is_shown_to_the_user() {
     let env = Env::new();

@@ -7,6 +7,7 @@
 //! what the server says a picture is: its first bytes decide.
 use super::disk::{self, clean_name};
 use super::*;
+use crate::storage::flush_file;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use futures_util::stream;
@@ -607,8 +608,10 @@ impl Partial {
             .or_else(|| made(std::env::temp_dir().join(name), false))
     }
 
-    /// Brings it to its place.
-    fn place(&self, target: &Path) -> Result<(), disk::Unwritten> {
+    /// Brings it to its place, once all of `file` is on the disk.
+    fn place(&self, file: std::fs::File, target: &Path) -> Result<(), disk::Unwritten> {
+        flush_file(&file)?;
+        drop(file);
         if !self.is_beside {
             return disk::write_into(&self.at, target);
         }
@@ -670,9 +673,8 @@ async fn save(
         file.write_all(&piece).await.map_err(|_| unsaved())?;
     }
     file.flush().await.map_err(|_| unsaved())?;
-    file.sync_all().await.map_err(|_| unsaved())?;
-    drop(file);
-    let done = move || partial.place(&to);
+    let file = file.into_std().await;
+    let done = move || partial.place(file, &to);
     match api::aside(done).await? {
         Ok(()) => Ok(json!({ "saved": saved })),
         Err(failed) => Err(unwritten(c, failed, &saved).await),
