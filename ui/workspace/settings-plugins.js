@@ -42,7 +42,8 @@ const isFeature = l => String(l?.key ?? '').startsWith('feature:');
 
 /** A permission sheet, every line with its support marker: first the "Turns on" block (the
  *  Connect features it turns on), then what it asks for. With `consent`, each line has a box to
- *  tick; `fresh` names the lines that are new since the user last agreed. */
+ *  tick; `fresh` names the lines that are new since the user last agreed. A line of several parts
+ *  (`codemie`) has each on its own. */
 export function sheetList(lines, { consent = false, fresh = [], id = 'plugin-sheet' } = {}) {
   if (!lines?.length) return `<p class="ws-muted ws-hint" id="${e(id)}">It asks for no permissions.</p>`;
   const line = (l, kicker = '') => {
@@ -52,7 +53,7 @@ export function sheetList(lines, { consent = false, fresh = [], id = 'plugin-she
     const box = consent
       ? `<label class="ws-check ws-sheet-tick"><input type="checkbox" name="agree" value="${e(l.key)}" aria-label="Agree: ${e(l.text)}"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span></label>`
       : '';
-    return `<li class="ws-sheet-line ws-sheet-${status}${kicker ? ' ws-sheet-turns-on' : ''}" data-key="${e(l.key)}">${box}<div class="ws-sheet-copy">${kicker ? `<small class="ws-sheet-kicker">${e(kicker)}</small>` : ''}<span>${e(l.text)}</span>${limit ? `<small>${e(limit)}</small>` : ''}</div><span class="ws-sheet-marks">${fresh.includes(l.key) ? badge('New', 'info') : ''}${badge(label, tone, ico)}</span></li>`;
+    return `<li class="ws-sheet-line ws-sheet-${status}${kicker ? ' ws-sheet-turns-on' : ''}" data-key="${e(l.key)}">${box}<div class="ws-sheet-copy">${kicker ? `<small class="ws-sheet-kicker">${e(kicker)}</small>` : ''}${String(l.text ?? '').split('\n').map(part => `<span>${e(part)}</span>`).join('')}${limit ? `<small>${e(limit)}</small>` : ''}</div><span class="ws-sheet-marks">${fresh.includes(l.key) ? badge('New', 'info') : ''}${badge(label, tone, ico)}</span></li>`;
   };
   const turnsOn = lines.filter(isFeature).map((l, i) => line(l, i ? '' : 'Turns on'));
   return `<ol class="ws-sheet" id="${e(id)}">${turnsOn.join('')}${orderSheet(lines.filter(l => !isFeature(l))).map(l => line(l)).join('')}</ol>`;

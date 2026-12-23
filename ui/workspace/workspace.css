@@ -1954,6 +1954,7 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-sheet-line:only-child{border-radius:9px}
 .ws-sheet-blocking{background:color-mix(in srgb,var(--ws-red) 8%,var(--ws-card))}
 .ws-sheet-copy{flex:1;min-width:0;display:grid;gap:2px;font-size:13px;line-height:19px;overflow-wrap:anywhere}
+.ws-sheet-copy>span+span{margin-top:4px}
 .ws-sheet-copy small{font-size:12px;line-height:17px;color:var(--ws-muted)}
 .ws-sheet-copy .ws-sheet-kicker{font-weight:600;text-transform:uppercase;letter-spacing:.6px}
 .ws-sheet-marks{display:flex;gap:6px;flex-shrink:0}

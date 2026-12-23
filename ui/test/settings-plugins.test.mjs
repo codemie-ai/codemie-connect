@@ -46,6 +46,11 @@ test('detail_shows_sheet_markers_and_unverified_notice', () => {
   for (const marker of ['Blocking', 'Unsupported', 'Partial', 'Supported']) assert.match(all, new RegExp(`>${marker}<`));
   assert.ok(all.indexOf('Blocking') < all.indexOf('Unsupported') && all.indexOf('Unsupported') < all.indexOf('Partial'));
 
+  // A permission of several parts: each stands on its own, and they are one line to agree to.
+  const codemie = sheetList([{ key: 'codemie', text: 'Your chats\n<b>Your files</b>', support: { status: 'supported' } }], { consent: true });
+  assert.ok(codemie.includes('<span>Your chats</span><span>&lt;b&gt;Your files&lt;/b&gt;</span>'), codemie);
+  assert.equal(codemie.match(/name="agree"/g).length, 1);
+
   // Hostile words from a manifest or a marketplace stay text.
   const hostile = { ...inspect, name: HOSTILE, summary: HOSTILE, source: HOSTILE, sheet: [{ key: 'x"><b', text: HOSTILE, support: { status: 'partial', limit: HOSTILE } }] };
   const bad = offerDetail({ ...ui, inspect: { 'acme/standup': hostile } });

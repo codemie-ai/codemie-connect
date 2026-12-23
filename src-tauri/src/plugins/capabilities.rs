@@ -418,12 +418,13 @@ const NEVER: &[&str] = &["thread_synced", "threads_changed"];
 /** What `m365.read` names mean. */
 const M365_READS: &[(&str, &str)] = &[("mail", "your Outlook mail"), ("chats", "Teams chats")];
 
-/** The parts of `uses.codemie`, in the sheet's words. */
+/** The parts of `uses.codemie`, in the sheet's words: one line to agree to, in which each part the
+ *  plugin asks for stands on a line of its own. */
 const CODEMIE_PARTS: &[(&str, &str)] = &[
     ("chat", "Your CodeMie assistants and chats: read them, and send messages as you, with what this plugin knows. Tools that only read run without asking"),
     ("files", "Files you choose: send them to CodeMie, and save files from answers where you say"),
     ("skills", "CodeMie skills: read them, and ask to install them. Connect shows every file first"),
-    ("analytics", "CodeMie analytics: read the usage your account can see. For an admin that includes other people’s"),
+    ("analytics", "CodeMie analytics: read the usage your account can see. For an admin that includes other people’s usage"),
 ];
 
 /** What `replyContext.text` and `replyContext.sent` mean, in the sheet's words. */
@@ -683,7 +684,7 @@ fn describe(key: &str, v: &Value) -> Result<String, String> {
             if said.is_empty() {
                 return Err("it asks for nothing (chat, files, skills, analytics)".into());
             }
-            Ok(said.join(". "))
+            Ok(said.join("\n"))
         }
         "skills" => {
             Ok("Add a skill to your own Claude Code, only when you click and confirm".into())
@@ -929,13 +930,14 @@ mod tests {
             "Files you choose: send them to CodeMie, and save files from answers where you say";
         const SKILLS: &str =
             "CodeMie skills: read them, and ask to install them. Connect shows every file first";
-        const ANALYTICS: &str = "CodeMie analytics: read the usage your account can see. For an admin that includes other people’s";
+        const ANALYTICS: &str = "CodeMie analytics: read the usage your account can see. For an admin that includes other people’s usage";
         for (value, says) in [
             (json!({"chat": true}), CHAT.to_string()),
             (json!({"analytics": true, "chat": false}), ANALYTICS.into()),
             (
                 json!({"analytics": true, "skills": true, "files": true, "chat": true}),
-                [CHAT, FILES, SKILLS, ANALYTICS].join(". "),
+                // Each part on a line of its own.
+                [CHAT, FILES, SKILLS, ANALYTICS].join("\n"),
             ),
         ] {
             let l = line(value).unwrap();
@@ -979,6 +981,17 @@ mod tests {
         let parts = ["chat", "files", "skills", "analytics"];
         assert_eq!(
             parts.map(|p| g.flag("codemie", p)),
+            [true, false, true, false]
+        );
+        // Connect may say it in other words later: what was agreed to stays.
+        Registry::update(&env.paths, |r| {
+            let said = &mut r.installed.get_mut("harbor").unwrap().agreed_text;
+            said.insert("codemie".into(), "Your chats. Your skills".into());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            parts.map(|p| granted().flag("codemie", p)),
             [true, false, true, false]
         );
         // A line the user hasn't agreed to grants nothing.

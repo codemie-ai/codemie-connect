@@ -79,6 +79,11 @@ export async function pluginChecks({ open, check, assert, shot, quiet, armed }) 
       assert(detail.includes('Unverified package · installs run with the access you approve'), 'unverified notice');
       assert(/Partial/i.test(detail) && /Supported/i.test(detail), "support markers");
       assert(detail.includes('hello/scripts/read.mjs (up to 30 min)') && detail.includes('hello/scripts/signin.mjs (up to 10 min)'), `scripts sheet line: ${detail}`);
+      // CodeMie's four parts are one line to agree to, each part apart from the others: here and in
+      // the dialog.
+      const parts = list => page.locator(`${list} [data-key=codemie] .ws-sheet-copy > span`).evaluateAll(all => all.map(el => el.getBoundingClientRect()).map((r, i, rs) => i ? Math.round(r.top - rs[i - 1].bottom) : 0));
+      const apart = gaps => gaps.length === 4 && gaps.slice(1).every(gap => gap >= 4);
+      assert(apart(await parts('#plugin-sheet')), `CodeMie’s parts on the page: ${await parts('#plugin-sheet')}`);
       await settle(page);
       await shot(page, `plugins-${tag}-detail`);
 
@@ -90,6 +95,7 @@ export async function pluginChecks({ open, check, assert, shot, quiet, armed }) 
       await boxes.nth(0).check({ force: true });
       assert(await page.locator(submit).isDisabled(), 'one line is not all of them');
       await page.waitForTimeout(350);
+      assert(apart(await parts('#plugin-consent')), `CodeMie’s parts in the dialog: ${await parts('#plugin-consent')}`);
       await shot(page, `plugins-${tag}-consent`);
       for (let i = 1; i < await boxes.count(); i++) await boxes.nth(i).check({ force: true });
       assert(!(await page.locator(submit).isDisabled()), 'every line ticked');
