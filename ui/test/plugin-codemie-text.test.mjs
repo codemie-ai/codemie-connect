@@ -2,8 +2,9 @@
 // paths, the text of files and arguments, and two copies of a file against each other.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { Element, installDocument, sameElement } from './mini-dom.mjs';
-import { shown, named, pathed, written, showText, compare, otherEnds, differences, sizeOf } from '../plugins/codemie-text.js';
+import { plain, shown, named, pathed, written, showText, compare, otherEnds, differences, sizeOf } from '../plugins/codemie-text.js';
 
 const document = installDocument();
 const draw = html => { const box = document.createElement('div'); box.innerHTML = html; return box; };
@@ -34,6 +35,29 @@ test('hidden_characters_in_a_name_are_shown', () => {
   assert.equal(shown('a\ufffc\u{110b1}\u{11d45}\u{11d97}b'), 'a\\u{fffc}\\u{110b1}\\u{11d45}\\u{11d97}b');
   // Another blank than the space makes two names look like one.
   assert.equal(shown('a\u00a0b\u3000c d\u2009'), 'a\\u{a0}b\\u{3000}c d\\u{2009}');
+});
+
+test('connect_s_service_knows_the_same_hidden_characters', () => {
+  // `is_unseen` in Rust refuses or drops what the window writes out. Blanks have rules of their own there.
+  const rust = readFileSync(new URL('../../src-tauri/src/plugins/services/codemie/disk.rs', import.meta.url), 'utf8');
+  const [, listed] = rust.match(/fn is_unseen\(c: char\)([^]*?)\n}\n/);
+  assert.match(listed, /c\.is_control\(\)/);
+  const known = new Set();
+  for (const [, first, last = first] of listed.matchAll(/'\\u\{(\w+)\}'(?:\.\.='\\u\{(\w+)\}')?/g)) {
+    for (let code = parseInt(first, 16); code <= parseInt(last, 16); code++) known.add(code);
+  }
+  const [missing, more] = [[], []];
+  const page = [...Array(256).keys()];
+  for (let code = 0; code <= 0x10ffff; code++) {
+    // Most pages have nothing hidden in either list.
+    const whole = code % 256 ? '' : String.fromCodePoint(...page.map(n => code + n));
+    if (whole && plain(whole) === whole && !page.some(n => known.has(code + n))) { code += 255; continue; }
+    const char = String.fromCodePoint(code);
+    if (/[\p{Cc}\p{Cs}\p{Zs}]/u.test(char)) continue;
+    const hidden = plain(char) !== char;
+    if (hidden !== known.has(code)) (hidden ? missing : more).push(code.toString(16));
+  }
+  assert.deepEqual({ missing, more }, { missing: [], more: [] });
 });
 
 test('a_name_cant_push_its_end_away_or_paint_over_the_lines_around_it', () => {
