@@ -6,14 +6,16 @@
 use crate::ai::command::{build_command, RunSpec};
 use crate::ai::profiles::{AccountInfo, AiProfile, ModelChoice, ProfileKind, ProfileState};
 use crate::ai::stream::{AiError, RunOutcome, Usage};
-use crate::plugins::services::codemie::Wire;
+use crate::plugins::services::codemie::{Web, Wire};
 use crate::plugins::services::signin::SignInSource;
 use crate::plugins::services::FolderPicker;
 use crate::workspace::models::Connection;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use crate::ai::fake::{FakeRunner, Gate};
@@ -218,29 +220,84 @@ impl SignInSource for FakeGh {
 /// A browser that only writes down what the CodeMie sign-in asked it to open, and which folders
 /// the file manager was to show.
 #[derive(Default)]
-pub struct Opened(Mutex<Vec<String>>);
+pub struct Opened {
+    shown: Mutex<Vec<String>>,
+    pub sites: Arc<Sites>,
+}
+
+/// Other sites, as CodeMie's icons reach them: names that lead where the test says, and one port of
+/// this computer that plays them all.
+#[derive(Default)]
+pub struct Sites {
+    names: Mutex<HashMap<String, VecDeque<Vec<IpAddr>>>>,
+    asked: Mutex<Vec<String>>,
+    port: Arc<AtomicU16>,
+}
+
+impl Sites {
+    /// The port that plays the sites from now on.
+    pub fn play(&self, port: u16) {
+        self.port.store(port, Ordering::SeqCst);
+    }
+
+    /// Where `name` leads. Said again, it is for the lookup after that; the last one stays.
+    pub fn lead(&self, name: &str, to: &[&str]) {
+        let to = to.iter().map(|ip| ip.parse().unwrap()).collect();
+        let mut names = self.names.lock().unwrap();
+        names.entry(name.into()).or_default().push_back(to);
+    }
+
+    /// The names that were looked up, in order.
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn look_up(&self, name: String) -> std::io::Result<Vec<IpAddr>> {
+        let mut names = self.names.lock().unwrap();
+        let found = names.get_mut(&name).and_then(|all| match all.len() {
+            0 | 1 => all.front().cloned(),
+            _ => all.pop_front(),
+        });
+        self.asked.lock().unwrap().push(name);
+        found.ok_or_else(|| std::io::ErrorKind::NotFound.into())
+    }
+
+    fn web(self: &Arc<Self>) -> Web {
+        let sites = self.clone();
+        Web {
+            names: Arc::new(move |name| Box::pin(std::future::ready(sites.look_up(name)))),
+            played_by: Some(self.port.clone()),
+        }
+    }
+}
 
 impl Opened {
-    /// CodeMie's stand-ins: this browser, `home` as the user's folder, no preset address.
+    /// CodeMie's stand-ins: this browser and these sites, `home` as the user's folder, no preset
+    /// address.
     pub fn wire(self: &Arc<Self>, home: &Path) -> Wire {
         let (opened, shown) = (self.clone(), self.clone());
         Wire {
             home: home.to_path_buf(),
             open_browser: Arc::new(move |url| {
-                opened.0.lock().unwrap().push(url.to_string());
+                opened.shown.lock().unwrap().push(url.to_string());
                 Ok(())
             }),
             preset: || None,
             reveal: Arc::new(move |folder| {
-                shown.0.lock().unwrap().push(folder.display().to_string());
+                shown
+                    .shown
+                    .lock()
+                    .unwrap()
+                    .push(folder.display().to_string());
                 Ok(())
             }),
+            web: self.sites.web(),
         }
     }
 
     /// The addresses, in order.
     pub fn all(&self) -> Vec<String> {
-        self.0.lock().unwrap().clone()
+        self.shown.lock().unwrap().clone()
     }
 
     /// The port the last sign-in told the server to come back to.

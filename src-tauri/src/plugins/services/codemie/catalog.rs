@@ -100,7 +100,12 @@ pub(super) async fn page(
     narrow: &Narrow,
     card: Card,
 ) -> Result<Value, Fail> {
-    let (v, beside) = tokio::join!(c.json(call), Beside::read(c, kind));
+    let under = c.session()?.generation;
+    let call = Call {
+        under: Some(under),
+        ..call
+    };
+    let (v, beside) = tokio::join!(c.json(call), Beside::read(c, kind, under));
     paged(&v?, &beside, narrow.page, card)
 }
 
@@ -129,6 +134,8 @@ pub(super) async fn favorites_page(
     };
     let (v, categories) = tokio::join!(c.json(call), names_of(c, kind));
     let beside = Beside {
+        c,
+        under,
         categories,
         favorites: Favorites::All,
     };
@@ -160,7 +167,10 @@ fn paged(v: &Value, beside: &Beside, page: u32, card: Card) -> Result<Value, Fai
 }
 
 /// What a card shows that its list doesn't say. A list comes without what can't be read of it.
-pub(super) struct Beside {
+pub(super) struct Beside<'a> {
+    c: &'a Codemie,
+    /// The account all of it was read as.
+    under: u64,
     /// The names by their ids.
     categories: HashMap<String, String>,
     favorites: Favorites,
@@ -174,14 +184,16 @@ enum Favorites {
     All,
 }
 
-impl Beside {
-    pub async fn read(c: &Codemie, kind: &'static str) -> Beside {
+impl<'a> Beside<'a> {
+    pub async fn read(c: &'a Codemie, kind: &'static str, under: u64) -> Beside<'a> {
         let favorites = async {
-            let (under, me) = c.me()?;
+            let (_, me) = c.me()?;
             preferences(c, under, &me).await
         };
         let (categories, favorites) = tokio::join!(names_of(c, kind), favorites);
         Beside {
+            c,
+            under,
             categories,
             favorites: favorites.map_or(Favorites::Unknown, |all| {
                 let ids = all.get(kind).into_iter().flat_map(items);
@@ -425,7 +437,12 @@ async fn by_ids(c: &Codemie, ids: Vec<String>) -> Result<Value, Fail> {
             ("page", "0".into()),
             ("per_page", asked.len().to_string()),
         ];
-        let (v, beside) = tokio::join!(c.json(cards("all", query)), Beside::read(c, ASSISTANTS));
+        let under = c.session()?.generation;
+        let call = Call {
+            under: Some(under),
+            ..cards("all", query)
+        };
+        let (v, beside) = tokio::join!(c.json(call), Beside::read(c, ASSISTANTS, under));
         let v = v?;
         if !v["data"].is_array() {
             return Err(Fail::of("server"));
@@ -460,21 +477,23 @@ fn card(a: &Value, beside: &Beside) -> Option<Value> {
         "global": a["is_global"].as_bool(),
         "categories": beside.categories(a),
         "favorite": beside.favorite(id),
+        "icon": beside.c.icon(beside.under, id, a.get("icon_url")),
     }))
 }
 
 /// `assistants.get`.
 pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
     let id = api::id(&id)?;
+    let under = c.generation();
     let all = async {
-        let now = Arc::new(policy::Now::read(c, id, c.generation()).await?);
+        let now = Arc::new(policy::Now::read(c, id, under).await?);
         let tree = async { Crew::of(c, now.clone()).await?.with(c, [None, None]).await };
         let tree = tree.await;
         Ok((now, tree))
     };
-    let (all, beside) = tokio::join!(all, Beside::read(c, ASSISTANTS));
+    let (all, beside) = tokio::join!(all, Beside::read(c, ASSISTANTS, under));
     let (now, tree) = all?;
-    c.still_under(now.under)?;
+    c.still_under(under)?;
     let a = &now.assistant;
     let mut answer = card(a, &beside).ok_or_else(|| Fail::of("server"))?;
     let kits: Vec<Value> = items(&a["toolkits"])
@@ -501,7 +520,7 @@ pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
         "mcp": mcp_servers(a),
         "sources": sources,
         "skills": refs(&a["skills"]),
-        "helpers": refs(&a["nested_assistants"]),
+        "helpers": c.with_icons(under, &a["nested_assistants"]),
         "variables": variables,
         "policy": applied.map(|a| a.policy.word()),
         "policyLocked": applied.is_some_and(|a| a.locked),

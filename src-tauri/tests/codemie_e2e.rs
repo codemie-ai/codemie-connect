@@ -146,6 +146,16 @@ impl Harness {
                 }
                 Ok(Value::Null)
             }
+            "/sites" => {
+                // The server that plays other sites, and their names.
+                let port = body["port"].as_u64().and_then(|n| u16::try_from(n).ok());
+                self.opened.sites.play(port.unwrap_or(0));
+                for name in body["names"].as_array().into_iter().flatten() {
+                    let name = name.as_str().unwrap_or_default();
+                    self.opened.sites.lead(name, &["93.184.216.34"]);
+                }
+                Ok(Value::Null)
+            }
             "/seen" => {
                 let log = self.lines.0.lock().unwrap().clone();
                 Ok(json!({"opened": self.opened.all(), "log": log, "memory": memory()}))

@@ -191,11 +191,13 @@ struct List {
 }
 
 async fn list(c: &Codemie, ask: List) -> Result<Value, Fail> {
+    let under = c.session()?.generation;
     let call = Call {
         query: vec![
             ("page", ask.page.unwrap_or(0).to_string()),
             ("per_page", PAGE.to_string()),
         ],
+        under: Some(under),
         ..Call::new(Method::GET, &["v1", CHATS])
     };
     let found = c.json(call).await?;
@@ -218,13 +220,19 @@ async fn list(c: &Codemie, ask: List) -> Result<Value, Fail> {
             .as_str()
             .or(v["initial_assistant_id"].as_str());
         let assistant = assistant.and_then(|id| api::id(id).ok());
+        let assistant = assistant.map(|id| {
+            // Its icon is that of the assistant it began with, which can be another one by now.
+            let is_own = v["initial_assistant_id"] == id;
+            let icon = icons::in_chat(&v["assistant_icon"]).filter(|_| is_own);
+            json!({"id": id, "name": names.get(id), "icon": c.icon(under, id, icon)})
+        });
         Some(json!({
             "id": id_of(v)?,
             "name": text(&v["name"]),
             "folder": text(&v["folder"]),
             "pinned": v["pinned"] == json!(true),
             "updated": date(&v["update_date"]).or_else(|| date(&v["date"])),
-            "assistant": assistant.map(|id| json!({"id": id, "name": names.get(id)})),
+            "assistant": assistant,
         }))
     });
     Ok(json!({"items": chats.collect::<Vec<_>>(), "more": all.len() >= PAGE}))
@@ -556,7 +564,8 @@ async fn members(c: &Codemie, who: &Caller, chat: &Chat, under: u64) -> Value {
             false => None,
         };
         json!({
-            "id": a.id, "name": a.name, "hidesSteps": a.hides_steps, "starters": a.starters,
+            "id": a.id, "name": a.name, "icon": c.icon(under, &a.id, a.icon.as_ref()),
+            "hidesSteps": a.hides_steps, "starters": a.starters,
             "policy": applied.map(|a| a.policy.word()),
             "policyLocked": applied.is_some_and(|a| a.locked),
         })

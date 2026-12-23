@@ -72,7 +72,12 @@ fn card(s: &Value, beside: &Beside) -> Option<Value> {
 /// `skills.get`.
 pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
     let id = api::id(&id)?;
-    let (s, users, beside) = tokio::join!(read(c, id), users(c, id), Beside::read(c, SKILLS));
+    let under = c.session()?.generation;
+    let (s, users, beside) = tokio::join!(
+        read(c, id),
+        users(c, id, under),
+        Beside::read(c, SKILLS, under)
+    );
     let s = s?;
     let mut answer = card(&s, &beside).ok_or_else(|| Fail::of("server"))?;
     let body = SkillBody::of(id, &s)?;
@@ -101,8 +106,9 @@ async fn read(c: &Codemie, id: &str) -> Result<Value, Fail> {
 }
 
 /// The assistants that use the skill. They only add to it, so none when they can't be read.
-async fn users(c: &Codemie, id: &str) -> Vec<Value> {
+async fn users(c: &Codemie, id: &str, under: u64) -> Vec<Value> {
     let call = Call {
+        under: Some(under),
         timeout: BESIDE,
         ..Call::new(Method::GET, &["v1", SKILLS, id, "assistants"])
     };
@@ -111,7 +117,8 @@ async fn users(c: &Codemie, id: &str) -> Vec<Value> {
     let list = [&v, &v["data"], &v["assistants"]]
         .into_iter()
         .find(|l| l.is_array());
-    list.map(refs).unwrap_or_default()
+    list.map(|list| c.with_icons(under, list))
+        .unwrap_or_default()
 }
 
 #[derive(Deserialize)]

@@ -150,7 +150,7 @@ async fn a_skills_details_drop_every_setting() {
                 {"path": "templates/notes.md", "size": 812, "script": false},
                 {"path": " a.sh", "size": null, "script": true},
             ],
-            "assistants": [{"id": "a-1", "name": "Release Writer"}],
+            "assistants": [{"id": "a-1", "name": "Release Writer", "icon": false}],
             "created": "2026-10-02T08:15:00Z", "updated": "2026-11-20T14:02:11.120Z",
         })
     );
@@ -293,11 +293,11 @@ async fn who_uses_a_skill_is_said_when_it_is_known() {
     for (answer, want) in [
         (
             Answer::json(json!({"data": [{"id": "a-1", "name": null}]})),
-            json!([{"id": "a-1", "name": null}]),
+            json!([{"id": "a-1", "name": null, "icon": false}]),
         ),
         (
             Answer::json(json!({"assistants": [{"id": "a-1", "name": "A"}]})),
-            json!([{"id": "a-1", "name": "A"}]),
+            json!([{"id": "a-1", "name": "A", "icon": false}]),
         ),
         (Answer::json(json!("x")), json!([])),
         (Answer::error(403, "Permission denied"), json!([])),

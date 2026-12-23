@@ -121,14 +121,14 @@ async fn an_assistant_card_has_only_its_fields() {
     let first = json!({
         "id": "a-1", "name": "Release Writer", "about": "Writes release notes", "project": "harbor",
         "type": "codemie", "by": "Mira Holt", "users": 12, "likes": 3, "copies": 1, "shared": true,
-        "global": false, "categories": ["Engineering"], "favorite": true,
+        "global": false, "categories": ["Engineering"], "favorite": true, "icon": false,
     });
     assert_eq!(
         got.unwrap(),
         json!({"items": [first, {
             "id": "a-2", "name": null, "about": null, "project": null, "type": null, "by": null,
             "users": null, "likes": null, "copies": null, "shared": null, "global": null,
-            "categories": [], "favorite": false,
+            "categories": [], "favorite": false, "icon": false,
         }], "page": 1, "pages": 2, "total": 27})
     );
     let asked = last(&server, "/v1/assistants");
@@ -313,12 +313,12 @@ async fn details_drop_every_setting() {
         json!({
             "id": "a-1", "name": "Release Writer", "about": "Writes release notes", "project": "harbor",
             "type": "codemie", "by": "Mira Holt", "users": 12, "likes": 3, "copies": 1, "shared": true,
-            "global": false, "categories": ["Engineering"], "favorite": true,
+            "global": false, "categories": ["Engineering"], "favorite": true, "icon": false,
             "instructions": "  You write release notes.\n", "model": "model-large",
             "starters": ["Draft the notes"],
             "tools": [{"kit": "Git", "tools": ["list_branches"]}, {"kit": null, "tools": ["read_page"]}],
             "mcp": ["docs"], "sources": [{"name": "harbor-docs", "kind": "knowledge_base"}],
-            "skills": [{"id": "s-1", "name": "Changelog"}], "helpers": [{"id": "a-2", "name": "Ticket Reader"}],
+            "skills": [{"id": "s-1", "name": "Changelog"}], "helpers": [{"id": "a-2", "name": "Ticket Reader", "icon": false}],
             "variables": [{"key": "team", "about": "Team name"}],
             "policy": "ask", "policyLocked": false, "hidesSteps": false, "takesFiles": true,
             "created": "2026-11-02T08:00:00Z", "updated": "2026-12-01T10:00:00.120Z",

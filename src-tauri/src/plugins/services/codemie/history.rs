@@ -673,6 +673,8 @@ pub(super) struct Chat {
 pub(super) struct Member {
     pub id: String,
     pub name: Option<String>,
+    /// Where its icon is, as the server says it.
+    pub icon: Option<Value>,
     pub hides_steps: Option<bool>,
     pub starters: Vec<String>,
 }
@@ -708,6 +710,7 @@ impl Chat {
                     Some(Member {
                         id: api::id(id).ok()?.into(),
                         name: text(&a["assistant_name"]),
+                        icon: icons::in_chat(&a["assistant_icon"]).cloned(),
                         hides_steps: a["hide_tool_outputs"].as_bool(),
                         starters: items(&a["conversation_starters"])
                             .filter_map(prose)

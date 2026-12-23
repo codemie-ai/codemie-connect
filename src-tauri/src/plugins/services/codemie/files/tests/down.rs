@@ -96,6 +96,97 @@ async fn a_picture_is_known_by_its_bytes() {
 }
 
 #[tokio::test]
+async fn a_diagram_is_drawn_by_the_server() {
+    let png = b"\x89PNG\r\n\x1a\n rest";
+    let code = "graph TD\n  A[\"Звіт\"]-->B";
+    let server = having(Answer::raw(200, png)).await;
+    let env = signed_in(&server, "mira");
+    let got = call(&env, "files.diagram", json!({ "code": code })).await;
+    let data = base64::engine::general_purpose::STANDARD.encode(png);
+    let want = json!({ "data": format!("data:image/png;base64,{data}") });
+    assert_eq!(got.unwrap(), want);
+    let asked = server.seen().pop().unwrap();
+    assert_eq!(
+        (&asked.method[..], &asked.target[..]),
+        (
+            "POST",
+            "/v1/files/diagram/mermaid?content_type=png&response_type=raw"
+        )
+    );
+    let body: Value = serde_json::from_slice(&asked.body).unwrap();
+    assert_eq!(body, json!({ "code": code }));
+
+    // Counted as a page counts it: a picture sign is two.
+    let sail = "\u{26f5}\u{1f6a2}";
+    let longest = format!("{sail}{}", "a".repeat(20_000 - 3));
+    let fits = call(&env, "files.diagram", json!({ "code": longest })).await;
+    assert_eq!(fits.unwrap(), want);
+    let before = server.seen().len();
+    let long = json!({ "code": format!("{longest}a") });
+    assert_eq!(refused(&env, "files.diagram", long).await, "limit");
+    for bad in [
+        json!({}),
+        json!({"code": ""}),
+        json!({"code": " \n"}),
+        json!({"code": 1}),
+        json!({"code": code, "url": "https://icons.example.net/"}),
+        json!(code),
+    ] {
+        assert_eq!(refused(&env, "files.diagram", bad).await, "bad");
+    }
+    assert_eq!(server.seen().len(), before);
+}
+
+#[tokio::test]
+async fn a_diagram_that_is_none_is_not_shown() {
+    let mut long = b"\x89PNG\r\n\x1a\n".to_vec();
+    long.resize(8 * 1024 * 1024 + 1, 0);
+    for (answer, code) in [
+        (Answer::error(400, "Invalid mermaid code"), "bad"),
+        (Answer::error(503, "No renderer"), "server"),
+        // An older server, and one with another idea of a picture.
+        (
+            Answer::refused(404, json!({"detail": "Not Found"})),
+            "server",
+        ),
+        (
+            Answer::raw(200, "<svg/>").with("content-type", "image/png"),
+            "server",
+        ),
+        (Answer::raw(200, b"GIF89arest"), "server"),
+        (Answer::json(json!({"file_url": "abc"})), "server"),
+        (Answer::raw(200, ""), "server"),
+        (Answer::raw(200, long).unsized_body(), "limit"),
+    ] {
+        let server = having(answer).await;
+        let env = signed_in(&server, "mira");
+        let args = json!({"code": "graph TD; A-->B"});
+        assert_eq!(refused(&env, "files.diagram", args).await, code);
+    }
+}
+
+/// One that waits for its turn isn't sent to the server of whoever signs in meanwhile.
+#[tokio::test]
+async fn a_diagram_goes_to_no_other_account() {
+    let server = having(Answer::raw(200, b"\x89PNG\r\n\x1a\n rest")).await;
+    let env = signed_in(&server, "mira");
+    let c = &env.services.codemie;
+    let all = c
+        .places
+        .acquire_many(super::super::super::PLACES as u32)
+        .await
+        .unwrap();
+    let args = json!({"code": "graph TD; A-->B"});
+    let (got, ()) = tokio::join!(call(&env, "files.diagram", args), async {
+        tokio::task::yield_now().await;
+        c.save(account(&server, "noor")).unwrap();
+        drop(all);
+    });
+    assert_eq!(got.unwrap_err().code, "cancelled");
+    assert_eq!(server.heard("/v1/files/diagram/mermaid"), 0);
+}
+
+#[tokio::test]
 async fn a_saved_name_has_no_path() {
     let server = having(Answer::raw(200, "text")).await;
     let env = signed_in(&server, "mira");

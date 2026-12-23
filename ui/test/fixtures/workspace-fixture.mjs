@@ -612,7 +612,7 @@ export const folderCheck = name => contract(`check-${name}`);
 
 /** What `uses.codemie` asks for, as `capabilities.rs` says it: one sheet line of four parts. */
 const CODEMIE_PARTS = [
-  'Your CodeMie assistants and chats: read them, and send messages as you, with what this plugin knows. Tools that only read run without asking',
+  'Your CodeMie assistants and chats: read them, and send messages as you, with what this plugin knows. Tools that only read run without asking. Connect loads the assistants’ pictures, also from the web addresses their authors gave',
   'Files you choose: send them to CodeMie, and save files from answers where you say',
   'CodeMie skills: read them, and ask to install them. Connect shows every file first',
   'CodeMie analytics: read the usage your account can see. For an admin that includes other people’s usage',

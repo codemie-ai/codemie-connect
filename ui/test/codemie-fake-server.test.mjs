@@ -6,6 +6,7 @@ import net from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { after, before, beforeEach, test } from 'node:test';
 import { startFake } from './browser/codemie-fake-server.mjs';
+import { startSites } from './browser/codemie-fake/icons.mjs';
 
 let fake;
 let mira;
@@ -255,6 +256,36 @@ test('a file with the same name takes the place of the first', async () => {
   const noor = await signIn('u-noor');
   assert.notEqual((await noor.ask('GET', url)).status, 200);
   assert.ok(fake.log.some((l) => l.path === '/v1/files/…'));
+});
+
+test('icons are files that everybody may read, or lie on other sites', async () => {
+  const noor = await signIn('u-noor');
+  const { data } = await noor.get('/v1/assistants?minimal_response=true');
+  const at = (id) => data.find((a) => a.id === id).icon_url;
+  const read = async (id) => noor.ask('GET', `/v1/files/${encodeURIComponent(at(id).split('/v1/files/')[1])}`);
+  assert.deepEqual([(await read('tide-desk')).status, (await read('notice-board')).status, at('quiet-clerk')], [200, 404, null]);
+  const chats = await mira.get('/v1/conversations?per_page=200');
+  assert.ok(chats.some((c) => c.assistant_icon === at(c.initial_assistant_id) && c.assistant_icon));
+  const sites = await startSites();
+  const visit = (url) => new Promise((done, fail) => {
+    const { host, pathname } = new URL(url);
+    http.get({ port: sites.port, host: '127.0.0.1', path: pathname, headers: { host } }, (res) => { res.resume(); done(res); }).on('error', fail);
+  });
+  assert.equal((await visit(at('harbor-office'))).headers['content-type'], 'image/svg+xml');
+  const moved = await visit(at('berth-clerk'));
+  assert.equal((await visit(moved.headers.location)).headers['content-type'], 'image/png');
+  await sites.close();
+});
+
+test('a diagram is drawn once and kept, unless it is none', async () => {
+  const path = '/v1/files/diagram/mermaid?content_type=png&response_type=raw';
+  const files = fake.state.files.size;
+  for (const _ of [1, 2]) assert.match((await mira.post(path, { code: 'graph TD; A-->B' })).text, /^.PNG/);
+  assert.equal(fake.state.files.size, files + 1);
+  assert.equal((await mira.post(path, { code: 'no diagram' })).status, 400);
+  fake.control.draws(false);
+  assert.equal((await mira.post(path, { code: 'graph TD; A-->B' })).status, 503);
+  fake.control.draws(true);
 });
 
 test('each role sees its part of the figures', async () => {

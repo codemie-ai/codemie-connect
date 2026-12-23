@@ -7,10 +7,12 @@
 //! (for calls that change something), the arguments, and for some a yes in Connect's own dialog
 //! (`confirm`). Its answer holds only the fields the design lists.
 //!
-//! - `session`: the account, its file, and the browser sign-in.
+//! - `session`: the account, its file, and the browser sign-in; `account`: what plugins hear of it.
 //! - `api`: requests to the server, and what its refusals mean.
 //! - `confirm`: dialogs and their tokens.
 //! - `catalog`: assistants, models, data sources, projects and favourites.
+//! - `icons`: the pictures of assistants; `icons::outside`: those on other sites, the only requests
+//!   that go anywhere but to the CodeMie server.
 //! - `skills_read`: skills and their files.
 //! - `analytics`: reports, kept for a while.
 //! - `chat`: chats, their answers while they come, and which tools may run; with `history` (a
@@ -27,6 +29,7 @@
 //! | `account.signOut` | any part, on screen, a yes | the same, signed out |
 //! | `projects.search` | any part | projects by name |
 //! | `assistants.list`, `.categories`, `.get` | `chat` | cards, a page at a time, and one with its details |
+//! | `assistants.icon` | `chat` | its picture as a `data:` address, or `null` |
 //! | `assistants.favorite` | `chat`, on screen | whether it is one now |
 //! | `models.list`, `sources.list` | `chat` | what a chat can use |
 //! | `chat.list`, `.search`, `.folders` | `chat` | chats, and the folders they are in |
@@ -42,6 +45,7 @@
 //! | `chat.export` | `chat`, on screen | the name the chat, or one answer, was saved by |
 //! | `files.pick`, `.upload`, `.paste` | `files`, on screen | CodeMie's tokens of the files, and which didn't go |
 //! | `files.picture` | `files` | a picture as a `data:` address |
+//! | `files.diagram` | `chat`, on screen | the same, of a diagram CodeMie draws |
 //! | `files.save` | `files`, on screen | the name it was saved by |
 //! | `skills.list`, `.categories`, `.get`, `.file` | `skills` | cards, one with its text, and one of its files |
 //! | `skills.favorite` | `skills`, on screen | whether it is one now |
@@ -60,6 +64,7 @@
 //! A call belongs to one load of its plugin, and its dialog to one load of Connect's window
 //! (`Caller`): when either ends first, the answer is dropped and the dialog closed. Another plugin
 //! that comes, goes or changes ends nothing.
+mod account;
 pub mod analytics;
 pub mod api;
 pub mod catalog;
@@ -69,6 +74,7 @@ mod disk;
 mod files;
 mod history;
 pub mod host_half;
+mod icons;
 mod install;
 mod session;
 pub mod skills_read;
@@ -77,10 +83,12 @@ mod stream;
 pub(crate) mod testing;
 
 pub use api::{Call, Fail};
+pub use icons::outside::Web;
 
 use super::{lock, Granted, Services};
 use crate::commands::codemie_server::{api_base, codemie_org_defaults, valid_origin};
 use crate::plugins::registry::PluginPaths;
+use account::{by_name, signed_out, turned_on};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat};
 use confirm::{Place, Then};
 use reqwest::{Client, Method};
@@ -95,9 +103,6 @@ use tokio::sync::Semaphore;
 
 /// Requests to the server at once, streams aside.
 const PLACES: usize = 8;
-/// The most projects an account's answer lists.
-const PROJECTS: usize = 2000;
-
 /// The parts of `uses.codemie`.
 const PARTS: [&str; 4] = ["chat", "files", "skills", "analytics"];
 
@@ -125,6 +130,7 @@ const OPS: &[Op] = &[
     op("assistants.list", Some("chat"), false),
     op("assistants.categories", Some("chat"), false),
     op("assistants.get", Some("chat"), false),
+    op("assistants.icon", Some("chat"), false),
     op("assistants.favorite", Some("chat"), true),
     op("models.list", Some("chat"), false),
     op("sources.list", Some("chat"), false),
@@ -154,6 +160,8 @@ const OPS: &[Op] = &[
     op("files.upload", Some("files"), true),
     op("files.paste", Some("files"), true),
     op("files.picture", Some("files"), false),
+    // The server keeps the picture.
+    op("files.diagram", Some("chat"), true),
     op("files.save", Some("files"), true),
     op("skills.list", Some("skills"), false),
     op("skills.categories", Some("skills"), false),
@@ -184,6 +192,8 @@ pub struct Wire {
     /// The CodeMie address the organisation preset for this computer.
     pub preset: fn() -> Option<String>,
     pub reveal: Reveal,
+    /// The way to other sites, for the icons that lie there.
+    pub web: Web,
 }
 
 impl Default for Wire {
@@ -195,6 +205,7 @@ impl Default for Wire {
             }),
             preset: || codemie_org_defaults().map(|d| d.codemie_url),
             reveal: Arc::new(super::window::open_in_finder),
+            web: Web::default(),
         }
     }
 }
@@ -235,6 +246,7 @@ pub struct Codemie {
     /// Reports that run at once.
     reports: Semaphore,
     background: host_half::Places,
+    icons: icons::Fetch,
     desk: files::Desk,
     install: install::Turns,
     /// Held while favourites are read, changed and written back.
@@ -263,6 +275,7 @@ struct Caller {
 impl Codemie {
     pub fn new(paths: PluginPaths, wire: Wire) -> Codemie {
         Codemie {
+            icons: icons::Fetch::new(wire.web.clone()),
             wire,
             paths,
             near: OnceLock::new(),
@@ -309,66 +322,6 @@ impl Codemie {
     pub fn window_started(&self) {
         lock(&self.ends).windows += 1;
         self.close(|_| true);
-    }
-
-    /// `account.get`. A server that can't be reached now leaves what it said last.
-    async fn account(&self) -> Result<Value, Fail> {
-        // Again when another account signs in meanwhile.
-        for _ in 0..3 {
-            let Ok(session) = self.session() else {
-                return Ok(signed_out());
-            };
-            let (user, config) = tokio::join!(
-                self.json(Call::new(Method::GET, &["v1", "user"])),
-                self.json(Call::new(Method::GET, &["v1", "config"])),
-            );
-            let mut held = self.held();
-            if held.generation != session.generation {
-                continue;
-            }
-            // `/v1/config` answers anybody, so only `/v1/user` tells whether the session holds.
-            match &user {
-                Ok(user) => {
-                    held.expired = false;
-                    // Only for those who see everybody, and only with its user management on.
-                    let roles = ["is_admin", "is_maintainer", "is_auditor"];
-                    let everybody = roles.iter().any(|role| user[role] == json!(true));
-                    held.searches = config.as_ref().ok().map(|config| {
-                        everybody && turned_on(config, "features:userManagement").is_some()
-                    });
-                }
-                Err(f) if f.code == "expired" => held.expired = true,
-                Err(_) => {}
-            }
-            let answer = user.and_then(|user| signed_in(&session.account, &user, &config?));
-            return match answer {
-                Ok(answer) => {
-                    held.known = Some(answer.clone());
-                    Ok(answer)
-                }
-                Err(f) => match held.known.clone() {
-                    Some(mut known) => {
-                        if held.expired {
-                            known["state"] = json!("expired");
-                        }
-                        Ok(known)
-                    }
-                    None if held.expired => Ok(by_name("expired", &session.account)),
-                    None => Err(f),
-                },
-            };
-        }
-        Err(Fail::of("busy"))
-    }
-
-    /// Whether the server searches people for the account; no while it doesn't say.
-    async fn searches_people(&self) -> bool {
-        let known = self.held().searches;
-        if known.is_none() {
-            // Why it fails, the call this is for says too.
-            let _ = self.account().await;
-        }
-        known.or(self.held().searches) == Some(true)
     }
 }
 
@@ -453,6 +406,7 @@ async fn read(s: &Arc<Services>, op: &'static str, args: Value) -> Result<Value,
             Ok(json!(*catalog::categories(c, catalog::ASSISTANTS).await?))
         }
         "assistants.get" => catalog::get(c, arguments(op, args)?).await,
+        "assistants.icon" => icons::get(c, arguments(op, args)?).await,
         "assistants.favorite" => {
             let Mark { id, on } = arguments(op, args)?;
             catalog::mark(c, catalog::ASSISTANTS, &id, on).await
@@ -815,77 +769,6 @@ fn moment(v: &Value) -> Option<NaiveDateTime> {
         .or_else(|| bare("%Y-%m-%dT%H:%M:%S%.f"))
         .or_else(|| bare("%Y-%m-%d %H:%M:%S%.f"))
         .or_else(day)
-}
-
-/// What `/v1/config` says about the part `id` of the server; `None`: it is off.
-fn turned_on<'a>(config: &'a Value, id: &str) -> Option<&'a Value> {
-    // Only what is on is listed, as a rule. Anything but a clear yes is a no.
-    items(config).find(|c| c["id"] == id && c["settings"]["enabled"] == json!(true))
-}
-
-/// What the server can have turned on: the service's name for it and the server's.
-const FEATURES: [(&str, &str); 10] = [
-    ("approvals", "features:tool_permissions"),
-    ("webSearch", "features:webSearch"),
-    ("codeInterpreter", "features:dynamicCodeInterpreter"),
-    ("favorites", "features:favorites"),
-    ("insights", "features:analyticsInsights"),
-    ("cliInsights", "features:analyticsCLIInsights"),
-    ("attribution", "features:cliAnalytics"),
-    ("people", "features:userEnrichmentEnabled"),
-    ("routing", "features:routingAnalytics"),
-    ("headroom", "features:headroom"),
-];
-
-fn signed_in(account: &Account, user: &Value, config: &Value) -> Result<Value, Fail> {
-    if !config.is_array() {
-        return Err(Fail::of("server"));
-    }
-    let features: Map<String, Value> = FEATURES
-        .iter()
-        .map(|(name, id)| (name.to_string(), json!(turned_on(config, id).is_some())))
-        .collect();
-    let yes = |v: &Value| v == &json!(true);
-    let projects: Vec<Value> = items(&user["projects"])
-        .filter_map(|p| {
-            Some(json!({
-                "name": text(&p["name"])?,
-                "title": text(&p["display_name"]),
-                "admin": yes(&p["is_project_admin"]),
-            }))
-        })
-        .take(PROJECTS)
-        .collect();
-    let role = if yes(&user["is_admin"]) || yes(&user["is_maintainer"]) {
-        "admin"
-    } else if yes(&user["is_auditor"]) {
-        "auditor"
-    } else if projects.iter().any(|p| yes(&p["admin"])) {
-        "project_admin"
-    } else {
-        "member"
-    };
-    Ok(json!({
-        "state": "in", "origin": account.origin,
-        "name": text(&user["name"]), "username": text(&user["username"]),
-        "role": role, "projects": projects, "features": features,
-    }))
-}
-
-/// An account the server said no more about than its name.
-fn by_name(state: &str, account: &Account) -> Value {
-    json!({
-        "state": state, "origin": account.origin,
-        "name": account.user.name, "username": account.user.username,
-        "role": null, "projects": [], "features": {},
-    })
-}
-
-fn signed_out() -> Value {
-    json!({
-        "state": "out", "origin": null, "name": null, "username": null, "role": null,
-        "projects": [], "features": {},
-    })
 }
 
 #[cfg(test)]

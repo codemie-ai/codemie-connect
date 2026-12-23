@@ -10,6 +10,8 @@ const TYPES = {
 const BYTES = 'application/octet-stream';
 const MOST = 20;
 const LARGEST = 100 * 1024 * 1024;
+/** The owner of what all may read, unlike the files of a person. */
+export const EVERYBODY = 'icons';
 
 const typeOf = (name) => TYPES[name.split('.').pop().toLowerCase()] ?? BYTES;
 
@@ -72,7 +74,7 @@ export function download(w, { me, params }) {
   const [type, owner, name] = untoken(params[0]);
   const bytes = w.files.get(`${owner}/${name}`);
   // Somebody else's file is as good as none.
-  if (!bytes || owner !== me.id) throw refuse(404, 'There is no such file');
+  if (!bytes || ![me.id, EVERYBODY].includes(owner)) throw refuse(404, 'There is no such file');
   const shown = name.replace(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}_/i, '').split('/').pop();
   const inline = type.startsWith('image/') && type !== 'image/svg+xml' || type === 'application/pdf';
   const kept = inline || ['text/html', 'image/svg+xml'].includes(type) ? type : type === 'text/javascript' ? 'text/plain' : BYTES;
@@ -80,6 +82,17 @@ export function download(w, { me, params }) {
     'content-type': kept,
     'content-disposition': `${inline ? 'inline' : 'attachment'}; ${quoted(shown)}`,
   });
+}
+
+/** A diagram as a picture, which stays among the user's files. The lines of a real one begin with its kind. */
+export function diagram(w, { me, q, body }) {
+  if (!w.draws) throw refuse(503, 'No diagrams here', 'Nothing draws them on this server.');
+  if (q.get('content_type') !== 'png' || q.get('response_type') !== 'raw') throw refuse(422, 'Another kind than this one makes', []);
+  if (typeof body?.code !== 'string') throw refuse(422, 'code: a text', []);
+  if (!/^\s*(graph|flowchart|sequenceDiagram|gantt|pie)\b/.test(body.code)) throw refuse(400, 'This is no diagram', 'Its first line says no kind.');
+  const bytes = picture(320, 180);
+  save(w, me.id, `diagram-${crc32(Buffer.from(body.code))}.png`, bytes);
+  return new Reply(200, bytes, { 'content-type': 'image/png' });
 }
 
 // ------------------------------------------------------------------ made here

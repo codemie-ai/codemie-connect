@@ -97,7 +97,7 @@ function whole(w, chat, page = null) {
     assistant_data: chat.assistant_ids.map((id) => {
       const a = w.assistants.get(id);
       return {
-        assistant_id: id, assistant_name: a?.name ?? id, assistant_icon: null, assistant_type: a?.type ?? null, context: a?.context ?? [],
+        assistant_id: id, assistant_name: a?.name ?? id, assistant_icon: a?.icon_url ?? null, assistant_type: a?.type ?? null, context: a?.context ?? [],
         tools: a?.toolkits.flatMap((t) => t.tools) ?? [], conversation_starters: a?.conversation_starters ?? [], hide_tool_outputs: a?.hide_tool_outputs ?? false,
       };
     }),
@@ -123,7 +123,7 @@ const listed = (w) => (chat) => {
   return {
     id: chat.id, name: chat.name || null, folder: chat.folder, pinned: chat.pinned, is_workflow: chat.workflow,
     date: local(chat.update_date), update_date: local(chat.update_date), assistant_ids: chat.assistant_ids,
-    initial_assistant_id: chat.initial_assistant_id, assistant_icon: null, import_source: null, finished_at: local(chat.finished_at),
+    initial_assistant_id: chat.initial_assistant_id, assistant_icon: w.assistants.get(chat.initial_assistant_id)?.icon_url ?? null, import_source: null, finished_at: local(chat.finished_at),
     // In the order of the alphabet, not in that of the ids.
     assistant_names: chat.assistant_ids.map((id) => w.assistants.get(id)?.name).filter(Boolean).sort(),
     workflow_id: chat.workflow ? chat.initial_assistant_id : null, conversation_id: chat.workflow ? chat.id : null,

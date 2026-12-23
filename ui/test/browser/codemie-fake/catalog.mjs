@@ -115,7 +115,7 @@ function favorites(w, { me, q, params: [id, kind] }) {
   const { items, page, size, total, pages } = paged(q, things, 12, 100);
   // Not the cards of the other lists: a skill has neither its project nor its dates here.
   const data = items.map((t) => ({
-    id: t.id, icon_url: '', name: t.name, description: t.description, slug: t.slug ?? null, project: kind === 'skills' ? null : t.project, type: t.type ?? null,
+    id: t.id, icon_url: t.icon_url ?? '', name: t.name, description: t.description, slug: t.slug ?? null, project: kind === 'skills' ? null : t.project, type: t.type ?? null,
     is_global: t.is_global ?? null, shared: t.shared ?? null, visibility: t.visibility ?? null, created_by: t.created_by, is_favorited: true, is_pinned: false,
     is_liked: false, is_disliked: false, unique_likes_count: t.unique_likes_count, unique_dislikes_count: 0, unique_users_count: t.unique_users_count ?? 0,
     clone_count: t.clone_count ?? 0, assistants_count: users(w, t.id).length, user_abilities: abilities(t, me), categories: t.categories,

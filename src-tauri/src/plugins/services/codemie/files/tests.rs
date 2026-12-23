@@ -606,6 +606,12 @@ async fn files_need_their_part_and_the_page() {
     env.plugin("codemie", json!({"codemie": {"chat": true}}), json!([]));
     env.plugin("filer", json!({"codemie": {"files": true}}), json!([]));
     let s = &env.services;
+    // A diagram belongs to chats, and the server keeps its picture.
+    let code = json!({"code": "graph TD; A-->B"});
+    let e = request(s, "filer", "files.diagram", code.clone(), true).await;
+    assert_eq!(e.unwrap_err().code, "permission");
+    let e = request(s, "codemie", "files.diagram", code, false).await;
+    assert_eq!(e.unwrap_err().code, "permission");
     for op in [
         "files.pick",
         "files.upload",

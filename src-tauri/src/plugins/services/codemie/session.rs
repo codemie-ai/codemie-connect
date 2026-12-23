@@ -15,6 +15,7 @@ use super::analytics::Reports;
 use super::api::{Fail, Sent};
 use super::catalog::{models, Category};
 use super::chat;
+use super::icons::Icons;
 use super::Codemie;
 use crate::commands::codemie_server::valid_origin;
 use crate::plugins::services::cas::sha_hex;
@@ -255,6 +256,7 @@ pub(super) struct Held {
     /// The categories of assistants and of skills, and when they were read.
     pub categories: HashMap<&'static str, (Instant, Arc<Vec<Category>>)>,
     pub models: models::Kept,
+    pub icons: Icons,
     pub reports: Reports,
     /// Its chats: answers on their way, histories, and which tools may run.
     pub chats: chat::Kept,
@@ -465,6 +467,7 @@ impl Login {
     /// one spoils the whole answer.
     fn read(query: &str) -> Option<Login> {
         let raw = query.split('&').find_map(|p| p.strip_prefix("token="))?;
+        // In case a server or a browser encodes the answer after all.
         let text = percent_decoded(raw)?;
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(text)
@@ -491,8 +494,8 @@ impl Login {
     }
 }
 
-/// `%2B` as `+`, in case a server or a browser encodes the answer after all.
-fn percent_decoded(text: &str) -> Option<Vec<u8>> {
+/// `%2B` as `+`, once. `None`: a `%` with something else behind it.
+pub(super) fn percent_decoded(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();
     while let Some((&b, tail)) = rest.split_first() {

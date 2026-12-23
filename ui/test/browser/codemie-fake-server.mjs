@@ -11,8 +11,9 @@ import * as analytics from './codemie-fake/analytics.mjs';
 import * as catalog from './codemie-fake/catalog.mjs';
 import * as chats from './codemie-fake/chats.mjs';
 import { PEOPLE, assistants, features, skills } from './codemie-fake/data.mjs';
-import { download, upload } from './codemie-fake/files.mjs';
+import { diagram, download, upload } from './codemie-fake/files.mjs';
 import { Reply, refuse } from './codemie-fake/http.mjs';
+import { hang } from './codemie-fake/icons.mjs';
 import { WORDS } from './codemie-fake/streams.mjs';
 
 const ROLES = { 'u-mira': 'a member, with 300 chats', 'u-noor': 'a project admin, with a few chats', 'u-vera': 'an administrator, without any chat' };
@@ -76,7 +77,7 @@ const OPEN = [
 ].map(route);
 const ROUTES = [
   ...catalog.routes, ...chats.routes, ...analytics.routes,
-  ['POST', '/v1/files/bulk', upload], ['GET', '/v1/files/*', download],
+  ['POST', '/v1/files/bulk', upload], ['POST', '/v1/files/diagram/mermaid', diagram], ['GET', '/v1/files/*', download],
 ].map(route);
 
 const read = async (req) => {
@@ -130,15 +131,16 @@ export async function startFake({ port = 0, seed = 'full', pace = 10 } = {}) {
     assistants: byId(assistants()), skills: byId(skills()), chats: new Map(), folders: new Map(), files: new Map(), shares: new Map(),
     preferences: new Map([['u-mira', { user_id: 'u-mira', pinned_assistants: [], favorites: { assistants: ['tide-desk', 'lighthouse-keeper'], workflows: [], skills: ['s-tide-report'] } }]]),
     features: features(), figures: analytics.figures(), reports: analytics.usual(), sessions: [], running: new Map(), said: [],
-    pace, held: null, breaksAfter: Infinity, older: false, over: 'json',
+    pace, held: null, breaksAfter: Infinity, older: false, draws: true, over: 'json',
   };
+  hang(state);
   if (seed !== 'empty') chats.fill(state);
   if (typeof seed === 'function') seed(state);
 
   const log = [];
   const server = createServer(async (req, res) => {
     const [path, asked = ''] = req.url.split(/\?(.*)/s);
-    const entry = { method: req.method, path: path.replace(/^\/v1\/files\/(?!bulk$).*/, '/v1/files/…'), asked, status: null };
+    const entry = { method: req.method, path: path.replace(/^\/v1\/files\/(?!bulk$|diagram\/).*/, '/v1/files/…'), asked, status: null };
     log.push(entry);
     const open = (status, headers) => {
       entry.status = status;
@@ -173,6 +175,8 @@ export async function startFake({ port = 0, seed = 'full', pace = 10 } = {}) {
     },
     /** A server that doesn't know yet what a chat says about its tools. */
     older: (is = true) => { state.older = is; },
+    /** Whether it can draw diagrams. */
+    draws: (is) => { state.draws = is; },
     pace: (ms) => { state.pace = ms; },
     /** Answers stand still, until `goOn`. */
     hold() {

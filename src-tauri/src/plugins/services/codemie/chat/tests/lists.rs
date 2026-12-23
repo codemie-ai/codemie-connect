@@ -38,7 +38,7 @@ async fn a_list_has_many_chats_and_no_workflows() {
     );
     assert!(!got.to_string().contains(MARK));
     let first = json!({"id": "c-0", "name": "Release notes", "folder": "Plans", "pinned": true,
-        "updated": "2026-12-20T09:04:00Z", "assistant": {"id": "a-1", "name": "Release Writer"}});
+        "updated": "2026-12-20T09:04:00Z", "assistant": {"id": "a-1", "name": "Release Writer", "icon": false}});
     assert_eq!(got["items"][0], first);
     let bare = json!({"id": "c-2", "name": null, "folder": null, "pinned": false, "updated": null, "assistant": null});
     assert_eq!(got["items"][1], bare);
@@ -80,7 +80,7 @@ async fn a_list_never_shows_another_assistants_name() {
     let shown: Vec<_> = items(&got["items"])
         .map(|c| c["assistant"].clone())
         .collect();
-    let is = |id: &str, name: Value| json!({"id": id, "name": name});
+    let is = |id: &str, name: Value| json!({"id": id, "name": name, "icon": false});
     let want = [
         is("a-1", json!("Release Writer")),
         is("a-3", json!(null)),
@@ -180,10 +180,10 @@ async fn a_chat_is_read_with_its_last_turns() {
     );
     // What applies to each, the one that answers now first; of one that can't be read nobody knows.
     let all = json!([
-        {"id": "a-2", "name": null, "hidesSteps": null, "starters": [], "policy": "ask", "policyLocked": true},
-        {"id": "a-1", "name": "Release Writer", "hidesSteps": false, "starters": ["Draft the notes"],
+        {"id": "a-2", "name": null, "icon": false, "hidesSteps": null, "starters": [], "policy": "ask", "policyLocked": true},
+        {"id": "a-1", "name": "Release Writer", "icon": false, "hidesSteps": false, "starters": ["Draft the notes"],
          "policy": "smart", "policyLocked": false},
-        {"id": "a-9", "name": null, "hidesSteps": null, "starters": [], "policy": null, "policyLocked": false},
+        {"id": "a-9", "name": null, "icon": false, "hidesSteps": null, "starters": [], "policy": null, "policyLocked": false},
     ]);
     assert_eq!(got["assistants"], all);
     // Earlier ones come from memory.

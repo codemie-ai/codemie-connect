@@ -20,6 +20,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { aiStatus, aiUsage, buildSnapshot, dataLocation } from '../fixtures/workspace-fixture.mjs';
 import { startFake } from './codemie-fake-server.mjs';
+import { SITES, startSites } from './codemie-fake/icons.mjs';
 import { TALK, WEB_TALK } from './codemie-fake/texts.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -182,6 +183,7 @@ const times = [];
 let memory = null;
 let fake;
 let native;
+let sites;
 let ui;
 let browser;
 let page;
@@ -320,6 +322,9 @@ try {
   started.push(fake);
   native = await startHarness();
   started.push(native);
+  sites = await startSites();
+  started.push(sites);
+  await native.ask('/sites', { port: sites.port, names: SITES });
   ui = await startUi(native);
   started.push(ui);
   browser = await chromium.launch();
@@ -353,6 +358,31 @@ try {
     assert(fake.log.slice(asked).some(r => JSON.stringify(r).includes('/v1/conversations')), 'the list of chats was kept from before');
     time('first page: from a click to the list of chats', ms, 300);
     await page.screenshot({ path: join(OUT, 'chat-light.png') });
+  });
+
+  await scene('assistants have icons, and a diagram is drawn', async () => {
+    const codemie = (op, args) => native.ask('/plugins_request', { op: 'frame_codemie', data: { id: 'codemie', op, args, onScreen: true } });
+    const { value: { value: { items } } } = await codemie('assistants.list', { scope: 'project' });
+    const icons = {};
+    for (const { id, icon } of items) {
+      const { value: { value } } = await codemie('assistants.icon', { assistant: id });
+      icons[id] = [icon, value && value.data.slice(0, value.data.indexOf(';'))];
+      // The plugin's page may show it, and nothing else of it.
+      if (value) assert(await inFrame(async src => { const i = new Image(); i.src = src; await i.decode(); return i.naturalWidth === 96; }, value.data), `${id} can’t be drawn`);
+    }
+    const [png, svg] = [[true, 'data:image/png'], [true, 'data:image/svg+xml']];
+    // One is gone from the server, and one lies in somebody's own network.
+    const want = { 'tide-desk': png, 'harbor-office': svg, 'berth-clerk': png, 'notice-board': [true, null], 'pilot-line': [false, null], 'quiet-clerk': [false, null] };
+    same(Object.fromEntries(Object.keys(want).map(id => [id, icons[id]])), want, 'the icons');
+    const told = sites.log.flatMap(r => Object.keys(r.headers)).filter(name => !['accept', 'host', 'user-agent'].includes(name));
+    same([sites.log.length, told], [3, []], 'what the other sites hear');
+    same([...new Set(sites.log.map(r => r.headers['user-agent']))], ['CodeMie-Connect'], 'who asks them');
+
+    const draw = async code => { const { value, error } = await codemie('files.diagram', { code }); return error?.code ?? value.value.data.slice(0, 14); };
+    fake.control.draws(false);
+    const off = await draw('graph TD; A-->B');
+    fake.control.draws(true);
+    same([await draw('graph TD; A-->B'), await draw('Good morning'), off], ['data:image/png', 'bad', 'server'], 'diagrams');
   });
 
   await scene('a message with a file', async () => {
@@ -698,7 +728,7 @@ try {
     for (const [where, text] of Object.entries(all)) {
       const found = [...secrets].filter(s => text.includes(s) || text.includes(encodeURIComponent(s))).length;
       same(found, 0, `secrets in ${where}`);
-      const said = [`${fake.url}/v1/`, '_oauth2_proxy', 'token=', native.token].filter(s => text.includes(s));
+      const said = [`${fake.url}/v1/`, '_oauth2_proxy', 'token=', native.token, 'harbor.example', 'codemie-api', 'printer.local'].filter(s => text.includes(s));
       same(said, [], `addresses in ${where}`);
     }
     // An answer names its files (`sandbox:/v1/files/…`), and the page needs that. The log doesn't.

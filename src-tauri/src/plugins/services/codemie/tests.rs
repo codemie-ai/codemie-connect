@@ -98,6 +98,7 @@ async fn changing_ops_need_the_page_on_screen() {
             "files.pick",
             "files.upload",
             "files.paste",
+            "files.diagram",
             "files.save",
             "skills.favorite",
             "skills.install",

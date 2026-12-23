@@ -23,6 +23,8 @@ const MOST_FILES: usize = 20;
 const MOST_BYTES: u64 = 100 * 1024 * 1024;
 /// The longest pasted file, and the longest picture that is shown.
 const MOST_SHOWN: usize = 8 * 1024 * 1024;
+/// The longest text of a diagram, as a page counts it.
+const LONGEST_CODE: usize = 20_000;
 /// The longest file that is saved: CodeMie may take more than Connect sends.
 const MOST_SAVED: u64 = if cfg!(test) { 1 } else { 1024 } * 1024 * 1024;
 /// How much of a file is held at once.
@@ -77,6 +79,12 @@ struct Pasted {
 #[serde(deny_unknown_fields)]
 struct OfFile {
     file: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Diagram {
+    code: String,
 }
 
 /// The calls of files.
@@ -139,6 +147,10 @@ pub(super) async fn run(
         "files.picture" => {
             let OfFile { file } = arguments(op, args)?;
             picture(c, &file).await
+        }
+        "files.diagram" => {
+            let Diagram { code } = arguments(op, args)?;
+            diagram(c, &code).await
         }
         "files.save" => {
             let OfFile { file } = arguments(op, args)?;
@@ -556,28 +568,68 @@ fn taken(parts: &[Part], v: &Value) -> Option<Value> {
 /// `files.picture`.
 async fn picture(c: &Codemie, file: &str) -> Result<Value, Fail> {
     let token = api::file_token(file)?;
+    let bytes = whole(c, Call::new(Method::GET, &["v1", FILES, token])).await?;
+    let kind = drawn(&bytes)
+        .ok_or_else(|| Fail::new("bad", "This isn't a picture that Connect can show"))?;
+    shown(kind, bytes).await
+}
+
+/// `files.diagram`: the server draws it. The code goes nowhere else, and to no other account.
+async fn diagram(c: &Codemie, code: &str) -> Result<Value, Fail> {
+    if code.trim().is_empty() {
+        return Err(Fail::new("bad", "There is no diagram to draw"));
+    }
+    if code.encode_utf16().count() > LONGEST_CODE {
+        return Err(Fail::new("limit", "This diagram is too long to draw"));
+    }
+    let call = Call {
+        query: vec![
+            ("content_type", "png".into()),
+            ("response_type", "raw".into()),
+        ],
+        body: Some(json!({ "code": code })),
+        ..Call::new(Method::POST, &["v1", FILES, "diagram", "mermaid"])
+    };
+    let bytes = whole(c, call).await.map_err(|f| match f.code {
+        "bad" => Fail::new("bad", "CodeMie can't read this diagram"),
+        "not_found" | "server" => no_diagram(),
+        _ => f,
+    })?;
+    match drawn(&bytes) {
+        Some(kind @ "image/png") => shown(kind, bytes).await,
+        _ => Err(no_diagram()),
+    }
+}
+
+fn no_diagram() -> Fail {
+    Fail::new("server", "Your CodeMie server didn't draw this diagram")
+}
+
+/// All that the server answers to `call`, when it isn't more than Connect shows.
+async fn whole(c: &Codemie, call: Call<'_>) -> Result<Vec<u8>, Fail> {
+    let under = c.session()?.generation;
     let work = async {
         let _place = c.places.acquire().await;
-        let under = c.session()?.generation;
         let call = Call {
             under: Some(under),
             timeout: BEGIN,
-            ..Call::new(Method::GET, &["v1", FILES, token])
+            ..call
         };
         let bytes = api::read(c.open(call).await?, MOST_SHOWN).await?;
         c.still_under(under)?;
         Ok(bytes)
     };
     let bytes = tokio::time::timeout(BEGIN, work).await;
-    let bytes = bytes.unwrap_or_else(|_| Err(Fail::of("slow")))?;
-    let kind = drawn(&bytes)
-        .ok_or_else(|| Fail::new("bad", "This isn't a picture that Connect can show"))?;
+    bytes.unwrap_or_else(|_| Err(Fail::of("slow")))
+}
+
+async fn shown(kind: &str, bytes: Vec<u8>) -> Result<Value, Fail> {
     let data = api::aside(move || STANDARD.encode(bytes)).await?;
     Ok(json!({ "data": format!("data:{kind};base64,{data}") }))
 }
 
 /// The type of a picture that can hold nothing but a picture, by its first bytes.
-fn drawn(bytes: &[u8]) -> Option<&'static str> {
+pub(super) fn drawn(bytes: &[u8]) -> Option<&'static str> {
     let begins = |with: &[u8]| bytes.starts_with(with);
     Some(match bytes {
         _ if begins(b"\x89PNG\r\n\x1a\n") => "image/png",
