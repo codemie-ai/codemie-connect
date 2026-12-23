@@ -727,10 +727,21 @@ async fn rate(c: &Codemie, ask: Rate) -> Result<Value, Fail> {
     Ok(Value::Null)
 }
 
+/// Fails for a chat that can't be changed any more, only deleted.
+fn unfinished(chat: &Chat) -> Result<(), Fail> {
+    match chat.finished {
+        true => Err(Fail::new("bad", "This chat is finished. Start a new one")),
+        false => Ok(()),
+    }
+}
+
 /// Asks before a chat, or all its turns, is deleted. What the dialog says is the server's.
 async fn doom(c: &Codemie, who: &Caller, chat: String, clear: bool) -> Result<Reply, Fail> {
     let under = c.session()?.generation;
     let found = quiet(c, api::id(&chat)?, under).await?;
+    if clear {
+        unfinished(&found)?;
+    }
     let facts = json!({"plugin": who.p.name, "name": found.name, "turns": found.turns.len()});
     let kind = if clear { "chat_clear" } else { "chat_delete" };
     let one = One { chat, under };

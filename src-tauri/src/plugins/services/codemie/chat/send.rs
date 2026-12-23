@@ -188,9 +188,7 @@ pub(super) async fn go(
     let (chat, crew) = (chat?, crew?);
     if let Some(chat) = &chat {
         streams::agree(c, chat, under, began).await;
-        if chat.finished {
-            return Err(Fail::new("bad", "This chat is finished. Start a new one"));
-        }
+        super::unfinished(chat)?;
         let waits = tools::paused(chat).is_some();
         if chat.is_running() || (waits && !c.held().chats.tools.is_stopped(chat)) {
             return Err(Fail::new(

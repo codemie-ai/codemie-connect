@@ -473,6 +473,23 @@ async fn deleting_and_clearing_need_a_yes_that_names_the_chat() {
 }
 
 #[tokio::test]
+async fn a_finished_chat_is_deleted_but_not_cleared() {
+    let w = World::new().await;
+    w.set(|k| k.chats.get_mut("c-1").unwrap()["finished_at"] = json!("2026-12-20T10:00:00"));
+    let e = w.ask("chat.clear", json!({"chat": "c-1"})).await;
+    let e = e.unwrap_err();
+    assert_eq!(e.code, "bad");
+    assert!(e.message.contains("finished"), "{}", e.message);
+    // The same words as for a message.
+    let message = json!({"chat": "c-1", "assistant": "a-1", "text": "x"});
+    assert_eq!(w.ask("chat.send", message).await.unwrap_err(), e);
+    asked(
+        w.ask("chat.remove", json!({"chat": "c-1"})).await,
+        "chat_delete",
+    );
+}
+
+#[tokio::test]
 async fn a_chat_is_shared_with_a_yes() {
     let w = World::new().await;
     let (token, facts) = asked(
