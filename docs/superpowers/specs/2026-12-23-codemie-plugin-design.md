@@ -172,7 +172,7 @@ Where it goes:
 |---|---|---|
 | Claude Code | `~/.claude/skills/<name>/` | `<project>/.claude/skills/<name>/` |
 | GitHub Copilot | `~/.copilot/skills/<name>/` | `<project>/.github/skills/<name>/` |
-| Both | a copy in each | one copy in `<project>/.claude/skills/<name>/`, which Copilot reads too |
+| Both | a copy in each | a copy in each: some Copilot apps read `.claude/skills` of a project too, but not all (in VS Code only `.github/skills`) |
 
 - Rust fetches the skill and all its files before the dialog opens and holds that copy under the token. The dialog shows files from it and the install writes it, so what was read is what is written. Limits, counted on the bytes that arrive: 100 files, 10 MB each, 20 MB together, `SKILL.md` 256 KB.
 - A file path must be relative, with no `..`, empty, hidden or control-character parts, no `\` or `:`, no part ending in a dot or a space, no name Windows reserves (the skill's own name too), and never `SKILL.md`. Files are made with “create new”, so two names the disk holds for one (`A.md` and `a.md`, `ſkill.md`) cancel the install, as does one bad path. `SKILL.md` is read back and checked before the rename.
