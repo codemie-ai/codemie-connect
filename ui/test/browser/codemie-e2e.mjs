@@ -190,7 +190,8 @@ let page;
 async function scene(name, run, { always = false } = {}) {
   if (ONLY && !always && !name.includes(ONLY)) return;
   try {
-    for (let i = 0; i < 3 && await page.locator('.ws-modal[open]').count(); i++) await page.keyboard.press('Escape');
+    // Not with Escape: after a scene that failed the plugin's page may have the keyboard.
+    for (let i = 0; i < 3 && await page.locator('.ws-modal[open]').count(); i++) await dialog('[data-modal-close]').first().click();
     await run();
     results.push(true);
     console.log(`✔ ${name}`);
@@ -220,12 +221,14 @@ const drawn = (press, count) => inFrame(([press, count]) => new Promise(done => 
 }), [press, count]);
 /** In Connect's own dialog. */
 const dialog = selector => page.locator(`.ws-modal[open] ${selector}`);
-/** Its button: takes no click for a moment after the dialog came or changed. */
+/** Drawn and at rest: before that its button takes no click, and one for anything else in it may
+ *  still go to the page under it. */
+const atRest = () => page.locator('.ws-modal[open]:not([data-still])').waitFor();
 async function yes(button = '.ws-modal-footer button[type=submit]') {
-  await page.locator('.ws-modal[open]:not([data-still])').waitFor();
+  await atRest();
   await dialog(button).click();
 }
-const isTitled = title => page.locator('.ws-modal[open]', { hasText: title }).waitFor();
+const isTitled = async title => { await page.locator('.ws-modal[open]', { hasText: title }).waitFor(); await atRest(); };
 const closed = () => until(async () => !await page.locator('.ws-modal[open]').count(), 'the dialog closes');
 
 /** Opens Connect's window in a browser of its own, on one of its pages. */
@@ -399,7 +402,7 @@ try {
     await cm('.ask [data-act=review]').click();
     await page.locator('.ws-cm-call').nth(1).waitFor();
     same(await page.locator('.ws-cm-call').count(), 2, 'calls in the dialog');
-    await page.locator('.ws-modal[open]:not([data-still])').waitFor();
+    await atRest();
     const first = await page.locator('.ws-cm-call').first().innerText();
     assert(/notice/i.test(first), `the first call isn’t named: ${first}`);
     await page.locator('[data-call="0"]').check({ force: true });
