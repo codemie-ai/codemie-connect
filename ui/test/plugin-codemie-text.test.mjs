@@ -2,7 +2,7 @@
 // paths, the text of files and arguments, and two copies of a file against each other.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { installDocument, sameElement } from './mini-dom.mjs';
+import { Element, installDocument, sameElement } from './mini-dom.mjs';
 import { shown, named, pathed, written, showText, compare, otherEnds, differences, sizeOf } from '../plugins/codemie-text.js';
 
 const document = installDocument();
@@ -206,6 +206,49 @@ test('a_file_that_changed_between_two_pages_is_not_shown_as_one', async () => {
   assert.equal(r.box.querySelectorAll('button').length, 0);
   assert.equal(ended, 0);
   assert.equal(r.box.contains(document.activeElement), true, 'the keyboard stays there');
+});
+
+test('a_text_comes_into_sight_only_for_somebody_who_still_waits_there', t => {
+  const looks = t.mock.method(Element.prototype, 'scrollIntoView');
+  /** The dialog's body is at 100 to 600 of the window, the box at `top` to `bottom`; the text makes
+   *  it `grows` higher. Gives how far the body scrolled, and whether the text was brought up. */
+  const comes = ({ top, bottom, grows = 300, at, over }) => {
+    const body = document.createElement('div');
+    body.className = 'ws-modal-body';
+    body.innerHTML = '<label class="ws-check"><input id="above"></label><div><button>Show all of it</button></div><label class="ws-check"><input id="below"></label>';
+    document.body.append(body);
+    const [above, box, below] = body.children;
+    const [asked] = box.children;
+    const grown = () => (box.querySelector('.ws-cm-text') ? grows : 0);
+    const stands = (el, from, to) => { el.getBoundingClientRect = () => ({ top: from() - body.scrollTop, bottom: to() - body.scrollTop }); };
+    body.getBoundingClientRect = () => ({ top: 100, bottom: 600 });
+    stands(box, () => top, () => bottom + grown());
+    stands(asked, () => bottom - 20, () => bottom);
+    for (const el of [above, above.children[0]]) stands(el, () => top - 30, () => top - 10);
+    for (const el of [below, below.children[0]]) stands(el, () => bottom + 10 + grown(), () => bottom + 30 + grown());
+    asked.focus();
+    asked.disabled = true;
+    if (at) body.querySelector(at).focus();
+    if (over) body.querySelector(over).closest('label').hover = true;
+    const before = document.activeElement;
+    looks.mock.resetCalls();
+    showText(box, { text: 'all of it' }, { label: 'notes.md', asked, end() {} });
+    const text = box.querySelector('.ws-cm-text');
+    const looked = looks.mock.callCount() === 1;
+    sameElement(document.activeElement, looked ? text : before);
+    body.remove();
+    return [body.scrollTop, looked, text.style.minHeight ?? ''];
+  };
+  const inSight = { top: 200, bottom: 400 };
+  assert.deepEqual(comes(inSight), [300, true, ''], 'what is below the box stays, and the text comes up');
+  assert.deepEqual(comes({ top: -300, bottom: 50 }), [300, false, ''], 'the reader went on: what they see stays');
+  assert.deepEqual(comes({ top: 550, bottom: 700 }), [0, false, ''], 'the reader went back up');
+  assert.deepEqual(comes({ ...inSight, at: '#below' }), [300, false, ''], 'the keyboard is on another box');
+  assert.deepEqual(comes({ ...inSight, at: '#above' }), [0, false, '']);
+  assert.deepEqual(comes({ ...inSight, over: '#below' }), [300, false, ''], 'the pointer is');
+  assert.deepEqual(comes({ ...inSight, over: '#above' }), [0, false, '']);
+  // A text that is lower than what stood there: nothing below may come up.
+  assert.deepEqual(comes({ ...inSight, at: '#above', grows: -100 }), [0, false, '100px']);
 });
 
 test('a_text_and_its_button_have_a_name_of_their_own', () => {

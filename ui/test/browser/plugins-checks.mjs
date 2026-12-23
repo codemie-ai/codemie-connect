@@ -544,21 +544,26 @@ async function codemieChecks({ open, check, assert, shot, theme }) {
     for (let i = 0; i < 4; i++) await page.mouse.click(...more);
     assert((await page.locator(`${dialog} .ws-cm-more`).innerText()) === 'This is all of it.' && !(await box.isDisabled()), 'the text isn’t at its end');
     await nothingTicked('a click where “Show more” was');
-    // The box is on now, and where it was; a click right after the text came is still none.
+    // The box is on now, and where it was; a click right after the text came is still none, and
+    // what takes none looks off as long.
     assert(JSON.stringify(await spot('[data-call="0"]')) === JSON.stringify(allow), 'the box moved');
-    await page.evaluate(() => document.querySelector('.ws-modal[open]').arm());
+    const looks = early => page.evaluate(early => {
+      const open = document.querySelector('.ws-modal[open]');
+      if (early) open.arm();
+      return Number(getComputedStyle(open.querySelector('[data-call="0"]').closest('label')).opacity);
+    }, early);
+    const refuseAll = await page.locator(`${dialog} [data-refuse]`).boundingBox();
+    assert(await looks(true) < 0.6, 'the box doesn’t look off');
     await page.mouse.click(...allow);
+    await page.mouse.click(refuseAll.x + 10, refuseAll.y + 10);
     await nothingTicked('a click right after the text came');
-    assert((await page.locator(`${dialog} .ws-cm-early`).innerText()).startsWith('Not taken'), 'nobody says why');
-    const [told, high] = await inSight('.ws-cm-early');
-    assert(high > 10 && told >= high - 1, `${told} of ${high} px of the reason are in sight`);
-    await shot(page, `plugins-${theme}-1000-tools-early`);
+    assert(await page.locator(dialog).count() === 1, '“Refuse all” took a click right after the text came');
     // Beside its words the box takes none at any time, and on them it does.
     await page.waitForTimeout(450);
-    const at = await spot('[data-call="0"]');
-    await page.mouse.click(more[0], at[1]);
+    assert(await looks(false) === 1, 'the box still looks off');
+    await page.mouse.click(more[0], allow[1]);
     await nothingTicked('a click beside the words');
-    await page.mouse.click(...await spot('[data-call="0"]'));
+    await page.mouse.click(...allow);
     assert(await box.isChecked(), 'a click of its own ticks it');
     await refuse();
 
@@ -576,6 +581,45 @@ async function codemieChecks({ open, check, assert, shot, theme }) {
       await page.mouse.click(...at);
       await nothingTicked(`${width}x${height}: a second click on “Show all of it”`);
       await refuse();
+    }
+  });
+
+  await check(`${theme}: plugins: quick clicks in the install dialog all count, and the folders are seen before the yes`, async () => {
+    assert(page, 'no page from the check before');
+    const FOLDERS = ['~/.claude/skills/harbor-review', '~/.copilot/skills/harbor-review'];
+    for (const [width, height] of [[1000, 700], [480, 600]]) {
+      await ask('skill_install', FACTS.skill_install, { folders: FOLDERS, takes: null });
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(450);
+      // The choices at the lower edge, so that the folders come up below it.
+      await page.evaluate(() => {
+        document.querySelector('.ws-modal[open] [value=project]').closest('label').scrollIntoView({ block: 'end' });
+        document.querySelector('.ws-modal[open] .ws-modal-body').scrollTop += 10;
+      });
+      const [user, project, claude, copilot] = [await spot('[value=user]'), await spot('[value=project]'), await spot('[data-agent=claude]'), await spot('[data-agent=copilot]')];
+      await page.mouse.click(...user);
+      await page.mouse.click(...claude);
+      await page.waitForTimeout(300);
+      await page.mouse.click(...copilot);
+      await page.mouse.click(...project);
+      const chosen = () => page.locator(`${dialog} .ws-check input`).evaluateAll(all => all.filter(el => el.checked).map(el => el.dataset.agent || el.value).join(' '));
+      assert(await chosen() === 'claude copilot project', `${width}x${height}: chosen are ${await chosen()}`);
+      await page.waitForTimeout(150);
+      await page.mouse.click(...user);
+      assert(await chosen() === 'claude copilot user', `${width}x${height}: chosen are ${await chosen()}`);
+      await page.waitForFunction(() => !document.querySelector('.ws-modal[open] [type=submit]').disabled);
+      await page.waitForTimeout(450);
+      assert((await inSight('[data-part=folders]'))[0] <= 0, 'the page moved to the folders by itself');
+      // The first press only shows them.
+      await page.click(submit);
+      const [seen, high] = await inSight('[data-part=folders]');
+      assert(high > 40 && seen >= high - 1, `${width}x${height}: ${seen} of ${high} px of the folders are in sight`);
+      if (width === 480) await shot(page, `plugins-${theme}-480-skill-folders`);
+      await page.waitForTimeout(450);
+      await page.click(submit);
+      await page.waitForSelector(dialog, { state: 'detached' });
+      const { choice } = (await page.evaluate(() => window.__codemieSent)).at(-1)[1];
+      assert(JSON.stringify(choice) === JSON.stringify({ name: 'harbor-review', agent: 'both', scope: 'user', folders: FOLDERS }), JSON.stringify(choice));
     }
   });
 
@@ -601,6 +645,20 @@ async function codemieChecks({ open, check, assert, shot, theme }) {
       if (more === 4) await shot(page, `plugins-${theme}-480-tools-opened`);
       await refuse();
     }
+
+    // A text that comes late: somebody who went on to another call stays there, and ticks that one.
+    await askTools(lines(120), lines(30), 4);
+    await page.waitForTimeout(450);
+    await page.evaluate(() => { window.__codemieWait = 1200; });
+    await page.mouse.click(...await spot('[data-open="0"]'));
+    const fifth = await spot('[data-call="4"]');
+    await page.waitForFunction(() => document.querySelector('.ws-modal[open] [data-call="0"]')?.disabled === false);
+    await page.waitForTimeout(450);
+    await page.mouse.click(...fifth);
+    const ticked = await page.locator(`${dialog} .ws-check input`).evaluateAll(all => all.filter(el => el.checked).map(el => el.dataset.call).join());
+    assert(ticked === '4', `a click on call 5 ticked “${ticked}”`);
+    await page.evaluate(() => { window.__codemieWait = 0; });
+    await refuse();
 
     // At the end of a part “Show more” adds the next one below, and the lines somebody reads stay.
     const long = lines(1400);

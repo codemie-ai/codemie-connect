@@ -6,7 +6,7 @@
 import { button, checkbox, COMMIT_GUARD_MS } from '../workspace/ui.js';
 import { isWhole } from './codemie-facts.js';
 import { SKILL_DIALOGS } from './codemie-skill-dialogs.js';
-import { shown, named, count, showText, written, line, warning, head, unreadable, failure, stir, back } from './codemie-text.js';
+import { shown, named, count, showText, placeOf, written, line, warning, head, unreadable, failure, stir, back } from './codemie-text.js';
 
 /** What can bring tools, by Rust's word for it. The name is somebody else's. */
 const LINES = {
@@ -112,20 +112,26 @@ function tools({ plugin, chat, assistant, calls, whole, unasked }, peek) {
           if (typeof text !== 'string') throw unreadable();
           showText(box, { text }, {
             label: given(i),
-            // Only now all of it is there, and in sight.
+            asked: el,
+            // Only now all of it is there, and in sight of somebody who waited for it.
             end: () => {
               find(`[data-call="${i}"]`).disabled = false;
               find('[data-part="status"]').textContent = `You can allow call ${i + 1} now`;
             },
           });
-          box.querySelector('.ws-cm-text').focus({ preventScroll: true });
         } catch (e) {
-          el.disabled = false;
+          const place = placeOf(box, el);
           box.querySelector('[role=status]').innerHTML = failure(e);
+          place();
+          el.disabled = false;
           back(el);
           stir(box);
         }
       };
+      // The keyboard's clicks have no `detail`: they go to what has the focus, wherever it moves.
+      dialog.addEventListener('click', ev => {
+        if (ev.detail > 0 && early(dialog) && ev.target.closest('.ws-check')) ev.preventDefault();
+      }, true);
       dialog.addEventListener('change', ({ target }) => {
         const i = target.dataset.call;
         if (i !== undefined) ticked[target.checked ? 'add' : 'delete'](Number(i));
@@ -219,6 +225,21 @@ const DIALOGS = {
 
 const cantShow = () => Promise.reject(Object.assign(new Error('This version of Connect can’t show what CodeMie asks.'), { code: 'server' }));
 
+/** For a moment after a dialog opened, or something in it came or moved, a click may be meant for what
+ *  stood there before: what says yes takes none, and looks off as long (`data-still`). */
+const early = dialog => performance.now() - dialog.armedAt < COMMIT_GUARD_MS;
+function lookOffWhileEarly(dialog) {
+  const { arm } = dialog;
+  let timer;
+  dialog.arm = () => {
+    arm();
+    dialog.dataset.still = '';
+    clearTimeout(timer);
+    timer = setTimeout(() => { delete dialog.dataset.still; }, COMMIT_GUARD_MS);
+  };
+  dialog.arm();
+}
+
 /** `openModal` is the window's; `canAsk()` is false while it can't show a dialog, and the answer
  *  is then no. */
 export function createCodemieDialogs({ openModal, canAsk = () => true }) {
@@ -239,23 +260,10 @@ export function createCodemieDialogs({ openModal, canAsk = () => true }) {
         },
       });
       signal?.addEventListener('abort', close);
+      lookOffWhileEarly(dialog);
       if (start) {
-        const early = () => performance.now() - dialog.armedAt < COMMIT_GUARD_MS;
-        // As the main button, a box takes no click that was on its way when the dialog opened or
-        // something in it came or moved, and says so. The keyboard's have no `detail`: they go to
-        // what has the focus, wherever it moves.
-        dialog.addEventListener('click', ev => {
-          const label = ev.detail > 0 && ev.target.closest('.ws-check');
-          dialog.querySelector('.ws-cm-early')?.remove();
-          if (!label || label.querySelector('input').disabled || !early()) return;
-          ev.preventDefault();
-          label.insertAdjacentHTML('beforeend', '<span class="ws-cm-early" role="alert">Not taken: something here had just changed. Click again.</span>');
-          // It hangs below the box, which may be at the edge. It takes clicks as the box does: once
-          // it was scrolled into sight, the next click on the same spot lands on it.
-          dialog.querySelector('.ws-cm-early').scrollIntoView({ block: 'nearest' });
-        }, true);
         choose = start(dialog, choice => {
-          if (early()) return;
+          if (early(dialog)) return;
           resolve(choice);
           close();
         });

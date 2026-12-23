@@ -2,7 +2,7 @@
 // draw with `innerHTML` and listen for clicks, so a test can press what a person presses and read
 // what they read. It parses the markup, so text that was escaped stays text and text that wasn't
 // becomes an element a test can find; markup it can't read is an error, never text. No styles, and
-// no layout but what a test sets (`offsetHeight`); `node:test` has no DOM of its own.
+// no layout and no pointer but what a test sets (`offsetHeight`, `hover`); `node:test` has no DOM of its own.
 
 import assert from 'node:assert/strict';
 
@@ -30,7 +30,7 @@ function compound(selector) {
     else if ((m = /^\[([\w-]+)(?:=(?:"([^"]*)"|([^\]"]*)))?\]/.exec(rest))) { const [, name, quoted, bare] = m; const value = quoted ?? bare; checks.push(el => (value === undefined ? el.hasAttribute(name) : el.getAttribute(name) === value)); }
     else if ((m = /^\.([\w-]+)/.exec(rest))) { const [, name] = m; checks.push(el => el.className.split(/\s+/).includes(name)); }
     else if ((m = /^#([\w-]+)/.exec(rest))) { const [, id] = m; checks.push(el => el.getAttribute('id') === id); }
-    else if ((m = /^:(checked|disabled)/.exec(rest))) { const [, state] = m; checks.push(el => el[state] === true); }
+    else if ((m = /^:(checked|disabled|hover)/.exec(rest))) { const [, state] = m; checks.push(el => el[state] === true); }
     else if ((m = /^[\w-]+/.exec(rest))) { const [name] = m; checks.push(el => el.localName === name); }
     else throw new Error(`mini-dom can't read the selector ${selector}`);
     rest = rest.slice(m[0].length);
@@ -102,7 +102,7 @@ export class Element {
   closest(selector) { return selects(this, selector) ? this : this.parentNode instanceof Element ? this.parentNode.closest(selector) : null; }
   contains(el) { return el === this || this.all.includes(el); }
   scrollIntoView() {}
-  getBoundingClientRect() { return { top: 0, bottom: 0 }; }
+  getBoundingClientRect() { return { top: 0, bottom: 1 }; }
   focus() { if (!this.disabled) this.document.activeElement = this; }
 
   addEventListener(type, run, options) { this.heard.push({ type, run, once: options?.once }); }

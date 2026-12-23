@@ -182,26 +182,38 @@ test('a_cut_call_cant_be_ticked_before_all_of_it_was_drawn', async () => {
   assert.deepEqual(await d.choice, { allow: [0] });
 });
 
-test('a_click_too_many_ticks_nothing_and_says_so', async () => {
+test('a_click_too_many_ticks_nothing_and_what_says_yes_looks_off_meanwhile', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const cut = { calls: calls({ cut: true }) };
   const d = show('tools', facts('tools', cut), { peek: async () => ({ input: 'all of it' }) });
+  const looksOff = () => 'still' in d.dialog.dataset;
+  assert.equal(looksOff(), true, 'as it opens');
+  t.mock.timers.tick(400);
+  assert.equal(looksOff(), false);
   await d.press('Show all of it');
+  assert.equal(looksOff(), true);
   // The box was switched on this moment, and may have come under the pointer; so may another one.
-  for (const words of ['Allow call 1', 'Allow call 2']) {
-    const box = d.box(words);
+  const words = d.text();
+  for (const name of ['Allow call 1', 'Allow call 2']) {
+    const box = d.box(name);
     assert.equal(box.disabled, false);
     box.click();
-    assert.equal(box.checked, false, words);
-    assert.match(box.closest('label').textContent, /Not taken/, 'it can be seen');
-    assert.equal(d.all('.ws-cm-early')[0].fire('click', { detail: 1 }).defaultPrevented, true, 'a click on these words is one on the box');
-    assert.equal(d.all('[role=alert].ws-cm-early').length, 1, 'once');
+    assert.equal(box.checked, false, name);
   }
   assert.equal(d.main.disabled, true);
-  assert.equal(d.main.textContent, 'Allow 0 of 3');
+  assert.equal(d.text(), words, 'nothing comes up that could cover a box or be clicked itself');
+  await d.press('Refuse all');
+  assert.equal(d.dialog.open, true);
+  // Another text comes meanwhile: the moment begins again.
+  t.mock.timers.tick(300);
+  d.dialog.arm();
+  t.mock.timers.tick(300);
+  assert.equal(looksOff(), true);
+  t.mock.timers.tick(100);
+  assert.equal(looksOff(), false);
   // The keyboard goes to what has the focus, which no text can move.
   d.box('Allow call 3').click(0);
   assert.equal(d.box('Allow call 3').checked, true);
-  assert.equal(d.all('.ws-cm-early').length, 0, 'said until the next click');
   await d.tick('Allow call 1');
   await d.submit();
   assert.deepEqual(await d.choice, { allow: [0, 2] });
@@ -217,6 +229,23 @@ test('a_click_too_many_ticks_nothing_and_says_so', async () => {
   await early.tick('Allow call 1');
   assert.equal(early.box('Allow call 1').checked, false, 'a click meant for the page');
   early.close();
+  // Every dialog's main button takes nothing at first.
+  const policy = show('policy', facts('policy'), { early: true });
+  assert.equal('still' in policy.dialog.dataset, true);
+  policy.close();
+});
+
+test('a_call_that_comes_late_doesnt_take_the_keyboard_away', async () => {
+  let give;
+  const d = show('tools', facts('tools', { calls: calls({ cut: true }) }), { peek: () => new Promise(resolve => { give = resolve; }) });
+  await d.press('Show all of it');
+  d.box('Allow call 3').focus();
+  give({ input: 'all of it' });
+  await settle();
+  sameElement(document.activeElement, d.box('Allow call 3'));
+  assert.equal(d.box('Allow call 1').disabled, false);
+  assert.match(d.text(), /You can allow call 1 now/);
+  d.close();
 });
 
 test('each_button_says_which_call_it_opens', async () => {

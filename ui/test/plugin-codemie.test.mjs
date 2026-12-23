@@ -30,7 +30,7 @@ function rust(script) {
 function modals() {
   const all = [];
   const openModal = opts => {
-    const dialog = { opts, open: true, close() { if (this.open) { this.open = false; opts.onClose?.(); } } };
+    const dialog = { opts, open: true, dataset: {}, arm() {}, close() { if (this.open) { this.open = false; opts.onClose?.(); } } };
     all.push(dialog);
     return dialog;
   };

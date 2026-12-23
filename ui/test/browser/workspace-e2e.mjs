@@ -1641,7 +1641,8 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       return { items: clone(pl.storage[d.id] || {}) };
     },
     // `ctx.codemie`: any call finds two tools that wait for a yes, the second one cut short, or what
-    // a check put into `__codemieAsk` (`{kind, facts}`); a look at more of it gives `__codemieLook`.
+    // a check put into `__codemieAsk` (`{kind, facts}`); a look at more of it gives `__codemieLook`,
+    // after `__codemieWait` ms.
     // `__codemieSent` records what the window asked and sent back.
     frame_codemie_start: () => null,
     frame_codemie: () => ({ confirm: window.__codemieAsk ? { token: 't-1', ...window.__codemieAsk } : { token: 't-1', kind: 'tools', facts: {
@@ -1649,7 +1650,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       calls: [['delete_branch', '{\n  "name": "harbor <b>old</b>"\n}', false], ['send_mail', codemieMail.slice(0, 2000), true]]
         .map(([tool, input, cut], call) => ({ call, tool, label: false, assistant: 'Harbor guide', input, cut, tooLong: false, missing: false, script: false })),
     } } }),
-    frame_codemie_peek: d => { window.__codemieSent.push(['peek', clone(d)]); return { value: window.__codemieLook || { input: codemieMail } }; },
+    frame_codemie_peek: async d => { window.__codemieSent.push(['peek', clone(d)]); await sleep(window.__codemieWait || 0); return { value: window.__codemieLook || { input: codemieMail } }; },
     frame_codemie_answer: d => {
       window.__codemieSent.push(['answer', clone(d)]);
       return d.choice ? { value: { stream: 's-1' } } : fail('cancelled', 'Cancelled');
@@ -1713,7 +1714,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
           const op = pluginOps[args.op];
           if (!op) throw { code: 'invalid', message: `Mock does not implement plugin request ${args.op}` };
           await sleep(40);
-          return clone(op(args.data || {}));
+          return clone(await op(args.data || {}));
         }
         if (cmd === 'plugin_call') {
           pl.calls.push(clone(args));

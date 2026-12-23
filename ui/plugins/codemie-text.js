@@ -114,32 +114,47 @@ export const stir = el => el.closest('dialog')?.arm();
 /** Gives the focus back to a button that was off for a while, unless it went elsewhere. */
 export const back = el => { if (!document.activeElement || document.activeElement === document.body) el.focus({ preventScroll: true }); };
 
-/** The text above `row` has another height now. Keeps `row` where it stood in the window (`top`), so
- *  that a second click meets nothing from below, and then brings a text that is new into sight. */
-function hold(text, row, top) {
-  const body = row.closest('.ws-modal-body');
-  if (!body) return;
-  const off = () => row.getBoundingClientRect().top - top;
-  body.scrollTop += off();
-  // No way to scroll any more: the text stays as high as it needs to be.
-  if (off() < -1) text.style.minHeight = `${text.offsetHeight - off()}px`;
-  if (text.children.length === 1) text.scrollIntoView({ block: 'nearest' });
+/**
+ * For what comes into `box` because somebody pressed `asked`, maybe a while ago. Called before it is
+ * drawn; what it gives is called after. That keeps the page still under the pointer, whatever height
+ * `box` has now, and tells whether they still are where they pressed: only then may the page and the
+ * keyboard go to what came.
+ */
+export function placeOf(box, asked) {
+  const body = box.closest('.ws-modal-body');
+  if (!body) return () => true;
+  const rect = el => el.getBoundingClientRect();
+  const [was, view, focus, pointed] = [rect(box), rect(body), document.activeElement, body.querySelector('.ws-check:hover')];
+  const seen = el => rect(el).bottom > view.top && rect(el).top < view.bottom;
+  // A button that is off has no focus, and in WebKit a click gives it none.
+  const nowhere = !focus || focus.contains(asked);
+  const there = !pointed && nowhere && seen(asked);
+  const at = there ? asked : pointed ?? (!nowhere && seen(focus) ? focus : null);
+  const above = at ? rect(at).top < was.top : was.bottom > view.bottom;
+  return () => {
+    const off = () => rect(box).bottom - was.bottom;
+    if (!above) body.scrollTop += off();
+    // Lower than before, and no way to scroll: the text stays as high as it needs to be.
+    const text = box.querySelector('.ws-cm-text');
+    if (text && off() < -1) text.style.minHeight = `${text.offsetHeight - off()}px`;
+    return there;
+  };
 }
 
 /**
  * Draws a text into `box`, a part at a time, with “Show more” until its end. `page` is `{text}`, or
  * the first page of a file with `load(from)` for the others. `end` is called once, when all of it
- * was drawn and is in sight, and never when a part didn't come. `label` says what text it is. A
- * line with a button that is in `box` already keeps its place in the window.
+ * was drawn, and never when a part didn't come. `label` says what text it is, and `asked` is the
+ * button in `box` that asked for it, if one did: see `placeOf`.
  */
-export function showText(box, page, { label, load, end }) {
+export function showText(box, page, { label, load, end, asked }) {
   let { text: rest, next = null, size = 0 } = page;
-  const place = box.querySelector('.ws-cm-more')?.getBoundingClientRect().top;
+  const place = asked && placeOf(box, asked);
   const long = next !== null || rest.length > PART;
   box.innerHTML = `<div class="ws-cm-text${long ? ' ws-cm-long' : ''}" role="region" tabindex="0" aria-label="${escapeHtml(label)}"></div>
     <p class="ws-cm-more"><span role="status"></span>${button('Show more', { size: 'sm', attrs: { 'data-more': true, 'aria-label': `Show more: ${label}` } })}</p>`;
   const [text, foot, says, more] = ['.ws-cm-text', '.ws-cm-more', '.ws-cm-more span', '[data-more]'].map(s => box.querySelector(s));
-  const draw = top => {
+  const draw = place => {
     const [now, later] = part(rest);
     rest = later;
     text.insertAdjacentHTML('beforeend', `<div class="ws-cm-part">${written(now.replace(/\r?\n$/, ''))}</div>`);
@@ -151,13 +166,15 @@ export function showText(box, page, { label, load, end }) {
       more.remove();
       says.textContent = 'This is all of it.';
     } else foot.remove();
-    if (top !== undefined) hold(text, foot, top);
+    if (place?.() && text.children.length === 1) {
+      text.scrollIntoView({ block: 'nearest' });
+      text.focus({ preventScroll: true });
+    }
     stir(box);
     if (all) end?.();
   };
   more.onclick = async () => {
-    const top = () => foot.getBoundingClientRect().top;
-    if (rest) return draw(top());
+    if (rest) return draw(placeOf(box, more));
     more.disabled = true;
     try {
       const page = await load(next);
@@ -170,11 +187,14 @@ export function showText(box, page, { label, load, end }) {
         return;
       }
       ({ text: rest, next } = page);
+      const place = placeOf(box, more);
       more.disabled = false;
       back(more);
-      draw(top());
+      draw(place);
     } catch (e) {
+      const place = placeOf(box, more);
       says.innerHTML = failure(e);
+      place();
       more.disabled = false;
       back(more);
       stir(box);

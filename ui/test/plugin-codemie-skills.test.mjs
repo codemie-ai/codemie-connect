@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { show, settle, failed, document, read } from './codemie-dialog-harness.mjs';
-import { sameElement } from './mini-dom.mjs';
+import { Element, sameElement } from './mini-dom.mjs';
 import { FACTS } from './codemie-dialog-facts.mjs';
 
 const facts = (kind, more = {}) => ({ ...structuredClone(FACTS[kind]), ...more });
@@ -105,20 +105,43 @@ test('a_double_click_opens_a_file_and_leaves_it_open', async () => {
   d.close();
 });
 
-test('a_click_right_after_a_file_opened_or_closed_ticks_nothing', async () => {
+test('quick_clicks_in_the_install_form_all_count_and_only_the_button_waits', async t => {
+  const scrolls = t.mock.method(Element.prototype, 'scrollIntoView');
   const d = install();
-  const claude = d.box('Claude Code');
-  const early = () => { claude.click(); assert.equal(claude.checked, false); assert.match(claude.closest('label').textContent, /Not taken/); d.dialog.armedAt = -Infinity; };
+  const click = async words => { d.box(words).click(); await settle(); };
+  await click('All projects');
+  // Each answer about the folders comes in between.
+  await click('Claude Code');
+  await click('GitHub Copilot');
+  await click('One project');
+  assert.deepEqual(['Claude Code', 'GitHub Copilot', 'One project'].map(words => d.box(words).checked), [true, true, true]);
+  assert.equal(scrolls.mock.callCount(), 0, 'and the form stands still between them');
+  await click('All projects');
   await d.press('scripts/check.sh');
-  early();
+  await click('GitHub Copilot');
+  assert.equal(d.box('GitHub Copilot').checked, false, 'also right after a file opened');
+  // None of these is a yes. The button is, and takes nothing yet.
+  assert.equal(d.main.disabled, false);
+  d.main.click();
+  await settle();
+  assert.equal(d.dialog.open, true);
   await d.press('Close file');
-  early();
-  await d.press('scripts/check.sh');
-  d.dialog.armedAt = -Infinity;
-  d.all('[data-file]')[1].click();
-  early();
-  await d.tick('Claude Code');
-  assert.equal(claude.checked, true);
+  d.main.click();
+  await settle();
+  assert.equal(d.dialog.open, true, 'a click meant for what stood there before the file went');
+  await d.submit();
+  assert.deepEqual(await d.choice, { name: 'harbor-review', agent: 'claude', scope: 'user', folders: [HOME] });
+});
+
+test('a_file_that_comes_late_doesnt_take_the_keyboard_away', async () => {
+  const slow = later();
+  const d = install({}, ask => (ask.file ? slow.promise : fine(ask)));
+  await d.press('SKILL.md');
+  nameOf(d).focus();
+  slow.give(page('text of SKILL.md'));
+  await settle();
+  assert.match(d.text(), /text of SKILL\.md/);
+  sameElement(document.activeElement, nameOf(d));
   d.close();
 });
 
@@ -387,6 +410,41 @@ test('a_name_that_takes_the_place_of_something_is_a_warning', async () => {
   assert.equal(d.all('img').length, 0);
   assert.equal(d.main.disabled, false);
   d.close();
+});
+
+test('folders_below_the_edge_are_shown_before_a_yes_to_them', async t => {
+  const scrolls = t.mock.method(Element.prototype, 'scrollIntoView');
+  const d = install();
+  const folders = d.dialog.querySelector('[data-part="folders"]');
+  let top = 580;
+  d.dialog.querySelector('.ws-modal-body').getBoundingClientRect = () => ({ top: 100, bottom: 600 });
+  folders.getBoundingClientRect = () => ({ top, bottom: top + 50 });
+  for (const words of ['Claude Code', 'All projects']) await d.tick(words);
+  assert.equal(scrolls.mock.callCount(), 0, 'the form doesn’t move while somebody still chooses');
+  assert.equal(d.main.disabled, false);
+  await d.submit();
+  assert.equal(d.dialog.open, true);
+  sameElement(scrolls.mock.calls[0].this, folders);
+  assert.equal(why(d), 'Press Install again to write it there.');
+  // They are in sight now, but nobody can have read them yet.
+  d.main.click();
+  await settle();
+  assert.equal(d.dialog.open, true);
+  await d.submit();
+  assert.deepEqual((await d.choice).folders, [HOME]);
+  // Other folders have to be seen again.
+  const next = install();
+  next.dialog.querySelector('.ws-modal-body').getBoundingClientRect = () => ({ top: 100, bottom: 600 });
+  next.dialog.querySelector('[data-part="folders"]').getBoundingClientRect = () => ({ top, bottom: top + 50 });
+  for (const words of ['Claude Code', 'All projects']) await next.tick(words);
+  await next.submit();
+  await next.tick('GitHub Copilot');
+  await next.submit();
+  assert.equal(next.dialog.open, true);
+  top = 500;
+  await next.tick('GitHub Copilot');
+  await next.submit();
+  assert.deepEqual((await next.choice).folders, [HOME], 'in sight, so one press is enough');
 });
 
 test('a_click_on_its_way_when_the_folders_come_is_no_yes', async () => {

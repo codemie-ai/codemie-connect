@@ -3,7 +3,7 @@
 // named and can be opened before the yes; the folders are the ones Rust says a yes would write.
 // Everything else about these dialogs: codemie-dialogs.js. No DOM access at import.
 import { badge, button, checkbox, radio } from '../workspace/ui.js';
-import { shown, plain, named, pathed, count, sizeOf, showText, compare, otherEnds, differences, isPage, unreadable, failure, line, warning, head, back, PART } from './codemie-text.js';
+import { shown, plain, named, pathed, count, sizeOf, showText, placeOf, compare, otherEnds, differences, isPage, unreadable, failure, line, warning, head, back, PART } from './codemie-text.js';
 
 /** How long nobody types before a name is checked. */
 const PAUSE_MS = 300;
@@ -65,18 +65,21 @@ function openFiles(dialog, files, peek, draw) {
     panel.innerHTML = `<div class="ws-cm-bar"><h3>${pathed(path)}</h3>${button('Close file', { size: 'sm', attrs: { 'data-shut': true } })}</div><div><p role="status">Opening…</p></div>`;
     const [bar, box] = panel.children;
     bar.querySelector('[data-shut]').onclick = () => { shut(); row.focus(); };
+    const answer = await peek({ file: path }).catch(error => ({ error }));
+    // Another file was opened meanwhile, or this one closed.
+    if (mine !== opened) return;
+    const place = placeOf(panel, row);
     try {
-      const { value } = await peek({ file: path });
-      // Another file was opened meanwhile, or this one closed.
-      if (mine !== opened) return;
-      draw(box, value, async from => (await peek({ file: path, from })).value, `text of ${plain(path)}`);
+      if (answer.error) throw answer.error;
+      draw(box, answer.value, async from => (await peek({ file: path, from })).value, `text of ${plain(path)}`);
     } catch (e) {
-      if (mine !== opened) return;
       box.innerHTML = warning(failure(e));
     }
-    panel.scrollIntoView({ block: 'nearest' });
+    if (place()) {
+      panel.scrollIntoView({ block: 'nearest' });
+      (box.querySelector('.ws-cm-text') ?? bar.querySelector('button')).focus({ preventScroll: true });
+    }
     dialog.arm();
-    (box.querySelector('.ws-cm-text') ?? bar.querySelector('button')).focus({ preventScroll: true });
   });
 }
 
@@ -171,6 +174,8 @@ function install(f, peek) {
       const pick = dialog.querySelector('[data-folder]');
       /** What a yes would give: only what Rust's newest answer was about, folders and all. */
       let ready = null;
+      /** The one whose folders a first press brought into sight. */
+      let pointedAt = null;
       let asked = 0;
       let timer;
       let project = null;
@@ -204,9 +209,7 @@ function install(f, peek) {
             if (!Array.isArray(folders) || !folders.length || !folders.every(p => typeof p === 'string') || (takes !== null && typeof takes !== 'string')) throw unreadable();
             part('folders').innerHTML = `${listed('It is written to:', folders.map(pathed))}${takes ? warning(`This name takes the place of ${named(takes)}.`) : ''}`;
             part('folders').style.minHeight = '';
-            // They stand under the fields, so they may come up below the edge. A click that was on
-            // its way before they came is no yes to them.
-            part('folders').scrollIntoView({ block: 'nearest' });
+            // A click that was on its way before they came is no yes to them.
             dialog.arm();
             ready = { ...ask, folders };
             main.disabled = false;
@@ -242,6 +245,17 @@ function install(f, peek) {
         pick.focus();
         check();
       };
+      // The form doesn't move when the folders come below its edge: another choice may be on its way.
+      // So the first press shows them, and only the next one is a yes to them.
+      main.addEventListener('click', ev => {
+        const [folders, view] = [part('folders'), dialog.querySelector('.ws-modal-body')].map(el => el.getBoundingClientRect());
+        if (!ready || pointedAt === ready || (folders.top > view.top - 1 && folders.bottom < view.bottom + 1)) return;
+        ev.preventDefault();
+        pointedAt = ready;
+        say(part('off'), 'Press Install again to write it there.');
+        part('folders').scrollIntoView({ block: 'nearest' });
+        dialog.arm();
+      });
       name.oninput = () => check(PAUSE_MS);
       dialog.addEventListener('change', ({ target }) => { if (target !== name) check(); });
       openFiles(dialog, files, peek, showPage);
