@@ -94,7 +94,16 @@ async fn changing_ops_need_the_page_on_screen() {
             "chat.clear",
             "chat.remove",
             "chat.share",
-            "skills.favorite"
+            "chat.export",
+            "files.pick",
+            "files.upload",
+            "files.paste",
+            "files.save",
+            "skills.favorite",
+            "skills.install",
+            "skills.update",
+            "skills.remove",
+            "skills.reveal"
         ]
     );
     for op in OPS {

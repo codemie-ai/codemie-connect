@@ -1045,6 +1045,29 @@ impl FolderPicker for NativePicker {
         Box::pin(async { None })
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    fn save_as(&self, title: String, name: String) -> BoxFuture<'static, Option<PathBuf>> {
+        use tauri::Manager;
+        let app = self.0.clone();
+        Box::pin(async move {
+            let window = app.get_webview_window("main")?;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app.run_on_main_thread(move || {
+                let saving = rfd::AsyncFileDialog::new()
+                    .set_parent(&window)
+                    .set_title(&title)
+                    .set_file_name(&name)
+                    .set_can_create_directories(true)
+                    .save_file();
+                tauri::async_runtime::spawn(async move {
+                    let _ = tx.send(saving.await);
+                });
+            })
+            .ok()?;
+            rx.await.ok().flatten().map(|f| f.path().to_path_buf())
+        })
+    }
+
     /// Connect's own box in the main window (`plugins:ask-address`), answered by
     /// `plugins_request address_answer`.
     fn ask_address(&self, name: String) -> BoxFuture<'static, Option<String>> {

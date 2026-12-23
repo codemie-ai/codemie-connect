@@ -266,6 +266,12 @@ pub trait FolderPicker: Send + Sync {
     ) -> BoxFuture<'static, Vec<PathBuf>> {
         Box::pin(async { Vec::new() })
     }
+
+    /// Where the user saves a file that Connect offers as `name`, `None` when they cancel. The
+    /// system's dialog asked them already whether it may replace a file that is there.
+    fn save_as(&self, _title: String, _name: String) -> BoxFuture<'static, Option<PathBuf>> {
+        Box::pin(async { None })
+    }
 }
 
 /// What the services reach outside Connect: the native ones in the app, stand-ins in tests.

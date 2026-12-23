@@ -7,7 +7,7 @@
 //! a time, whichever plugin asked, and its place stays taken while an answer is carried out
 //! (`Place`), so that the next step of a dialog can't lose it to another call.
 use super::session::{Account, Attempt};
-use super::{chat, Codemie, Fail, Reply};
+use super::{chat, install, Codemie, Fail, Reply};
 use crate::plugins::services::lock;
 use rand::RngCore;
 use serde_json::Value;
@@ -32,6 +32,8 @@ pub(super) enum Then {
     SignOut,
     /// Something in a chat.
     Chat(chat::Then),
+    /// A skill on this computer.
+    Skill(install::Then),
 }
 
 impl Then {
@@ -94,13 +96,13 @@ impl Codemie {
         then: Then,
     ) -> Result<Reply, Fail> {
         let mut open = lock(&self.asked);
-        if open.as_ref().is_some_and(|a| a.until > Instant::now()) {
-            return Err(Fail::new(
-                "busy",
-                "Connect is already asking you something about CodeMie. Answer that first",
-            ));
-        }
+        free(open.as_ref())?;
         Ok(opened(&mut open, plugin, kind, facts, then))
+    }
+
+    /// Fails while a dialog is open: what a next one would need isn't worth fetching.
+    pub(super) fn may_ask(&self) -> Result<(), Fail> {
+        free(lock(&self.asked).as_ref())
     }
 
     /// The next dialog in place of the open one, unless that one was answered meanwhile.
@@ -169,6 +171,16 @@ impl Codemie {
                 then.end();
             }
         }
+    }
+}
+
+fn free(open: Option<&Ask>) -> Result<(), Fail> {
+    match open.is_some_and(|a| a.until > Instant::now()) {
+        false => Ok(()),
+        true => Err(Fail::new(
+            "busy",
+            "Connect is already asking you something about CodeMie. Answer that first",
+        )),
     }
 }
 

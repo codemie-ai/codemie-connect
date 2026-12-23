@@ -246,6 +246,9 @@ pub(super) struct Answer {
     pub mark: Option<&'static str>,
     /// Its place in the server's whole list; `None`: the server doesn't have it.
     pub at: Option<usize>,
+    /// Its number among the answers of its turn as the server counts them, to export it: it takes
+    /// what it keeps of a turn for pairs of a question and an answer.
+    pub pair: Option<usize>,
     /// The id of its rating, to take it back.
     pub rating: Option<String>,
     /// The question it answers, which another answer of this turn may not share.
@@ -269,6 +272,7 @@ impl Answer {
             cost_pending: false,
             mark: None,
             at: None,
+            pair: None,
             rating: None,
             asked: "".into(),
         }
@@ -319,6 +323,7 @@ impl Answer {
                 _ => None,
             },
             at: Some(at),
+            pair: None,
             rating: e["userMark"]["feedback_id"].as_str().map(String::from),
             asked,
         }
@@ -467,7 +472,14 @@ pub(super) fn turns(history: &Value) -> Vec<Turn> {
     let mut turns: BTreeMap<usize, Turn> = BTreeMap::new();
     // The number of the next question, when the server doesn't say it.
     let mut next = 0;
+    // How many entries of each number came so far.
+    let mut met: BTreeMap<u32, usize> = BTreeMap::new();
     for (at, e) in items(history).enumerate() {
+        let before = number(e).map(|index| {
+            let count = met.entry(index).or_default();
+            *count += 1;
+            *count - 1
+        });
         let asks = is(e, "User");
         if !asks && !is(e, "Assistant") {
             continue;
@@ -487,8 +499,9 @@ pub(super) fn turns(history: &Value) -> Vec<Turn> {
             turn.user = User::of(e);
         } else {
             let asked = turn.user.text.clone();
-            turn.answers
-                .push(Answer::of(e, at, last == Some(at), asked));
+            let mut answer = Answer::of(e, at, last == Some(at), asked);
+            answer.pair = before.filter(|n| n % 2 == 1).map(|n| n / 2);
+            turn.answers.push(answer);
         }
     }
     turns.into_values().collect()

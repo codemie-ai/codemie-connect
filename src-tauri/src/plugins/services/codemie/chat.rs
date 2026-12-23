@@ -24,7 +24,7 @@ mod streams;
 mod tools;
 
 /// As the server's addresses name them.
-const CHATS: &str = "conversations";
+pub(super) const CHATS: &str = "conversations";
 /// Chats on a page of the list.
 const PAGE: usize = 50;
 /// The shortest search the server takes, and the longest, in characters.
@@ -371,7 +371,7 @@ async fn head(c: &Codemie, id: &str, under: u64) -> Result<Chat, Fail> {
 }
 
 /// Something in the chat as it was read a moment ago; else as it is now.
-async fn find<T>(
+pub(super) async fn find<T>(
     c: &Codemie,
     id: &str,
     under: u64,

@@ -15,6 +15,9 @@
 //! - `analytics`: reports, kept for a while.
 //! - `chat`: chats, their answers while they come, and which tools may run; with `history` (a
 //!   stored chat, read into turns) and `stream` (an answer on its way).
+//! - `files`: files of chats, up and down, and chats saved as documents.
+//! - `install`: skills on this computer, for coding agents; `disk`: what both keep to when they
+//!   write files by somebody else.
 //!
 //! | op | needs | answer |
 //! |---|---|---|
@@ -35,8 +38,15 @@
 //! | `chat.policy` | `chat`, on screen, a yes to fewer questions | what applies now |
 //! | `chat.newFolder`, `.rename`, `.pin`, `.move`, `.rate` | `chat`, on screen | nothing |
 //! | `chat.clear`, `.remove`, `.share` | `chat`, on screen, a yes | nothing, or the address of the shared chat |
+//! | `chat.export` | `chat`, on screen | the name the chat, or one answer, was saved by |
+//! | `files.pick`, `.upload`, `.paste` | `files`, on screen | CodeMie's tokens of the files, and which didn't go |
+//! | `files.picture` | `files` | a picture as a `data:` address |
+//! | `files.save` | `files`, on screen | the name it was saved by |
 //! | `skills.list`, `.categories`, `.get`, `.file` | `skills` | cards, one with its text, and one of its files |
 //! | `skills.favorite` | `skills`, on screen | whether it is one now |
+//! | `skills.installed` | `skills` | the skills Connect installed here, and their state |
+//! | `skills.install`, `.update`, `.remove` | `skills`, on screen, a yes | the same after it |
+//! | `skills.reveal` | `skills`, on screen | nothing; the file manager shows the folder |
 //! | `analytics.get` | `analytics` | one report, as the server sent it |
 //! | `analytics.people` | `analytics` | people to choose from |
 //!
@@ -52,7 +62,10 @@ pub mod api;
 pub mod catalog;
 mod chat;
 mod confirm;
+mod disk;
+mod files;
 mod history;
+mod install;
 mod session;
 pub mod skills_read;
 mod stream;
@@ -72,7 +85,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use session::{Account, Attempt};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tokio::sync::Semaphore;
 
@@ -132,17 +145,31 @@ const OPS: &[Op] = &[
     op("chat.clear", Some("chat"), true),
     op("chat.remove", Some("chat"), true),
     op("chat.share", Some("chat"), true),
+    op("chat.export", Some("chat"), true),
+    op("files.pick", Some("files"), true),
+    op("files.upload", Some("files"), true),
+    op("files.paste", Some("files"), true),
+    op("files.picture", Some("files"), false),
+    op("files.save", Some("files"), true),
     op("skills.list", Some("skills"), false),
     op("skills.categories", Some("skills"), false),
     op("skills.get", Some("skills"), false),
     op("skills.file", Some("skills"), false),
     op("skills.favorite", Some("skills"), true),
+    op("skills.installed", Some("skills"), false),
+    op("skills.install", Some("skills"), true),
+    op("skills.update", Some("skills"), true),
+    op("skills.remove", Some("skills"), true),
+    op("skills.reveal", Some("skills"), true),
     op("analytics.get", Some("analytics"), false),
     op("analytics.people", Some("analytics"), false),
 ];
 
 /// Opens an address in the user's browser, or says why it can't.
 pub type OpenBrowser = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+/// Shows a folder in the file manager.
+pub type Reveal = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
 
 /// What CodeMie reaches on this computer: the user's own in the app, stand-ins in tests.
 #[derive(Clone)]
@@ -152,6 +179,7 @@ pub struct Wire {
     pub open_browser: OpenBrowser,
     /// The CodeMie address the organisation preset for this computer.
     pub preset: fn() -> Option<String>,
+    pub reveal: Reveal,
 }
 
 impl Default for Wire {
@@ -162,6 +190,7 @@ impl Default for Wire {
                 crate::workspace::graph::launch_url(url).map_err(|e| e.message)
             }),
             preset: || codemie_org_defaults().map(|d| d.codemie_url),
+            reveal: Arc::new(super::window::open_in_finder),
         }
     }
 }
@@ -201,6 +230,8 @@ pub struct Codemie {
     places: Semaphore,
     /// Reports that run at once.
     reports: Semaphore,
+    desk: files::Desk,
+    install: install::Turns,
     /// Held while favourites are read, changed and written back.
     marking: tokio::sync::Mutex<()>,
     held: Mutex<session::Held>,
@@ -232,6 +263,8 @@ impl Codemie {
             far: OnceLock::new(),
             places: Semaphore::new(PLACES),
             reports: Semaphore::new(analytics::PLACES),
+            desk: files::Desk::default(),
+            install: install::Turns::default(),
             marking: tokio::sync::Mutex::default(),
             held: Mutex::default(),
             asked: Mutex::default(),
@@ -387,7 +420,11 @@ async fn run(
             });
             c.ask(&p.id, "sign_out", facts, Then::SignOut)
         }
+        "chat.export" => files::export(s, who, args).await.map(Reply::Value),
         _ if op.starts_with("chat.") => chat::run(s, who, op, args).await,
+        _ if op.starts_with("files.") => files::run(s, who, op, args).await.map(Reply::Value),
+        "skills.installed" | "skills.install" | "skills.update" | "skills.remove"
+        | "skills.reveal" => install::run(s, who, op, args).await,
         _ => Ok(Reply::Value(read(s, op, args).await?)),
     }
 }
@@ -473,6 +510,7 @@ pub async fn answer(
             Ok(Reply::Value(signed_out()))
         }
         Then::Chat(then) => chat::answer(s, &who, &place, then, choice).await,
+        Then::Skill(then) => install::answer(s, &who, &place, then, choice).await,
     };
     current(s, &who, reply)
 }
@@ -487,6 +525,16 @@ pub async fn peek(s: &Arc<Services>, id: &str, token: &str, ask: Value) -> Resul
     })?;
     if let Some(more) = more {
         return current(s, &who, more.map(Reply::Value));
+    }
+    let skill = c.look(id, token, |then| match then {
+        Then::Skill(then) => Some(then.clone()),
+        _ => None,
+    })?;
+    if let Some(then) = skill {
+        let more = install::peek(s, &who, then, ask).await?;
+        // Answered or closed while the user looked for a folder.
+        c.look(id, token, |_| ())?;
+        return current(s, &who, Ok(Reply::Value(more)));
     }
     let attempt = c.look(id, token, |then| match then {
         Then::SignIn => Ok(None),

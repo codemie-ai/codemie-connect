@@ -1,0 +1,606 @@
+//! Files of chats on their way to CodeMie and back, and chats saved as documents.
+//!
+//! A plugin names a file by a handle of its own or by CodeMie's token, and never learns a path. What
+//! goes up is read from the disk piece by piece while it goes. What comes down is written beside the
+//! place the user chose in the system's dialog and takes that place only when it is whole, marked
+//! as downloaded. The name a file is offered with is somebody else's (`disk::clean_name`), and so is
+//! what the server says a picture is: its first bytes decide.
+use super::disk::{self, clean_name};
+use super::*;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use futures_util::stream;
+use std::collections::{HashSet, VecDeque};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::Instant;
+
+const FILES: &str = "files";
+/// The most files at once, and the longest of them.
+const MOST_FILES: usize = 20;
+const MOST_BYTES: u64 = 100 * 1024 * 1024;
+/// The longest pasted file, and the longest picture that is shown.
+const MOST_SHOWN: usize = 8 * 1024 * 1024;
+/// The longest file that is saved: CodeMie may take more than Connect sends.
+const MOST_SAVED: u64 = if cfg!(test) { 1 } else { 1024 } * 1024 * 1024;
+/// How much of a file is held at once.
+const PIECE: usize = 64 * 1024;
+/// Uploads and downloads at once; they don't take the places of other calls.
+const PLACES: usize = 3;
+/// The slowest upload that is waited for, in bytes a second, and the longest way up or down.
+const SLOWEST: u64 = 128 * 1024;
+const LONGEST: Duration = Duration::from_secs(60 * 60);
+/// How long an answer may take to begin, a document that is made for it, and the next piece.
+const BEGIN: Duration = Duration::from_secs(60);
+const MAKING: Duration = Duration::from_secs(5 * 60);
+const NEXT: Duration = Duration::from_secs(60);
+
+/// What goes on with files just now.
+pub(super) struct Desk {
+    moving: Semaphore,
+    /// One dialog of the system at a time.
+    dialog: Semaphore,
+}
+
+impl Default for Desk {
+    fn default() -> Desk {
+        Desk {
+            moving: Semaphore::new(PLACES),
+            dialog: Semaphore::new(1),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Handles {
+    handles: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pasted {
+    name: String,
+    /// CodeMie goes by the name.
+    #[serde(rename = "type")]
+    _kind: String,
+    data: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfFile {
+    file: String,
+}
+
+/// The calls of files.
+pub(super) async fn run(
+    s: &Arc<Services>,
+    who: &Caller,
+    op: &'static str,
+    args: Value,
+) -> Result<Value, Fail> {
+    let c = &s.codemie;
+    match op {
+        "files.pick" => {
+            let NoArgs {} = arguments(op, args)?;
+            // Said before the user looks for a file.
+            let under = c.session()?.generation;
+            let title = format!("{} — Choose files for CodeMie", who.p.name);
+            let picker = &s.outside.picker;
+            let picked = asking(c, picker.pick_files(title, true, Vec::new())).await?;
+            if picked.is_empty() {
+                return Err(Fail::of("cancelled"));
+            }
+            upload(c, picked, under).await
+        }
+        "files.upload" => {
+            let Handles { handles } = arguments(op, args)?;
+            let count = 1..=MOST_FILES;
+            if !count.contains(&handles.len()) {
+                let code = if handles.is_empty() { "bad" } else { "limit" };
+                return Err(Fail::of(code));
+            }
+            let under = c.session()?.generation;
+            let found = {
+                let given = lock(&s.files);
+                let path = |handle: &String| given.path_of(&who.p.id, handle);
+                handles.iter().map(path).collect::<Result<Vec<_>, _>>()
+            };
+            let found = found.map_err(|_| {
+                Fail::new(
+                    "not_found",
+                    "This file was handed over too long ago, or not to this plugin. Add it again",
+                )
+            })?;
+            upload(c, found, under).await
+        }
+        "files.paste" => {
+            let Pasted { name, data, .. } = arguments(op, args)?;
+            if data.len() / 4 > MOST_SHOWN / 3 + 1 {
+                return Err(Fail::of("limit"));
+            }
+            let under = c.session()?.generation;
+            let bytes = api::aside(move || STANDARD.decode(data)).await?;
+            let bytes = bytes.map_err(|_| Fail::of("bad"))?;
+            if bytes.len() > MOST_SHOWN {
+                return Err(Fail::of("limit"));
+            }
+            sent(c, Upload::of(vec![(name, Source::Memory(bytes))]), under).await
+        }
+        "files.picture" => {
+            let OfFile { file } = arguments(op, args)?;
+            picture(c, &file).await
+        }
+        "files.save" => {
+            let OfFile { file } = arguments(op, args)?;
+            let token = api::file_token(&file)?;
+            let under = c.session()?.generation;
+            let name = history::file(token)["name"].as_str().map(clean_name);
+            let call = Call {
+                under: Some(under),
+                timeout: BEGIN,
+                ..Call::new(Method::GET, &["v1", FILES, token])
+            };
+            save(s, who, name.unwrap_or_default(), call, under).await
+        }
+        _ => Err(Fail::of("bad")),
+    }
+}
+
+/// The answer of a dialog of the system. While one is open there is no other.
+pub(super) async fn asking<T>(c: &Codemie, dialog: impl Future<Output = T>) -> Result<T, Fail> {
+    let _only = c.desk.dialog.try_acquire().map_err(|_| {
+        Fail::new(
+            "busy",
+            "Another window of your computer waits for you to choose a file or folder",
+        )
+    })?;
+    Ok(dialog.await)
+}
+
+// ------------------------------------------------------------------ to CodeMie
+
+/// Where the bytes of a file come from.
+enum Source {
+    Disk(PathBuf),
+    Memory(Vec<u8>),
+}
+
+struct Part {
+    /// As the user knows it.
+    name: String,
+    /// As the server hears it, which no other of these files is called.
+    wire: String,
+    source: Source,
+    size: u64,
+}
+
+/// Files that go up with one request, which can be made again from the beginning.
+pub(super) struct Upload {
+    boundary: String,
+    parts: Vec<Part>,
+    /// A file couldn't be read to its end.
+    broken: Arc<AtomicBool>,
+}
+
+/// A piece of a request that is still to come.
+enum Next {
+    Words(Vec<u8>),
+    File(PathBuf, u64),
+}
+
+/// An upload on its way.
+struct Going {
+    next: VecDeque<Next>,
+    /// The file that is read just now, and how much of it is left.
+    file: Option<(tokio::fs::File, u64)>,
+    broken: Arc<AtomicBool>,
+}
+
+impl Upload {
+    fn of(files: Vec<(String, Source)>) -> Upload {
+        let mut wires = HashSet::new();
+        let parts = files.into_iter().map(|(name, source)| {
+            let wire = (1..)
+                .map(|n| quoted(&numbered(&name, n)))
+                .find(|wire| wires.insert(wire.clone()));
+            let size = match &source {
+                Source::Disk(_) => 0,
+                Source::Memory(bytes) => bytes.len() as u64,
+            };
+            Part {
+                wire: wire.unwrap_or_default(),
+                name,
+                source,
+                size,
+            }
+        });
+        Upload {
+            parts: parts.collect(),
+            boundary: format!("connect-{}", uuid::Uuid::new_v4().simple()),
+            broken: Arc::default(),
+        }
+    }
+
+    /// The files of the user that can go, and the names of the others with the reason.
+    async fn of_disk(files: Vec<PathBuf>) -> (Upload, Vec<(String, String)>) {
+        let (mut good, mut sizes, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+        for path in files {
+            let name = path.file_name().unwrap_or_default();
+            let name = name.to_string_lossy().into_owned();
+            let why = match tokio::fs::metadata(&path).await {
+                Err(_) => "Connect can't read this file",
+                Ok(m) if !m.is_file() => "This isn't a file",
+                Ok(m) if m.len() > MOST_BYTES => "It is over 100 MB",
+                Ok(_) if good.len() == MOST_FILES => "Only 20 files can go at once",
+                Ok(m) => {
+                    good.push((name, Source::Disk(path)));
+                    sizes.push(m.len());
+                    continue;
+                }
+            };
+            failed.push((name, why.into()));
+        }
+        let mut upload = Upload::of(good);
+        for (part, size) in upload.parts.iter_mut().zip(sizes) {
+            part.size = size;
+        }
+        (upload, failed)
+    }
+
+    fn head(&self, part: &Part, first: bool) -> Vec<u8> {
+        let line = if first { "" } else { "\r\n" };
+        // The server goes by the name, whatever is said of the type.
+        format!(
+            "{line}--{}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{}\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n",
+            self.boundary, part.wire
+        )
+        .into_bytes()
+    }
+
+    fn end(&self) -> Vec<u8> {
+        format!("\r\n--{}--\r\n", self.boundary).into_bytes()
+    }
+
+    /// Its length on the wire.
+    pub(super) fn length(&self) -> u64 {
+        let parts = self.parts.iter().enumerate();
+        let parts = parts.map(|(n, part)| self.head(part, n == 0).len() as u64 + part.size);
+        parts.sum::<u64>() + self.end().len() as u64
+    }
+
+    pub(super) fn kind(&self) -> String {
+        format!("multipart/form-data; boundary={}", self.boundary)
+    }
+
+    pub(super) fn body(&self) -> reqwest::Body {
+        let pieces = stream::try_unfold(self.going(), |mut going| async move {
+            let piece = going.next().await?;
+            Ok::<_, std::io::Error>(piece.map(|piece| (piece, going)))
+        });
+        reqwest::Body::wrap_stream(pieces)
+    }
+
+    fn going(&self) -> Going {
+        let mut next = VecDeque::new();
+        for (n, part) in self.parts.iter().enumerate() {
+            next.push_back(Next::Words(self.head(part, n == 0)));
+            next.push_back(match &part.source {
+                Source::Disk(path) => Next::File(path.clone(), part.size),
+                Source::Memory(bytes) => Next::Words(bytes.clone()),
+            });
+        }
+        next.push_back(Next::Words(self.end()));
+        Going {
+            next,
+            file: None,
+            broken: self.broken.clone(),
+        }
+    }
+}
+
+impl Going {
+    /// What goes next; `None`: that was all.
+    async fn next(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        let piece = self.read().await;
+        if piece.is_err() {
+            self.broken.store(true, Ordering::SeqCst);
+        }
+        piece
+    }
+
+    async fn read(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        loop {
+            if let Some((file, left)) = self.file.as_mut().filter(|(_, left)| *left > 0) {
+                let mut piece = vec![0; PIECE.min(usize::try_from(*left).unwrap_or(PIECE))];
+                let n = file.read(&mut piece).await?;
+                if n == 0 {
+                    // Its length was said already: what follows would be taken for a part of it.
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                *left -= n as u64;
+                piece.truncate(n);
+                return Ok(Some(piece));
+            }
+            self.file = None;
+            match self.next.pop_front() {
+                None => return Ok(None),
+                Some(Next::Words(words)) if words.is_empty() => {}
+                Some(Next::Words(words)) => return Ok(Some(words)),
+                Some(Next::File(path, size)) => {
+                    self.file = Some((tokio::fs::File::open(path).await?, size));
+                }
+            }
+        }
+    }
+}
+
+/// The `n`th file of one name: `notes.md`, `notes (2).md`.
+fn numbered(name: &str, n: usize) -> String {
+    match name.rfind('.').filter(|dot| *dot > 0) {
+        _ if n == 1 => name.into(),
+        Some(dot) => format!("{} ({n}){}", &name[..dot], &name[dot..]),
+        None => format!("{name} ({n})"),
+    }
+}
+
+/// A file's name as a browser writes it into a form: it can't end its line or its quotes.
+fn quoted(name: &str) -> String {
+    let mut wire = String::new();
+    for c in name.chars() {
+        match c {
+            '"' => wire.push_str("%22"),
+            '\r' => wire.push_str("%0D"),
+            '\n' => wire.push_str("%0A"),
+            // The server reads this one as a quote of the next character.
+            '\\' => wire.push('_'),
+            c if c.is_control() => wire.push('_'),
+            c => wire.push(c),
+        }
+    }
+    wire
+}
+
+/// Sends files of the user, and says which didn't go.
+async fn upload(c: &Codemie, files: Vec<PathBuf>, under: u64) -> Result<Value, Fail> {
+    let (upload, failed) = Upload::of_disk(files).await;
+    let failed = failed
+        .into_iter()
+        .map(|(name, message)| json!({"name": name, "message": message}));
+    let failed: Vec<Value> = failed.collect();
+    let mut answer = match upload.parts.is_empty() {
+        true => json!({"files": [], "failed": []}),
+        false => sent(c, upload, under).await?,
+    };
+    if let Some(all) = answer["failed"].as_array_mut() {
+        all.extend(failed);
+    }
+    Ok(answer)
+}
+
+async fn sent(c: &Codemie, upload: Upload, under: u64) -> Result<Value, Fail> {
+    let _place = c.desk.moving.acquire().await;
+    let time = Duration::from_secs(60 + upload.length() / SLOWEST).min(LONGEST);
+    let call = Call {
+        under: Some(under),
+        upload: Some(&upload),
+        timeout: time,
+        ..Call::new(Method::POST, &["v1", FILES, "bulk"])
+    };
+    let response = c.open(call).await.map_err(|f| {
+        // The request ended because of the file, not because of the server.
+        match upload.broken.load(Ordering::SeqCst) {
+            true => Fail::new(
+                "bad",
+                "Connect couldn't read a file to its end. Was it changed? Try again",
+            ),
+            false => f,
+        }
+    })?;
+    let body = tokio::time::timeout(NEXT, api::read(response, api::LONG));
+    let body = body.await.map_err(|_| Fail::of("slow"))??;
+    c.still_under(under)?;
+    let v = api::parsed(&body)?;
+    taken(&upload.parts, &v).ok_or_else(|| Fail::of("server"))
+}
+
+/// What became of the files: the server lists the tokens of those it took in their order, and the
+/// names of the others. `None`: this doesn't add up.
+fn taken(parts: &[Part], v: &Value) -> Option<Value> {
+    let lost: HashSet<&str> = items(&v["failed_files"])
+        .map(|f| f["filename"].as_str())
+        .collect::<Option<_>>()?;
+    let (failed, good): (Vec<&Part>, Vec<&Part>) = parts
+        .iter()
+        .partition(|part| lost.contains(part.wire.as_str()));
+    let tokens = v["files"].as_array()?;
+    if tokens.len() != good.len() || lost.len() != failed.len() {
+        return None;
+    }
+    let files = good.iter().zip(tokens).map(|(part, t)| {
+        let token = api::file_token(t["file_url"].as_str()?).ok()?;
+        let mut file = history::file(token);
+        file["name"] = json!(part.name);
+        file["size"] = json!(part.size);
+        Some(file)
+    });
+    let files: Vec<Value> = files.collect::<Option<_>>()?;
+    let failed = failed
+        .iter()
+        .map(|part| json!({"name": part.name, "message": "CodeMie didn't take this file"}));
+    Some(json!({"files": files, "failed": failed.collect::<Vec<_>>()}))
+}
+
+// ------------------------------------------------------------------ from CodeMie
+
+/// `files.picture`.
+async fn picture(c: &Codemie, file: &str) -> Result<Value, Fail> {
+    let token = api::file_token(file)?;
+    let work = async {
+        let _place = c.places.acquire().await;
+        let under = c.session()?.generation;
+        let call = Call {
+            under: Some(under),
+            timeout: BEGIN,
+            ..Call::new(Method::GET, &["v1", FILES, token])
+        };
+        let bytes = api::read(c.open(call).await?, MOST_SHOWN).await?;
+        c.still_under(under)?;
+        Ok(bytes)
+    };
+    let bytes = tokio::time::timeout(BEGIN, work).await;
+    let bytes = bytes.unwrap_or_else(|_| Err(Fail::of("slow")))?;
+    let kind = drawn(&bytes)
+        .ok_or_else(|| Fail::new("bad", "This isn't a picture that Connect can show"))?;
+    let data = api::aside(move || STANDARD.encode(bytes)).await?;
+    Ok(json!({ "data": format!("data:{kind};base64,{data}") }))
+}
+
+/// The type of a picture that can hold nothing but a picture, by its first bytes.
+fn drawn(bytes: &[u8]) -> Option<&'static str> {
+    let begins = |with: &[u8]| bytes.starts_with(with);
+    Some(match bytes {
+        _ if begins(b"\x89PNG\r\n\x1a\n") => "image/png",
+        _ if begins(b"\xff\xd8\xff") => "image/jpeg",
+        _ if begins(b"GIF87a") || begins(b"GIF89a") => "image/gif",
+        _ if begins(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => "image/webp",
+        _ => return None,
+    })
+}
+
+/// A file that isn't whole yet, beside the place it will take. It is gone when this is dropped.
+struct Partial {
+    at: PathBuf,
+}
+
+impl Partial {
+    /// `None`: there is no folder for it, or nothing can be made there.
+    fn beside(target: &Path) -> Option<(Partial, tokio::fs::File)> {
+        let name = format!(".{}.part", uuid::Uuid::new_v4().simple());
+        let at = target.parent()?.join(name);
+        let file = disk::create(&at).ok()?;
+        Some((Partial { at }, tokio::fs::File::from_std(file)))
+    }
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.at);
+    }
+}
+
+fn unsaved() -> Fail {
+    Fail::new("server", "Connect can't save the file there")
+}
+
+/// Asks where to save what `call` brings, offering `name`, and saves it there.
+async fn save(
+    s: &Arc<Services>,
+    who: &Caller,
+    name: String,
+    call: Call<'_>,
+    under: u64,
+) -> Result<Value, Fail> {
+    let c = &s.codemie;
+    let title = format!("{} — Save from CodeMie", who.p.name);
+    let to = asking(c, s.outside.picker.save_as(title, name)).await?;
+    let to = to.ok_or_else(|| Fail::of("cancelled"))?;
+    let saved = to.file_name().ok_or_else(unsaved)?;
+    let saved = saved.to_string_lossy().into_owned();
+    let _place = c.desk.moving.acquire().await;
+    let mut response = c.open(call).await?;
+    if response.content_length().is_some_and(|n| n > MOST_SAVED) {
+        return Err(Fail::of("limit"));
+    }
+    let (partial, mut file) = Partial::beside(&to).ok_or_else(unsaved)?;
+    let (mut size, until) = (0, Instant::now() + LONGEST);
+    loop {
+        let next = until.min(Instant::now() + NEXT);
+        let piece = tokio::time::timeout_at(next, response.chunk()).await;
+        let piece = piece.map_err(|_| Fail::of("slow"))?;
+        c.still_under(under)?;
+        let Some(piece) = piece.map_err(|e| api::unreached(&e))? else {
+            break;
+        };
+        size += piece.len() as u64;
+        if size > MOST_SAVED {
+            return Err(Fail::of("limit"));
+        }
+        file.write_all(&piece).await.map_err(|_| unsaved())?;
+    }
+    file.flush().await.map_err(|_| unsaved())?;
+    file.sync_all().await.map_err(|_| unsaved())?;
+    drop(file);
+    let done = move || {
+        disk::mark(&partial.at)?;
+        std::fs::rename(&partial.at, &to)
+    };
+    api::aside(done).await?.map_err(|_| unsaved())?;
+    Ok(json!({ "saved": saved }))
+}
+
+// ------------------------------------------------------------------ chats
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Format {
+    Docx,
+    Pdf,
+    Json,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Export {
+    chat: String,
+    format: Format,
+    turn: Option<usize>,
+    answer: Option<usize>,
+}
+
+/// `chat.export`: a chat, or one answer of it, as a document.
+pub(super) async fn export(s: &Arc<Services>, who: &Caller, args: Value) -> Result<Value, Fail> {
+    let ask: Export = arguments("chat.export", args)?;
+    let c = &s.codemie;
+    let id = api::id(&ask.chat)?;
+    let one = match (ask.turn, ask.answer) {
+        (None, None) => None,
+        (Some(turn), Some(answer)) if ask.format != Format::Json => Some((turn, answer)),
+        _ => return Err(Fail::new("bad", "chat.export doesn't take these arguments")),
+    };
+    let under = c.session()?.generation;
+    let (title, place) = chat::find(c, id, under, |chat| {
+        let place = match one {
+            None => None,
+            Some((turn, answer)) => Some(chat.answer(turn, answer)?.pair?.to_string()),
+        };
+        Some((chat.name.clone(), place))
+    })
+    .await?;
+    let format = match ask.format {
+        Format::Docx => "docx",
+        Format::Pdf => "pdf",
+        Format::Json => "json",
+    };
+    let title = title.unwrap_or_else(|| "Chat".into());
+    let name = clean_name(&format!("{}.{format}", title.replace(['/', '\\'], "-")));
+    let turn = ask.turn.unwrap_or_default().to_string();
+    let path = match &place {
+        None => vec!["v1", chat::CHATS, id, "export"],
+        Some(place) => vec!["v1", chat::CHATS, id, "history", &turn, place, "export"],
+    };
+    let call = Call {
+        under: Some(under),
+        query: vec![("export_format", format.into())],
+        timeout: MAKING,
+        ..Call::new(Method::GET, &path)
+    };
+    save(s, who, name, call, under).await
+}
+
+#[cfg(test)]
+mod tests;

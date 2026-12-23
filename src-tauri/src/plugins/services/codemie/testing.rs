@@ -462,3 +462,37 @@ pub(crate) async fn waiting(env: &Env, server: &Server) -> (String, u16) {
     );
     (token, env.opened.port())
 }
+
+/// A file's token as the server makes it: base64 of its type, its owner and its name, each behind
+/// its length.
+pub(crate) fn token(kind: &str, name: &str) -> String {
+    let part = |text: &str| format!("{}~{text}", text.chars().count());
+    let whole = [part(kind), part("u-mira"), part(name)].concat();
+    base64::engine::general_purpose::STANDARD.encode(whole)
+}
+
+/// Whether the system knows this file as one from the internet.
+#[cfg(target_os = "macos")]
+pub(crate) fn is_marked(file: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap();
+    let mut value = [0u8; 256];
+    let name = c"com.apple.quarantine";
+    let options = libc::XATTR_NOFOLLOW;
+    // SAFETY: both strings end with a zero, and `value` is as long as the call is told.
+    let n = unsafe {
+        let into = value.as_mut_ptr().cast();
+        libc::getxattr(path.as_ptr(), name.as_ptr(), into, value.len(), 0, options)
+    };
+    // The first field says how it came: 1 is a download.
+    let said = std::str::from_utf8(&value[..n.max(0) as usize]).unwrap();
+    let flags = said.split(';').next().unwrap();
+    u32::from_str_radix(flags, 16).is_ok_and(|flags| flags & 1 == 1)
+}
+
+#[cfg(windows)]
+pub(crate) fn is_marked(file: &Path) -> bool {
+    let mut stream = file.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    std::fs::read_to_string(stream).is_ok_and(|said| said.contains("ZoneId=3"))
+}

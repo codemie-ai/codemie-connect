@@ -148,6 +148,28 @@ impl Tree {
         text(&a["name"]).unwrap_or_else(|| id_of(a).unwrap_or_default().into())
     }
 
+    /// Its body, as the server sent it.
+    pub(in super::super) fn assistant(&self) -> &Value {
+        &self.now.assistant
+    }
+
+    /// What applies when a message is sent without any policy, as the CodeMie CLI does: each of
+    /// them goes by its own. A word that Connect doesn't know may let all tools run. `None`: it
+    /// can't look at all of them.
+    pub(in super::super) fn unsaid(&self) -> Option<Policy> {
+        let approvals = turned_on(&self.now.config, "features:tool_permissions");
+        let all = || self.helpers.read.iter().chain([&self.now.assistant]);
+        let waits = self.loose.is_empty() && self.now.quick().is_none() && all().all(is_inside);
+        let Some(approvals) = approvals.filter(|_| waits) else {
+            return Some(Policy::Auto);
+        };
+        let known = |word: &Value| Policy::of(word).unwrap_or(Policy::Auto);
+        let floor = known(&approvals["settings"]["min_tool_call_policy"]);
+        let weakest = all().map(|a| known(own(a)).max(floor)).min()?;
+        let whole = self.helpers.hidden.is_empty() && self.helpers.more.is_empty();
+        (whole || weakest == Policy::Auto).then_some(weakest)
+    }
+
     /// How strict its author wants it.
     pub fn own(&self) -> Policy {
         strictly(own(&self.now.assistant))

@@ -7,11 +7,11 @@
 //! - a failure is one of the service's codes with Connect's own words: never the server's text,
 //!   the address (a file's token holds its owner's id) or the credential.
 use super::session::{Account, Session};
-use super::Codemie;
+use super::{files, Codemie};
 use crate::commands::codemie_server::{api_base, is_loopback};
 use crate::plugins::host::{ErrorCode, HostError};
 use crate::workspace::models::WorkspaceError;
-use reqwest::header::CONTENT_TYPE;
+use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::{Client, ClientBuilder, Method, Response, StatusCode};
 use serde_json::Value;
 use std::time::Duration;
@@ -91,6 +91,8 @@ pub struct Call<'a> {
     pub query: Vec<(&'a str, String)>,
     /// Sent as JSON.
     pub body: Option<Value>,
+    /// Sent instead of it: files, read while they go.
+    pub(super) upload: Option<&'a files::Upload>,
     /// The `generation()` this call belongs to, when it uses what an earlier one brought: under any
     /// other account it isn't sent. `None`: whichever account is in use.
     pub under: Option<u64>,
@@ -110,6 +112,7 @@ impl<'a> Call<'a> {
             path: path.to_vec(),
             query: Vec::new(),
             body: None,
+            upload: None,
             under: None,
             limit: 4 * 1024 * 1024,
             timeout: Duration::from_secs(30),
@@ -181,7 +184,7 @@ pub(super) fn client(base: ClientBuilder, local: bool) -> Result<Client, Fail> {
 }
 
 /// What `reqwest` couldn't do, without the address.
-fn unreached(e: &reqwest::Error) -> Fail {
+pub(super) fn unreached(e: &reqwest::Error) -> Fail {
     let code = if e.is_timeout() { "slow" } else { "offline" };
     log::info!("[codemie] a request got no answer: {code}");
     Fail::of(code)
@@ -212,6 +215,12 @@ pub(super) async fn send(
         if let Some(body) = &call.body {
             request = request.json(body);
         }
+        if let Some(upload) = call.upload {
+            request = request
+                .header(CONTENT_TYPE, upload.kind())
+                .header(CONTENT_LENGTH, upload.length())
+                .body(upload.body());
+        }
         let response = request.send().await.map_err(|e| unreached(&e))?;
         Ok::<_, Fail>(Sent {
             response: judged(response).await?,
@@ -227,12 +236,15 @@ pub(super) async fn send(
 /// The answer when it is one, else what the server's refusal means.
 async fn judged(response: Response) -> Result<Response, Fail> {
     let status = response.status();
-    let html = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|t| t.to_str().ok())
-        .is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("text/html"));
-    if status.is_success() && !html {
+    let says = |header, word: &str| {
+        let said = response.headers().get(header).map(|h| h.as_bytes());
+        let said = said.unwrap_or_default().trim_ascii_start();
+        said.get(..word.len())
+            .is_some_and(|said| said.eq_ignore_ascii_case(word.as_bytes()))
+    };
+    let html = says(CONTENT_TYPE, "text/html");
+    // Somebody's file can be a page; the sign-in page is never handed out as a file.
+    if status.is_success() && (!html || says(CONTENT_DISPOSITION, "attachment")) {
         return Ok(response);
     }
     let elsewhere = response.headers().contains_key("x-user-mcp-auth-location");
@@ -701,6 +713,9 @@ mod tests {
     /// Of a report and its filters: whose it is, and what they asked an agent.
     const PRIVATE: [&str; 3] = ["ada.quill@example.com", "pr0mpt-text", "s3cret-project"];
 
+    /// Of a file on its way up: where it was, what it is called, and what is in it.
+    const UPLOAD: [&str; 3] = ["my-taxes", "salary-2026", "file-content"];
+
     fn secretive(origin: &str) -> Account {
         Account::sample(
             origin,
@@ -748,6 +763,7 @@ mod tests {
                 Answer::json(json!({"data": PRIVATE, "metadata": {}}))
             }
             path if path.starts_with("/v1/analytics") => Answer::error(500, &PRIVATE.join(" ")),
+            "/v1/files/bulk" => Answer::error(500, &UPLOAD.join(" ")),
             _ => Answer::error(500, "c00kie-value"),
         })
         .await;
@@ -790,6 +806,22 @@ mod tests {
             }
         }
 
+        // Files that don't go up: refused, or not to be read.
+        let folder = env.dir.path().join(UPLOAD[0]);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(format!("{}.md", UPLOAD[1]));
+        std::fs::write(&file, UPLOAD[2]).unwrap();
+        env.picker.next_files(&[&file]);
+        let refused = request(s, "codemie", "files.pick", json!({}), true).await;
+        assert_eq!(refused.unwrap_err().code, "server");
+        std::fs::remove_file(&file).unwrap();
+        env.picker.next_files(&[&file]);
+        let unread = request(s, "codemie", "files.pick", json!({}), true).await;
+        assert!(matches!(
+            unread,
+            Ok(crate::plugins::services::codemie::Reply::Value(_))
+        ));
+
         // Failed calls: the server's own trouble, a refused sign-in, nobody there.
         assert_eq!(
             c.json(get(&["v1", "thing"])).await.unwrap_err().code,
@@ -818,7 +850,7 @@ mod tests {
             .split(' ')
             .next()
             .unwrap();
-        for secret in SECRETS.iter().chain(&PRIVATE).chain(&[
+        for secret in SECRETS.iter().chain(&PRIVATE).chain(&UPLOAD).chain(&[
             wrong.as_str(),
             back,
             "/auth?token",

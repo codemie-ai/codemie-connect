@@ -108,6 +108,10 @@ pub struct Picked(
     pub Mutex<Vec<PathBuf>>,
     /// What the user types in the address box next.
     pub Mutex<Option<String>>,
+    /// Where the user saves next: a file, or a folder that gets one with the name Connect offers.
+    pub Mutex<Option<PathBuf>>,
+    /// The names Connect offered for saved files.
+    pub Mutex<Vec<String>>,
 );
 
 impl Picked {
@@ -119,6 +123,16 @@ impl Picked {
     /// The files the user picks next.
     pub fn next_files(&self, files: &[&Path]) {
         *self.1.lock().unwrap() = files.iter().map(|f| f.to_path_buf()).collect();
+    }
+
+    /// Where the user saves next.
+    pub fn next_save(&self, to: &Path) {
+        *self.3.lock().unwrap() = Some(to.to_path_buf());
+    }
+
+    /// The names Connect offered for saved files, in order.
+    pub fn offered(&self) -> Vec<String> {
+        self.4.lock().unwrap().clone()
     }
 }
 
@@ -141,6 +155,13 @@ impl FolderPicker for Picked {
     fn ask_address(&self, _name: String) -> BoxFuture<'static, Option<String>> {
         let typed = self.2.lock().unwrap().take();
         Box::pin(async move { typed })
+    }
+
+    fn save_as(&self, _title: String, name: String) -> BoxFuture<'static, Option<PathBuf>> {
+        let to = self.3.lock().unwrap().take();
+        let to = to.map(|to| if to.is_dir() { to.join(&name) } else { to });
+        self.4.lock().unwrap().push(name);
+        Box::pin(async move { to })
     }
 }
 
@@ -169,14 +190,15 @@ impl SignInSource for FakeGh {
     }
 }
 
-/// A browser that only writes down what the CodeMie sign-in asked it to open.
+/// A browser that only writes down what the CodeMie sign-in asked it to open, and which folders
+/// the file manager was to show.
 #[derive(Default)]
 pub struct Opened(Mutex<Vec<String>>);
 
 impl Opened {
     /// CodeMie's stand-ins: this browser, `home` as the user's folder, no preset address.
     pub fn wire(self: &Arc<Self>, home: &Path) -> Wire {
-        let opened = self.clone();
+        let (opened, shown) = (self.clone(), self.clone());
         Wire {
             home: home.to_path_buf(),
             open_browser: Arc::new(move |url| {
@@ -184,6 +206,10 @@ impl Opened {
                 Ok(())
             }),
             preset: || None,
+            reveal: Arc::new(move |folder| {
+                shown.0.lock().unwrap().push(folder.display().to_string());
+                Ok(())
+            }),
         }
     }
 
