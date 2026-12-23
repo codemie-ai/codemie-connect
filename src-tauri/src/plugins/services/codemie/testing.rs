@@ -463,6 +463,16 @@ pub(crate) async fn waiting(env: &Env, server: &Server) -> (String, u16) {
     (token, env.opened.port())
 }
 
+/// A session that is brought to this port is thrown away, and the browser hears why.
+pub(crate) async fn is_over(port: u16) {
+    let said = say(port, &coming_back(port, "vera")).await;
+    assert!(said.contains("\r\nLocation: /over\r\n"), "{said}");
+    let page = say(port, &navigation(port, "/over", "")).await;
+    assert!(page.contains("This sign-in is over"), "{page}");
+    assert!(page.contains("start again"), "{page}");
+    assert!(!page.contains("token"), "{page}");
+}
+
 /// A file's token as the server makes it: base64 of its type, its owner and its name, each behind
 /// its length.
 pub(crate) fn token(kind: &str, name: &str) -> String {

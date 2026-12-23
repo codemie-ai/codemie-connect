@@ -1,5 +1,7 @@
 //! The service's calls, dialogs and account answers, over a server of the test's own.
-use super::testing::{all, asked, coming_back, say, signed_in, value, waiting, Answer, Server};
+use super::testing::{
+    all, asked, coming_back, is_over, say, signed_in, value, waiting, Answer, Server,
+};
 use super::*;
 use crate::plugins::host::{ErrorCode, HostError};
 use crate::plugins::install;
@@ -366,7 +368,7 @@ async fn a_plugin_turned_off_loses_its_tokens() {
             .code,
         "not_found"
     );
-    // Turned on again, the old token is still worth nothing, and the listener is gone.
+    // Turned on again, the old token is still worth nothing, and nobody can sign in with it.
     env.plugin("codemie", all(), json!([]));
     assert_eq!(
         answer(s, "codemie", &token, json!(true))
@@ -379,9 +381,7 @@ async fn a_plugin_turned_off_loses_its_tokens() {
         request(s, "codemie", "account.signIn", json!({}), true).await,
         "sign_in",
     );
-    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .is_err());
+    is_over(port).await;
 }
 
 /// `Env::plugin` again is what a reload does for every plugin that stays loaded.
@@ -459,9 +459,7 @@ async fn a_window_that_starts_again_closes_the_open_dialog() {
         .unwrap_err();
     assert_eq!(e.code, "not_found");
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .is_err());
+    is_over(port).await;
 
     // A call of the old window that comes to its dialog only now: closed again.
     let who = caller(&s, "codemie").unwrap();

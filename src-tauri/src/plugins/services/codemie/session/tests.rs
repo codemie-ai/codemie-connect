@@ -1,7 +1,7 @@
 //! The sign-in and the account file, against a server on this computer.
 use super::super::testing::{
-    account, all, asked, coming_back, login, navigation, say, signed_in, value, waiting, Answer,
-    Server,
+    account, all, asked, coming_back, is_over, login, navigation, say, signed_in, value, waiting,
+    Answer, Server,
 };
 use super::super::{answer, peek, request, Reply};
 use super::*;
@@ -209,16 +209,6 @@ async fn a_no_to_the_name_keeps_it_waiting() {
     let before = server.seen().len();
     is_over(port).await;
     assert_eq!(server.seen().len(), before);
-}
-
-/// A session that is brought to this port is thrown away, and the browser hears why.
-async fn is_over(port: u16) {
-    let said = say(port, &coming_back(port, "vera")).await;
-    assert!(said.contains("\r\nLocation: /over\r\n"), "{said}");
-    let page = say(port, &navigation(port, "/over", "")).await;
-    assert!(page.contains("This sign-in is over"), "{page}");
-    assert!(page.contains("start again"), "{page}");
-    assert!(!page.contains("token"), "{page}");
 }
 
 /// Nobody else on this computer can have the port.
