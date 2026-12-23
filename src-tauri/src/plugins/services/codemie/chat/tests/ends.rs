@@ -87,6 +87,28 @@ async fn a_stop_ends_an_answer_whose_words_keep_coming() {
 }
 
 #[tokio::test]
+async fn a_stop_waits_behind_no_other_call() {
+    let w = World::new().await;
+    let (s, _feed) = w.opens().await;
+    // As many slow reads as may run at once.
+    let _never = w.server.hold("/v1/slow");
+    let slow = || {
+        let call = api::Call::new(Method::GET, &["v1", "slow"]);
+        w.env.services.codemie.json(call)
+    };
+    let stopping = async {
+        w.server.hears("/v1/slow", PLACES - 1).await;
+        call(&w.env, "chat.stop", it()).await.unwrap();
+        assert_eq!(w.aborts(), 1);
+    };
+    tokio::select! {
+        _ = join_all((0..PLACES).map(|_| slow())) => panic!("nobody answers these"),
+        () = soon(stopping) => {}
+    }
+    assert_eq!(soon(w.over(&s)).await["state"], "stopped");
+}
+
+#[tokio::test]
 async fn a_stop_that_failed_isnt_said_to_have_worked() {
     for fails in [false, true] {
         let w = World::new().await;

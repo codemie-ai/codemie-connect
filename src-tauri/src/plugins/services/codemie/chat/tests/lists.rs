@@ -394,6 +394,28 @@ async fn a_rating_goes_to_the_very_answer() {
 }
 
 #[tokio::test]
+async fn a_chat_that_is_opened_waits_for_nothing_in_turn() {
+    // What its answers cost can take the server long; what its assistants may do is read meanwhile.
+    let w = World::new().await;
+    let costs = |chat: &str| format!("/v1/assistants/metrics/{chat}");
+    let go = w.server.hold(&costs("c-1"));
+    let reading = async {
+        let read = w.server.hears("/v1/assistants/id/a-1", 0);
+        let read = tokio::time::timeout(Duration::from_secs(5), read).await;
+        read.expect("it waited for the costs");
+        go.notify_one();
+    };
+    let (got, ()) = tokio::join!(w.get("c-1"), reading);
+    assert_eq!(got["totals"]["input"], 1200);
+    assert_eq!(got["assistants"][0]["policy"], "smart");
+    // And that it isn't there is said at once.
+    let _never = w.server.hold(&costs("c-9"));
+    let gone = call(&w.env, "chat.get", json!({"chat": "c-9"}));
+    let gone = tokio::time::timeout(Duration::from_secs(5), gone).await;
+    assert_eq!(gone.expect("it waited").unwrap_err().code, "not_found");
+}
+
+#[tokio::test]
 async fn deleting_and_clearing_need_a_yes_that_names_the_chat() {
     let w = World::new().await;
     for (op, kind, path) in [

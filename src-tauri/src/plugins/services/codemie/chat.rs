@@ -436,9 +436,14 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
         Some(kept) => kept,
         None => {
             let began = Instant::now();
-            let (chat, totals) = tokio::join!(read(c, id, under), totals(c, id, under));
-            let chat = chat?;
-            let beside = Arc::new((members(c, who, &chat, under).await, totals));
+            let with_members = async {
+                let chat = read(c, id, under).await?;
+                let members = members(c, who, &chat, under).await;
+                Ok::<_, Fail>((chat, members))
+            };
+            let totals = async { Ok(totals(c, id, under).await) };
+            let ((chat, members), totals) = tokio::try_join!(with_members, totals)?;
+            let beside = Arc::new((members, totals));
             c.still_under(under)?;
             let histories = &mut c.held().chats.histories;
             if let Some(h) = histories

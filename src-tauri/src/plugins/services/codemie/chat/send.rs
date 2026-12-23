@@ -482,5 +482,6 @@ pub(super) async fn abort(c: &Codemie, chat: &str, under: u64) -> Result<(), Fai
         under: Some(under),
         ..Call::new(Method::POST, &["v1", CHATS, chat, "abort"])
     };
-    c.json(call).await.map(drop)
+    // Not in the queue of the calls that read: it is the user who waits.
+    c.open(call).await.map(drop)
 }
