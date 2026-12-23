@@ -121,7 +121,7 @@ The grant in a manifest, each part optional but at least one `true`: `"uses": {"
 | `chat.export` **S** | `{chat, format: 'docx'\|'pdf'\|'json', turn?, answer?}` | `{saved: name}`, after the system's Save dialog |
 
 `Turn` = `{index, user: {text, files: [File], date}, answers: [Answer]}`; the last answer is the current one.
-`Answer` = `{text, steps: [Step], files: [File], assistant: id, state: 'running'|'waiting'|'done'|'stopped'|'error', date, seconds, input, output, cost, costPending, mark: 'up'|'down'|null, error: {code, message}|null}`. `error` goes with the state `error` when Connect knows the reason: such as `limit` for an answer it gave up on because it is too long. The code alone doesn't say why (a used-up budget is `limit` too): the page shows `message`. `null` says only that the answer failed: the server doesn't keep why.
+`Answer` = `{text, steps: [Step], files: [File], assistant: id, state: 'running'|'waiting'|'done'|'stopped'|'error', date, seconds, input, output, cost, costPending, mark: 'up'|'down'|null, error: {code, message}|null, asked: string|null}`. `asked`: the question this answer was given to, when the turn's text is another one by now (edited since); else `null`. `error` goes with the state `error` when Connect knows the reason: such as `limit` for an answer it gave up on because it is too long. The code alone doesn't say why (a used-up budget is `limit` too): the page shows `message`. `null` says only that the answer failed: the server doesn't keep why.
 `Step` = `{id, parent, kind: 'tool'|'text', name, input, output, state: 'running'|'waiting'|'done'|'error'|'denied'|'stopped', cut}`. `text` is a remark between tool calls, its words are in `output`. Calls that waited when an answer was stopped are `stopped`. `input` and `output` are cut to 4 KB each (`cut: true`; `chat.step` gives the rest).
 `File` = `{file: token, name, type, picture}`.
 
@@ -164,7 +164,7 @@ At most 20 files and 100 MB each. Rust streams them from disk. The server keeps 
 `Skill` = `{id, name, about, project, visibility, by, likes, usedBy, categories: [name], updated, favorite}`.
 `skills.installed`, `skills.remove` and `skills.reveal` work signed out and offline; `check` is then left undone. `skills.update` of a `missing` one is `not_found`, `skills.remove` of it forgets the record.
 
-`Installed` = `{key, kind: 'skill'|'assistant', id, name, agent: 'claude'|'copilot'|'both', scope: 'user'|'project', folder: name\|null, installed, state: 'ok'|'edited'|'update'|'missing'}`.
+`Installed` = `{key, kind: 'skill'|'assistant', id, name, agent: 'claude'|'copilot'|'both', scope: 'user'|'project', folder: name\|null, installed, state: 'ok'|'edited'|'update'|'missing'|'unknown'|'unreadable'}`. `ok` only after Connect has compared this very skill with CodeMie since it started; `unknown` when it hasn't (signed out, offline, from another server, gone in CodeMie, not asked yet); `unreadable` when Connect may not look into the folder.
 
 Where it goes:
 
