@@ -1279,7 +1279,7 @@ function auditPanel(s, list, ui, ai) {
     ? `<ul class="ws-card ws-auto2-log">${rows}</ul>`
     : `<div class="ws-card ws-auto2-quiet">${emptyState({ iconName: 'history', title: filter === 'all' ? 'No Twin activity yet' : 'Nothing of this kind', text: 'Every reply your Twin sends, holds or stops shows here, each with its thread.' })}</div>`;
   return `<section class="ws-auto2-section">${sectionHead('Twin activity', tools)}${log}</section>
-    <section class="ws-auto2-section">${sectionHead('Workflow runs')}${runsPanel(s, list, ui.runs || {}, ai)}</section>`;
+    ${workflowsOn(s) ? `<section class="ws-auto2-section">${sectionHead('Workflow runs')}${runsPanel(s, list, ui.runs || {}, ai)}</section>` : ''}`;
 }
 
 function runsPanel(s, list, ui, ai) {

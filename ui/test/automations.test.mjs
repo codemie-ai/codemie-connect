@@ -3112,6 +3112,9 @@ test('with Workflows off the hub shows only what the Twin does, and Today drops 
   const html = page(off);
   for (const gone of [/data-action="automation-new"/, /Reports &amp; Briefings/, /data-tab="auto-list"/]) assert.doesNotMatch(html, gone);
   for (const kept of [/data-tab="auto-catchup"/, /data-tab="auto-rules"/, /data-tab="auto-runs"/, /Auto-replies/]) assert.match(html, kept);
+  assert.match(hub(on, { tab: 'runs' }), /Workflow runs/);
+  assert.match(hub(off, { tab: 'runs' }), /Twin activity/);
+  assert.doesNotMatch(hub(off, { tab: 'runs' }), /Workflow runs/);
   assert.match(automationResultsCard(on, AI, { nowMs: NOW }), /ws-auto-results/);
   assert.doesNotMatch(automationResultsCard(off, AI, { nowMs: NOW }), /ws-auto-results|ws-auto-pinned/);
   const { settings: { workflows: _, ...older }, ...rest } = on;
