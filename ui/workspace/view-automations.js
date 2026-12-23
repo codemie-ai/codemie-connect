@@ -20,7 +20,8 @@ import {
   matchRule, myNames, pendingApprovals, pendingApprovalsCount, pendingTwinDrafts, reportRuns, sameTarget, twinInUse,
   interruptedApprovals, interruptedNote, coverageLabel, approvalOutcome,
 } from './twin-model.js';
-import { isChannelTracking, matchesNoChannel, setupView } from './workflow-sentence.js';
+import { isChannelTracking, matchesNoChannel, setupView, claudeWords, sayHtml } from './workflow-sentence.js';
+import { newTestState, testView } from './workflow-test.js';
 import { readCutsBlock, renderReportsTab, renderThreadInspector } from './view-reports.js';
 import {
   PATTERN_MATCHES, RULE_CHANNELS_MAX, channelCatalog, channelChoices, channelEntryText, channelTeams, channelsRefused, exactPicks, isTeamEntry, overCapChannels, patternMatches, plainNameChannel, titledChannels,
@@ -1513,7 +1514,7 @@ export const templateDraft = template => ({ ...draftFromAutomation(template.auto
  * last (`lastProblem`), whether a Save was tried (`saveAttempted`), the rail and form-pane scroll
  * (`railTop`, `paneTop`), the pre-check's and the core's problems (`problems`, `core`), a save in
  * flight (`saving`) and the draft as first drawn (`snapshot`). `view` is the step editor or the
- * setup screen (`sentence`; `blank` while a new workflow is only a description), whose `open` setting shows its editor; `find` is the name typed over
+ * setup screen (`sentence`, what every workflow opens on; `blank` while a new workflow is only a description), whose `open` setting shows its editor; `find` is the name typed over
  * the team's cards and `teamError` why a person was not added. `turn` is what Turn on or Turn off asks of
  * the save under way, `blockedAtOpen` whether a workflow already on showed nothing. `preview` is what native last
  * answered, the read in flight (`load`) and the draft it was asked for (`asked`). `refreshEditor` keeps them across
@@ -1522,7 +1523,7 @@ export const templateDraft = template => ({ ...draftFromAutomation(template.auto
 export const newEditorState = () => ({
   added: new Set(), unresolved: [], suggestion: null, busy: null, generation: 0, people: [], teamsPeople: [], buildError: '', editingSet: null,
   selected: null, openMore: new Set(), lastProblem: null, saveAttempted: false, railTop: 0, paneTop: 0, problems: [], core: [], saving: false, snapshot: null,
-  view: 'steps', blank: false, open: '', find: '', teamError: '',
+  test: newTestState(), view: 'steps', blank: false, open: '', find: '', teamError: '',
   turn: null, blockedAtOpen: false,
   preview: { data: null, loading: false, error: null, load: 0, asked: '' },
 });
@@ -1986,7 +1987,7 @@ export function readChatsOf(d) {
  * one; everything else the backend checks.
  */
 export function toAutomation(d) {
-  const description = eventOf(d) === 'channel_message' && d.track ? String(d.describe || '').trim() : '';
+  const description = String(d.describe || '').trim();
   const { family, event } = familyOf(d);
   const message = !!event && MESSAGE_EVENTS.has(event);
   const { action, thread, postTarget } = writeOf(d);
@@ -3373,7 +3374,8 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
 
   // The channel picker is drawn once: in the setup screen's open Channels setting, else in Match.
   const record = editor?.view === 'sentence' ? setupRecord(draft) : null;
-  const setup = !!record && (editor.blank || isChannelTracking(record));
+  const setup = !!record;
+  const generic = setup && !editor.blank && !isChannelTracking(record);
   const pickerInSetup = setup && editor.open === 'channels';
   const picker = triggerChannels(draft, channelCtx, { editor, error, setup: pickerInSetup });
 
@@ -3498,7 +3500,7 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
         ${shown.map((key, i) => option(key, i + 1, titles[key])).join('\n        ')}
         </div>
       </div>
-      ${addStep}
+      ${generic ? '' : addStep}
     </div>`;
   const at = shown.indexOf(selected);
   const [prev, next] = at < 0 ? [] : [shown[at - 1], shown[at + 1]];
@@ -3507,6 +3509,9 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
         ${next ? button(`Next: ${STEP_LABELS[next]}`, { action: 'automation-step-next', iconRight: 'chevron-right' }) : ''}
       </div>`;
   const name = errorField('Workflow name', textInput({ id: 'auto-name', name: 'auto-name', value: draft.name, maxlength: NAME_MAX, placeholder: 'Name this workflow', autocomplete: 'off', readonly: busy, ...invalid('auto-name', error) }), '', 'auto-name', error);
+  const pipeline = `<fieldset class="ws-auto-pipeline" id="auto-pipeline" aria-label="Steps"${busy ? ' disabled aria-busy="true"' : ''}>
+        ${layout.map(({ key, shown: inUse }) => stepCard(key, { editor, error, title: generic ? `<b>${e(STEP_LABELS[key])}</b>` : titles[key], body: bodies[key](), shown: inUse, selected: key === selected, number: shown.indexOf(key) + 1, total: shown.length })).join('\n        ')}
+      </fieldset>`;
   const body = `<input type="hidden" name="auto-id" value="${e(draft.id)}">
     <input type="hidden" name="auto-enabled" value="${draft.enabled ? 'true' : 'false'}">
     <input type="hidden" name="auto-family" value="${family}">
@@ -3514,16 +3519,88 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
     <input type="hidden" name="auto-sender-days" value="${e(draft.senderDays || 7)}">
     <input type="hidden" name="auto-completed-days" value="${e(draft.completedDays || 7)}">
     ${(draft.extraRefDirs || []).map(p => `<input type="hidden" name="auto-ref-dir" value="${e(p)}">`).join('')}
-    ${setup ? setupView(draft, record, { ...channelCtx, zone, hours, editor, error, channelsHtml: pickerInSetup ? picker : '' }) : ''}
+    ${setup ? setupView(draft, record, {
+    ...channelCtx, zone, hours, editor, error, channelsHtml: pickerInSetup ? picker : '', stepHtml: generic ? `${pipeline}${addStep}` : '',
+    sayHtml: editor.blank ? '' : draftSay(draft, { ai, editor, error, checks, checkSets, channels: channelCtx, hours }), testHtml: editor.blank ? '' : testPane(draft, editor, zone),
+  }) : ''}
     ${setup ? '<div hidden>' : ''}${rail}
-    <div class="ws-auto-pane">
+    ${generic ? '' : `<div class="ws-auto-pane">
       ${setup ? '' : describeBox(draft, editor, selected === 'describe')}
-      <fieldset class="ws-auto-pipeline" id="auto-pipeline" aria-label="Steps"${busy ? ' disabled aria-busy="true"' : ''}>
-        ${layout.map(({ key, shown: inUse }) => stepCard(key, { editor, error, title: titles[key], body: bodies[key](), shown: inUse, selected: key === selected, number: shown.indexOf(key) + 1, total: shown.length })).join('\n        ')}
-      </fieldset>
+      ${pipeline}
       ${pager}
-    </div>${setup ? '</div>' : ''}`;
+    </div>`}${setup ? '</div>' : ''}`;
   return { name, body };
+}
+
+/** " · " lists read as a sentence. */
+const inWords = text => text.replaceAll(' · ', ', ');
+const PROMPT_SHOWN = 110;
+
+/**
+ * A workflow of any kind but channel tracking as a draft in plain words (`sayHtml`'s pieces): each
+ * step in use is one highlighted part that opens its form, `bad` while a value is missing or Build
+ * could not work it out.
+ */
+export function draftPieces(draft, ctx = {}) {
+  const { ai, editor = null, error = null } = ctx;
+  const layout = editorLayout(draft, { ai, editor, error });
+  const shown = new Set(layout.filter(s => s.shown).map(s => s.key));
+  const flagged = new Set([...unresolvedStepsOf(editor, layout), ...marksOf(error).map(m => m.step)]);
+  const record = setupRecord(draft);
+  const { runs, out, sends } = claudeWords(record);
+  const title = key => stepTitle(key, draft, ctx);
+  const part = (key, text = null, bad = false) => {
+    const t = title(key);
+    return { step: key, text: text ?? inWords([t.text, t.placeholder].filter(Boolean).join(' ')), bad: bad || flagged.has(key) || (text === null && !!t.placeholder) };
+  };
+  const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
+  const event = eventOf({ ...draft, family });
+  const pieces = family === 'schedule' ? [part('when', inWords(whenSummary(draft, family, event)))]
+    : [{ text: 'When ' }, part('when', inWords(title('when').text).replace(/ from a (sender|person)$/, ''))];
+  if (shown.has('match')) {
+    const free = title('match').text === 'everything it sees';
+    pieces.push({ text: free ? ', with ' : ' ' }, part('match', free ? 'no filter' : null));
+  }
+  const claude = runs && !record.briefing;
+  if (shown.has('read') && (claude || title('read').text)) pieces.push({ text: ', Claude reads ' }, part('read'));
+  if (shown.has('check')) pieces.push({ text: ', checks ' }, part('check', inWords([title('check').text, title('check').placeholder].filter(Boolean).join(' ')).replace(/^Set /, ''), !!title('check').placeholder));
+  pieces.push({ text: '.' });
+  if (shown.has('briefing')) pieces.push({ text: ' It writes ' }, part('briefing'), { text: '.' });
+  if (shown.has('decide')) pieces.push({ text: ' Claude ' }, part('decide', `picks one of ${plural((draft.outcomes || []).length, 'outcome')}`));
+  if (shown.has('outcomes')) pieces.push({ text: shown.has('decide') ? ': ' : ' Outcomes: ' }, part('outcomes'), { text: '.' });
+  if (claude && !shown.has('decide')) {
+    const words = String(draft.prompt || '').trim().replace(/\s+/g, ' ');
+    const cut = words.length > PROMPT_SHOWN ? `${words.slice(0, PROMPT_SHOWN).replace(/\s+\S*$/, '')}…` : words;
+    pieces.push({ text: ' Claude is told ' }, { ...part('do', words ? `“${cut}”` : 'nothing yet', !words), key: 'prompt' }, { text: '.' });
+  }
+  if (shown.has('track')) pieces.push({ text: ' It follows each conversation through ' }, part('track', plural((draft.track?.stages || []).length, 'stage')), { text: '.' });
+  const gives = out.filter(w => !w.startsWith('picks one of'));
+  if (gives.length || !shown.has('decide')) pieces.push({ text: ' It ' }, part('do', gives.length ? listWords(gives) : 'keeps the result in the Audit Log only'), { text: '.' });
+  const alone = record.deliver?.writeReplyMode === 'auto_confident' || (record.outcomes || []).some(o => o.sendMode === 'auto_confident');
+  pieces.push({ text: !sends ? ' Nothing is sent to anyone else.' : alone ? '' : ' Nothing goes out without your approval.' });
+  return pieces;
+}
+const listWords = items => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items.at(-1)}` : items[0]);
+
+/** The draft in words with its parts highlighted, as the setup screen shows it. */
+export function draftSay(draft, ctx) {
+  const record = setupRecord(draft);
+  const layout = editorLayout(draft, ctx);
+  return sayHtml(record, { ...ctx.channels, hours: ctx.hours, editor: ctx.editor, selected: selectedStep(ctx.editor, layout) }, isChannelTracking(record) ? [] : draftPieces(draft, ctx));
+}
+
+/** What a test depends on: the record without its name, words and switch. '' while it cannot be made. */
+export function testedOf(draft) {
+  try {
+    const { name: _n, description: _d, enabled: _e, ...rest } = toAutomation(draft);
+    return JSON.stringify(rest);
+  } catch { return ''; }
+}
+/** The test under the draft; a channel workflow without Claude has its live list instead. */
+export function testPane(draft, editor, zone) {
+  const record = setupRecord(draft);
+  if (isChannelTracking(record) && !claudeWords(record).runs) return '';
+  return testView(editor.test, { record, summaryHtml, zone, stale: !!editor.test.result && editor.test.ranFor !== testedOf(draft) });
 }
 
 /** The steps holding a field Build couldn't fill: they carry the amber mark in the rail (AC19). */

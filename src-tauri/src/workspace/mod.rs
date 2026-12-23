@@ -1504,6 +1504,10 @@ impl Core {
         if req.op == Operation::AutomationPreview {
             return self.automation_preview(&req).await;
         }
+        // Read-style like Test: runs an unsaved workflow once and writes only its `ai_run` record.
+        if req.op == Operation::AutomationTest {
+            return self.automation_test(&req).await;
+        }
         // Read-style like Test: "Help me write" rewrites one text field and writes only its
         // own `ai_run` record.
         if req.op == Operation::AutomationHelpWrite {

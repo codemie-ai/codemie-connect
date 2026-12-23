@@ -41,6 +41,9 @@ The screen itself is UI work. The preview is the uncertain part: it has to read 
 - [ ] AC3: Given I describe the workflow, when I ask Connect to fill in the settings, then they are set from my words for me to check. Anything it added that I did not ask for (a Claude run, a card, a notification, a report) is named, and anything it could not work out is marked for me to choose. That includes the team: a name that can mean one person seen in Teams is added, any other is asked about, and nobody is taken off.
 - [ ] AC4: Given I need an option the settings do not show, when I choose Advanced, then today's steps open with the same workflow, and what I change there shows in the settings and the sentence.
 - [ ] AC21: Given another kind of workflow is moved to this screen later, when it is added, then it only has to name which settings and which preview it uses; the frame, the description, the sentence and the footer stay the same.
+- [ ] AC23: Given any workflow, when I open it or fill in its settings, then it is written out as a draft in plain words with its main steps highlighted. Clicking a highlighted part opens that setting beside the draft, the draft follows as I change it, and a part that is missing or unclear is marked.
+- [ ] AC24: Given a workflow that is not saved, when I test it, then I choose one of the recent items that would have started it (or run it once, for a schedule), and see what Claude makes of it. Nothing is sent, saved, staged or notified, and I can stop it.
+- [ ] AC25: Given nothing from the last 30 days would have started it, when I look at the test, then it says so. After I change the workflow, an earlier result is marked as old.
 
 **The team**
 
@@ -77,7 +80,7 @@ The screen itself is UI work. The preview is the uncertain part: it has to read 
 
 - NG1: A team list shared by several workflows. It stays per workflow for now.
 - NG2: A back-and-forth chat for building workflows.
-- NG3: Moving other kinds of workflow (mail, schedules, briefings) to this screen. They keep the step editor for now; AC21 makes the move small.
+- NG3: Withdrawn by D16: every kind of workflow uses this screen.
 - NG4: Sending or drafting replies from the preview.
 
 ---
@@ -99,6 +102,7 @@ The screen itself is UI work. The preview is the uncertain part: it has to read 
 - D13: What comes first? → The noise fixes (AC17, AC18, AC20 and applying a changed team to open conversations), then the screen — user
 - D14: How closely is the mockup followed? → It sets the direction (description first, settings visible beside it, live preview, plain footer). Details may differ where the app or the content asks for it, and the layout must be flexible — user
 - D15: Which workflows use it first? → Those that track Teams channels; the frame is built so that others can follow — proposed
+- D16: Is the draft with highlighted steps, and testing without saving, needed for every kind of workflow? → Yes; both were in the first mockup and were lost in the layout change (D14) — user
 
 ---
 

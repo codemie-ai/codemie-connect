@@ -41,11 +41,9 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT, 
     }
     await pause();
     // A blank workflow opens on its description, ready to type; these checks start at its first step.
-    if (!id) {
-      assert((await caret())[0] === 'auto-describe', 'a blank workflow does not open on its description');
-      await page.click(`${PANEL} #auto-setup-advanced`);
-      await page.waitForSelector(`${PANEL} #auto-step-when:not([hidden])`);
-    }
+    if (!id) assert((await caret())[0] === 'auto-describe', 'a blank workflow does not open on its description');
+    await page.click(`${PANEL} #auto-setup-advanced`);
+    await page.waitForSelector(`${PANEL} .ws-auto-rail:visible`);
   };
   // A changed draft asks before Cancel closes it; these checks are done with the draft, so discard.
   const closeEditor = async () => {
@@ -355,6 +353,9 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT, 
       await p.locator(`[data-action="automation-template"][data-id="${id}"]`).dispatchEvent('click');
       try {
         await p.waitForSelector(`${PANEL} #automation-editor`, { timeout: 3000 });
+        // These checks are the step editor's.
+        await p.click(`${PANEL} #auto-setup-advanced`);
+        await p.waitForSelector(`${PANEL} .ws-auto-rail:visible`);
         break;
       } catch (err) {
         if (attempt >= 2) throw err;

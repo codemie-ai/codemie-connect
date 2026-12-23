@@ -710,6 +710,18 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     },
     // The setup screen's preview, as native judges it: what the draft's team answered and what it set
     // aside no longer waits; no channel, nothing. `__preview` replaces the answer, `__previewDelay` (ms) holds it.
+    // Testing an unsaved workflow: the messages that would have started it, and one run's result.
+    automation_test: async d => {
+      calls.push(['automation_test', clone(d)]);
+      if (d.stop) return {};
+      const now = Math.floor(Date.now() / 1000);
+      const items = [['m-t1', 'Budget request: Harbor analytics', 'Ana Petrov', 3], ['m-t2', 'Budget for the March pilot', 'Jon Reyes', 26], ['m-t3', 'RE: Budget increase', 'Dilan Aksoy', 75]]
+        .map(([id, title, from, h]) => ({ id, title, from, at: now - h * 3600, text: '' }));
+      if (d.list) return { items: d.automation.trigger.kind === 'event' ? items : [], total: d.automation.trigger.kind === 'event' ? 3 : 0, days: 30, notChecked: [] };
+      await new Promise(r => setTimeout(r, window.__testDelay ?? 300));
+      return { output: { title: 'The project codes do not match', summaryBlocks: [{ type: 'paragraph', inlines: [{ text: 'The mail names HRB-ANL, but the finance code is HRB-2041.' }] }], items: [] },
+        reply: d.automation.trigger.kind === 'event' ? 'Hi Ana,\nthe project is named HRB-ANL, but its finance code is HRB-2041. Could you align the two, then I can approve?' : null, sends: 'draft', durationMs: 21000, checks: [] };
+    },
     automation_preview: async d => {
       calls.push(['automation_preview', clone(d)]);
       const answer = clone(window.__preview || automationTemplates.preview);
@@ -1882,7 +1894,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         const op = ops[r.op];
         if (!op) throw { code: 'validation', message: `Mock does not implement ${r.op}` };
         const result = await op(r.data || {}, r.workspaceId);
-        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'voice_layers', 'message_text', 'automation_preview', 'automation_describe', 'automation_help_write'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
+        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'voice_layers', 'message_text', 'automation_preview', 'automation_test', 'automation_describe', 'automation_help_write'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
         return clone(result);
       },
     },
@@ -3579,6 +3591,7 @@ for (const theme of ['dark', 'light']) {
       await shot(page, `${tag}-automations-templates`);
       await page.click('[data-action="automation-template"][data-id="daily-9am"]');
       await editorOpen(page);
+      await page.click('.ws-modal[open] #auto-setup-advanced');
       assert(await page.inputValue('#auto-name') === '09:00 Daily plan & prep', 'name prefilled');
       assert(await page.inputValue('#auto-time') === '09:00', 'time prefilled');
       assert(await page.locator('[data-day]:checked').count() === 5, 'weekdays');

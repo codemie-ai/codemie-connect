@@ -838,6 +838,16 @@ impl Core {
         })
     }
 
+    /// A Claude run with no stored job (a workflow's test): Stop finds it by `run_id`.
+    pub(super) fn start_unstored_run(&self, run_id: &str) -> StartedRun<'_> {
+        let cancel = self.ai_cancel.child_token();
+        StartedRun {
+            job_id: run_id.to_string(),
+            _stop: StopHandle::register(self, run_id, cancel.clone()),
+            cancel,
+        }
+    }
+
     /// Notes on a running job the model Claude says it runs (`runModel`), so "Drafting with…"
     /// can name it when the route left the model to the profile.
     fn note_run_model(&self, job_id: &str, model: &str) {

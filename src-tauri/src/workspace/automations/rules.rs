@@ -2283,7 +2283,7 @@ fn words(text: &str) -> String {
 }
 
 /// Case-insensitive whole-word match of any keyword; no keywords matches everything.
-fn keywords_match(keywords: &[String], text: &str) -> bool {
+pub(super) fn keywords_match(keywords: &[String], text: &str) -> bool {
     if keywords.is_empty() {
         return true;
     }

@@ -962,13 +962,13 @@ test('save_clears_editor_state', async () => {
   const [modal] = calls.modals;
   const form = editorForm({ 'auto-describe': 'x' });
   await ctl.handle('automation-build', control({}, { closest: () => form }));
-  assert.match(form.body.innerHTML, /Couldn't build the steps/, 'a Build error is recorded before saving');
+  assert.match(form.body.innerHTML, /Couldn't fill in the settings/, 'a Build error is recorded before saving');
   const f = fields => { const d = new FormData(); for (const [k, v] of Object.entries(fields)) d.append(k, v); return d; };
   const result = await modal.onSubmit(f({ 'auto-name': 'Morning brief', 'auto-prompt': 'Summarize overnight.', 'auto-day': '1', 'auto-time': '08:00' }));
   assert.notEqual(result, false, 'saved without a field error');
   // Re-rendering the same form no longer shows the Build error: the editor state was cleared.
   await ctl.handle('automation-form', control({}, { closest: () => form }));
-  assert.doesNotMatch(form.body.innerHTML, /Couldn't build the steps/);
+  assert.doesNotMatch(form.body.innerHTML, /Couldn't (build the steps|fill in the settings)/);
 });
 
 // ---------------------------------------------------------------- "✦ Help me write" (workflow-editor-ai task 8)
@@ -2158,14 +2158,15 @@ async function openedSetup({ answers = {}, change, template, onMutate, snapshot 
 }
 const savedOf = h => h.calls.mutate.filter(([op]) => op === 'automation_save').at(-1)?.[1];
 
-test('a workflow that tracks channels opens on the setup screen; every other keeps the steps', async () => {
+test('a workflow that tracks channels opens with its settings, any other with the step picked in its draft', async () => {
   const saved = await openedSetup();
   assert.equal(saved.ctl.editor().view, 'sentence');
   assert.match(saved.form.body.innerHTML, /ws-auto-setup-side/);
   assert.equal((await openedSetup({ template: 'client-support' })).ctl.editor().open, 'channels', 'its channels still need a team');
   const other = await openedSetup({ template: 'daily-9am' });
-  assert.equal(other.ctl.editor().view, 'steps');
-  assert.doesNotMatch(other.form.body.innerHTML, /ws-auto-setup/);
+  assert.deepEqual([other.ctl.editor().view, other.ctl.editor().selected], ['sentence', 'when']);
+  assert.match(other.form.body.innerHTML, /data-steps="true"[^]*id="auto-say"[^]*id="auto-step-when"/);
+  assert.equal(other.form.body.innerHTML.split('id="auto-pipeline"').length, 2, 'the forms are drawn once');
 });
 
 test('saving an unchanged workflow from the setup screen stores the same record', async () => {
@@ -2203,7 +2204,8 @@ test('Fill in the settings moves a blank workflow to the screen its kind has', a
   assert.match(h.form.body.innerHTML, /id="auto-setup-team"/);
   const other = await openedSetup({ template: 'custom', answers: { automation_describe: describeFixture() } });
   await other.act('automation-build');
-  assert.equal(other.ctl.editor().view, 'steps');
+  assert.deepEqual([other.ctl.editor().view, other.ctl.editor().blank], ['sentence', false]);
+  assert.match(other.form.body.innerHTML, /id="auto-say-outcomes"[^>]*data-bad="true"/, 'the outcome whose person was not found is marked');
 });
 
 test('a blank workflow keeps its words when Fill in the settings fails, and can be set up step by step', async () => {
@@ -2401,4 +2403,62 @@ test('the list switch refuses a workflow that would show nothing and springs bac
   assert.deepEqual(h.calls.mutate.at(-1), ['automation_toggle', { id: 'auto-clients', enabled: false }]);
   await h.ctl.handle('automation-toggle', control({ id: 'auto-brief' }, { checked: true }));
   assert.deepEqual(h.calls.mutate.at(-1), ['automation_toggle', { id: 'auto-brief', enabled: true }], 'other kinds are not checked');
+});
+
+// ---------------------------------------------------------------- testing a workflow before it is saved (AC24, AC25)
+
+const tests = h => h.calls.query.filter(([op]) => op === 'automation_test').map(([, data]) => data);
+const FOUND = { items: [{ id: 'm-2', title: 'Budget for March', from: 'Ann Lee', at: 1790000000, text: 'Hi' }, { id: 'm-1', title: 'Budget request', from: 'Ann Lee', at: 1780000000, text: 'Hi' }], total: 2, days: 30, notChecked: [] };
+const RESULT = { output: { title: 'Codes differ', summaryBlocks: [{ type: 'paragraph', inlines: [{ text: 'ACME-1 is not the project code.' }] }], items: [] }, reply: 'Please use the project code.', sends: 'draft', durationMs: 4000, checks: [] };
+const MAIL_FLOW = { name: 'Budget mail', enabled: false, trigger: { kind: 'event', event: 'mail_from', senders: ['@corp.test'], keywords: ['budget'] }, read: { triggerConversation: true }, prompt: 'Compare the codes.', deliver: { today: true, draftReply: true } };
+/** The live form with the test pane as an element, so what is drawn in place is seen. */
+async function openedTest(answer) {
+  const snapshot = setupSnapshot();
+  snapshot.records.find(r => r.id === 'auto-clients').data = MAIL_FLOW;
+  const h = await openedSetup({ snapshot, answers: { automation_test: answer } });
+  h.form.nodes['#auto-test'] = { innerHTML: '', contains: () => false };
+  await h.act('automation-select-step', { step: 'match' });
+  await settle();
+  return h;
+}
+const pane = h => h.form.nodes['#auto-test'].innerHTML;
+
+test('AC24: an unsaved mail workflow lists what would have started it, and one is run and shown without saving', async () => {
+  let done;
+  const h = await openedTest(data => (data.list ? FOUND : new Promise(resolve => { done = resolve; })));
+  for (const [fn] of h.calls.later) fn();
+  await settle();
+  assert.equal(tests(h).at(-1).list, true);
+  assert.match(pane(h), /2 messages would have started it[^]*Budget for March[^]*Budget request/);
+  const run = h.act('automation-test-run', { id: 'm-1' });
+  await settle();
+  const sent = tests(h).at(-1);
+  assert.deepEqual([sent.sourceId, sent.automation.prompt, typeof sent.testId], ['m-1', 'Compare the codes.', 'string']);
+  assert.match(pane(h), /data-action="automation-test-stop"/);
+  done(RESULT);
+  await run;
+  assert.match(pane(h), /Codes differ[^]*ACME-1 is not the project code\.[^]*Please use the project code\.[^]*nothing was sent or saved/);
+  assert.equal(h.calls.mutate.length, 0, 'nothing is saved');
+});
+
+test('AC24: Stop ends the test and drops its answer; closing the editor stops it too', async () => {
+  let done;
+  const h = await openedTest(data => (data.list ? FOUND : data.stop ? {} : new Promise(resolve => { done = resolve; })));
+  for (const [fn] of h.calls.later) fn();
+  await settle();
+  const run = h.act('automation-test-run', { id: 'm-1' });
+  await settle();
+  const { testId } = tests(h).at(-1);
+  await h.act('automation-test-stop');
+  assert.equal(tests(h).at(-1).stop, testId);
+  done(RESULT);
+  await run;
+  assert.doesNotMatch(pane(h), /Codes differ/);
+  const again = h.act('automation-test-run', { id: 'm-2' });
+  await settle();
+  const second = tests(h).at(-1).testId;
+  h.panel.beforeClose();
+  assert.equal(tests(h).at(-1).stop, second);
+  done(RESULT);
+  await again;
 });

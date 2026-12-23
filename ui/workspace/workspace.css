@@ -1782,6 +1782,36 @@ button.ws-auto-setup-person:hover{background:var(--ws-hover)}
 .ws-auto-preview-list strong{font-weight:600;color:var(--ws-text-2)}
 .ws-auto-preview-list span{color:var(--ws-muted)}
 .ws-auto-preview-list li>div{grid-column:2;grid-row:1/span 2;align-self:center;color:var(--ws-muted)}
+.ws-auto-draft{display:grid;gap:6px;min-width:0;margin-top:8px;padding:14px 16px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.ws-auto-draft>h3{margin:0}
+.ws-auto-say{margin:0;font-size:15px;line-height:34px;color:var(--ws-text-2);text-wrap:pretty;overflow-wrap:anywhere}
+.ws-auto-say-keep{white-space:nowrap}
+.ws-auto-say-part{padding:1px 7px;line-height:24px;white-space:normal;vertical-align:baseline;border:1px solid var(--ws-border-strong);border-radius:6px;background:var(--ws-raised);color:var(--ws-text);font-family:inherit;font-size:inherit;font-weight:600;text-align:left}
+.ws-auto-say-part:hover{background:var(--ws-hover);border-color:var(--ws-muted)}
+.ws-auto-say-part[aria-expanded=true]{border-color:var(--ws-text);background:var(--ws-selected)}
+.ws-auto-say-part[data-bad]{border-color:var(--ws-amber);background:var(--ws-amber-bg);color:var(--ws-amber)}
+.ws-auto-setup-section[data-open]>h3{color:var(--ws-text)}
+.ws-auto-setup[data-steps] .ws-auto-setup-grid{grid-template-columns:minmax(0,1fr) clamp(360px,42cqw,560px)}
+.ws-auto-setup-side .ws-auto-step-title{font-size:15px;line-height:22px}
+.ws-auto-setup-side .ws-auto-step-tag{display:none}
+.ws-auto-setup-preview+.ws-auto-setup-test{grid-area:auto;grid-column:1}
+.ws-auto-test-row{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px}
+.ws-auto-test-row>div{display:grid;min-width:0}
+.ws-auto-test-row strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:19px;font-weight:600}
+.ws-auto-test-row small{font-size:12px;line-height:17px;color:var(--ws-muted)}
+.ws-auto-test-row[data-on]{border-color:var(--ws-border-strong);background:var(--ws-selected)}
+.ws-auto-test-running{display:flex;align-items:center;gap:10px;margin:0;font-size:13px;line-height:19px}
+.ws-auto-test-live:empty{display:none}
+.ws-auto-test-result{display:grid;gap:10px;min-width:0;padding:14px 16px;border:1px solid var(--ws-border-strong);border-radius:10px;background:var(--ws-card)}
+.ws-auto-test-result:focus{outline:none}
+.ws-auto-test-result>header{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 12px}
+.ws-auto-test-result h4{margin:0;font-size:14px;line-height:20px;font-weight:600}
+.ws-auto-test-checks{display:grid;gap:4px;margin:0;padding:0;list-style:none;font-size:12.5px;line-height:18px}
+.ws-auto-test-reply{display:grid;gap:4px;padding:10px 12px;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-raised)}
+.ws-auto-test-reply small{font-size:12px;color:var(--ws-muted)}
+.ws-auto-test-reply p{margin:0;font-size:13px;line-height:20px;overflow-wrap:anywhere}
+.ws-auto-test-would{display:flex;gap:6px;margin:0;font-size:12.5px;line-height:18px;color:var(--ws-text-2)}
+.ws-auto-test-would .ws-icon{width:14px;height:14px;flex:none;margin-top:2px}
 .ws-auto-setup-asks{display:grid;gap:6px;margin:0;padding:0;list-style:none}
 .ws-auto-setup-asks .ws-auto-unresolved{margin:0}
 .ws-auto-turn-why{display:flex;align-items:flex-start;gap:6px;margin:0;font-size:12.5px;line-height:18px;font-weight:600;color:var(--ws-red)}
@@ -1805,6 +1835,7 @@ button.ws-auto-setup-person:hover{background:var(--ws-hover)}
   .ws-auto-setup-main{padding:16px 20px}
   .ws-auto-setup-side{position:static;min-height:0;max-height:none;border-left:0;border-block:1px solid var(--ws-border)}
   .ws-auto-setup-preview{padding:16px 20px 24px}
+  .ws-auto-setup[data-steps] .ws-auto-setup-grid{grid-template-columns:minmax(0,1fr)}
 }
 /* type and layout: labels, help, titles, inputs and selects keep the UI face as on every other screen, text areas the sans face; stage and section rows stay on one line */
 .ws-auto-panel .ws-textarea{font-family:var(--font-sans)}

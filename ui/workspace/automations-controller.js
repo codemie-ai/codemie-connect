@@ -9,7 +9,7 @@ import {
   draftFromAutomation, editorDraft, toAutomation, outputText, newAutomationDraft, duplicateDraft,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
   conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, withStageMoved, withSectionAdded, withSectionMoved, automationList, triggerContext, PROMPT_MAX, channelRulePreviewAt,
-  automationEditorParts, tracksOnly, editorLayout, selectedStep, setupRecord, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts, unresolvedId,
+  automationEditorParts, tracksOnly, editorLayout, selectedStep, setupRecord, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts, unresolvedId, draftSay, testPane, testedOf,
 } from './view-automations.js';
 import { channelsText, isChannelTracking, previewView, sentenceHtml, teamListHtml, turnOnBlock, withAside, withTeamToggled } from './workflow-sentence.js';
 import { draftProblems } from './automation-problems.js';
@@ -371,8 +371,8 @@ export function createAutomationsController({
     try { return !tracksOnly(toAutomation(draft)); } catch { return true; }
   }
 
-  /** Whether the draft has the setup screen (`workflow-sentence.js`): it tracks Teams channels. */
-  const hasSetup = draft => isChannelTracking(setupRecord(draft));
+  /** Whether the draft tracks Teams channels: its setup screen has settings of its own and a live preview. */
+  const tracksChannels = draft => isChannelTracking(setupRecord(draft));
   const inSetup = () => editorState.view === 'sentence';
   /** A new workflow that is only a description yet: no settings, no preview, nothing to turn on. */
   const isBlank = () => inSetup() && editorState.blank;
@@ -393,7 +393,8 @@ export function createAutomationsController({
     const noteSlot = form.querySelector('[data-save-note]');
     if (noteSlot && noteSlot.innerHTML !== note) noteSlot.innerHTML = note;
     const run = form.querySelector('[data-save-run]');
-    if (run) run.hidden = isBlank() || !canRun(draft);
+    // On the setup screen Test takes its place.
+    if (run) run.hidden = inSetup() || !canRun(draft);
   }
 
   /** Why `draft` cannot be turned on (`turnOnBlock`), '' when it can. */
@@ -430,7 +431,6 @@ export function createAutomationsController({
     if (!body) return null;
     const head = form.querySelector('#automation-editor-name');
     const draft = { ...editorDraft(formDataOf(form)), ...change };
-    if (inSetup() && !isBlank() && !hasSetup(draft)) editorState.view = 'steps';
     editorState.problems = problemsOf(draft);
     const focused = form.ownerDocument?.activeElement;
     const inside = !!focused && (!!body.contains?.(focused) || !!head?.contains?.(focused));
@@ -470,6 +470,7 @@ export function createAutomationsController({
       }
     }
     followPreview(form, draft);
+    followTest(form, draft);
     return body;
   }
 
@@ -495,7 +496,7 @@ export function createAutomationsController({
   function goToProblem(form, p) {
     const es = editorState;
     // The setup screen holds the name and the channels; any other field is in the steps.
-    if (inSetup() && p.step && p.step !== 'name') {
+    if (inSetup() && p.step && p.step !== 'name' && (isBlank() || tracksChannels(editorDraft(formDataOf(form))))) {
       if (/^auto-channel/.test(p.at || '')) es.open = 'channels';
       else Object.assign(es, { view: 'steps', blank: false });
     }
@@ -574,9 +575,13 @@ export function createAutomationsController({
       if (bad) pick.dataset.bad = 'true';
       else delete pick.dataset.bad;
     }
+    const say = form.querySelector('#auto-say');
+    const html = say && draftSay(draft, editorCtx());
+    if (say && say.innerHTML !== html) say.innerHTML = html;
     patchFooter(form, draft);
     patchFieldErrors(form);
     followPreview(form, draft);
+    followTest(form, draft);
     return true;
   }
 
@@ -619,6 +624,87 @@ export function createAutomationsController({
     if (es !== editorState || load !== p.load) return;
     Object.assign(p, next, { loading: false });
     if (inSetup()) patchPreview(form);
+  }
+
+  // ---------------------------------------------------------------- the test of an unsaved workflow
+
+  /** Draws the test pane in place: the form, its focus and carets stay. */
+  function patchTest(form) {
+    const pane = form.querySelector('#auto-test');
+    if (!pane || !inSetup()) return;
+    const focused = form.ownerDocument?.activeElement;
+    const selector = focused && pane.contains?.(focused) ? controlSelector(focused) : null;
+    pane.innerHTML = testPane(editorDraft(formDataOf(form)), editorState, snap().settings.timeZone);
+    if (selector) (soleMatch(pane, selector) || form.querySelector('#auto-test-title'))?.focus?.({ preventScroll: true });
+  }
+
+  /** What would have started the draft: asked again a moment after an edit that changes what it does. */
+  function followTest(form, draft, wait = PREVIEW_MS) {
+    const es = editorState;
+    if (!inSetup() || isBlank() || es.busy || !form.querySelector('#auto-test')) return;
+    const asked = testedOf(draft);
+    if (asked === es.test.asked && (asked || es.test.error)) return;
+    es.test.asked = asked;
+    if (!asked) {
+      Object.assign(es.test, { data: null, loading: false, error: 'Finish the highlighted parts, then test it here.' });
+      return patchTest(form);
+    }
+    patchTest(form);
+    if (wait) later(() => { if (es === editorState && es.test.asked === asked) loadTest(form); }, wait);
+    else loadTest(form);
+  }
+
+  async function loadTest(form) {
+    const es = editorState;
+    const t = es.test;
+    const load = ++t.load;
+    t.loading = true;
+    patchTest(form);
+    let next;
+    try {
+      const automation = toAutomation(editorDraft(formDataOf(form)));
+      next = { data: await store.query('automation_test', { automation, list: true }), error: '' };
+    } catch (err) {
+      next = { data: null, error: err?.code === 'validation' ? `Finish the workflow to test it. ${messageOf(err)}` : messageOf(err) };
+    }
+    if (es !== editorState || load !== t.load) return;
+    Object.assign(t, next, { loading: false });
+    patchTest(form);
+  }
+
+  /** Runs the draft once, unsaved, on the item `id` (none for a schedule or a manual workflow). */
+  async function runTest(form, id) {
+    const es = editorState;
+    const t = es.test;
+    if (t.running || es.busy) return undefined;
+    const draft = editorDraft(formDataOf(form));
+    if (!(await claudeReadyFor({ ai: { profile: draft.profile } })) || es !== editorState || t.running) return undefined;
+    const testId = globalThis.crypto.randomUUID();
+    const on = (t.data?.items || []).find(i => i.id === id) || null;
+    Object.assign(t, { running: testId, result: null, failed: '', on, ranFor: testedOf(draft) });
+    patchTest(form);
+    let next;
+    try {
+      next = { result: await store.query('automation_test', { automation: toAutomation(draft), testId, ...(id ? { sourceId: id } : {}) }) };
+    } catch (err) {
+      next = { failed: t.running === testId ? messageOf(err) : '' };
+    }
+    if (es !== editorState || t.running !== testId) return undefined;
+    Object.assign(t, next, { running: null });
+    patchTest(form);
+    const result = form.querySelector('#auto-test-result');
+    result?.scrollIntoView?.({ block: 'nearest' });
+    result?.focus?.({ preventScroll: true });
+    return undefined;
+  }
+
+  /** Stops the test under way, if any; its answer is dropped. */
+  function stopTest(form = null) {
+    const { running } = editorState.test;
+    if (!running) return;
+    editorState.test.running = null;
+    store.query('automation_test', { stop: running }).catch(() => {});
+    if (form) patchTest(form);
   }
 
   /** The channels are read each time the setup screen opens; a list Connect never read is read first. */
@@ -681,15 +767,23 @@ export function createAutomationsController({
    * Shows the setup screen (`sentence`) or the steps over the same draft. A setting still missing
    * on the setup screen opens with it.
    */
-  function showView(form, view) {
+  function showView(form, view, step = 'when') {
     const es = editorState;
     es.view = view;
     es.blank = false;
-    if (view === 'steps') es.selected = 'when';
+    if (view === 'steps') es.selected = step;
     const body = refreshEditor(form, {}, { keepPane: false });
-    form.querySelector(view === 'steps' ? '#auto-rail-when' : '#auto-setup-advanced')?.focus?.();
-    if (inSetup() && !isBlank() && !es.preview.asked) startPreview(form);
+    form.querySelector(view === 'steps' ? `#auto-rail-${step}` : '#auto-setup-advanced')?.focus?.();
+    openSetup(form);
     return body;
+  }
+
+  /** What the setup screen reads when it opens: the live preview of a channel workflow, the test's items. */
+  function openSetup(form) {
+    const draft = editorDraft(formDataOf(form));
+    if (!inSetup() || isBlank()) return;
+    if (tracksChannels(draft) && !editorState.preview.asked) startPreview(form);
+    followTest(form, draft, 0);
   }
 
   /**
@@ -808,13 +902,13 @@ export function createAutomationsController({
       es.teamsPeople = result.teamsPeople || [];
       es.suggestion = null;
       es.added = new Set();
-      // What Build made decides the screen: a workflow that tracks channels gets the setup screen.
       const land = change => {
         const next = { ...editorDraft(formDataOf(form)), ...change };
-        es.blank = false;
-        if (hasSetup(next)) Object.assign(es, { view: 'sentence', open: missingSetting(next) });
+        const first = editorLayout(next, { ai: state.ai, editor: es }).find(s => s.shown && es.unresolved.some(u => unresolvedId(u) === `auto-step-${s.key}` || s.fields.includes(unresolvedId(u))));
+        // From the description it goes to the draft it became; a Build from the steps stays there.
+        if (inSetup()) Object.assign(es, { blank: false, selected: first?.key || null, open: tracksChannels(next) ? missingSetting(next) : '' });
         const body = refreshEditor(form, change);
-        if (inSetup() && !es.preview.asked) startPreview(form);
+        openSetup(form);
         return body;
       };
       // Only the builder's subset comes from the result; the rest stays as the form has it, also
@@ -930,9 +1024,8 @@ export function createAutomationsController({
     editorChannels = { loading: false, error: null };
     const creating = !draft.id;
     editorState.blockedAtOpen = draft.enabled && !!blockOf(draft);
-    if (hasSetup(draft)) Object.assign(editorState, { view: 'sentence', open: missingSetting(draft) });
-    // A blank one is a description first; its kind, and so its settings, come from it.
-    if (describe) Object.assign(editorState, { view: 'sentence', blank: true });
+    // Every workflow opens on its draft; a blank one is a description first, which its draft comes from.
+    Object.assign(editorState, { view: 'sentence', blank: describe, open: tracksChannels(draft) ? missingSetting(draft) : '' });
     editorState.selected = describe ? 'describe' : selectedStep(editorState, editorLayout(draft, { ai: state.ai, editor: editorState }));
     const parts = automationEditorParts(draft, editorCtx());
     const dialog = openPanel({
@@ -952,12 +1045,13 @@ export function createAutomationsController({
         if (editorState.saving) return false;
         const form = dialog.querySelector('form');
         const current = form ? editorDraft(formDataOf(form)) : null;
-        if (!editorState.busy && (!current || JSON.stringify(current) === editorState.snapshot)) return true;
+        const leave = () => { stopTest(); return true; };
+        if (!editorState.busy && (!current || JSON.stringify(current) === editorState.snapshot)) return leave();
         return new Promise(resolve => confirmModal({
           title: 'Discard your changes?',
           text: `Your changes to “${current?.name?.trim() || 'this workflow'}” aren’t saved.`,
           confirm: 'Discard changes', variant: 'danger',
-          onConfirm: () => resolve(true), onClose: () => resolve(false),
+          onConfirm: () => resolve(leave()), onClose: () => resolve(false),
         }));
       },
       onSubmit: async form => {
@@ -1029,7 +1123,7 @@ export function createAutomationsController({
     if (form) editorState.snapshot = JSON.stringify(editorDraft(formDataOf(form)));
     if (form && inSetup()) {
       patchFooter(form);
-      if (!isBlank()) startPreview(form);
+      openSetup(form);
     }
     // The cursor waits in the description where there is something to write.
     if (describe || (inSetup() && creating)) form?.querySelector?.('#auto-describe')?.focus?.();
@@ -1774,7 +1868,9 @@ export function createAutomationsController({
       }
       case 'automation-form': return refreshEditor(el.closest('form'));
       // The setup screen: Advanced and back, a setting's own editor, the time limit and the alerts.
-      case 'automation-view': return showView(el.closest('form'), el.dataset.view);
+      case 'automation-view': return showView(el.closest('form'), el.dataset.view, el.dataset.step);
+      case 'automation-test-run': return runTest(el.closest('form'), el.dataset.id);
+      case 'automation-test-stop': return stopTest(el.closest('form'));
       case 'automation-setup-open': {
         const form = el.closest('form');
         const { part } = el.dataset;

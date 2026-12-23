@@ -21,6 +21,7 @@ mod rules;
 mod run;
 mod settled;
 mod tracked;
+mod trial;
 
 pub(in crate::workspace) use engine::hold_automation_sends;
 pub use engine::ROUND_TICKS;

@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as S from '../workspace/workflow-sentence.js';
-import { WORKFLOW_TEMPLATES, automationEditor, draftFromAutomation, editorDraft, newEditorState, templateDraft, toAutomation } from '../workspace/view-automations.js';
+import { newTestState, testView } from '../workspace/workflow-test.js';
+import { WORKFLOW_TEMPLATES, automationEditor, draftFromAutomation, draftPieces, draftSay, editorDraft, newEditorState, templateDraft, toAutomation } from '../workspace/view-automations.js';
 
 const HOURS = { days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00' };
 const channel = (i, name, team = 'T') => ({ id: `${team}:c${i}`, teamId: team, channelId: `c${i}`, teamName: 'Client Delivery', name, label: `Client Delivery · #${name}` });
@@ -309,4 +310,50 @@ test('Turn on is blocked with one reason, and only for a workflow that would sho
   both.trigger = { ...both.trigger, channelPatterns: [{ teams: ['W'], match: 'contains', text: 'wide' }] };
   assert.equal(S.turnOnBlock(both, over), '', 'some of them fit');
   for (const a of WORKFLOW_TEMPLATES.filter(t => t.id !== 'client-support')) assert.equal(why(a.automation), '', `${a.id} is no channel workflow`);
+});
+
+// ---------------------------------------------------------------- the draft of any workflow (AC23)
+
+const mailFlow = (over = {}) => draftFromAutomation({ name: 'Budget mail', enabled: false, trigger: { kind: 'event', event: 'mail_from', senders: ['@corp.test'], keywords: ['budget'] }, read: { triggerConversation: true }, prompt: 'Compare the project code with the finance code.', deliver: { today: true, draftReply: true }, ...over });
+const words = draft => draftPieces(draft, { editor: newEditorState() }).map(p => p.text).join('');
+
+test('AC23: a mail workflow reads as a draft whose parts open their steps', () => {
+  const draft = mailFlow();
+  assert.equal(words(draft), 'When an Outlook mail arrives from @corp.test, mentions “budget”, Claude reads the message that started it. Claude is told “Compare the project code with the finance code.”. It puts a card on Today and drafts a reply for you. Nothing is sent to anyone else.');
+  const html = draftSay(draft, { editor: { ...newEditorState(), selected: 'match' }, channels: ctx(), hours: HOURS });
+  assert.match(html, /id="auto-say-match" data-action="automation-select-step" data-step="match" aria-expanded="true"/);
+  assert.match(html, /id="auto-say-do"[^>]*data-step="do" aria-expanded="false"/);
+});
+
+test('AC23: what is missing is marked, and what may leave Connect is said', () => {
+  const bad = draftPieces(mailFlow({ prompt: '', trigger: { kind: 'event', event: 'mail_from', senders: [] } }), { editor: newEditorState() }).filter(p => p.bad);
+  assert.deepEqual(bad.map(p => p.step), ['match', 'do']);
+  assert.match(words(mailFlow({ deliver: { writeReplyMode: 'ask_approval' } })), /Nothing goes out without your approval\.$/);
+  const alone = words(mailFlow({ deliver: { writeReplyMode: 'auto_confident' } }));
+  assert.match(alone, /sends a reply on its own when it is sure/);
+  assert.doesNotMatch(alone, /without your approval|Nothing is sent/);
+});
+
+test('AC23: every template reads as a draft, and a channel workflow highlights its settings', () => {
+  for (const t of WORKFLOW_TEMPLATES) {
+    const html = draftSay(templateDraft(t), { editor: newEditorState(), channels: ctx(), hours: HOURS });
+    assert.match(html, /ws-auto-say-part/, t.id);
+    assert.doesNotMatch(html, /undefined|null|\[object/, t.id);
+  }
+  const html = draftSay(draftFromAutomation(clientSupport()), { editor: { ...newEditorState(), open: 'team' }, channels: ctx(), hours: HOURS });
+  for (const part of ['channels', 'team', 'time', 'alerts']) assert.match(html, new RegExp(`id="auto-say-${part}" data-action="automation-setup-open" data-part="${part}"`));
+  assert.match(html, /data-part="team" aria-expanded="true">your team of 2</);
+});
+
+test('AC25: the test pane says when nothing would have started it, and when a result is old', () => {
+  const record = toAutomation(mailFlow());
+  const none = testView({ ...newTestState(), data: { items: [], total: 0, days: 30, notChecked: [] } }, { record, summaryHtml: () => '' });
+  assert.match(none, /No message from the last 30 days would have started it/);
+  const result = { output: { title: '<b>' }, reply: 'Hi <i>', sends: 'ask', durationMs: 900 };
+  const old = testView({ ...newTestState(), result }, { record: { ...record, deliver: { writeReplyMode: 'ask_approval' } }, summaryHtml: () => '', stale: true });
+  assert.match(old, /You changed the workflow since this test/);
+  assert.match(old, /ask you to approve the reply/);
+  assert.match(old, /&lt;b&gt;[^]*Hi &lt;i&gt;/);
+  const daily = testView(newTestState(), { record: { trigger: { kind: 'schedule' }, deliver: { today: true } }, summaryHtml: () => '' });
+  assert.match(daily, /Test it now/);
 });

@@ -58,7 +58,7 @@ const NOTIFY_FOR_SECS: i64 = 3600;
 const DONE: &str = "Automation ran";
 
 /// What is known about one run as it goes, written to its `automation_run` record.
-struct RunLog {
+pub(super) struct RunLog {
     /// The job's id: a retry of the job rewrites the same run.
     id: String,
     automation_id: String,
@@ -76,6 +76,10 @@ struct RunLog {
     checks: Vec<CheckResult>,
     /// The chosen conversations read only in part (spec AC6), once they were read.
     read_cuts: Vec<Value>,
+    /// A test of an unsaved draft (`trial.rs`): it stops before its deliveries, and what it found
+    /// goes back to the editor instead of a record.
+    test: bool,
+    found: Option<Value>,
 }
 
 impl RunLog {
@@ -94,7 +98,27 @@ impl RunLog {
             sources: Vec::new(),
             checks: Vec::new(),
             read_cuts: Vec::new(),
+            test: false,
+            found: None,
         }
+    }
+
+    /// The log of a test: never stored.
+    pub(super) fn test(job: &Job, a: &Automation) -> Self {
+        Self {
+            test: true,
+            ..Self::new(job, a)
+        }
+    }
+
+    /// What a finished test shows the editor.
+    pub(super) fn tested(self) -> Option<Value> {
+        let mut found = self.found?;
+        found["costUsd"] = json!(self.cost_usd);
+        found["model"] = json!(self.model);
+        found["durationMs"] = json!(self.clock.elapsed().as_millis() as u64);
+        found["checks"] = self.checks.iter().map(CheckResult::record_json).collect();
+        Some(found)
     }
 
     /// The run record with `status`; `fields` add or replace the rest (output, error, ...).
@@ -1274,7 +1298,13 @@ impl Core {
         }
     }
 
-    async fn attempt(&self, job: &Job, a: &Automation, log: &mut RunLog) -> Result<String> {
+    /// One run, from what started it to its deliveries. A test (`log.test`) ends before them.
+    pub(super) async fn attempt(
+        &self,
+        job: &Job,
+        a: &Automation,
+        log: &mut RunLog,
+    ) -> Result<String> {
         if !a.enabled && log.trigger["kind"] != "manual" {
             return self.commit_skipped(job, log, "The automation was turned off before it ran.");
         }
@@ -1292,7 +1322,7 @@ impl Core {
             let account = if reads_microsoft(a, &log.trigger) {
                 match signed_in(&r, &w) {
                     Ok(mut c) => {
-                        c.job_fence = Some((job.id.clone(), job.attempts));
+                        c.job_fence = (!log.test).then(|| (job.id.clone(), job.attempts));
                         Some(c)
                     }
                     // A briefing still writes the sections that need no account and names
@@ -1341,11 +1371,15 @@ impl Core {
         };
         log.profile = route.as_ref().map(|(p, _)| p.id.clone());
         log.model = route.as_ref().and_then(|(_, m)| m.clone());
-        let started = self.start_run_as(
-            job,
-            route.as_ref().map(|(p, _)| p.id.as_str()),
-            &log.model.clone(),
-        )?;
+        let started = if log.test {
+            self.start_unstored_run(&job.id)
+        } else {
+            self.start_run_as(
+                job,
+                route.as_ref().map(|(p, _)| p.id.as_str()),
+                &log.model.clone(),
+            )?
+        };
 
         let message = source.as_ref().filter(|s| s.kind == "message");
         let wants_reply_action = a.deliver.write_reply_mode.is_some() && a.replies_to_message();
@@ -1355,7 +1389,7 @@ impl Core {
         // A run about a message, meeting or task reads it in full; any other reads only what
         // is new since the automation's last run.
         let about_source = log.trigger["sourceId"].is_string();
-        let (covered, saved_since) = if about_source {
+        let (covered, saved_since) = if about_source || log.test {
             (None, false)
         } else {
             let r = self.repo()?;
@@ -1800,6 +1834,27 @@ impl Core {
         let voiced = voice
             .as_ref()
             .map(|v| give_voice(&mut plan, &parsed_output, message, v));
+        if log.test {
+            let (reply, sends) = match &plan {
+                ReplyPlan::None => (None, None),
+                ReplyPlan::SaveDraft { text } => (Some(text.clone()), Some("draft")),
+                ReplyPlan::Gate(send) => (
+                    Some(send.output.messages.join("\n")),
+                    Some(if send.rule.mode == ActionMode::Auto {
+                        "auto"
+                    } else {
+                        "ask"
+                    }),
+                ),
+            };
+            let mut found =
+                json!({"output": parsed_output.output_json(), "reply": reply, "sends": sends});
+            if let Some(outcome) = parsed_output.outcome_fields() {
+                found["outcome"] = outcome;
+            }
+            log.found = Some(found);
+            return Ok(DONE.into());
+        }
         // Nothing is sent, staged or stored unless the run still holds its claim, its access is
         // unchanged, and the account it read is still the one signed in.
         check_run_guards(&*self.repo()?, job, &w, account.as_ref())?;
@@ -2254,7 +2309,9 @@ impl Core {
             );
         }
 
-        check_run_guards(&*self.repo()?, job, w, c)?;
+        if !log.test {
+            check_run_guards(&*self.repo()?, job, w, c)?;
+        }
         let md = crate::workspace::markdown::render(&blocks);
         let title = match prompts::sanitize_line(&a.name, 80) {
             t if t.is_empty() => "Briefing".to_string(),
@@ -2302,6 +2359,10 @@ impl Core {
                 .collect();
             output["linkedEvents"] = json!([]);
             output["suggestedTasks"] = json!([]);
+        }
+        if log.test {
+            log.found = Some(json!({"output": output}));
+            return Ok(DONE.into());
         }
         let mut r = self.repo()?;
         let now_commit = now();
@@ -2462,6 +2523,10 @@ impl Core {
             output["linkedEvents"] = json!([]);
             output["suggestedTasks"] = json!([]);
         }
+        if log.test {
+            log.found = Some(json!({"output": output}));
+            return Ok(DONE.into());
+        }
         let delivered: Vec<&str> = [(a.deliver.report, "report"), (a.deliver.today, "today")]
             .into_iter()
             .filter_map(|(done, what)| done.then_some(what))
@@ -2491,6 +2556,9 @@ impl Core {
 
     /// Ends the job with a `skipped` run that says why.
     fn commit_skipped(&self, job: &Job, log: &RunLog, reason: &str) -> Result<String> {
+        if log.test {
+            return Err(WorkspaceError::new("not_found", reason));
+        }
         let record = log.record("skipped", json!({"reason": reason}));
         let mut r = self.repo()?;
         let current = stored_job(&r, job)?;
@@ -2514,7 +2582,8 @@ impl Core {
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .unwrap_or("the mail");
-        if log.trigger["kind"] == "event"
+        if !log.test
+            && log.trigger["kind"] == "event"
             && self.offer_unread_again(&a.id, &source.id, &prompts::conversation_key(source))?
         {
             return self.commit_skipped(

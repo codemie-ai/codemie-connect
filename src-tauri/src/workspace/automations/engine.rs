@@ -702,7 +702,7 @@ impl Core {
         Ok(out)
     }
 
-    fn overdue_tasks_at(
+    pub(super) fn overdue_tasks_at(
         &self,
         r: &Repository,
         settings: &Settings,

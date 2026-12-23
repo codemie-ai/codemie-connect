@@ -87,7 +87,7 @@ export async function workflowSetupChecks({ open, check, assert, settled, OUT, c
       await page.waitForFunction(sel => /No channel matches/.test(document.querySelector(`${sel} [data-setup-text="channels"]`).textContent), PANEL);
       await page.waitForFunction(sel => /no channel matches/.test(document.querySelector(`${sel} #auto-preview`).textContent), PANEL);
       assert(await page.inputValue(`${PANEL} #auto-rule-0-text`) === 'supportzz' && await page.evaluate(() => document.activeElement.id) === 'auto-rule-0-text', 'typing keeps the field');
-      assert(/no channel matches/i.test(await page.textContent(`${PANEL} [data-footer-status]`)), 'the sentence follows');
+      assert(/no channel matches/i.test(await page.textContent(`${PANEL} #auto-say`)), 'the sentence follows');
       await key('Backspace');
       await key('Backspace');
       await page.waitForFunction(sel => /see 4 conversations/.test(document.querySelector(`${sel} #auto-preview-title`).textContent), PANEL);
@@ -116,7 +116,7 @@ export async function workflowSetupChecks({ open, check, assert, settled, OUT, c
       assert(await page.evaluate(() => document.activeElement.id) === 'auto-setup-limit-960', 'the limit keeps the focus');
       assert(await tabTo(page, '#auto-setup-alerts-on'), 'Tab reaches the notifications');
       await key('Space');
-      await page.waitForFunction(sel => /no notifications/.test(document.querySelector(`${sel} [data-footer-status]`).textContent), PANEL);
+      await page.waitForFunction(sel => /no notifications/.test(document.querySelector(`${sel} #auto-say`).textContent), PANEL);
       await page.waitForTimeout(400);
       const draft = (await asked(page)).automation.track;
       assert(draft.limitMins === 960 && draft.alertsOff === true && draft.ourSide.length === 3, `asked with the draft: ${JSON.stringify(draft)}`);
@@ -212,4 +212,33 @@ export async function workflowSetupChecks({ open, check, assert, settled, OUT, c
     assert(errors.length === 0, errors.join(' | '));
     await context.close();
   });
+
+  for (const [name, theme, width, height] of [['dark', 'dark', 1440, 900], ['light', 'light', 1440, 900], ['narrow', 'dark', 600, 800]]) {
+    await check(`workflow-setup (mail, ${name}): the draft's parts open their forms, and it is tested without saving`, async () => {
+      const { page, context, errors } = await open({ theme, width, height, hash: '#/automations' });
+      await page.click('[data-action="dock-tab"][data-tab="auto-list"]');
+      await page.waitForSelector('.ws-auto2-template');
+      await settled(page);
+      await page.click('[data-action="automation-template"][data-id="budget-requests"]');
+      await page.waitForSelector(`${PANEL} #auto-say`);
+      await page.waitForTimeout(400);
+      await page.click(`${PANEL} #auto-say-match`);
+      await page.waitForSelector(`${PANEL} #auto-step-match:not([hidden])`);
+      await page.fill(`${PANEL} #auto-senders`, '@example.test');
+      await page.waitForFunction(sel => /from @example\.test/.test(document.querySelector(`${sel} #auto-say`).textContent), PANEL);
+      assert(await page.evaluate(() => document.activeElement.id) === 'auto-senders', 'typing keeps the field');
+      await page.waitForSelector(`${PANEL} #auto-test-run-m-t1`);
+      assert((await fits(page)).length === 0, `overflow: ${await fits(page)}`);
+      await page.screenshot({ path: join(OUT, `workflow-setup-mail-${name}.png`) });
+      await page.click(`${PANEL} #auto-test-run-m-t1`);
+      await page.waitForSelector(`${PANEL} #auto-test-result`);
+      assert(/nothing was sent or saved/.test(await page.textContent(`${PANEL} #auto-test-result`)), 'says it was a test');
+      assert((await calls(page, 'automation_save')).length === 0, 'nothing is saved');
+      assert((await fits(page)).length === 0, `result: overflow ${await fits(page)}`);
+      await page.waitForTimeout(200);
+      await page.screenshot({ path: join(OUT, `workflow-setup-mail-${name}-tested.png`) });
+      assert(errors.length === 0, errors.join(' | '));
+      await context.close();
+    });
+  }
 }

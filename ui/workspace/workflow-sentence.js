@@ -66,7 +66,7 @@ function filterWords(record) {
 }
 
 /** What it does with Claude beside tracking, and whether any of it may reach a client. */
-function claudeWords(record) {
+export function claudeWords(record) {
   const d = record.deliver || {};
   const out = [];
   let sends = false;
@@ -92,7 +92,8 @@ function claudeWords(record) {
 
 /**
  * What the workflow will do, as plain sentences: `[{text, bad?}]`. Everything it would do beside
- * tracking is named, asked for or not, and what is missing is `bad`. `ctx.catalog` holds the
+ * tracking is named, asked for or not, and what is missing is `bad`. `marks` are the words that
+ * open a setting: `[[part, words]]`. `ctx.catalog` holds the
  * Teams channels Connect has listed.
  */
 export function sentenceParts(record, ctx = {}) {
@@ -101,17 +102,17 @@ export function sentenceParts(record, ctx = {}) {
   const team = (track.ourSide || []).length;
   const who = team ? `that neither you nor your team of ${team} has answered` : 'that you haven’t answered';
   const parts = [channels.bad
-    ? { text: `Watches no channel yet: ${channels.text[0].toLowerCase()}${channels.text.slice(1)}.`, bad: true }
-    : { text: `Watches ${channels.text} and shows you conversations ${who}${filterWords(record).map(w => `, ${w}`).join('')}.` }];
+    ? { text: `Watches no channel yet: ${channels.text[0].toLowerCase()}${channels.text.slice(1)}.`, bad: true, marks: [['channels', 'no channel']] }
+    : { text: `Watches ${channels.text} and shows you conversations ${who}${filterWords(record).map(w => `, ${w}`).join('')}.`, marks: [['channels', channels.text], ['team', team ? `your team of ${team}` : 'you']] }];
   const limit = track.limitMins;
-  parts.push({ text: limit ? `One is late after ${workingTime(limit)}.` : 'Nothing counts as late.' });
+  parts.push(limit ? { text: `One is late after ${workingTime(limit)}.`, marks: [['time', workingTime(limit)]] } : { text: 'Nothing counts as late.', marks: [['time', 'late']] });
   if (limit) {
     // Native sends "30 min left" only when the limit is longer than that.
-    parts.push({ text: track.alertsOff ? 'You get no notifications.' : limit > 30 ? 'You get “30 min left” and “Overdue” notifications.' : 'You get an “Overdue” notification.' });
+    parts.push({ text: track.alertsOff ? 'You get no notifications.' : limit > 30 ? 'You get “30 min left” and “Overdue” notifications.' : 'You get an “Overdue” notification.', marks: [['alerts', track.alertsOff ? 'no notifications' : limit > 30 ? '“30 min left” and “Overdue” notifications' : '“Overdue” notification']] });
   }
   if (track.critical) parts.push({ text: 'Its conversations are marked critical in the Inbox.' });
   const claude = claudeWords(record);
-  if (claude.runs) parts.push({ text: `Claude also runs for each new question${claude.out.length ? ` and ${listed(claude.out)}` : ''}.` });
+  if (claude.runs) parts.push({ text: `Claude also runs for each new question${claude.out.length ? ` and ${listed(claude.out)}` : ''}.`, marks: [['steps', 'Claude also runs']] });
   if (!claude.sends) parts.push({ text: 'Nothing is sent to clients.' });
   return parts;
 }
@@ -139,6 +140,39 @@ export function turnOnBlock(record, ctx) {
 
 /** Whether a workflow that is on matches none of the listed channels; not said before the list is read. */
 export const matchesNoChannel = (a, catalog) => a.enabled && isChannelTracking(a) && catalog.length > 0 && namesChannels(a.trigger) && !resolveChannels(a.trigger, catalog).length;
+
+/** One highlighted part of the draft: a button that opens what it says. `attrs` name what. */
+const sayButton = (text, { key, attrs, open, bad }) => `<button type="button" class="ws-auto-say-part" id="auto-say-${key}" ${attrs} aria-expanded="${!!open}"${bad ? ' data-bad="true"' : ''}>${e(text)}</button>`;
+
+/** A short part and the stop or comma after it stay on one line. */
+const keepStops = html => html.replace(/(<button\b[^>]*>[^<]{1,44}<\/button>)([.,:])/g, '<span class="ws-auto-say-keep">$1$2</span>');
+
+/** The draft of a channel workflow: its sentences with each setting's words highlighted. */
+function channelSay(record, ctx) {
+  const open = ctx.editor?.open;
+  return sentenceParts(record, ctx).map(({ text, bad, marks = [] }) => {
+    let html = '';
+    let rest = text;
+    for (const [part, words] of marks) {
+      const at = rest.indexOf(words);
+      if (at < 0) continue;
+      const attrs = part === 'steps' ? 'data-action="automation-view" data-view="steps"' : `data-action="automation-setup-open" data-part="${part}"`;
+      html += e(rest.slice(0, at)) + sayButton(words, { key: part, attrs, open: open === part, bad: bad || (part === 'team' && !(record.track.ourSide || []).length) });
+      rest = rest.slice(at + words.length);
+    }
+    return html + e(rest);
+  }).join(' ');
+}
+
+/**
+ * The workflow written out as a draft, its main steps highlighted (`#auto-say`). `pieces` are
+ * another kind's `[{text, step?, bad?}]`, each step opening its form beside the draft; a channel
+ * workflow writes its own from its settings.
+ */
+export function sayHtml(record, ctx, pieces = []) {
+  if (kindOf(record)) return keepStops(channelSay(record, ctx));
+  return keepStops(pieces.map(p => (p.step ? sayButton(p.text, { key: p.key || p.step, attrs: `data-action="automation-select-step" data-step="${p.step}"`, open: ctx.selected === p.step, bad: p.bad }) : e(p.text))).join(''));
+}
 
 // ---------------------------------------------------------------- the team
 
@@ -262,7 +296,7 @@ const SECTIONS = {
 function sectionHtml(key, record, ctx) {
   const s = SECTIONS[key];
   if (s.applies && !s.applies(record)) return '';
-  return `<section class="ws-auto-setup-section" id="auto-setup-${key}" aria-labelledby="auto-setup-${key}-label"><h3 class="ws-field-label" id="auto-setup-${key}-label">${s.label}</h3>${s.body(record, ctx)}</section>`;
+  return `<section class="ws-auto-setup-section" id="auto-setup-${key}"${ctx.editor?.open === key ? ' data-open="true"' : ''} aria-labelledby="auto-setup-${key}-label"><h3 class="ws-field-label" id="auto-setup-${key}-label">${s.label}</h3>${s.body(record, ctx)}</section>`;
 }
 
 // ---------------------------------------------------------------- the preview
@@ -364,18 +398,20 @@ function openQuestions(editor) {
  * The setup screen for `draft` (its description) and `record` (what it saves). `ctx`: the channel
  * context (`channelContext`), `hours` the workspace's working hours, `editor` the editor's state
  * and `channelsHtml` the channel picker, drawn here while its setting is open. A blank workflow has
- * no kind yet: its description, and no settings until they are filled in.
+ * no kind yet: its description, and no settings until they are filled in. Any other kind shows the
+ * form of the step picked in its draft (`stepHtml`). `sayHtml` is the draft, `testHtml` its test.
  */
 export function setupView(draft, record, ctx) {
   const { editor } = ctx;
   const busy = !!editor?.busy;
   const kind = kindOf(record);
-  const settings = kind ? kind.sections.map(key => sectionHtml(key, record, ctx)).join('')
+  const blank = !!editor?.blank;
+  const settings = !blank && !kind ? ctx.stepHtml : kind ? kind.sections.map(key => sectionHtml(key, record, ctx)).join('')
     : '<section class="ws-auto-setup-section"><h3 class="ws-field-label">Settings</h3><small class="ws-field-hint">They appear here once they are filled in from your words, for you to check and change.</small></section>';
-  return `<div class="ws-auto-setup"><div class="ws-auto-setup-scroll"><div class="ws-auto-setup-grid">
+  return `<div class="ws-auto-setup"${kind || blank ? '' : ' data-steps="true"'}><div class="ws-auto-setup-scroll"><div class="ws-auto-setup-grid">
     <section class="ws-auto-setup-main">
       <label class="ws-field-label" for="auto-describe">What should it do?</label>
-      ${textArea(draft.describe || '', { id: 'auto-describe', name: 'auto-describe', rows: 5, maxlength: DESCRIPTION_MAX, readonly: busy, placeholder: `In your own words: ${kind ? 'which channels, who answers there, and when it is late' : 'what starts it, what it looks at and what you want back'}. For example: watch every channel that ends with “support” and show me clients nobody has answered for 4 hours. My team is Mira and Tom.` })}
+      ${textArea(draft.describe || '', { id: 'auto-describe', name: 'auto-describe', rows: 5, maxlength: DESCRIPTION_MAX, readonly: busy, placeholder: `In your own words: ${kind && !blank ? 'which channels, who answers there, and when it is late' : 'what starts it, what it looks at and what you want back'}. For example: watch every channel that ends with “support” and show me clients nobody has answered for 4 hours. My team is Mira and Tom.` })}
       <div class="ws-auto-describe-foot">
         ${button('✦ Fill in the settings', { action: 'automation-build', variant: 'magic', size: 'sm', disabled: busy, attrs: { 'aria-busy': busy ? 'true' : undefined } })}
         ${busy ? spinner('Filling in the settings') : ''}
@@ -383,19 +419,19 @@ export function setupView(draft, record, ctx) {
       </div>
       ${editor?.buildError ? `<p class="ws-field-error" role="alert">Couldn't fill in the settings: ${e(editor.buildError)}</p>` : ''}
       ${openQuestions(editor)}
+      ${blank ? '' : `<div class="ws-auto-draft"><h3 class="ws-field-label" id="auto-say-label">What it will do</h3><p class="ws-auto-say" id="auto-say" aria-labelledby="auto-say-label">${ctx.sayHtml}</p><small class="ws-field-hint">Click a highlighted part to change it.</small></div>`}
     </section>
     <aside class="ws-auto-setup-side" aria-label="Settings"><fieldset class="ws-auto-setup-fields"${busy ? ' disabled' : ''}>
       ${settings}
-      ${button(kind ? 'Advanced' : 'Set it up step by step', { action: 'automation-view', iconName: 'sliders', size: 'sm', variant: 'ghost', title: 'Every step and option of this workflow', attrs: { 'data-view': 'steps', id: 'auto-setup-advanced' } })}
+      ${button(blank ? 'Set it up step by step' : 'Advanced', { action: 'automation-view', iconName: 'sliders', size: 'sm', variant: 'ghost', title: 'Every step and option of this workflow', attrs: { 'data-view': 'steps', id: 'auto-setup-advanced' } })}
     </fieldset></aside>
     ${kind?.preview ? `<section class="ws-auto-setup-preview" id="auto-preview" aria-labelledby="auto-preview-title">${kind.preview(editor?.preview, { track: record.track, zone: ctx.zone, openMore: editor?.openMore })}</section>` : ''}
+    ${ctx.testHtml ? `<section class="ws-auto-setup-preview ws-auto-setup-test" id="auto-test" aria-labelledby="auto-test-title">${ctx.testHtml}</section>` : ''}
   </div></div></div>`;
 }
 
-/** The footer's sentence and, when it would show nothing, why it cannot be turned on (`#auto-turn-why`). */
+/** The footer: why it cannot be turned on when it would show nothing (`#auto-turn-why`), and that nothing is saved yet. */
 export function sentenceHtml(record, ctx) {
-  if (!kindOf(record)) return '<p class="ws-auto-setup-sentence">Describe it first. Nothing is saved or runs until you say so.</p>';
   const why = turnOnBlock(record, ctx);
-  const sentence = sentenceParts(record, ctx).map(p => (p.bad ? `<span data-bad="true">${e(p.text)}</span>` : e(p.text))).join(' ');
-  return `${why ? `<p class="ws-auto-turn-why" id="auto-turn-why">${icon('alert')}<span>${record.enabled ? 'It is on, but shows nothing.' : 'Can’t be turned on yet.'} ${e(why)}</span></p>` : ''}<p class="ws-auto-setup-sentence">${sentence}</p>`;
+  return `${why ? `<p class="ws-auto-turn-why" id="auto-turn-why">${icon('alert')}<span>${record.enabled ? 'It is on, but shows nothing.' : 'Can’t be turned on yet.'} ${e(why)}</span></p>` : ''}<p class="ws-auto-setup-sentence">Nothing is saved until you save.</p>`;
 }
