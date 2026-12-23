@@ -616,10 +616,13 @@ async function codemieChecks({ open, check, assert, shot, theme }) {
       assert(high > 40 && seen >= high - 1, `${width}x${height}: ${seen} of ${high} px of the folders are in sight`);
       if (width === 480) await shot(page, `plugins-${theme}-480-skill-folders`);
       await page.waitForTimeout(450);
+      const before = await page.evaluate(() => window.__codemieSent.length);
       await page.click(submit);
       await page.waitForSelector(dialog, { state: 'detached' });
-      const { choice } = (await page.evaluate(() => window.__codemieSent)).at(-1)[1];
-      assert(JSON.stringify(choice) === JSON.stringify({ name: 'harbor-review', agent: 'both', scope: 'user', folders: FOLDERS }), JSON.stringify(choice));
+      // The answer is on its way when the dialog goes; one of the round before doesn't count.
+      const answer = await page.waitForFunction(from => window.__codemieSent.slice(from).find(([what]) => what === 'answer'), before);
+      const [, { choice }] = await answer.jsonValue();
+      assert(JSON.stringify(choice) === JSON.stringify({ name: 'harbor-review', agent: 'both', scope: 'user', folders: FOLDERS }), `${width}x${height}: the answer is ${JSON.stringify(choice)}`);
     }
   });
 
