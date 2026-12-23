@@ -355,6 +355,34 @@ async fn a_skill_that_comes_back_to_a_project_is_on_the_list_once() {
     }
 }
 
+/// A project's folder got another name, but only in upper and lower case.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_project_that_is_spelled_in_another_way_is_the_same() {
+    let mut w = world().await;
+    w.tides();
+    w.puts("s-1", "tides", "claude", "project").await.unwrap();
+    let now = w.project.with_file_name("Harbor");
+    std::fs::rename(&w.project, &now).unwrap();
+    if !w.project.exists() {
+        // This disk tells the two apart.
+        return;
+    }
+    assert_eq!(w.state().await, "ok");
+    let key = w.key().await;
+    // The system's dialog gives it as it is now.
+    w.project = now;
+    let f = w.puts("s-1", "tides", "claude", "project").await;
+    let f = f.unwrap_err();
+    assert!(f.message.contains("Update it instead"), "{}", f.message);
+    w.has("s-1", "tides", "New.\n", &[]);
+    let (token, _) = asked(w.asks("skills.update", key).await, "skill_update");
+    w.says(&token, json!(true)).await.unwrap();
+    let folder = w.project.join(".claude/skills/tides");
+    assert!(text_of(folder.join("SKILL.md")).contains("New."));
+    assert_eq!(w.state().await, "ok");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn no_execute_permission() {

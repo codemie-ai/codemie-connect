@@ -82,6 +82,16 @@ fn allowed<T>(opened: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
+/// Whether the real path of a folder is the one that was chosen. Most Macs take a name in upper and
+/// lower case, so a folder that is only spelled in another way since then is still the same one.
+fn is_chosen(real: &Path, chosen: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    if let (Some(real), Some(chosen)) = (real.to_str(), chosen.to_str()) {
+        return super::package::folded(real) == super::package::folded(chosen);
+    }
+    real == chosen
+}
+
 /// Fails when something else has this name by now.
 fn same(dir: &Held, name: &OsStr, id: Id) -> io::Result<()> {
     before(dir, name);
@@ -96,7 +106,7 @@ impl Held {
     /// leads to another folder.
     pub(super) fn open(path: &Path) -> io::Result<Held> {
         let held = Held(sys::open(path)?, 0);
-        match dunce::canonicalize(path)? == path {
+        match is_chosen(&dunce::canonicalize(path)?, path) {
             true => Ok(held),
             false => Err(ErrorKind::NotADirectory.into()),
         }
