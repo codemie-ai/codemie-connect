@@ -56,16 +56,10 @@ impl Next {
 
 fn unwritten(e: &io::Error) -> Fail {
     log::info!("[codemie] a skill's folder: {:?}", e.kind());
-    match e.kind() {
-        ErrorKind::AlreadyExists => Fail::new(
-            "bad",
-            "Two files of this skill have the same name on your computer. Nothing was changed",
-        ),
-        _ => Fail::new(
-            "server",
-            "Connect can't write into the folder of the skills. Nothing was changed",
-        ),
-    }
+    Fail::new(
+        "server",
+        "Connect can't write into the folder of the skills. Nothing was changed",
+    )
 }
 
 // ------------------------------------------------------------------ the whole of it
@@ -219,7 +213,16 @@ fn write(spot: &Spot, id: &str, files: &[(&str, Cow<'_, [u8]>)]) -> Result<(), F
         }
         let folder = folder_of(&fresh, Path::new(path)).map_err(|e| unwritten(&e))?;
         let name = path.rsplit('/').next().unwrap_or_default();
-        write_new(&folder.join(name), bytes).map_err(|e| unwritten(&e))?;
+        write_new(&folder.join(name), bytes).map_err(|e| match e.kind() {
+            ErrorKind::AlreadyExists => Fail::new(
+                "bad",
+                format!(
+                    "“{}” of this skill has the name of another of its files on your computer. Nothing was changed",
+                    told(path)
+                ),
+            ),
+            _ => unwritten(&e),
+        })?;
     }
     let written = files.iter().find(|(path, _)| *path == MAIN);
     let mut there = fs::read_dir(&fresh).map_err(|e| unwritten(&e))?;

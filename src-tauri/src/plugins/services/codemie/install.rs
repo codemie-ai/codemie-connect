@@ -7,6 +7,7 @@
 //! project comes from the system's dialog, and the plugin learns neither.
 //!
 //! - `package`: what may be installed, and the skill that asks an assistant.
+//! - `loads`: what an agent does with a skill's text before it follows it.
 //! - `place`: where it goes, and what stands there.
 //! - `change`: how a folder gets there, changes and goes.
 //! - `record`: what is installed.
@@ -26,6 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 mod change;
+mod loads;
 mod package;
 mod place;
 mod record;
@@ -253,7 +255,16 @@ async fn install(s: &Arc<Services>, who: &Caller, which: Which) -> Result<Reply,
 
 /// What a dialog says of a skill somebody else wrote.
 fn facts_of(who: &Caller, package: &Package, origin: &str) -> Value {
+    /// So many files that are left out, and so many that an agent may read, are named.
+    const LEFT: usize = 50;
+    const READS: usize = 20;
+    let (left, reads) = (&package.left, package.reads());
+    let named = left.iter().take(LEFT).map(|path| json!({ "path": path }));
     json!({
+        "left": named.collect::<Vec<_>>(),
+        "leftMore": left.len().saturating_sub(LEFT),
+        "reads": reads.iter().take(READS).collect::<Vec<_>>(),
+        "readsMore": reads.len().saturating_sub(READS),
         "plugin": who.p.name,
         "kind": package.kind,
         "title": package.title,

@@ -2,16 +2,19 @@
 //!
 //! All of it was made by somebody else and will be read, and followed, by a coding agent. So it is
 //! fetched whole before anything is shown, counted on the bytes that arrive, and refused as a whole
-//! when one path could lead out of its folder, hide, or stand for another file on some disk. The
-//! copy that is checked here is the one the dialog shows and the one that is written.
+//! when one path could lead out of its folder or stand for another file on some disk, or when an
+//! agent would load that file by itself. Hidden files and what systems leave behind aren't written,
+//! and the dialog names them. The copy that is checked here is the one the dialog shows and the one
+//! that is written.
 //!
 //! `SKILL.md` begins with a front matter that Connect writes, with the name of the folder and the
-//! description as one quoted line, so that its author can't say there which tools an agent may use.
-//! And nothing in it may run a command when an agent only loads it (`hidden::skill_md_problem`).
-use super::disk::{is_reserved, is_unseen, page};
+//! description as one quoted line each, so that its author can't say there which tools an agent may
+//! use. And nothing in it may run a command, or read a file of the user, when an agent only loads it
+//! (`loads`).
+use super::disk::{is_reserved, is_unseen, page, told};
 use super::place::sha;
 use super::*;
-use crate::plugins::services::hidden::{skill_md_problem, skill_name};
+use crate::plugins::services::hidden::skill_name;
 use futures_util::{stream, StreamExt, TryStreamExt};
 use skills_read::{is_script, is_script_text, SkillBody, LIMIT};
 
@@ -29,6 +32,16 @@ const ABOUT: usize = 1024;
 const TIME: Duration = Duration::from_secs(3 * 60);
 /// Names that Claude Code keeps for itself.
 const KEPT: [&str; 2] = ["synced", "anthropic-skills"];
+/// What systems leave behind, in small letters: it comes along when somebody zips a folder.
+const LEFTOVERS: [&str; 4] = ["__macosx", ".ds_store", "thumbs.db", "desktop.ini"];
+/// Files that an agent loads by itself once it reads one beside them, in small letters.
+const LOADED: [&str; 5] = [
+    "claude.md",
+    "claude.local.md",
+    "agents.md",
+    "gemini.md",
+    "copilot-instructions.md",
+];
 
 /// What an installed skill is on the server.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,6 +69,8 @@ pub struct Package {
     /// `SKILL.md` below its front matter.
     text: String,
     files: Vec<File>,
+    /// The paths of files that came with it and aren't written.
+    pub left: Vec<String>,
     pub kits: Vec<String>,
     pub mcp: Vec<String>,
     /// When it last changed, as the server says.
@@ -71,13 +86,16 @@ fn bad(why: impl Into<String>) -> Fail {
 
 /// Whether a folder may have this name; it is the skill's name for an agent.
 pub(super) fn check_name(name: &str) -> Result<(), Fail> {
-    if !skill_name(name) {
+    // A hyphen in front would be an option on a command line.
+    if !skill_name(name) || name.starts_with('-') || name.ends_with('-') {
         return Err(bad(
-            "A skill's name has 1 to 64 letters a to z, digits and hyphens",
+            "A skill's name has 1 to 64 letters a to z, digits and hyphens, and no hyphen at its ends",
         ));
     }
     if is_reserved(name) || KEPT.contains(&name) {
-        return Err(bad("This name is taken by the system. Choose another one"));
+        return Err(bad(
+            "The name is one that your computer or an agent keeps for itself. Choose another one",
+        ));
     }
     Ok(())
 }
@@ -119,26 +137,66 @@ pub(super) fn is_safe(path: &str) -> bool {
     path.len() <= PATH && path.split('/').all(good)
 }
 
-/// Fails for one bad path, and when two could be one file, or a file and a folder, on some disk.
-fn check_paths<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), Fail> {
+/// Whether a file at this path is hidden, or left behind by a system. Only for a path that leads
+/// nowhere else.
+fn is_leftover(path: &str) -> bool {
+    let mut parts = path.split('/');
+    parts.any(|part| part.starts_with('.') || LEFTOVERS.contains(&folded(part).as_str()))
+}
+
+/// Whether each part of this path is a name, and one a dialog can show as it is.
+fn is_plain(path: &str) -> bool {
+    let is_name = |part: &str| !matches!(part, "" | "." | "..");
+    let is_odd = |c: char| matches!(c, '\\' | ':') || is_unseen(c);
+    path.len() <= PATH && path.split('/').all(is_name) && !path.contains(is_odd)
+}
+
+/// The paths of the files to write, and of those that are left out. Fails for one bad path.
+fn sorted(paths: impl Iterator<Item = String>) -> Result<(Vec<String>, Vec<String>), Fail> {
+    let (mut files, mut left) = (Vec::new(), Vec::new());
+    for path in paths {
+        if is_plain(&path) && is_leftover(&path) {
+            left.push(path);
+            continue;
+        }
+        if !is_safe(&path) {
+            return Err(bad(format!(
+                "This skill has a file with a name that isn't safe on your computer: “{}”. Nothing was changed",
+                told(&path)
+            )));
+        }
+        let name = path.rsplit('/').next().unwrap_or_default();
+        if LOADED.contains(&folded(name).as_str()) {
+            return Err(bad(format!(
+                "This skill has the file “{}”, which an agent loads by itself when it works beside it. Nothing was changed",
+                told(&path)
+            )));
+        }
+        files.push(path);
+    }
+    check_twins(files.iter().map(String::as_str))?;
+    files.sort();
+    left.sort();
+    Ok((files, left))
+}
+
+/// Fails when two paths could be one file, or a file and a folder, on some disk.
+fn check_twins<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), Fail> {
     // Each file and folder, by the way a disk may see it: how it is written, and whether it is a
     // file.
     let mut seen: HashMap<String, (&str, bool)> = HashMap::new();
     for path in paths {
-        if !is_safe(path) {
-            return Err(bad(
-                "This skill has a file with a name that isn't safe on your computer. Nothing was installed",
-            ));
-        }
         let folders = path
             .match_indices('/')
             .map(|(end, _)| (&path[..end], false));
         for (at, is_file) in folders.chain([(path, true)]) {
             let before = seen.insert(folded(at), (at, is_file));
-            if before.is_some_and(|before| is_file || before != (at, false)) {
-                return Err(bad(
-                    "Two files of this skill have the same name for some computers. Nothing was installed",
-                ));
+            if let Some(before) = before.filter(|before| is_file || *before != (at, false)) {
+                return Err(bad(format!(
+                    "“{}” and “{}” of this skill are the same name for some computers. Nothing was changed",
+                    told(before.0),
+                    told(at)
+                )));
             }
         }
     }
@@ -186,19 +244,18 @@ impl Package {
         body: SkillBody,
         at_once: usize,
     ) -> Result<Package, Fail> {
-        if body.files.len() > MOST_FILES {
-            return Err(Fail::new("limit", "This skill has more than 100 files"));
-        }
         if is_reserved(body.name.trim()) {
             return Err(bad(
-                "This skill has a name that your computer keeps for itself. Nothing was installed",
+                "This skill has a name that your computer keeps for itself. Nothing was changed",
             ));
         }
-        check_paths(body.files.iter().map(|f| f.path.as_str()))?;
+        let (paths, left) = sorted(body.files.into_iter().map(|f| f.path))?;
+        if paths.len() > MOST_FILES {
+            return Err(Fail::new("limit", "This skill has more than 100 files"));
+        }
         let id = body.id.as_str();
-        let read = body.files.iter().map(|f| async {
-            let bytes = skills_read::file(c, id, &f.path).await?;
-            let path = f.path.clone();
+        let read = paths.into_iter().map(|path| async {
+            let bytes = skills_read::file(c, id, &path).await?;
             Ok::<_, Fail>(File { path, bytes })
         });
         // Put together first: a closure over the list can't move between threads.
@@ -213,7 +270,6 @@ impl Package {
             files.push(file);
         }
         drop(read);
-        files.sort_by(|a, b| a.path.cmp(&b.path));
         let title = text(&json!(body.name)).unwrap_or_default();
         let about = body.about.as_deref().map(line).unwrap_or_default();
         Ok(Package {
@@ -228,6 +284,7 @@ impl Package {
             about: body.about,
             text: body.content,
             files,
+            left,
             kits: body.kits,
             mcp: body.mcp,
             updated: body.updated,
@@ -259,6 +316,7 @@ impl Package {
             about,
             text: include_str!("assistant.md").replace("{{id}}", id),
             files: Vec::new(),
+            left: Vec::new(),
             kits: names(&a["toolkits"], "toolkit"),
             mcp: mcp_servers(a),
             updated: None,
@@ -272,7 +330,15 @@ impl Package {
         if main.len() > MOST_MAIN {
             return Err(Fail::new("limit", "The text of this skill is over 256 KB"));
         }
-        skill_md_problem(&main).map_or(Ok(()), |why| Err(bad(format!("Not installed: {why}"))))
+        match loads::problem(&main, &self.says, &self.text) {
+            None => Ok(()),
+            Some(why) => Err(bad(format!("This skill can't be installed: {why}"))),
+        }
+    }
+
+    /// The files an agent may read when it loads `SKILL.md`.
+    pub(super) fn reads(&self) -> Vec<String> {
+        loads::reads(&format!("{}\n{}", self.says, self.text))
     }
 
     /// The name its folder can have.
@@ -286,7 +352,7 @@ impl Package {
         // In double quotes only these two mean something, in YAML as in JSON.
         let says = says.replace('\\', "\\\\").replace('"', "\\\"");
         format!(
-            "---\nname: {name}\ndescription: \"{says}\"\n---\n\n{}",
+            "---\nname: \"{name}\"\ndescription: \"{says}\"\n---\n\n{}",
             self.text
         )
     }

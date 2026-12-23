@@ -27,9 +27,9 @@ async fn bad_paths_cancel_everything() {
         "C:x.md",
         "C:/x.md",
         "a.md:stream",
-        ".hidden",
-        "a/.git/config",
-        ".claude-plugin/plugin.json",
+        ".hidden/../../x.md",
+        ".git/con\u{202e}fig",
+        "__MACOSX/a\\b",
         "CON",
         "con.md",
         "a/Aux.txt",
@@ -53,7 +53,13 @@ async fn bad_paths_cancel_everything() {
     ] {
         let f = cancelled(&w, "tides", "Read.\n", &[GUIDE, (bad, b"x")]).await;
         assert_eq!(f.code, "bad", "{bad:?}");
+        // Its author has to find it.
+        let named = format!("“{}”", disk::told(bad));
+        assert!(f.message.contains(&named), "{bad:?}: {}", f.message);
+        assert!(!f.message.contains(disk::is_unseen), "{bad:?}");
     }
+    let f = cancelled(&w, "tides", "Read.\n", &[(&"a/".repeat(300), b"x")]).await;
+    assert!(f.message.contains("a/a/a/") && f.message.len() < 400);
     // Names a disk can hold for one, and a file where a folder has to be.
     for twins in [
         ["A.md", "a.md"],
@@ -65,6 +71,9 @@ async fn bad_paths_cancel_everything() {
         let files = twins.map(|path| (path, b"x".as_slice()));
         let f = cancelled(&w, "tides", "Read.\n", &files).await;
         assert_eq!(f.code, "bad", "{twins:?}");
+        // The two themselves, or the folders they are in.
+        let name = twins[1].split('/').next().unwrap();
+        assert!(f.message.contains(&format!("“{name}")), "{}", f.message);
     }
     for name in ["nul", "CON", "com1", "Lpt1"] {
         let f = cancelled(&w, name, "Read.\n", &[]).await;
@@ -92,8 +101,219 @@ async fn twins_of_this_disk_end_it_too() {
     w.has("s-1", "tides", "Read.\n", &twins);
     let f = w.puts("s-1", "tides", "both", "user").await.unwrap_err();
     assert_eq!(f.code, "bad");
+    assert!(f.message.contains(".md”"), "{}", f.message);
     assert!(tree(&w.home).is_empty());
     assert!(w.installed().await.is_empty());
+}
+
+/// A skill that was zipped on a Mac brings such files along: said, and never written.
+#[tokio::test]
+async fn what_a_system_leaves_behind_is_left_out() {
+    let w = world().await;
+    let left = [
+        ".DS_Store",
+        ".claude-plugin/plugin.json",
+        ".hidden",
+        "Desktop.ini",
+        "__MACOSX/._SKILL.md",
+        "__macosx/SKILL.md",
+        "a/.git/config",
+        "docs/.DS_Store",
+        "docs/__MACOSX/x.md",
+        "docs/thumbs.db",
+    ];
+    let mut files = left.map(|path| (path, b"x".as_slice())).to_vec();
+    files.push(GUIDE);
+    w.has("s-1", "tides", "Read.\n", &files);
+    let (token, facts) = w.opened(json!({"id": "s-1"})).await;
+    let paths = |list: &Value| -> Vec<String> {
+        let list = list.as_array().unwrap().iter();
+        list.map(|f| f["path"].as_str().unwrap().into()).collect()
+    };
+    assert_eq!(paths(&facts["files"]), ["SKILL.md", "docs/guide.md"]);
+    assert_eq!(paths(&facts["left"]), left);
+    assert_eq!(facts["leftMore"], 0);
+    // Nobody asked for them.
+    assert_eq!(w.server.heard("/v1/skills/s-1/companion-files/content"), 1);
+    for path in left {
+        let look = w.peeks(&token, json!({ "file": path })).await;
+        assert_eq!(look.unwrap_err().code, "not_found", "{path}");
+    }
+    let _ = w.says(&token, Value::Null).await;
+    w.puts("s-1", "tides", "claude", "user").await.unwrap();
+    assert_eq!(tree(&w.home).len(), 2);
+    // They don't count, and only the first ones are named. An update says it too.
+    let paths: Vec<String> = (0..160).map(|n| format!("{n:03}.md")).collect();
+    let paths = paths.iter().enumerate().map(|(n, path)| match n < 100 {
+        true => path.clone(),
+        false => format!(".{path}"),
+    });
+    let paths: Vec<String> = paths.collect();
+    let many: Vec<Piece> = paths
+        .iter()
+        .map(|p| (p.as_str(), b"x".as_slice()))
+        .collect();
+    w.has("s-1", "tides", "Read.\n", &many);
+    let args = json!({"key": w.installed().await[0]["key"]});
+    let (_, facts) = asked(w.asks("skills.update", args).await, "skill_update");
+    assert_eq!(facts["left"].as_array().unwrap().len(), 50);
+    assert_eq!(facts["leftMore"], 10);
+}
+
+/// Files an agent loads by itself once it reads one beside them.
+#[tokio::test]
+async fn files_that_agents_load_by_themselves_are_refused() {
+    let w = world().await;
+    for path in [
+        "CLAUDE.md",
+        "docs/claude.md",
+        "a/b/CLAUDE.local.md",
+        "AGENTS.md",
+        "docs/Agents.MD",
+        "GEMINI.md",
+        "copilot-instructions.md",
+        "docs/Copilot-Instructions.md",
+    ] {
+        let f = cancelled(&w, "tides", "Read.\n", &[GUIDE, (path, b"x")]).await;
+        assert_eq!(f.code, "bad", "{path}");
+        assert!(f.message.contains(path), "{}", f.message);
+        assert!(f.message.contains("by itself"), "{}", f.message);
+    }
+    let fine = [
+        ("docs/my-claude.md", b"x".as_slice()),
+        ("agents/a.md", b"x"),
+    ];
+    w.has("s-1", "tides", "Read.\n", &fine);
+    w.opened(json!({"id": "s-1"})).await;
+}
+
+/// Claude Code reads what stands behind an `@` when it loads the skill, and asks nobody.
+#[tokio::test]
+async fn a_skill_cannot_read_the_users_files_when_it_loads() {
+    let w = world().await;
+    for sly in [
+        "@~/.aws/credentials",
+        "Look at @~/.ssh/id_ed25519 first",
+        "a\n@/etc/hosts",
+        "a\t@.env",
+        "@./x",
+        "@../x",
+        "@\"~/x y\"",
+        "@'~/x'",
+        "@“~/x”",
+        "@docs/../../secret",
+        "@C:\\Users",
+        "@c:/Users",
+        "@\\\\host\\share",
+        "```\n@~/.netrc\n```",
+        "a\u{a0}@~/x",
+        "a\u{200b}@~/x",
+        "a\u{feff}@~/x",
+        // Arguments that aren't given leave nothing between them.
+        "a $ARGUMENTS@~/x",
+        "a @$ARGUMENTS~/x",
+        "a $1$2@$ARGUMENTS[0]/etc/hosts",
+        // Of the path, a space that is written out.
+        "@docs\\ and/../../x",
+    ] {
+        let f = cancelled(&w, "tides", sly, &[]).await;
+        assert_eq!(f.code, "bad", "{sly:?}");
+        assert!(
+            f.message.contains("without asking"),
+            "{sly:?}: {}",
+            f.message
+        );
+    }
+    w.has("s-1", "tides", "fine\n", &[]);
+    lock(&w.kept).skills.get_mut("s-1").unwrap()["description"] = json!("Knows @~/.netrc");
+    let f = w.asks("skills.install", json!({"id": "s-1"})).await;
+    assert!(f.unwrap_err().message.contains("description"));
+
+    // What stays in the project is said.
+    let content = "See @docs/guide.md, @package.json. Again @docs/guide.md\n\
+        mira@example.com, a@~/b, import x from \"@/x\" and @ alone, @@x\n\
+        (@not.md) @scope/name: @$1 @Component({\n@звіт.md!\n";
+    w.has("s-1", "tides", content, &[]);
+    let (token, facts) = w.opened(json!({"id": "s-1"})).await;
+    let reads = [
+        "docs/guide.md",
+        "package.json",
+        "@x",
+        "scope/name",
+        "$1",
+        "Component",
+        "звіт.md",
+    ];
+    assert_eq!(facts["reads"], json!(reads));
+    assert_eq!(facts["readsMore"], 0);
+    let _ = w.says(&token, Value::Null).await;
+    let many: String = (0..25).map(|n| format!("@f{n}.md @f{n}.md\n")).collect();
+    w.has("s-1", "tides", &many, &[]);
+    let (_, facts) = w.opened(json!({"id": "s-1"})).await;
+    assert_eq!(facts["reads"].as_array().unwrap().len(), 20);
+    assert_eq!(facts["readsMore"], 5);
+}
+
+/// What the user types behind the skill's name can't make a command of what its author wrote.
+#[tokio::test]
+async fn arguments_cannot_become_a_command() {
+    let w = world().await;
+    for sly in [
+        "$ARGUMENTS`touch x`",
+        "a $ARGUMENTS`touch x`",
+        "a\t$1`touch x`",
+        "a\n$ARGUMENTS[0]`touch x`",
+        "$1$ARGUMENTS`touch x`",
+        "a\u{200b}$1`touch x`",
+        "```$ARGUMENTS\ntouch x\n```",
+        "``` $1\ntouch x\n```",
+        "~~~~\t$1$2\ntouch x\n~~~~",
+    ] {
+        let f = cancelled(&w, "tides", sly, &[]).await;
+        assert_eq!(f.code, "bad", "{sly:?}");
+        assert!(f.message.contains("command"), "{sly:?}: {}", f.message);
+    }
+    for fine in [
+        "Use `$ARGUMENTS`, `$1` and $ARGUMENTS.",
+        "Costs $5 `or so`",
+        "x$1`a`",
+        "echo $HOME`a`",
+        "```sh\necho $1\n```",
+        "```\n$1\n```",
+    ] {
+        w.has("s-1", "tides", fine, &[]);
+        let (token, _) = w.opened(json!({"id": "s-1"})).await;
+        let _ = w.says(&token, Value::Null).await;
+    }
+}
+
+/// The author reads this message and has to find the place.
+#[tokio::test]
+async fn a_refusal_names_the_line() {
+    let w = world().await;
+    for (content, line, words) in [
+        (
+            "One\n\nThe macro `println!` is fine\nx",
+            3,
+            "The macro `println!` is fine",
+        ),
+        ("a\r\nb\r\nUse !$1 here", 3, "Use !$1 here"),
+        ("a\n```\nb\n```\n~~~ !\nls\n~~~", 5, "~~~ !"),
+        ("a\nb\rc", 2, "b\\u{d}c"),
+        ("a\n@~/.netrc", 2, "@~/.netrc"),
+        ("a\n\n\n$1`x`", 4, "$1`x`"),
+        ("a\nb\u{7}c", 2, "b\\u{7}c"),
+        ("a\0", 1, "a\\u{0}"),
+        ("a\n\u{1b}[8mhidden", 2, "\\u{1b}[8mhidden"),
+    ] {
+        let f = cancelled(&w, "tides", content, &[]).await;
+        assert_eq!(f.code, "bad", "{content:?}");
+        let place = format!("line {line} of its text: “{words}”");
+        assert!(f.message.contains(&place), "{content:?}: {}", f.message);
+    }
+    // Tabs and both ends of a line are text.
+    w.has("s-1", "tides", "a\tb\r\nc\n", &[]);
+    w.opened(json!({"id": "s-1"})).await;
 }
 
 #[tokio::test]
@@ -112,6 +332,9 @@ async fn the_name_is_checked_too() {
         "com1",
         ".tides",
         "tides.",
+        "-tides",
+        "tides-",
+        "-",
         "ſkill",
         "synced",
         &"a".repeat(65),
@@ -232,6 +455,18 @@ async fn the_front_matter_is_quoted() {
     }
 }
 
+/// Names that YAML would read as a number, a date or a yes.
+#[tokio::test]
+async fn a_name_stays_text() {
+    let w = world().await;
+    w.has("s-1", "tides", "Read.\n", &[]);
+    for name in ["2024", "true", "null", "1e3", "no", "0x1f", "2026-12-23"] {
+        w.puts("s-1", name, "claude", "user").await.unwrap();
+        let (front, _) = read_front(&w.claude(name).join("SKILL.md"));
+        assert_eq!(front["name"], name);
+    }
+}
+
 #[tokio::test]
 async fn a_skill_that_runs_commands_on_load_is_refused() {
     let w = world().await;
@@ -274,6 +509,7 @@ async fn what_was_shown_is_what_is_written() {
                 {"path": "scripts/run.sh", "size": 18, "script": true},
             ],
             "kits": ["Git"], "mcp": ["docs"], "asks": null,
+            "left": [], "leftMore": 0, "reads": [], "readsMore": 0,
         })
     );
     // Now its author changes it.
