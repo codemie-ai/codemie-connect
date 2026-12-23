@@ -169,7 +169,8 @@ export function sameElement(actual, expected, why = 'another element') {
   if (actual !== expected) assert.fail(`${why}: ${brief(actual)}, not ${brief(expected)}`);
 }
 
-/** Puts a document where scripts look for one; `openModal` works after it. */
+/** Puts a document where scripts look for one; `openModal` works after it. It draws only when a test
+ *  says so (`document.draw()`), as a window nobody sees draws nothing. */
 export function installDocument() {
   const document = { createElement: name => new Element(name, document) };
   document.body = document.createElement('body');
@@ -177,6 +178,13 @@ export function installDocument() {
   document.querySelector = selector => document.body.querySelector(selector);
   document.querySelectorAll = selector => document.body.querySelectorAll(selector);
   globalThis.document = document;
+  let frames = new Map();
+  let nth = 0;
+  globalThis.requestAnimationFrame = run => { frames.set(++nth, run); return nth; };
+  globalThis.cancelAnimationFrame = id => { frames.delete(id); };
+  document.draw = (times = 2) => {
+    for (let i = 0; i < times; i++) { const now = [...frames.values()]; frames = new Map(); for (const run of now) run(performance.now()); }
+  };
   // Node's own takes no form.
   globalThis.FormData = class {
     constructor(form) { this.form = form; }

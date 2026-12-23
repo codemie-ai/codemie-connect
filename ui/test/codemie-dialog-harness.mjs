@@ -12,6 +12,17 @@ afterEach(() => { for (const dialog of document.querySelectorAll('dialog')) dial
 export const settle = () => new Promise(resolve => setImmediate(resolve));
 export const failed = (code, message = code) => Object.assign(new Error(message), { code });
 
+/** A clock of the test's own, and frames that are drawn as it goes: `pass(ms)`. */
+export function clock(t) {
+  let time = 5000;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(performance, 'now', () => time);
+  return ms => {
+    document.draw();
+    for (let i = 0; i < ms; i += 10) { time += 10; t.mock.timers.tick(10); }
+  };
+}
+
 const BLOCKS = new Set(['P', 'LI', 'DIV', 'BUTTON', 'H2', 'H3', 'LABEL', 'SMALL']);
 /** The text a person sees, a line for each block; what is hidden is left out. */
 export function read(el) {

@@ -129,8 +129,10 @@ function tools({ plugin, chat, assistant, calls, whole, unasked }, peek) {
         }
       };
       // The keyboard's clicks have no `detail`: they go to what has the focus, wherever it moves.
+      // Taking a tick away is no yes. A click on the box itself comes when the box has changed already.
       dialog.addEventListener('click', ev => {
-        if (ev.detail > 0 && early(dialog) && ev.target.closest('.ws-check')) ev.preventDefault();
+        const box = ev.target.closest('.ws-check')?.querySelector('input');
+        if (box && ev.detail > 0 && early(dialog) && (ev.target === box ? box.checked : !box.checked)) ev.preventDefault();
       }, true);
       dialog.addEventListener('change', ({ target }) => {
         const i = target.dataset.call;
@@ -232,11 +234,15 @@ const early = dialog => performance.now() - dialog.armedAt < COMMIT_GUARD_MS;
 function lookOffWhileEarly(dialog) {
   const { arm } = dialog;
   let timer;
+  const look = () => {
+    if (dialog.open && early(dialog)) timer = setTimeout(look, 50);
+    else delete dialog.dataset.still;
+  };
   dialog.arm = () => {
     arm();
     dialog.dataset.still = '';
     clearTimeout(timer);
-    timer = setTimeout(() => { delete dialog.dataset.still; }, COMMIT_GUARD_MS);
+    look();
   };
   dialog.arm();
 }
@@ -263,8 +269,8 @@ export function createCodemieDialogs({ openModal, canAsk = () => true }) {
       signal?.addEventListener('abort', close);
       lookOffWhileEarly(dialog);
       if (start) {
+        // “Refuse all”: a no is never held back.
         choose = start(dialog, choice => {
-          if (early(dialog)) return;
           resolve(choice);
           close();
         });

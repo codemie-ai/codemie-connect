@@ -4398,7 +4398,7 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 :is(.ws-cm-call,.ws-cm-all)>.ws-check{justify-self:start}
 :is(.ws-cm-call,.ws-cm-all)>.ws-check:has(input:disabled){color:var(--ws-faint)}
 /* What says yes takes no click for a moment, because something here has just come or moved. */
-.ws-modal[data-still] :is(.ws-cm-call .ws-check,.ws-cm-all .ws-check,[type=submit],[data-refuse]){opacity:.45;cursor:default}
+.ws-modal[data-still] :is(.ws-cm-call .ws-check,.ws-cm-all .ws-check,[type=submit]){opacity:.45;cursor:default}
 .ws-cm-all{display:grid;gap:4px;padding-top:12px;border-top:1px solid var(--ws-border)}
 .ws-cm-all>.ws-cm-small{padding-left:26px}
 .ws-cm-facts{display:grid;gap:4px;margin:0;font-size:13px;line-height:20px}

@@ -2,7 +2,7 @@
 // what is written where, every file open to a look, and no yes to what wasn't shown.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { show, settle, failed, document, read } from './codemie-dialog-harness.mjs';
+import { show, settle, failed, document, read, clock } from './codemie-dialog-harness.mjs';
 import { Element, sameElement } from './mini-dom.mjs';
 import { FACTS } from './codemie-dialog-facts.mjs';
 
@@ -475,20 +475,19 @@ test('folders_below_the_edge_are_shown_before_a_yes_to_them', async t => {
 });
 
 test('a_slow_double_click_is_no_yes_to_folders_it_brought_into_sight', async t => {
-  let time = 5000;
-  t.mock.method(performance, 'now', () => time);
+  const pass = clock(t);
   const d = install();
   d.dialog.querySelector('.ws-modal-body').getBoundingClientRect = () => ({ top: 100, bottom: 600 });
   d.dialog.querySelector('[data-part="folders"]').getBoundingClientRect = () => ({ top: 620, bottom: 660 });
   const press = async detail => { d.main.fire('mousedown', { detail }); d.main.fire('mouseup', { detail }); d.main.click(detail); await settle(); };
   for (const words of ['Claude Code', 'All projects']) await d.tick(words);
-  time += 1000;
+  pass(1000);
   await press(1);
   assert.equal(why(d), 'Press Install again to write it there.');
-  time += 460;
+  pass(460);
   await press(2);
   assert.equal(d.dialog.open, true);
-  time += 460;
+  pass(460);
   await press(1);
   assert.deepEqual((await d.choice).folders, [HOME]);
 });

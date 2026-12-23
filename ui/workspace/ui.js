@@ -145,7 +145,7 @@ export function onModalClose(fn) {
   closeHook = fn;
 }
 
-/** A guarded dialog ignores a submit this soon after it opened, changed step or was pressed too soon. */
+/** A guarded dialog ignores a submit this soon after it was drawn, changed step or was pressed too soon. */
 export const COMMIT_GUARD_MS = 400;
 
 /**
@@ -156,7 +156,8 @@ export const COMMIT_GUARD_MS = 400;
  * For a dialog that commits something hard to undo (a restart, a deletion): `initialFocus:
  * 'cancel'` focuses Cancel, so Enter never commits by default, and `guard` ignores a submit within
  * `COMMIT_GUARD_MS` of opening or of `dialog.arm()` (a step change) and a held-down Enter, so a
- * double click or a repeated key can't commit. A press in that moment begins it again, and so does
+ * double click or a repeated key can't commit. That time begins when the window has drawn what there
+ * is to read: never while nobody sees it. A press in that moment begins it again, and so does
  * each further click of a double click however slow: whoever goes on pressing from before the dialog
  * says no yes. Any dialog, guarded or not, is armed when one that lay over it closes.
  */
@@ -193,12 +194,19 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
   const form = dialog.querySelector('form');
   const early = () => performance.now() - dialog.armedAt < COMMIT_GUARD_MS;
   dialog.armedAt = -Infinity;
-  dialog.arm = () => { dialog.armedAt = performance.now(); };
+  let frame;
+  dialog.arm = () => {
+    dialog.armedAt = Infinity;
+    cancelAnimationFrame(frame);
+    // The first frame has it; it was drawn when the second begins.
+    frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => { dialog.armedAt = performance.now(); }); });
+  };
   if (guard) dialog.arm();
   // A press that began too soon is so until it ends: a click comes with the button's way up.
   let tooSoon = false;
   const press = ev => {
-    tooSoon = early() || (guard && ev.detail > 1);
+    // While the window was busy, a press may have waited longer than the dialog does.
+    tooSoon = early() || ev.timeStamp - dialog.armedAt < COMMIT_GUARD_MS || (guard && ev.detail > 1);
     if (tooSoon) dialog.arm();
   };
   const release = () => { if (tooSoon) dialog.arm(); };

@@ -2,7 +2,7 @@
 // `ctx.codemie` (ui/plugins/codemie-dialogs.js). All people, chats and servers are invented.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { show, settle, failed, document } from './codemie-dialog-harness.mjs';
+import { show, settle, failed, document, clock } from './codemie-dialog-harness.mjs';
 import { sameElement } from './mini-dom.mjs';
 import { FACTS } from './codemie-dialog-facts.mjs';
 import { createCodemieBridge } from '../plugins/codemie.js';
@@ -145,11 +145,9 @@ test('no_call_is_ticked_at_first_and_only_ticked_ones_go_back', async () => {
 });
 
 test('refusing_all_is_a_button_of_its_own_and_closing_refuses_nothing', async () => {
+  // A no is never held back.
   const d = show('tools', facts('tools'), { early: true });
   d.box('Allow call 1').click(0);
-  await d.press('Refuse all');
-  assert.equal(d.dialog.open, true, 'not by a click that was meant for the page');
-  d.dialog.armedAt = -Infinity;
   await d.press('Refuse all');
   assert.deepEqual(await d.choice, { allow: [] }, 'whatever is ticked');
   const closed = show('tools', facts('tools'));
@@ -183,12 +181,16 @@ test('a_cut_call_cant_be_ticked_before_all_of_it_was_drawn', async () => {
 });
 
 test('a_click_too_many_ticks_nothing_and_what_says_yes_looks_off_meanwhile', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pass = clock(t);
   const cut = { calls: calls({ cut: true }) };
-  const d = show('tools', facts('tools', cut), { peek: async () => ({ input: 'all of it' }) });
+  const d = show('tools', facts('tools', cut), { peek: async () => ({ input: 'all of it' }), early: true });
   const looksOff = () => 'still' in d.dialog.dataset;
   assert.equal(looksOff(), true, 'as it opens');
-  t.mock.timers.tick(400);
+  t.mock.timers.tick(5000);
+  assert.equal(looksOff(), true, 'as long as it takes no yes: nobody has seen it yet');
+  pass(390);
+  assert.equal(looksOff(), true);
+  pass(60);
   assert.equal(looksOff(), false);
   await d.press('Show all of it');
   assert.equal(looksOff(), true);
@@ -202,20 +204,18 @@ test('a_click_too_many_ticks_nothing_and_what_says_yes_looks_off_meanwhile', asy
   }
   assert.equal(d.main.disabled, true);
   assert.equal(d.text(), words, 'nothing comes up that could cover a box or be clicked itself');
-  await d.press('Refuse all');
-  assert.equal(d.dialog.open, true);
   // Another text comes meanwhile: the moment begins again.
-  t.mock.timers.tick(300);
+  pass(300);
   d.dialog.arm();
-  t.mock.timers.tick(300);
+  pass(300);
   assert.equal(looksOff(), true);
-  t.mock.timers.tick(100);
+  pass(150);
   assert.equal(looksOff(), false);
   // The keyboard goes to what has the focus, which no text can move.
   d.box('Allow call 3').click(0);
   assert.equal(d.box('Allow call 3').checked, true);
-  await d.tick('Allow call 1');
-  await d.submit();
+  d.box('Allow call 1').click();
+  d.main.click();
   assert.deepEqual(await d.choice, { allow: [0, 2] });
   // A text whose end comes with the third press, and a dialog that has just opened.
   const long = show('tools', facts('tools', cut), { peek: async () => ({ input: 'word '.repeat(12_000) }) });
@@ -329,16 +329,13 @@ test('what_runs_without_waiting_after_the_answer_is_listed', () => {
   unknown.close();
 });
 
-test('clicks_that_go_on_from_before_the_dialog_tick_and_refuse_nothing', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let time = 5000;
-  t.mock.method(performance, 'now', () => time);
-  const pass = ms => { time += ms; t.mock.timers.tick(ms); };
+test('clicks_that_go_on_from_before_the_dialog_tick_nothing', async t => {
+  const pass = clock(t);
   const press = async (el, detail) => { el.fire('mousedown', { detail }); el.fire('mouseup', { detail }); el.click(detail); await settle(); };
   const d = show('tools', facts('tools'), { early: true });
   const looksOff = () => 'still' in d.dialog.dataset;
   for (const [every, row] of [[200, false], [460, true]]) {
-    for (const el of [d.box('Allow call 1'), d.box('Let all tools run in this chat'), d.button('Refuse all')]) {
+    for (const el of [d.box('Allow call 1'), d.box('Let all tools run in this chat')]) {
       for (let i = 0; i < 8; i++) {
         pass(every);
         await press(el, row ? i + 2 : 1);
@@ -349,7 +346,7 @@ test('clicks_that_go_on_from_before_the_dialog_tick_and_refuse_nothing', async t
   }
   assert.equal(d.dialog.open, true);
   // Another dialog comes over it and goes: what is seen again now takes nothing at once, either.
-  pass(400);
+  pass(450);
   assert.equal(looksOff(), false);
   const over = openModal({ title: 'Add a skill?', guard: true, onSubmit: () => {} });
   pass(400);
@@ -360,12 +357,42 @@ test('clicks_that_go_on_from_before_the_dialog_tick_and_refuse_nothing', async t
   await press(d.box('Allow call 1'), 2);
   assert.equal(d.box('Allow call 1').checked, false);
   // One click after a moment without one.
-  pass(400);
+  pass(450);
   assert.equal(looksOff(), false);
   await press(d.box('Allow call 1'), 1);
   assert.equal(d.box('Allow call 1').checked, true);
   await press(d.main, 1);
   assert.deepEqual(await d.choice, { allow: [0] });
+});
+
+test('a_quick_second_click_takes_a_tick_away_and_never_gives_one', async t => {
+  const pass = clock(t);
+  // As a browser does it: the words of a box are clicked first, then the box itself.
+  const press = async (box, detail, { words = true } = {}) => {
+    const label = box.closest('label');
+    const on = words ? label : box;
+    on.fire('mousedown', { detail });
+    on.fire('mouseup', { detail });
+    if (!words || !label.fire('click', { detail }).defaultPrevented) box.click(detail);
+    await settle();
+  };
+  for (const name of ['Allow call 1', 'Let all tools run in this chat']) {
+    for (const words of [true, false]) {
+      const d = show('tools', facts('tools'), { early: true });
+      pass(450);
+      // All tools of a chat need a yes to every call first.
+      if (name.startsWith('Let all')) for (const n of [1, 2, 3]) d.box(`Allow call ${n}`).click(0);
+      await press(d.box(name), 1, { words });
+      assert.equal(d.box(name).checked, true, name);
+      pass(200);
+      await press(d.box(name), 2, { words });
+      assert.equal(d.box(name).checked, false, `${name}: the second click takes it away`);
+      pass(200);
+      await press(d.box(name), 3, { words });
+      assert.equal(d.box(name).checked, false, `${name}: the third gives none`);
+      d.close();
+    }
+  }
 });
 
 test('the_bridge_sends_exactly_the_call_that_was_opened_and_ticked', async () => {
