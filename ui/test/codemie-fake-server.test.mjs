@@ -185,6 +185,30 @@ test('a broken connection doesn’t end the answer', async () => {
   assert.equal(await (await send(chat, 'Good morning')).whole, false);
 });
 
+test('a connection can break before the first word', async () => {
+  const chat = await newChat();
+  fake.control.breakNext({ early: true });
+  const answer = await send(chat, 'Good morning');
+  assert.equal(await answer.whole, false);
+  assert.doesNotMatch(Buffer.concat(answer.parts).toString(), /llm_new_token|"generated":"/);
+  await until(() => !fake.state.running.has(chat));
+  assert.equal((await mira.get(`/v1/conversations/${chat}`)).history.at(-1).status, 'success');
+});
+
+test('a question keeps the form it was written in, until a decision', async () => {
+  const { history } = await mira.get('/v1/conversations/c-web');
+  assert.equal(history[0].message, 'Two ladders are loose at the north quay.\n\nWho repairs them?');
+  assert.equal(history[0].messageRaw, '<p>Two ladders are loose at the north quay.</p><p><br></p><p>Who repairs them?</p>');
+  assert.match(history[2].messageRaw, /^<p><span class="mention".*>@Berth Clerk<\/span><\/span> is berth 2 free, and is 6\.5 &lt; depth &amp; depth &lt; 8 there\?<\/p>$/);
+
+  const chat = await newChat();
+  const raw = async () => (await mira.get(`/v1/conversations/${chat}`)).history[0].messageRaw;
+  const waiting = (await said(chat, 'two tools\n<now> it\'s', { ...asking, content_raw: '<p>two tools</p><p>&lt;now&gt; it\'s</p>' })).filter((o) => o.thought?.interrupted);
+  assert.equal(await raw(), '<p>two tools</p><p>&lt;now&gt; it\'s</p>');
+  await (await mira.stream('/v1/assistants/tide-desk/model/tool-call/resume', { conversation_id: chat, stream: true, decisions: waiting.map((o) => ({ thought_id: o.thought.id, action: 'allow' })) })).whole;
+  assert.equal(await raw(), 'two tools\n&lt;now&gt; it&#x27;s');
+});
+
 test('an answer can fail, be long, be refused, and be given again', async () => {
   const chat = await newChat();
   assert.equal((await said(chat, 'error')).at(-1).success, false);

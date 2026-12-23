@@ -130,7 +130,7 @@ export async function startFake({ port = 0, seed = 'full', pace = 10 } = {}) {
     assistants: byId(assistants()), skills: byId(skills()), chats: new Map(), folders: new Map(), files: new Map(), shares: new Map(),
     preferences: new Map([['u-mira', { user_id: 'u-mira', pinned_assistants: [], favorites: { assistants: ['tide-desk', 'lighthouse-keeper'], workflows: [], skills: ['s-tide-report'] } }]]),
     features: features(), figures: analytics.figures(), reports: analytics.usual(), sessions: [], running: new Map(), said: [],
-    pace, held: null, breaking: false, older: false, over: 'json',
+    pace, held: null, breaksAfter: Infinity, older: false, over: 'json',
   };
   if (seed !== 'empty') chats.fill(state);
   if (typeof seed === 'function') seed(state);
@@ -182,8 +182,8 @@ export async function startFake({ port = 0, seed = 'full', pace = 10 } = {}) {
       state.held = null;
       go?.();
     },
-    /** The connection of the next answer breaks in its middle. */
-    breakNext: () => { state.breaking = true; },
+    /** The connection of the next answer breaks in its middle, or `early`: before its first word. */
+    breakNext: ({ early = false } = {}) => { state.breaksAfter = early ? 0 : 3; },
     /** A report that takes long (`wait`, ms), fails (`fail`, a status) or has no rows (`empty`). */
     report(path, { wait, fail, empty } = {}) {
       state.reports.set(path, { wait, fail, empty });

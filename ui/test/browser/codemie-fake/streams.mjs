@@ -158,12 +158,13 @@ const waits = (rule, tool) => rule === STRICT[2] || (rule === STRICT[1] && !TOOL
 // ------------------------------------------------------------------ the acts
 
 /** A little time, less when the answer ends meanwhile. */
-async function beat(w, { answer, res }, beats = 1) {
+async function beat(w, turn, beats = 1) {
+  const { answer, res } = turn;
   const time = new Promise((done) => setTimeout(done, w.pace * beats));
   await Promise.race([time, answer.over()]);
   while (w.held && !answer.closed) await Promise.race([w.held, answer.over()]);
-  if (w.breaking && answer.sent.length > 3) {
-    w.breaking = false;
+  if (answer.sent.length > turn.breaksAfter) {
+    turn.breaksAfter = Infinity;
     res.destroy();
   }
 }

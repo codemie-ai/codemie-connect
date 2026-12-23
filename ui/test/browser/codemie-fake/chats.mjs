@@ -4,7 +4,7 @@ import { DAY, HOUR, PEOPLE, SOURCES, TOOLS, titled } from './data.mjs';
 import { exported } from './files.mjs';
 import { Reply, denied, has, local, missing, number, paged, refuse, zoned } from './http.mjs';
 import { Answer, cancelWaiting, decide, play, pour, script, step, waitingOnly, wordIn } from './streams.mjs';
-import { FOLDERS, TALK, TOPICS, longText } from './texts.mjs';
+import { FOLDERS, TALK, TOPICS, WEB_TALK, longText } from './texts.mjs';
 
 // ------------------------------------------------------------------ what is kept
 
@@ -16,10 +16,17 @@ export const newChat = (owner, assistant, more = {}) => ({
 
 const markup = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
+/** The same text as CodeMie's web window sends it: a paragraph for each line, and a name after an @ in a mark of its own. */
+export const typed = (text) => text.split('\n').map((line) => `<p>${markup(line).replace(/@(Berth Clerk|Tide Desk)/g, (all, name) => (
+  `<span class="mention" data-denotation-char="@" data-value="${name}"><span contenteditable="false">${all}</span></span>`)) || '<br>'}</p>`).join('');
+
+/** How the server makes a text safe for HTML by itself. */
+const escaped = (text) => markup(text).replaceAll('"', '&quot;').replaceAll("'", '&#x27;');
+
 /** A question and its answer, as they are stored. The question has the time it came. */
 export function pair(index, { ask, raw, files = [], at }, { text, assistant, steps = [], made = [], done = at, ...more }) {
   return [
-    { role: 'User', message: ask, messageRaw: raw || markup(ask), historyIndex: index, date: zoned(at), fileNames: files },
+    { role: 'User', message: ask, messageRaw: raw || escaped(ask), historyIndex: index, date: zoned(at), fileNames: files },
     {
       role: 'Assistant', message: text, historyIndex: index, date: zoned(done), fileNames: made, assistantId: assistant,
       thoughts: steps, responseTime: (done - at) / 1000, inputTokens: 640 + ask.length, outputTokens: 40 + Math.ceil(text.length / 4),
@@ -43,7 +50,8 @@ function store(chat, turn, answer) {
   }
   turn.stored = true;
   const { body, assistant } = turn;
-  const ask = { ask: body.text ?? '', raw: body.content_raw, files: body.file_names, at: turn.at };
+  // After a decision the server has the plain words only.
+  const ask = { ask: body.text ?? '', raw: turn.resumed ? null : body.content_raw, files: body.file_names, at: turn.at };
   chat.history.push(...pair(turn.index, ask, { assistant: assistant.id, done: Date.now(), ...answer }));
   const used = new Set(chat.history.map((e) => e.assistantId));
   chat.assistant_ids = [...new Set([assistant.id, ...chat.assistant_ids])].filter((id) => used.has(id));
@@ -150,7 +158,8 @@ nobody.close('done');
 function begin(w, { res, open }, chat, turn) {
   open(200, NDJSON);
   pour(turn.answer, res, { hidden: turn.assistant.hide_tool_outputs });
-  go(w, chat, Object.assign(turn, { res, text: '', files: [] }));
+  go(w, chat, Object.assign(turn, { res, text: '', files: [], breaksAfter: w.breaksAfter }));
+  w.breaksAfter = Infinity;
 }
 
 /** Both ways to write a field are fine. */
@@ -333,12 +342,12 @@ export const routes = [
 
 // ------------------------------------------------------------------ those that are there from the start
 
-/** Turns of usual days, the last of them at `end`. */
+/** Turns of usual days, the last of them at `end`. Every second one was written in CodeMie's web window. */
 const turns = (count, end, assistant, from = 0) => Array.from({ length: count }, (_, i) => {
   const [ask, text] = TALK[(from + i) % TALK.length];
   const at = end - (count - i) * 11 * 60e3;
   const look = step({ author_name: titled('read_tide_table'), input_text: JSON.stringify(TOOLS.read_tide_table.input), message: TOOLS.read_tide_table.output, in_progress: false, metadata: { tool_name: 'read_tide_table' } });
-  return pair(i, { ask, at }, { text, assistant, steps: i % 3 ? [] : [look], done: at + 7000 });
+  return pair(i, { ask, raw: i % 2 ? typed(ask) : null, at }, { text, assistant, steps: i % 3 ? [] : [look], done: at + 7000 });
 }).flat();
 
 /** The chat a pause is in, as a message with “two tools” left it. */
@@ -381,6 +390,8 @@ export function fill(w) {
   add(mira, 'harbor-office', 'Morning briefing', 0.2, (at) => [
     ...turns(2, at - HOUR, 'tide-desk'), ...turns(1, at, 'berth-clerk', 5).map((e) => ({ ...e, historyIndex: 2 })),
   ], { id: 'c-briefing', assistant_ids: ['tide-desk', 'berth-clerk'] });
+  add(mira, 'tide-desk', 'Ladders at the north quay', 0.25, (at) => WEB_TALK.flatMap(([ask, text], i) => (
+    pair(i, { ask, raw: typed(ask), at: at - (WEB_TALK.length - i) * 60e3 }, { text, assistant: 'tide-desk', done: at }))), { id: 'c-web' });
   add(mira, 'lighthouse-keeper', 'Why does a lens have rings?', 0.3, talk(1, 'lighthouse-keeper', 3), { id: 'c-lens' });
   add(mira, 'quiet-clerk', 'A question for the clerk', 0.4, talk(3, 'quiet-clerk', 1), { id: 'c-quiet' });
   add(mira, 'tide-desk', 'Report on the winter', 0.5, (at) => pair(0, { ask: 'Give me the long report', at: at - 60e3 }, { text: longText(), assistant: 'tide-desk', done: at }), { id: 'c-report' });

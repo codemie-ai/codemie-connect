@@ -14,6 +14,12 @@ export const TALK = [
   ['Write that to the crew in a friendly way', 'Dear all,\n\nSaturday brings a spring tide – 40 cm more than usual. Could you move the boxes from the low quay by Friday evening? Coffee is on me.\n\nThank you!'],
 ];
 
+/** What was asked in CodeMie's web window: with an empty line, a name after an @, and signs that mean something in HTML. */
+export const WEB_TALK = [
+  ['Two ladders are loose at the north quay.\n\nWho repairs them?', 'The yard does. I would close the steps until then.'],
+  ['@Berth Clerk is berth 2 free, and is 6.5 < depth & depth < 8 there?', 'Berth 2 is free, and it is 7.4 m deep.'],
+];
+
 /** The answer to a message that sets nothing off. */
 export const chatter = (n) => TALK[n % TALK.length][1];
 
