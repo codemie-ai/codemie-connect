@@ -21,6 +21,7 @@ CodeMie Connect is a Tauri v2 desktop app: the window (`ui/`, plain ES modules, 
 | `src-tauri/src/workspace/` | Core, SQLite repository, Graph sync, jobs, inbox, tasks | `src-tauri/src/workspace/mod.rs::Core.request` |
 | `src-tauri/src/workspace/meetings/` | Teams transcripts, meeting folders, notes from templates | `src-tauri/src/workspace/meetings/record.rs::Core.meeting_lock` |
 | `src-tauri/src/workspace/automations/` | automation rules, engine, runs and delivery to Today | `src-tauri/src/workspace/automations/engine.rs::automation_op` |
+| `src-tauri/src/workspace/automations/preview.rs` | the workflow setup screen's preview (`automation_preview`): reads each chosen Teams channel once, judges the posts with `tracked::replay` as a sync round does, stores nothing | `src-tauri/src/workspace/automations/preview.rs::automation_preview` |
 | `src-tauri/src/ai/` | Claude CLI discovery, profiles, the isolated runner | `src-tauri/src/ai/runner.rs::ClaudeRunner` |
 | `src-tauri/src/storage/` | data-folder pointer, target checks, move, old copy, recovery commands | `src-tauri/src/storage/location.rs::LocationFile` |
 | `src-tauri/src/updates/` | version checks for Connect and the CodeMie CLI on a Rust schedule, `updates.json`, the managed CLI copy's install | `src-tauri/src/updates/mod.rs::Updates` |

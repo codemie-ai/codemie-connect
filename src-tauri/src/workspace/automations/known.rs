@@ -56,6 +56,15 @@ impl Core {
         Ok(collect_teams_people(&messages))
     }
 
+    /// [`Self::known_people`] and [`Self::teams_people`] from one read.
+    pub(super) fn known_and_teams_people(&self) -> Result<(Vec<KnownPerson>, Vec<TeamsPerson>)> {
+        let Some((c, messages, events)) = self.known_records()? else {
+            return Ok(Default::default());
+        };
+        let mail = collect_known_people(&messages, &events, &graph::my_addresses(&c));
+        Ok((mail, collect_teams_people(&messages)))
+    }
+
     /// The connection with the personal workspace's selected, permitted, available messages
     /// and events; `None` when no connection is bound or its row needs a login.
     fn known_records(&self) -> Result<Option<KnownRecords>> {

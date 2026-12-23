@@ -1,0 +1,95 @@
+{
+  "channels": [
+    {
+      "id": "T:c1",
+      "label": "Client Delivery · #Acme 1 support",
+      "state": "ok"
+    },
+    {
+      "id": "T:c2",
+      "label": "Client Delivery · #Acme 2 support",
+      "state": "ok"
+    },
+    {
+      "id": "T:c3",
+      "label": "Client Delivery · #Acme 3 support",
+      "reason": "permission_required",
+      "state": "missing"
+    }
+  ],
+  "conversations": [
+    {
+      "at": 1796000000,
+      "by": "Ana Client",
+      "channel": "Client Delivery · #Acme 1 support",
+      "key": "chat:channel:T:c1:open",
+      "late": true,
+      "state": "waiting",
+      "text": "The export page is empty, can you check?",
+      "url": "https://teams.example.test/open",
+      "waitedMins": 240
+    },
+    {
+      "ask": {
+        "name": "Lena Other",
+        "userId": "u-lena"
+      },
+      "at": 1795999940,
+      "by": "Ana Client",
+      "channel": "Client Delivery · #Acme 2 support",
+      "key": "chat:channel:T:c2:outsider",
+      "late": true,
+      "state": "waiting",
+      "text": "The export page is empty, can you check?",
+      "url": "https://teams.example.test/outsider",
+      "waitedMins": 239
+    },
+    {
+      "answeredBy": "Tom Team",
+      "at": 1795999880,
+      "by": "Ana Client",
+      "channel": "Client Delivery · #Acme 1 support",
+      "key": "chat:channel:T:c1:thanks",
+      "late": false,
+      "state": "answered",
+      "text": "The export page is empty, can you check?",
+      "url": "https://teams.example.test/thanks",
+      "waitedMins": 0
+    },
+    {
+      "answeredBy": "You",
+      "at": 1795999820,
+      "by": "Ana Client",
+      "channel": "Client Delivery · #Acme 2 support",
+      "key": "chat:channel:T:c2:mine",
+      "late": false,
+      "state": "answered",
+      "text": "The export page is empty, can you check?",
+      "url": "https://teams.example.test/mine",
+      "waitedMins": 0
+    }
+  ],
+  "days": 14,
+  "notChecked": [],
+  "people": [
+    {
+      "address": "",
+      "channels": 1,
+      "name": "Ana Client",
+      "userId": "u-ana"
+    },
+    {
+      "address": "",
+      "channels": 1,
+      "name": "Lena Other",
+      "userId": "u-lena"
+    },
+    {
+      "address": "",
+      "channels": 1,
+      "name": "Tom Team",
+      "userId": "u-tom"
+    }
+  ],
+  "retryAt": null
+}

@@ -15,6 +15,7 @@ mod library;
 mod meaning;
 mod mention;
 mod patterns;
+mod preview;
 mod relevance;
 mod rules;
 mod run;
@@ -26,6 +27,7 @@ pub use engine::ROUND_TICKS;
 pub(in crate::workspace) use known::KnownPerson;
 pub(in crate::workspace) use meaning::{shown_use as meaning_use, JOB_MEANING_JUDGE};
 pub(in crate::workspace) use mention::reply_html;
+pub(in crate::workspace) use preview::Pages as PreviewPages;
 pub(in crate::workspace) use rules::{
     Automation, CatalogChannel, ChannelSelector, Mention, Outcome,
 };

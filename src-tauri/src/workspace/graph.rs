@@ -1735,13 +1735,7 @@ impl Core {
                 continue;
             }
 
-            let (team_name, channel_name) =
-                channel_names_from_catalog(&catalog, team_id, channel_id);
-            let root_url = endpoint(&format!(
-                "/teams/{}/channels/{}/messages?$top=50&$expand=replies",
-                segment(team_id),
-                segment(channel_id)
-            ));
+            let root_url = channel_page_url(team_id, channel_id);
             validate_graph_url(&root_url)?;
             tried += 1;
             let page = match self.graph_reads.get(self, c, &root_url).await {
@@ -1759,129 +1753,40 @@ impl Core {
                     continue;
                 }
             };
-            let Some(roots) = page["value"].as_array().cloned() else {
-                first_error.get_or_insert_with(|| {
-                    WorkspaceError::new(
-                        "provider",
-                        "Microsoft returned an incomplete Teams channel page.",
-                    )
-                });
+            let Some(mut roots) = page["value"].as_array().cloned() else {
+                first_error.get_or_insert_with(incomplete_channel_page);
                 continue;
             };
             succeeded += 1;
 
-            let source = format!("channel:{team_id}:{channel_id}");
-            let mut records = Vec::new();
-            let mut thread_fetches = 0usize;
-
-            for root in roots {
-                if !root["messageType"].is_null() && root["messageType"] != "message" {
-                    continue;
-                }
-                let Some(root_id) = root["id"].as_str().filter(|id| !id.is_empty()) else {
-                    continue;
+            // Posts that came without their replies: the thread is read, for a few per round.
+            let bare = roots
+                .iter_mut()
+                .filter(|root| !root["replies"].is_array() && recent_thread(root, since_at));
+            for root in bare.take(CHANNEL_THREAD_FETCHES) {
+                let replies_url = endpoint(&format!(
+                    "/teams/{}/channels/{}/messages/{}/replies?$top={CHAT_KEEP_MESSAGES}",
+                    segment(team_id),
+                    segment(channel_id),
+                    segment(root["id"].as_str().unwrap_or(""))
+                ));
+                validate_graph_url(&replies_url)?;
+                root["replies"] = match self.graph_reads.get(self, c, &replies_url).await {
+                    Ok(reply_page) => reply_page["value"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                        .into(),
+                    Err(e) if matches!(e.code.as_str(), "not_found" | "permission_required") => {
+                        json!([])
+                    }
+                    Err(e) => return Err(e),
                 };
-                let root_created = timestamp(root["createdDateTime"].as_str().unwrap_or(""));
-                let root_modified = timestamp(
-                    root["lastModifiedDateTime"]
-                        .as_str()
-                        .or(root["createdDateTime"].as_str())
-                        .unwrap_or(""),
-                );
-                // Microsoft sends the replies with the post; a thread whose replies are known is
-                // judged by them below, so a new reply in an old thread is read.
-                let recent_thread = root["replies"].is_array()
-                    || since_at <= 0
-                    || (root_created == 0 && root_modified == 0)
-                    || root_modified >= since_at
-                    || root_created >= since_at;
-                if !recent_thread {
-                    continue;
-                }
-
-                let replies = if let Some(inline) = root["replies"].as_array() {
-                    inline.clone()
-                } else if thread_fetches < CHANNEL_THREAD_FETCHES {
-                    thread_fetches += 1;
-                    let replies_url = endpoint(&format!(
-                        "/teams/{}/channels/{}/messages/{}/replies?$top={CHAT_KEEP_MESSAGES}",
-                        segment(team_id),
-                        segment(channel_id),
-                        segment(root_id)
-                    ));
-                    validate_graph_url(&replies_url)?;
-                    match self.graph_reads.get(self, c, &replies_url).await {
-                        Ok(reply_page) => {
-                            reply_page["value"].as_array().cloned().unwrap_or_default()
-                        }
-                        Err(e)
-                            if matches!(e.code.as_str(), "not_found" | "permission_required") =>
-                        {
-                            Vec::new()
-                        }
-                        Err(e) => return Err(e),
-                    }
-                } else {
-                    Vec::new()
-                };
-
-                let mut matching_replies = Vec::new();
-                for reply in replies {
-                    if !reply["messageType"].is_null() && reply["messageType"] != "message" {
-                        continue;
-                    }
-                    if reply["id"].as_str().is_none_or(|id| id.is_empty()) {
-                        continue;
-                    }
-                    let reply_time = timestamp(
-                        reply["lastModifiedDateTime"]
-                            .as_str()
-                            .or(reply["createdDateTime"].as_str())
-                            .unwrap_or(""),
-                    );
-                    if since_at <= 0 || reply_time == 0 || reply_time >= since_at {
-                        matching_replies.push(reply);
-                    }
-                }
-
-                let include_root = since_at <= 0
-                    || root_created == 0
-                    || root_created >= since_at
-                    || !matching_replies.is_empty();
-                if include_root {
-                    let mapped = map_channel_message(
-                        team_id,
-                        channel_id,
-                        &team_name,
-                        &channel_name,
-                        &root,
-                        &c.user_id,
-                    );
-                    records.push(base_record(&c.id, &source, "message", &root, mapped));
-                }
-                for reply in matching_replies {
-                    let mut reply_item = reply;
-                    if reply_item["replyToId"]
-                        .as_str()
-                        .is_none_or(|s| s.is_empty())
-                    {
-                        reply_item["replyToId"] = Value::String(root_id.to_string());
-                    }
-                    let mapped = map_channel_message(
-                        team_id,
-                        channel_id,
-                        &team_name,
-                        &channel_name,
-                        &reply_item,
-                        &c.user_id,
-                    );
-                    records.push(base_record(&c.id, &source, "message", &reply_item, mapped));
-                }
             }
 
-            // More than is kept would be pruned here and written again by the next round.
-            records.sort_by_key(|r| std::cmp::Reverse(r.data["at"].as_i64().unwrap_or(0)));
-            records.truncate(CHANNEL_KEEP_MESSAGES as usize);
+            let source = format!("channel:{team_id}:{channel_id}");
+            let records =
+                channel_thread_records(c, &catalog, team_id, channel_id, &roots, since_at);
             synced += records.len();
             let mut repo = self.repo()?;
             repo.commit_sync(c, &source, &records, &[], None, false)?;
@@ -2313,6 +2218,104 @@ pub(in crate::workspace) fn normalize_chat(
         json!({"channel":"chat","title":chat_title(chat, me),"chatType":chat["chatType"],"chatId":source.strip_prefix("chat:").unwrap_or(source),"text":with_attachments(plain_html(v["body"]["content"].as_str().unwrap_or("")), &v),"pictures":super::pictures::stored_pictures(&v, &super::pictures::PictureHome::chat(source.strip_prefix("chat:").unwrap_or(source), v["id"].as_str().unwrap_or(""))),"from":v["from"]["user"]["displayName"],"fromId":v["from"]["user"]["id"],"isMine":v["from"]["user"]["id"].as_str()==Some(me),"at":timestamp(v["createdDateTime"].as_str().unwrap_or("")),"conversationId":source,"mentionsMe":v["mentions"].as_array().is_some_and(|m|m.iter().any(|m|m["mentioned"]["user"]["id"].as_str()==Some(me))),"url":v["webUrl"],"deleted":!v["deletedDateTime"].is_null()}),
     )
 }
+/// The newest threads of a channel, each with its replies: one request a channel.
+pub(in crate::workspace) fn channel_page_url(team_id: &str, channel_id: &str) -> String {
+    endpoint(&format!(
+        "/teams/{}/channels/{}/messages?$top=50&$expand=replies",
+        segment(team_id),
+        segment(channel_id)
+    ))
+}
+
+pub(in crate::workspace) fn incomplete_channel_page() -> WorkspaceError {
+    WorkspaceError::new(
+        "provider",
+        "Microsoft returned an incomplete Teams channel page.",
+    )
+}
+
+/// Whether `m` is a person's message with an id, not a system event.
+fn channel_post(m: &Value) -> bool {
+    (m["messageType"].is_null() || m["messageType"] == "message")
+        && m["id"].as_str().is_some_and(|id| !id.is_empty())
+}
+
+/// Whether a thread may hold something since `since_at`. Microsoft sends the replies with the
+/// post; a thread whose replies are known is judged by them, so a new reply in an old thread is
+/// read.
+fn recent_thread(root: &Value, since_at: i64) -> bool {
+    let at = |v: &Value| timestamp(v.as_str().unwrap_or(""));
+    let created = at(&root["createdDateTime"]);
+    let modified = root["lastModifiedDateTime"]
+        .as_str()
+        .map_or(created, timestamp);
+    channel_post(root)
+        && (root["replies"].is_array()
+            || since_at <= 0
+            || (created == 0 && modified == 0)
+            || modified >= since_at
+            || created >= since_at)
+}
+
+/// The message records of a channel page's threads (`roots`, with their `replies`): the replies
+/// since `since_at` with the post they answer, and the posts since then. The newest
+/// [`CHANNEL_KEEP_MESSAGES`], newest first: more would be pruned once stored and written again by
+/// the next round.
+pub(in crate::workspace) fn channel_thread_records(
+    c: &Connection,
+    catalog: &Value,
+    team_id: &str,
+    channel_id: &str,
+    roots: &[Value],
+    since_at: i64,
+) -> Vec<Record> {
+    let (team_name, channel_name) = channel_names_from_catalog(catalog, team_id, channel_id);
+    let source = format!("channel:{team_id}:{channel_id}");
+    let record = |m: &Value| {
+        let mapped = map_channel_message(
+            team_id,
+            channel_id,
+            &team_name,
+            &channel_name,
+            m,
+            &c.user_id,
+        );
+        base_record(&c.id, &source, "message", m, mapped)
+    };
+    let mut records = Vec::new();
+    for root in roots.iter().filter(|r| recent_thread(r, since_at)) {
+        let replies: Vec<&Value> = root["replies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|reply| channel_post(reply))
+            .filter(|reply| {
+                let at = timestamp(
+                    reply["lastModifiedDateTime"]
+                        .as_str()
+                        .or(reply["createdDateTime"].as_str())
+                        .unwrap_or(""),
+                );
+                since_at <= 0 || at == 0 || at >= since_at
+            })
+            .collect();
+        let created = timestamp(root["createdDateTime"].as_str().unwrap_or(""));
+        if since_at <= 0 || created == 0 || created >= since_at || !replies.is_empty() {
+            records.push(record(root));
+        }
+        for reply in replies {
+            let mut reply = reply.clone();
+            if reply["replyToId"].as_str().is_none_or(|s| s.is_empty()) {
+                reply["replyToId"] = root["id"].clone();
+            }
+            records.push(record(&reply));
+        }
+    }
+    records.sort_by_key(|r| std::cmp::Reverse(r.data["at"].as_i64().unwrap_or(0)));
+    records.truncate(CHANNEL_KEEP_MESSAGES as usize);
+    records
+}
+
 pub fn map_channel_message(
     team_id: &str,
     channel_id: &str,
@@ -2453,6 +2456,16 @@ pub fn watched_channels_for_connection(
     repo: &super::repository::Repository,
     cid: &str,
 ) -> Result<Watched> {
+    watched_channels_with(repo, cid, None)
+}
+
+/// [`watched_channels_for_connection`] as it would be with `draft` saved and switched on: it
+/// stands in for the personal workspace's flow of its id, first, as a save makes it the newest.
+pub(in crate::workspace) fn watched_channels_with(
+    repo: &super::repository::Repository,
+    cid: &str,
+    draft: Option<&super::automations::Automation>,
+) -> Result<Watched> {
     use super::automations::{Automation, ChannelSelector};
     let mut w = Watched::default();
     let mut automations = Vec::new();
@@ -2479,9 +2492,12 @@ pub fn watched_channels_for_connection(
                 }
             }
         }
+        let draft = draft.filter(|_| ws.id == "personal");
+        automations.extend(draft.cloned());
         automations.extend(
             repo.local_records(&ws.id, "automation")?
                 .into_iter()
+                .filter(|rec| draft.is_none_or(|d| d.id != rec.id))
                 .filter_map(|rec| {
                     serde_json::from_value::<Automation>(rec.data)
                         .map_err(|e| {

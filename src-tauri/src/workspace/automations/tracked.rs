@@ -849,7 +849,7 @@ pub fn person_matches(p: &Person, m: &MessageIn) -> bool {
 }
 
 /// Whether the sender of `m` is on the flow's "our side" list.
-fn on_our_side(track: &Track, m: &MessageIn) -> bool {
+pub(super) fn on_our_side(track: &Track, m: &MessageIn) -> bool {
     track.our_side.iter().any(|p| person_matches(p, m))
 }
 

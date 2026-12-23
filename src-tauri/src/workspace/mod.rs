@@ -148,6 +148,8 @@ pub struct Core {
     calendar_refreshed: Mutex<std::collections::HashMap<String, i64>>,
     /// Connection id -> when finding its Teams channels last failed (unix seconds).
     channel_discovery_failed: Mutex<std::collections::HashMap<String, i64>>,
+    /// The channel pages the workflow setup screen's preview read (`automation_preview`).
+    preview_pages: tokio::sync::Mutex<automations::PreviewPages>,
     /// This sync round's claims: message id -> (workflow id, name, held back) of an outcome
     /// workflow whose run was queued for it, or that holds it back for a later round. Written by
     /// `automations_after_sync`, read once by `twin_after_sync`.
@@ -566,6 +568,7 @@ impl Core {
             graph_children: Default::default(),
             calendar_refreshed: Default::default(),
             channel_discovery_failed: Default::default(),
+            preview_pages: Default::default(),
             workflow_claims: Default::default(),
             orgs: Default::default(),
             orgs_reading: Default::default(),
@@ -1496,6 +1499,10 @@ impl Core {
         // own `ai_run` record.
         if req.op == Operation::AutomationDescribe {
             return self.automation_describe(&req).await;
+        }
+        // Read-only: reads Teams channels from Microsoft and stores none of it.
+        if req.op == Operation::AutomationPreview {
+            return self.automation_preview(&req).await;
         }
         // Read-style like Test: "Help me write" rewrites one text field and writes only its
         // own `ai_run` record.

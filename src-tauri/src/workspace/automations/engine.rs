@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
-const PERSONAL: &str = "personal";
+pub(super) const PERSONAL: &str = "personal";
 const STATE_ID: &str = "state";
 const MAX_AUTOMATIONS: usize = 50;
 /// How often the background loop looks at schedules and ended meetings, in loop ticks (1 s).
@@ -290,7 +290,7 @@ fn arrived_at(r: &Repository, conn: Option<&str>, source: &str, fallback: i64) -
 /// The user's names for `mentionOrName` triggers and the Track step's `mentionsAtOnce`, as the
 /// Twin matches them: Autopilot's name aliases with the account's first and display name. Empty
 /// when no automation asks for them.
-fn me_aliases(
+pub(super) fn me_aliases(
     r: &Repository,
     account: Option<&Connection>,
     automations: &[Automation],
@@ -311,7 +311,7 @@ fn me_aliases(
 }
 
 /// The connected account of the personal workspace, with that workspace.
-fn personal_account(r: &Repository) -> Result<Option<(Connection, Workspace)>> {
+pub(super) fn personal_account(r: &Repository) -> Result<Option<(Connection, Workspace)>> {
     let Some(c) = r
         .settings()?
         .active_connection
