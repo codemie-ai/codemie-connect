@@ -37,6 +37,14 @@ async function key(el, name, { held = 0 } = {}) {
   if (name === ' ') el.click(0);
   await settle();
 }
+/** Closes a dialog as a browser does: its `close` event, which the result sends, comes later. */
+const closing = dialog => { dialog.removeAttribute('open'); return () => dialog.fire('close'); };
+/** A dialog without a guard, and how often it took a yes. */
+function plain() {
+  let yes = 0;
+  const dialog = confirmModal({ title: 'Make notes', text: 'From the transcript.', confirm: 'Make notes', onConfirm: () => { yes++; return false; } });
+  return { dialog, main: dialog.querySelector('[type=submit]'), get yes() { return yes; } };
+}
 
 test('somebody_who_waits_and_presses_once_is_never_held_up', async () => {
   for (const say of [press, (el) => key(el, 'Enter'), (el) => key(el, ' ')]) {
@@ -214,6 +222,59 @@ test('a_dialog_without_a_guard_takes_a_yes_at_once_unless_another_lay_over_it', 
   pass(400);
   await press(main);
   assert.equal(yes, 4);
+});
+
+test('a_dialog_that_opens_as_another_closes_lay_under_nothing_and_takes_a_yes_at_once', async () => {
+  // The calendar's event card closes for "Make notes"; its `close` comes when that one is open.
+  const closed = closing(plain().dialog);
+  const notes = plain();
+  closed();
+  await press(notes.main);
+  assert.equal(notes.yes, 1);
+  // The same when the card closes only after the other has opened over it.
+  const over = plain();
+  closing(notes.dialog)();
+  await press(over.main);
+  assert.equal(over.yes, 1);
+});
+
+test('a_guarded_dialog_that_opens_as_another_closes_waits_from_its_own_opening', async () => {
+  const closed = closing(plain().dialog);
+  const d = guarded();
+  closed();
+  await press(d.main);
+  assert.equal(d.yes, 0);
+  d.dialog.close();
+  const late = closing(plain().dialog);
+  const next = guarded();
+  pass(300);
+  await settle();
+  late();
+  pass(100);
+  await press(next.main);
+  assert.equal(next.yes, 1, 'the other one’s end is nothing to it');
+});
+
+test('of_three_dialogs_the_one_that_comes_back_into_sight_waits', async () => {
+  const [low, middle, top] = [plain(), plain(), plain()];
+  closing(top.dialog)();
+  await press(middle.main);
+  assert.equal(middle.yes, 0);
+  pass(400);
+  await press(middle.main);
+  assert.equal(middle.yes, 1);
+  // The middle one goes while another opens: the new one lay under nothing, the lowest still does.
+  const closed = closing(middle.dialog);
+  const next = plain();
+  closed();
+  await press(next.main);
+  assert.equal(next.yes, 1);
+  closing(next.dialog)();
+  await press(low.main);
+  assert.equal(low.yes, 0);
+  pass(400);
+  await press(low.main);
+  assert.equal(low.yes, 1);
 });
 
 test('what_a_plugin_opens_lies_over_no_other_dialog', () => {

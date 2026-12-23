@@ -190,9 +190,12 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
     if (ev.target === dialog) requestClose().catch(() => {});
   });
   dialog.addEventListener('close', () => {
+    // The one under it comes back into sight, maybe with its button where this one's was. One that
+    // opened after it lay under nothing: this event comes a moment after the closing.
+    const all = [...document.querySelectorAll('.ws-modal')];
+    const top = all.filter(d => d.open).at(-1);
+    if (all.indexOf(top) < all.indexOf(dialog)) top?.arm?.();
     dialog.remove();
-    // The one under it comes back into sight, maybe with its button where this one's was.
-    [...document.querySelectorAll('.ws-modal[open]')].at(-1)?.arm?.();
     restore?.focus?.({ preventScroll: true });
     onClose?.();
     closeHook?.();
