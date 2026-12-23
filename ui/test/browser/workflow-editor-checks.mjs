@@ -445,9 +445,9 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT, 
     assert(await page.$eval(`${PANEL} #auto-step-match details.ws-auto-more`, d => d.open), 'Enter opens More options');
     // The footer: Tab walks its buttons, each with visible focus.
     const footer = `${PANEL} .ws-auto-footer`;
-    const count = await page.locator(`${footer} button:not([disabled])`).count();
+    const count = await page.locator(`${footer} button:not([disabled]):not([hidden])`).count();
     assert(count >= 2, `footer buttons: ${count}`);
-    await page.focus(`${footer} button:not([disabled])`);
+    await page.focus(`${footer} button:not([disabled]):not([hidden])`);
     await page.keyboard.press('Tab');
     await page.keyboard.press('Shift+Tab');
     const seen = new Set();

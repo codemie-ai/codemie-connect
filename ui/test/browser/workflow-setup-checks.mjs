@@ -60,4 +60,150 @@ export async function workflowSetupChecks({ open, check, assert, settled, OUT, c
       });
     }
   }
+
+  /** Tab from the focused control until `selector` has the focus, at most `limit` times. */
+  const tabTo = async (page, selector, limit = 60) => {
+    for (let i = 0; i < limit; i++) {
+      if (await page.evaluate(sel => !!document.activeElement?.matches(sel), selector)) return true;
+      await page.keyboard.press('Tab');
+    }
+    return false;
+  };
+  const asked = async page => (await calls(page, 'automation_preview')).at(-1);
+  const heading = page => page.textContent(`${PANEL} #auto-preview-title`);
+
+  for (const [name, width, height] of [['1000 px', 1000, 640], ['600 px', 600, 800]]) {
+    await check(`workflow-setup (${name}): every setting is reached and changed by keyboard, and the preview follows`, async () => {
+      const { page, context, errors } = await setup({ width, height });
+      const key = k => page.keyboard.press(k);
+      await page.focus(`${PANEL} #auto-describe`);
+      // The channels: open, change the rule's text, close; the focus comes back to the setting.
+      assert(await tabTo(page, '#auto-setup-channels-open'), 'Tab reaches Channels');
+      await key('Enter');
+      await page.waitForSelector(`${PANEL} #auto-rule-0-text`);
+      assert(await tabTo(page, '#auto-rule-0-text'), 'Tab reaches the rule');
+      await key('ArrowRight'); // Tab selected the text
+      await page.keyboard.type('zz');
+      await page.waitForFunction(sel => /No channel matches/.test(document.querySelector(`${sel} [data-setup-text="channels"]`).textContent), PANEL);
+      await page.waitForFunction(sel => /no channel matches/.test(document.querySelector(`${sel} #auto-preview`).textContent), PANEL);
+      assert(await page.inputValue(`${PANEL} #auto-rule-0-text`) === 'supportzz' && await page.evaluate(() => document.activeElement.id) === 'auto-rule-0-text', 'typing keeps the field');
+      assert(/no channel matches/i.test(await page.textContent(`${PANEL} [data-footer-status]`)), 'the sentence follows');
+      await key('Backspace');
+      await key('Backspace');
+      await page.waitForFunction(sel => /see 4 conversations/.test(document.querySelector(`${sel} #auto-preview-title`).textContent), PANEL);
+      await page.focus(`${PANEL} #auto-setup-channels-open`);
+      await key('Enter');
+      await page.waitForSelector(`${PANEL} #auto-setup-channels .ws-auto-setup-editor`, { state: 'detached' });
+      assert(await page.evaluate(() => document.activeElement.id) === 'auto-setup-channels-open', 'closing gives the focus back');
+      // The team: open, find a person, add them.
+      assert(await tabTo(page, '#auto-setup-team-open'), 'Tab reaches Add people');
+      await key('Enter');
+      assert(await tabTo(page, '#auto-setup-find'), 'Tab reaches the search');
+      await page.keyboard.type('lena');
+      assert(await page.locator(`${PANEL} #auto-setup-people [data-card]`).count() === 1, 'one card found');
+      assert(await tabTo(page, '#auto-setup-people [data-id="u-lena"]'), 'Tab reaches the card');
+      await key('Space');
+      await page.waitForSelector(`${PANEL} #auto-setup-people [data-id="u-lena"][aria-pressed="true"]`);
+      assert(await page.evaluate(() => document.activeElement.dataset.id) === 'u-lena', 'the card keeps the focus');
+      await page.waitForFunction(sel => /see 3 conversations/.test(document.querySelector(`${sel} #auto-preview-title`).textContent), PANEL);
+      // The time limit and the notifications.
+      assert(await tabTo(page, '#auto-setup-limit-960'), 'Tab reaches the limit');
+      await key('Space');
+      await page.waitForSelector(`${PANEL} #auto-setup-limit-960[aria-pressed="true"]`);
+      assert(await page.evaluate(() => document.activeElement.id) === 'auto-setup-limit-960', 'the limit keeps the focus');
+      assert(await tabTo(page, '#auto-setup-alerts-on'), 'Tab reaches the notifications');
+      await key('Space');
+      await page.waitForFunction(sel => /no notifications/.test(document.querySelector(`${sel} [data-footer-status]`).textContent), PANEL);
+      await page.waitForTimeout(400);
+      const draft = (await asked(page)).automation.track;
+      assert(draft.limitMins === 960 && draft.alertsOff === true && draft.ourSide.length === 3, `asked with the draft: ${JSON.stringify(draft)}`);
+      assert((await asked(page)).refresh === false, 'an edit reads nothing again');
+      // Advanced and back, then a conversation set aside.
+      assert(await tabTo(page, '#auto-setup-advanced'), 'Tab reaches Advanced');
+      await key('Enter');
+      await page.waitForSelector(`${PANEL} .ws-auto-rail [role="listbox"]`);
+      assert(await page.locator(`${PANEL} #auto-track-limit`).inputValue() === '960', 'the steps hold the same draft');
+      await page.click(`${PANEL} [data-action="automation-view"][data-view="sentence"]`);
+      await page.waitForSelector(`${PANEL} .ws-auto-setup`);
+      assert(await tabTo(page, '[data-action="automation-setup-aside"]'), 'Tab reaches Not a client question');
+      await key('Enter');
+      await page.waitForFunction(sel => /see 2 conversations/.test(document.querySelector(`${sel} #auto-preview-title`).textContent), PANEL);
+      assert(/1 not a client question/.test(await page.textContent(`${PANEL} #auto-preview`)), 'it folds with an Undo');
+      assert((await calls(page, 'automation_save')).length === 0, 'nothing saved');
+      assert((await fits(page)).length === 0, `overflow: ${await fits(page)}`);
+      assert(errors.length === 0, errors.join(' | '));
+      await context.close();
+    });
+  }
+
+  await check('workflow-setup: a slowdown names the channels, and an empty team blocks Turn on with the reason', async () => {
+    const { page, context, errors, shot } = await setup({ clientFlow: { enabled: false } });
+    await page.evaluate(() => {
+      window.__preview = null;
+      const p = { days: 14, notChecked: [], people: [], conversations: [], retryAt: Math.floor(Date.now() / 1000) + 120,
+        channels: ['Northwind', 'Harbor Bank', 'Veldt Energy'].map((n, i) => ({ id: `team-delivery:chan-${i}`, label: `Client Delivery · #${n} support`, state: i ? 'missing' : 'ok', ...(i ? { reason: 'throttled' } : {}) })) };
+      window.__preview = p;
+    });
+    await page.click(`${PANEL} #auto-preview-refresh`);
+    await page.waitForSelector(`${PANEL} .ws-auto-preview-missing`);
+    const preview = await page.textContent(`${PANEL} #auto-preview`);
+    assert(/Harbor Bank/.test(preview) && /slow down/.test(preview) && !/Every client has an answer/.test(preview), preview);
+    const turn = page.locator(`${PANEL} [data-turn]`);
+    assert(await turn.isEnabled(), 'it can be turned on');
+    for (const id of ['u-mira', 'u-tom']) await page.click(`${PANEL} .ws-auto-setup-chip[data-id="${id}"]`);
+    assert(await turn.isDisabled(), 'no team, no Turn on');
+    assert(/Add someone from your team/.test(await page.textContent(`#${await turn.getAttribute('aria-describedby')}`)), 'the reason is beside it');
+    await shot('blocked');
+    await page.click(`${PANEL} .ws-auto-footer [type="submit"]`);
+    await page.waitForSelector(PANEL, { state: 'detached' });
+    assert((await calls(page, 'automation_save')).at(-1).enabled === false, 'saving it off still works');
+    // The list's switch refuses it too, and springs back.
+    await page.locator('[data-automation="auto-clients"] input[role="switch"]').click({ force: true });
+    await page.waitForFunction(() => [...document.querySelectorAll('.ws-toast')].some(t => /stays off/.test(t.textContent)));
+    assert(/stays off\. Add someone/.test((await page.locator('.ws-toast').allTextContents()).join(' ')), 'the toast says why');
+    assert(!(await page.locator('[data-automation="auto-clients"] input[role="switch"]').isChecked()), 'the switch springs back');
+    assert(errors.length === 0, errors.join(' | '));
+    await context.close();
+  });
+
+  await check('workflow-setup: Turn on saves it on; a workflow on that matches no channel says so in its row', async () => {
+    const { page, context } = await setup({ clientFlow: { enabled: false } });
+    await page.click(`${PANEL} [data-ask]`);
+    await page.waitForFunction(sel => /see 3 conversations/.test(document.querySelector(`${sel} #auto-preview-title`).textContent), PANEL);
+    await page.click(`${PANEL} [data-turn]`);
+    await page.waitForSelector(PANEL, { state: 'detached' });
+    const saved = (await calls(page, 'automation_save')).at(-1);
+    assert(saved.enabled === true && saved.track.ourSide.some(p => p.userId === 'u-lena'), 'on, with the person added');
+    await context.close();
+    const gone = await open({ hash: '#/automations', clientFlow: { trigger: { kind: 'event', event: 'channel_message', channelPatterns: [{ teams: ['team-delivery'], match: 'is', text: 'gone' }] } } });
+    await gone.page.click('[data-action="dock-tab"][data-tab="auto-list"]');
+    await gone.page.waitForSelector('[data-automation="auto-clients"] .ws-auto-nomatch');
+    await gone.page.screenshot({ path: join(OUT, 'workflow-setup-row.png') });
+    await gone.context.close();
+  });
+
+  await check('workflow-setup: a blank workflow starts with the description and moves to this screen once its settings are filled in', async () => {
+    const { page, context, errors } = await open({ hash: '#/automations', clientFlow: true });
+    await page.click('[data-action="dock-tab"][data-tab="auto-list"]');
+    await page.waitForSelector('[data-automation="auto-clients"]');
+    await settled(page);
+    await page.click('[data-action="automation-new"]');
+    await page.waitForSelector(`${PANEL} #auto-describe`);
+    await page.waitForFunction(() => document.activeElement?.id === 'auto-describe');
+    await page.evaluate(() => {
+      const { id: _, ...flow } = { ...window.__clientFlow, id: '' };
+      window.__describe = { automation: { ...flow, id: '', enabled: false }, baseTemplate: 'client-support', unresolved: [{ field: 'track', hint: 'Who is on your team? Mira and Tom could be several people.' }], people: [], teamsPeople: [] };
+    });
+    await page.keyboard.type('Watch client channels and show me who waits.');
+    await page.click(`${PANEL} [data-action="automation-build"]`);
+    await page.waitForSelector(`${PANEL} .ws-auto-setup`);
+    await page.waitForSelector(`${PANEL} .ws-auto-preview-row`);
+    assert(await page.inputValue(`${PANEL} #auto-describe`) === 'Watch client channels and show me who waits.', 'the words stay');
+    assert(/Who is on your team\?/.test(await page.textContent(`${PANEL} .ws-auto-setup-asks`)), 'what it could not work out');
+    assert(/Create and turn on/.test(await page.textContent(`${PANEL} [data-turn]`)), 'ready to turn on');
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: join(OUT, 'workflow-setup-described.png') });
+    assert(errors.length === 0, errors.join(' | '));
+    await context.close();
+  });
 }

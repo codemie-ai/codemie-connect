@@ -286,3 +286,27 @@ test('a waiting conversation can be set aside in one click, and taken back', () 
   // A newer message is a new question.
   assert.match(view({ data: answerOf({ conversations: [row('a', { at: 11 })] }) }, { track: marked }), /see 1 conversation waiting/);
 });
+
+// ---------------------------------------------------------------- Turn on
+
+test('Turn on is blocked with one reason, and only for a workflow that would show nothing', () => {
+  const why = (record, over) => S.turnOnBlock(record, ctx(over));
+  assert.equal(why(clientSupport()), '');
+  assert.match(why(clientSupport(), { refused: true }), /Microsoft refused access/);
+  assert.match(why(clientSupport(), { off: true }), /aren’t turned on/);
+  assert.match(why(triggered({ channelPatterns: [] })), /Choose the channels/);
+  assert.match(why(triggered({ channelPatterns: [{ teams: ['T'], match: 'is', text: 'gone' }] })), /No channel matches/);
+  assert.match(why(clientSupport(), { catalog: [] }), /not listed yet/);
+  assert.equal(why(triggered({ channelPatterns: [], channels: ['T:c1'] }), { catalog: [] }), '', 'a picked channel needs no list');
+  assert.match(why(tracked({ ourSide: [] })), /team/);
+  assert.match(why(tracked({ ourSide: [{ name: 'Olga', address: 'olga@example.test' }] })), /team/, 'an address matches no Teams post');
+  // Fifty channels of another workflow take the whole limit.
+  const wide = Array.from({ length: 60 }, (_, i) => channel(100 + i, `Wide ${i}`, 'W'));
+  const mine = [channel(1, 'Acme support')];
+  const over = ctx({ catalog: [...wide, ...mine], pinned: [] });
+  assert.equal(S.turnOnBlock(clientSupport(), over), '', 'saved last, its channels are added first, as native adds them');
+  const both = clientSupport();
+  both.trigger = { ...both.trigger, channelPatterns: [{ teams: ['W'], match: 'contains', text: 'wide' }] };
+  assert.equal(S.turnOnBlock(both, over), '', 'some of them fit');
+  for (const a of WORKFLOW_TEMPLATES.filter(t => t.id !== 'client-support')) assert.equal(why(a.automation), '', `${a.id} is no channel workflow`);
+});

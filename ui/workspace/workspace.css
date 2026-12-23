@@ -1784,12 +1784,17 @@ button.ws-auto-setup-person:hover{background:var(--ws-hover)}
 .ws-auto-preview-list li>div{grid-column:2;grid-row:1/span 2;align-self:center;color:var(--ws-muted)}
 .ws-auto-setup-asks{display:grid;gap:6px;margin:0;padding:0;list-style:none}
 .ws-auto-setup-asks .ws-auto-unresolved{margin:0}
+.ws-auto-turn-why{display:flex;align-items:flex-start;gap:6px;margin:0;font-size:12.5px;line-height:18px;font-weight:600;color:var(--ws-red)}
+.ws-auto-turn-why .ws-icon{width:14px;height:14px;flex:none;margin-top:2px}
+.ws-auto-nomatch{display:inline-flex;align-items:center;gap:5px;color:var(--ws-red);font-weight:600}
+.ws-auto-nomatch .ws-icon{width:13px;height:13px;flex:none}
 .ws-auto-setup-sentence{margin:0;font-size:12.5px;line-height:18px;color:var(--ws-text-2);text-wrap:pretty}
 .ws-auto-setup-sentence [data-bad]{color:var(--ws-red);font-weight:600}
 .ws-auto-panel-form:has(.ws-auto-setup) .ws-auto-footer-status{flex:1 1 auto}
 .ws-auto-panel-form:has(.ws-auto-setup) .ws-auto-footer .ws-spacer{flex:none}
 .ws-auto-panel-form:has(.ws-auto-setup) .ws-auto-footer .ws-btn{flex:none}
 .ws-auto-footer [hidden]{display:none!important}
+.ws-auto-footer [data-turn]:disabled{opacity:.45}
 .ws-auto-setup-editor .ws-auto-chats{margin:0;padding:0;border:0}
 @container (max-width:880px){
   .ws-auto-panel-form:has(.ws-auto-setup) .ws-auto-footer{flex-wrap:wrap;justify-content:flex-end}

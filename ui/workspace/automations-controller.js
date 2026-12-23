@@ -11,7 +11,7 @@ import {
   conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, withStageMoved, withSectionAdded, withSectionMoved, automationList, triggerContext, PROMPT_MAX, channelRulePreviewAt,
   automationEditorParts, tracksOnly, editorLayout, selectedStep, setupRecord, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts, unresolvedId,
 } from './view-automations.js';
-import { channelsText, isChannelTracking, previewView, sentenceHtml, teamListHtml, withAside, withTeamToggled } from './workflow-sentence.js';
+import { channelsText, isChannelTracking, previewView, sentenceHtml, teamListHtml, turnOnBlock, withAside, withTeamToggled } from './workflow-sentence.js';
 import { draftProblems } from './automation-problems.js';
 import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
 import { records } from './selectors.js';
@@ -384,6 +384,7 @@ export function createAutomationsController({
       const sentence = sentenceHtml(setupRecord(draft), channelContext(snap(), editorChannels));
       status = `${editorState.problems.length ? problems : ''}${sentence}`;
     }
+    patchTurn(form, draft);
     // Written only when they change, so a screen reader does not hear them again on every keystroke.
     const slot = form.querySelector('[data-footer-status]');
     if (slot && slot.innerHTML !== status) slot.innerHTML = status;
@@ -391,6 +392,27 @@ export function createAutomationsController({
     if (noteSlot && noteSlot.innerHTML !== note) noteSlot.innerHTML = note;
     const run = form.querySelector('[data-save-run]');
     if (run) run.hidden = !canRun(draft);
+  }
+
+  /** Why `draft` cannot be turned on (`turnOnBlock`), '' when it can. */
+  const blockOf = draft => turnOnBlock(setupRecord(draft), channelContext(snap()));
+
+  /** "Turn on" / "Turn off" beside Save, on the setup screen: off with the reason while it would show nothing. */
+  function patchTurn(form, draft) {
+    const turn = form.querySelector('[data-turn]');
+    if (!turn) return;
+    turn.hidden = !inSetup();
+    if (!inSetup()) return;
+    const why = draft.enabled ? '' : blockOf(draft);
+    turn.textContent = draft.enabled ? 'Turn off' : draft.id ? 'Save and turn on' : 'Create and turn on';
+    turn.classList.toggle('ws-btn-primary', !draft.enabled);
+    turn.classList.toggle('ws-btn-secondary', draft.enabled);
+    turn.disabled = !!why;
+    if (why) turn.setAttribute('aria-describedby', 'auto-turn-why');
+    else turn.removeAttribute('aria-describedby');
+    const save = form.querySelector('.ws-auto-footer [type=submit]');
+    save?.classList.toggle('ws-btn-primary', draft.enabled);
+    save?.classList.toggle('ws-btn-secondary', !draft.enabled);
   }
 
   /**
@@ -888,6 +910,7 @@ export function createAutomationsController({
     editorState = newEditorState();
     editorChannels = { loading: false, error: null };
     const creating = !draft.id;
+    editorState.blockedAtOpen = draft.enabled && !!blockOf(draft);
     // A blank workflow opens on Describe the flow; every other opens on its first step (AC1).
     if (hasSetup(draft)) Object.assign(editorState, { view: 'sentence', open: missingSetting(draft) });
     editorState.selected = describe ? 'describe' : selectedStep(editorState, editorLayout(draft, { ai: state.ai, editor: editorState }));
@@ -901,7 +924,8 @@ export function createAutomationsController({
         <span class="ws-auto-save-slot" data-save-note role="alert"></span>
         <button type="button" class="ws-btn ws-btn-secondary" data-modal-close>Cancel</button>
         <button type="button" class="ws-btn ws-btn-secondary" data-commit data-save-run data-action="automation-save-run"${canRun(draft) ? '' : ' hidden'}>Save and run</button>
-        <button type="submit" class="ws-btn ws-btn-primary" data-commit>${creating ? 'Create workflow' : 'Save workflow'}</button>`,
+        <button type="submit" class="ws-btn ws-btn-primary" data-commit>${creating ? 'Create workflow' : 'Save workflow'}</button>
+        <button type="button" class="ws-btn ws-btn-secondary" data-turn data-action="automation-turn" hidden>Turn on</button>`,
       // Closing a changed draft, or one with Build or Help me write running, asks first. A save
       // closes the panel itself, so it never asks; while one is on its way the panel stays.
       beforeClose: () => {
@@ -923,6 +947,13 @@ export function createAutomationsController({
         // Help run is in flight; refuse rather than save an empty form.
         if (editorState.busy) return false;
         const current = editorDraft(form);
+        const { turn } = editorState;
+        editorState.turn = null;
+        if (turn !== null) current.enabled = turn;
+        // An edit that leaves a workflow with nothing to show switches it off; one that was on
+        // and already showed nothing stays as the user left it.
+        const block = current.enabled && !editorState.blockedAtOpen ? blockOf(current) : '';
+        if (block) current.enabled = false;
         // Every Save checks again: the core's last refusals go, the pre-check's problems show from now on.
         editorState.saveAttempted = true;
         editorState.core = [];
@@ -950,7 +981,9 @@ export function createAutomationsController({
         const runIt = run && gate?.ok && !tracksOnly(result.data);
         // A new workflow's toast says it is off and where its results show, also when it is not run.
         const created = creating ? `${result.data.enabled ? '' : ' It stays off until you turn it on.'}${result.todayCard ? ' Its results appear in Automation results on Today.' : ''}` : '';
-        if (!runIt && run && gate && !gate.ok) toast(`Saved. Not run: ${gate.reason}.${created}`, 'success');
+        if (block) toast(`“${name}” is saved, but off. ${block}`, 'info');
+        else if (turn !== null) toast(`“${name}” is ${turn ? 'on' : 'off'}.`, 'success');
+        else if (!runIt && run && gate && !gate.ok) toast(`Saved. Not run: ${gate.reason}.${created}`, 'success');
         else if (runIt && !runId) toast(`Saved. Not run: the saved workflow came back without its id.${created}`, 'success');
         else toast(creating
           ? `“${name}” is ready${result.data.enabled ? '' : '. It stays off until you turn it on'}.${result.todayCard ? ' Its results appear in Automation results on Today.' : ''}`
@@ -1664,13 +1697,27 @@ export function createAutomationsController({
       }
       case 'automation-duplicate': return duplicate(id);
       case 'automation-delete': return confirmDelete(id);
-      case 'automation-toggle':
+      case 'automation-toggle': {
+        // A workflow that would show nothing is not turned on; turning off is always allowed.
+        const rec = el.checked && automation(id);
+        const why = rec ? turnOnBlock({ ...rec.data, id }, channelContext(snap())) : '';
+        if (why) {
+          el.checked = false;
+          return toast(`“${rec.data.name}” stays off. ${why}`, 'error');
+        }
         return mutate('automation_toggle', { id, enabled: el.checked }).catch(err => { el.checked = !el.checked; throw err; });
+      }
       case 'automation-run': return runNow(id);
       case 'automation-save-run': {
         // The button is no submit button (Enter keeps saving only): the flag tells the submit.
         const form = el.closest('form');
         editorState.runAfterSave = true;
+        return form?.requestSubmit();
+      }
+      case 'automation-turn': {
+        const form = el.closest('form');
+        if (editorState.busy || editorState.saving) return undefined;
+        editorState.turn = !editorDraft(formDataOf(form)).enabled;
         return form?.requestSubmit();
       }
       case 'automation-choose':

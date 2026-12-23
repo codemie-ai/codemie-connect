@@ -2306,3 +2306,69 @@ test('"Not a client question" is kept in the draft, asks the preview again and i
     assert.deepEqual(savedOf(h).track.setAside, [{ conversation: c.key, at: c.at }]);
   }
 });
+
+/** The panel's Turn button and Save, as the footer's DOM holds them. */
+function footerNodes(form) {
+  const node = () => {
+    const attrs = {};
+    const classes = new Set();
+    return { attrs, classes, hidden: false, disabled: false, textContent: '', setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: k => { delete attrs[k]; }, classList: { toggle: (c, on) => { classes[on ? 'add' : 'delete'](c); } } };
+  };
+  form.nodes['[data-turn]'] = node();
+  form.nodes['.ws-auto-footer [type=submit]'] = node();
+  form.nodes['[data-footer-status]'] = { innerHTML: '' };
+  form.requestSubmit = () => { form.submitted = true; };
+  return form.nodes;
+}
+
+test('Turn on saves switched on; while it would show nothing it is off with the reason', async () => {
+  const h = await openedSetup();
+  const nodes = footerNodes(h.form);
+  await h.act('automation-setup-person', { id: 'u-tom' });
+  const turn = nodes['[data-turn]'];
+  assert.deepEqual([turn.hidden, turn.disabled, turn.textContent, turn.attrs['aria-describedby']], [false, true, 'Save and turn on', 'auto-turn-why']);
+  assert.match(nodes['[data-footer-status]'].innerHTML, /id="auto-turn-why"[^]*Can’t be turned on yet\. Add someone from your team\./);
+  await h.act('automation-setup-person', { id: 'u-ann', name: 'Ann Lee', card: '1' });
+  assert.deepEqual([turn.disabled, turn.attrs['aria-describedby']], [false, undefined]);
+  await h.act('automation-turn');
+  assert.equal(h.form.submitted, true);
+  await h.panel.onSubmit(h.form);
+  assert.equal(savedOf(h).enabled, true);
+  assert.match(h.calls.toasts.at(-1)[0], /is on\./);
+  // The steps have no Turn button.
+  const steps = await openedSetup();
+  const other = footerNodes(steps.form);
+  await steps.act('automation-view', { view: 'steps' });
+  assert.equal(other['[data-turn]'].hidden, true);
+});
+
+test('a workflow that is on can always be turned off, and an edit that leaves it nothing to show saves it off', async () => {
+  const off = await openedSetup({ change: { enabled: true } });
+  footerNodes(off.form);
+  await off.act('automation-setup-person', { id: 'u-tom' });
+  assert.equal(off.form.nodes['[data-turn]'].textContent, 'Turn off');
+  assert.equal(off.form.nodes['[data-turn]'].disabled, false);
+  await off.panel.onSubmit(off.form);
+  assert.equal(savedOf(off).enabled, false);
+  assert.match(off.calls.toasts.at(-1)[0], /is saved, but off\. Add someone from your team\./);
+  // One that was on without a team before this rule stays on when it is saved unchanged.
+  const before = structuredClone(setupSnapshot().records.find(r => r.id === 'auto-clients').data.track);
+  const kept = await openedSetup({ change: { enabled: true, track: { ...before, ourSide: [] } } });
+  await kept.panel.onSubmit(kept.form);
+  assert.equal(savedOf(kept).enabled, true);
+});
+
+test('the list switch refuses a workflow that would show nothing and springs back', async () => {
+  const h = await openedSetup({ change: { trigger: { kind: 'event', event: 'channel_message', channelPatterns: [{ teams: ['T'], match: 'is', text: 'gone' }] } } });
+  const on = { checked: true };
+  await h.act('automation-toggle', { id: 'auto-clients' }, on);
+  const el = control({ id: 'auto-clients' }, { checked: true });
+  await h.ctl.handle('automation-toggle', el);
+  assert.equal(el.checked, false);
+  assert.equal(h.calls.mutate.length, 0);
+  assert.match(h.calls.toasts.at(-1)[0], /stays off\. No channel matches\./);
+  await h.ctl.handle('automation-toggle', control({ id: 'auto-clients' }, { checked: false }));
+  assert.deepEqual(h.calls.mutate.at(-1), ['automation_toggle', { id: 'auto-clients', enabled: false }]);
+  await h.ctl.handle('automation-toggle', control({ id: 'auto-brief' }, { checked: true }));
+  assert.deepEqual(h.calls.mutate.at(-1), ['automation_toggle', { id: 'auto-brief', enabled: true }], 'other kinds are not checked');
+});

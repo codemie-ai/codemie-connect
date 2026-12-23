@@ -20,10 +20,10 @@ import {
   matchRule, myNames, pendingApprovals, pendingApprovalsCount, pendingTwinDrafts, reportRuns, sameTarget, twinInUse,
   interruptedApprovals, interruptedNote, coverageLabel, approvalOutcome,
 } from './twin-model.js';
-import { isChannelTracking, setupView } from './workflow-sentence.js';
+import { isChannelTracking, matchesNoChannel, setupView } from './workflow-sentence.js';
 import { readCutsBlock, renderReportsTab, renderThreadInspector } from './view-reports.js';
 import {
-  PATTERN_MATCHES, RULE_CHANNELS_MAX, channelChoices, channelEntryText, channelTeams, channelsRefused, exactPicks, isTeamEntry, overCapChannels, patternMatches, plainNameChannel, titledChannels,
+  PATTERN_MATCHES, RULE_CHANNELS_MAX, channelCatalog, channelChoices, channelEntryText, channelTeams, channelsRefused, exactPicks, isTeamEntry, overCapChannels, patternMatches, plainNameChannel, titledChannels,
 } from './channel-picker.js';
 
 /** The page's tabs as the hash names them (`#/automations/<tab>`), with their section tab. */
@@ -1125,7 +1125,7 @@ function automationRow(s, rec, highlight = false) {
     ${toggle({ action: 'automation-toggle', checked: !!a.enabled, attrs: { 'data-id': a.id, 'aria-label': `${a.name}: ${a.enabled ? 'on' : 'off'}` } })}
     <div class="ws-auto-main">
       <button type="button" class="ws-link-title ws-auto-name" data-action="automation-edit" data-id="${e(a.id)}">${e(a.name || 'Untitled workflow')}</button>
-      <span class="ws-auto-meta"><span class="ws-auto-trigger">${icon(triggerIcon(a))}<span>${e(triggerSummary(a))}</span></span>${delivers.length ? `<span class="ws-auto-deliver">${icon('arrow')}<span>${e(delivers.map(([, label]) => label).join(' · '))}</span></span>` : ''}${next ? `<span class="ws-auto-next">Next: ${e(next)}</span>` : ''}</span>
+      <span class="ws-auto-meta"><span class="ws-auto-trigger">${icon(triggerIcon(a))}<span>${e(triggerSummary(a))}</span></span>${delivers.length ? `<span class="ws-auto-deliver">${icon('arrow')}<span>${e(delivers.map(([, label]) => label).join(' · '))}</span></span>` : ''}${next ? `<span class="ws-auto-next">Next: ${e(next)}</span>` : ''}${matchesNoChannel(a, channelCatalog(s)) ? `<span class="ws-auto-nomatch">${icon('alert')}<span>Matches no channel</span></span>` : ''}</span>
       ${links}
     </div>
     <div class="ws-auto-last" aria-label="Last run">${last}</div>
@@ -1514,7 +1514,8 @@ export const templateDraft = template => ({ ...draftFromAutomation(template.auto
  * (`railTop`, `paneTop`), the pre-check's and the core's problems (`problems`, `core`), a save in
  * flight (`saving`) and the draft as first drawn (`snapshot`). `view` is the step editor or the
  * setup screen (`sentence`), whose `open` setting shows its editor; `find` is the name typed over
- * the team's cards and `teamError` why a person was not added. `preview` is what native last
+ * the team's cards and `teamError` why a person was not added. `turn` is what Turn on or Turn off asks of
+ * the save under way, `blockedAtOpen` whether a workflow already on showed nothing. `preview` is what native last
  * answered, the read in flight (`load`) and the draft it was asked for (`asked`). `refreshEditor` keeps them across
  * a redraw.
  */
@@ -1522,6 +1523,7 @@ export const newEditorState = () => ({
   added: new Set(), unresolved: [], suggestion: null, busy: null, generation: 0, people: [], teamsPeople: [], buildError: '', editingSet: null,
   selected: null, openMore: new Set(), lastProblem: null, saveAttempted: false, railTop: 0, paneTop: 0, problems: [], core: [], saving: false, snapshot: null,
   view: 'steps', open: '', find: '', teamError: '',
+  turn: null, blockedAtOpen: false,
   preview: { data: null, loading: false, error: null, load: 0, asked: '' },
 });
 

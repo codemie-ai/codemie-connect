@@ -19,7 +19,7 @@ import { draftError } from '../workspace/draft-state.js';
 import { today, WIDGETS, WIDGET_IDS } from '../workspace/view-today.js';
 import { inbox } from '../workspace/view-inbox.js';
 import { decisions, INLINE_AI_JOBS } from '../workspace/selectors.js';
-import { buildSnapshot, aiStatus, withAutomations, automationContract, withTwin, twinContract } from './fixtures/workspace-fixture.mjs';
+import { buildSnapshot, aiStatus, withAutomations, automationContract, withTwin, twinContract, withClientFlow } from './fixtures/workspace-fixture.mjs';
 
 const NOW = Date.now();
 const nowSec = Math.floor(NOW / 1000);
@@ -3085,4 +3085,18 @@ test('a redraw adds no pattern row: the blank row for the next filter is not par
   blank.append('auto-pattern-0-field', 'subject');
   blank.append('auto-pattern-0-text', '');
   assert.deepEqual(editorDraft(blank).patterns, []);
+});
+
+test('the row of a workflow that is on says when it matches no channel, not before the list is read', () => {
+  const row = (change, listed = true) => {
+    const s = withClientFlow(snapshot(), change);
+    if (!listed) s.records = s.records.filter(r => !(r.kind === 'catalog' && r.id === 'channels'));
+    const html = page(s, { tab: 'workflows' });
+    return html.slice(html.indexOf('data-automation="auto-clients"'), html.indexOf('data-automation="auto-clients"') + 2500).split('ws-auto-row')[0];
+  };
+  const gone = { trigger: { kind: 'event', event: 'channel_message', channelPatterns: [{ teams: ['team-delivery'], match: 'is', text: 'gone' }] } };
+  assert.match(row(gone), /Matches no channel/);
+  assert.doesNotMatch(row({}), /Matches no channel/);
+  assert.doesNotMatch(row({ ...gone, enabled: false }), /Matches no channel/);
+  assert.doesNotMatch(row(gone, false), /Matches no channel/);
 });

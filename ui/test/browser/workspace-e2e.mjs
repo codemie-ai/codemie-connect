@@ -706,7 +706,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       calls.push(['automation_describe', d]);
       if (window.__describeDelay) await new Promise(r => setTimeout(r, window.__describeDelay));
       if (!String(d.description || '').trim()) throw { code: 'validation', field: 'description', message: 'Describe the workflow first.' };
-      return clone(automationTemplates.describe);
+      return clone(window.__describe || automationTemplates.describe);
     },
     // The setup screen's preview, as native judges it: what the draft's team answered and what it set
     // aside no longer waits; no channel, nothing. `__preview` replaces the answer, `__previewDelay` (ms) holds it.
@@ -2001,6 +2001,7 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   // from the Rust contract fixture, kept with the other automation fixtures.
   const automation = { ...automationContract(), preview: clientPreview(), describe: JSON.parse(await readFile(new URL('../fixtures/contract/automation-describe.json', import.meta.url), 'utf8')) };
   await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation, plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, twin: twinAnswers, updates, updatesStatus, voiceLayers })})`);
+  if (clientFlow) await page.addInitScript(flow => { window.__clientFlow = flow; }, connected.records.find(r => r.id === 'auto-clients').data);
   // Preferences Connect keeps in the window's localStorage (e.g. CodeMie setup already introduced).
   if (localPrefs) await page.addInitScript(prefs => { if (window.top === window) for (const [k, v] of Object.entries(prefs)) localStorage.setItem(k, v); }, localPrefs);
   await page.goto(base + hash);

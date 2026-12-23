@@ -6,7 +6,7 @@
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { avatar, button, spinner, textArea, textInput, toggle } from './ui.js';
-import { RULE_CHANNELS_MAX, resolveChannels } from './channel-picker.js';
+import { RULE_CHANNELS_MAX, overCapChannels, resolveChannels } from './channel-picker.js';
 import { zonedParts } from './format.js';
 
 export const DESCRIPTION_MAX = 4000;
@@ -115,6 +115,30 @@ export function sentenceParts(record, ctx = {}) {
   if (!claude.sends) parts.push({ text: 'Nothing is sent to clients.' });
   return parts;
 }
+
+// ---------------------------------------------------------------- Turn on
+
+/**
+ * Why a workflow that follows channels cannot be turned on: it would show nothing. One sentence,
+ * '' when it can be, or when it is another kind. `ctx` is the channel context (`channelContext`).
+ */
+export function turnOnBlock(record, ctx) {
+  if (!isChannelTracking(record)) return '';
+  if (ctx.refused) return 'Microsoft refused access to Teams channels for this account.';
+  if (ctx.off) return 'Teams channels aren’t turned on for this account.';
+  if (!namesChannels(record.trigger)) return 'Choose the channels to watch.';
+  const matches = resolveChannels(record.trigger, ctx.catalog);
+  if (!matches.length) return ctx.catalog.length ? 'No channel matches.' : 'Your Teams channels are not listed yet. Load them under Channels.';
+  // Native adds the workflow saved last first.
+  const others = (ctx.automations || []).filter(a => a.id !== record.id);
+  const over = new Set(overCapChannels([{ ...record, enabled: true }, ...others], ctx.catalog, { pinned: ctx.pinned || [] }));
+  if (matches.every(id => over.has(id))) return `Its channels are all over the ${RULE_CHANNELS_MAX}-channel limit.`;
+  if (!(record.track.ourSide || []).some(p => p.userId)) return 'Add someone from your team.';
+  return '';
+}
+
+/** Whether a workflow that is on matches none of the listed channels; not said before the list is read. */
+export const matchesNoChannel = (a, catalog) => a.enabled && isChannelTracking(a) && catalog.length > 0 && namesChannels(a.trigger) && !resolveChannels(a.trigger, catalog).length;
 
 // ---------------------------------------------------------------- the team
 
@@ -365,5 +389,9 @@ export function setupView(draft, record, ctx) {
   </div></div></div>`;
 }
 
-/** The footer's sentence. */
-export const sentenceHtml = (record, ctx) => `<p class="ws-auto-setup-sentence">${sentenceParts(record, ctx).map(p => (p.bad ? `<span data-bad="true">${e(p.text)}</span>` : e(p.text))).join(' ')}</p>`;
+/** The footer's sentence and, when it would show nothing, why it cannot be turned on (`#auto-turn-why`). */
+export function sentenceHtml(record, ctx) {
+  const why = turnOnBlock(record, ctx);
+  const sentence = sentenceParts(record, ctx).map(p => (p.bad ? `<span data-bad="true">${e(p.text)}</span>` : e(p.text))).join(' ');
+  return `${why ? `<p class="ws-auto-turn-why" id="auto-turn-why">${icon('alert')}<span>${record.enabled ? 'It is on, but shows nothing.' : 'Can’t be turned on yet.'} ${e(why)}</span></p>` : ''}<p class="ws-auto-setup-sentence">${sentence}</p>`;
+}
