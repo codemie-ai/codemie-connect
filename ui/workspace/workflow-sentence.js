@@ -6,7 +6,8 @@
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { avatar, button, spinner, textArea, textInput, toggle } from './ui.js';
-import { resolveChannels } from './channel-picker.js';
+import { RULE_CHANNELS_MAX, resolveChannels } from './channel-picker.js';
+import { zonedParts } from './format.js';
 
 export const DESCRIPTION_MAX = 4000;
 const DEFAULT_HOURS = { days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00' };
@@ -19,8 +20,8 @@ const listed = (items, last = 'and') => (items.length > 1 ? `${items.slice(0, -1
 /** A saved workflow that follows Teams channels: a channel message trigger with a Track block. */
 export const isChannelTracking = a => a?.trigger?.kind === 'event' && a.trigger.event === 'channel_message' && !!a.track;
 
-/** The kinds of workflow that open on the setup screen, with the settings each shows, in order. */
-const KINDS = [{ is: isChannelTracking, sections: ['channels', 'team', 'time', 'alerts'] }];
+/** The kinds of workflow that open on the setup screen, with the settings each shows, in order, and its preview. */
+const KINDS = [{ is: isChannelTracking, sections: ['channels', 'team', 'time', 'alerts'], preview: (...args) => previewView(...args) }];
 const kindOf = record => KINDS.find(k => k.is(record)) || null;
 
 // ---------------------------------------------------------------- the sentence
@@ -240,6 +241,77 @@ function sectionHtml(key, record, ctx) {
   return `<section class="ws-auto-setup-section" id="auto-setup-${key}" aria-labelledby="auto-setup-${key}-label"><h3 class="ws-field-label" id="auto-setup-${key}-label">${s.label}</h3>${s.body(record, ctx)}</section>`;
 }
 
+// ---------------------------------------------------------------- the preview
+
+/** Why a channel is missing from the preview, by native's reason. */
+const MISSING = {
+  throttled: 'not read yet', offline: 'Connect is offline', permission_required: 'you have no access to it', not_found: 'it no longer exists',
+  over_cap: `left out: over the ${RULE_CHANNELS_MAX}-channel limit`, not_selected: 'not among the sources this workspace shows',
+};
+
+function missingNote(data, zone) {
+  const missing = data.channels.filter(c => c.state !== 'ok');
+  if (!missing.length) return '';
+  const paused = missing.some(c => c.reason === 'throttled');
+  const { hour, minute } = data.retryAt ? zonedParts(data.retryAt * 1000, zone) : {};
+  const at = data.retryAt ? ` Read again after ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}.` : '';
+  return `<div class="ws-auto-preview-missing" role="status">${icon('alert')}<div><p><strong>${missing.length === data.channels.length ? 'None of the channels could be read.' : `${count(missing.length, 'channel')} of ${data.channels.length} not shown here.`}</strong>${paused ? ` Microsoft asked Connect to slow down.${e(at)}` : ''}</p>
+    <ul>${missing.map(c => `<li>${e(c.label)}<small> ${e(MISSING[c.reason] || 'it could not be read')}</small></li>`).join('')}</ul></div></div>`;
+}
+
+function previewRow(c, team) {
+  const wait = c.waitedMins < 60 ? duration(c.waitedMins) : `${Math.floor(c.waitedMins / 60)} h`;
+  const ask = c.ask && !team.has(c.ask.userId)
+    ? `<span>${e(c.ask.name)} replied. On your team?</span>${button('Yes, add', { action: 'automation-setup-person', size: 'sm', attrs: { 'data-id': c.ask.userId, 'data-name': c.ask.name, 'data-ask': c.key } })}` : '';
+  return `<li class="ws-auto-preview-row"${c.late ? ' data-late="true"' : ''}>
+    <div class="ws-auto-preview-head"><strong>${e(c.channel)}</strong><span class="ws-auto-preview-wait">${c.late ? 'Late, waiting' : 'Waiting'} ${wait}</span></div>
+    <p>${e(c.text || 'A message without text')}</p>
+    <div class="ws-auto-preview-foot"><small>Asked by ${e(c.by)}</small>${ask}</div>
+  </li>`;
+}
+
+/** Conversations that don't wait, in one line each under their count. */
+function previewFold(key, title, rows, note, openMore) {
+  if (!rows.length) return '';
+  return `<details class="ws-auto-more" data-more="preview-${key}"${openMore?.has(`preview-${key}`) ? ' open' : ''}><summary class="ws-auto-more-summary">${icon('chevron-right')}<span>${title}</span></summary>
+    <ul class="ws-auto-preview-list">${rows.map(c => `<li><strong>${e(c.channel)}</strong><span>${e(c.text)}</span><small>${note(c)}</small></li>`).join('')}</ul></details>`;
+}
+
+/**
+ * The conversations the workflow would show now. `preview` is the editor's `{data, loading,
+ * error}`, `data` native's `automation_preview` answer; `ctx.track` the draft's Track block, `zone`
+ * the workspace's time zone, `openMore` the folds left open. While a new answer is on its way the last one stays, marked.
+ */
+export function previewView(preview, { track = {}, zone = 'UTC', openMore } = {}) {
+  const { data, loading, error } = preview || {};
+  const team = new Set((track.ourSide || []).map(p => p.userId).filter(Boolean));
+  const all = data?.conversations || [];
+  const of = state => all.filter(c => c.state === state);
+  const waiting = of('waiting');
+  const late = waiting.filter(c => c.late).length;
+  const read = (data?.channels || []).filter(c => c.state === 'ok').length;
+  // Nobody waiting is said only of channels that were read.
+  const title = !data || (!waiting.length && read < data.channels.length) ? 'What you would see now' : `You would see ${count(waiting.length, 'conversation')} waiting`;
+  let empty = '';
+  if (data && !waiting.length) {
+    if (!data.channels.length) empty = 'Nothing yet, because no channel matches.';
+    else if (read && read === data.channels.length) empty = 'Every client has an answer.';
+    else if (read) empty = `Nobody is waiting in the ${count(read, 'channel')} that could be read.`;
+  }
+  const answered = c => (c.answeredBy ? `answered by ${e(c.answeredBy === 'You' ? 'you' : c.answeredBy)}` : 'solved');
+  return `<header class="ws-auto-preview-title"><h3 id="auto-preview-title" tabindex="-1" aria-live="polite">${title}</h3>
+      ${late ? `<span class="ws-auto-preview-late">${late} late</span>` : ''}
+      <span class="ws-spacer"></span>${loading && data ? `<span class="ws-muted ws-hint">${spinner('Updating')} Updating</span>` : ''}
+      ${button('Read again', { action: 'automation-preview-refresh', iconName: 'refresh', size: 'sm', variant: 'ghost', disabled: !!loading, attrs: { id: 'auto-preview-refresh' } })}</header>
+    ${data ? `<p class="ws-muted ws-hint">From the last ${data.days} days in ${count(read, 'channel')}.${data.notChecked.includes('meaning') ? ' Matching by meaning is not checked here, so fewer may show once it is on.' : ''}</p>` : ''}
+    ${error ? `<p class="ws-field-error" role="alert">${e(error.message)}</p>` : ''}
+    ${!data && loading ? `<p class="ws-muted ws-hint">${spinner('Reading the channels')} Reading the channels…</p>` : ''}
+    ${data ? missingNote(data, zone) : ''}
+    ${waiting.length ? `<ul class="ws-auto-preview-rows">${waiting.map(c => previewRow(c, team)).join('')}</ul>` : empty ? `<p class="ws-auto-preview-empty">${empty}</p>` : ''}
+    ${previewFold('answered', `${of('answered').length} answered`, of('answered'), answered, openMore)}
+    ${previewFold('elsewhere', `${of('elsewhere').length} followed by another workflow`, of('elsewhere'), c => e(c.trackedBy || 'Another workflow'), openMore)}`;
+}
+
 // ---------------------------------------------------------------- the frame
 
 /** What Build could not work out from the description, for the user to choose. */
@@ -274,6 +346,7 @@ export function setupView(draft, record, ctx) {
       ${kind.sections.map(key => sectionHtml(key, record, ctx)).join('')}
       ${button('Advanced', { action: 'automation-view', iconName: 'sliders', size: 'sm', variant: 'ghost', title: 'Every step and option of this workflow', attrs: { 'data-view': 'steps', id: 'auto-setup-advanced' } })}
     </fieldset></aside>
+    ${kind.preview ? `<section class="ws-auto-setup-preview" id="auto-preview" aria-labelledby="auto-preview-title">${kind.preview(editor?.preview, { track: record.track, zone: ctx.zone, openMore: editor?.openMore })}</section>` : ''}
   </div></div></div>`;
 }
 

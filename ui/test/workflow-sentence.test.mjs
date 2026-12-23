@@ -42,6 +42,12 @@ function formOf(html) {
 }
 const setupHtml = (draft, over = {}, channels = {}) => automationEditor(draft, { editor: { ...newEditorState(), view: 'sentence', ...over }, channels: ctx(channels) });
 
+const contract = JSON.parse((await import('node:fs')).readFileSync(new URL('./fixtures/contract/automation-preview.json', import.meta.url), 'utf8'));
+const view = (preview, over = {}) => S.previewView({ loading: false, error: null, ...preview }, { track: tracked({}).track, zone: 'UTC', named: true, ...over });
+const row = (key, change = {}) => ({ key, channel: 'Client Delivery · #Acme support', by: 'Ana Client', text: 'Is it down?', at: 10, url: '', state: 'waiting', late: false, waitedMins: 30, ...change });
+const ok = [{ id: 'T:c1', label: 'Client Delivery · #Acme support', state: 'ok' }];
+const answerOf = change => ({ days: 14, retryAt: null, notChecked: [], channels: ok, conversations: [], people: [], ...change });
+
 test('only a workflow that tracks Teams channels uses the setup screen', () => {
   const uses = WORKFLOW_TEMPLATES.filter(t => S.isChannelTracking(t.automation)).map(t => t.id);
   assert.deepEqual(uses, ['client-support']);
@@ -192,11 +198,71 @@ test('the team setting shows who is on it, says whose list it is, and opens the 
   const closed = setupHtml(draft);
   assert.match(closed, /data-action="automation-setup-person"[^>]*aria-label="Remove Tom Team"/);
   assert.match(closed, /This list belongs to this workflow only/);
-  const html = setupHtml(draft, { open: 'team', preview: { data: { people }, loading: false } });
+  const html = setupHtml(draft, { open: 'team', preview: { data: { ...answerOf({}), people }, loading: false } });
   assert.match(html, /<button[^>]*data-id="u-tom"[^>]*aria-pressed="true"/);
   assert.match(html, /<button[^>]*data-id="u-lena"[^>]*aria-pressed="false"/);
   assert.match(html, /Replies in these channels[^]*Other people you know/);
   assert.match(html, /Added by email; can’t be matched in Teams channels/);
   assert.match(setupHtml(draftFromAutomation(tracked({ ourSide: [] }))), /Nobody yet/);
   assert.doesNotMatch(setupHtml(draftFromAutomation(tracked({ ourSide: [{ name: '<b>x', userId: 'u"1' }] })), { open: 'team' }), /<b>x/);
+});
+
+// ---------------------------------------------------------------- the preview
+
+test('the preview lists who waits as native answered, the late ones marked, the answered folded with their count', () => {
+  const html = view({ data: contract });
+  assert.match(html, /You would see 2 conversations waiting/);
+  assert.match(html, /2 late/);
+  assert.match(html, /Late, waiting 4 h/);
+  assert.match(html, /The export page is empty, can you check\?/);
+  assert.match(html, /<details[^>]*data-more="preview-answered"[^]*2 answered/);
+  assert.match(html, /answered by Tom Team/);
+  assert.ok(html.indexOf('waiting 4 h') < html.indexOf('data-more="preview-answered"'));
+  assert.match(html, /last 14 days/);
+  assert.equal(html.match(/<details/g).length, 1, 'nothing is folded that is not there');
+});
+
+test('channels that were not read are named, and never shown as nobody waiting', () => {
+  const missing = { id: 'T:c2', label: 'Client Delivery · #Birch support', state: 'missing', reason: 'throttled' };
+  const some = view({ data: answerOf({ channels: [...ok, missing], retryAt: 1_796_000_000 }) });
+  assert.match(some, /Client Delivery · #Birch support/);
+  assert.doesNotMatch(some, /Every client has an answer/);
+  assert.match(some, /Nobody is waiting in the 1 channel that could be read/);
+  assert.match(some, /asked Connect to slow down[^]*Read again after \d\d:\d\d/);
+  assert.match(some, /data-action="automation-preview-refresh"/);
+  const none = view({ data: answerOf({ channels: [missing] }) });
+  assert.doesNotMatch(none, /Nobody is waiting|Every client/);
+  assert.match(none, /None of the channels could be read/);
+  for (const html of [some, none]) assert.doesNotMatch(html, /see 0 conversations/);
+  for (const [reason, words] of [['permission_required', /no access/], ['over_cap', /over the 50-channel limit/], ['not_selected', /not among the sources/], ['offline', /offline/], ['provider', /could not be read/]]) {
+    assert.match(view({ data: answerOf({ channels: [{ ...missing, reason }] }) }), words, reason);
+  }
+  assert.match(view({ data: answerOf({}) }), /Every client has an answer/);
+  assert.match(view({ data: answerOf({ channels: [] }) }), /Nothing yet, because no channel matches/);
+  assert.match(view({ data: null, loading: true }), /Reading the channels/);
+  assert.doesNotMatch(view({ data: null, loading: true }), /Every client/);
+  const failed = view({ data: null, error: { message: 'Sign in again.' } });
+  assert.match(failed, /Sign in again\./);
+  assert.doesNotMatch(failed, /Every client|Nobody is waiting/);
+});
+
+test('an answer from someone not on the team asks; other states fold with who has them', () => {
+  const html = view({ data: answerOf({ notChecked: ['meaning'], conversations: [
+    row('a', { ask: { userId: 'u-lena', name: 'Lena Other' } }), row('b', { state: 'elsewhere', trackedBy: 'Escalations' }),
+  ] }) });
+  assert.match(html, /Lena Other replied\. On your team\?/);
+  assert.match(html, /data-action="automation-setup-person"[^>]*data-id="u-lena"/);
+  assert.match(html, /data-more="preview-elsewhere"[^]*1 followed by another workflow[^]*Escalations/);
+  assert.match(html, /Matching by meaning is not checked here/);
+  const asked = view({ data: answerOf({ conversations: [row('a', { ask: { userId: 'u-tom', name: 'Tom Team' } })] }) });
+  assert.doesNotMatch(asked, /On your team\?/, 'already added, the answer is on its way');
+  const updating = view({ data: answerOf({ conversations: [row('a')] }), loading: true });
+  assert.match(updating, /Is it down\?/);
+  assert.match(updating, /Updating/);
+  assert.doesNotMatch(view({ data: answerOf({ conversations: [row('x', { text: '<img src=x>', by: '<b>' })] }) }), /<img src=x>|<b>[^<]*<\/b><\/small>/);
+});
+
+test('an opened fold stays open when the preview is drawn again', () => {
+  const html = view({ data: contract }, { openMore: new Set(['preview-answered']) });
+  assert.match(html, /<details[^>]*data-more="preview-answered" open/);
 });

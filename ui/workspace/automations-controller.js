@@ -11,7 +11,7 @@ import {
   conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, withStageMoved, withSectionAdded, withSectionMoved, automationList, triggerContext, PROMPT_MAX, channelRulePreviewAt,
   automationEditorParts, tracksOnly, editorLayout, selectedStep, setupRecord, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts, unresolvedId,
 } from './view-automations.js';
-import { channelsText, isChannelTracking, sentenceHtml, teamListHtml, withTeamToggled } from './workflow-sentence.js';
+import { channelsText, isChannelTracking, previewView, sentenceHtml, teamListHtml, withTeamToggled } from './workflow-sentence.js';
 import { draftProblems } from './automation-problems.js';
 import { channelContext, channelsRefused, refreshChannels } from './channel-picker.js';
 import { records } from './selectors.js';
@@ -24,6 +24,8 @@ import { approvalOutcome, autopilotArmed, commRules, reportRuns, reportTasks, ru
 export const RUNS_PAGE = 20;
 /** How long a new automation's row, or a rule opened from the inspector, stays highlighted. */
 export const HIGHLIGHT_MS = 3000;
+/** How long after an edit of the setup screen its preview asks again. */
+export const PREVIEW_MS = 300;
 
 /** The hub's actions without the `automation` prefix, which app.js also routes here, and the
  *  Inbox pill's `twin-rule-mode`. */
@@ -443,6 +445,7 @@ export function createAutomationsController({
         try { back.setSelectionRange(...caret); } catch { /* a number or date input keeps no caret */ }
       }
     }
+    followPreview(form, draft);
     return body;
   }
 
@@ -549,7 +552,77 @@ export function createAutomationsController({
     }
     patchFooter(form, draft);
     patchFieldErrors(form);
+    followPreview(form, draft);
     return true;
+  }
+
+  /** What the preview is asked about: what the draft watches and how it tracks. */
+  const previewOf = draft => {
+    const { id, trigger, track, meaning } = setupRecord(draft);
+    return { id, trigger, track, ...(meaning ? { meaning } : {}) };
+  };
+
+  /** Asks for the preview again, a moment after the last edit that changes what it shows. */
+  function followPreview(form, draft) {
+    const es = editorState;
+    if (!inSetup() || es.busy || !es.preview.asked) return;
+    const asked = JSON.stringify(previewOf(draft));
+    if (asked === es.preview.asked) return;
+    es.preview.asked = asked;
+    later(() => {
+      if (es === editorState && inSetup() && es.preview.asked === asked) loadPreview(form);
+    }, PREVIEW_MS);
+  }
+
+  /**
+   * Reads the preview (`automation_preview`): `refresh` reads the channels again, else native
+   * judges the posts it has. Only the newest answer counts. A draft native cannot read yet keeps
+   * the last one.
+   */
+  async function loadPreview(form, { refresh = false } = {}) {
+    const es = editorState;
+    const p = es.preview;
+    const automation = previewOf(editorDraft(formDataOf(form)));
+    const load = ++p.load;
+    Object.assign(p, { asked: JSON.stringify(automation), loading: true });
+    patchPreview(form);
+    let next = {};
+    try {
+      next = { data: await store.query('automation_preview', { automation, refresh }), error: null };
+    } catch (err) {
+      if (err?.code !== 'validation') next = { error: { message: messageOf(err) } };
+    }
+    if (es !== editorState || load !== p.load) return;
+    Object.assign(p, next, { loading: false });
+    if (inSetup()) patchPreview(form);
+  }
+
+  /** The channels are read each time the setup screen opens; a list Connect never read is read first. */
+  async function startPreview(form) {
+    const es = editorState;
+    const ctx = channelContext(snap());
+    // Set now, so a redraw meanwhile does not ask for its own.
+    es.preview.loading = true;
+    if (!ctx.catalog.length && !ctx.refused && !ctx.off) await refreshEditorChannels(form);
+    if (es === editorState) await loadPreview(form, { refresh: true });
+  }
+
+  /** Draws the preview, and the team's cards it names, in place: the rest of the form, its focus and carets stay. */
+  function patchPreview(form) {
+    const es = editorState;
+    const { track } = setupRecord(editorDraft(formDataOf(form)));
+    const redraw = (box, html) => {
+      if (!box) return;
+      const focused = form.ownerDocument?.activeElement;
+      const selector = focused && box.contains?.(focused) ? controlSelector(focused) : null;
+      for (const more of box.querySelectorAll?.('details[data-more]') || []) es.openMore[more.open ? 'add' : 'delete'](more.dataset.more);
+      const top = box.scrollTop;
+      box.innerHTML = html();
+      box.scrollTop = top;
+      if (selector) (soleMatch(box, selector) || form.querySelector('#auto-preview-title'))?.focus?.({ preventScroll: true });
+    };
+    redraw(form.querySelector('#auto-preview'), () => previewView(es.preview, { track, zone: snap().settings.timeZone, openMore: es.openMore }));
+    redraw(form.querySelector('#auto-setup-people'), () => teamListHtml({ track: track || {} }, es));
   }
 
   /** A change made with a control of the setup screen, which holds no field of its own. */
@@ -579,6 +652,7 @@ export function createAutomationsController({
     if (view === 'steps') es.selected = 'when';
     const body = refreshEditor(form, {}, { keepPane: false });
     form.querySelector(view === 'steps' ? '#auto-rail-when' : '#auto-setup-advanced')?.focus?.();
+    if (inSetup() && !es.preview.asked) startPreview(form);
     return body;
   }
 
@@ -701,7 +775,9 @@ export function createAutomationsController({
       const land = change => {
         const next = { ...editorDraft(formDataOf(form)), ...change };
         if (hasSetup(next)) Object.assign(es, { view: 'sentence', open: missingSetting(next) });
-        return refreshEditor(form, change);
+        const body = refreshEditor(form, change);
+        if (inSetup() && !es.preview.asked) startPreview(form);
+        return body;
       };
       // Only the builder's subset comes from the result; the rest stays as the form has it, also
       // when `current` didn't convert and native started from a blank record.
@@ -898,7 +974,10 @@ export function createAutomationsController({
     });
     const form = dialog.querySelector('form');
     if (form) editorState.snapshot = JSON.stringify(editorDraft(formDataOf(form)));
-    if (form && inSetup()) patchFooter(form);
+    if (form && inSetup()) {
+      patchFooter(form);
+      startPreview(form);
+    }
     // The cursor waits in the description where there is something to write.
     if (describe || (inSetup() && creating)) form?.querySelector?.('#auto-describe')?.focus?.();
     return dialog;
@@ -1636,13 +1715,14 @@ export function createAutomationsController({
         refreshEditor(form);
         return form.querySelector(`#auto-setup-${part}-open`)?.focus?.({ preventScroll: true });
       }
+      case 'automation-preview-refresh': return loadPreview(el.closest('form'), { refresh: true });
       case 'automation-setup-limit': return changeTrack(el.closest('form'), { limitMins: el.dataset.mins });
       case 'automation-setup-person': {
         const form = el.closest('form');
         const { id: userId, address, card } = el.dataset;
         const body = togglePerson(form, userId ? { userId, name: el.dataset.name } : { address });
         // A chip goes with its person: the focus moves to the button that adds them.
-        if (!card) form.querySelector('#auto-setup-team-open')?.focus?.({ preventScroll: true });
+        if (!card) form.querySelector(el.dataset.ask ? '#auto-preview-title' : '#auto-setup-team-open')?.focus?.({ preventScroll: true });
         return body;
       }
       case 'automation-setup-alerts': return changeTrack(el.closest('form'), { alertsOff: !el.checked });

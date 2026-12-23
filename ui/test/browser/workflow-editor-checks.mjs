@@ -7,6 +7,7 @@
 //
 //   WORKSPACE_E2E_ONLY=workflow-editor PLAYWRIGHT_CORE=… node ui/test/browser/workspace-e2e.mjs
 import { join } from 'node:path';
+import { workflowSetupChecks } from './workflow-setup-checks.mjs';
 
 const PANEL = '.ws-modal[open].ws-auto-panel';
 
@@ -472,6 +473,8 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT, 
       assert(ids.length === 14, `14 templates: ${ids.length}`);
       for (const id of ids) {
         await openIn(p, id);
+        // A workflow with the setup screen has its steps behind Advanced.
+        if (await p.locator(`${PANEL} #auto-setup-advanced`).count()) await p.click(`${PANEL} #auto-setup-advanced`);
         const keys = await p.$$eval(`${PANEL} .ws-auto-rail [role="option"]`, els => els.map(el => el.dataset.step));
         for (const key of keys) {
           await p.click(`${PANEL} .ws-auto-rail [role="option"][data-step="${key}"]`);
@@ -484,6 +487,8 @@ export async function workflowEditorChecks({ open, check, assert, settled, OUT, 
       if (theme === 'light') await t.context.close().catch(() => {});
     });
   }
+
+  await workflowSetupChecks({ open, check, assert, settled, OUT, calls });
 
   await check('workflow-editor: no page errors', async () => assert(errors.length === 0, errors.join(' | ')));
   await context.close().catch(() => {});

@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildSnapshot, aiStatus, aiUsage, contractFixtures, dataLocation, folderCheck, CHECKS, automationContract, withAutomations, pluginContract, withTasks, withMeetings, withCatchUp, meetingFolders, meetingContract, withTwin, twinContract } from '../fixtures/workspace-fixture.mjs';
+import { buildSnapshot, aiStatus, aiUsage, contractFixtures, dataLocation, folderCheck, CHECKS, automationContract, withAutomations, pluginContract, withTasks, withMeetings, withCatchUp, meetingFolders, meetingContract, withTwin, twinContract, withClientFlow, clientPreview } from '../fixtures/workspace-fixture.mjs';
 import { pluginChecks } from './plugins-checks.mjs';
 import { meetingChecks } from './meetings-checks.mjs';
 import { meetingSettingsChecks } from './meetings-settings-checks.mjs';
@@ -623,7 +623,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       calls.push(['automation_save', d]);
       const invalid = (field, message) => { throw { code: 'validation', field, message }; };
       if (!String(d.name || '').trim()) invalid('name', 'Give the automation a name (up to 80 characters).');
-      if (!String(d.prompt || '').trim()) invalid('prompt', 'Write the instructions for the automation.');
+      if (!String(d.prompt || '').trim() && !d.track) invalid('prompt', 'Write the instructions for the automation.');
       if (d.trigger?.kind === 'schedule' && !(d.trigger.days || []).length) invalid('days', 'Choose at least one day for the schedule.');
       if (['mail_from', 'chat_from'].includes(d.trigger?.event) && !(d.trigger.senders || []).length) invalid('senders', 'Add at least one sender or domain for this trigger.');
       const id = d.id || crypto.randomUUID();
@@ -707,6 +707,25 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       if (window.__describeDelay) await new Promise(r => setTimeout(r, window.__describeDelay));
       if (!String(d.description || '').trim()) throw { code: 'validation', field: 'description', message: 'Describe the workflow first.' };
       return clone(automationTemplates.describe);
+    },
+    // The setup screen's preview, as native judges it: what the draft's team answered and what it set
+    // aside no longer waits; no channel, nothing. `__preview` replaces the answer, `__previewDelay` (ms) holds it.
+    automation_preview: async d => {
+      calls.push(['automation_preview', clone(d)]);
+      const answer = clone(window.__preview || automationTemplates.preview);
+      if (window.__previewDelay) await new Promise(r => setTimeout(r, window.__previewDelay));
+      if (answer.fail) throw answer.fail;
+      const { trigger, track } = d.automation;
+      const watched = (trigger.channels || []).length || (trigger.channelPatterns || []).some(p => p.teams.length && 'support'.endsWith(p.text.toLowerCase()));
+      if (!watched) return { ...answer, channels: [], conversations: [] };
+      const team = new Set((track.ourSide || []).map(p => p.userId));
+      for (const c of answer.conversations) {
+        if (c.state !== 'waiting') continue;
+        if (team.has(c.ask?.userId)) Object.assign(c, { state: 'answered', late: false, answeredBy: c.ask.name, ask: undefined });
+        else if ((track.setAside || []).some(x => x.conversation === c.key && x.at >= c.at)) c.state = 'set_aside';
+        else c.late = !!track.limitMins && c.waitedMins > track.limitMins;
+      }
+      return answer;
     },
     // "✦ Help me write": a rewrite of the text sent; `__helpDelay` (ms) keeps it running.
     automation_help_write: async d => {
@@ -1863,7 +1882,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         const op = ops[r.op];
         if (!op) throw { code: 'validation', message: `Mock does not implement ${r.op}` };
         const result = await op(r.data || {}, r.workspaceId);
-        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'voice_layers', 'message_text', 'automation_describe', 'automation_help_write'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
+        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'voice_layers', 'message_text', 'automation_preview', 'automation_describe', 'automation_help_write'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
         return clone(result);
       },
     },
@@ -1931,7 +1950,7 @@ const quiet = (page, limit = 2000) => page.evaluate(limit => new Promise(resolve
   timer = setTimeout(done, 150);
 }), limit).catch(() => {});
 
-async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, twin = false, updates = null, channelPost = false, taskProvider = null } = {}) {
+async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, twin = false, updates = null, channelPost = false, taskProvider = null, clientFlow = null } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
@@ -1953,6 +1972,8 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
     connected.records.push({ ...first, id: 'ch-post-1', revision: 'r-ch-post-1', source: 'channel:team-eng:chan-release', data: { ...data, title: 'Engineering · #Release', text: 'Can someone confirm the release window?', chatKind: 'team_channel', teamId: 'team-eng', channelId: 'chan-release', conversationId: 'channel:team-eng:chan-release', at: first.data.at + 60 } });
   }
   if (automations) withAutomations(connected, now);
+  // A workflow over client channels, for its setup screen; an object changes the saved record.
+  if (clientFlow) withClientFlow(connected, clientFlow === true ? {} : clientFlow);
   if (tasks) withTasks(connected, now);
   if (meetings) withMeetings(connected, now);
   // `meetings: 'catch-up'`: and one gap Connect caught up after it was off (withCatchUp).
@@ -1978,7 +1999,7 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   const checks = Object.fromEntries(CHECKS.map(name => [name, folderCheck(name)]));
   // "✦ Build steps" (`automation_describe`, workflow-editor-ai task 7): the budget-flow answer
   // from the Rust contract fixture, kept with the other automation fixtures.
-  const automation = { ...automationContract(), describe: JSON.parse(await readFile(new URL('../fixtures/contract/automation-describe.json', import.meta.url), 'utf8')) };
+  const automation = { ...automationContract(), preview: clientPreview(), describe: JSON.parse(await readFile(new URL('../fixtures/contract/automation-describe.json', import.meta.url), 'utf8')) };
   await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation, plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, twin: twinAnswers, updates, updatesStatus, voiceLayers })})`);
   // Preferences Connect keeps in the window's localStorage (e.g. CodeMie setup already introduced).
   if (localPrefs) await page.addInitScript(prefs => { if (window.top === window) for (const [k, v] of Object.entries(prefs)) localStorage.setItem(k, v); }, localPrefs);

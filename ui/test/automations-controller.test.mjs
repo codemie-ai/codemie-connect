@@ -2222,3 +2222,71 @@ test('a person card adds and removes them, a 21st is refused at the list, and th
   assert.equal(savedOf(h).track.ourSide[0].userId, 'u-ann');
   assert.equal(h.calls.mutate.filter(([op]) => op === 'automation_save').length, 1, 'no other record changes');
 });
+
+const previewContract = () => JSON.parse(readFileSync(new URL('./fixtures/contract/automation-preview.json', import.meta.url), 'utf8'));
+const previews = h => h.calls.query.filter(([op]) => op === 'automation_preview').map(([, data]) => data);
+/** Runs what the controller put off (the edit's pause before it asks again). */
+const pass = async h => { for (const [fn] of h.calls.later.splice(0)) fn(); await settle(); };
+
+test('the channels are read each time the setup screen opens; an edit asks again without reading or saving', async () => {
+  const h = await openedSetup({ answers: { automation_preview: previewContract() } });
+  assert.deepEqual(previews(h).map(p => p.refresh), [true]);
+  assert.equal(previews(h)[0].automation.id, 'auto-clients');
+  await h.act('automation-setup-person', { id: 'u-lena', name: 'Lena Other' });
+  await h.act('automation-setup-limit', { mins: '60' });
+  assert.equal(previews(h).length, 1, 'not before the pause');
+  assert.equal(h.calls.later.at(-1)[1], 300);
+  await pass(h);
+  assert.deepEqual(previews(h).map(p => p.refresh), [true, false], 'one ask for both edits');
+  assert.deepEqual(previews(h)[1].automation.track.ourSide.map(p => p.userId), ['u-tom', 'u-lena']);
+  assert.equal(previews(h)[1].automation.track.limitMins, 60);
+  // What the preview does not depend on asks nothing.
+  await h.act('automation-setup-open', { part: 'team' });
+  await pass(h);
+  assert.equal(previews(h).length, 2);
+  await h.act('automation-preview-refresh');
+  assert.equal(previews(h).at(-1).refresh, true);
+  assert.equal(h.calls.mutate.length, 0);
+});
+
+test('an older preview answer never replaces a newer one; a draft that cannot be read keeps the last', async () => {
+  const waits = [];
+  const h = await openedSetup({ answers: { automation_preview: () => new Promise((resolve, reject) => waits.push({ resolve, reject })) } });
+  await h.act('automation-setup-limit', { mins: '60' });
+  await pass(h);
+  assert.equal(waits.length, 2);
+  const newer = { ...previewContract(), days: 7 };
+  waits[1].resolve(newer);
+  await settle();
+  waits[0].resolve(previewContract());
+  await settle();
+  assert.equal(h.ctl.editor().preview.data.days, 7);
+  assert.equal(h.ctl.editor().preview.loading, false);
+  await h.act('automation-setup-limit', { mins: '120' });
+  await pass(h);
+  waits[2].reject(failure('validation', 'Enter the channel name text, 1 to 100 characters.'));
+  await settle();
+  assert.deepEqual([h.ctl.editor().preview.data.days, h.ctl.editor().preview.error, h.ctl.editor().preview.loading], [7, null, false]);
+  const again = h.act('automation-preview-refresh');
+  waits[3].reject(failure('needs_login', 'Sign in again.'));
+  await again;
+  assert.equal(h.ctl.editor().preview.error.message, 'Sign in again.');
+});
+
+test('a channel list Connect never read is read before the first preview', async () => {
+  const snapshot = setupSnapshot();
+  snapshot.records = snapshot.records.filter(r => r.kind !== 'catalog');
+  const h = await openedSetup({ snapshot, answers: { automation_preview: previewContract() } });
+  assert.deepEqual(h.calls.mutate, [['sources_more', { kind: 'channels' }]]);
+  assert.equal(previews(h).length, 1);
+});
+
+test('the steps ask for no preview, and going back asks only when something changed', async () => {
+  const h = await openedSetup({ answers: { automation_preview: previewContract() } });
+  await h.act('automation-view', { view: 'steps' });
+  await h.act('automation-view', { view: 'sentence' });
+  await pass(h);
+  assert.equal(previews(h).length, 1);
+  const other = await openedSetup({ template: 'daily-9am', answers: { automation_preview: previewContract() } });
+  assert.equal(previews(other).length, 0);
+});

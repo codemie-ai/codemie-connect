@@ -1514,13 +1514,15 @@ export const templateDraft = template => ({ ...draftFromAutomation(template.auto
  * (`railTop`, `paneTop`), the pre-check's and the core's problems (`problems`, `core`), a save in
  * flight (`saving`) and the draft as first drawn (`snapshot`). `view` is the step editor or the
  * setup screen (`sentence`), whose `open` setting shows its editor; `find` is the name typed over
- * the team's cards and `teamError` why a person was not added. `refreshEditor` keeps them across
+ * the team's cards and `teamError` why a person was not added. `preview` is what native last
+ * answered, the read in flight (`load`) and the draft it was asked for (`asked`). `refreshEditor` keeps them across
  * a redraw.
  */
 export const newEditorState = () => ({
   added: new Set(), unresolved: [], suggestion: null, busy: null, generation: 0, people: [], teamsPeople: [], buildError: '', editingSet: null,
   selected: null, openMore: new Set(), lastProblem: null, saveAttempted: false, railTop: 0, paneTop: 0, problems: [], core: [], saving: false, snapshot: null,
   view: 'steps', open: '', find: '', teamError: '',
+  preview: { data: null, loading: false, error: null, load: 0, asked: '' },
 });
 
 /** An outcome id the workflow doesn't use yet, as native mints them (`outcome-1..n`). */
@@ -2653,9 +2655,10 @@ function channelRuleCard(rule, i, ctx, overCap, error) {
 /**
  * The Match step's channels: picks ticked in the catalog list (a saved team-only entry or plain
  * name stays, named), the name rules with their live matches, and the refresh. Leaving both empty
- * watches every channel Connect watches.
+ * watches every channel Connect watches. `setup`: on the setup screen, where a workflow names its
+ * channels, so its rules come first and nothing says they may stay empty.
  */
-function triggerChannels(draft, ctx, { editor, error }) {
+function triggerChannels(draft, ctx, { editor, error, setup = false }) {
   const catalog = ctx.catalog;
   const rules = shownRules(draft, catalog);
   const legacy = new Set(rules.filter(r => r.legacy).map(r => r.legacy));
@@ -2675,20 +2678,23 @@ function triggerChannels(draft, ctx, { editor, error }) {
   };
   const rows = [...chosen.map(chosenRow), ...catalog.filter(c => !chosen.includes(c.id)).map(c => channelRow('auto-channel', c.id, c.label, false))];
   const overCap = rules.length ? draftOverCap(draft, ctx) : new Set();
+  const byName = `<div class="ws-auto-channel-rules" id="auto-channel-rules">
+      <span class="ws-field-label">Channels by name</span>
+      ${rules.map((rule, i) => channelRuleCard(rule, i, ctx, overCap, error)).join('')}
+      ${button('Add a name rule', { action: 'automation-channel-rule-add', iconName: 'plus', size: 'sm', variant: 'ghost' })}
+      <p class="ws-muted ws-hint">Rules and saved names add at most ${RULE_CHANNELS_MAX} channels across your flows.</p>
+    </div>`;
+  const rulesFirst = setup && rules.length > 0;
   return `<div class="ws-auto-chats ws-auto-channels" id="auto-channels-box">
-    <div class="ws-auto-label-row"><span class="ws-field-label" id="auto-channels-label">Channels (optional)</span><span class="ws-muted ws-hint">${chosen.length ? `${chosen.length} chosen` : 'None chosen'}</span></div>
-    <p class="ws-muted ws-hint">Tick channels, add a name rule, or leave both empty for every channel Connect watches.</p>
+    ${rulesFirst ? byName : ''}
+    <div class="ws-auto-label-row"><span class="ws-field-label" id="auto-channels-label">${setup ? 'Single channels' : 'Channels (optional)'}</span><span class="ws-muted ws-hint">${chosen.length ? `${chosen.length} chosen` : 'None chosen'}</span></div>
+    <p class="ws-muted ws-hint">${setup ? 'Tick channels, or add a rule that finds them by name.' : 'Tick channels, add a name rule, or leave both empty for every channel Connect watches.'}</p>
     ${refusedNotice(ctx.refused && (chosen.length || rules.length) ? true : false, [...chosen.map(x => byId.get(x.replace(/^channel:/, '').trim())?.label || x), ...rules.map(ruleName)])}
     ${channelRefresh(ctx)}
     ${field('Find a channel', textInput({ type: 'search', id: 'auto-channels', 'data-filter-list': 'auto-channels-list', placeholder: 'Team or channel', autocomplete: 'off', 'aria-controls': 'auto-channels-list', ...unresolvedAttrs(editor, 'auto-channels'), ...invalid('auto-channels', error) }))}
     ${errorText('auto-channels', error)}${unresolvedText(editor, 'auto-channels')}
     ${rows.length ? `<div class="ws-auto-chat-list" id="auto-channels-list" role="group" aria-labelledby="auto-channels-label">${rows.join('')}</div>` : '<p class="ws-muted ws-hint" id="auto-channels-list">Connect needs your list of Teams channels first.</p>'}
-    <div class="ws-auto-channel-rules" id="auto-channel-rules">
-      <span class="ws-field-label">Channels by name</span>
-      ${rules.map((rule, i) => channelRuleCard(rule, i, ctx, overCap, error)).join('')}
-      ${button('Add a name rule', { action: 'automation-channel-rule-add', iconName: 'plus', size: 'sm', variant: 'ghost' })}
-      <p class="ws-muted ws-hint">Rules and saved names add at most ${RULE_CHANNELS_MAX} channels across your flows.</p>
-    </div>
+    ${rulesFirst ? '' : byName}
   </div>`;
 }
 
@@ -3366,8 +3372,8 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
   // The channel picker is drawn once: in the setup screen's open Channels setting, else in Match.
   const record = editor?.view === 'sentence' ? setupRecord(draft) : null;
   const setup = !!record && isChannelTracking(record);
-  const picker = triggerChannels(draft, channelCtx, { editor, error });
   const pickerInSetup = setup && editor.open === 'channels';
+  const picker = triggerChannels(draft, channelCtx, { editor, error, setup: pickerInSetup });
 
   const matchBody = `
         ${shownIf(message, `${errorField(senderHint[0], textInput({ id: 'auto-senders', name: 'auto-senders', value: draft.senders, placeholder: senderHint[2], autocomplete: 'off', ...unresolvedAttrs(editor, 'auto-senders'), ...invalid('auto-senders', error) }), senderHint[1], 'auto-senders', error)}${senderNames(draft, editor)}${unresolvedText(editor, 'auto-senders')}`)}
@@ -3506,7 +3512,7 @@ export function automationEditorParts(draft, { zone = 'UTC', ai = {}, error = nu
     <input type="hidden" name="auto-sender-days" value="${e(draft.senderDays || 7)}">
     <input type="hidden" name="auto-completed-days" value="${e(draft.completedDays || 7)}">
     ${(draft.extraRefDirs || []).map(p => `<input type="hidden" name="auto-ref-dir" value="${e(p)}">`).join('')}
-    ${setup ? setupView(draft, record, { ...channelCtx, hours, editor, error, channelsHtml: pickerInSetup ? picker : '' }) : ''}
+    ${setup ? setupView(draft, record, { ...channelCtx, zone, hours, editor, error, channelsHtml: pickerInSetup ? picker : '' }) : ''}
     ${setup ? '<div hidden>' : ''}${rail}
     <div class="ws-auto-pane">
       ${setup ? '' : describeBox(draft, editor, selected === 'describe')}
