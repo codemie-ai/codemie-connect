@@ -1885,11 +1885,14 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 /* The header and the sidebar lie above a plugin's page, with all that opens from them (the Record
    menu and its hint, the recording popover, the sidebar's edge). #workspace-app is one stacking
    context under the frames, so while a frame is over its page it is none: those two go above the
-   frames, and what the page itself draws stays below them. */
-:root:has(.ws-plugin-frame:not([hidden],.ws-plugin-sheet)) #workspace-app{isolation:auto;z-index:auto}
-:root:has(.ws-plugin-frame:not([hidden],.ws-plugin-sheet)) #workspace-app::before{z-index:auto}
-:root:has(.ws-plugin-frame:not([hidden],.ws-plugin-sheet)) :is(.ws-topbar,.ws-sidebar){z-index:4}
-:root:has(.ws-plugin-frame:not([hidden],.ws-plugin-sheet)) .ws-main{isolation:isolate}
+   frames, and what the page itself draws stays below them. The same while a menu of the header's is
+   open, on any page: it lies above the terminal (5) too, as its hint does when the terminal is
+   maximized. */
+:root:is(:has(.ws-plugin-frame:not([hidden],.ws-plugin-sheet)),:has(.ws-topbar .ws-menu[open]),[data-term=max]:has(.rec-hint)) #workspace-app{isolation:auto;z-index:auto}
+:root:is(:has(.ws-plugin-frame:not([hidden],.ws-plugin-sheet)),:has(.ws-topbar .ws-menu[open]),[data-term=max]:has(.rec-hint)) #workspace-app::before{z-index:auto}
+:root:is(:has(.ws-plugin-frame:not([hidden],.ws-plugin-sheet)),:has(.ws-topbar .ws-menu[open]),[data-term=max]:has(.rec-hint)) :is(.ws-topbar,.ws-sidebar){z-index:4}
+:root:is(:has(.ws-plugin-frame:not([hidden],.ws-plugin-sheet)),:has(.ws-topbar .ws-menu[open]),[data-term=max]:has(.rec-hint)) .ws-main{isolation:isolate}
+:root:is(:has(.ws-topbar .ws-menu[open]),[data-term=max]:has(.rec-hint)) .ws-topbar{z-index:6}
 /* A click in a frame never reaches the window. While a menu of the window's is open it goes past
    the frame to the page under it, and closes the menu as a click anywhere else does. */
 :root:has(#workspace-app .ws-menu[open]) .ws-plugin-frame:not(.ws-plugin-sheet){pointer-events:none}

@@ -12,10 +12,11 @@ const FRAME = 'iframe[data-plugin-frame="hello"]';
 const HOSTILE = '<img src=x onerror="window.__pwned=1">';
 
 /** What opens from the header and the sidebar lies above an open plugin page, takes its own clicks
- *  and stays in the window; it closes on a click in the page, on Escape and with the page. */
+ *  and stays in the window; it closes on a click in the page, on Escape and with the page. So it
+ *  does over the terminal. */
 async function headerChecks({ open, check, assert, shot, theme, width, height }) {
   const tag = `${theme}-${width}`;
-  const { page, context, errors } = await open({ theme, width, height, hash: '#/settings/plugins', localPrefs: { 'codemie.recording.setup': '1' } });
+  const { page, context, errors } = await open({ theme, width, height, hash: '#/settings/plugins', localPrefs: { 'codemie.recording.setup': '1', 'ws-terminal-height': '5000' } });
   const frame = page.frameLocator(FRAME);
   const record = '.rec-mic-menu > summary';
   const greets = () => page.evaluate(() => window.__pluginCalls.filter(c => c.command === 'greet').length);
@@ -30,10 +31,10 @@ async function headerChecks({ open, check, assert, shot, theme, width, height })
     assert(ok, `${what}: ${JSON.stringify(await page.evaluate(() => ({ menu: !!document.querySelector('.rec-mic-menu')?.open, keyboard: document.activeElement?.outerHTML.slice(0, 80), greets: window.__pluginCalls.filter(c => c.command === 'greet').length })))}`);
   };
   /** Each of `sel` is what a click at its middle and corners hits, inside the window; `over` lies
-   *  over the plugin's frame, or this would prove nothing. */
-  const onTop = async (sel, over, what) => {
-    const seen = await page.evaluate(([sel, over, FRAME]) => {
-      const f = document.querySelector(FRAME).getBoundingClientRect();
+   *  over the plugin's frame (or `under`), or this would prove nothing. */
+  const onTop = async (sel, over, what, under = FRAME) => {
+    const seen = await page.evaluate(([sel, over, under]) => {
+      const f = document.querySelector(under).getBoundingClientRect();
       const o = document.querySelector(over).getBoundingClientRect();
       const all = [...document.querySelectorAll(sel)];
       return {
@@ -46,7 +47,7 @@ async function headerChecks({ open, check, assert, shot, theme, width, height })
             .map(([x, y]) => document.elementFromPoint(x, y)).filter(at => !at || !el.contains(at)).map(at => `${el.textContent.trim().slice(0, 24)} is under ${at?.tagName}`);
         }),
       };
-    }, [sel, over, FRAME]);
+    }, [sel, over, under]);
     assert(seen.n > 0 && seen.over && seen.inside && seen.covered.length === 0, `${what}: ${JSON.stringify(seen)}`);
   };
 
@@ -174,6 +175,56 @@ async function headerChecks({ open, check, assert, shot, theme, width, height })
       return at;
     }, FRAME);
     assert(sheet.every(Boolean), `the sheet is under the header: ${sheet}`);
+  });
+
+  await check(`${tag}: plugins: the header’s menus lie above a high and a maximised terminal, over a plugin’s page and over Connect’s`, async () => {
+    const TERM = '.ws-term';
+    // While the terminal has the keyboard the window waits with its redraws.
+    const leave = () => page.evaluate(() => { document.activeElement?.blur(); document.querySelectorAll('.ws-toast').forEach(t => t.remove()); });
+    const recorder = async (state, sel) => {
+      await leave();
+      await page.evaluate(state => window.__recorder(state, null), state);
+      await page.waitForSelector(sel);
+    };
+    await recorder({ state: 'idle' }, '.rec-mic-label');
+    await page.evaluate(() => window.__emitNative('terminal:opened', { info: { id: 't1', key: 'plugin:hello:/Users/qa/vault', title: 'vault', detail: 'Hello', program: 'Claude Code', folder: '/Users/qa/vault', running: true, code: null, resumable: true, generation: 1, theme: 'dark' } }));
+    await page.waitForSelector('.ws-term .xterm-helper-textarea', { state: 'attached' });
+    for (const size of ['open', 'max']) {
+      for (const [hash, route] of [['#/p/hello/home', 'plugin'], ['#/calendar', 'calendar']]) {
+        const what = `${size}, ${route}`;
+        await page.evaluate(hash => { location.hash = hash; }, hash);
+        await page.waitForSelector(`#workspace-app[data-route=${route}]`);
+        // (A click in a maximised terminal makes it smaller again.)
+        if (await page.evaluate(() => document.documentElement.dataset.term) !== size) await page.click('.ws-term-icon[data-term=max]');
+        await page.waitForFunction(size => document.documentElement.dataset.term === size, size);
+        await leave();
+        // A point in the terminal below every menu: the terminal's, over the page and the frame.
+        const at = await page.evaluate(() => { const r = document.querySelector('.ws-term-body').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.bottom - 40 }; });
+        const terminals = () => page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.ws-term'), at);
+        assert(await terminals(), `${what}: the terminal is under the page`);
+        if (size === 'max') {
+          await page.evaluate(() => { localStorage.removeItem('codemie.recording.hint'); window.__refresh(); });
+          await page.waitForSelector('.rec-hint');
+          await onTop('.rec-hint, .rec-hint button', '.rec-hint', `${what}: the hint`, TERM);
+        }
+        await openRecord();
+        await onTop('.rec-mic-panel, .rec-mic-panel button', '.rec-mic-panel', `${what}: the Record menu`, TERM);
+        assert(await terminals(), `${what}: the terminal is under the page while a menu is open`);
+        if (route === 'plugin') await shot(page, `plugins-${tag}-header-terminal-${size}`);
+        // A click into the terminal closes the menu, and gives the terminal the keyboard.
+        await page.mouse.click(at.x, at.y);
+        await comes(`${what}: a click in the terminal closes the menu`, () => !document.querySelector('.rec-mic-menu')?.open && !!document.activeElement?.closest('.ws-term'));
+        await openRecord();
+        await page.keyboard.press('Escape');
+        assert(!(await isOpen('rec-mic')), `${what}: Escape closes the menu, not the terminal’s work`);
+        await recorder({ state: 'recording', stamp: '2026-12-13_140500', meetingId: 'call:2026-12-13_140500', since: Math.floor(Date.now() / 1000), live: { mode: 'live' }, by: 'any' }, '.rec-pop > summary');
+        await page.click('.rec-pop > summary');
+        await page.waitForSelector('.rec-pop[open]');
+        await onTop('.rec-pop-panel, .rec-pop-panel button', '.rec-pop-panel', `${what}: the recording popover`, TERM);
+        await page.keyboard.press('Escape');
+        await recorder({ state: 'idle' }, '.rec-mic-label');
+      }
+    }
     const own = errors.filter(e => !/404/.test(e));
     assert(own.length === 0, own.join(' | '));
   });
