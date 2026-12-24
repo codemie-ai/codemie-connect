@@ -25,6 +25,19 @@ use tauri::{Runtime, Webview};
 /// Runs in every frame of every webview before the frame's own scripts.
 pub const SCRIPT: &str = include_str!("frame_network.js");
 
+/// What the guard puts into every frame: [`SCRIPT`]. A debug build on Windows can leave it out, for
+/// a second run of the isolation smoke that shows what WebView2 does without it; plugin pages
+/// don't open there.
+pub fn script() -> &'static str {
+    let without = cfg!(all(windows, debug_assertions))
+        && std::env::var_os("CODEMIE_PLUGIN_SMOKE_NO_SCRIPT").is_some();
+    if without {
+        "// left out"
+    } else {
+        SCRIPT
+    }
+}
+
 /// Why a plugin's page stays shut, in the words its place in the window shows. They stand in a
 /// quoted string of [`shut_page`]'s script.
 type Why = &'static str;

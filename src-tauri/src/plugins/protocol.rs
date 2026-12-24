@@ -7,7 +7,8 @@
 //! macOS only (ruling R30). On Windows wry injects its init scripts, the invoke key among them,
 //! into subframes, and WebView2 guards only top-level navigation and messages, so a plugin frame
 //! would hold the key; on Linux (WebKitGTK) isolation is not verified. Every request is refused
-//! off macOS (`PLUGIN_FRAMES_SUPPORTED`).
+//! off macOS (`PLUGIN_FRAMES_SUPPORTED`), but for the isolation smoke's own page on Windows
+//! (`commands::smoke_webview2`).
 //! - `__host/<file>` is the bundled shim, `ui/plugins/frame/<file>`. It is Connect's own code and
 //!   the same for every plugin, so any well-formed id serves it.
 //! - `__host/plugin/<id>/folder/<root>/<rel>` is an image in a folder the user gave plugin `<id>`
@@ -26,6 +27,7 @@
 //! load in CORS mode. Serving never makes a frame trusted; the sandbox, the CSP, the navigation
 //! guard and `caller` keep plugin code away from Connect's commands.
 use super::registry::PluginPaths;
+use crate::commands::smoke_webview2;
 use crate::frame_network;
 use crate::workspace::WorkspaceState;
 use std::path::PathBuf;
@@ -306,12 +308,10 @@ pub fn handle<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         let roots = app_roots(&app);
         let closed = || frame_network::closed(&webview);
-        responder.respond(answer(
-            &req,
-            roots.as_ref(),
-            PLUGIN_FRAMES_SUPPORTED,
-            closed,
-        ));
+        let probe = smoke_webview2::answer(&req, roots.as_ref());
+        responder.respond(
+            probe.unwrap_or_else(|| answer(&req, roots.as_ref(), PLUGIN_FRAMES_SUPPORTED, closed)),
+        );
     });
 }
 

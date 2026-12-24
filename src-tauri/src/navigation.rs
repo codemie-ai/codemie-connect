@@ -78,7 +78,7 @@ pub fn link_target(url: &Url) -> Option<String> {
 /// what WebKit does over the network without a navigation (`frame_network`).
 pub fn guard<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new("navigation-guard")
-        .js_init_script_on_all_frames(frame_network::SCRIPT)
+        .js_init_script_on_all_frames(frame_network::script())
         .on_webview_ready(frame_network::close)
         .on_navigation(|_, url| {
             if let Some(target) = link_target(url) {

@@ -402,6 +402,7 @@ pub fn run() {
             commands::smoke::smoke_emit,
             commands::smoke::smoke_plugin_report,
             commands::smoke_network::smoke_network,
+            commands::smoke_webview2::smoke_webview2,
             commands::plugin_smoke::smoke_plugins_state,
             commands::plugin_smoke::smoke_plugins_report,
             commands::status_smoke::smoke_status_facts,

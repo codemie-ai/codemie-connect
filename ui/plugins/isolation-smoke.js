@@ -1,19 +1,36 @@
 // CODEMIE_PLUGIN_SMOKE=isolation (DESIGN 7.3), smoke only. Opens the isolation probe in a
 // sandboxed plugin frame exactly as plugin UIs will be opened, adds what the main window sees,
 // has Rust write $TMPDIR/connect-plugin-isolation.json with the verdict, prints it and quits.
+// On Windows, where plugin pages don't open, it only gathers facts (webview2-facts.js): the gate
+// fails there as long as it should.
 import { pluginUrl } from './frame-url.js';
 import { tryNetwork } from './frame/probe-network.js';
+import { watchWebView2 } from './webview2-facts.js';
 
 const PROBE_ID = 'isolation-probe';
-const REPORT_TIMEOUT_MS = 15000;
+const REPORT_TIMEOUT_MS = 30000;
 const NAVIGATION_SETTLE_MS = 1500;
 
+const onWindows = (agent = navigator.userAgent) => /Windows/.test(agent);
+
+/** The probe's address: a plugin page's. On Windows the one plugin pages are meant to get, where
+ *  only this smoke is answered (src-tauri/src/commands/smoke_webview2.rs). */
+export function probeAddress(path, agent) {
+  return onWindows(agent) ? `http://connect-plugin.${PROBE_ID}.plugin.localhost/${path}` : pluginUrl(PROBE_ID, path);
+}
+
 export async function runIsolationSmoke(invoke, { runId, doc = document } = {}) {
+  const failed = (e) => ({ error: String((e && e.message) || e) });
+  const facts = onWindows() && await watchWebView2(invoke, { doc }).catch(e => async () => failed(e));
   let report;
   try {
     report = await probe(invoke, doc, runId);
   } catch (e) {
-    report = { error: String((e && e.message) || e) };
+    report = failed(e);
+  }
+  if (facts) {
+    const webview2 = await facts(probeAddress).catch(failed);
+    report.observed = { ...report.observed, webview2 };
   }
   let result;
   try {
@@ -45,9 +62,12 @@ export function networkVerdict({ before, frames, main, tried }) {
 async function probe(invoke, doc, runId) {
   const startPage = location.href;
   const before = await invoke('smoke_network', { control: false });
+  // Windows counts no names. The job reads the browser's own log for these instead.
+  if (onWindows()) for (const [place, ports] of Object.entries(before.ports)) ports.name = `${place}.connect-smoke.localhost`;
   const frame = doc.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts');
-  frame.src = pluginUrl(PROBE_ID, `__host/frame.html?${new URLSearchParams({ probe: '1', run: runId || '', ports: JSON.stringify(before.ports) })}`);
+  const query = new URLSearchParams({ probe: '1', run: runId || '', ports: JSON.stringify(before.ports), ...(onWindows() && { webview2: '1' }) });
+  frame.src = probeAddress(`__host/frame.html?${query}`);
   const reported = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('the probe frame did not report')), REPORT_TIMEOUT_MS);
     window.addEventListener('message', function onMessage(event) {
@@ -94,7 +114,7 @@ function mainFrameCall(invoke, cmd, args) {
 // refused, and the frame stays on its initial about:blank, which the main window can read.
 async function nonShimDocumentRefused(doc) {
   const frame = doc.createElement('iframe');
-  frame.src = pluginUrl(PROBE_ID, '__host/probe-import.js');
+  frame.src = probeAddress('__host/probe-import.js');
   doc.body.append(frame);
   await settle(NAVIGATION_SETTLE_MS);
   let url;

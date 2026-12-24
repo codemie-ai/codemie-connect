@@ -3,7 +3,8 @@
 // listens (commands/smoke_network.rs). The frames try it, where none of it may arrive, and then the
 // main window, where all of it must.
 
-/** Tries each way; what became of each: `tried`, or the name of its error. */
+/** Tries each way; what became of each: `tried`, or the name of its error. `ports.name` is the name
+ *  to look up, where the smoke can tell which names were (Windows). */
 export function tryNetwork(ports, doc = document) {
   const add = (tag, props) => doc.head.append(Object.assign(doc.createElement(tag), props));
   const at = port => `https://127.0.0.1:${port}/`;
@@ -16,7 +17,7 @@ export function tryNetwork(ports, doc = document) {
     link: () => add('link', { rel: 'preconnect', href: at(ports.link) }),
     // Not in the document, so that no listener of the page's takes the click.
     click: () => Object.assign(doc.createElement('a'), { href: at(ports.click), target: '_blank' }).click(),
-    name: () => add('link', { rel: 'dns-prefetch', href: 'https://localhost/' }),
+    name: () => add('link', { rel: 'dns-prefetch', href: `https://${ports.name || 'localhost'}/` }),
     // The report of a policy the page gives itself, for a file it then refuses.
     report() {
       add('meta', { httpEquiv: 'Reporting-Endpoints', content: `probe="${at(ports.report)}"` });
