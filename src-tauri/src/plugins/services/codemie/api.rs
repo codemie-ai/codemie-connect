@@ -105,6 +105,8 @@ pub struct Call<'a> {
     /// For `json`, until the answer is read (waiting for a free place included); for `open`,
     /// until the answer begins.
     pub timeout: Duration,
+    /// `json` gives it none of its places: it can last minutes, and has one elsewhere.
+    pub apart: bool,
 }
 
 impl<'a> Call<'a> {
@@ -119,6 +121,7 @@ impl<'a> Call<'a> {
             under: None,
             limit: 4 * 1024 * 1024,
             timeout: Duration::from_secs(30),
+            apart: false,
         }
     }
 }
@@ -365,12 +368,16 @@ pub(super) async fn aside<T: Send + 'static>(
 }
 
 impl Codemie {
-    /// Sends a call as the signed-in account and reads its JSON answer. At most 8 run at once.
+    /// Sends a call as the signed-in account and reads its JSON answer. At most 8 run at once, and
+    /// those that are `apart`.
     /// When the account changes meanwhile, whatever came is dropped: `signed_out`, or `cancelled`
     /// when another one signed in.
     pub async fn json(&self, call: Call<'_>) -> Result<Value, Fail> {
         let work = async {
-            let _place = self.places.acquire().await;
+            let _place = match call.apart {
+                true => None,
+                false => self.places.acquire().await.ok(),
+            };
             let session = self.session_for(&call)?;
             let response = self.sent(&session, &call).await?;
             let body = read(response, call.limit).await;

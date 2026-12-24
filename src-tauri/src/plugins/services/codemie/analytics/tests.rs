@@ -4,9 +4,12 @@ use super::*;
 use crate::plugins::services::testing::Env;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod long;
 mod people;
 
 const WEEK: &str = "last_7_days";
+/// Where the server answers `ai.overview`.
+const OVERVIEW: &str = "/v1/analytics/cli-analytics/overview";
 
 /// A server whose every report says how many it gave before.
 async fn counting() -> Server {
@@ -834,28 +837,29 @@ async fn reports_that_wait_are_counted() {
 
 #[tokio::test]
 async fn a_slow_report_frees_its_place() {
-    for (report, path, time) in [
-        ("summary", "/v1/analytics/summaries", 60),
-        ("ai.overview", "/v1/analytics/cli-analytics/overview", 120),
+    for (report, path, time, places) in [
+        ("summary", "/v1/analytics/summaries", 60, 4),
+        // The server gives itself 540 s.
+        ("ai.overview", OVERVIEW, 570, 6),
     ] {
         let server = counting().await;
         let env = signed_in(&server, "mira");
         let go = server.hold(path);
-        let mut asked = many(&env, report, 5);
-        server.hears(path, 3).await;
+        let mut asked = many(&env, report, places + 1);
+        server.hears(path, places - 1).await;
         later(time - 2).await;
         assert!(asked.iter().all(|a| !a.is_finished()));
-        assert_eq!(server.heard(path), 4);
+        assert_eq!(server.heard(path), places);
         later(3).await;
-        server.hears(path, 4).await;
-        // The four that ran are over; the one that waited has all its time.
+        server.hears(path, places).await;
+        // Those that ran are over; the one that waited has all its time.
         let waited = asked.pop().unwrap();
         for one in asked {
             assert_eq!(one.await.unwrap(), Err("slow"));
         }
         later(time - 10).await;
         assert!(!waited.is_finished());
-        for _ in 0..5 {
+        for _ in 0..=places {
             go.notify_one();
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

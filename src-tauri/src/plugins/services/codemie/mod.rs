@@ -247,8 +247,9 @@ pub struct Codemie {
     near: OnceLock<Client>,
     far: OnceLock<Client>,
     places: Semaphore,
-    /// Reports that run at once.
+    /// Reports that run at once, and those that can take minutes.
     reports: Semaphore,
+    long_reports: Semaphore,
     background: host_half::Places,
     icons: icons::Fetch,
     /// Files on their way up or down.
@@ -290,6 +291,7 @@ impl Codemie {
             far: OnceLock::new(),
             places: Semaphore::new(PLACES),
             reports: Semaphore::new(analytics::PLACES),
+            long_reports: Semaphore::new(analytics::LONG_PLACES),
             background: host_half::Places::default(),
             moving: Semaphore::new(files::PLACES),
             windows,

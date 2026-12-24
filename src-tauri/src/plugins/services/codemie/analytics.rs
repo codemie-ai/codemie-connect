@@ -17,13 +17,18 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-/// Reports that run at once.
+/// Reports that run at once, and beside them those that can take minutes (`Pace::Long`). A page asks
+/// for four at a time: when the user gives these up for a shorter period they go on, and the two it
+/// needs first then don't wait.
 pub(super) const PLACES: usize = 4;
+pub(super) const LONG_PLACES: usize = 6;
 /// Those that run and those that wait for a place.
 const QUEUE: usize = 64;
-/// How long a report may run, and one of AI Attribution (`ai.…`).
+/// How long a report may run, one of AI Attribution (`ai.…`) that the server answers quickly, and any
+/// other of those, for which it gives itself 540 s.
 const TIME: Duration = Duration::from_secs(60);
-const LONG: Duration = Duration::from_secs(120);
+const QUICK: Duration = Duration::from_secs(120);
+const LONG: Duration = Duration::from_secs(570);
 /// How long an answer is kept, how many are, and how many bytes they have together.
 const LIFE: Duration = Duration::from_secs(5 * 60);
 const KEPT: usize = 60;
@@ -292,17 +297,27 @@ fn said<'de, D: Deserializer<'de>>(v: D) -> Result<Option<Option<String>>, D::Er
 
 type Query = Vec<(&'static str, String)>;
 
+/// Where a question runs, and how long it may.
+#[derive(Clone, Copy)]
+enum Pace {
+    /// It is no report and needs no place.
+    Beside,
+    /// These two in one of the `PLACES`.
+    Usual,
+    Quick,
+    /// In one of the `LONG_PLACES`.
+    Long,
+}
+
 /// A question to the server, checked.
 struct Request {
     /// Under `/v1/analytics`.
     path: String,
     query: Query,
-    time: Duration,
+    pace: Pace,
     /// The server says “not found” for a thing that isn't there. Elsewhere it says so for a part of
     /// analytics that is off.
     one: bool,
-    /// It runs in one of the `PLACES`.
-    place: bool,
 }
 
 impl Request {
@@ -488,13 +503,12 @@ fn request(ask: Ask) -> Result<Request, Fail> {
     Ok(Request {
         path,
         query,
-        time: if report.name.starts_with("ai.") {
-            LONG
-        } else {
-            TIME
+        pace: match report.name {
+            "ai.session" | "ai.frameworks" => Pace::Quick,
+            name if name.starts_with("ai.") => Pace::Long,
+            _ => Pace::Usual,
         },
         one: report.name == "ai.session",
-        place: true,
     })
 }
 
@@ -649,16 +663,23 @@ async fn run(
 ) {
     let c = &s.codemie;
     let answer = {
-        let _place = match request.place {
-            true => c.reports.acquire().await.ok(),
-            false => None,
+        let (places, timeout) = match request.pace {
+            Pace::Beside => (None, TIME),
+            Pace::Usual => (Some(&c.reports), TIME),
+            Pace::Quick => (Some(&c.reports), QUICK),
+            Pace::Long => (Some(&c.long_reports), LONG),
+        };
+        let _place = match places {
+            Some(places) => places.acquire().await.ok(),
+            None => None,
         };
         let mut path = vec!["v1", "analytics"];
         path.extend(request.path.split('/'));
         let call = Call {
             query: request.query,
             under: Some(generation),
-            timeout: request.time,
+            timeout,
+            apart: matches!(request.pace, Pace::Long),
             ..Call::new(Method::GET, &path)
         };
         c.json(call).await
@@ -735,9 +756,8 @@ pub(super) async fn people(s: &Arc<Services>, ask: People) -> Result<Value, Fail
     let request = Request {
         path: "users".into(),
         query,
-        time: TIME,
+        pace: Pace::Beside,
         one: false,
-        place: false,
     };
     let answer = api::parsed(&answer_of(s, request, false).await?)?;
     let users = &answer["data"]["users"];

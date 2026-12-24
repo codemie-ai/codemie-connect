@@ -217,7 +217,7 @@ Where it goes:
 - In `ai.*`, `project`, `repository` or `branch` given as `null` means “not attributed”, and left out means all. This is the one place where the two differ.
 - “Changed no files” exists as a count only (`ai.efficiency`), not as a list of sessions.
 - Table reports ask for 100 rows a page (`spend.*` and `cli.people` 1000), because the server cannot sort them.
-- Kept in memory only, 5 minutes per account, report and filters, 60 answers and 32 MB at most; equal questions share one request; at most 4 reports run at once. After 60 s, or 120 s for `ai.*`, a report is `slow` and its place is free for the next one. `refresh: true` skips the kept one. Reports hold other people's e-mails and prompts, so none is written to disk or logged.
+- Kept in memory only, 5 minutes per account, report and filters, 60 answers and 32 MB at most; equal questions share one request; at most 4 reports run at once. After 60 s a report is `slow` and its place is free for the next one; `ai.session` and `ai.frameworks` after 120 s. All other `ai.*` take the server minutes for everybody and a long period, and it gives itself 540 s for them, so they may run 570 s. They have 6 places of their own, beside those of the reports and the 8 of all calls, so that nothing else waits behind them. Six, because the page asks for four at a time: when the user gives these up for a shorter period they go on, and the two that the overview needs next still start at once. The time a report waits for a place doesn't count. `refresh: true` skips the kept one. Reports hold other people's e-mails and prompts, so none is written to disk or logged.
 
 ## The plugin
 
