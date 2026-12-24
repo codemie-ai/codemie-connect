@@ -505,7 +505,7 @@ async fn a_chat_is_shared_with_a_yes() {
     let done = value(w.choose(&token, json!(true)).await);
     assert_eq!(
         done,
-        json!({"url": format!("{server}/share/conversations/Ab3dE5gH7jK9")})
+        json!({"url": format!("{server}/share/conversations/share-of-mira")})
     );
     assert_eq!(
         w.posts("/v1/share/conversations"),

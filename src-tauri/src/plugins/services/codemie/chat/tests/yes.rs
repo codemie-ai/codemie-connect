@@ -445,7 +445,7 @@ async fn a_cleared_chat_forgets_that_its_tools_may_run() {
 
 #[tokio::test]
 async fn what_a_message_adds_in_an_auto_chat_is_asked_about_once() {
-    let token = "MTB+dGV4dC9wbGFpbjV+dS0xMjM2fmEudHh0";
+    let file = token("text/plain", "a.txt");
     let w = World::new().await;
     let skill = json!({"id": "s-1", "name": "Mailer", "mcp_servers": [],
         "toolkits": [{"toolkit": "Mail", "tools": [{"name": "send_mail"}]}]});
@@ -466,7 +466,7 @@ async fn what_a_message_adds_in_an_auto_chat_is_asked_about_once() {
             json!({"kind": "images", "name": null}),
         ),
         (
-            json!({"files": [token]}),
+            json!({"files": [file]}),
             json!({"kind": "files", "name": null, "count": 1}),
         ),
     ];
@@ -510,7 +510,7 @@ async fn a_turn_that_is_answered_again_brings_its_files_along() {
     let w = World::new().await;
     w.set(|k| {
         let mut ask = asks(2, "Sum up");
-        ask["fileNames"] = json!(["MTB+dGV4dC9wbGFpbjV+dS0xMjM2fmEudHh0"]);
+        ask["fileNames"] = json!([token("text/plain", "a.txt")]);
         let history = k.chats.get_mut("c-1").unwrap()["history"]
             .as_array_mut()
             .unwrap();

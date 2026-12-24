@@ -1,5 +1,5 @@
 use super::super::testing::{
-    account, all, asked, call, refused, signed_in, value, Answer, Feed, Seen, Server, MARK,
+    account, all, asked, call, refused, signed_in, token, value, Answer, Feed, Seen, Server, MARK,
 };
 use super::super::{answer, peek, request};
 use super::*;
@@ -422,7 +422,7 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
         ("POST", ["feedback"]) => Answer::json(json!({"id": "f-1"})),
         ("DELETE", ["feedback"]) => Answer::json(json!({"message": "removed"})),
         ("POST", ["share", "conversations"]) => {
-            Answer::refused(201, json!({"token": "Ab3dE5gH7jK9", "share_id": MARK}))
+            Answer::refused(201, json!({"token": "share-of-mira", "share_id": MARK}))
         }
         _ => Answer::error(404, "Not found"),
     }
