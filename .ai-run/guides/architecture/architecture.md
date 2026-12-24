@@ -153,7 +153,7 @@ After the swap, `download_and_install` (`restart_when_free`) waits while a windo
 | Root | Holds |
 |---|---|
 | Data root (movable) | `workspace.sqlite` (+ WAL/SHM), `ai-staging/`, `plugins/` (packages in `installed/<id>/<version>/`, plugin data, registry) and automation run output |
-| Private root (never moves) | `credentials/` (Microsoft and CodeMie sign-in), plugin secrets (written `0600`), `codemie/` (tools the user let run, skills Connect installed), `owner.lock`, `window.json` and `location.json` |
+| Private root (never moves) | `credentials/` (Microsoft and CodeMie sign-in), plugin secrets (written `0600`), `codemie/` (tools the user let run, skills Connect installed, and in `last.json` the server signed in to last with a hash of the account), `owner.lock`, `window.json` and `location.json` |
 
 Credentials and plugin secrets therefore never land in a cloud-synced or external folder; target validation also refuses cloud-synced folders, network volumes and exFAT, and checks free space. A move copies and verifies, swaps the pointer, then leaves the old copy for the user to remove. Contract fixtures `location-*.json` and `check-*.json` pin the commands' responses.
 
