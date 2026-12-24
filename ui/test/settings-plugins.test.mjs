@@ -110,6 +110,54 @@ test('install_dialog_requires_ticking_every_line', async () => {
   assert.deepEqual(sent, [{ market: 'acme', id: 'standup', agreed: keys, sheetHash: inspect.sheetHash }]);
 });
 
+test('a plugin from CodeMie’s own marketplace is said to be one, calmly, wherever another is called unverified', async () => {
+  const OWN = 'From CodeMie’s own marketplace · it gets the access you approve';
+  const inspect = contract('plugins-inspect');
+  const [row] = contract('plugins-installed');
+  const catalog = contract('plugins-catalog');
+  const notes = html => [...html.matchAll(/<p class="([^"]*)">(?:(?!<\/p>).)*?(Unverified package|From CodeMie’s own)[^<]*/gs)].map(([, look, words]) => [words, look.includes('ws-warning')]);
+  const calm = [['From CodeMie’s own', false]];
+  const warned = [['Unverified package', true]];
+  const offer = { market: 'acme', id: 'standup' };
+  // Only the bool says it, whatever its names say.
+  for (const [own, want] of [[true, calm], [false, warned], [undefined, warned], ['yes', warned], [1, warned]]) {
+    const names = own === true ? {} : { id: 'codemie', name: 'CodeMie', market: 'codemie' };
+    const listed = { ...catalog, plugins: [{ ...catalog.plugins[0], own }] };
+    const pages = {
+      'the consent dialog': consentBody(inspect.sheet, { own }),
+      'the offer': offerDetail(readyUi({ offer, inspect: { 'acme/standup': { ...inspect, ...names, own } } })),
+      'the offer before its sheet is read': offerDetail(readyUi({ offer, catalogs: { acme: listed } })),
+      'its page': installedDetail(readyUi({ installed: [{ ...row, ...names, own }] }), own === true ? row.id : 'codemie', null),
+    };
+    for (const [where, html] of Object.entries(pages)) {
+      assert.deepEqual(notes(html), want, `${where}, own: ${own}`);
+      assert.equal(html.includes(OWN), own === true, where);
+    }
+  }
+
+  // Each dialog that asks for agreement says it of the plugin it is about: an update comes from where it came from.
+  let modal;
+  let installed = [];
+  const answers = {
+    installed: () => installed, markets: () => contract('plugins-markets'), catalog: () => catalog, inspect: () => ({ ...inspect, own: installed[0].own }),
+    update: () => contract('plugins-update-needs-consent'), set_enabled: () => contract('plugins-enable-needs-consent'), set_grant: () => contract('plugins-set-grant-needs-consent'),
+  };
+  const c = createPluginsController({
+    request: async op => answers[op](), render: () => {}, toast: () => {},
+    openModal: opts => { modal = opts; return { querySelector: () => ({}), querySelectorAll: () => [], addEventListener() {} }; },
+  });
+  for (const [own, want] of [[true, calm], [false, warned]]) {
+    installed = [{ ...row, own }];
+    await c.load();
+    await c.handle('plugin-offer', { dataset: { pluginId: 'standup', market: 'acme' } });
+    for (const action of ['plugin-install', 'plugin-update', 'plugin-enable', 'plugin-reply-text']) {
+      modal = null;
+      await c.handle(action, { dataset: { pluginId: 'standup', market: 'acme' }, checked: true });
+      assert.deepEqual(notes(modal.body), want, `${action}, own: ${own}`);
+    }
+  }
+});
+
 test('update and turning on ask again when the sheet changed', async () => {
   const needs = contract('plugins-update-needs-consent');
   const enable = contract('plugins-enable-needs-consent');

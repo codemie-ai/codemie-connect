@@ -1424,6 +1424,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       signin: [{ host: 'github.com', signedIn: !!pl.signedIn.hello, from: pl.signedIn.hello ? 'gh' : null }],
       addresses: m.settings.map(x => ({ key: x.key, label: x.label, help: x.help || null, value: pl.addresses[x.key] || '' })),
       settings: clone(window.__helloSettings || []),
+      own: !!window.__helloOwn,
       ...(pl.loadErrors[m.id] && p.enabled ? { loadError: pl.loadErrors[m.id] } : {}),
     };
   };
@@ -1446,7 +1447,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     const installed = pl.installed.find(x => x.id === 'hello');
     const obsInstalled = pl.installed.find(x => x.id === 'obsidian');
     return [
-      { ...pluginInit.hello.offer, installed: installed && installed.market === market ? pluginInit.hello.offer.version : null },
+      { ...pluginInit.hello.offer, own: !!window.__helloOwn, installed: installed && installed.market === market ? pluginInit.hello.offer.version : null },
       { ...OBSIDIAN_OFFER, installed: obsInstalled && obsInstalled.market === market ? '1.3.0' : null },
       ...clone(pluginInit.others),
     ];

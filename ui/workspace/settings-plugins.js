@@ -15,6 +15,7 @@ import { THIS_COMPUTER, OS_NAME } from './platform.js';
 import { NO_PAGES } from '../plugins/frame-url.js';
 
 export const UNVERIFIED = 'Unverified package · installs run with the access you approve';
+const OWN = 'From CodeMie’s own marketplace · it gets the access you approve';
 export const KNOWLEDGE_LATER = 'Coming later — needs Connect’s Knowledge engine';
 export const PROXY_NOTE = `Git marketplaces are cloned over HTTPS with the proxy set in Connect’s environment (HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, NO_PROXY). The ${OS_NAME} system proxy settings aren’t used.`;
 
@@ -66,12 +67,15 @@ export function agreement(lines, ticked) {
   return keys.length === got.size && keys.every(k => got.has(k)) ? keys : null;
 }
 
-const unverified = () => `<p class="ws-inline-note ws-warning ws-unverified">${icon('shield')}<span>${e(UNVERIFIED)}</span></p>`;
+/** Where a package comes from. `own`: Rust says it is from CodeMie's marketplace that Connect brings
+ *  with it. A plugin's id, name and marketplace's name say nothing: anybody can choose those. */
+const origin = own => (own === true ? `<p class="ws-inline-note ws-origin">${icon('shield')}<span>${e(OWN)}</span></p>`
+  : `<p class="ws-inline-note ws-warning ws-origin">${icon('shield')}<span>${e(UNVERIFIED)}</span></p>`);
 
 /** The consent dialog's body: what agreeing means, and every line with a box to tick. */
-export function consentBody(lines, { fresh = [], intro } = {}) {
+export function consentBody(lines, { fresh = [], intro, own } = {}) {
   return `<p class="ws-modal-text">${e(intro || 'Tick each line to agree to it. Connect checks every call the plugin makes against what you agree to here.')}</p>
-    ${unverified()}
+    ${origin(own)}
     ${sheetList(lines, { consent: true, fresh, id: 'plugin-consent' })}`;
 }
 
@@ -214,7 +218,7 @@ function backButton(label = 'All plugins') {
   return `<div class="ws-plugin-back">${button(label, { action: 'plugin-back', variant: 'ghost', iconName: 'chevron-left' })}</div>`;
 }
 
-/** A plugin a marketplace offers: its sheet, the unverified notice, and Install when it can be. */
+/** A plugin a marketplace offers: its sheet, where it comes from, and Install when it can be. */
 export function offerDetail(ui) {
   const { market, id } = ui.offer;
   const d = ui.inspect[`${market}/${id}`];
@@ -235,7 +239,7 @@ export function offerDetail(ui) {
       <div class="ws-card-body">
         ${o.summary ? `<p class="ws-plugin-summary">${e(hostWords(o.summary))}</p>` : ''}
         ${!o.installable && o.reason !== undefined ? `<p class="ws-inline-note ${later ? 'ws-info-note' : 'ws-warning'}">${icon(later ? 'clock' : 'alert')}<span>${e(later ? KNOWLEDGE_LATER : o.reason || 'Connect can’t install it.')}</span></p>` : ''}
-        ${unverified()}
+        ${origin(o.own)}
         <h4 class="ws-sheet-title">What it asks for</h4>
         ${sheet}
       </div>
@@ -357,7 +361,7 @@ export function installedDetail(ui, id, status) {
   }) : '';
   const access = card({
     title: 'Access', iconName: 'shield',
-    body: `${unverified()}${signins}${addresses}${replyText}${p.agreed?.length ? `<p class="ws-muted ws-hint">You agreed to: ${p.agreed.map(k => `<code>${e(k)}</code>`).join(' ')}</p>` : '<p class="ws-muted ws-hint">It has no permissions agreed yet.</p>'}`,
+    body: `${origin(p.own)}${signins}${addresses}${replyText}${p.agreed?.length ? `<p class="ws-muted ws-hint">You agreed to: ${p.agreed.map(k => `<code>${e(k)}</code>`).join(' ')}</p>` : '<p class="ws-muted ws-hint">It has no permissions agreed yet.</p>'}`,
   });
   return `${backButton()}
     <section class="ws-card ws-plugin-detail" data-plugin-id="${e(p.id)}">${head}<div class="ws-card-body">
@@ -477,13 +481,13 @@ export function createPluginsController({ request, render, openModal, toast, ins
   }
 
   /** Asks for agreement to `lines` (all of them ticked) and runs `agree(keys)`. */
-  function consent({ title, subtitle, lines, fresh = [], submit, intro, agree }) {
+  function consent({ title, subtitle, lines, fresh = [], submit, intro, own, agree }) {
     const footerExtra = lines.length > 1
       ? `<label class="ws-check ws-consent-all"><input type="checkbox" data-consent-all aria-label="Agree to all ${lines.length} permissions"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span data-consent-count>Agree to all (0 of ${lines.length})</span></span></label>`
       : '';
     const dialog = openModal({
       title, subtitle, size: 'md', submit, guard: true, initialFocus: 'cancel', footerExtra,
-      body: consentBody(lines, { fresh, intro }),
+      body: consentBody(lines, { fresh, intro, own }),
       onSubmit: async f => {
         const keys = agreement(lines, f.getAll('agree'));
         if (!keys) throw new Error('Tick every line to agree to it.');
@@ -526,7 +530,7 @@ export function createPluginsController({ request, render, openModal, toast, ins
     const d = ui.inspect[`${market}/${id}`];
     if (!d || d.error) return;
     consent({
-      title: `Install ${d.name || id}?`, subtitle: `${d.version || ''} from ${market}`, lines: d.sheet, submit: 'Install',
+      title: `Install ${d.name || id}?`, subtitle: `${d.version || ''} from ${market}`, lines: d.sheet, submit: 'Install', own: d.own,
       agree: keys => withBusy(`install:${id}`, async () => {
         await request('install', { market, id, agreed: keys, sheetHash: d.sheetHash });
         await afterChange(`${d.name || id} is installed and on.`);
@@ -534,30 +538,33 @@ export function createPluginsController({ request, render, openModal, toast, ins
     });
   }
 
-  function needsConsent(answer, retry, verb) {
+  /** `p`: the plugin as it is installed. What it is updated to comes from the same place. */
+  function needsConsent(answer, retry, verb, p) {
     const fresh = (answer.lines || []).map(l => l.key);
     consent({
       title: `${verb} ${answer.name}?`, subtitle: `${answer.version} asks for something new`, lines: answer.sheet, fresh,
-      submit: verb, intro: 'Its permission sheet changed since you agreed to it. The new or changed lines are marked. Tick each line to agree to it.',
+      submit: verb, own: p?.own, intro: 'Its permission sheet changed since you agreed to it. The new or changed lines are marked. Tick each line to agree to it.',
       agree: keys => retry(keys, answer.sheetHash),
     });
   }
 
   async function update(id) {
-    const name = ui.installed.find(p => p.id === id)?.name || id;
+    const p = ui.installed.find(x => x.id === id);
+    const name = p?.name || id;
     const run = (agreed, sheetHash) => withBusy(`update:${id}`, async () => {
       const answer = await request('update', agreed ? { id, agreed, sheetHash } : { id });
-      if (answer?.status === 'needs_consent') return needsConsent(answer, run, 'Update');
+      if (answer?.status === 'needs_consent') return needsConsent(answer, run, 'Update', p);
       await afterChange(`${name} is updated to ${answer.plugin?.version || 'its new version'}.`);
     });
     return run();
   }
 
   async function setEnabled(id, enabled, el) {
-    const name = ui.installed.find(p => p.id === id)?.name || id;
+    const p = ui.installed.find(x => x.id === id);
+    const name = p?.name || id;
     const run = (agreed, sheetHash) => withBusy(`enable:${id}`, async () => {
       const answer = await request('set_enabled', agreed ? { id, enabled, agreed, sheetHash } : { id, enabled });
-      if (answer?.status === 'needs_consent') return needsConsent(answer, run, 'Turn on');
+      if (answer?.status === 'needs_consent') return needsConsent(answer, run, 'Turn on', p);
       await afterChange(enabled ? `${name} is on.` : `${name} is off.`);
     });
     try {
@@ -569,7 +576,8 @@ export function createPluginsController({ request, render, openModal, toast, ins
   }
 
   async function setReplyText(id, on, el) {
-    const name = ui.installed.find(p => p.id === id)?.name || id;
+    const p = ui.installed.find(x => x.id === id);
+    const name = p?.name || id;
     const run = (agreed, sheetHash) => withBusy(`grant:${id}`, async () => {
       const data = { id, key: REPLY_TEXT_KEY, on };
       const answer = await request('set_grant', agreed ? { ...data, agreed, sheetHash } : data);
@@ -577,7 +585,7 @@ export function createPluginsController({ request, render, openModal, toast, ins
       if (answer?.status === 'needs_consent') {
         return consent({
           title: `Let ${answer.name} read the message you’re replying to?`, lines: answer.lines, fresh: [],
-          submit: 'Turn on', intro: 'You switched this off. Tick the line to let it read the message again.',
+          submit: 'Turn on', own: p?.own, intro: 'You switched this off. Tick the line to let it read the message again.',
           agree: keys => run(keys, answer.sheetHash),
         });
       }

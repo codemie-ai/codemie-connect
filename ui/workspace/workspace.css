@@ -1959,7 +1959,7 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-plugin-links{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
 .ws-plugin-danger{margin-top:16px;display:flex;justify-content:flex-end}
 .ws-inline-note.ws-info-note{background:var(--ws-blue-bg);color:var(--ws-blue)}
-.ws-unverified{margin-top:4px}
+.ws-origin{margin-top:4px}
 .ws-sheet-title{margin:16px 0 8px;font-size:12px;font-weight:600;color:var(--ws-muted);text-transform:uppercase;letter-spacing:.6px}
 .ws-sheet{list-style:none;margin:0;padding:0;display:grid;border:1px solid var(--ws-border);border-radius:10px;overflow:clip}
 .ws-sheet-line{display:flex;align-items:center;gap:12px;padding:10px 14px;border-top:1px solid var(--ws-border);background:var(--ws-card)}

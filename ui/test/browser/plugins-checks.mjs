@@ -739,19 +739,27 @@ const CARD_CLIENT = `export function apply(ctx) {
 }`;
 
 /** A plugin's settings on its own page in Settings → Plugins: its card, then Connect's fields for
- *  those the card leaves to it. */
+ *  those the card leaves to it. This one is CodeMie's own, which nothing warns of. */
 async function cardChecks({ open, check, assert, shot, armed, theme, framed, noOverflow }) {
   await check(`${theme}: plugins: a card’s settings stand on the plugin’s own page, a picker at its end is whole`, async () => {
     const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/settings/plugins' });
     await page.route('**/plugin-frames/hello/client.js*', r => r.fulfill({ contentType: 'text/javascript', headers: { 'access-control-allow-origin': 'null' }, body: CARD_CLIENT }));
     await page.evaluate(() => {
+      window.__helloOwn = true;
       window.__helloSettings = [
         { key: 'helper', label: 'Start a new chat with', kind: 'string', help: null, value: '' },
         { key: 'steps', label: 'What an assistant did before it answered', kind: 'string', help: null, value: 'summary' },
         { key: 'notify', label: 'Tell me when an answer is ready or waits for my OK', kind: 'bool', help: 'Only while that chat isn’t on screen.', value: true },
       ];
     });
-    await installHello(page, armed, false);
+    const isOwn = async (where, name) => {
+      await page.locator(`${where} .ws-origin`).scrollIntoViewIfNeeded();
+      await page.waitForTimeout(400);
+      const said = await page.locator(`${where} .ws-origin`).innerText();
+      assert(said === 'From CodeMie’s own marketplace · it gets the access you approve' && !(await page.locator(where).innerText()).includes('Unverified'), `${name}: ${said}`);
+      await shot(page, `plugins-${theme}-own-${name}`);
+    };
+    await installHello(page, armed, { paged: false, see: isOwn });
     await page.evaluate(() => { location.hash = '#/settings/plugins/hello'; });
     const frame = page.frameLocator(FRAME);
     const last = frame.locator('select[data-key=steps]');
@@ -790,6 +798,7 @@ async function cardChecks({ open, check, assert, shot, armed, theme, framed, noO
       }
       assert(await at() === was, 'the card is as high as before');
     }
+    await isOwn('.ws-settings-panels', 'access');
     await page.locator('[data-action="plugin-setting-toggle"][data-key="notify"]').uncheck({ force: true });
     await page.waitForFunction(() => window.__helloSettings.find(x => x.key === 'notify').value === false);
     await page.waitForTimeout(200);
@@ -1300,8 +1309,9 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
 }
 
 /** Adds the folder marketplace and installs hello, agreeing to every line of its sheet. */
-/** `paged`: its client adds a page, whose name in the sidebar is waited for. */
-async function installHello(page, armed, paged = true) {
+/** `paged`: its client adds a page, whose name in the sidebar is waited for; `see` gets the offer and
+ *  the consent dialog as each is there. */
+async function installHello(page, armed, { paged = true, see = async () => {} } = {}) {
   await page.waitForSelector('[data-action="market-add"]');
   await page.click('[data-action="market-add"]');
   await page.waitForSelector(`${dialog} #market-source`);
@@ -1311,8 +1321,10 @@ async function installHello(page, armed, paged = true) {
   await page.waitForSelector('.ws-offer[data-plugin-id="hello"]');
   await page.click('.ws-offer[data-plugin-id="hello"] .ws-offer-open');
   await page.waitForSelector('#plugin-sheet');
+  await see('.ws-plugin-detail', 'offer');
   await page.click('[data-action="plugin-install"]');
   await page.waitForSelector(`${dialog} #plugin-consent`);
+  await see(dialog, 'consent');
   const boxes = page.locator(`${dialog} [name=agree]`);
   for (let i = 0; i < await boxes.count(); i++) await boxes.nth(i).check({ force: true });
   await armed(page);
