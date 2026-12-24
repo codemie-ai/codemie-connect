@@ -1221,17 +1221,16 @@ impl Core {
     }
 
     /// The account and the mail of tracked conversations that the next round will see as new.
+    /// None while Workflows are off, and only mail the workspace includes, like the round itself.
     fn new_tracked_mail(&self) -> Result<Option<(Connection, Vec<Record>)>> {
         if !workspace_id_active(PERSONAL) {
             return Ok(None);
         }
         let r = self.repo()?;
-        let Some(c) = r
-            .settings()?
-            .active_connection
-            .and_then(|id| r.connection(&id).ok())
-            .filter(|c| c.status == "connected")
-        else {
+        if !r.workflows_on() {
+            return Ok(None);
+        }
+        let Some((c, w)) = personal_account(&r)? else {
             return Ok(None);
         };
         let keys: HashSet<String> = tracked::list_tracked(&r, &c.id, PERSONAL)
@@ -1264,6 +1263,9 @@ impl Core {
             .into_iter()
             .filter(|m| {
                 m.data["channel"] == "mail"
+                    && source_available(m)
+                    && record_selected(m, &w)
+                    && source_permitted(m, &c)
                     && (body || keys.contains(&crate::workspace::prompts::conversation_key(m)))
             })
             .collect();
@@ -2561,6 +2563,76 @@ mod engine_tests {
         assert_eq!(items[0].last_source_id, "b1");
         assert_eq!(items[0].title, "Q3 budget");
         assert_eq!(items[0].channel, "mail");
+    }
+
+    /// The new mail whose full text the next sync round would read.
+    fn mail_to_read(core: &Core) -> Vec<String> {
+        let wanted = core.new_tracked_mail().unwrap();
+        wanted.map_or(vec![], |(_, m)| m.into_iter().map(|m| m.id).collect())
+    }
+
+    /// A tracked conversation "c-x" with an unseen mail "q2".
+    async fn core_with_new_tracked_mail(dir: &std::path::Path) -> Arc<Core> {
+        let core = core(dir);
+        seed(&core);
+        save_tracked_flow(&core).await;
+        core.automations_after_sync().unwrap();
+        for id in ["q1", "q2"] {
+            core.repo()
+                .unwrap()
+                .put_record(&in_conversation(fresh_mail(id), "c-x", now()))
+                .unwrap();
+            if id == "q1" {
+                core.automations_after_sync().unwrap();
+            }
+        }
+        assert_eq!(items(&core).len(), 1);
+        assert_eq!(mail_to_read(&core), ["q2"]);
+        core
+    }
+
+    #[tokio::test]
+    async fn full_mail_text_is_not_read_while_workflows_are_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_with_new_tracked_mail(dir.path()).await;
+        switch(&core, false).await;
+        assert!(mail_to_read(&core).is_empty());
+    }
+
+    #[tokio::test]
+    async fn full_mail_text_is_not_read_when_the_workspace_leaves_outlook_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_with_new_tracked_mail(dir.path()).await;
+        {
+            let mut r = core.repo().unwrap();
+            let mut w = r.workspace("personal").unwrap();
+            w.sources = json!({"calendars": [], "chats": [], "mail": false});
+            r.save_workspace(&w).unwrap();
+        }
+        assert!(mail_to_read(&core).is_empty());
+    }
+
+    #[tokio::test]
+    async fn full_mail_text_is_not_read_without_the_mail_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_with_new_tracked_mail(dir.path()).await;
+        {
+            let mut r = core.repo().unwrap();
+            let mut c = r.connection("acct").unwrap();
+            c.enabled.retain(|s| s != "mail");
+            r.save_connection(&c).unwrap();
+        }
+        assert!(mail_to_read(&core).is_empty());
+    }
+
+    #[tokio::test]
+    async fn full_mail_text_is_not_read_for_a_deleted_mail() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_with_new_tracked_mail(dir.path()).await;
+        let mut m = in_conversation(fresh_mail("q2"), "c-x", now());
+        m.data["deleted"] = true.into();
+        core.repo().unwrap().put_record(&m).unwrap();
+        assert!(mail_to_read(&core).is_empty());
     }
 
     #[tokio::test]
