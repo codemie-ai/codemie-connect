@@ -68,10 +68,6 @@ impl World {
 
 #[tokio::test]
 async fn nothing_waits_on_a_model_without_a_gate_wherever_it_comes_from() {
-    // The chat's.
-    let w = World::of_models().await;
-    w.chat_has("model-small");
-    assert!(!w.waits(text("c-1")).await);
     // The assistant's own, whatever its author and the server demand.
     let floor = json!({"enabled": true, "min_tool_call_policy": "ask_for_approval"});
     let w = World::of_models_with(floor).await;
@@ -115,18 +111,23 @@ async fn nothing_waits_on_a_model_without_a_gate_wherever_it_comes_from() {
     let w = World::of_models().await;
     w.works_with("model-elsewhere");
     assert!(!w.waits(text("c-1")).await);
-    // On all others they do.
-    for args in [text("c-1"), with("model", "routes-well")] {
+    // On all others they do. The chat's isn't used where the message names one.
+    for (args, chat) in [
+        (text("c-1"), "model-large"),
+        (with("model", "routes-well"), "model-large"),
+        (with("model", "model-other"), "model-small"),
+    ] {
         let w = World::of_models().await;
         w.works_with("model-other");
-        w.chat_has("model-large");
-        assert!(w.waits(args).await);
+        w.chat_has(chat);
+        assert!(w.waits(args).await, "{chat}");
     }
 }
 
-/// The plugin names the model of a message, and the user said that every tool is asked about.
+/// The user said that every tool is asked about. The plugin names the model of a message, or the
+/// chat has one.
 #[tokio::test]
-async fn a_message_cant_bring_a_model_that_ends_the_questions_of_its_chat() {
+async fn a_chat_that_asks_before_every_tool_uses_no_model_that_cant() {
     const WHY: &str = "This chat asks before every tool, and that can't be kept with this model. Choose another, or the assistant's own";
     let refuses = async |w: &World, args: Value| {
         let did = |w: &World| {
@@ -150,9 +151,12 @@ async fn a_message_cant_bring_a_model_that_ends_the_questions_of_its_chat() {
         refuses(&w, with("model", model)).await;
         w.sends(with("model", "model-other")).await;
         w.sends(text("c-1")).await;
-        // Also when that is what the chat has. Without one the chat's own answers, as it is set.
+        // Also when that is what the chat has, until a message names another one.
         w.chat_has(model);
         refuses(&w, with("model", model)).await;
+        refuses(&w, text("c-1")).await;
+        w.sends(with("model", "model-other")).await;
+        w.chat_wants(json!("approve_for_me"));
         w.sends(text("c-1")).await;
     }
 
@@ -173,9 +177,12 @@ async fn a_message_cant_bring_a_model_that_ends_the_questions_of_its_chat() {
     w.assistant("a-2", "Courier", locked("approve_for_me"));
     w.assistant("a-1", "Release Writer", json!({"assistant_ids": ["a-2"]}));
     refuses(&w, with("model", "model-small")).await;
+    w.chat_has("model-small");
+    refuses(&w, text("c-1")).await;
     // Where the assistant's tools wait with no model, this one changes nothing.
     w.works_with("model-small");
     w.sends(with("model", "model-small")).await;
+    w.sends(text("c-1")).await;
     // Nor where the user let all of them run.
     w.works_with("model-large");
     refuses(&w, with("model", "model-small")).await;
@@ -183,6 +190,7 @@ async fn a_message_cant_bring_a_model_that_ends_the_questions_of_its_chat() {
     let (token, _) = asked(w.ask("chat.policy", args).await, "policy");
     value(w.choose(&token, json!(true)).await);
     w.sends(with("model", "model-small")).await;
+    w.sends(text("c-1")).await;
 }
 
 #[tokio::test]

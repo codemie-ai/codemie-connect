@@ -186,11 +186,10 @@ pub(super) async fn send(s: &Arc<Services>, who: &Caller, ask: Ask) -> Result<Re
         }
     }
     let turn = message.turn(chat.as_deref())?;
-    let models = [
-        message.model.as_deref(),
-        chat.as_ref().and_then(|chat| chat.model.as_deref()),
-    ];
-    let tree = crew.with(c, models).await?;
+    // The server takes the chat's where the message names none.
+    let set = chat.as_ref().and_then(|chat| chat.model.as_deref());
+    let model = message.model.as_deref().or(set);
+    let tree = crew.with(c, [model, None]).await?;
     let policy = match message.ask {
         true => Policy::Ask,
         false => tools::wanted(
@@ -204,16 +203,13 @@ pub(super) async fn send(s: &Arc<Services>, who: &Caller, ask: Ask) -> Result<Re
     };
     let asks = |chat: &Arc<Chat>| strictly(&chat.policy) == Policy::Ask;
     let asks = message.ask || chat.as_ref().is_some_and(asks);
-    // The user wants to be asked, and the plugin names the model.
-    let model = message.model.as_deref();
-    if let Some(model) = model.filter(|_| asks && policy == Policy::Ask) {
-        if tree.is_loosened(c, model).await? {
-            return Err(Fail::new(
-                "bad",
-                "This chat asks before every tool, and that can't be kept with this model. \
-                 Choose another, or the assistant's own",
-            ));
-        }
+    // The user wants to be asked: no model may end that, the plugin's choice or the chat's.
+    if asks && policy == Policy::Ask && tree.is_loosened(c).await? {
+        return Err(Fail::new(
+            "bad",
+            "This chat asks before every tool, and that can't be kept with this model. \
+             Choose another, or the assistant's own",
+        ));
     }
     let is_told = {
         let held = c.held();

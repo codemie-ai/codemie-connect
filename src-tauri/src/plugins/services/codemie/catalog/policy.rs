@@ -126,8 +126,7 @@ impl Crew {
         })
     }
 
-    /// With what a message and its chat ask for (`None`: nothing). The server takes the chat's when
-    /// the message says nothing, also when an answer goes on after a pause; both count.
+    /// With the models that a message or its chat asks for (`None`: nothing). All of them count.
     pub async fn with(self, c: &Codemie, picks: [Option<&str>; 2]) -> Result<Tree, Fail> {
         let picks: Vec<&str> = picks.into_iter().flatten().collect();
         let mut tree = Tree {
@@ -185,14 +184,13 @@ impl Tree {
         self.asked(self.loose) == Policy::Ask
     }
 
-    /// Whether fewer tools wait with this model of a message than with the assistant's own, when
-    /// each is to be asked about.
-    pub async fn is_loosened(&self, c: &Codemie, model: &str) -> Result<bool, Fail> {
+    /// Whether fewer tools wait with the models that were asked for than with the assistant's own,
+    /// when each is to be asked about.
+    pub async fn is_loosened(&self, c: &Codemie) -> Result<bool, Fail> {
         if self.asks_for_all() {
             return Ok(false);
         }
-        let own = self.asked(self.is_loose(c, &[]).await?);
-        Ok(self.asked(self.is_loose(c, &[model]).await?) < own)
+        Ok(self.asked(self.loose) < self.asked(self.is_loose(c, &[]).await?))
     }
 
     /// What applies when each tool is to be asked about, by all that the server says. `loose`:
