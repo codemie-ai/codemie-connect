@@ -722,11 +722,34 @@ try {
   }
   await scene('the analytics of a member', () => analytics('member-light', { sees: 'You see your own usage.', people: false }));
 
-  /** Another person signs in, in Connect's dark or light window. */
-  async function another(person, name, theme) {
-    await page.evaluate(() => { location.hash = '#/settings/plugins/codemie/main'; });
+  /** The plugin's own page in Connect's Settings, with its account and settings in its card. */
+  async function openSettings() {
+    await page.evaluate(() => { location.hash = '#/settings/plugins/codemie'; });
     await cm('[data-act=sign-out]').waitFor();
     await still();
+  }
+  await scene('the account and the settings stand on the plugin’s own page', async () => {
+    await openSettings();
+    const connects = page.locator('.ws-settings-panels');
+    const top = async one => (await one.boundingBox()).y;
+    const notices = ['notify', 'budget'].map(key => connects.locator(`[data-action="plugin-setting-toggle"][data-key="${key}"]`));
+    const down = await Promise.all([connects.locator('.ws-plugin-head'), cm('[data-act=sign-out]'), cm('select[data-key=assistant]'), cm('select[data-key=steps]'), ...notices, connects.locator('.ws-origin'), connects.locator('[data-action="plugin-remove"]')].map(top));
+    assert(down.every((y, i) => !i || y > down[i - 1]), `head, account, settings, notices, Access, Remove: ${down}`);
+    same(await connects.locator('[data-form="plugin-setting"]').count(), 0, 'settings of the card that are text fields too');
+    same(await page.locator('[data-action="plugin-section"]').count(), 0, 'ways to another page of settings');
+    assert(!/Account and chat/.test(`${await page.locator('body').innerText()} ${await cm('.cmx').innerText()}`), 'the old title is there');
+    await page.screenshot({ path: join(OUT, 'settings-light.png') });
+    await cm('select[data-key=steps]').selectOption('full');
+    await notices[1].uncheck({ force: true });
+    const kept = async () => (await native.ask('/plugins_request', { op: 'installed', data: {} })).value.find(p => p.id === 'codemie').settings;
+    await until(async () => (await kept()).filter(s => (s.key === 'steps' && s.value === 'full') || (s.key === 'budget' && s.value === false)).length === 2, 'both are kept');
+    await cm('select[data-key=steps]').selectOption('summary');
+    await until(async () => (await kept()).some(s => s.key === 'steps' && s.value === 'summary'), 'the first setting is back');
+  });
+
+  /** Another person signs in, in Connect's dark or light window. */
+  async function another(person, name, theme) {
+    await openSettings();
     await cm('[data-act=sign-out]').click();
     await isTitled('Sign out of CodeMie?');
     await yes();
