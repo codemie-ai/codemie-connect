@@ -9,8 +9,12 @@ import { button } from '../workspace/ui.js';
 
 /** How much of a text is drawn at once, in characters. */
 export const PART = 32_000;
-/** The most of a name in a sentence, as it is drawn. */
+/** The most of a name in a sentence, as it is drawn: in letters like `a`. */
 const BRIEF = 100;
+/** Names of these letters are as wide as `sizeIn` says, or a little more: Latin, Greek and Cyrillic,
+ *  usual punctuation, Chinese, Japanese and Korean, and pictures; one mark at most on each. All in one
+ *  class: a letter that two could take would double the time with each more of it. */
+const USUAL = /^(?:[ -~\u00a1-\u024f\u0370-\u0482\u048a-\u04ff\u1e00-\u1eff\u2010-\u2027\u2030-\u203a\u20ac\u3001-\u301f\uff01-\uff60\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}][\u0300-\u036f\ufe0e\ufe0f]?)*$/u;
 /** The most pairs of lines that are compared one by one. */
 const PAIRS = 4_000_000;
 
@@ -58,7 +62,7 @@ export const head = words => `<h3 class="ws-cm-head">${words}</h3>`;
 
 /** Names and paths by others stand in this, everywhere and nothing else does. An isolate, so
  *  letters written from right to left turn none of Connect's words around. */
-const said = html => `<bdi class="ws-cm-said" dir="ltr">${html}</bdi>`;
+const said = (html, more = '') => `<bdi class="ws-cm-said${more}" dir="ltr">${html}</bdi>`;
 const NAMELESS = '<i class="ws-cm-note">no name</i>';
 export const unreadable = () => new Error('Connect can’t read what came. Try again');
 /** What went wrong, in Connect's words; a name from the disk or the server may be in them. */
@@ -66,14 +70,21 @@ export const failure = e => shown(e?.message || e);
 
 export const named = fact => (String(fact ?? '').trim() ? said(shown(fact)) : NAMELESS);
 
+/** How much room a name takes: letters of most scripts but the first are up to twice as wide. */
+const sizeIn = text => [...text].reduce((sum, c) => sum + (c < '\u0500' || (c >= '\u1e00' && c < '\u1f00') ? 1 : 2), 0);
 /** A name in a sentence of Connect's: of a long one its start and how much more there is, or its
- *  author could push the rest of the sentence, and what stands below it, out of sight. */
+ *  author could push the rest of the sentence, and what stands below it, out of sight. A font can
+ *  draw a single letter as wide as five, or marks over the line above, so a name that isn't of the
+ *  usual ones stands in a box that is never higher than three lines. */
 export function brief(fact) {
   const chars = [...String(fact ?? '')];
-  if (plain(fact).length <= BRIEF) return named(fact);
-  let n = Math.min(chars.length, BRIEF);
-  while (plain(chars.slice(0, n).join('')).length > BRIEF) n--;
-  return `${named(chars.slice(0, n).join(''))}${note(`… ${number(chars.length - n)} more characters`)}`;
+  const fits = n => sizeIn(plain(chars.slice(0, n).join(''))) <= BRIEF;
+  let n = chars.length;
+  if (!fits(n)) for (n = Math.min(n, BRIEF); !fits(n);) n--;
+  const start = chars.slice(0, n).join('');
+  const more = chars.length - n;
+  const drawn = USUAL.test(plain(start)) || !start.trim() ? named(start) : said(shown(start), ' ws-cm-brief');
+  return `${drawn}${more ? note(`… ${count(more, 'more character')}`) : ''}`;
 }
 
 /** A path: each part an isolate too, or two folders could change places. */

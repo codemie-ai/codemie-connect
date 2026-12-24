@@ -4,7 +4,7 @@
 // see plugin widgets and held messages on Today, and turn it off. Both themes; 1440, 1000 and
 // 1680 px. It proves the window's side and the shim in a real browser, not native isolation (the
 // native smoke `CODEMIE_PLUGIN_SMOKE=isolation` does that).
-import { FACTS, ENDLESS } from '../codemie-dialog-facts.mjs';
+import { FACTS, ENDLESS, WIDE } from '../codemie-dialog-facts.mjs';
 
 const dialog = '.ws-modal[open]';
 const submit = `${dialog} .ws-modal-footer button[type=submit]`;
@@ -848,33 +848,37 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
     }, words);
     const sixty = Array.from({ length: 60 }, (_, i) => ({ kind: 'mcp', name: `tides ${i + 1}` }));
     const paths = (n, dir) => Array.from({ length: n }, (_, i) => `${dir}/${'a long name of a folder/'.repeat(8)}${i}.md`);
-    const names = { title: ENDLESS, by: ENDLESS, about: lines(40).slice(0, 1024) };
-    const skill = {
-      ...FACTS.skill_update, ...names, reads: paths(20, '~'), readsMore: 30, runs: Array.from({ length: 20 }, () => ({ start: 'x'.repeat(200), left: 900, end: 'y'.repeat(200) })), runsMore: 5,
-      edited: paths(40, 'docs'), aside: paths(40, 'notes'), folders: paths(2, '~/.claude/skills'),
+    /** Every dialog with this name for all that others name, and the words of Connect's that have to be seen. */
+    const dialogs = NAME => {
+      const skill = {
+        ...FACTS.skill_update, title: NAME, by: NAME, about: lines(40).slice(0, 1024), reads: paths(20, '~'), readsMore: 30, runs: Array.from({ length: 20 }, () => ({ start: 'x'.repeat(200), left: 900, end: 'y'.repeat(200) })), runsMore: 5,
+        edited: paths(40, 'docs'), aside: paths(40, 'notes'), folders: paths(2, '~/.claude/skills'),
+      };
+      const call = { call: 0, tool: 'send_mail', label: false, helper: NAME, input: 'word '.repeat(2000), cut: false, tooLong: false, missing: false, script: false };
+      const until = 'until this list changes, you sign out or close Connect.';
+      return [
+        ['tools', 'tools', { assistant: NAME, chat: NAME, whole: true, unasked: sixty, calls: [call, { ...call, call: 1 }] },
+          ['asks for your answer.', 'Calls without a tick are refused', 'Once the answer goes on, these can run without asking you:']],
+        ['tools-unasked', 'tools_unasked', { ...FACTS.tools_unasked, assistant: NAME, tools: sixty, more: 240 }, ['wait for you.', 'Every tool can run without asking you', until, 'What can bring tools']],
+        ['tools-elsewhere', 'tools_unasked', { ...FACTS.tools_unasked, assistant: NAME, why: 'elsewhere', tools: sixty, more: 240 }, ['Connect didn’t send this message', 'Every tool can run', 'Your yes holds for this one answer, until the chat is cleared.']],
+        ['policy', 'policy', { ...FACTS.policy, assistant: NAME, chat: NAME }, ['also one that changes, sends or deletes something.', 'It holds for later messages too', 'until you change it, clear the chat or sign out.']],
+        ['clear', 'chat_clear', { ...FACTS.chat_clear, name: NAME }, ['in CodeMie too.', 'Newer ones go too.', 'Clearing also takes back each yes', 'You can’t undo this.']],
+        ['delete', 'chat_delete', { ...FACTS.chat_delete, name: NAME }, ['and the chat itself', 'You can’t undo this.']],
+        ['share', 'chat_share', { ...FACTS.chat_share, name: NAME }, ['Whoever has the link', 'with every message that is added later.', 'Connect can’t take the link back.']],
+        ['identity', 'identity', { name: NAME, email: NAME, server: FACTS.identity.server, other: true }, ['This is not the account you used in Connect last time.', 'Go on only if you just signed in with it yourself.', ' on ']],
+        ['sign-out', 'sign_out', { ...FACTS.sign_out, name: NAME }, ['for every plugin that uses CodeMie.']],
+        ['skill-update', 'skill_update', skill, ['with every right you give the agent.', 'This update changes what the skill tells your agent', 'The author added or changed 2 files that can run.', 'If you type a “!”', 'Claude Code may read 50 files it names',
+          'The update deletes 2 files the author removed.', 'The update writes over 80 files of yours. Each is kept', 'It is written to:']],
+        ['assistant-update', 'skill_update', { ...skill, kind: 'assistant', asks: false, runs: [], runsMore: 0, reads: [], readsMore: 0, files: FACTS.skill_update.files.slice(0, 1) }, ['tells your agent', 'Its author can change the assistant later', 'its tools run without asking you.', 'Connect writes one file', 'The update writes over 80 files']],
+        ['skill-remove', 'skill_remove', { ...FACTS.skill_remove, title: NAME, folders: skill.folders, edited: skill.edited, others: skill.aside, more: 70 }, ['It stays in CodeMie.', 'Connect deletes the 3 files it wrote, also what you changed in them. You can’t undo this.', 'They are in each of these folders:']],
+        ['skill-install', 'skill_install', { ...FACTS.skill_install, ...Object.fromEntries(['title', 'by', 'about', 'reads', 'readsMore', 'runs', 'runsMore'].map(key => [key, skill[key]])) }, ['with every right you give the agent.', '1 of its files can run as a program.', 'If you type a “!”', 'Claude Code may read 50 files it names']],
+      ];
     };
-    const call = { call: 0, tool: 'send_mail', label: false, helper: ENDLESS, input: 'word '.repeat(2000), cut: false, tooLong: false, missing: false, script: false };
-    const until = 'until this list changes, you sign out or close Connect.';
-    for (const [name, kind, facts, words] of [
-      ['tools', 'tools', { assistant: ENDLESS, chat: ENDLESS, whole: true, unasked: sixty, calls: [call, { ...call, call: 1 }] },
-        ['asks for your answer.', 'Calls without a tick are refused', 'Once the answer goes on, these can run without asking you:']],
-      ['tools-unasked', 'tools_unasked', { ...FACTS.tools_unasked, assistant: ENDLESS, tools: sixty, more: 240 }, ['wait for you.', 'Every tool can run without asking you', until, 'What can bring tools']],
-      ['tools-elsewhere', 'tools_unasked', { ...FACTS.tools_unasked, assistant: ENDLESS, why: 'elsewhere', tools: sixty, more: 240 }, ['Connect didn’t send this message', 'Every tool can run', 'Your yes holds for this one answer, until the chat is cleared.']],
-      ['policy', 'policy', { ...FACTS.policy, assistant: ENDLESS, chat: ENDLESS }, ['also one that changes, sends or deletes something.', 'It holds for later messages too', 'until you change it, clear the chat or sign out.']],
-      ['clear', 'chat_clear', { ...FACTS.chat_clear, name: ENDLESS }, ['in CodeMie too.', 'Newer ones go too.', 'Clearing also takes back each yes', 'You can’t undo this.']],
-      ['delete', 'chat_delete', { ...FACTS.chat_delete, name: ENDLESS }, ['and the chat itself', 'You can’t undo this.']],
-      ['share', 'chat_share', { ...FACTS.chat_share, name: ENDLESS }, ['Whoever has the link', 'with every message that is added later.', 'Connect can’t take the link back.']],
-      ['identity', 'identity', { name: ENDLESS, email: ENDLESS, server: FACTS.identity.server, other: true }, ['This is not the account you used in Connect last time.', 'Go on only if you just signed in with it yourself.', ' on ']],
-      ['sign-out', 'sign_out', { ...FACTS.sign_out, name: ENDLESS }, ['for every plugin that uses CodeMie.']],
-      ['skill-update', 'skill_update', skill, ['with every right you give the agent.', 'This update changes what the skill tells your agent', 'The author added or changed 2 files that can run.', 'If you type a “!”', 'Claude Code may read 50 files it names',
-        'The update deletes 2 files the author removed.', 'The update writes over 80 files of yours. Each is kept', 'It is written to:']],
-      ['assistant-update', 'skill_update', { ...skill, kind: 'assistant', asks: false, runs: [], runsMore: 0, reads: [], readsMore: 0, files: FACTS.skill_update.files.slice(0, 1) }, ['tells your agent', 'Its author can change the assistant later', 'its tools run without asking you.', 'Connect writes one file', 'The update writes over 80 files']],
-      ['skill-remove', 'skill_remove', { ...FACTS.skill_remove, title: ENDLESS, folders: skill.folders, edited: skill.edited, others: skill.aside, more: 70 }, ['It stays in CodeMie.', 'Connect deletes the 3 files it wrote, also what you changed in them. You can’t undo this.', 'They are in each of these folders:']],
-    ]) {
+    for (const [long, NAME] of Object.entries({ endless: ENDLESS, wide: WIDE })) for (const [name, kind, facts, words] of dialogs(NAME)) {
       await ask(kind, facts);
       const lost = await outOfSight(words);
-      if (lost.length || theme === 'light') await shot(page, `plugins-${theme}-1000-yes-${name}`);
-      assert(lost.length === 0, `${name}: out of sight: ${lost.join(' | ')}`);
+      if (lost.length || theme === 'light') await shot(page, `plugins-${theme}-1000-yes-${name}-${long}`);
+      assert(lost.length === 0, `${name}, ${long}: out of sight: ${lost.join(' | ')}`);
       await armed(page);
       if (kind === 'tools_unasked') {
         // A list that somebody else made long scrolls by itself, also with the keyboard.
@@ -917,8 +921,11 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
         await refuse();
         continue;
       }
-      await page.click(submit);
+      // Nothing is chosen for the install yet. After a no the next question waits two seconds.
+      const isOff = await page.locator(submit).isDisabled();
+      await page.click(isOff ? `${dialog} .ws-modal-footer [data-modal-close]` : submit);
       await page.waitForSelector(dialog, { state: 'detached' });
+      if (isOff) await page.waitForTimeout(2100);
     }
   });
 

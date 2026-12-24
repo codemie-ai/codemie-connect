@@ -4392,6 +4392,8 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
    What somebody else wrote stands in .ws-cm-said (names, paths) or .ws-cm-text (texts); nothing
    Connect says does. Long names wrap: they can't push a button or a line out of sight. */
 .ws-cm-said{padding:1px 5px;border-radius:4px;background:var(--ws-raised);box-shadow:inset 0 0 0 1px var(--ws-border);-webkit-box-decoration-break:clone;box-decoration-break:clone;color:var(--ws-text);font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere}
+/* A name nobody can tell the size of: three lines of it, of which none is cut without a way to it. */
+.ws-cm-brief{display:inline-block;box-sizing:border-box;max-width:100%;max-height:63px;overflow:auto;padding:0 5px;vertical-align:bottom}
 .ws-cm-note{font:600 11px/18px var(--font-ui);color:var(--ws-blue)}
 .ws-cm-text{max-height:min(320px,45vh);overflow:auto;scroll-margin-top:36px;padding:10px 12px;box-sizing:border-box;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-raised);color:var(--ws-text);font-family:var(--font-mono);font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
 .ws-cm-whole{max-height:none}

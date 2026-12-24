@@ -30,12 +30,34 @@ test('a_name_in_a_sentence_is_never_longer_than_a_line_or_two', () => {
   assert.equal(words('\u200b\u200c'.repeat(150)), `${'\\u{200b}\\u{200c}'.repeat(6)}… 288 more characters`);
   assert.equal(words(`${'x'.repeat(99)}🙂🙂`), `${'x'.repeat(99)}… 2 more characters`);
   assert.equal(words('x'.repeat(100) + '\u200b'.repeat(300)), `${'x'.repeat(100)}… 300 more characters`);
+  assert.equal(words('\u200b'.repeat(301)), '\\u{200b}×301');
   assert.match(words(' '), /no name/);
+  // Letters that are twice as wide count twice, and that is said.
+  assert.equal(words('港'.repeat(50)), '港'.repeat(50));
+  assert.equal(words('港'.repeat(51)), `${'港'.repeat(50)}… 1 more character`);
+  assert.equal(words('🙂'.repeat(60)), `${'🙂'.repeat(50)}… 10 more characters`);
+  assert.equal(words('ก'.repeat(60)), `${'ก'.repeat(50)}… 10 more characters`);
   // What is left out is said in Connect's words, outside the author's.
   const box = draw(brief('<b>'.repeat(100)));
   assert.equal(box.querySelectorAll('b').length, 0);
   assert.equal(box.querySelector('.ws-cm-said').textContent, '<b>'.repeat(34).slice(0, 100));
   assert.equal(box.querySelector('i.ws-cm-note').textContent, '… 200 more characters');
+});
+
+test('a_name_whose_size_nobody_can_count_gets_a_box_of_its_own', () => {
+  const inBox = fact => draw(brief(fact)).querySelectorAll('.ws-cm-brief').length;
+  // What most names are made of stands in the sentence like its other words, and wraps with them.
+  for (const name of ['Harbor guide', 'Zoë “Holt” (2nd) – v1.2…', 'Мія Гавань', 'Λιμάνι', 'Bến cảng', 'Cafe\u0301', '港のガイド（新）', '항구 안내', '🤖 Harbor guide ❤️', '🇺🇦 Harbor', 'a\u202eb', '\u200b\u200c'.repeat(150), 'x'.repeat(301)]) assert.equal(inBox(name), 0, name);
+  // Wide letters, marks one over the other, and scripts whose letters join: as many as there are, a box holds them.
+  for (const name of ['\ufdfd', '\u2e3b', '\u{1242b}', 'Harbor \ufdfd', 'a\u0301\u0302', 'مرشد الميناء', 'บริการ', 'x\u0489']) assert.equal(inBox(name), 1, name);
+  assert.equal(draw(brief('\ufdfd'.repeat(300))).textContent, `${'\ufdfd'.repeat(50)}… 250 more characters`);
+  // No name keeps the window busy, whatever its letters are.
+  const began = performance.now();
+  for (const c of ['©', '々', '〇', '🏻', 'é', '❤']) assert.equal(inBox(`${c.repeat(25)}\ufdfd`), 1, c);
+  assert.ok(performance.now() - began < 200, `${performance.now() - began} ms`);
+  // The box shows three lines and scrolls: nothing in it is hidden without a way to it.
+  const css = readFileSync(new URL('../workspace/workspace.css', import.meta.url), 'utf8');
+  assert.match(css, /\.ws-cm-brief\{display:inline-block;[^}]*max-width:100%;max-height:63px;overflow:auto;padding:0 5px/);
 });
 
 test('hidden_characters_in_a_name_are_shown', () => {
