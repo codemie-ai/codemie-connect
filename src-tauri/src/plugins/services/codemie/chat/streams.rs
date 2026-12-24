@@ -61,6 +61,11 @@ pub(super) struct Stream {
     live: Mutex<Live>,
     news: watch::Sender<News>,
     run: Mutex<Run>,
+    /// This and `since` are asked for while all calls wait (`Codemie::held`), and `run` can be busy
+    /// as long as somebody reads the answer. Nothing else is locked with one of these two.
+    task: Mutex<Option<AbortHandle>>,
+    /// When it came to a pause or its end.
+    since: Mutex<Instant>,
     /// Told when the user wants it to stop.
     pub told: Notify,
 }
@@ -75,9 +80,6 @@ struct News {
 }
 
 struct Run {
-    task: Option<AbortHandle>,
-    /// When it came to a pause or its end.
-    since: Instant,
     /// The stops that count, by their numbers, and how many there were.
     stops: Vec<(usize, Stop)>,
     count: usize,
@@ -122,9 +124,9 @@ impl Stream {
             name: Mutex::new(name),
             live: Mutex::new(live),
             news: watch::channel(news).0,
+            task: Mutex::default(),
+            since: Mutex::new(Instant::now()),
             run: Mutex::new(Run {
-                task: None,
-                since: Instant::now(),
                 stops: Vec::new(),
                 count: 0,
                 whole: false,
@@ -168,10 +170,10 @@ impl Stream {
 
     /// Some calls wait for the user. `false`: they stopped the answer meanwhile.
     pub fn wait(&self) -> bool {
-        let mut run = lock(&self.run);
+        let run = lock(&self.run);
         let waits = run.stops.is_empty();
         if waits {
-            run.since = Instant::now();
+            *lock(&self.since) = Instant::now();
             self.change(Live::wait);
         }
         waits
@@ -198,7 +200,7 @@ impl Stream {
 
     /// It is over: `answer` is all of it, and `turn` what the page keeps.
     fn finish(&self, answer: &Answer, turn: Value) {
-        lock(&self.run).since = Instant::now();
+        *lock(&self.since) = Instant::now();
         self.change(|live| live.finish(answer, turn));
     }
 
@@ -292,6 +294,12 @@ impl Stream {
         })
     }
 
+    /// Why this answer of `chat` failed, by its place there. The server doesn't keep it.
+    pub(super) fn failed_in(&self, chat: &Chat) -> Option<(Option<usize>, Fail)> {
+        let (_, own) = self.stored(chat)?;
+        Some((own.at, self.why(own.state)?))
+    }
+
     /// Whether the stored answer with this key is this one.
     pub fn is(&self, key: &Option<String>) -> bool {
         lock(&self.run).spot.is(key)
@@ -317,7 +325,7 @@ impl Stream {
 
     /// What goes on for it: ends with the stream.
     pub fn runs(&self, task: AbortHandle) {
-        let old = lock(&self.run).task.replace(task);
+        let old = lock(&self.task).replace(task);
         // Gone before its work began.
         if self.news.borrow().gone.is_some() {
             self.abort();
@@ -326,7 +334,7 @@ impl Stream {
     }
 
     fn abort(&self) {
-        if let Some(task) = lock(&self.run).task.take() {
+        if let Some(task) = lock(&self.task).take() {
             task.abort();
         }
     }
@@ -399,7 +407,7 @@ impl Stream {
     }
 
     fn since(&self) -> Instant {
-        lock(&self.run).since
+        *lock(&self.since)
     }
 
     /// A step with all that is kept of it.
@@ -536,18 +544,12 @@ impl Streams {
         self.given_up.insert(stream.chat.clone(), spot);
     }
 
-    /// Why answers of this chat failed, as far as the plugin's streams still know: by their places.
-    /// The server doesn't keep it.
-    pub(super) fn failed(&self, plugin: &str, chat: &Chat) -> HashMap<Option<usize>, Fail> {
+    /// The plugin's streams of this chat that failed (`Stream::failed_in`).
+    pub(super) fn failed(&self, plugin: &str, chat: &str) -> Vec<Arc<Stream>> {
         let is = |s: &&Arc<Stream>| {
-            let of = (s.plugin.as_str(), s.chat.as_str(), s.state());
-            of == (plugin, chat.id.as_str(), State::Error)
+            (s.plugin.as_str(), s.chat.as_str(), s.state()) == (plugin, chat, State::Error)
         };
-        let why = |s: &Arc<Stream>| {
-            let (_, own) = s.stored(chat)?;
-            Some((own.at, s.why(own.state)?))
-        };
-        self.all.iter().filter(is).filter_map(why).collect()
+        self.all.iter().filter(is).cloned().collect()
     }
 
     /// Whether what is on its way in this chat, read as a whole, was given up.

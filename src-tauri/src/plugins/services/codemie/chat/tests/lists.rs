@@ -7,7 +7,7 @@ async fn listed(answer: Value) -> (Env, Server) {
         "/v1/conversations" | "/v1/conversations/search" | "/v1/conversations/folders/list" => {
             Answer::json(answer.clone())
         }
-        "/v1/conversations/folder" => Answer::error(400, "Folder name already exists"),
+        "/v1/conversations/folder" => Answer::error(400, "There is one"),
         _ => Answer::error(404, "Not found"),
     })
     .await;
@@ -559,6 +559,21 @@ async fn three_histories_are_kept() {
     // They go with the account.
     w.env.services.codemie.sign_out().unwrap();
     assert_eq!(w.env.services.codemie.held().chats.histories.size(), 0);
+}
+
+/// Nobody has to look for one before it goes.
+#[tokio::test]
+async fn a_history_is_kept_for_five_minutes() {
+    let w = World::new().await;
+    let kept = || w.env.services.codemie.held().chats.histories.size();
+    w.get("c-1").await;
+    assert!(kept() > 0);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(4 * 60)).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert!(kept() > 0);
+    tokio::time::sleep(Duration::from_secs(2 * 60)).await;
+    assert_eq!(kept(), 0);
 }
 
 /// An answer with this many steps, each with 4.5 KB of input and of output.

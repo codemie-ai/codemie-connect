@@ -647,7 +647,7 @@ async fn an_old_history_says_nothing_about_a_new_pause() {
     w.get("c-1").await;
     let old = {
         let held = w.env.services.codemie.held();
-        held.chats.histories.of("c-1").unwrap().chat.clone()
+        held.chats.histories.of("c-1").unwrap().chat
     };
     w.next(pausing(&[("t-1", "Send Mail", "{}")]));
     let s = w.send(text("c-1")).await;
@@ -787,4 +787,39 @@ async fn an_answer_nobody_can_read_is_done_only_when_that_was_said() {
         );
         assert_eq!(end["turn"]["answers"][0]["state"], state);
     }
+}
+
+/// Who reads a long answer holds up those who want this one, and not all other calls.
+#[tokio::test]
+async fn an_answer_that_is_read_holds_up_nobody_else() {
+    use std::sync::mpsc::channel;
+    let w = World::new().await;
+    let (_, _feed) = w.begins().await;
+    let c = &w.env.services.codemie;
+    let stream = c.held().chats.streams.going("codemie", "c-1").unwrap();
+    let ((reads, is_read), (end, may_end)) = (channel(), channel::<()>());
+    let own = stream.clone();
+    let reading = std::thread::spawn(move || {
+        own.look(|_| {
+            reads.send(()).unwrap();
+            let _ = may_end.recv();
+        })
+    });
+    is_read.recv().unwrap();
+    let own = stream.clone();
+    let waiting = std::thread::spawn(move || own.wait());
+    std::thread::sleep(Duration::from_millis(50));
+    let (done, is_done) = channel();
+    let services = w.env.services.clone();
+    let ending = std::thread::spawn(move || {
+        services.codemie.held().chats.streams.end_plugin("codemie");
+        let _ = done.send(());
+    });
+    let is_free = is_done.recv_timeout(Duration::from_secs(2)).is_ok();
+    drop(end);
+    for one in [reading, ending] {
+        one.join().unwrap();
+    }
+    waiting.join().unwrap();
+    assert!(is_free);
 }

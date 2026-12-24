@@ -558,8 +558,8 @@ async fn a_chat_is_shown_while_its_policies_arent_known() {
     );
 }
 
-#[test]
-fn an_older_reading_never_replaces_a_newer_one() {
+#[tokio::test]
+async fn an_older_reading_never_replaces_a_newer_one() {
     let read = |name: &str| {
         let v = json!({"conversation_name": name, "history": []});
         Arc::new(Chat::of("c-1", &v).unwrap())

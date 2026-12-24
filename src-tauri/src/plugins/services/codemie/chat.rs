@@ -300,11 +300,13 @@ async fn new_folder(c: &Codemie, ask: Folder) -> Result<Value, Fail> {
 /// a rating.
 #[derive(Default)]
 pub(super) struct Histories {
-    all: VecDeque<History>,
+    /// Apart, for the timer that drops them. Nothing else is locked while this is.
+    all: Arc<Mutex<VecDeque<History>>>,
     /// When a chat was changed last. What was read since before that can be old.
     changed: Option<Instant>,
 }
 
+#[derive(Clone)]
 struct History {
     chat: Arc<Chat>,
     /// When its reading began.
@@ -315,35 +317,57 @@ struct History {
 
 impl Histories {
     fn keep(&mut self, chat: &Arc<Chat>, at: Instant) {
+        let mut all = lock(&self.all);
         let newer = |h: &History| h.chat.id == chat.id && h.at > at;
-        if self.changed.is_some_and(|then| at < then) || self.all.iter().any(newer) {
+        if self.changed.is_some_and(|then| at < then) || all.iter().any(newer) {
             return;
         }
-        self.all.retain(|h| h.chat.id != chat.id);
-        self.all.push_back(History {
+        all.retain(|h| h.chat.id != chat.id);
+        all.push_back(History {
             chat: chat.clone(),
             at,
             beside: None,
         });
-        while self.all.len() > HISTORIES || self.size() > TOGETHER {
-            self.all.pop_front();
+        while all.len() > HISTORIES || together(&all) > TOGETHER {
+            all.pop_front();
+        }
+        // It goes then, also when nobody looks for one any more.
+        let all = Arc::downgrade(&self.all);
+        tokio::spawn(async move {
+            tokio::time::sleep(FRESH).await;
+            if let Some(all) = all.upgrade() {
+                lock(&all).retain(|h| h.at.elapsed() < FRESH);
+            }
+        });
+    }
+
+    /// What is shown with this chat, as it was read then.
+    fn beside(&self, chat: &Arc<Chat>, beside: &Arc<(Value, Value)>) {
+        let mut all = lock(&self.all);
+        if let Some(h) = all.iter_mut().find(|h| Arc::ptr_eq(&h.chat, chat)) {
+            h.beside = Some(beside.clone());
         }
     }
 
-    fn of(&self, chat: &str) -> Option<&History> {
+    fn of(&self, chat: &str) -> Option<History> {
         let fresh = |h: &&History| h.chat.id == chat && h.at.elapsed() < FRESH;
-        self.all.iter().find(fresh)
+        lock(&self.all).iter().find(fresh).cloned()
     }
 
     /// The chat isn't any more as it was read.
     fn forget(&mut self, chat: &str) {
         self.changed = Some(Instant::now());
-        self.all.retain(|h| h.chat.id != chat);
+        lock(&self.all).retain(|h| h.chat.id != chat);
     }
 
+    #[cfg(test)]
     pub(super) fn size(&self) -> usize {
-        self.all.iter().map(|h| h.chat.size()).sum()
+        together(&lock(&self.all))
     }
+}
+
+fn together(all: &VecDeque<History>) -> usize {
+    all.iter().map(|h| h.chat.size()).sum()
 }
 
 /// What handles `size` bytes at once has a thread that may take its time, when that is much.
@@ -414,7 +438,7 @@ pub(super) async fn find<T>(
 ) -> Result<T, Fail> {
     let kept = {
         let held = c.held();
-        let kept = held.chats.histories.of(id).map(|h| h.chat.clone());
+        let kept = held.chats.histories.of(id).map(|h| h.chat);
         kept.filter(|_| held.generation == under)
     };
     if let Some(found) = kept.and_then(|chat| find(&chat)) {
@@ -437,7 +461,7 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
     let kept = ask.before.and_then(|_| {
         let held = c.held();
         let h = held.chats.histories.of(id)?;
-        let kept = (h.chat.clone(), h.beside.clone()?, h.at);
+        let kept = (h.chat, h.beside?, h.at);
         (held.generation == under).then_some(kept)
     });
     let (chat, beside, began) = match kept {
@@ -453,23 +477,18 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
             let ((chat, members), totals) = tokio::try_join!(with_members, totals)?;
             let beside = Arc::new((members, totals));
             c.still_under(under)?;
-            let histories = &mut c.held().chats.histories;
-            if let Some(h) = histories
-                .all
-                .iter_mut()
-                .find(|h| Arc::ptr_eq(&h.chat, &chat))
-            {
-                h.beside = Some(beside.clone());
-            }
+            c.held().chats.histories.beside(&chat, &beside);
             (chat, beside, began)
         }
     };
     let stream = streams::shown(c, who, &chat, under, began).await;
     // What Connect knows of its answers, and the server doesn't: by their places.
     let (known, is_over) = {
-        let mut held = c.held();
-        let failed = held.chats.streams.failed(&who.p.id, &chat).into_iter();
+        // Why they failed is read before the lock that all calls share is taken again.
+        let failed = c.held().chats.streams.failed(&who.p.id, &chat.id);
+        let failed = failed.iter().filter_map(|stream| stream.failed_in(&chat));
         let mut known: Known = failed.map(|(at, why)| (at, Some(why))).collect();
+        let mut held = c.held();
         let last = chat.last().and_then(|(_, last)| last.at);
         if held.chats.streams.is_given_up(&chat) {
             known.insert(last, Some(follow::too_long()));
