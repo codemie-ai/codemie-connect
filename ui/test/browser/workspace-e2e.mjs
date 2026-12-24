@@ -1423,6 +1423,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       client: m.client, widgets: m.widgets.map(w => ({ id: w.id, label: w.label, about: w.about || '', kind: w.kind, sizes: w.sizes || [] })),
       signin: [{ host: 'github.com', signedIn: !!pl.signedIn.hello, from: pl.signedIn.hello ? 'gh' : null }],
       addresses: m.settings.map(x => ({ key: x.key, label: x.label, help: x.help || null, value: pl.addresses[x.key] || '' })),
+      settings: clone(window.__helloSettings || []),
       ...(pl.loadErrors[m.id] && p.enabled ? { loadError: pl.loadErrors[m.id] } : {}),
     };
   };
@@ -1629,6 +1630,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     },
     update: () => fail('up_to_date', '“hello” is up to date (1.0.0).'),
     remove: d => { pl.installed = pl.installed.filter(x => x.id !== d.id); return { removed: d.id, deletedData: !!d.deleteData }; },
+    set_setting: d => { window.__helloSettings.find(x => x.key === d.key).value = d.value; return helloView(); },
     signin: d => { pl.signedIn[d.id] = true; return clone(pluginInit.signin.signin); },
     signout: d => { delete pl.signedIn[d.id]; return clone(pluginInit.signin.signout); },
     set_addresses: d => { pl.addresses[d.key] = d.value.trim(); return helloView(); },

@@ -259,6 +259,27 @@ test('its page in Settings → Plugins says which section sets a setting, and dr
   }
 });
 
+test('the settings a plugin’s card names stand under it on the plugin’s own page', () => {
+  const ui = readyUi({ installed: [knowledge()] });
+  const status = { card: true, cardSettings: [{ key: 'loud', draw: true }, { key: 'skills', draw: false }], sections: [], palette: [], error: '' };
+  const html = installedDetail(ui, 'obsidian', status);
+  assert.ok(escaped(html), html);
+  assert.doesNotMatch(html, /data-key="skills"/, 'the card takes it in its own flow');
+  assert.doesNotMatch(html, /Set in /, 'and nothing points elsewhere');
+  const at = ['class="ws-plugin-head"', 'data-plugin-slot="obsidian"', 'data-key="loud"', 'Unverified package', 'data-action="plugin-remove"'].map(x => html.indexOf(x));
+  assert.ok(at.every((n, i) => n > (at[i - 1] ?? -1)), `head, its card, its settings, Access, Remove: ${at}`);
+  // The rest keeps its field, and one that a section shows as well stands here.
+  const some = installedDetail(ui, 'obsidian', { ...status, cardSettings: [{ key: 'loud', draw: true }], sections: claiming([...both, { key: 'loud', draw: true }]) });
+  assert.match(some, /data-key="loud"/);
+  assert.match(some, /Set in Knowledge/);
+  // With all of them in the card there is no box for the others.
+  const own = installedDetail(readyUi({ installed: [knowledge({ addresses: [] })] }), 'obsidian', { ...status, cardSettings: ['skills', 'loud'].map(key => ({ key, draw: false })) });
+  assert.doesNotMatch(own, /Its settings/);
+  // Off, its card isn't there, and every setting is drawn here.
+  const off = installedDetail(readyUi({ installed: [knowledge({ enabled: false })] }), 'obsidian', status);
+  assert.match(off, /data-key="skills"/);
+});
+
 test('Connect’s fields save a setting and tell its frame which one', async () => {
   const sent = [];
   const told = [];

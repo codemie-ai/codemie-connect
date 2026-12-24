@@ -25,9 +25,10 @@
 //                 {type: 'sheet', open}   its sheet opened or closed (the window lays the frame over
 //                                       itself while a page that isn't on screen shows one)
 //   contribution  {activities: [{id, label, badge}], sections: [{id, label, badge, settings?, at?}],
-//                  card, panels: [{id, label}], palette: [{label, keywords}], widgets: [id]}
+//                  card, cardSettings?, panels: [{id, label}], palette: [{label, keywords}], widgets: [id]}
 //                 (a section's `settings`: [{key, draw}], the manifest settings it shows as
-//                 Connect's fields, `at` 'top' or 'bottom' of it: Echo 0.10.7)
+//                 Connect's fields, `at` 'top' or 'bottom' of it: Echo 0.10.7; `cardSettings`:
+//                 the same of its card, under it on the plugin's page in Settings)
 //   reply         {ok, value} | {ok: false, error: {code, message}}   to the window's call
 // Window → frame
 //   event         {type: 'connect', plugin, host, theme, where, storage}   (posted with the port;
@@ -150,11 +151,11 @@ export function checkFromFrame(m) {
         default: return null;
       }
     case 'contribution': {
-      const ok = exactly(m, ['v', 'id', 'kind', 'activities', 'sections', 'card', 'panels', 'palette', 'widgets', 'threadProfiles'])
+      const ok = exactly(m, ['v', 'id', 'kind', 'activities', 'sections', 'card', 'cardSettings', 'panels', 'palette', 'widgets', 'threadProfiles'])
         && list(m.activities, x => labelled(x) && exactly(x, ['id', 'label', 'badge']) && text(x.id, 64) && ITEM_ID.test(x.id) && (x.badge === undefined || text(x.badge, 8)))
         && list(m.sections, x => labelled(x) && exactly(x, ['id', 'label', 'badge', 'settings', 'at']) && text(x.id, 64) && ITEM_ID.test(x.id) && text(x.badge, 8)
           && (x.settings === undefined || list(x.settings, claim)) && (x.at === undefined || ['top', 'bottom'].includes(x.at)))
-        && typeof m.card === 'boolean'
+        && typeof m.card === 'boolean' && (m.cardSettings === undefined || list(m.cardSettings, claim))
         && list(m.panels, x => labelled(x) && exactly(x, ['id', 'label']) && text(x.id, 64) && ITEM_ID.test(x.id))
         && list(m.palette, x => labelled(x) && exactly(x, ['label', 'keywords']) && text(x.keywords, 200))
         && list(m.widgets, x => text(x, 64) && ITEM_ID.test(x))

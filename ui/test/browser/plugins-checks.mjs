@@ -531,6 +531,7 @@ export async function pluginChecks({ open, check, assert, shot, quiet, armed }) 
     await check(`${theme}: plugin frames have no page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
 
     await codemieChecks({ open, check, assert, shot, armed, theme });
+    await cardChecks({ open, check, assert, shot, armed, theme, framed, noOverflow });
 
     // The plugin manager says a reload finished (native `plugins:reloaded`): the window reads the
     // installed list again, so a host half that didn't load shows without reopening Settings, and
@@ -712,6 +713,90 @@ export async function pluginChecks({ open, check, assert, shot, quiet, armed }) 
     });
     await context.close().catch(() => {});
   }
+}
+
+/** Hello with a card that holds its settings: two it takes itself, a picker for each, the second at
+ *  the card's end, and a switch it leaves to Connect. */
+const CARD_CLIENT = `export function apply(ctx) {
+  const { esc, setCard, setRow } = ctx.ui;
+  const set = { helper: '', steps: 'summary' };
+  let more = false;
+  window.heard = [];
+  const pick = (key, label, options) => '<select data-key="' + key + '" aria-label="' + label + '">'
+    + options.map(([v, text]) => '<option value="' + v + '"' + (set[key] === v ? ' selected' : '') + '>' + esc(text) + '</option>').join('') + '</select>';
+  ctx.settings.add({
+    settings: [{ key: 'helper', draw: false }, { key: 'steps', draw: false }, 'notify'],
+    changed: key => window.heard.push(key),
+    render: () => setCard('', [setRow('Mira Holt', 'Signed in to codemie.example.com', '<button class="btn" data-more>Sign out</button>')])
+      + setCard('', [
+        ...(more ? [setRow('One row more', 'It came later.')] : []),
+        setRow('Start a new chat with', 'Your favorite assistants are listed here.', pick('helper', 'Start a new chat with', [['', 'The one you used last'], ['a-1', 'Release notes']])),
+        setRow('What an assistant did before it answered', 'The tools it used, in the chat above its answer.', pick('steps', 'What an assistant did', [['hidden', 'Hidden: only the answer'], ['summary', 'Summary: one line that opens'], ['full', 'Full: every step']])),
+      ]),
+  });
+  ctx.listen('change', ev => { set[ev.target.dataset.key] = ev.target.value; ctx.render(); });
+  ctx.listen('click', ev => { if (ev.target.closest('[data-more]')) { more = !more; ctx.render(); } });
+}`;
+
+/** A plugin's settings on its own page in Settings → Plugins: its card, then Connect's fields for
+ *  those the card leaves to it. */
+async function cardChecks({ open, check, assert, shot, armed, theme, framed, noOverflow }) {
+  await check(`${theme}: plugins: a card’s settings stand on the plugin’s own page, a picker at its end is whole`, async () => {
+    const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/settings/plugins' });
+    await page.route('**/plugin-frames/hello/client.js*', r => r.fulfill({ contentType: 'text/javascript', headers: { 'access-control-allow-origin': 'null' }, body: CARD_CLIENT }));
+    await page.evaluate(() => {
+      window.__helloSettings = [
+        { key: 'helper', label: 'Start a new chat with', kind: 'string', help: null, value: '' },
+        { key: 'steps', label: 'What an assistant did before it answered', kind: 'string', help: null, value: 'summary' },
+        { key: 'notify', label: 'Tell me when an answer is ready or waits for my OK', kind: 'bool', help: 'Only while that chat isn’t on screen.', value: true },
+      ];
+    });
+    await installHello(page, armed, false);
+    await page.evaluate(() => { location.hash = '#/settings/plugins/hello'; });
+    const frame = page.frameLocator(FRAME);
+    const last = frame.locator('select[data-key=steps]');
+    for (const [width, height] of [[1440, 900], [1000, 700]]) {
+      await page.setViewportSize({ width, height });
+      await last.waitFor();
+      await page.waitForTimeout(250);
+      await page.evaluate(() => { document.querySelector('.ws-settings-panels').scrollTop = 0; });
+      await page.waitForTimeout(100);
+      await shot(page, `plugins-${theme}-${width}-card-settings`);
+      await noOverflow(page, `a card with settings, ${width}`);
+      await framed(page);
+      const tops = await page.evaluate(() => ['.ws-plugin-head', '[data-plugin-slot="hello"]', '[data-key="notify"]', '[data-form="plugin-addresses"]', '[data-action="plugin-remove"]'].map(sel => document.querySelector(sel)?.getBoundingClientRect().top));
+      assert(tops.every((y, i) => y > (tops[i - 1] ?? -Infinity)), `head, card, settings, Access, Remove: ${tops}`);
+      assert(await page.locator('[data-form="plugin-setting"]').count() === 0, 'a setting of the card is a text field below it');
+      assert(await page.locator('.ws-settings-subnav').count() === 0, 'a page of its own in the menu');
+      // The picker at the card's end: whole in the frame, with the room its focus ring takes, and
+      // the pointer reaches it.
+      await page.evaluate(() => document.querySelector('[data-key="notify"]').scrollIntoView({ block: 'end' }));
+      await page.waitForTimeout(100);
+      const seen = await last.evaluate(el => { const r = el.getBoundingClientRect(); return { below: window.innerHeight - r.bottom, right: window.innerWidth - r.right, hit: document.elementFromPoint(r.left + r.width / 2, r.bottom - 2) === el }; });
+      assert(seen.below >= 4 && seen.right >= 4 && seen.hit, `the picker at the end: ${JSON.stringify(seen)}`);
+      const box = await last.boundingBox();
+      assert(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.matches('iframe'), [box.x + box.width / 2, box.y + box.height - 2]), 'the picker isn’t under the pointer');
+      await last.selectOption('full');
+      assert(await last.inputValue() === 'full', 'the choice is the card’s');
+      await last.selectOption('summary');
+      // A row more, and one less: the card takes the height, and what follows makes room.
+      const at = () => page.evaluate(() => document.querySelector('[data-plugin-slot="hello"]').getBoundingClientRect().height);
+      const was = await at();
+      for (const grows of [true, false]) {
+        await frame.locator('[data-more]').click();
+        await page.waitForFunction(([was, grows]) => (document.querySelector('[data-plugin-slot="hello"]').getBoundingClientRect().height > was + 20) === grows, [was, grows]);
+        await page.waitForTimeout(100);
+        await framed(page);
+      }
+      assert(await at() === was, 'the card is as high as before');
+    }
+    await page.locator('[data-action="plugin-setting-toggle"][data-key="notify"]').uncheck({ force: true });
+    await page.waitForFunction(() => window.__helloSettings.find(x => x.key === 'notify').value === false);
+    await page.waitForTimeout(200);
+    assert((await frame.locator('body').evaluate(() => window.heard)).join() === 'notify', 'the card hears what Connect saved');
+    assert(errors.length === 0, errors.join(' | '));
+    await context.close().catch(() => {});
+  });
 }
 
 const lines = (n, word = 'The harbor release is out and here is line') => Array.from({ length: n }, (_, i) => `${word} ${i + 1}`).join('\n');
@@ -1229,7 +1314,8 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
 }
 
 /** Adds the folder marketplace and installs hello, agreeing to every line of its sheet. */
-async function installHello(page, armed) {
+/** `paged`: its client adds a page, whose name in the sidebar is waited for. */
+async function installHello(page, armed, paged = true) {
   await page.waitForSelector('[data-action="market-add"]');
   await page.click('[data-action="market-add"]');
   await page.waitForSelector(`${dialog} #market-source`);
@@ -1246,5 +1332,5 @@ async function installHello(page, armed) {
   await armed(page);
   await page.click(submit);
   await page.waitForSelector(dialog, { state: 'detached' });
-  await page.waitForSelector('.ws-plugin-nav [data-action="plugin-page"][data-plugin-id="hello"]', { timeout: 8000 });
+  if (paged) await page.waitForSelector('.ws-plugin-nav [data-action="plugin-page"][data-plugin-id="hello"]', { timeout: 8000 });
 }

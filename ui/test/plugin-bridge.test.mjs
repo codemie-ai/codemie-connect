@@ -312,6 +312,34 @@ test('a_settings_section_names_the_settings_it_shows_and_hears_when_one_is_saved
   assert.deepEqual(heard, ['web_sites']);
 });
 
+test('a_settings_card_names_the_settings_that_stand_on_its_page_and_hears_when_one_is_saved', async () => {
+  const heard = [];
+  const card = extra => ({ render: () => '<p>Your account</p>', ...extra });
+  const t = await connected(ctx => ctx.settings.add(card({
+    settings: [{ key: 'assistant', draw: false }, 'notify', 'notify', 'Bad key!'], changed: key => heard.push(key),
+  })));
+  const last = t.got.filter(m => m.kind === 'contribution').at(-1);
+  assert.equal(last.card, true);
+  assert.deepEqual(last.cardSettings, [{ key: 'assistant', draw: false }, { key: 'notify', draw: true }]);
+  assert.ok(checkFromFrame(last), 'the window takes it');
+  for (const bad of [[{ key: 'notify' }], [{ key: 'No!', draw: true }], 'notify', [{ key: 'notify', draw: true, label: 'x' }]]) {
+    assert.equal(checkFromFrame({ ...last, cardSettings: bad }), null, JSON.stringify(bad));
+  }
+  t.send({ kind: 'event', type: 'setting', key: 'notify' });
+  t.send({ kind: 'event', type: 'setting', key: 'nobody-shows-it' });
+  await settle(30);
+  assert.deepEqual(heard, ['notify']);
+
+  // The window has them with what else the frame gives; a card that names none says nothing of settings.
+  const w = await helloLoaded();
+  assert.deepEqual(w.host.status('hello').cardSettings, []);
+  w.shim.ctx.settings.add(card({ settings: ['mode'] }));
+  await settle(30);
+  assert.deepEqual(w.host.status('hello').cardSettings, [{ key: 'mode', draw: true }]);
+  const plain = await connected(ctx => ctx.settings.add(card()));
+  assert.equal('cardSettings' in plain.got.filter(m => m.kind === 'contribution').at(-1), false);
+});
+
 test('the_window_tells_a_frame_which_of_its_settings_it_saved', async () => {
   const w = await helloLoaded();
   const heard = [];

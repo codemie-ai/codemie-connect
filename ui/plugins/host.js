@@ -28,7 +28,7 @@ const SANDBOX = 'allow-scripts';
 const DRAW_TIMEOUT_MS = 5000;
 /** A frame not on screen may still navigate this long after the window ran its palette entry. */
 const PALETTE_GRACE_MS = 3000;
-const EMPTY = Object.freeze({ activities: [], sections: [], card: false, panels: [], palette: [], widgets: [], threadProfiles: [] });
+const EMPTY = Object.freeze({ activities: [], sections: [], card: false, cardSettings: [], panels: [], palette: [], widgets: [], threadProfiles: [] });
 const PLUGIN_ID = /^[a-z][a-z0-9-]{1,40}$/;
 const ITEM_ID = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
 /** The most page errors kept for one frame. */
@@ -320,6 +320,7 @@ export function createPluginHost({
           activities: m.activities,
           sections: m.sections,
           card: m.card,
+          cardSettings: m.cardSettings || [],
           panels: m.panels,
           palette: m.palette,
           widgets: m.widgets,
@@ -623,7 +624,7 @@ export function createPluginHost({
     /** Their scope profile slots (`thread.profile`): [{plugin, pluginName, id, label}]. */
     threadProfiles: () => list('threadProfiles'),
     /** What one plugin's frame has: {loaded, ready, stopped (by Connect), error (the last), errors
-     *  (each page error it reported), height, card, sections, palette, widgets, activities}. */
+     *  (each page error it reported), height, card, cardSettings, sections, palette, widgets, activities}. */
     status(id) {
       const rec = frames.get(id);
       if (!rec) return null;

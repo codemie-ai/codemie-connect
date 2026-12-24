@@ -616,11 +616,12 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     }
   }
 
-  /** The manifest settings a section shows as Connect's fields (`settings`, Echo 0.10.7): each
-   *  key once, in its order, `draw: false` for one it takes in its own flow; and whether they go
-   *  above what it draws or below (`settingsAt: 'bottom'`). Nothing when it names none. */
+  /** The manifest settings a section or the card shows as Connect's fields (`settings`, Echo
+   *  0.10.7): each key once, in its order, `draw: false` for one it takes in its own flow; and
+   *  whether they go above what a section draws or below (`settingsAt: 'bottom'`; a card's stand
+   *  below it). Nothing when it names none. */
   function claims(section) {
-    if (!Array.isArray(section.settings)) return {};
+    if (!Array.isArray(section?.settings)) return {};
     const settings = [];
     for (const entry of section.settings) {
       const key = typeof entry === 'string' ? entry : entry?.key;
@@ -631,15 +632,16 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     return settings.length ? { settings, at: section.settingsAt === 'bottom' ? 'bottom' : 'top' } : {};
   }
 
-  /** The user saved setting `key` in Connect's fields: the section that shows it hears
+  /** The user saved setting `key` in Connect's fields: the card or section that shows it hears
    *  `changed(key)`, and what is on screen is drawn again. */
   function settingSaved(key) {
-    const section = [...s.sections.values()].find(x => claims(x).settings?.some(c => c.key === key));
-    if (typeof section?.changed === 'function') {
+    const by = [s.card, ...s.sections.values()].find(x => claims(x).settings?.some(c => c.key === key));
+    if (typeof by?.changed === 'function') {
+      const failed = e => pageError(`${by === s.card ? 'Card' : by.id}: ${errorOf(e).message}`);
       try {
-        Promise.resolve(section.changed(key)).catch(e => pageError(`${section.id}: ${errorOf(e).message}`));
+        Promise.resolve(by.changed(key)).catch(failed);
       } catch (e) {
-        pageError(`${section.id}: ${errorOf(e).message}`);
+        failed(e);
       }
     }
     renderSoon();
@@ -658,10 +660,12 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
   function contribute() {
     if (s.unloaded) return;
     const threadProfiles = threadProfileItems().map(x => ({ id: x.id, label: label(x.label, x.id) }));
+    const cardSettings = claims(s.card).settings;
     const c = {
       activities: [...s.activities.values()].slice(0, MAX_LIST).map(a => ({ id: a.id, label: label(a.label, a.id), badge: badgeOf(a) })),
       sections: [...s.sections.values()].slice(0, MAX_LIST).map(x => ({ id: x.id, label: label(x.label, x.id), badge: badgeOf(x), ...claims(x) })),
       card: !!s.card,
+      ...(cardSettings ? { cardSettings } : {}),
       panels: [...s.panels.values()].slice(0, MAX_LIST).map(p => ({ id: p.id, label: label(p.label, p.id) })),
       palette: s.palette.map(p => ({ label: label(p.label, 'Run'), keywords: String(p.keywords ?? '').slice(0, 200) })),
       widgets: [...s.draws.keys()].slice(0, MAX_LIST),

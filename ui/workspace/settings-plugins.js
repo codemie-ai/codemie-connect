@@ -280,10 +280,13 @@ export function settingFields(p, claims) {
   }).join('');
 }
 
-/** Which of its sections shows each setting, while it is on and its page has loaded (the
- *  section registered): the first that names it. */
+/** Its own card, which stands on this page, while the plugin is on and its page has loaded. */
+const cardOf = (p, status) => (p.enabled && status?.card ? { settings: status.cardSettings || [] } : null);
+
+/** What shows each setting, while it is on and its page has loaded: its card (null) or else the
+ *  first of its sections that names it. */
 function claimedBy(p, status) {
-  const by = new Map();
+  const by = new Map((cardOf(p, status)?.settings || []).map(c => [c.key, null]));
   if (!p.enabled) return by;
   for (const s of status?.sections || []) {
     for (const c of s.settings || []) if (!by.has(c.key)) by.set(c.key, s);
@@ -291,13 +294,15 @@ function claimedBy(p, status) {
   return by;
 }
 
-/** Its text and on/off settings on its page in Settings → Plugins, and a row for each section
- *  that shows some of its settings instead: their labels, where they are set, and Open. */
+/** Its text and on/off settings on its page in Settings → Plugins, those its card names first, and
+ *  a row for each section that shows some of its settings instead: their labels, where they are
+ *  set, and Open. */
 function settingsCard(p, status) {
   const by = claimedBy(p, status);
-  const fields = settingFields(p, (p.settings || []).filter(s => !by.has(s.key)).map(s => ({ key: s.key, draw: true })));
+  const rest = (p.settings || []).filter(s => !by.has(s.key)).map(s => ({ key: s.key, draw: true }));
+  const fields = settingFields(p, [...(cardOf(p, status)?.settings || []), ...rest]);
   const known = [...(p.addresses || []), ...(p.settings || [])];
-  const rows = [...new Set(by.values())].map(section => {
+  const rows = [...new Set(by.values())].filter(Boolean).map(section => {
     const labels = known.filter(x => by.get(x.key) === section).map(x => hostWords(x.label));
     return labels.length ? settingRow({
       iconName: 'settings', title: labels.join(' · '), text: `Set in ${section.label}`,
@@ -344,7 +349,7 @@ export function installedDetail(ui, id, status) {
   const addresses = (p.addresses || []).filter(a => !by.has(a.key)).map(a => addressForm(p, a)).join('');
   const sections = (status?.sections || []).map(s => button(s.label, { action: 'plugin-section', iconName: 'settings', attrs: { 'data-plugin-id': p.id, 'data-section': s.id } })).join('');
   const actions = (status?.palette || []).map((a, i) => button(a.label, { action: 'plugin-palette', variant: 'ghost', iconName: 'play', attrs: { 'data-plugin-id': p.id, 'data-index': String(i) } })).join('');
-  const own = p.enabled && status?.card ? `<div class="ws-plugin-card-slot" data-plugin-slot="${e(p.id)}"></div>` : '';
+  const own = cardOf(p, status) ? `<div class="ws-plugin-card-slot" data-plugin-slot="${e(p.id)}"></div>` : '';
   const replyText = (p.agreed || []).includes(REPLY_TEXT_KEY) ? settingRow({
     iconName: 'shield', title: 'Reads the message you’re replying to',
     text: 'Without it, drafts get who you’re replying to and the subject only.',
