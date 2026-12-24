@@ -46,6 +46,18 @@ function plain() {
   return { dialog, main: dialog.querySelector('[type=submit]'), get yes() { return yes; } };
 }
 
+test('each_dialog_has_the_name_its_heading_says', () => {
+  const names = [guarded({ title: 'Delete it?' }), guarded({ title: 'Let “<b>x</b>” run?' })].map(({ dialog }) => {
+    const id = dialog.getAttribute('aria-labelledby');
+    // A window reads a name from the first element with that id, in whichever dialog.
+    const named = document.querySelectorAll(`#${id}`);
+    assert.equal(named.length, 1);
+    assert.equal(named[0].closest('dialog') === dialog, true);
+    return [named[0].localName, named[0].textContent];
+  });
+  assert.deepEqual(names, [['h2', 'Delete it?'], ['h2', 'Let “<b>x</b>” run?']]);
+});
+
 test('somebody_who_waits_and_presses_once_is_never_held_up', async () => {
   for (const say of [press, (el) => key(el, 'Enter'), (el) => key(el, ' ')]) {
     const d = guarded();

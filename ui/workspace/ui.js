@@ -151,6 +151,9 @@ export function onModalClose(fn) {
   closeHook = fn;
 }
 
+/** How many dialogs there were: two that are open at once have different ids. */
+let titles = 0;
+
 /** A guarded dialog ignores a submit this soon after it was drawn, changed step or was pressed too soon. */
 export const COMMIT_GUARD_MS = 400;
 
@@ -171,9 +174,11 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
   const restore = document.activeElement;
   const dialog = document.createElement('dialog');
   dialog.className = `ws-modal ws-modal-${size}`;
+  const titleId = `ws-modal-title-${++titles}`;
+  dialog.setAttribute('aria-labelledby', titleId);
   if (workspaceId) dialog.dataset.workspaceId = workspaceId;
   dialog.innerHTML = `<form class="ws-modal-form" novalidate>
-    <header class="ws-modal-header"><div><h2>${e(title)}</h2>${subtitle ? `<p>${e(subtitle)}</p>` : ''}</div><button type="button" class="ws-btn ws-btn-ghost ws-btn-icon" data-modal-close aria-label="Close dialog">${icon('close')}</button></header>
+    <header class="ws-modal-header"><div><h2 id="${titleId}">${e(title)}</h2>${subtitle ? `<p>${e(subtitle)}</p>` : ''}</div><button type="button" class="ws-btn ws-btn-ghost ws-btn-icon" data-modal-close aria-label="Close dialog">${icon('close')}</button></header>
     <div class="ws-modal-body">${body}</div>
     <div class="ws-modal-error" role="alert"></div>
     ${submit || cancel ? `<footer class="ws-modal-footer">${footerExtra}<span class="ws-spacer"></span>${cancel ? `<button type="button" class="ws-btn ws-btn-secondary" data-modal-close>${e(cancel)}</button>` : ''}${submit ? `<button type="submit" class="ws-btn ws-btn-${variant}">${e(submit)}</button>` : ''}</footer>` : ''}
