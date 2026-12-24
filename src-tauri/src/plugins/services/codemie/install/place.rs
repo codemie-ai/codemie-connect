@@ -583,12 +583,11 @@ pub(super) fn words_of(path: &Path) -> String {
     parts.collect::<Vec<_>>().join("/")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     /// Whoever made `~/.copilot` a link to `~/.claude` has one place, not two.
-    #[cfg(unix)]
     #[test]
     fn two_places_that_are_one_get_one_copy() {
         let dir = tempfile::tempdir().unwrap();

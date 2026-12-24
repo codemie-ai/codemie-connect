@@ -384,7 +384,9 @@ async fn a_hundred_skills_are_listed_at_once() {
     assert_eq!(list.len(), 100);
     assert!(list.iter().all(|i| i["state"] == "ok"));
     assert_eq!(w.server.seen().len(), asked);
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    // Windows takes longer to open a file.
+    let most = if cfg!(windows) { 10 } else { 2 };
+    assert!(took < Duration::from_secs(most), "{took:?}");
 
     // The server is asked for four of them at a time.
     let gate = Arc::new(Notify::new());

@@ -214,11 +214,11 @@ impl World {
     }
 
     fn claude(&self, name: &str) -> PathBuf {
-        self.home.join(".claude/skills").join(name)
+        self.home.join(".claude").join("skills").join(name)
     }
 
     fn copilot(&self, name: &str) -> PathBuf {
-        self.home.join(".copilot/skills").join(name)
+        self.home.join(".copilot").join("skills").join(name)
     }
 }
 

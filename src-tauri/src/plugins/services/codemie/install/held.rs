@@ -256,10 +256,11 @@ impl Held {
             let seen = file.metadata()?;
             let mut copy = sys::create(&dir.0, name)?;
             io::copy(&mut file, &mut copy)?;
-            // A long file is told by its size and its date (`print`).
-            let _ = seen.modified().and_then(|date| copy.set_modified(date));
             before(dir, name);
             sys::mark(&dir.0, name, &copy)?;
+            // A long file is told by its size and its date (`print`). On Windows the mark is written
+            // into the file, so the date comes last.
+            let _ = seen.modified().and_then(|date| copy.set_modified(date));
             copy.set_permissions(seen.permissions())
         })
     }
@@ -491,6 +492,7 @@ mod sys {
 mod sys {
     use super::{disk, Id, Sort};
     use crate::plugins::tree::open_plain;
+    use crate::storage::rename_folder;
     use std::ffi::{OsStr, OsString};
     use std::fs::{self, File};
     use std::io::{self, ErrorKind};
@@ -596,7 +598,9 @@ mod sys {
 
     pub(super) fn rename(dir: &Dir, name: &OsStr, to: &Dir, new: &OsStr) -> io::Result<()> {
         match seen(to, new) {
-            Err(e) if e.kind() == ErrorKind::NotFound => fs::rename(dir.join(name)?, to.join(new)?),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                rename_folder(&dir.join(name)?, &to.join(new)?)
+            }
             Err(e) => Err(e),
             Ok(_) => Err(ErrorKind::AlreadyExists.into()),
         }

@@ -7,10 +7,11 @@ pub(super) fn link(to: &Path, at: &Path) {
     std::os::unix::fs::symlink(to, at).unwrap();
 }
 
-/// A junction, which needs no rights.
+/// A junction, which needs no rights. `cmd` takes what follows a `/` in a path for a switch.
 #[cfg(windows)]
 pub(super) fn link(to: &Path, at: &Path) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let [at, to] = [at, to].map(|path| path.components().collect::<PathBuf>());
     let mut run = std::process::Command::new("cmd");
     let run = run.args(["/C", "mklink", "/J"]).arg(at).arg(to);
     assert!(run.output().unwrap().status.success());

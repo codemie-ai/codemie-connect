@@ -198,6 +198,7 @@ impl Copy {
     fn of(file: &mut File, name: &Path, copies: &Path) -> io::Result<Copy> {
         let id = uuid::Uuid::new_v4().simple();
         let folder = copies.join(format!("CodeMie Connect {id}"));
+        #[cfg_attr(not(unix), allow(unused_mut))] // the mode is set on Unix only
         let mut new = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
