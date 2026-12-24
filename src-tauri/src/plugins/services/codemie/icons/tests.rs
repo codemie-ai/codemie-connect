@@ -241,7 +241,7 @@ async fn only_a_picture_of_a_fair_size_is_one() {
     let mut wide = PNG.to_vec();
     wide[16..20].copy_from_slice(&[0, 0, 0x10, 1]);
     let gif = b"GIF89a`\0`\0\0\0\0,\0\0\0\0`\0`\0\0rest";
-    let jpeg = b"\xff\xd8\xff\xc0\0\x0b\x08\0`\0`\x01\x01\x11\0rest";
+    let jpeg = b"\xff\xd8\xff\xc0\0\x0b\x08\0`\0`\x01\x01\x11\0\xff\xda\0\x02rest";
     let answers = [
         (Answer::raw(200, jpeg), Some(("image/jpeg", jpeg.to_vec()))),
         (Answer::raw(200, gif), Some(("image/gif", gif.to_vec()))),

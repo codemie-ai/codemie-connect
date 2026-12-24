@@ -520,9 +520,10 @@ fn taken(parts: &[Part], v: &Value) -> Option<Value> {
 async fn picture(c: &Codemie, file: &str) -> Result<Value, Fail> {
     let token = api::file_token(file)?;
     let bytes = whole(c, Call::new(Method::GET, &["v1", FILES, token])).await?;
-    let none = || Fail::new("bad", "This isn't a picture that Connect can show");
-    let kind = drawn(&bytes).ok_or_else(none)?;
-    match is_fair(kind, &bytes).ok_or_else(none)? {
+    let none = "This isn't a picture that Connect can show";
+    let kind = drawn(&bytes).ok_or_else(|| Fail::new("bad", none))?;
+    let unsure = "Connect can't show this picture. Save it instead";
+    match is_fair(kind, &bytes).ok_or_else(|| Fail::new("bad", unsure))? {
         true => shown(kind, bytes).await,
         false => Err(Fail::new(
             "limit",
@@ -531,7 +532,8 @@ async fn picture(c: &Codemie, file: &str) -> Result<Value, Fail> {
     }
 }
 
-/// Whether a picture of this type has no more points than Connect shows; `None`: it doesn't say.
+/// Whether a picture of this type has no more points than Connect shows; `None`: it doesn't say, or
+/// not clearly (`size`).
 fn is_fair(kind: &str, bytes: &[u8]) -> Option<bool> {
     let (wide, high) = size::of(kind, bytes)?;
     let all = u64::from(wide) * u64::from(high);

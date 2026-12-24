@@ -46,32 +46,46 @@ fn png(b: &[u8]) -> Option<(u32, u32)> {
     Some((down(b.get(16..20)?), down(b.get(20..24)?)))
 }
 
-/// The part that begins the picture says it. In front of that one are tables, notes and whole
-/// smaller pictures, each in a part that says how long it is.
+/// The part that begins the picture says it. Around that one are tables, notes and whole smaller
+/// pictures, each in a part that says how long it is, and behind it the passes, whose data ends where
+/// the next part begins. Of two beginnings browsers don't all take the same, so there may be only one.
+/// What stands behind the end of the picture, a video say, is no part of it.
 fn jpeg(b: &[u8]) -> Option<(u32, u32)> {
+    let (mut size, mut passes) = (None, 0);
     let mut at = 2;
     loop {
         if *b.get(at)? != 0xff {
             return None;
         }
+        // It may stand there more than once.
         while *b.get(at)? == 0xff {
             at += 1;
         }
-        let long = down(b.get(at + 1..at + 3)?);
-        match b[at] {
-            0xc4 | 0xcc | 0xdb | 0xdd | 0xe0..=0xef | 0xfe if long >= 2 => at += 1 + long as usize,
-            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
-                // Every pass begins with these two bytes, and a pass never has them inside. All that
-                // follows is looked through, notes too, so none can hide: rather a picture with
-                // much else behind it is refused. What stood in front, a small picture say, was
-                // passed over and doesn't count.
-                let two = b[at..].windows(2);
-                if two.filter(|two| two == b"\xff\xda").count() > PASSES {
-                    return None;
-                }
-                return Some((down(b.get(at + 6..at + 8)?), down(b.get(at + 4..at + 6)?)));
+        let kind = b[at];
+        if kind == 0xd9 && passes > 0 {
+            return size;
+        }
+        let long = down(b.get(at + 1..at + 3)?) as usize;
+        match kind {
+            _ if long < 2 => return None,
+            0xc4 | 0xcc | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => {}
+            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf if size.is_none() => {
+                size = Some((down(b.get(at + 6..at + 8)?), down(b.get(at + 4..at + 6)?)));
             }
+            0xda if size.is_some() && passes < PASSES => passes += 1,
+            // Among them the marks that have no length, and one that says the height later on.
             _ => return None,
+        }
+        at += 1 + long;
+        if kind == 0xda {
+            // In its data `ff` is followed by a zero, or it is a mark between two stretches.
+            let mut data = b.get(at..)?.windows(2);
+            let ends = |two: &[u8]| two[0] == 0xff && !matches!(two[1], 0 | 0xd0..=0xd7 | 0xff);
+            match data.position(ends) {
+                Some(on) => at += on,
+                // Browsers draw what there is of it.
+                None => return size,
+            }
         }
     }
 }
@@ -136,8 +150,8 @@ mod tests {
         for (picture, want) in [
             // PNG, with one of its parts.
             ("iVBORw0KGgoAAAANSUhEUgAAAGAAAAAwCAYAAADuFn/P", (96, 48)),
-            // JPEG, with three notes in front.
-            ("/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAIKADAAQAAAABAAAAGAAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAGAAgAwEiAAIRAQMRAf8A", (32, 24)),
+            // JPEG, with three notes in front, and a pass of our own.
+            ("/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAIKADAAQAAAABAAAAGAAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAGAAgAwEiAAIRAQMRAf/EAAQAAP/aAAwDAQACEQMRAD8AEv8ANP/QVv/Z", (32, 24)),
             // GIF, moving and still.
             ("R0lGODdhIAAYAJEAAAAAAChutP///wAAACH5BAQAAAAALAAAAAAgABgAAAIajI+py+0Po5y02g==", (32, 24)),
             ("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", (1, 1)),
@@ -184,53 +198,6 @@ mod tests {
         late.splice(8..8, *b"\0\0\0\0tEXt\0\0\0\0");
         assert!(!is_fair("image/png", &late));
 
-        // A small picture stands in a note, and the large one behind it.
-        let small = b"\xff\xd8\xff\xc0\0\x0b\x08\0\x01\0\x01";
-        let note = [b"\xff\xe1\0\x0d", &small[..]].concat();
-        let jpeg = |parts: &[&[u8]]| [b"\xff\xd8", &parts.concat()[..], b"rest"].concat();
-        let begins = |kind: u8, side: [u8; 2]| {
-            [
-                &[0xff, kind, 0, 11, 8][..],
-                &side,
-                &[0, 9],
-                &[1, 1, 0x11, 0],
-            ]
-            .concat()
-        };
-        let size = |bytes: &[u8]| super::jpeg(bytes);
-        assert_eq!(size(&jpeg(&[&note, &begins(0xc0, [0, 7])])), Some((9, 7)));
-        assert_eq!(
-            size(&jpeg(&[&note, b"\xff\xff", &begins(0xc2, [0xff, 0xff])])),
-            Some((9, 65535))
-        );
-        for none in [
-            &jpeg(&[&note]),
-            // A table isn't the beginning, and a part can't be shorter than its length.
-            &jpeg(&[b"\xff\xc4\0\x01", &begins(0xc0, [0, 7])]),
-            &jpeg(&[b"\0", &begins(0xc0, [0, 7])]),
-            &jpeg(&[b"\xff\0", &begins(0xc0, [0, 7])]),
-            &jpeg(&[b"\xff\xda\0\x02", &begins(0xc0, [0, 7])]),
-        ] {
-            assert_eq!(size(none), None, "{none:x?}");
-        }
-
-        // Its passes: a table before each, and data that has `ff` in it as programs write that.
-        let pass =
-            |begins: &[u8]| [b"\xff\xc4\0\x02", begins, b"\0\x02\x11\xff\0\xda\xff\xd0"].concat();
-        let begins = begins(0xc2, [0, 7]);
-        let drawn = |front: &[u8], passes: &[u8], times| {
-            size(&jpeg(&[front, &begins, &passes.repeat(times)]))
-        };
-        let plain = pass(b"\xff\xda");
-        assert_eq!(drawn(b"", &plain, 32), Some((9, 7)));
-        assert_eq!(drawn(b"", &plain, 33), None);
-        assert_eq!(drawn(b"", &pass(b"\xff\xff\xda"), 33), None);
-        // One that stands in a note counts behind the size, and not in front of it.
-        let inside = [b"\xff\xfe\0\x04\xff\xda", &plain[..]].concat();
-        assert_eq!(drawn(b"", &inside, 17), None);
-        let small = [b"\xff\xe1\x01\x02", &b"\xff\xda".repeat(128)[..]].concat();
-        assert_eq!(drawn(&small, &plain, 32), Some((9, 7)));
-
         // The file says 1 by 1, and its first picture is another one.
         let gif = |more: &[u8], first: [u16; 4]| {
             let first = first.map(u16::to_le_bytes).concat();
@@ -266,5 +233,161 @@ mod tests {
         ] {
             assert_eq!(super::webp(&webp(none)), None);
         }
+    }
+
+    /// Every way through a JPEG that could end at another size than the one it is drawn in.
+    #[test]
+    fn a_jpeg_has_one_size_wherever_it_is_said() {
+        let begins = |kind: u8, high: u16| {
+            let high = high.to_be_bytes();
+            [&[0xff, kind, 0, 11, 8][..], &high, &[0, 9, 1, 1, 0x11, 0]].concat()
+        };
+        let (small, large) = (begins(0xc0, 7), begins(0xc2, 10_000));
+        let (small, large) = (&small[..], &large[..]);
+        // Data has `ff` in it as programs write that, and marks between its stretches.
+        let pass = &b"\xff\xda\0\x08\x01\x01\0\0\x3f\0\x11\xff\0\xda\xff\xd0\x22\xff\xff\0"[..];
+        let end = &b"\xff\xd9"[..];
+        let table = &b"\xff\xc4\0\x04\0\0"[..];
+        let note = |inside: &[u8]| {
+            let long = (inside.len() as u16 + 2).to_be_bytes();
+            [b"\xff\xe1", &long[..], inside].concat()
+        };
+        let other = note(&[b"\xff\xd8", large, pass, end].concat());
+        let other = &other[..];
+        let passes = |times| [table, pass].concat().repeat(times);
+        let is = Some((9, 7));
+        let mut wrong = Vec::new();
+        for (what, parts, want) in [
+            ("plain", vec![small, pass, end], is),
+            ("a note with another one", vec![other, small, pass, end], is),
+            ("the same behind it", vec![small, other, pass, end], is),
+            (
+                "the same after a pass",
+                vec![small, pass, other, pass, end],
+                is,
+            ),
+            (
+                "one and a half marks",
+                vec![b"\xff\xff", small, b"\xff", pass, b"\xff\xff", end],
+                is,
+            ),
+            (
+                "a table and an interval",
+                vec![small, pass, table, b"\xff\xdd\0\x04\0\x09", pass, end],
+                is,
+            ),
+            (
+                "another file behind it",
+                vec![small, pass, end, b"\xff\xd8", large, pass, end],
+                is,
+            ),
+            (
+                "a video behind it",
+                vec![small, pass, end, &b"\xff\xda\0\x02odd".repeat(300_000)],
+                is,
+            ),
+            (
+                "notes that look like passes",
+                vec![small, &note(&b"\xff\xda".repeat(99)), pass, end],
+                is,
+            ),
+            ("cut in a pass", vec![small, pass], is),
+            ("cut in a mark", vec![small, pass, b"\xff"], is),
+            ("32 passes", vec![small, &passes(32), end], is),
+            // Browsers don't agree on which one counts.
+            ("the larger last", vec![small, large, pass, end], None),
+            ("the larger first", vec![large, small, pass, end], None),
+            (
+                "the larger after a pass",
+                vec![small, pass, large, pass, end],
+                None,
+            ),
+            ("the same, and no pass", vec![small, pass, large, end], None),
+            (
+                "the same, in a mark",
+                vec![small, pass, b"\xff", large, pass, end],
+                None,
+            ),
+            (
+                "odd bytes and the larger",
+                vec![small, b"odd", large, pass, end],
+                None,
+            ),
+            ("33 passes", vec![small, &passes(33), end], None),
+            (
+                "33, with longer marks",
+                vec![small, &[b"\xff", pass].concat().repeat(33), end],
+                None,
+            ),
+            (
+                "its height later",
+                vec![small, pass, b"\xff\xdc\0\x04\x27\x10", end],
+                None,
+            ),
+            (
+                "its height in front",
+                vec![b"\xff\xdc\0\x04\0\x07", small, pass, end],
+                None,
+            ),
+            ("no height", vec![&begins(0xc0, 0), pass, end], None),
+            ("no picture", vec![other], None),
+            ("no pass", vec![small, end], None),
+            ("a pass first", vec![pass, small, pass, end], None),
+            ("cut before a pass", vec![small], None),
+            ("cut in the head of a pass", vec![small, &pass[..7]], None),
+            ("cut in a table", vec![small, pass, &table[..5]], None),
+            // A part is never shorter than its length, and these have none.
+            (
+                "a short table",
+                vec![b"\xff\xc4\0\x01", small, pass, end],
+                None,
+            ),
+            ("a short pass", vec![small, b"\xff\xda\0\x01", end], None),
+            ("a zero", vec![b"\0", small, pass, end], None),
+            ("a mark of data", vec![b"\xff\0", small, pass, end], None),
+            (
+                "a mark without a length",
+                vec![small, b"\xff\x01", pass, end],
+                None,
+            ),
+            (
+                "a second beginning",
+                vec![b"\xff\xd8", small, pass, end],
+                None,
+            ),
+        ] {
+            let picture = [&b"\xff\xd8"[..], &parts.concat()].concat();
+            let got = of("image/jpeg", &picture);
+            if got != want {
+                wrong.push((what, got));
+            }
+        }
+        assert_eq!(wrong, []);
+    }
+
+    /// However it is made, every byte is looked at once.
+    #[test]
+    fn a_long_jpeg_takes_no_longer_than_its_length() {
+        const LONG: usize = 8 * 1024 * 1024;
+        let begins = b"\xff\xd8\xff\xc0\0\x0b\x08\0\x07\0\x09\x01\x01\x11\0";
+        let (done, is_done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (front, again) in [
+                (&b""[..], &b"\xff"[..]),
+                (b"", b"\xff\xe1\0\x02"),
+                (b"\xff\xda\0\x02", b"\xff"),
+                (b"\xff\xda\0\x02", b"\xff\0"),
+                (b"\xff\xda\0\x02", b"\xff\xd0"),
+                (b"\xff\xda\0\x02", b"\xff\xe1\0\x02"),
+                (b"\xff\xda\0\x02\xff\xd9", b"\xff\xda"),
+                (b"", b"\xff\xda\0\x02"),
+            ] {
+                let picture = [begins, front, &again.repeat(LONG / again.len())].concat();
+                of("image/jpeg", &picture);
+            }
+            let _ = done.send(());
+        });
+        let wait = std::time::Duration::from_secs(60);
+        is_done.recv_timeout(wait).expect("it takes too long");
     }
 }

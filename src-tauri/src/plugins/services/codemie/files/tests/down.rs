@@ -65,7 +65,10 @@ async fn a_picture_is_known_by_its_bytes() {
     let png = png(9, 7);
     let good: [(&[u8], &str); 5] = [
         (&png, "image/png"),
-        (b"\xff\xd8\xff\xc0\0\x0b\x08\0\x07\0\x09rest", "image/jpeg"),
+        (
+            b"\xff\xd8\xff\xc0\0\x0b\x08\0\x07\0\x09\x01\x01\x11\0\xff\xda\0\x02rest",
+            "image/jpeg",
+        ),
         (
             b"GIF87a\x09\0\x07\0\0\0\0,\0\0\0\0\x09\0\x07\0rest",
             "image/gif",
@@ -88,20 +91,27 @@ async fn a_picture_is_known_by_its_bytes() {
             json!({ "data": format!("data:{kind};base64,{data}") })
         );
     }
-    let bad: [&[u8]; 7] = [
-        b"<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>",
-        b"<!DOCTYPE html><script>alert(1)</script>",
-        b"RIFF\x04\0\0\0WAVErest",
-        b"\x89PNG",
-        // It doesn't say how large it is.
-        b"\x89PNG\r\n\x1a\nrest",
-        b"GIF88a",
-        b"",
+    let none = "This isn't a picture that Connect can show";
+    // One it is, but it doesn't say how large, or not clearly.
+    let unsure = "Connect can't show this picture. Save it instead";
+    let bad: [(&[u8], &str); 8] = [
+        (
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>",
+            none,
+        ),
+        (b"<!DOCTYPE html><script>alert(1)</script>", none),
+        (b"RIFF\x04\0\0\0WAVErest", none),
+        (b"\x89PNG", none),
+        (b"GIF88a", none),
+        (b"", none),
+        (b"\x89PNG\r\n\x1a\nrest", unsure),
+        (b"\xff\xd8\xff\xd9", unsure),
     ];
-    for bytes in bad {
+    for (bytes, why) in bad {
+        let refused = picture(bytes, "image/png").await.unwrap_err();
         assert_eq!(
-            picture(bytes, "image/png").await.unwrap_err().code,
-            "bad",
+            (refused.code, &refused.message[..]),
+            ("bad", why),
             "{bytes:?}"
         );
     }
@@ -116,8 +126,8 @@ async fn a_picture_is_known_by_its_bytes() {
 #[tokio::test]
 async fn a_picture_with_too_many_points_is_not_shown() {
     let jpeg = |passes| {
-        let begins = b"\xff\xd8\xff\xc2\0\x0b\x08\0\x07\0\x09";
-        [&begins[..], &b"\xff\xda".repeat(passes)].concat()
+        let begins = b"\xff\xd8\xff\xc2\0\x0b\x08\0\x07\0\x09\x01\x01\x11\0";
+        [&begins[..], &b"\xff\xda\0\x02".repeat(passes)].concat()
     };
     for (picture, code) in [
         (png(8192, 8192), None),
