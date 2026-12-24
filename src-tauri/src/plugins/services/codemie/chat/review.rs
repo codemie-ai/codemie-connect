@@ -75,18 +75,20 @@ impl Pause {
             .or(chat.assistants.first().map(|a| &a.id));
         let assistant = assistant.ok_or_else(nothing)?;
         let called = chat.called(assistant);
-        // Whose call it is: the nearest helper above it, or the assistant itself.
+        // Whose call it is: the nearest helper above it, or the assistant itself. CodeMie puts the
+        // calls of a helper beside the others when it can't tell whose they are.
         let of = |step: &history::Step| {
-            let mut above = step.parent.as_deref();
+            let mut step = step;
             for _ in 0..answer.steps.len() {
-                let Some(up) = answer.steps.iter().find(|s| Some(s.id.as_str()) == above) else {
-                    break;
-                };
-                if up.is_helper {
-                    let name = up.name.clone();
+                if step.lost {
+                    return Some("A helper that CodeMie doesn't name".into());
+                }
+                let above = step.parent.as_deref()?;
+                step = answer.steps.iter().find(|s| s.id == above)?;
+                if step.is_helper {
+                    let name = step.name.clone();
                     return name.or_else(|| Some("A helper without a name".into()));
                 }
-                above = up.parent.as_deref();
             }
             None
         };

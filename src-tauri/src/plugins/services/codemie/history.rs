@@ -126,6 +126,8 @@ pub(super) struct Step {
     pub id: String,
     /// The helper's step it is a part of.
     pub parent: Option<String>,
+    /// It is a part of one that isn't here, or has no id.
+    pub lost: bool,
     /// Words of the model, in `output`; else a tool or a helper.
     pub is_text: bool,
     /// A helper: the steps under it are its own.
@@ -147,6 +149,7 @@ impl Step {
         let mut step = Step {
             id: id.into(),
             parent: parent.map(String::from),
+            lost: parent.is_none() && t["parent_id"].as_str().is_some_and(|id| !id.is_empty()),
             is_text: false,
             is_helper: false,
             name: None,
@@ -279,15 +282,17 @@ pub(super) fn up_to(text: &str, max: usize) -> (&str, bool) {
     (&text[..end.unwrap_or(0)], true)
 }
 
-/// All steps of a list of thoughts, those under another one right behind it.
-fn flat(thoughts: &Value, parent: Option<&str>, all: &mut Vec<Step>) {
+/// All steps of a list of thoughts, those under another one right behind it. `lost`: the one right
+/// above them has no id.
+fn flat(thoughts: &Value, parent: Option<&str>, lost: bool, all: &mut Vec<Step>) {
     for t in items(thoughts) {
-        let id = Step::of(t, parent).map(|step| {
+        let id = Step::of(t, parent).map(|mut step| {
+            step.lost |= lost;
             let id = step.id.clone();
             all.push(step);
             id
         });
-        flat(&t["children"], id.as_deref().or(parent), all);
+        flat(&t["children"], id.as_deref().or(parent), id.is_none(), all);
     }
 }
 
@@ -370,7 +375,7 @@ impl Answer {
         let unended = e["inProgress"] == json!(true);
         let running = unended && last;
         let mut steps = Vec::new();
-        flat(&e["thoughts"], None, &mut steps);
+        flat(&e["thoughts"], None, false, &mut steps);
         let waits = last && !running && steps.iter().any(|s| s.state == State::Waiting);
         let state = match &e["status"] {
             _ if running => State::Running,

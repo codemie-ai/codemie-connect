@@ -151,6 +151,55 @@ async fn a_script_is_asked_about_after_a_yes_to_all_later_calls() {
     assert_eq!(facts["calls"][0]["script"], true);
 }
 
+// ------------------------------------------------------------------ whose call it is
+
+/// `None` says that the assistant itself makes a call, so it is never said of one of which CodeMie
+/// says something else.
+#[tokio::test]
+async fn a_call_of_a_helper_nobody_names_isnt_the_assistants_own() {
+    let waits = |id: &str, parent: Value| {
+        let mut step = waiting_step(id, "Send Mail", "{}");
+        step["parent_id"] = parent;
+        step
+    };
+    let under = |mut above: Value, step: Value| {
+        above["children"] = json!([step]);
+        above
+    };
+    let helper = json!({"id": "h-1", "author_name": "Courier", "author_type": "Agent"});
+    let tool =
+        json!({"id": "h-2", "parent_id": "gone", "author_name": "Look", "author_type": "Tool"});
+    let bare = json!({"author_name": "Courier", "author_type": "Agent"});
+    let calls = [
+        (waits("t-1", json!(null)), None),
+        (waits("t-2", json!("")), None),
+        (
+            waits("t-3", json!("gone")),
+            Some("A helper that CodeMie doesn't name"),
+        ),
+        (under(helper, waits("t-4", json!("h-1"))), Some("Courier")),
+        (
+            under(tool, waits("t-5", json!("h-2"))),
+            Some("A helper that CodeMie doesn't name"),
+        ),
+        (
+            under(bare, waits("t-6", json!(null))),
+            Some("A helper that CodeMie doesn't name"),
+        ),
+    ];
+    let w = World::new().await;
+    let stored: Vec<_> = calls.iter().map(|(step, _)| step.clone()).collect();
+    w.store("c-1", json!({"inProgress": false, "thoughts": stored}));
+    let (_, facts) = asked(w.ask("chat.review", it()).await, "tools");
+    let said: Vec<_> = items(&facts["calls"])
+        .map(|c| c["helper"].as_str())
+        .collect();
+    assert_eq!(
+        said,
+        calls.iter().map(|(_, whose)| *whose).collect::<Vec<_>>()
+    );
+}
+
 // ------------------------------------------------------------------ a server that doesn't ask
 
 #[tokio::test]
