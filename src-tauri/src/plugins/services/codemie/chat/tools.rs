@@ -8,7 +8,7 @@
 //!   holds as long as nobody made the chat or the assistant stricter since.
 //! - *These tools run without asking* (`Question`), where nobody can hold them back, or more of
 //!   them come than the user knew (`Why`). It is kept in memory, for one plugin and one list of
-//!   what brings tools.
+//!   what brings tools. A message that adds less than the one it was about needs no other.
 //!
 //! Everything else follows from the server's word, read afresh, and where that isn't clear the
 //! stricter reading counts.
@@ -16,6 +16,7 @@ use super::super::session::{private_file, Held};
 use super::*;
 use crate::plugins::services::cas::sha_hex;
 use crate::plugins::services::settings::write_private;
+use std::collections::HashSet;
 
 /// The most chats with a choice, and yeses and stopped pauses that are remembered.
 const CHOICES: usize = 500;
@@ -36,15 +37,29 @@ pub(super) struct Adds {
 }
 
 impl Adds {
-    /// What tells it from other additions. The tools for a file depend on its type only.
-    fn mark(&self) -> Value {
-        let types = self.files.iter();
-        let mut types: Vec<_> = types
-            .map(|f| history::file(f)["type"].to_string())
-            .collect();
-        types.sort_unstable();
-        types.dedup();
-        json!([self.sources, self.web, self.code, self.images, types])
+    /// Whether a yes to these is one to `now` too, which surely brings nothing more then. The skills
+    /// aside: those are in the list of what brings tools.
+    fn cover(&self, now: &Adds) -> bool {
+        // What isn't said is as the chat or the assistant has it: on at most, but maybe on.
+        let switch = |yes: Option<bool>, now: Option<bool>| {
+            yes == Some(true) || now == Some(false) || now == yes
+        };
+        // A message without any gets the assistant's own, and no dialog names those.
+        let sources = match now.sources.is_empty() {
+            true => self.sources.is_empty(),
+            false => now.sources.iter().all(|id| self.sources.contains(id)),
+        };
+        sources
+            && switch(self.web, now.web)
+            && switch(self.code, now.code)
+            && switch(self.images, now.images)
+            && now.types().is_subset(&self.types())
+    }
+
+    /// The types of its files: which tools a file brings depends on nothing else.
+    fn types(&self) -> HashSet<String> {
+        let of = |f: &String| history::file(f)["type"].to_string();
+        self.files.iter().map(of).collect()
     }
 
     fn brings_tools(&self) -> bool {
@@ -122,15 +137,18 @@ pub(in super::super) struct Choices {
     /// The file was read.
     loaded: bool,
     chosen: Vec<Choice>,
-    /// The questions that were answered with yes, by their keys.
-    agreed: HashMap<String, Yes>,
+    /// The questions that were answered with yes.
+    agreed: Vec<Yes>,
     /// The pauses the user ended by stopping the answer. The server lets the calls wait until the
     /// next message.
     stopped: HashMap<String, Paused>,
 }
 
-/// How long a yes to a question is good.
+/// A yes to a question, and how long it is good.
 struct Yes {
+    /// What it was about, as in the `Question`.
+    key: String,
+    adds: Adds,
     /// As long as the plugin is there whose dialog it was.
     plugin: String,
     /// And, when it was about one chat, until that is cleared or deleted.
@@ -250,10 +268,7 @@ impl Codemie {
     /// by its name.
     pub(in super::super) fn forget_plugin(&self, plugin: &str) {
         let mut held = self.held();
-        held.chats
-            .tools
-            .agreed
-            .retain(|_, yes| yes.plugin != plugin);
+        held.chats.tools.agreed.retain(|yes| yes.plugin != plugin);
         let others = |all: &mut Vec<Choice>| all.retain(|c| c.plugin != plugin);
         if self.choose(&mut held, others).is_err() {
             // Better none than one too many.
@@ -267,7 +282,7 @@ impl Codemie {
         let tools = &mut held.chats.tools;
         tools.stopped.remove(chat);
         let is_its = |yes: &Yes| yes.chat.as_deref() == Some(chat);
-        tools.agreed.retain(|_, yes| !is_its(yes));
+        tools.agreed.retain(|yes| !is_its(yes));
         let others = |all: &mut Vec<Choice>| all.retain(|c| c.chat != chat);
         if self.choose(held, others).is_err() {
             others(&mut held.chats.tools.chosen);
@@ -357,8 +372,10 @@ impl Why {
 /// “These tools run without asking.”
 #[derive(Debug)]
 pub(in super::super) struct Question {
-    /// One plugin, one assistant, one reason and one list of what brings tools.
+    /// One plugin, one assistant, one reason and one list of what brings tools, but for what the
+    /// message adds.
     pub key: String,
+    pub(super) adds: Adds,
     /// The chat, when a yes is for that one only.
     chat: Option<String>,
     under: u64,
@@ -430,11 +447,12 @@ impl Question {
         if agreed.len() >= AGREED {
             agreed.clear();
         }
-        let yes = Yes {
+        agreed.push(Yes {
+            key: self.key,
+            adds: self.adds,
             plugin: who.p.id.clone(),
             chat: self.chat,
-        };
-        agreed.insert(self.key, yes);
+        });
         Ok(self.under)
     }
 }
@@ -496,8 +514,8 @@ pub(super) async fn goes_on(
     }
 }
 
-/// Asks unless the user said yes to just this: for these reasons, of this chat or answer (`of`),
-/// with these tools.
+/// Asks unless the user said yes to just this, or to more that a message adds: for these reasons, of
+/// this chat or answer (`of`), with these tools. One yes has to do: two together are none.
 async fn question(
     c: &Codemie,
     at: Where<'_>,
@@ -515,12 +533,13 @@ async fn question(
         of,
         applies.word(),
         print,
-        adds.mark(),
     ]);
     let key = sha_hex(key.to_string().as_bytes());
     {
         let held = c.held();
-        if held.generation == at.under && held.chats.tools.agreed.contains_key(&key) {
+        let mut agreed = held.chats.tools.agreed.iter();
+        let said = agreed.any(|yes| yes.key == key && yes.adds.cover(adds));
+        if held.generation == at.under && said {
             return Ok(None);
         }
     }
@@ -536,6 +555,7 @@ async fn question(
     let chat = at.chat.filter(|_| !is_general);
     Ok(Some(Question {
         key,
+        adds: adds.clone(),
         chat: chat.map(String::from),
         under: at.under,
         facts,

@@ -244,8 +244,8 @@ impl Terms {
     }
 
     fn is_same(&self, other: &Terms) -> bool {
-        let key = |t: &Terms| t.unasked.as_ref().map(|q| q.key.clone());
-        let of = |t: &Terms| (t.whole, t.scripts, key(t));
+        let about = |t: &Terms| t.unasked.as_ref().map(|q| (q.key.clone(), q.adds.clone()));
+        let of = |t: &Terms| (t.whole, t.scripts, about(t));
         of(self) == of(other)
     }
 }

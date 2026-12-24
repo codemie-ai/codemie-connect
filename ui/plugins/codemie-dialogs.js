@@ -41,12 +41,12 @@ const linesOf = (lines, more = 0) => `<ul class="ws-cm-lines">${lines.map(l => `
 const theChat = name => (name === null ? 'a chat without a name' : `the chat ${named(name)}`);
 
 /** Why tools run without asking, and how long a yes to that holds. */
-const EVERYWHERE = f => `Your yes holds in every chat you have with this assistant in ${named(f.plugin)}, until this list changes, you sign out or close Connect.`;
+const EVERYWHERE = f => `Your yes holds in every chat you have with this assistant in ${named(f.plugin)}, also for a message that brings less, until this list changes, you sign out or close Connect.`;
 const ONCE = () => 'Your yes holds for this one answer, until the chat is cleared.';
 const WHY = {
   unheld: [f => `CodeMie can’t make all tools of ${named(f.assistant)} wait for you.`, EVERYWHERE],
   server: [() => 'This CodeMie server ran a tool without asking before. Connect can’t hold tools back there.', EVERYWHERE],
-  adds: [() => 'You let all tools run in this chat. This message brings more of them.', () => 'Your yes holds for the same additions in this chat, until you clear it, sign out or close Connect.'],
+  adds: [() => 'You let all tools run in this chat. This message brings more of them.', () => 'Your yes holds for the same additions in this chat, or fewer, until you clear it, sign out or close Connect.'],
   before: [() => 'This answer goes on with the setting its message was sent with, not with the one you chose since.', ONCE],
   elsewhere: [() => 'Connect didn’t send this message: it came from CodeMie’s own window, or from before Connect was started. So later tools of this answer may run without asking. The list shows what the assistant has: Connect can’t list what the message itself brought (skills, files, data sources), or its model.', ONCE],
 };
