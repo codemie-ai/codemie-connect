@@ -170,22 +170,16 @@ async fn a_call_of_a_helper_nobody_names_isnt_the_assistants_own() {
     let tool =
         json!({"id": "h-2", "parent_id": "gone", "author_name": "Look", "author_type": "Tool"});
     let bare = json!({"author_name": "Courier", "author_type": "Agent"});
+    let nameless = json!({"id": "h-3", "author_type": "Agent"});
     let calls = [
         (waits("t-1", json!(null)), None),
         (waits("t-2", json!("")), None),
-        (
-            waits("t-3", json!("gone")),
-            Some("A helper that CodeMie doesn't name"),
-        ),
+        (waits("t-3", json!("gone")), Some("")),
         (under(helper, waits("t-4", json!("h-1"))), Some("Courier")),
-        (
-            under(tool, waits("t-5", json!("h-2"))),
-            Some("A helper that CodeMie doesn't name"),
-        ),
-        (
-            under(bare, waits("t-6", json!(null))),
-            Some("A helper that CodeMie doesn't name"),
-        ),
+        (under(tool, waits("t-5", json!("h-2"))), Some("")),
+        (under(bare, waits("t-6", json!(null))), Some("")),
+        // It is there, and has no name.
+        (under(nameless, waits("t-7", json!("h-3"))), Some("")),
     ];
     let w = World::new().await;
     let stored: Vec<_> = calls.iter().map(|(step, _)| step.clone()).collect();

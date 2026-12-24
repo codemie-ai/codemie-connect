@@ -25,7 +25,8 @@ struct Waits {
     tool: String,
     /// The server gives no name of the tool itself, only what it shows for it.
     label: bool,
-    /// Who calls it, when that isn't the assistant itself. A helper can have the assistant's name.
+    /// Who calls it, when that isn't the assistant itself: empty when CodeMie doesn't name it. A
+    /// helper can have the assistant's name.
     helper: Option<String>,
     input: String,
     /// More than Connect keeps, so nobody can see what it would do.
@@ -81,13 +82,12 @@ impl Pause {
             let mut step = step;
             for _ in 0..answer.steps.len() {
                 if step.lost {
-                    return Some("A helper that CodeMie doesn't name".into());
+                    return Some(String::new());
                 }
                 let above = step.parent.as_deref()?;
                 step = answer.steps.iter().find(|s| s.id == above)?;
                 if step.is_helper {
-                    let name = step.name.clone();
-                    return name.or_else(|| Some("A helper without a name".into()));
+                    return Some(step.name.clone().unwrap_or_default());
                 }
             }
             None

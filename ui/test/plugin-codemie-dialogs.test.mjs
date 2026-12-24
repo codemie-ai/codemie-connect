@@ -193,7 +193,7 @@ test('a_call_is_shown_with_its_real_name_its_arguments_and_who_calls_it', () => 
 });
 
 test('a_helper_with_the_name_of_the_assistant_is_named_as_a_helper', () => {
-  for (const [helper, says] of [['Harbor guide', /asked for by the helper Harbor guide/], ['', /asked for by the helper no name/]]) {
+  for (const [helper, says] of [['Harbor guide', /asked for by the helper Harbor guide/], ['', /asked for by a helper that CodeMie doesn’t name/], [' \n', /asked for by a helper that CodeMie doesn’t name/]]) {
     const d = show('tools', facts('tools', { calls: calls({ helper }) }));
     assert.match(d.all('.ws-cm-call')[0].textContent, says);
     d.close();
