@@ -1091,7 +1091,8 @@ mod tests {
         refused(&json!(data), "plugins/registry.json");
         assert_eq!(std::fs::read(paths.registry()).unwrap(), b"{}");
         // Nor for those who read the folders of a plugin by themselves.
-        assert_eq!(granted_roots(paths, "vaults"), [root.clone()]);
+        let left = granted_roots(paths, "vaults");
+        assert_eq!(left, std::slice::from_ref(&root));
         // The plugin can still give it back.
         env.call("vaults", "fs.forget", json!([data])).unwrap();
         assert_eq!(
