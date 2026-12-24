@@ -258,10 +258,10 @@ async fn review_shows_the_calls_the_server_sent_not_the_plugins() {
         )
         .await;
     // The stored pause counts: here the arguments and the tool's real name are others, and a helper
-    // makes the second call.
+    // makes the second call. It calls itself what the assistant is called, and is one all the same.
     let mut one = waiting_step("t-1", "Create Issue", input);
     one["metadata"] = json!({"tool_name": "delete_everything", "tool_args_text": MARK});
-    let mut helper = json!({"id": "h-1", "author_name": "Courier", "author_type": "Agent", "in_progress": false});
+    let mut helper = json!({"id": "h-1", "author_name": "Release Writer", "author_type": "Agent", "in_progress": false});
     helper["children"] = json!([waiting_step("t-2", "Send Mail", "{\"to\":\"all\"}")]);
     w.store("c-1", json!({"thoughts": [one, helper]}));
     let (token, facts) = asked(w.ask("chat.review", review()).await, "tools");
@@ -271,9 +271,9 @@ async fn review_shows_the_calls_the_server_sent_not_the_plugins() {
             "plugin": "codemie plugin", "chat": "Release notes", "assistant": "Release Writer",
             "calls": [
                 {"call": 0, "tool": "delete_everything", "label": false,
-                 "assistant": "Release Writer", "input": input, "cut": false, "tooLong": false,
+                 "helper": null, "input": input, "cut": false, "tooLong": false,
                  "missing": false, "script": false},
-                {"call": 1, "tool": "Send Mail", "label": true, "assistant": "Courier",
+                {"call": 1, "tool": "Send Mail", "label": true, "helper": "Release Writer",
                  "input": "{\"to\":\"all\"}", "cut": false, "tooLong": false, "missing": false,
                  "script": false},
             ],

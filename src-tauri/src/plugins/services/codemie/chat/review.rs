@@ -25,7 +25,8 @@ struct Waits {
     tool: String,
     /// The server gives no name of the tool itself, only what it shows for it.
     label: bool,
-    assistant: String,
+    /// Who calls it, when that isn't the assistant itself. A helper can have the assistant's name.
+    helper: Option<String>,
     input: String,
     /// More than Connect keeps, so nobody can see what it would do.
     too_long: bool,
@@ -74,7 +75,7 @@ impl Pause {
             .or(chat.assistants.first().map(|a| &a.id));
         let assistant = assistant.ok_or_else(nothing)?;
         let called = chat.called(assistant);
-        // Whose call it is: the nearest helper above it.
+        // Whose call it is: the nearest helper above it, or the assistant itself.
         let of = |step: &history::Step| {
             let mut above = step.parent.as_deref();
             for _ in 0..answer.steps.len() {
@@ -82,14 +83,12 @@ impl Pause {
                     break;
                 };
                 if up.is_helper {
-                    return up
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| "A helper without a name".into());
+                    let name = up.name.clone();
+                    return name.or_else(|| Some("A helper without a name".into()));
                 }
                 above = up.parent.as_deref();
             }
-            called.clone()
+            None
         };
         let calls: Vec<Waits> = answer
             .waiting()
@@ -101,7 +100,7 @@ impl Pause {
                     .or_else(|| step.name.clone())
                     .unwrap_or_else(|| "A tool without a name".into()),
                 label: step.tool.is_none(),
-                assistant: of(step),
+                helper: of(step),
                 input: step.input.clone().unwrap_or_default(),
                 too_long: step.over.0,
             })
@@ -320,7 +319,7 @@ impl Review {
         let calls = pause.calls.iter().enumerate().map(|(n, call)| {
             let (input, is_cut) = part(&call.input);
             json!({
-                "call": n, "tool": call.tool, "label": call.label, "assistant": call.assistant,
+                "call": n, "tool": call.tool, "label": call.label, "helper": call.helper,
                 "input": input, "cut": is_cut, "tooLong": call.too_long,
                 "missing": call.is_missing(), "script": terms.scripts && call.is_script(),
             })
