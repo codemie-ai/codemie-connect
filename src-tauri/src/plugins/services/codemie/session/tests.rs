@@ -547,6 +547,65 @@ fn a_session_is_renewed_in_another_number_of_cookies() {
     assert!(Login::read(&format!("token={}", login(Value::Object(many), ""))).is_none());
 }
 
+/// A proxy renews the session when a request comes, and says so with the answer, which can be
+/// minutes later.
+#[tokio::test]
+async fn an_older_sign_in_does_not_replace_a_newer_one() {
+    use super::super::api::Call;
+    let server = Server::codemie_with(|r| {
+        let cookie = match r.path() {
+            "/v1/late" => "_oauth2_proxy=older; Path=/",
+            "/v1/soon" => "_oauth2_proxy=newer; Path=/",
+            "/v1/same" => "_oauth2_proxy=mira; Path=/",
+            _ => "_oauth2_proxy=; Max-Age=0",
+        };
+        Answer::json(json!("ok")).with("set-cookie", cookie)
+    })
+    .await;
+    let env = signed_in(&server, "mira");
+    let s = env.services.clone();
+    let file = s.paths.codemie_account();
+    let go = server.hold("/v1/late");
+    let get = |path: &'static str| {
+        let s = s.clone();
+        async move {
+            s.codemie
+                .json(Call::new(reqwest::Method::GET, &["v1", path]))
+                .await
+        }
+    };
+    let late = async |meanwhile: &[&'static str]| {
+        s.codemie.save(account(&server, "mira")).unwrap();
+        let before = server.heard("/v1/late");
+        let late = tokio::spawn(get("late"));
+        server.hears("/v1/late", before).await;
+        for path in meanwhile {
+            get(path).await.unwrap();
+        }
+        late
+    };
+    for (meanwhile, now) in [
+        (vec!["soon"], "newer"),
+        // A session can be renewed only once, say, and then the late answer alone has the new one.
+        (vec![], "older"),
+        (vec!["same", "other"], "older"),
+    ] {
+        let late = late(&meanwhile).await;
+        go.notify_one();
+        assert_eq!(late.await.unwrap().unwrap(), json!("ok"));
+        let only = BTreeMap::from([("_oauth2_proxy".to_string(), Secret::new(now))]);
+        assert!(stored(&file).unwrap().cookies == only, "{meanwhile:?}");
+        let session = s.codemie.session().unwrap();
+        assert!(session.account.cookies == only, "{meanwhile:?}");
+    }
+    // One that comes when the file was taken away signs out, whatever cookies it has.
+    let late = late(&["soon"]).await;
+    std::fs::remove_file(&file).unwrap();
+    go.notify_one();
+    assert_eq!(late.await.unwrap().unwrap_err().code, "signed_out");
+    assert!(!file.exists() && s.codemie.session().is_err());
+}
+
 #[tokio::test]
 async fn a_late_cookie_does_not_bring_back_an_account() {
     let go = Arc::new(Notify::new());

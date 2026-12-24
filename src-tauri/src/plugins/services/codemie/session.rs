@@ -331,7 +331,8 @@ impl Codemie {
     }
 
     /// Keeps what a good answer says about the session: cookies it renewed, and that the token
-    /// was needed. Nothing of it brings back an account that was changed or removed meanwhile.
+    /// was needed. Nothing of it brings back an account that was changed or removed meanwhile, nor
+    /// older cookies: this answer can have taken minutes.
     pub(super) fn renewed(&self, session: &Session, sent: &Sent) {
         let mut held = self.held();
         let Some(account) = held.account.clone() else {
@@ -344,7 +345,14 @@ impl Codemie {
         if !self.paths.codemie_account().is_file() {
             // Removed with the last plugin that used it.
             held.change(None);
-        } else if let Some(next) = account.renewed(sent.response.headers()) {
+            return;
+        }
+        // Only a renewal replaces the account of one generation. One since the request was sent has
+        // newer cookies than this answer, or as good ones.
+        if !Arc::ptr_eq(&account, &session.account) {
+            return;
+        }
+        if let Some(next) = account.renewed(sent.response.headers()) {
             match self.write(&next) {
                 Ok(()) => held.account = Some(Arc::new(next)),
                 Err(e) => log::warn!("[codemie] a renewed sign-in wasn't kept: {}", e.message),

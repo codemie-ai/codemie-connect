@@ -9,7 +9,8 @@ async fn a_report_that_takes_minutes_comes_through() {
         let answer = Answer::json(json!({"data": {"n": n.fetch_add(1, Ordering::SeqCst)}}));
         match r.path().ends_with("/summaries") {
             true => answer.with("set-cookie", "_oauth2_proxy=mira2; Path=/"),
-            false => answer,
+            // Of the time when it was asked for.
+            false => answer.with("set-cookie", "_oauth2_proxy=mira1; Path=/"),
         }
     })
     .await;
@@ -29,7 +30,7 @@ async fn a_report_that_takes_minutes_comes_through() {
     assert!(first.is_ok(), "{first:?}");
     assert_eq!(second.await.unwrap(), first);
     assert_eq!(server.heard(OVERVIEW), 1);
-    // The renewed sign-in is the one in use.
+    // The sign-in that was renewed last is the one in use.
     let session = env.services.codemie.session().unwrap();
     let (_, cookie) = session.account.credential(false).unwrap();
     assert_eq!(cookie, "_oauth2_proxy=mira2");
