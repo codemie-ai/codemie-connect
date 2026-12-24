@@ -143,6 +143,8 @@ Some assistants lock their policy, some servers have the feature off, an assista
 
 Where Connect can't hold tools back that far, or can't see a helper, the message goes all the same. The user decided so on 24 December 2026: a dialog before each new assistant was only noise. What the user agrees to stands in the permission sheet instead: assistants act with their own tools, and some run without asking, also ones that change something. The plugin's pages say where that is so: the settings of a chat, the list of models, an assistant's details. What is sent is still the strictest policy that is wanted, so tools that can wait do, with the same dialog.
 
+One message doesn't go: where the chat asks before every tool (or the message has `ask: true`) and the message's own `model` is the only reason that fewer would wait, it is refused as `bad`, with a sentence and before anything is made on the server. The user chose to be asked, and a plugin's choice of model doesn't end that. Without `model`, or where the assistant's tools can't wait anyway, nothing changes.
+
 When the server was told to ask before every tool and runs one all the same, Connect stops that answer, and says that its tools run without asking when it is sent again. Each chat that asks before every tool by itself stops one answer like that; where only an assistant's author wants it, one stands for all of them. After the first one the pages say that nothing waits, until the user signs out.
 
 `policy` in `chat.get` and `assistants.get` is what really applies: what Connect will send, or the assistant's own when `policyLocked`, or `auto` when `features.approvals` is false or the model can't make tools wait, or `null` when Connect couldn't find out in time. The dialog of `chat.review` shows for each call the tool's real name, the helper that makes it (one may have the assistant's own name, and one that CodeMie doesn't name is said to be that; without one it is the assistant itself) and all arguments; a long one must be opened before it can be allowed.
@@ -250,7 +252,7 @@ Where it goes:
 ## What is left to risk
 
 - A replaced plugin with these grants can read what the account can read in CodeMie and send messages as the user. It has no network of its own, but a message can carry what it knows (a meeting's notes too) to an assistant somebody else made. The permission sheet says so.
-- Where CodeMie can't hold an assistant's tools back, they run without a question, also those that change, send or delete something. Nothing asks before such a message, so a replaced plugin with `chat` can have those tools run in the user's name. The permission sheet says that some tools run without asking.
+- Where CodeMie can't hold an assistant's tools back, they run without a question, also those that change, send or delete something. Nothing asks before such a message, so a replaced plugin with `chat` can have those tools run in the user's name. In every chat that doesn't ask before every tool it can bring this about itself, by naming a model on which nothing waits. The permission sheet says that some tools run without asking.
 - Which tools count as read-only is the server's judgement.
 - Two things only CodeMie can close: a session in a localhost address without a one-time code (“Release condition” under Sign-in), and diagrams drawn by a server that can reach the internet (`files.diagram`, and the closed Mermaid block under The plugin).
 - The browser may keep the address of a finished sign-in in its history, with the session in it, although the address bar has moved on.

@@ -68,9 +68,6 @@ impl World {
 
 #[tokio::test]
 async fn nothing_waits_on_a_model_without_a_gate_wherever_it_comes_from() {
-    // The message's.
-    let w = World::of_models().await;
-    assert!(!w.waits(with("model", "model-small")).await);
     // The chat's.
     let w = World::of_models().await;
     w.chat_has("model-small");
@@ -112,10 +109,10 @@ async fn nothing_waits_on_a_model_without_a_gate_wherever_it_comes_from() {
     assert!(!w.waits(text("c-1")).await);
     // One of those a router picks from.
     let w = World::of_models().await;
-    assert!(!w.waits(with("model", "routes-badly")).await);
+    w.works_with("routes-badly");
+    assert!(!w.waits(text("c-1")).await);
     // One the server's list doesn't have.
     let w = World::of_models().await;
-    assert!(!w.waits(with("model", "model-gone")).await);
     w.works_with("model-elsewhere");
     assert!(!w.waits(text("c-1")).await);
     // On all others they do.
@@ -125,6 +122,67 @@ async fn nothing_waits_on_a_model_without_a_gate_wherever_it_comes_from() {
         w.chat_has("model-large");
         assert!(w.waits(args).await);
     }
+}
+
+/// The plugin names the model of a message, and the user said that every tool is asked about.
+#[tokio::test]
+async fn a_message_cant_bring_a_model_that_ends_the_questions_of_its_chat() {
+    const WHY: &str = "This chat asks before every tool, and that can't be kept with this model. Choose another, or the assistant's own";
+    let refuses = async |w: &World, args: Value| {
+        let did = |w: &World| {
+            let seen = w.server.seen();
+            seen.iter().filter(|r| r.method != "GET").count()
+        };
+        let before = did(w);
+        let e = w.ask("chat.send", args.clone()).await.unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), ("bad", WHY), "{args}");
+        // No chat was made for it either.
+        assert_eq!(did(w), before, "{args}");
+    };
+    let anew = |model: &str| json!({"assistant": "a-1", "text": "x", "ask": true, "model": model});
+    // Such a model, a router that may pick one, and one that nobody knows.
+    for model in ["model-small", "small-1", "routes-badly", "model-gone"] {
+        let w = World::of_models().await;
+        refuses(&w, anew(model)).await;
+        // A chat that doesn't ask before every tool takes it.
+        w.sends(with("model", model)).await;
+        w.chat_wants(json!("ask_for_approval"));
+        refuses(&w, with("model", model)).await;
+        w.sends(with("model", "model-other")).await;
+        w.sends(text("c-1")).await;
+        // Also when that is what the chat has. Without one the chat's own answers, as it is set.
+        w.chat_has(model);
+        refuses(&w, with("model", model)).await;
+        w.sends(text("c-1")).await;
+    }
+
+    let w = World::of_models().await;
+    w.chat_wants(json!("ask_for_approval"));
+    // The server takes the default of the assistant's project for one that isn't allowed there.
+    let of = json!({"project": "harbor", "effective_llm_model": "model-large"});
+    w.assistant("a-1", "Release Writer", of);
+    w.set(|k| {
+        let mut all = models();
+        all[0]["default"] = json!(false);
+        all[2]["default"] = json!(true);
+        k.offers = Some(Answer::json(all));
+    });
+    refuses(&w, with("model", "model-other")).await;
+    w.sends(text("c-1")).await;
+    // A helper asks before fewer tools, and with this model before none.
+    w.assistant("a-2", "Courier", locked("approve_for_me"));
+    w.assistant("a-1", "Release Writer", json!({"assistant_ids": ["a-2"]}));
+    refuses(&w, with("model", "model-small")).await;
+    // Where the assistant's tools wait with no model, this one changes nothing.
+    w.works_with("model-small");
+    w.sends(with("model", "model-small")).await;
+    // Nor where the user let all of them run.
+    w.works_with("model-large");
+    refuses(&w, with("model", "model-small")).await;
+    let args = json!({"chat": "c-1", "assistant": "a-1", "policy": "auto"});
+    let (token, _) = asked(w.ask("chat.policy", args).await, "policy");
+    value(w.choose(&token, json!(true)).await);
+    w.sends(with("model", "model-small")).await;
 }
 
 #[tokio::test]

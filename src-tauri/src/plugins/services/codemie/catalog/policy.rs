@@ -96,6 +96,7 @@ pub struct Crew {
 pub struct Tree {
     now: Arc<Now>,
     helpers: Helpers,
+    models: Arc<List>,
     /// One of the models that may run them is one on which nothing waits.
     loose: bool,
     /// The server ran a tool that it was told to ask about, so nothing waits there at all.
@@ -129,15 +130,15 @@ impl Crew {
     /// the message says nothing, also when an answer goes on after a pause; both count.
     pub async fn with(self, c: &Codemie, picks: [Option<&str>; 2]) -> Result<Tree, Fail> {
         let picks: Vec<&str> = picks.into_iter().flatten().collect();
-        let (now, helpers) = (self.now, self.helpers);
-        let all: Vec<&Value> = helpers.read.iter().chain([&now.assistant]).collect();
-        let loose = is_loose(c, now.under, now.left(), &self.models, &all, &picks).await?;
-        Ok(Tree {
-            now,
-            helpers,
-            loose,
+        let mut tree = Tree {
+            now: self.now,
+            helpers: self.helpers,
+            models: self.models,
+            loose: true,
             unguarded: c.held().chats.tools.is_unguarded(),
-        })
+        };
+        tree.loose = tree.is_loose(c, &picks).await?;
+        Ok(tree)
     }
 }
 
@@ -181,18 +182,37 @@ impl Tree {
     /// Whether every tool waits when each is to be asked about: by all that the server says, also
     /// when it ran one all the same.
     pub fn asks_for_all(&self) -> bool {
-        let applied = self.now.applied(&self.helpers, self.is_held(), Policy::Ask);
-        applied.policy == Policy::Ask
+        self.asked(self.loose) == Policy::Ask
     }
 
-    /// Whether no tool is started past all policies, by all that the server says.
-    fn is_held(&self) -> bool {
-        !self.loose && !self.now.is_quick()
+    /// Whether fewer tools wait with this model of a message than with the assistant's own, when
+    /// each is to be asked about.
+    pub async fn is_loosened(&self, c: &Codemie, model: &str) -> Result<bool, Fail> {
+        if self.asks_for_all() {
+            return Ok(false);
+        }
+        let own = self.asked(self.is_loose(c, &[]).await?);
+        Ok(self.asked(self.is_loose(c, &[model]).await?) < own)
     }
 
-    /// The same, as far as anybody knows.
+    /// What applies when each tool is to be asked about, by all that the server says. `loose`:
+    /// nothing waits on one of the models.
+    fn asked(&self, loose: bool) -> Policy {
+        let waits = !loose && !self.now.is_quick();
+        self.now.applied(&self.helpers, waits, Policy::Ask).policy
+    }
+
+    /// Whether nothing waits on one of the models that may run them when a message or its chat asks
+    /// for `picks`.
+    async fn is_loose(&self, c: &Codemie, picks: &[&str]) -> Result<bool, Fail> {
+        let (now, helpers) = (&self.now, &self.helpers);
+        let all: Vec<&Value> = helpers.read.iter().chain([&now.assistant]).collect();
+        is_loose(c, now.under, now.left(), &self.models, &all, picks).await
+    }
+
+    /// Whether no tool is started past all policies, as far as anybody knows.
     fn waits(&self) -> bool {
-        self.is_held() && !self.unguarded
+        !self.loose && !self.now.is_quick() && !self.unguarded
     }
 
     /// Whether a script in the workspace may use the other tools of its assistant. Those calls

@@ -204,6 +204,17 @@ pub(super) async fn send(s: &Arc<Services>, who: &Caller, ask: Ask) -> Result<Re
     };
     let asks = |chat: &Arc<Chat>| strictly(&chat.policy) == Policy::Ask;
     let asks = message.ask || chat.as_ref().is_some_and(asks);
+    // The user wants to be asked, and the plugin names the model.
+    let model = message.model.as_deref();
+    if let Some(model) = model.filter(|_| asks && policy == Policy::Ask) {
+        if tree.is_loosened(c, model).await? {
+            return Err(Fail::new(
+                "bad",
+                "This chat asks before every tool, and that can't be kept with this model. \
+                 Choose another, or the assistant's own",
+            ));
+        }
+    }
     let is_told = {
         let held = c.held();
         held.chats.tools.is_told(message.chat.as_deref(), asks)
