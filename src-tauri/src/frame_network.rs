@@ -4,14 +4,15 @@
 //!
 //! 1. Peer connections: [`SCRIPT`] takes them away in every frame, a nested one too, before the
 //!    frame's own scripts run. It runs in WebView2 as well.
-//! 2. Connecting to a site, or looking up its name, ahead of a load: [`RULES`] refuse it to child
-//!    frames. A frame gets its page only once they are in force for its webview ([`closed`]);
-//!    until then, and for good where they can't be made, plugin pages stay shut (`protocol`).
-//! 3. Connecting ahead of a click on a link, which rules aren't asked about: a setting of WebKit's
-//!    that isn't public API (`mac::ahead`). Where a system's WebKit doesn't have it, that is
-//!    logged and plugin pages open all the same. What stays open then: a click can make this
-//!    computer connect to a site the page names, and before macOS 15.4, whose rules know only
-//!    loads, so can a `<link>`.
+//! 2. Connecting to a site, or looking up its name, ahead of a load, and a policy's reports:
+//!    [`RULES`] refuse them to child frames.
+//! 3. Connecting ahead of a click on a link: settings of WebKit's that aren't public API
+//!    (`mac::ahead`).
+//!
+//! A frame gets its page only once this is done for its webview ([`closed`]). Until then, and for
+//! good where it can't be done, the page stays shut and says why ([`shut_page`]). There is one
+//! exception, [`may_open`]; what stays open with it is in the spec's risks
+//! (docs/superpowers/specs/2026-12-23-codemie-plugin-design.md, "What is left to risk").
 //!
 //! The microphone and the camera need nothing here: a frame of another origin has neither unless
 //! its `<iframe>` says so with `allow` (the default of Permissions Policy), and Connect's doesn't.
@@ -24,8 +25,17 @@ use tauri::{Runtime, Webview};
 /// Runs in every frame of every webview before the frame's own scripts.
 pub const SCRIPT: &str = include_str!("frame_network.js");
 
-/// The page a plugin's frame gets while the network can't be closed to it.
-pub const SHUT: &str = include_str!("frame_shut.html");
+/// Why a plugin's page stays shut, in the words its place in the window shows. They stand in a
+/// quoted string of [`shut_page`]'s script.
+type Why = &'static str;
+const NOT_CLOSED: Why = "Connect couldn’t close the network to plugin pages, so they stay shut. Connect’s log says why.";
+/// The first system whose WebKit has the settings `mac::ahead` needs.
+const TOO_OLD: Why = "Plugin pages need macOS 13.3 or newer.";
+
+/// The page a plugin's frame gets while the network isn't closed to it.
+pub fn shut_page(why: &str) -> String {
+    include_str!("frame_shut.html").replace("{why}", why)
+}
 
 /// WebKit's content rules: nothing over the web for a child frame. Connect's own page isn't one,
 /// so `cargo tauri dev`, whose page comes over http, needs no exception.
@@ -35,31 +45,39 @@ const RULES: &str = r#"[
   {"trigger": {"url-filter": "^wss?:", "load-context": ["child-frame"]}, "action": {"type": "block"}}
 ]"#;
 
-/// Whether the rules are in force, by webview label; no entry while they are being made.
-static RULED: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+/// Whether the network is closed, or why not, by webview label; no entry while that is being done.
+static CLOSED: Mutex<BTreeMap<String, Result<(), Why>>> = Mutex::new(BTreeMap::new());
 static SETTLED: Condvar = Condvar::new();
 
 /// How long a frame's page waits for the rules. They take milliseconds.
 const WAIT: Duration = Duration::from_secs(5);
 
-/// Whether the network is closed to the frames of webview `label`. Waits while that is being
-/// done, so never call it on the main thread, where WebKit does it.
-pub fn closed(label: &str) -> bool {
+/// Whether the network is closed to the frames of webview `label`, or why not. Waits while that is
+/// being done, so never call it on the main thread, where WebKit does it.
+pub fn closed(label: &str) -> Result<(), Why> {
     closed_within(label, WAIT).unwrap_or_else(|| {
         log(&format!(
             "a page stays shut in \"{label}\": the rules aren't there yet"
         ));
-        false
+        Err(NOT_CLOSED)
     })
 }
 
 /// `None` when nobody has said so within `wait`.
-fn closed_within(label: &str, wait: Duration) -> Option<bool> {
-    let ruled = RULED.lock().unwrap_or_else(PoisonError::into_inner);
-    let (ruled, _) = SETTLED
-        .wait_timeout_while(ruled, wait, |ruled| !ruled.contains_key(label))
+fn closed_within(label: &str, wait: Duration) -> Option<Result<(), Why>> {
+    let closed = CLOSED.lock().unwrap_or_else(PoisonError::into_inner);
+    let (closed, _) = SETTLED
+        .wait_timeout_while(closed, wait, |closed| !closed.contains_key(label))
         .unwrap_or_else(PoisonError::into_inner);
-    ruled.get(label).copied()
+    closed.get(label).copied()
+}
+
+/// Whether plugin pages open where WebKit has or lacks the settings for connecting ahead. Without
+/// them they open only when the system's rules cover links and names, so that an update which
+/// takes the settings away can't shut everybody's plugins; that is logged.
+#[cfg(any(target_os = "macos", test))]
+fn may_open(settings: bool, rules_cover_links: bool) -> bool {
+    settings || rules_cover_links
 }
 
 /// In the session log, which a release build keeps too.
@@ -67,12 +85,12 @@ fn log(text: &str) {
     write_line(&format!("Plugin frames: {text}"), "stderr");
 }
 
-/// Notes whether the rules are in force in webview `label`; `None`, that they are being made.
-fn settle(label: &str, in_force: Option<bool>) {
-    let mut ruled = RULED.lock().unwrap_or_else(PoisonError::into_inner);
-    match in_force {
-        Some(yes) => ruled.insert(label.to_string(), yes),
-        None => ruled.remove(label),
+/// Notes whether the network is closed in webview `label`; `None`, that it is being closed.
+fn settle(label: &str, is: Option<Result<(), Why>>) {
+    let mut closed = CLOSED.lock().unwrap_or_else(PoisonError::into_inner);
+    match is {
+        Some(is) => closed.insert(label.to_string(), is),
+        None => closed.remove(label),
     };
     SETTLED.notify_all();
 }
@@ -97,10 +115,10 @@ pub fn open_for_control(view: *mut std::ffi::c_void) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{log, settle, RULES};
+    use super::{log, may_open, settle, NOT_CLOSED, RULES, TOO_OLD};
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Sel};
-    use objc2::{class, msg_send, sel};
+    use objc2::{available, class, msg_send, sel};
     use objc2_foundation::{ns_string, NSArray, NSString};
     use tauri::{Runtime, Webview};
 
@@ -110,23 +128,29 @@ mod mac {
             // SAFETY: `with_webview` runs on the main thread with the live WKWebView and its
             // WKUserContentController.
             unsafe {
-                if let Err(e) = ahead(&*view.inner().cast(), false) {
+                let settings = ahead(&*view.inner().cast(), false);
+                if let Err(e) = &settings {
                     log(&format!(
                         "this WebKit can't be kept from connecting ahead: {e}"
                     ));
+                }
+                // From this version on WebKit asks the rules about links and names too.
+                if !may_open(settings.is_ok(), available!(macos = 15.4)) {
+                    log(&format!("plugin pages stay shut in \"{of}\": {TOO_OLD}"));
+                    return settle(&of, Some(Err(TOO_OLD)));
                 }
                 let controller = Retained::retain(view.controller().cast::<AnyObject>());
                 add_rules(controller, move |made| {
                     if let Err(e) = &made {
                         log(&format!("plugin pages stay shut in \"{of}\": {e}"));
                     }
-                    settle(&of, Some(made.is_ok()));
+                    settle(&of, Some(made.map_err(|_| NOT_CLOSED)));
                 });
             }
         });
         if let Err(e) = asked {
             log(&format!("plugin pages stay shut in \"{label}\": {e}"));
-            settle(&label, Some(false));
+            settle(&label, Some(Err(NOT_CLOSED)));
         }
     }
 
@@ -144,9 +168,9 @@ mod mac {
     pub unsafe fn ahead(view: &AnyObject, on: bool) -> Result<(), String> {
         let configuration: Retained<AnyObject> = msg_send![view, configuration];
         let settings: Retained<AnyObject> = msg_send![&configuration, preferences];
-        // Names: newer systems go by the rules and ignore this; before macOS 15.4 it is the other
-        // way round.
-        if knows(&settings, sel!(_setDNSPrefetchingEnabled:)) {
+        // Names. WebKit goes by this or, on newer systems, by the rules.
+        let names = knows(&settings, sel!(_setDNSPrefetchingEnabled:));
+        if names {
             let _: () = msg_send![&settings, _setDNSPrefetchingEnabled: on];
         }
         let class: &AnyObject = class!(WKPreferences).as_ref();
@@ -164,7 +188,7 @@ mod mac {
             return Err("no LinkPreconnect".into());
         };
         let _: () = msg_send![&settings, _setEnabled: on, forFeature: &*feature];
-        Ok(())
+        names.then_some(()).ok_or("no setting for names".into())
     }
 
     /// Makes [`RULES`] and adds them to a webview; `done` hears, on the main thread, that they
@@ -243,8 +267,8 @@ mod tests {
         let page = std::thread::spawn(|| closed_within("waits", Duration::from_secs(20)));
         std::thread::sleep(MOMENT);
         assert!(!page.is_finished());
-        settle("waits", Some(true));
-        assert_eq!(page.join().unwrap(), Some(true));
+        settle("waits", Some(Ok(())));
+        assert_eq!(page.join().unwrap(), Some(Ok(())));
         // A new webview under the same label starts over.
         settle("waits", None);
         assert_eq!(closed_within("waits", MOMENT), None);
@@ -252,13 +276,30 @@ mod tests {
 
     #[test]
     fn where_the_rules_cant_be_made_pages_stay_shut_and_nobody_waits() {
-        settle("fails", Some(false));
+        settle("fails", Some(Err(TOO_OLD)));
         let asked = Instant::now();
-        assert!(!closed("fails"));
+        assert_eq!(closed("fails"), Err(TOO_OLD));
         assert!(asked.elapsed() < WAIT);
         // One webview says nothing about another.
-        settle("other", Some(true));
-        assert!(!closed("fails"));
+        settle("other", Some(Ok(())));
+        assert_eq!(closed("fails"), Err(TOO_OLD));
         assert_eq!(closed_within("never made", MOMENT), None);
+    }
+
+    #[test]
+    fn a_system_that_cant_be_closed_keeps_its_pages_shut_and_an_update_doesnt_shut_them() {
+        assert!(may_open(true, false));
+        assert!(may_open(true, true));
+        assert!(!may_open(false, false));
+        assert!(may_open(false, true));
+    }
+
+    #[test]
+    fn the_shut_page_carries_the_reason_as_it_is() {
+        for why in [NOT_CLOSED, TOO_OLD] {
+            assert!(!why.contains(['\'', '\\', '<', '\n']), "{why}");
+            assert!(shut_page(why).contains(&format!("message: '{why}'")));
+        }
+        assert!(!shut_page(TOO_OLD).contains("{why}"));
     }
 }

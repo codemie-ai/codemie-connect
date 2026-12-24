@@ -19,14 +19,14 @@
 //!
 //! A frame has no network of its own: its CSP lets it load only the plugin's files, `navigation`
 //! lets it go nowhere else, and `frame_network` closes what WebKit does over the network without
-//! asking either. Until that is closed for a webview, its frames get [`SHUT`] for a page.
+//! asking either. Until that is closed for a webview, its frames get a page that says why not.
 //!
 //! Every response carries a CSP and `nosniff`. Files also carry
 //! `Access-Control-Allow-Origin: null`: a sandboxed frame has an opaque origin, and module scripts
 //! load in CORS mode. Serving never makes a frame trusted; the sandbox, the CSP, the navigation
 //! guard and `caller` keep plugin code away from Connect's commands.
 use super::registry::PluginPaths;
-use crate::frame_network::{self, SHUT};
+use crate::frame_network;
 use crate::workspace::WorkspaceState;
 use std::path::PathBuf;
 use tauri::http::header::{
@@ -43,7 +43,7 @@ pub const PLUGIN_FRAMES_SUPPORTED: bool = cfg!(target_os = "macos");
 pub const HOST_DIR: &str = "__host";
 /// The policy of every refusal.
 const REFUSED_CSP: &str = "default-src 'none'";
-/// The policy of [`SHUT`], whose one script is Connect's.
+/// The policy of [`shut`]'s page, whose one script is Connect's.
 const SHUT_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'";
 
 /// The policy of a plugin's files: DESIGN 7.3's, with `'self'` spelled out as the plugin's own
@@ -316,27 +316,31 @@ pub fn handle<R: Runtime>(
 }
 
 /// `serve`, unless plugin frames aren't supported here (404), the network isn't closed to them
-/// ([`SHUT`]) or the data folder wasn't resolved (503).
+/// ([`shut`]) or the data folder wasn't resolved (503).
 fn answer(
     req: &Request<Vec<u8>>,
     roots: Option<&PluginRoots>,
     supported: bool,
-    closed: impl FnOnce() -> bool,
+    closed: impl FnOnce() -> Result<(), &'static str>,
 ) -> Response<Vec<u8>> {
+    if !supported {
+        return refuse(StatusCode::NOT_FOUND);
+    }
+    if let Err(why) = closed() {
+        return shut(why);
+    }
     match roots {
-        _ if !supported => refuse(StatusCode::NOT_FOUND),
-        _ if !closed() => shut(),
         None => refuse(StatusCode::SERVICE_UNAVAILABLE),
         Some(roots) => serve(req, roots),
     }
 }
 
-/// [`SHUT`], which runs nothing of the plugin's and tells the window why there is no page.
-fn shut() -> Response<Vec<u8>> {
+/// A page that runs nothing of the plugin's and tells the window why there is none of its own.
+fn shut(why: &str) -> Response<Vec<u8>> {
     let mut res = respond(
         StatusCode::SERVICE_UNAVAILABLE,
         mime("shut.html"),
-        SHUT.into(),
+        frame_network::shut_page(why).into(),
         None,
     );
     res.headers_mut()
@@ -736,10 +740,10 @@ mod tests {
             "connect-plugin://hello/__host/frame.html",
         ] {
             let req = Request::get(uri).body(Vec::new()).unwrap();
-            let res = answer(&req, Some(&f.roots), false, || true);
+            let res = answer(&req, Some(&f.roots), false, || Ok(()));
             assert_eq!(res.status(), 404, "{uri}");
             assert!(res.body().starts_with(b"Not Found"), "{uri}");
-            let res = answer(&req, Some(&f.roots), true, || true);
+            let res = answer(&req, Some(&f.roots), true, || Ok(()));
             assert_eq!(res.status(), 200, "{uri}");
         }
     }
@@ -754,9 +758,11 @@ mod tests {
             "connect-plugin://nobody/x",
         ] {
             let req = Request::get(uri).body(Vec::new()).unwrap();
-            let res = answer(&req, Some(&f.roots), true, || false);
+            let res = answer(&req, Some(&f.roots), true, || Err("This Mac is too old."));
             assert_eq!(res.status(), 503, "{uri}");
-            assert_eq!(res.body(), SHUT.as_bytes(), "{uri}");
+            let page = frame_network::shut_page("This Mac is too old.");
+            assert!(page.contains("This Mac is too old."));
+            assert_eq!(res.body(), page.as_bytes(), "{uri}");
             let headers = res.headers();
             assert_eq!(headers[CONTENT_TYPE], "text/html; charset=utf-8");
             assert_eq!(headers[CONTENT_SECURITY_POLICY], SHUT_CSP);
@@ -769,7 +775,7 @@ mod tests {
         let req = Request::get("connect-plugin://hello/__host/frame.html")
             .body(Vec::new())
             .unwrap();
-        let res = answer(&req, None, true, || true);
+        let res = answer(&req, None, true, || Ok(()));
         assert_eq!(res.status(), 503);
         assert_eq!(header(&res, "access-control-allow-origin"), None);
     }

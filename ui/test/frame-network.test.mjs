@@ -37,7 +37,7 @@ test('Connect’s own page keeps what it has', () => {
 });
 
 test('the page of a frame that stays shut tells the window why, and only the window', () => {
-  const html = read('frame_shut.html');
+  const html = read('frame_shut.html').replace('{why}', 'Plugin pages need a newer macOS.');
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert.equal(scripts.length, 1);
   let listen;
@@ -53,7 +53,7 @@ test('the page of a frame that stays shut tells the window why, and only the win
   // The window takes it as a page's own error, so it says that this page isn't available and why.
   assert.ok(checkFromFrame(answer));
   assert.equal(answer.type, 'error');
-  assert.match(answer.message, /network/);
+  assert.equal(answer.message, 'Plugin pages need a newer macOS.');
   assert.deepEqual(hear({ source: {} }), []);
   assert.deepEqual(hear({ data: { type: 'show' } }), []);
   assert.deepEqual(hear({ ports: [] }), []);
