@@ -43,7 +43,7 @@ test('a_dialog_closes_when_the_page_that_asked_goes', async () => {
 });
 
 /** Every string in `value`, but Connect's own words, made `evil`; and where each stood. */
-const OWN = { kind: true, policy: true, now: true, why: true, change: true };
+const OWN = { kind: true, policy: true, now: true, change: true };
 let nth = 0;
 const spoil = value => (typeof value === 'string' ? `${HOSTILE}${nth++}` : Array.isArray(value) ? value.map(spoil)
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, OWN[k] && typeof v === 'string' ? v : spoil(v)])) : value);
@@ -123,13 +123,30 @@ test('what_a_yes_to_calls_rests_on_stands_before_them', () => {
   // To let all tools run isn't what is offered first. What that means stands before its box, not after it.
   assert.doesNotMatch(top, /Let all tools run|later messages/);
   const box = above(d.dialog, '[data-whole]');
-  assert.match(box, /Allow call 3\s+The box below is only for this assistant, and only for messages you send with this plugin\. It covers later messages too, with all they bring along: skills, data sources, files, web search and code\. It holds, whatever the tools are given, until you change it, clear the chat or sign out\. Connect still asks before a script that can use other tools, but only in this answer\.\s*$/);
+  assert.match(box, /Allow call 3\s+The box below is only for this assistant, and only for messages you send with this plugin\. It covers later messages too, with all they bring along: skills, data sources, files, web search, code and making pictures\. It holds, whatever the tools are given, until you change it, clear the chat or sign out\. Connect still asks before a script that can use other tools, but only in this answer\.\s*$/);
   const hint = d.dialog.querySelector(`#${d.box('Let all tools run in this chat').getAttribute('aria-describedby')}`);
   assert.match(hint.textContent, /It covers later messages too/);
   // What a script can do stands before what it was given.
   const script = d.all('.ws-cm-call')[2];
   assert.match(above(script, '.ws-cm-given'), /run_script\s*This script can use the assistant’s other tools without asking you/);
   d.close();
+});
+
+test('that_later_tools_of_an_answer_may_run_unasked_is_said_before_the_calls', () => {
+  const said = {
+    before: 'Later tools of this answer may run without asking: they follow the setting its message was sent with, not the stricter one you chose since.',
+    elsewhere: 'Connect doesn’t know which setting the message was sent with, so later tools of this answer may run without asking.',
+  };
+  for (const later of ['before', 'elsewhere', null]) {
+    const d = show('tools', facts('tools', { later, whole: false }));
+    const top = above(d.dialog, '.ws-cm-calls');
+    for (const [when, words] of Object.entries(said)) assert.equal(top.includes(words), when === later, `${later}: ${top}`);
+    assert.equal(d.text().includes('Later tools') || d.text().includes('later tools'), later !== null);
+    // It is told, not warned of, and costs no click.
+    assert.deepEqual(d.all('.ws-warning').map(el => el.textContent), d.all('.ws-cm-call .ws-warning').map(el => el.textContent));
+    assert.equal(d.all('input').length, FACTS.tools.calls.length);
+    d.close();
+  }
 });
 
 test('no_box_moves_when_the_last_call_is_ticked', async () => {
@@ -482,7 +499,7 @@ test('fewer_questions_says_for_whom_where_and_how_long', async () => {
   assert.match(text, /Release notes/);
   assert.match(text, /Every tool of this assistant then runs in this chat without asking you/);
   // Nothing asks about these when a message is sent.
-  assert.match(text, /The same goes for what later messages bring along: skills, data sources, files, web search and code\./);
+  assert.match(text, /The same goes for what later messages bring along: skills, data sources, files, web search, code and making pictures\./);
   assert.match(text, /later messages/);
   // Some can't: no other dialog says so any more.
   assert.match(text, /Now every tool waits for your yes, as far as CodeMie can make it wait\./);

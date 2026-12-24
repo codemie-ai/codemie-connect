@@ -10,13 +10,19 @@ import { shown, named, brief, count, showText, placeOf, written, line, warning, 
 
 /** What a yes to all tools covers beside the assistant's own: nothing asks about these when a message
  *  is sent. */
-const BROUGHT = 'skills, data sources, files, web search and code';
+const BROUGHT = 'skills, data sources, files, web search, code and making pictures';
 
 const theChat = name => (name === null ? 'a chat without a name' : `the chat ${brief(name)}`);
 
+/** Why later tools of the same answer may run unasked (`later`), when they may. */
+const LATER = {
+  before: 'Later tools of this answer may run without asking: they follow the setting its message was sent with, not the stricter one you chose since.',
+  elsewhere: 'Connect doesn’t know which setting the message was sent with, so later tools of this answer may run without asking.',
+};
+
 /** The calls that wait for a yes. No box is ticked at first: a yes to a call takes a hand on that
  *  call, whose box stands under its arguments, and not only on the button. */
-function tools({ plugin, chat, assistant, calls, whole }, peek) {
+function tools({ plugin, chat, assistant, calls, whole, later }, peek) {
   const one = calls.length === 1;
   /** The places in `calls` of those with a tick. */
   const ticked = new Set();
@@ -42,6 +48,7 @@ function tools({ plugin, chat, assistant, calls, whole }, peek) {
     body: `<p class="ws-sr" role="status" data-part="status"></p>
       ${line(`${brief(assistant)} wants to use ${one ? 'a tool' : count(calls.length, 'tool')} in ${theChat(chat)}. ${brief(plugin)} asks for your answer.`)}
       ${line(`CodeMie doesn’t say where ${one ? 'this tool comes' : 'these tools come'} from.${one ? '' : ' Calls without a tick are refused when you allow others, and the assistant goes on without them.'}`)}
+      ${later ? line(LATER[later]) : ''}
       <ol class="ws-cm-calls">${calls.map(call).join('')}</ol>
       ${whole ? `<div class="ws-cm-all"><p class="ws-cm-small" id="ws-cm-whole-hint">The box below is only for this assistant, and only for messages you send with this plugin. It covers later messages too, with all they bring along: ${BROUGHT}. It holds, whatever the tools are given, until you change it, clear the chat or sign out. Connect still asks before a script that can use other tools, but only in this answer.</p>
         ${checkbox({ label: 'Let all tools run in this chat', attrs: { 'data-whole': true, 'aria-describedby': 'ws-cm-whole-hint', disabled: true } })}

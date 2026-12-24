@@ -1655,7 +1655,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     // `__codemieSent` records what the window asked and sent back.
     frame_codemie_start: () => null,
     frame_codemie: () => ({ confirm: window.__codemieAsk ? { token: 't-1', ...window.__codemieAsk } : { token: 't-1', kind: 'tools', facts: {
-      plugin: 'Hello', chat: 'Release notes', assistant: 'Harbor guide', whole: true,
+      plugin: 'Hello', chat: 'Release notes', assistant: 'Harbor guide', whole: true, later: null,
       calls: [['delete_branch', '{\n  "name": "harbor <b>old</b>"\n}', false], ['send_mail', codemieMail.slice(0, 2000), true]]
         .map(([tool, input, cut], call) => ({ call, tool, label: false, helper: null, input, cut, tooLong: false, missing: false, script: false })),
     } } }),

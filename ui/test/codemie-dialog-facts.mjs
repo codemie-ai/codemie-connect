@@ -23,7 +23,7 @@ export const FACTS = {
       { call: 1, tool: 'Create Issue', label: true, helper: 'Courier', input: '{\n  "project": "harbor"\n}', cut: false, tooLong: false, missing: false, script: false },
       { call: 2, tool: 'run_script', label: false, helper: null, input: '{}', cut: false, tooLong: false, missing: false, script: true },
     ],
-    whole: true,
+    whole: true, later: null,
   },
   policy: { plugin: 'Harbor plugin', chat: 'Release notes', assistant: 'Harbor guide', policy: 'auto', now: 'ask' },
   chat_clear: { plugin: 'Harbor plugin', name: 'Release notes', turns: 12 },

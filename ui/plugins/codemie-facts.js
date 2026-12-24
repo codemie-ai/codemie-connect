@@ -13,6 +13,10 @@ const all = shape => v => !!v && typeof v === 'object' && Object.entries(shape).
 /** `helper`: the name of the one that calls, empty when CodeMie doesn't say it, `null` when it is the
  *  assistant itself. */
 const CALL = { call: many, tool: text, label: flag, helper: maybe(text), input: text, cut: flag, tooLong: flag, missing: flag, script: flag };
+/** Why later tools of the answer may run unasked, though this one waits. `before`: the user chose a
+ *  stricter setting since its message was sent. `elsewhere`: Connect doesn't know how it was sent (from
+ *  CodeMie's own window, or before Connect was started). `null`: they wait as the setting says. */
+const LATER = maybe(word('before', 'elsewhere'));
 /** A list that has something, and nothing twice: a yes, or a file to open, goes by its `key`. */
 const each = (key, shape) => v => some(all(shape))(v) && new Set(v.map(one => one[key])).size === v.length;
 
@@ -27,7 +31,7 @@ const FACTS = {
   sign_in_wait: { server: text },
   identity: { name: text, email: maybe(text), server: text, other: flag },
   sign_out: { plugin: text, name: text, server: text },
-  tools: { plugin: text, chat: maybe(text), assistant: text, calls: each('call', CALL), whole: flag },
+  tools: { plugin: text, chat: maybe(text), assistant: text, calls: each('call', CALL), whole: flag, later: LATER },
   policy: { plugin: text, chat: maybe(text), assistant: text, policy: word('auto', 'smart'), now: word('smart', 'ask') },
   chat_clear: { plugin: text, name: maybe(text), turns: many },
   chat_delete: { plugin: text, name: maybe(text), turns: many },
