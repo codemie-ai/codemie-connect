@@ -1515,6 +1515,9 @@ impl Core {
                 if !a.runs_claude() {
                     return Err(invalid("This flow only tracks; there is nothing to run."));
                 }
+                if a.has_outcomes() {
+                    return Err(invalid("This workflow runs when an email arrives. To try it, open it and test it on a recent one."));
+                }
                 let running = r.jobs()?.into_iter().any(|j| {
                     j.kind == "automation_run"
                         && matches!(j.state.as_str(), "queued" | "running")
@@ -1922,6 +1925,34 @@ mod engine_tests {
             "trigger": {"kind": "event", "event": "mail_from", "senders": ["ann@example.test"]},
             "read": {}, "prompt": "Decide.", "ai": {}, "deliver": {"today": true},
             "outcomes": [outcome]})
+    }
+
+    #[tokio::test]
+    async fn run_now_is_refused_for_a_workflow_that_picks_an_outcome_for_an_email() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            outcome_flow("ask_approval", false),
+        ))
+        .await
+        .unwrap();
+        let err = core
+            .request(mutation(
+                &core,
+                Operation::AutomationRunNow,
+                json!({"id": "auto-outcome"}),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "validation");
+        assert!(
+            err.message.contains("runs when an email arrives"),
+            "{}",
+            err.message
+        );
+        assert!(jobs_of(&core).is_empty());
     }
 
     #[tokio::test]

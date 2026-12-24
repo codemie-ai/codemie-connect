@@ -463,6 +463,10 @@ const EVENT_RUN = {
   mail_from: 'Mail', chat_from: 'Teams message', channel_message: 'Channel message', critical: 'Critical item', meeting_ended: 'Meeting ended',
   meeting_soon: 'Meeting soon', meeting_transcript_ready: 'Transcript ready', message_flagged: 'Flagged message', task_overdue: 'Overdue task',
 };
+/** Whether the automation `a` picks an outcome for the email that starts it: by hand it has none, so native refuses the run. */
+export const needsMail = a => !!a?.outcomes?.length;
+export const NEEDS_MAIL = 'It runs when an email arrives. To try it, open it and test it on a recent one.';
+
 /** What started a run, without the record it names: "Run now", "Schedule · 09:00", "Catch-up for 09:00", "Teams message". */
 export function triggerWords(trigger, startedAt, zone) {
   const t = trigger || {};

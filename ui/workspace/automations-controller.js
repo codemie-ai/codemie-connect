@@ -9,7 +9,7 @@ import {
   draftFromAutomation, editorDraft, toAutomation, outputText, newAutomationDraft, duplicateDraft,
   AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
   conversationRuleSave, ruleForTarget, namedChats, newEditorState, templateDraft, setUsers, detachSet, librarySetChecks, withOutcomeAdded, withStageAdded, withStageMoved, withSectionAdded, withSectionMoved, automationList, triggerContext, PROMPT_MAX, channelRulePreviewAt,
-  automationEditorParts, tracksOnly, editorLayout, selectedStep, setupRecord, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts, unresolvedId, draftSay, testPane, testedOf,
+  automationEditorParts, runsByHand, editorLayout, selectedStep, setupRecord, coreProblem, placeProblems, editorFooterStatus, fieldErrorHtml, railParts, unresolvedId, draftSay, testPane, testedOf,
 } from './view-automations.js';
 import { channelsText, isChannelTracking, previewView, sentenceHtml, teamListHtml, turnOnBlock, withAside, withTeamToggled } from './workflow-sentence.js';
 import { draftProblems } from './automation-problems.js';
@@ -372,9 +372,9 @@ export function createAutomationsController({
     return placeProblems([...(es.saveAttempted ? draftProblems(draft) : []), ...es.core], draft, { ai: state.ai, editor: es });
   }
 
-  /** Whether Save and run is offered: not for a workflow that only tracks; a draft that does not convert shows it. */
+  /** Whether Save and run is offered: not for a workflow that only tracks or needs an email; a draft that does not convert shows it. */
   function canRun(draft) {
-    try { return !tracksOnly(toAutomation(draft)); } catch { return true; }
+    try { return runsByHand(toAutomation(draft)); } catch { return true; }
   }
 
   /** Whether the draft tracks Teams channels: its setup screen has settings of its own and a live preview. */
@@ -887,8 +887,9 @@ export function createAutomationsController({
     const es = editorState;
     if (es.busy) return undefined;
     const current = editorDraft(formDataOf(form));
-    // Build runs on the Claude for automations, whatever the draft itself names.
-    if (!(await claudeReadyFor({})) || es !== editorState || es.busy) return undefined;
+    // Build runs on the Claude for automations, whatever the draft itself names. Native refuses an
+    // empty description before it needs one, so nothing is asked for it.
+    if ((current.describe?.trim() && !(await claudeReadyFor({}))) || es !== editorState || es.busy) return undefined;
     const generation = ++es.generation;
     const stale = () => es !== editorState || es.generation !== generation;
     es.busy = { kind: 'build', generation, draft: current };
@@ -1105,7 +1106,7 @@ export function createAutomationsController({
         // What is saved is no change to discard, so closing while the run starts asks nothing.
         es.snapshot = JSON.stringify(current);
         const runId = result.record?.id || result.data.id;
-        const runIt = run && gate?.ok && !tracksOnly(result.data);
+        const runIt = run && gate?.ok && runsByHand(result.data);
         // A new workflow's toast says it is off and where its results show, also when it is not run.
         const created = creating ? `${result.data.enabled ? '' : ' It stays off until you turn it on.'}${result.todayCard ? ' Its results appear in Automation results on Today.' : ''}` : '';
         if (block) toast(`“${name}” is saved, but off. ${block}`, 'info');

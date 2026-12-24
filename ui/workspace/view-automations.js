@@ -18,7 +18,7 @@ import { renderDock } from './dock-view.js';
 import {
   PILL_MODES, triggerWords, autopilotArmed, catchupCounts, catchupSince, commRules, conversationTarget, inspectorView, latestPinnedReports, mailRecipientCount,
   matchRule, myNames, pendingApprovals, pendingApprovalsCount, pendingTwinDrafts, reportRuns, sameTarget, twinInUse,
-  interruptedApprovals, interruptedNote, coverageLabel, approvalOutcome,
+  interruptedApprovals, interruptedNote, coverageLabel, approvalOutcome, needsMail, NEEDS_MAIL,
 } from './twin-model.js';
 import { isChannelTracking, matchesNoChannel, setupView, claudeWords, sayHtml } from './workflow-sentence.js';
 import { newTestState, testView } from './workflow-test.js';
@@ -1149,7 +1149,7 @@ function automationRow(s, rec, highlight = false) {
     </div>
     <div class="ws-auto-last" aria-label="Last run">${last}</div>
     <div class="ws-auto-actions">
-      ${tracksOnly(a) ? '' : button('Run now', { action: 'automation-run', iconName: 'play', disabled: !!job, title: job ? 'This workflow is running' : 'Run it once now', attrs: { 'data-id': a.id } })}
+      ${tracksOnly(a) ? '' : button('Run now', { action: 'automation-run', iconName: 'play', disabled: !!job || needsMail(a), title: job ? 'This workflow is running' : needsMail(a) ? NEEDS_MAIL : 'Run it once now', attrs: { 'data-id': a.id } })}
       <details class="ws-menu ws-menu-right" data-menu="automation-${e(a.id)}"><summary class="ws-btn ws-btn-ghost ws-btn-icon" aria-label="More for ${e(a.name)}" title="More">${icon('dots')}</summary><div class="ws-menu-panel">
         ${menuItem('automation-edit', 'edit', 'Edit')}
         ${menuItem('automation-duplicate', 'copy', 'Duplicate')}
@@ -1474,7 +1474,7 @@ export function draftFromAutomation(a = {}) {
     catchUp: !!a.catchUp,
     events: { ...FIRST_EVENT, ...(event ? { [family]: event } : {}) },
     scope: event && t.scope ? t.scope : '',
-    senders: (t.senders || []).join(', '), keywords: (t.keywords || []).join(', '),
+    senders: (t.senders || []).filter(Boolean).join(', '), keywords: (t.keywords || []).join(', '),
     // Picks (`team:channel`, a team-only `team`, a saved plain name) and name rules, as saved.
     channels: (t.channels || []).map(channelEntryText).filter(Boolean),
     channelPatterns: (t.channelPatterns || []).map(p => ({ teams: (p.teams || []).map(String), match: p.match, text: String(p.text || '') })),
@@ -1728,6 +1728,8 @@ export const runsClaude = d => !!String(d.prompt || '').trim() || (Array.isArray
 
 /** A saved workflow that only tracks and marks: nothing to run, so no Run now (native refuses it). */
 export const tracksOnly = a => !!a.track && !runsClaude(a) && !a.deliver?.draftReply && !a.deliver?.writeReplyMode && !a.deliver?.postTarget;
+/** Whether a person can start one run of `a`: there is something to run, and it needs no email. */
+export const runsByHand = a => !tracksOnly(a) && !needsMail(a);
 
 /** A copy of a saved automation that stays off until it is turned on. */
 export function duplicateDraft(rec) {

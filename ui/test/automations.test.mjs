@@ -74,6 +74,13 @@ test('automations_list_shows_trigger_summary_last_run_and_cost', () => {
   for (const action of ['automation-run', 'automation-edit', 'automation-duplicate', 'automation-delete']) {
     assert.ok(tagWith(html, `data-action="${action}"[^>]*data-id="auto-brief"`), action);
   }
+  // One that picks an outcome for an email has nothing to decide on by hand: Run now is off and says so.
+  const mail = JSON.parse(JSON.stringify(s));
+  record(mail, 'automation', 'auto-reply').data.outcomes = [{ id: 'approve', name: 'Approve', when: 'x', replyInstruction: 'y', sendMode: 'ask_approval' }];
+  const runMail = tagWith(page(mail), 'data-action="automation-run"[^>]*data-id="auto-reply"');
+  assert.match(runMail, /\bdisabled\b/);
+  assert.match(runMail, /title="It runs when an email arrives\. To try it, open it and test it on a recent one\."/);
+  assert.doesNotMatch(tagWith(html, 'data-action="automation-run"[^>]*data-id="auto-reply"'), /\bdisabled\b/);
   // Workflows is one of the hub's six tabs, in one section (old `#/automations/automations` opens it).
   assert.match(html, /data-action="dock-tab" data-page="automations" data-tab="auto-list" aria-selected="true"[^>]*>[^]*?<span>Workflows<\/span><span class="ws-tab-count">2<\/span><\/button>/, 'with the number of workflows');
   assert.match(html, /data-tab="auto-runs" aria-selected="false"/);
@@ -3129,4 +3136,10 @@ test('with Workflows off the hub shows only what the Twin does, and Today drops 
   assert.doesNotMatch(automationResultsCard(off, AI, { nowMs: NOW }), /ws-auto-results|ws-auto-pinned/);
   const { settings: { workflows: _, ...older }, ...rest } = on;
   assert.doesNotMatch(page({ ...rest, settings: older }), /data-action="automation-new"/, 'off until it is turned on');
+});
+
+test('senders Build could not match leave no stray commas in From', () => {
+  const draft = senders => draftFromAutomation({ name: 'Budget', trigger: { kind: 'event', event: 'mail_from', senders }, deliver: {} });
+  assert.equal(draft(['', '', '']).senders, '');
+  assert.equal(draft(['', 'ann@example.test', '']).senders, 'ann@example.test');
 });

@@ -940,6 +940,18 @@ test('build_disables_button_and_pipeline_while_running', async () => {
   assert.doesNotMatch(form.body.innerHTML, /data-action="automation-build"[^>]*disabled/, 'idle again once it finishes');
 });
 
+test('Build steps with no description says so before asking which Claude', async () => {
+  const unchosen = { status: 'ready', ...aiStatus('both', { defaultProfile: null }) };
+  unchosen.settings.routes = {};
+  let asked = false;
+  const { ctl, calls } = await openedEditor({ ai: unchosen, ensure: async () => { asked = true; return 'claude'; }, answers: { automation_describe: failure('validation', 'Describe the workflow first.') } });
+  const form = editorForm({ 'auto-describe': '  ' });
+  await ctl.handle('automation-build', control({}, { closest: () => form }));
+  assert.equal(asked, false);
+  assert.equal(calls.query.filter(([op]) => op === 'automation_describe').length, 1);
+  assert.match(form.body.innerHTML, /Describe the workflow first\./);
+});
+
 test('build_handles_needs_choice_with_ensureClaudeChoice', async () => {
   const unchosen = { status: 'ready', ...aiStatus('both', { defaultProfile: null }) };
   unchosen.settings.routes = {};
@@ -2029,6 +2041,15 @@ test('Save and run: a workflow that only tracks has no button and is never run',
   h.form.set('auto-prompt', 'Do it.');
   await h.ctl.handle('automation-form', at(h.form));
   assert.equal(h.button.hidden, false);
+});
+
+test('Save and run: a workflow that picks an outcome for an email has no button and is never run', async () => {
+  const h = await saveRunEditor({ ...MAIL, 'auto-name': 'Budget', 'auto-prompt': 'Decide.', 'auto-reply': 'off',
+    'auto-outcome-0-id': 'approve', 'auto-outcome-0-name': 'Approve', 'auto-outcome-0-when': 'It is fine.', 'auto-outcome-0-reply': 'Say yes.', 'auto-outcome-0-send': 'ask_approval' });
+  await h.ctl.handle('automation-form', at(h.form));
+  assert.equal(h.button.hidden, true);
+  await h.ctl.handle('automation-save-run', at(h.form));
+  assert.deepEqual(h.log, ['automation_save'], 'saved, not run');
 });
 
 // ---------------------------------------------------------------- review fixes (workflow-editor-ux code review)

@@ -10,7 +10,7 @@ import { avatar, badge, button, emptyState } from './ui.js';
 import { records } from './selectors.js';
 import { formatDate, formatDateTime } from './format.js';
 import { renderMarkdown } from './markdown.js';
-import { coverageLabel, reportCategory, reportLinkedEvents, reportRuns, reportTasks, selectedReport, sourceTarget } from './twin-model.js';
+import { coverageLabel, needsMail, NEEDS_MAIL, reportCategory, reportLinkedEvents, reportRuns, reportTasks, selectedReport, sourceTarget } from './twin-model.js';
 
 /** Why a run read a chosen conversation only in part (`automation_run.readCuts[].reason`). */
 const CUT_REASONS = { cap: 'message limit reached', calls: 'call limit reached', deadline: 'time limit reached', budget: 'too long to show in full' };
@@ -75,7 +75,7 @@ function reportDoc(s, run, zone, adding = false) {
   const o = d.output;
   const title = o.title || d.automationName || 'Report';
   const job = activeRun(s, d.automationId);
-  const workflow = records(s, 'automation').some(a => a.id === d.automationId);
+  const workflow = records(s, 'automation').find(a => a.id === d.automationId);
   const meta = [
     tag(reportCategory(run, s), 'sparkles'),
     `<time>${e(formatDateTime(d.startedAt, zone))}</time>`,
@@ -85,7 +85,7 @@ function reportDoc(s, run, zone, adding = false) {
     keptLabel(d) ? badge(keptLabel(d), 'info', 'sliders') : '',
   ].join('');
   const fresh = workflow
-    ? button(job ? 'Running…' : 'Run Fresh Now', { action: 'automation-run', variant: 'primary', size: 'sm', iconName: 'refresh', disabled: !!job, title: job ? 'This workflow is running' : 'Run this workflow again now', attrs: { 'data-id': d.automationId } })
+    ? button(job ? 'Running…' : 'Run Fresh Now', { action: 'automation-run', variant: 'primary', size: 'sm', iconName: 'refresh', disabled: !!job || needsMail(workflow.data), title: job ? 'This workflow is running' : needsMail(workflow.data) ? NEEDS_MAIL : 'Run this workflow again now', attrs: { 'data-id': d.automationId } })
     : '';
   return `<article class="ws-reports-doc" aria-label="${e(title)}">
     <header class="ws-reports-head">
