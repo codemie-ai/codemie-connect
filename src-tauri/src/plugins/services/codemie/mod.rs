@@ -148,6 +148,8 @@ const OPS: &[Op] = &[
     op("chat.next", Some("chat"), false),
     op("chat.join", Some("chat"), false),
     op("chat.running", Some("chat"), false),
+    // Off screen too: a Stop pressed while the message was on its way is carried out when its answer
+    // begins, and the user can be on another page by then.
     op("chat.stop", Some("chat"), false),
     op("chat.review", Some("chat"), true),
     op("chat.deny", Some("chat"), true),
