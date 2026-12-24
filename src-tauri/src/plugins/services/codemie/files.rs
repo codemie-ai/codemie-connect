@@ -614,16 +614,16 @@ struct Partial {
 }
 
 impl Partial {
-    /// Beside its place, so that one step brings it there whole. macOS can let Connect make the file
-    /// the user chose and no other one there: then among the system's temporary files. `None`:
-    /// neither can be made.
+    /// A new file is made beside its place, so that one step brings it there whole. macOS can let
+    /// Connect make the file the user chose and no other one there: then it is made among the
+    /// system's temporary files, for the user alone. So is what goes into a file that is there.
+    /// `None`: neither can be made.
     fn of(target: &Path) -> Option<(Partial, tokio::fs::File)> {
         let name = format!(".{}.part", uuid::Uuid::new_v4().simple());
-        let beside = target.parent().map(|folder| folder.join(&name));
-        // What takes the place of a file may be for as few as that one was.
-        let is_new = !target.symlink_metadata().is_ok_and(|m| m.is_file());
+        let folder = target.parent().filter(|_| !disk::is_file(target));
+        let beside = folder.map(|folder| folder.join(&name));
         let made = |at: PathBuf, is_beside| {
-            let file = match is_beside && is_new {
+            let file = match is_beside {
                 true => disk::create(&at),
                 false => disk::create_private(&at),
             };
@@ -638,13 +638,12 @@ impl Partial {
     /// Brings it to its place, once all of `file` is on the disk.
     fn place(&self, file: std::fs::File, target: &Path) -> Result<(), disk::Unwritten> {
         flush_file(&file)?;
-        if !self.is_beside {
-            drop(file);
+        drop(file);
+        // One that is there by now stays the same file, too.
+        if !self.is_beside || disk::is_file(target) {
             return disk::write_into(&self.at, target);
         }
         disk::mark(&self.at)?;
-        disk::take_rights(&file, target);
-        drop(file);
         Ok(std::fs::rename(&self.at, target)?)
     }
 }

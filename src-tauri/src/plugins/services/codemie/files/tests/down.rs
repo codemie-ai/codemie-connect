@@ -486,105 +486,119 @@ async fn a_file_is_open_to_those_who_could_open_the_one_before() {
         (Some(0o600), Some(0o600)),
         (Some(0o640), Some(0o640)),
         (Some(0o666), Some(0o666)),
-        (Some(0o400), Some(0o400)),
         // Nobody may run it, though the one before could be run.
         (Some(0o755), Some(0o644)),
+        // The user has shut it, against Connect too.
+        (Some(0o400), None),
         // As any other file.
         (None, None),
     ] {
-        let (answer, feed) = Answer::streamed();
-        let server = having(answer).await;
+        let server = having(Answer::raw(200, "tides")).await;
         let env = signed_in(&server, "mira");
         let folder = env.dir.path().join("saved");
         std::fs::create_dir_all(&folder).unwrap();
-        let after = after.unwrap_or_else(|| mode(&write(&env, "own.txt", "")));
+        let own = mode(&write(&env, "own.txt", ""));
         let to = folder.join("tides.csv");
         if let Some(before) = before {
             std::fs::write(&to, "the user's").unwrap();
             std::fs::set_permissions(&to, std::fs::Permissions::from_mode(before)).unwrap();
         }
+        let (partial, _file) = Partial::of(&to).unwrap();
+        let meanwhile = before.map_or(own, |_| 0o600);
+        assert_eq!(mode(&partial.at), meanwhile, "{before:?}");
+        drop(partial);
         env.picker.next_save(&to);
         let file = json!({"file": token("text/csv", "tides.csv")});
-        let looks = async {
-            feed.say("half of it, ");
-            let part = async {
-                loop {
-                    let mut names = names_in(&folder).into_iter();
-                    if let Some(part) = names.find(|name| name.ends_with(".part")) {
-                        break part;
-                    }
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            };
-            let part = tokio::time::timeout(Duration::from_secs(10), part).await;
-            let meanwhile = mode(&folder.join(part.expect("no part of it came")));
-            feed.say("and the rest");
-            drop(feed);
-            meanwhile
-        };
-        let (saved, meanwhile) = tokio::join!(call(&env, "files.save", file), looks);
-        saved.unwrap();
-        assert_eq!(std::fs::read(&to).unwrap(), b"half of it, and the rest");
-        assert_eq!(mode(&to), after, "{before:?}");
-        // Connect has to write into it, so it can be the user's own all the same.
-        assert_eq!(meanwhile & !after & 0o077, 0, "{before:?}: {meanwhile:o}");
-        if before.is_none() {
-            assert_eq!(meanwhile, after);
+        let done = call(&env, "files.save", file).await.map_err(|f| f.code);
+        let now = std::fs::read_to_string(&to).unwrap();
+        if before == Some(0o400) {
+            let shut = (done, now.as_str(), mode(&to));
+            assert_eq!(shut, (Err("server"), "the user's", 0o400));
+            continue;
         }
+        assert_eq!((done.is_ok(), now.as_str()), (true, "tides"), "{before:?}");
+        assert_eq!(mode(&to), after.unwrap_or(own), "{before:?}");
     }
 }
 
-/// A disk that keeps no rights may refuse them, as macOS does for a locked file. What came is saved
-/// all the same, for the user alone.
-#[cfg(target_os = "macos")]
+/// It is the same file afterwards: with its access list, under its other names, and open where it
+/// was open.
 #[tokio::test]
-async fn a_file_is_saved_where_its_rights_are_refused() {
-    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
-    let dir = tempfile::tempdir().unwrap();
-    let (to, locked) = (dir.path().join("tides.csv"), dir.path().join("locked"));
-    let open = std::fs::Permissions::from_mode(0o644);
-    std::fs::write(&to, "the user's").unwrap();
-    std::fs::set_permissions(&to, open.clone()).unwrap();
-    std::fs::write(&locked, "").unwrap();
-    let path = std::ffi::CString::new(locked.as_os_str().as_bytes()).unwrap();
-    // SAFETY: the string ends with a zero and lives until the call is over.
-    let flag = |flags| assert_eq!(unsafe { libc::chflags(path.as_ptr(), flags) }, 0);
-    let (partial, _) = Partial::of(&to).unwrap();
-    std::fs::write(&partial.at, "tides").unwrap();
-    flag(libc::UF_IMMUTABLE);
-    let file = std::fs::File::open(&locked).unwrap();
-    let refused = file.set_permissions(open).is_err();
-    let done = partial.place(file, &to).is_ok();
-    flag(0);
-    assert_eq!((refused, done), (true, true));
-    assert_eq!(std::fs::read_to_string(&to).unwrap(), "tides");
-    let mode = std::fs::metadata(&to).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+async fn a_file_that_is_there_is_written_into() {
+    // Only macOS can be asked about its list with what every computer has.
+    let list = |at: &Path| -> Vec<String> {
+        if !cfg!(target_os = "macos") {
+            return Vec::new();
+        }
+        let mut ls = std::process::Command::new("/bin/ls");
+        let all = ls.arg("-le").arg(at).output().unwrap().stdout;
+        let all = String::from_utf8(all).unwrap();
+        all.lines().skip(1).map(|l| l.trim().into()).collect()
+    };
+    let server = having(Answer::raw(200, "tides")).await;
+    let env = signed_in(&server, "mira");
+    let folder = env.dir.path().join("saved");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (to, other) = (folder.join("tides.csv"), env.dir.path().join("other.csv"));
+    std::fs::write(&to, "the user's, and longer than what comes").unwrap();
+    std::fs::hard_link(&to, &other).unwrap();
+    if cfg!(target_os = "macos") {
+        let mut shut = std::process::Command::new("/bin/chmod");
+        let shut = shut.args(["+a", "user:nobody deny read"]).arg(&to);
+        assert!(shut.status().unwrap().success());
+        assert_eq!(list(&to), ["0: user:nobody deny read"]);
+    }
+    let before = list(&to);
+    env.picker.next_save(&to);
+    let file = json!({"file": token("text/csv", "tides.csv")});
+    call(&env, "files.save", file).await.unwrap();
+    assert_eq!(list(&to), before);
+    let read = |at: &Path| std::fs::read_to_string(at).unwrap();
+    assert_eq!((read(&to), read(&other)), ("tides".into(), "tides".into()));
+    assert_eq!(names_in(&folder), ["tides.csv"]);
+    #[cfg(any(target_os = "macos", windows))]
+    assert!(is_marked(&to));
+
+    // Also one that wasn't there when the download began.
+    let to = folder.join("late.csv");
+    let (partial, file) = Partial::of(&to).unwrap();
+    std::fs::write(&partial.at, "late").unwrap();
+    std::fs::hard_link(&other, &to).unwrap();
+    partial.place(file.into_std().await, &to).unwrap();
+    drop(partial);
+    assert_eq!((read(&to), read(&other)), ("late".into(), "late".into()));
+    assert_eq!(names_in(&folder), ["late.csv", "tides.csv"]);
 }
 
-/// The user learns where the only copy of their file is, and the plugin doesn't.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_file_takes_its_place_only_when_it_is_on_the_disk() {
     use crate::storage::FLUSH_FAILURE;
-    let dir = tempfile::tempdir().unwrap();
-    let to = dir.path().join("tides.csv");
-    std::fs::write(&to, "the user's").unwrap();
-    let mut said = Vec::new();
-    for lost in [Some((0, libc::EIO)), None] {
-        let (partial, file) = Partial::of(&to).unwrap();
-        let file = file.into_std().await;
-        FLUSH_FAILURE.with(|f| f.set(lost));
-        let done = partial.place(file, &to);
-        FLUSH_FAILURE.with(|f| f.set(None));
-        drop(partial);
-        said.push((done.is_ok(), std::fs::read_to_string(&to).unwrap()));
-        // Nothing but the user's file is left there.
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    for before in [Some("the user's"), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("tides.csv");
+        if let Some(before) = before {
+            std::fs::write(&to, before).unwrap();
+        }
+        let mut said = Vec::new();
+        for lost in [Some((0, libc::EIO)), None] {
+            let (partial, file) = Partial::of(&to).unwrap();
+            let file = file.into_std().await;
+            FLUSH_FAILURE.with(|f| f.set(lost));
+            let done = partial.place(file, &to);
+            FLUSH_FAILURE.with(|f| f.set(None));
+            drop(partial);
+            said.push((done.is_ok(), std::fs::read_to_string(&to).ok()));
+            // Nothing but the user's file is left there.
+            let left = std::fs::read_dir(dir.path()).unwrap().count();
+            assert_eq!(left, usize::from(to.exists()));
+        }
+        let had = before.map(String::from);
+        assert_eq!(said, [(false, had), (true, Some(String::new()))]);
     }
-    assert_eq!(said, [(false, "the user's".into()), (true, String::new())]);
 }
 
+/// The user learns where the only copy of their file is, and the plugin doesn't.
 #[tokio::test]
 async fn a_copy_that_stays_is_shown_to_the_user() {
     let env = Env::new();
