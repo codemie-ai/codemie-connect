@@ -522,18 +522,14 @@ mod tests {
 
         for (status, said, code) in [
             (403, "Access denied", "permission"),
-            (403, "Feature not available", "unavailable"),
-            (
-                403,
-                "User enrichment analytics is not enabled for this instance.",
-                "unavailable",
-            ),
-            (404, "Headroom feature is not available", "unavailable"),
-            (404, "Conversation not found", "not_found"),
+            (403, "This feature is not available", "unavailable"),
+            (403, "This is not enabled for this server", "unavailable"),
+            (404, "This feature is not available", "unavailable"),
+            (404, "No such chat", "not_found"),
             (422, "wrong", "bad"),
             (429, "slow down", "limit"),
             (504, "took too long", "slow"),
-            (500, "Analytics storage is not available", "server"),
+            (500, "The archive is not available", "server"),
         ] {
             assert_eq!(
                 code_of(Answer::error(status, said)).await,
@@ -626,7 +622,7 @@ mod tests {
     async fn cookies_and_the_token_are_never_sent_together() {
         let server = Server::start(|r| match r.header("authorization") {
             Some("Bearer jwt.good") => Answer::json(json!({"user_id": "u-mira"})),
-            _ => Answer::error(401, "Authentication failed"),
+            _ => Answer::error(401, "Who is this?"),
         })
         .await;
         let env = signed_in(&server, "mira");

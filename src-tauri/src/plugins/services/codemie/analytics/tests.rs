@@ -542,7 +542,7 @@ async fn a_report_is_kept_five_minutes_per_account_and_filters() {
 async fn a_failed_report_is_not_kept() {
     let n = AtomicUsize::new(0);
     let server = Server::codemie_with(move |_| match n.fetch_add(1, Ordering::SeqCst) {
-        1 => Answer::error(503, "Analytics storage is not available"),
+        1 => Answer::error(503, "The archive is not available"),
         n => Answer::json(json!({"data": {"n": n}})),
     })
     .await;
@@ -690,35 +690,35 @@ async fn a_refusal_never_quotes_the_arguments() {
 #[tokio::test]
 async fn a_feature_that_is_off_is_unavailable() {
     for (report, status, said, code) in [
-        ("summary", 403, "Feature not available", "unavailable"),
+        (
+            "summary",
+            403,
+            "This feature is not available",
+            "unavailable",
+        ),
         (
             "cli.people",
             403,
-            "User enrichment analytics is not enabled for this instance.",
+            "This is not enabled for this server",
             "unavailable",
         ),
         (
             "savings.routing",
             404,
-            "Routing Analytics feature is not available",
+            "This feature is not available",
             "unavailable",
         ),
         ("ai.overview", 404, "Not Found", "unavailable"),
         (
             "ai.session",
             404,
-            "Local Analytics feature is not available",
+            "This feature is not available",
             "unavailable",
         ),
-        ("ai.session", 404, "Session not found", "not_found"),
+        ("ai.session", 404, "No such session", "not_found"),
         ("summary", 403, "Access denied", "permission"),
         ("summary", 403, "Forbidden", "permission"),
-        (
-            "ai.sessions",
-            504,
-            "The sessions list took too long to build",
-            "slow",
-        ),
+        ("ai.sessions", 504, "That took too long", "slow"),
     ] {
         let server = Server::codemie_with(move |_| Answer::error(status, said)).await;
         let env = signed_in(&server, "mira");

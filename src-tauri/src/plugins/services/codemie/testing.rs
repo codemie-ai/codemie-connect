@@ -253,7 +253,7 @@ impl Server {
                 })
                 .unwrap_or("");
             match (person(who), r.path()) {
-                (None, _) => Answer::error(401, "Authentication failed"),
+                (None, _) => Answer::error(401, "Who is this?"),
                 (Some(user), "/v1/user") => Answer::json(user),
                 (Some(_), _) => more(r),
             }

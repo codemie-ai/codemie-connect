@@ -43,7 +43,7 @@ fn tool_ends(id: &str, name: &str, output: &str) -> Value {
 }
 
 fn waits(id: &str, name: &str, input: &str) -> Value {
-    let mut t = thought(id, name, "Tool call is waiting for user approval.", false);
+    let mut t = thought(id, name, "It waits for you.", false);
     t["input_text"] = json!(input);
     t["interrupted"] = json!(true);
     let mut c = chunk(t);
@@ -310,7 +310,7 @@ fn hidden_steps_give_only_the_answer() {
     // A call that waits is shown all the same, by the few fields it comes with.
     live = heard(&[json!({"last": true, "thought": {
         "id": "t-1", "parent_id": null, "author_name": "Create Issue", "author_type": "Tool",
-        "input_text": "{}", "message": "Tool call is waiting for user approval.",
+        "input_text": "{}", "message": "It waits for you.",
         "interrupted": true, "in_progress": false,
     }})]);
     assert_eq!(live.ended(), Ended::Waiting);
@@ -597,7 +597,7 @@ fn an_answer_from_the_stored_chat_goes_on() {
             {"id": "m-1", "author_name": "Codemie Thoughts", "message": "Two things.",
              "in_progress": false},
             {"id": "t-1", "author_name": "Create Issue", "input_text": "{}", "interrupted": true,
-             "in_progress": false, "message": "Tool call is waiting for user approval."},
+             "in_progress": false, "message": "It waits for you."},
         ]},
     ]));
     let answer = &stored[0].answers[0];

@@ -46,7 +46,7 @@ async fn ten_calls_that_are_refused_ask_once() {
 async fn a_session_that_has_ended_ends_at_once() {
     let page = "<!DOCTYPE html><title>Sign in</title>";
     for ended in [
-        Answer::error(401, "Authentication failed"),
+        Answer::error(401, "Who is this?"),
         // From a sign-in proxy in front of the server.
         Answer::raw(302, "").with("location", "https://sign-in.example.com/start"),
         Answer::raw(403, page).with("content-type", "text/html"),

@@ -66,7 +66,7 @@ async fn server(files: Vec<(&'static str, Value)>) -> Server {
         "/v1/skills/s-1/companion-files/content" => {
             let path = r.asked("path").unwrap();
             let file = files.iter().find(|(p, _)| *p == path);
-            file.map_or(Answer::error(404, "Companion file not found"), |(_, v)| Answer::json(v.clone()))
+            file.map_or(Answer::error(404, "No such file"), |(_, v)| Answer::json(v.clone()))
         }
         _ => Answer::error(404, "Not found"),
     })
@@ -300,7 +300,7 @@ async fn who_uses_a_skill_is_said_when_it_is_known() {
             json!([{"id": "a-1", "name": "A", "icon": false}]),
         ),
         (Answer::json(json!("x")), json!([])),
-        (Answer::error(403, "Permission denied"), json!([])),
+        (Answer::error(403, "Not for you"), json!([])),
     ] {
         let server = Server::codemie_with(move |r| match r.path() {
             "/v1/skills/s-1" => Answer::json(detailed()),

@@ -353,7 +353,7 @@ async fn keeping(now: Value) -> (Server, Arc<Mutex<Value>>) {
                 held[key] = v.clone();
             }
         } else if held.is_null() {
-            return Answer::error(404, "Preferences not found");
+            return Answer::error(404, "Nothing is kept yet");
         }
         Answer::json(held.clone())
     })
@@ -463,7 +463,10 @@ async fn two_quick_favourites_both_stay() {
 async fn preferences_connect_cannot_read_are_not_overwritten() {
     for (answer, code) in [
         (Answer::error(500, "no"), "server"),
-        (Answer::error(403, "Feature not available"), "unavailable"),
+        (
+            Answer::error(403, "This feature is not available"),
+            "unavailable",
+        ),
         (Answer::raw(200, ""), "server"),
         (Answer::json(json!([])), "server"),
         // Only CodeMie itself can say that there are none yet.

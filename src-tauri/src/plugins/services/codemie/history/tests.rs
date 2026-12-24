@@ -268,10 +268,9 @@ fn a_step_is_done_only_when_that_is_said() {
     assert_eq!(state(json!({})), ("done", "stopped", words()));
     let waits = json!({"in_progress": false, "interrupted": true});
     assert_eq!(state(waits), ("waiting", "waiting", String::new()));
-    let denied = json!({"in_progress": false, "aborted": true, "message": "Tool call was denied by the user."});
+    let denied = json!({"in_progress": false, "aborted": true, "message": "This was denied."});
     assert_eq!(state(denied), ("done", "denied", String::new()));
-    let cancelled =
-        json!({"in_progress": false, "aborted": true, "message": "Tool call was cancelled."});
+    let cancelled = json!({"in_progress": false, "aborted": true, "message": "This was stopped."});
     assert_eq!(state(cancelled), ("done", "stopped", String::new()));
 }
 

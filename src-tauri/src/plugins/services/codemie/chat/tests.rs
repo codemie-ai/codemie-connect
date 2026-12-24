@@ -143,7 +143,7 @@ fn some_turns() -> Value {
 fn waiting_step(id: &str, name: &str, input: &str) -> Value {
     json!({"id": id, "parent_id": null, "author_name": name, "author_type": "Tool",
         "input_text": input, "metadata": {}, "interrupted": true, "in_progress": false,
-        "message": "Tool call is waiting for user approval.", "children": []})
+        "message": "It waits for you.", "children": []})
 }
 
 /// The model says this in the step `id`.
@@ -341,7 +341,7 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
         }
         ("POST", ["conversations", id, "abort"]) => {
             let Some(c) = kept.chats.get_mut(*id) else {
-                return Answer::error(404, "Conversation not found");
+                return Answer::error(404, "No such chat");
             };
             // No other entry than the last one is marked.
             if let Some(last) = c["history"].as_array_mut().unwrap().last_mut() {
@@ -350,7 +350,7 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
                     last["status"] = json!("interrupted");
                 }
             }
-            Answer::json(json!({"message": "Conversation generation aborted successfully"}))
+            Answer::json(json!({"message": "It ends"}))
         }
         ("GET", ["conversations", id]) => one(given(kept, id, r).as_ref()),
         ("PUT", ["conversations", id]) => {
@@ -383,10 +383,10 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
             let decided = items(&d["decisions"]).map(|d| d["thought_id"].as_str().unwrap());
             let decided: HashSet<_> = decided.map(String::from).collect();
             if waiting(&last["thoughts"]).is_empty() {
-                return Answer::error(404, "No pending tool call found for this conversation.");
+                return Answer::error(404, "Nothing waits here");
             }
             if waiting(&last["thoughts"]) != decided {
-                return Answer::error(409, "The decisions do not match.");
+                return Answer::error(409, "Others wait here");
             }
             // What was decided on doesn't wait any more.
             let last = kept.chats.get_mut(id).unwrap()["history"]
@@ -401,7 +401,7 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
                 step["interrupted"] = json!(false);
                 if d["action"] == "deny" {
                     step["aborted"] = json!(true);
-                    step["message"] = json!("Tool call was denied by the user.");
+                    step["message"] = json!("This was denied.");
                 }
             }
             say(kept, id, None)
@@ -413,7 +413,7 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
         }
         ("DELETE", ["conversations", id]) => {
             kept.chats.remove(*id);
-            Answer::json(json!({"message": "Specified conversation removed"}))
+            Answer::json(json!({"message": "It is gone"}))
         }
         ("DELETE", ["conversations", id, "history"]) => {
             kept.chats.get_mut(*id).unwrap()["history"] = json!([]);
