@@ -1914,7 +1914,8 @@ const quiet = (page, limit = 2000) => page.evaluate(limit => new Promise(resolve
 }), limit).catch(() => {});
 
 async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, twin = false, updates = null, taskProvider = null } = {}) {
-  const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
+  // The window writes dates as the browser's language does: the same one on every computer.
+  const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1, locale: 'en-US' });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -2903,6 +2904,13 @@ for (const theme of ['dark', 'light']) {
   });
 
   await check(`${theme}: a new message makes the summary stale and Refresh runs again`, async () => {
+    // A page of its own, so that a fault in the check above isn't told twice.
+    const { page, context, errors } = await open({ theme, hash: '#/inbox', longThread: true });
+    await page.click('.ws-inbox-row[data-id="m-reply-1"]');
+    await summaryPlan(page, { outcome: 'ok', ms: 300, asks: ASKS });
+    await page.click('[data-action="ai-summarize"]');
+    await page.click('[data-action="summary-ask-commit"][data-index="0"]');
+    await page.waitForSelector('.ws-summary-added');
     await page.evaluate(() => window.__setSummaryStale(true));
     await page.waitForSelector('.ws-summary-stale-note');
     assert(/New messages since this summary/.test(await text(page, '.ws-summary-stale-note')), 'note');
@@ -2919,6 +2927,9 @@ for (const theme of ['dark', 'light']) {
     await page.waitForSelector('.ws-summary .ws-draft-error:has-text("isn\'t signed in")', { timeout: 5000 });
     assert(await page.locator('.ws-summary-text').count() === 1, 'a failed refresh keeps the old summary');
     await shot(page, `${theme}-summary-refresh-failed`);
+    assert(errors.length === 0, errors.join(' | '));
+    await context.close().catch(() => {});
+    currentPage = null;
   });
 
   await check(`${theme}: summary no page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
