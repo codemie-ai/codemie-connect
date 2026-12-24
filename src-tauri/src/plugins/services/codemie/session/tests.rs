@@ -170,17 +170,84 @@ async fn the_listener_takes_a_good_answer_only() {
     assert_eq!(came.user.name.as_deref(), Some("Mira Holt"));
     assert_eq!(came.origin, server.origin);
 
-    // The page the browser lands on is static and loads nothing.
-    let done = say(port, &navigation(port, "/done", "")).await;
-    assert!(done.starts_with("HTTP/1.1 200 OK\r\n"), "{done}");
-    assert!(done.contains("Content-Security-Policy: default-src 'none';"));
-    for loads in ["<script", "src=", "href=", "url(", "@import"] {
-        assert!(!done.contains(loads), "{loads}");
-    }
     // Without the Sec-Fetch lines, as an older browser sends it, and over 127.0.0.1.
     let old = plain(&format!("host: 127.0.0.1:{port}\r\n"));
     assert!(say(port, &old).await.starts_with("HTTP/1.1 302"));
     attempt.next().await.unwrap();
+}
+
+/// Every page is static, has no script and loads nothing. None says that the user is signed in:
+/// they have to confirm in Connect who they are.
+#[tokio::test]
+async fn the_pages_say_what_to_do_next_and_load_nothing() {
+    let server = Server::codemie().await;
+    let attempt = attempt(&server).await;
+    let port = attempt.port();
+    let mut pages = Vec::new();
+    for target in ["/done", "/auth?token=%00", "/over", "/"] {
+        pages.push(say(port, &navigation(port, target, "")).await);
+    }
+    let says = [
+        (
+            "200 OK",
+            "success",
+            "Almost done",
+            "Go back to CodeMie Connect and confirm that this is your account. You can close this tab.",
+            Some("One step left in the app"),
+        ),
+        (
+            "400 Bad Request",
+            "error",
+            "Sign-in didn&#39;t complete",
+            "Go back to CodeMie Connect and try again.",
+            Some("Nothing was changed in your account"),
+        ),
+        (
+            "200 OK",
+            "neutral",
+            "This sign-in is over",
+            "Go back to CodeMie Connect. If you aren&#39;t signed in there yet, start again.",
+            None,
+        ),
+        (
+            "404 Not Found",
+            "neutral",
+            "Nothing here",
+            "You can close this tab.",
+            None,
+        ),
+    ];
+    for (page, (status, state, title, message, hint)) in pages.iter().zip(says) {
+        let (head, body) = page.split_once("\r\n\r\n").unwrap();
+        let lines = [
+            &format!("HTTP/1.1 {status}"),
+            "Content-Type: text/html; charset=utf-8",
+            "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "X-Content-Type-Options: nosniff",
+            "Referrer-Policy: no-referrer",
+            "Cache-Control: no-store",
+            "Connection: close",
+            &format!("Content-Length: {}", body.len()),
+        ];
+        assert_eq!(head.split("\r\n").collect::<Vec<_>>(), lines, "{title}");
+        assert!(body.contains(&format!("data-state=\"{state}\"")), "{title}");
+        assert!(body.contains(&format!("<h1>{title}</h1>")), "{title}");
+        assert!(body.contains(&format!("<p>{message}</p>")), "{title}");
+        let hints: Vec<_> = body.split("<div class=\"hint ").skip(1).collect();
+        assert_eq!(hints.len(), usize::from(hint.is_some()), "{title}");
+        assert!(hint.is_none_or(|hint| hints[0].contains(hint)), "{title}");
+        let footer =
+            "<footer>Your sign-in stays on this computer, and plugins never see it.</footer>";
+        assert!(body.replace('\u{a0}', " ").contains(footer), "{title}");
+        assert!(!body.contains("{{"), "{title}");
+        // Parts of its own picture aside.
+        let body = body.replace("url(#", "");
+        for loads in [
+            "<script", "nonce", "src=", "href=", "url(", "@import", "http",
+        ] {
+            assert!(!body.contains(loads), "{title}: {loads}");
+        }
+    }
 }
 
 #[tokio::test]

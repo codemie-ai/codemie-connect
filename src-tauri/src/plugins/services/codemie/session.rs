@@ -25,6 +25,7 @@ use crate::plugins::services::cas::sha_hex;
 use crate::plugins::services::lock;
 use crate::plugins::services::settings::write_private;
 use crate::plugins::tree::delete_path;
+use crate::signin_page::{self, Hint, Page, State, UNCHANGED};
 use base64::Engine;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, COOKIE};
 use reqwest::Client;
@@ -754,22 +755,30 @@ async fn talk(mut stream: TcpStream, door: &Door) {
                 false if door.is_over() => moved("/over"),
                 false => page(
                     "400 Bad Request",
-                    "This sign-in didn’t work",
+                    State::Error,
+                    "Sign-in didn't complete",
                     "Go back to CodeMie Connect and try again.",
                 ),
             }
         }
         Asked::Done => page(
             "200 OK",
-            "Go back to CodeMie Connect",
-            "It asks you there who you are. You can close this page.",
+            State::Success,
+            "Almost done",
+            "Go back to CodeMie Connect and confirm that this is your account. You can close this tab.",
         ),
         Asked::Over => page(
             "200 OK",
+            State::Neutral,
             "This sign-in is over",
-            "Go back to CodeMie Connect and start again. You can close this page.",
+            "Go back to CodeMie Connect. If you aren't signed in there yet, start again.",
         ),
-        Asked::Nothing => page("404 Not Found", "Nothing here", "You can close this page."),
+        Asked::Nothing => page(
+            "404 Not Found",
+            State::Neutral,
+            "Nothing here",
+            "You can close this tab.",
+        ),
     };
     let _ = tokio::time::timeout(HEAD_TIME, async {
         stream.write_all(answer.as_bytes()).await?;
@@ -848,11 +857,31 @@ fn moved(to: &str) -> String {
     format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 }
 
-/// A static page that loads nothing.
-fn page(status: &str, title: &str, text: &str) -> String {
-    let body = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>CodeMie Connect</title><style>:root{{color-scheme:light dark}}body{{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:20vh auto;padding:0 1.5rem;text-align:center}}h1{{font-size:1.4rem}}</style><h1>{title}</h1><p>{text}</p></html>"
-    );
+/// The user still has to say in Connect that this is their account.
+const ONE_LEFT: Hint = Hint {
+    class: "hint-success",
+    icon: r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>"#,
+    text: "One step left in the app",
+};
+
+/// A static page that loads nothing and has no script. It looks like the one of the Microsoft
+/// sign-in.
+fn page(status: &str, state: State, title: &'static str, message: &'static str) -> String {
+    let hints: &[Hint] = match state {
+        State::Success => &[ONE_LEFT],
+        State::Error => &[UNCHANGED],
+        State::Neutral => &[],
+    };
+    let body = signin_page::html(&Page {
+        state,
+        title,
+        message,
+        hints,
+        // Its second half stays together, so that no single word stands in the last line.
+        footer:
+            "Your sign-in stays on this computer, and\u{a0}plugins\u{a0}never\u{a0}see\u{a0}it.",
+        script: None,
+    });
     format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()

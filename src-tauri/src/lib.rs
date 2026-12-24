@@ -8,6 +8,7 @@ mod navigation;
 #[doc(hidden)]
 pub mod plugins;
 mod recording;
+mod signin_page;
 mod state;
 mod steps;
 mod storage;
