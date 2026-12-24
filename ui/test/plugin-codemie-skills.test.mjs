@@ -698,6 +698,20 @@ test('a_side_that_isnt_there_and_copies_that_are_the_same_are_said', async () =>
   }
 });
 
+test('of_a_file_with_the_name_of_one_of_yours_the_dialog_doesnt_say_it_isnt_there', async () => {
+  const files = ['docs/new.md', 'docs/other.md'].map(path => ({ path, size: 9, script: false, change: 'added' }));
+  // The disk may take the two for one name.
+  const d = update({ files, aside: ['Docs/NEW.md'] }, () => ({ now: page('n'), was: null }));
+  const panel = () => read(d.dialog.querySelector('[data-part="file"]'));
+  await d.press('docs/new.md');
+  assert.match(panel(), /A file of yours has this name: see below\./);
+  assert.doesNotMatch(panel(), /isn’t on this computer/);
+  assert.match(d.text(), /These files of yours have the name of a new one\.[^\n]*:\nDocs\/NEW\.md/);
+  await d.press('docs/other.md');
+  assert.match(panel(), /It isn’t on this computer\./);
+  d.close();
+});
+
 // ------------------------------------------------------------------ removing
 
 test('that_a_removal_cant_be_undone_stands_before_any_list', () => {

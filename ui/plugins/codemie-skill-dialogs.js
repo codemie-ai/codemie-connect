@@ -48,7 +48,7 @@ const fileList = (files, word = () => '') => `<div>${head(count(files.length, 'f
   <ul class="ws-cm-files">${files.map((f, i) => `<li><button type="button" class="ws-cm-file" data-file="${i}" aria-expanded="false">${f.script ? badge('Can run', 'warning') : ''}<span>${word(f)}${pathed(f.path)}</span><small>${f.size === null ? '' : sizeOf(f.size)}</small></button></li>`).join('')}</ul>
   <section class="ws-cm-open" data-part="file" aria-label="Open file" hidden></section></div>`;
 
-/** Opens the file whose row is pressed, one at a time: `draw(box, value, load, label)` gets Rust's
+/** Opens the file whose row is pressed, one at a time: `draw(box, value, load, label, path)` gets Rust's
  *  answer about it, `load(from)` asks for a later page, and `label` says what text it is. */
 function openFiles(dialog, files, peek, draw) {
   const panel = dialog.querySelector('[data-part="file"]');
@@ -80,7 +80,7 @@ function openFiles(dialog, files, peek, draw) {
     const place = placeOf(panel, row);
     try {
       if (answer.error) throw answer.error;
-      draw(box, answer.value, async from => (await peek({ file: path, from })).value, `text of ${plain(path)}`);
+      draw(box, answer.value, async from => (await peek({ file: path, from })).value, `text of ${plain(path)}`, path);
     } catch (e) {
       box.innerHTML = warning(failure(e));
     }
@@ -124,8 +124,9 @@ function showPage(box, page, load, label) {
 const isCopy = copy => typeof copy?.at === 'string' && typeof copy.other === 'string' && typeof copy.gone === 'boolean';
 
 /** The new copy of a file and the one on this computer: line by line when both are short texts,
- *  else one after the other, each with its own “Show more”. */
-function showBoth(box, value, load, label) {
+ *  else one after the other, each with its own “Show more”. `hasOther`: a file of the user's own has
+ *  this name. */
+function showBoth(box, value, load, label, hasOther) {
   const { now, was, copy } = value ?? {};
   for (const page of [now, was]) if (page !== null && !isPage(page, 0)) throw unreadable();
   if (copy !== undefined && !isCopy(copy)) throw unreadable();
@@ -135,7 +136,7 @@ function showBoth(box, value, load, label) {
     box = box.children[1];
   }
   const oneByOne = () => {
-    const sides = [['The new copy', 'now', now, 'The new copy doesn’t have this file.'], [`As it is ${here}`, 'was', was, 'It isn’t on this computer.']];
+    const sides = [['The new copy', 'now', now, 'The new copy doesn’t have this file.'], [`As it is ${here}`, 'was', was, hasOther ? 'A file of yours has this name: see below.' : 'It isn’t on this computer.']];
     box.innerHTML = sides.map(([title, , page, none]) => `<div>${page ? head(title) : line(none)}<div></div></div>`).join('');
     sides.forEach(([, side, page], i) => { if (page) showPage(box.children[i].children[1], page, async from => (await load(from))?.[side], `${label}, ${side === 'now' ? 'the new copy' : `as it is ${spoken}`}`); });
   };
@@ -327,7 +328,9 @@ function update(f, peek) {
       ${listed('These files aren’t there any more, and the author removed them too:', f.gone.filter(path => removed.includes(path)).map(pathed))}
       ${around(f)}`,
     start(dialog) {
-      openFiles(dialog, files, peek, showBoth);
+      // As a disk compares names that takes no note of the case.
+      const aside = new Set(f.aside.map(path => path.toLowerCase()));
+      openFiles(dialog, files, peek, (box, value, load, label, path) => showBoth(box, value, load, label, aside.has(path.toLowerCase())));
       startAbout(dialog, f);
       return async () => true;
     },
