@@ -810,10 +810,13 @@ async function cardChecks({ open, check, assert, shot, armed, theme, framed, noO
     // The frame follows a scroll one animation frame later: until then a click could still hit it.
     await notify.evaluate(el => el.scrollIntoView({ block: 'center' }));
     await page.waitForTimeout(100);
+    const scrolled = () => page.evaluate(() => document.querySelector('.ws-settings-panels').scrollTop);
+    const from = await scrolled();
     await notify.uncheck({ force: true });
     await page.waitForFunction(() => window.__helloSettings.find(x => x.key === 'notify').value === false);
     await page.waitForTimeout(200);
     assert((await frame.locator('body').evaluate(() => window.heard)).join() === 'notify', 'the card hears what Connect saved');
+    assert(from > 200 && Math.abs(await scrolled() - from) <= 1, `a switch under the card moves the page from ${from} to ${await scrolled()}`);
     assert(errors.length === 0, errors.join(' | '));
     await context.close().catch(() => {});
   });

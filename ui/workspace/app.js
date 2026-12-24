@@ -585,6 +585,8 @@ async function render() {
   if (state.route === 'inbox' && drawMailFrames()) queueMicrotask(() => render().catch(fail));
   for (const menu of openMenus) root.querySelector(`details[data-menu="${CSS.escape(menu)}"]`)?.setAttribute('open', '');
   if (state.route === 'inbox') rememberDraftBaseline(s);
+  // So has a plugin's card: without it the page is too short for where it was scrolled to.
+  pluginHost?.place();
   restoreScroll(saved);
   measureToday();
   // A background update keeps keyboard focus on the same control, and only on that one: when
