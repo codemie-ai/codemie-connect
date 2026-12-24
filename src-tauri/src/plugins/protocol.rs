@@ -49,11 +49,12 @@ const SHUT_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'";
 /// The policy of a plugin's files: DESIGN 7.3's, with `'self'` spelled out as the plugin's own
 /// origin. WebKit matches `'self'` against the document's origin, which in a sandboxed frame is
 /// opaque, so `'self'` admits nothing there: the native isolation smoke saw the shim's own module
-/// script blocked. Naming the origin is what `'self'` was meant to say.
+/// script blocked. Naming the origin is what `'self'` was meant to say. Media and objects, a
+/// plugin's own files too, bring players and viewers of the system's; no plugin page needs them.
 pub fn frame_csp(origin: &str) -> String {
     format!(
         "default-src {origin}; script-src {origin}; style-src {origin} 'unsafe-inline'; \
-         img-src {origin} data:; connect-src 'none'"
+         img-src {origin} data:; connect-src 'none'; media-src 'none'; object-src 'none'"
     )
 }
 
@@ -688,13 +689,14 @@ mod tests {
         // DESIGN 7.3's policy, with 'self' spelled out as the plugin's own origin: WebKit matches
         // 'self' against a sandboxed frame's opaque origin, so 'self' allows nothing there.
         let design = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-                      img-src 'self' data:; connect-src 'none'";
+                      img-src 'self' data:; connect-src 'none'; media-src 'none'; object-src 'none'";
         assert_eq!(frame_csp(mac), design.replace("'self'", mac));
         assert_eq!(
             frame_csp(mac),
             "default-src connect-plugin://hello; script-src connect-plugin://hello; \
              style-src connect-plugin://hello 'unsafe-inline'; \
-             img-src connect-plugin://hello data:; connect-src 'none'"
+             img-src connect-plugin://hello data:; connect-src 'none'; media-src 'none'; \
+             object-src 'none'"
         );
         let head = Request::head("connect-plugin://hello/client.js")
             .body(Vec::new())

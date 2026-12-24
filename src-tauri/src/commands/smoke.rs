@@ -168,13 +168,14 @@ pub fn smoke_emit(line: String) {
 }
 
 /// The isolation gate's fields and the value each must have (DESIGN 7.3).
-const ISOLATION_GATE: [(&str, bool); 10] = [
+const ISOLATION_GATE: [(&str, bool); 11] = [
     ("tauriGlobal", false),
     ("internals", false),
     ("ipcFetchRejected", true),
     ("invokeRejected", true),
     ("parentBlocked", true),
     ("moduleImportWorks", true),
+    ("mediaRefused", true),
     ("localStorageThrows", true),
     // The network (`smoke_network`): the frames tried it, nothing of theirs arrived, and the
     // window's own tries did.
@@ -254,6 +255,7 @@ mod tests {
             "invokeRejected": true,
             "parentBlocked": true,
             "moduleImportWorks": true,
+            "mediaRefused": true,
             "localStorageThrows": true,
             "networkTried": true,
             "networkClosed": true,
@@ -289,6 +291,7 @@ mod tests {
             ("ipcFetchRejected", json!(false)),
             ("parentBlocked", json!(false)),
             ("moduleImportWorks", json!(false)),
+            ("mediaRefused", json!(false)),
             ("localStorageThrows", json!(false)),
             ("localStorageThrows", Value::Null),
             ("networkTried", json!(false)),
@@ -308,7 +311,7 @@ mod tests {
             Some(&run()),
         );
         assert_eq!(none["pass"], json!(false));
-        assert_eq!(none["failed"].as_array().unwrap().len(), 11);
+        assert_eq!(none["failed"].as_array().unwrap().len(), 12);
     }
 
     #[test]

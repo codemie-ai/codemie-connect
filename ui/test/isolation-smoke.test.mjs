@@ -4,8 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { networkVerdict } from '../plugins/isolation-smoke.js';
 
-const TRIED = { peer: 'TypeError', link: 'tried', click: 'tried', name: 'tried' };
-const MAIN = ['main.click', 'main.link', 'main.peer'];
+const TRIED = { peer: 'TypeError', link: 'tried', click: 'tried', name: 'tried', report: 'tried' };
+const MAIN = ['main.click', 'main.link', 'main.peer', 'main.report'];
 const run = over => ({
   before: { heard: [], names: 2 },
   frames: { heard: [], names: 2 },
@@ -32,7 +32,9 @@ test('a listener that hears nothing, or a frame that tried nothing, proves nothi
   assert.deepEqual(networkVerdict(run({ main: { heard: MAIN, names: 2 } })), deaf);
   const idle = { ...PASS, networkTried: false };
   assert.deepEqual(networkVerdict(run({ tried: { frame: TRIED } })), idle);
-  assert.deepEqual(networkVerdict(run({ tried: { frame: { ...TRIED, link: 'SecurityError' }, nested: TRIED } })), idle);
+  for (const way of ['link', 'click', 'name', 'report']) {
+    assert.deepEqual(networkVerdict(run({ tried: { frame: { ...TRIED, [way]: 'SecurityError' }, nested: TRIED } })), idle, way);
+  }
 });
 
 test('a WebKit that doesn’t count names leaves only them out', () => {

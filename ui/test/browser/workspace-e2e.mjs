@@ -47,7 +47,7 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, {
         'content-type': TYPES[extname(file)] || 'application/octet-stream',
         'access-control-allow-origin': 'null',
-        'content-security-policy': `default-src ${origin}; script-src ${origin}; style-src ${origin} 'unsafe-inline'; img-src ${origin} data:; connect-src 'none'`,
+        'content-security-policy': `default-src ${origin}; script-src ${origin}; style-src ${origin} 'unsafe-inline'; img-src ${origin} data:; connect-src 'none'; media-src 'none'; object-src 'none'`,
         'x-content-type-options': 'nosniff',
       });
       res.end(body);

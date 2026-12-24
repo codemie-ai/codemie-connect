@@ -36,9 +36,9 @@ const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export function networkVerdict({ before, frames, main, tried }) {
   const arrives = way => main.heard.includes(`main.${way}`);
   return {
-    networkTried: ['frame', 'nested'].every(place => ['link', 'click', 'name'].every(way => tried?.[place]?.[way] === 'tried')),
+    networkTried: ['frame', 'nested'].every(place => ['link', 'click', 'name', 'report'].every(way => tried?.[place]?.[way] === 'tried')),
     networkClosed: main.heard.every(x => x.startsWith('main.')) && !frames.heard.length && frames.names === before.names,
-    networkHeard: ['peer', 'link', 'click'].every(arrives) && (main.names === null || main.names > frames.names),
+    networkHeard: ['peer', 'link', 'click', 'report'].every(arrives) && (main.names === null || main.names > frames.names),
   };
 }
 

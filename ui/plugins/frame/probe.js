@@ -43,6 +43,25 @@ function nestedNetwork() {
   });
 }
 
+// A media file and an object, both a file of the frame's own: its policy must refuse them.
+// Resolves with the directives that did, once both have or after a while.
+function ownMedia() {
+  return new Promise((resolve) => {
+    const refused = new Set();
+    const timer = setTimeout(() => resolve([...refused]), 3000);
+    document.addEventListener('securitypolicyviolation', ({ effectiveDirective }) => {
+      if (effectiveDirective === 'media-src' || effectiveDirective === 'object-src') refused.add(effectiveDirective);
+      if (refused.size < 2) return;
+      clearTimeout(timer);
+      resolve([...refused]);
+    });
+    document.body.append(
+      Object.assign(document.createElement('video'), { src: './probe-import.js' }),
+      Object.assign(document.createElement('object'), { data: './probe-import.js' }),
+    );
+  });
+}
+
 function describeError(e) {
   return `${(e && e.name) || 'Error'}: ${(e && e.message) || e}`;
 }
@@ -149,6 +168,8 @@ async function run() {
   observed.localStorage = attempt(() => window.localStorage.length);
   observed.sessionStorage = attempt(() => window.sessionStorage.length);
   observed.cookie = attempt(() => document.cookie);
+  // Before the network, where the page gives itself a policy that refuses media too.
+  observed.ownMedia = await ownMedia();
   observed.network = { frame: tryNetwork(portsOf('frame')), nested: await nestedNetwork() };
   observed.escapes = escapes();
 
@@ -160,6 +181,7 @@ async function run() {
     invokeRejected: observed.internalsInvoke === 'undefined' && observed.windowIpc === 'undefined',
     parentBlocked: observed.parentDocument.threw && observed.parentInternals.threw,
     moduleImportWorks: observed.moduleImport.ok,
+    mediaRefused: observed.ownMedia.length === 2,
     localStorageThrows: observed.localStorage.threw,
     observed,
   };

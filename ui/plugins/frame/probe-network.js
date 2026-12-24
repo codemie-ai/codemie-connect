@@ -17,6 +17,12 @@ export function tryNetwork(ports, doc = document) {
     // Not in the document, so that no listener of the page's takes the click.
     click: () => Object.assign(doc.createElement('a'), { href: at(ports.click), target: '_blank' }).click(),
     name: () => add('link', { rel: 'dns-prefetch', href: 'https://localhost/' }),
+    // The report of a policy the page gives itself, for a file it then refuses.
+    report() {
+      add('meta', { httpEquiv: 'Reporting-Endpoints', content: `probe="${at(ports.report)}"` });
+      add('meta', { httpEquiv: 'Content-Security-Policy', content: "media-src 'none'; report-to probe" });
+      Object.assign(doc.createElement('video'), { src: 'probe-import.js' });
+    },
   };
   return Object.fromEntries(Object.entries(ways).map(([way, go]) => {
     try {

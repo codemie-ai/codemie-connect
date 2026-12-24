@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 const PLACES: [&str; 3] = ["frame", "nested", "main"];
 /// Peer connections come over UDP, the other two over TCP.
-const WAYS: [&str; 3] = ["peer", "link", "click"];
+const WAYS: [&str; 4] = ["peer", "link", "click", "report"];
 
 struct Listener {
     /// place → way → port.
