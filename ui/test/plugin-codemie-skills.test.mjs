@@ -574,8 +574,10 @@ test('an_update_says_what_the_author_did_scripts_first', async () => {
   const text = d.text();
   assert.match(text, /The author added or changed 2 files that can run/);
   assert.match(text, /It is written to:\n~\/\.claude\/skills\/harbor-review/);
-  assert.match(text, /You changed these files here\. Each is kept, as:\ndocs\/style\.md\.yours/);
-  assert.match(text, /These files of yours have the name of a new one\. Each is kept, as:\ndocs\/new\.md\.yours/);
+  // Rust finds the free name only when it writes, so none is promised here.
+  assert.match(text, /You changed these files here\. Each is kept in the skill’s folder, with \.yours behind its name, and a number too when that is taken:\ndocs\/style\.md\n/);
+  assert.match(text, /These files of yours have the name of a new one\. Each is kept in the skill’s folder, with \.yours behind its name, and a number too when that is taken:\ndocs\/new\.md\n/);
+  assert.doesNotMatch(text, /\.md\.yours/);
   assert.match(text, /These files aren’t there any more\. The update brings them back:\nnotes\.md\n/);
   assert.match(text, /These files aren’t there any more, and the author removed them too:\ndocs\/old\.md/);
   assert.match(text, /The update deletes 2 files the author removed/);

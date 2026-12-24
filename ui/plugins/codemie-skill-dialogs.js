@@ -280,6 +280,8 @@ function install(f, peek) {
 
 const CHANGES = { added: 'New', changed: 'Changed', removed: 'Removed', same: 'Same' };
 const ORDER = Object.keys(CHANGES);
+/** What becomes of the user's own files. Which name is free is only known when they are written. */
+const KEPT = 'Each is kept in the skill’s folder, with .yours behind its name, and a number too when that is taken:';
 
 function update(f, peek) {
   // What the agent obeys comes first, then scripts it may start, then what else the author touched.
@@ -287,7 +289,6 @@ function update(f, peek) {
   const files = [...f.files].sort((a, b) => rank(a) - rank(b));
   const removed = files.filter(file => file.change === 'removed').map(file => file.path);
   const scripts = files.filter(file => file.script && ['added', 'changed'].includes(file.change)).length;
-  const kept = path => pathed(`${path}.yours`);
   return {
     title: 'Update this skill?',
     size: 'lg',
@@ -300,8 +301,8 @@ function update(f, peek) {
       ${files.every(file => file.change === 'same') ? line('The author changed nothing. The update puts back what is different on this computer.') : ''}
       ${removed.length ? line(`The update deletes ${count(removed.length, 'file')} the author removed.`) : ''}
       ${fileList(files, file => `${CHANGES[file.change]}${file.script && file.change !== 'same' ? ' script' : ''}: `)}
-      ${listed('You changed these files here. Each is kept, as:', f.edited.map(kept))}
-      ${listed('These files of yours have the name of a new one. Each is kept, as:', f.aside.map(kept))}
+      ${listed(`You changed these files here. ${KEPT}`, f.edited.map(pathed))}
+      ${listed(`These files of yours have the name of a new one. ${KEPT}`, f.aside.map(pathed))}
       ${listed('These files aren’t there any more. The update brings them back:', f.gone.filter(path => !removed.includes(path)).map(pathed))}
       ${listed('These files aren’t there any more, and the author removed them too:', f.gone.filter(path => removed.includes(path)).map(pathed))}
       ${around(f)}`,

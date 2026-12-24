@@ -679,7 +679,7 @@ try {
     await cm('.rows [data-act=skill-update]').click();
     await isTitled('Update this skill?');
     const said = await dialog('.ws-modal-body').innerText();
-    assert(said.includes('templates/report.md.yours'), 'the dialog doesn’t say where my file is kept');
+    assert(/You changed these files here\. [^\n]*\.yours [^\n]*:\s+templates\/report\.md(?!\S)/.test(said), 'the dialog doesn’t say how my file is kept');
     await page.screenshot({ path: join(OUT, 'update-light.png') });
     await yes();
     await closed();
