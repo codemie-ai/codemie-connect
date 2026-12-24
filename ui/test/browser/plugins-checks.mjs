@@ -931,7 +931,6 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
       }
       return words.filter(w => !seen.has(w));
     }, words);
-    const sixty = Array.from({ length: 60 }, (_, i) => ({ kind: 'mcp', name: `tides ${i + 1}` }));
     const paths = (n, dir) => Array.from({ length: n }, (_, i) => `${dir}/${'a long name of a folder/'.repeat(8)}${i}.md`);
     /** Every dialog with this name for all that others name, and the words of Connect's that have to be seen. */
     const dialogs = NAME => {
@@ -940,12 +939,8 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
         edited: paths(40, 'docs'), aside: paths(40, 'notes'), folders: paths(2, '~/.claude/skills'),
       };
       const call = { call: 0, tool: 'send_mail', label: false, helper: NAME, input: 'word '.repeat(2000), cut: false, tooLong: false, missing: false, script: false };
-      const until = 'until this list changes, you sign out or close Connect.';
       return [
-        ['tools', 'tools', { assistant: NAME, chat: NAME, whole: true, unasked: sixty, calls: [call, { ...call, call: 1 }] },
-          ['asks for your answer.', 'Calls without a tick are refused', 'Once the answer goes on, these can run without asking you:']],
-        ['tools-unasked', 'tools_unasked', { ...FACTS.tools_unasked, assistant: NAME, tools: sixty, more: 240 }, ['wait for you.', 'Every tool can run without asking you', until, 'What can bring tools']],
-        ['tools-elsewhere', 'tools_unasked', { ...FACTS.tools_unasked, assistant: NAME, why: 'elsewhere', tools: sixty, more: 240 }, ['Connect didn’t send this message', 'Every tool can run', 'Your yes holds for this one answer, until the chat is cleared.']],
+        ['tools', 'tools', { assistant: NAME, chat: NAME, whole: true, calls: [call, { ...call, call: 1 }] }, ['asks for your answer.', 'Calls without a tick are refused']],
         ['policy', 'policy', { ...FACTS.policy, assistant: NAME, chat: NAME }, ['also one that changes, sends or deletes something.', 'It holds for later messages too', 'until you change it, clear the chat or sign out.']],
         ['clear', 'chat_clear', { ...FACTS.chat_clear, name: NAME }, ['in CodeMie too.', 'Newer ones go too.', 'Clearing also takes back each yes', 'You can’t undo this.']],
         ['delete', 'chat_delete', { ...FACTS.chat_delete, name: NAME }, ['and the chat itself', 'You can’t undo this.']],
@@ -965,15 +960,6 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
       if (lost.length || theme === 'light') await shot(page, `plugins-${theme}-1000-yes-${name}-${long}`);
       assert(lost.length === 0, `${name}, ${long}: out of sight: ${lost.join(' | ')}`);
       await armed(page);
-      if (kind === 'tools_unasked') {
-        // A list that somebody else made long scrolls by itself, also with the keyboard.
-        const list = page.locator(`${dialog} .ws-cm-lines`);
-        assert(await list.evaluate(el => el.scrollHeight > el.clientHeight + 100 && el.clientHeight <= 143), 'the list doesn’t scroll');
-        await page.keyboard.press('Shift+Tab');
-        for (let i = 0; i < 4 && !await list.evaluate(el => el === document.activeElement); i++) await page.keyboard.press('Shift+Tab');
-        await page.keyboard.press('End');
-        await page.waitForFunction(() => { const el = document.querySelector('.ws-modal[open] .ws-cm-lines'); return el === document.activeElement && el.scrollTop > 100; }, null, { timeout: 2000 });
-      }
       if (kind === 'tools') {
         // “Let all tools run” stands below the calls: wherever its box is in sight, what it means is too.
         for (const [width, height] of [[1000, 700], [480, 600]]) {

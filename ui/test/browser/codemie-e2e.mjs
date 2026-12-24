@@ -492,6 +492,13 @@ try {
     same(await cm('.turns article.user .bubble').last().innerText(), 'two tools, please', 'the question after the decision');
   });
 
+  await scene('an assistant whose tools can’t wait answers without a question', async () => {
+    await newChat('old-lantern');
+    await send('Good morning');
+    await answered('');
+    same(await page.locator('.ws-modal[open]').count(), 0, 'dialogs');
+  });
+
   await scene('an answer is stopped', async () => {
     await newChat();
     await send('slow');

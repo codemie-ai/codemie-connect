@@ -4400,17 +4400,13 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 /* The parts of a long text: one that isn't in sight costs nothing when the next is drawn. A text of
    one part is as high as it is, also before it comes into sight. */
 .ws-cm-long>.ws-cm-part{content-visibility:auto;contain-intrinsic-block-size:auto 9000px}
-.ws-cm-text:focus-visible,.ws-cm-paths:focus-visible,.ws-cm-lines:focus-visible,.ws-cm-file:focus-visible{outline:2px solid var(--ws-focus);outline-offset:-2px}
+.ws-cm-text:focus-visible,.ws-cm-paths:focus-visible,.ws-cm-file:focus-visible{outline:2px solid var(--ws-focus);outline-offset:-2px}
 /* As high without its button as with it: nothing below moves when the button goes. */
 .ws-cm-more{min-height:24px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:8px 0 0;font-size:12px;line-height:18px;color:var(--ws-muted)}
 .ws-cm-head{margin:0 0 6px;font-size:13px;line-height:18px;font-weight:600;color:var(--ws-text)}
 .ws-cm-small{margin:0;font-size:12px;line-height:18px;color:var(--ws-muted)}
 .ws-modal-body .ws-inline-note[hidden],.ws-cm-open[hidden]{display:none}
-.ws-cm-lines,.ws-cm-notes{display:grid;gap:6px;margin:6px 0 0;padding:0 0 0 18px;font-size:13px;line-height:20px;color:var(--ws-text-2)}
-/* Others decide how many lines there are: what stands below them stays in sight. Of the sixth one
-   half is seen, which says that there are more. */
-.ws-cm-lines{max-height:143px;overflow:auto}
-.ws-cm-notes{margin:0;font-size:12px;line-height:18px;color:var(--ws-muted)}
+.ws-cm-notes{display:grid;gap:6px;margin:0;padding:0 0 0 18px;font-size:12px;line-height:18px;color:var(--ws-muted)}
 .ws-cm-calls{display:grid;gap:12px;margin:0;padding:0;list-style:none}
 .ws-cm-call{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px;border:1px solid var(--ws-border);border-radius:8px}
 .ws-cm-call h3,.ws-cm-bar h3{min-width:0;margin:0;font-size:13px;line-height:20px;font-weight:600}

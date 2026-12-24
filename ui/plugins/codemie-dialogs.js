@@ -6,59 +6,13 @@
 import { button, checkbox, COMMIT_GUARD_MS } from '../workspace/ui.js';
 import { isWhole } from './codemie-facts.js';
 import { SKILL_DIALOGS } from './codemie-skill-dialogs.js';
-import { shown, named, brief, count, showText, placeOf, written, line, warning, head, unreadable, failure, stir, back } from './codemie-text.js';
-
-/** What can bring tools, by Rust's word for it. The name is somebody else's. */
-const LINES = {
-  model: l => (l.name === null ? 'A model Connect doesn’t know' : `The model ${named(l.name)}: its tools can’t be made to wait`),
-  quick: l => `${of(l, 'A tool')}: starts with every message`,
-  outside: l => `${of(l, 'An assistant')}: runs outside CodeMie, its tools aren’t known`,
-  hidden_assistant: l => (l.name === null ? 'An assistant your account can’t see' : `${named(l.name)}: your account can’t see its tools`),
-  hidden_skill: l => (l.name === null ? 'A skill your account can’t see' : `${named(l.name)} (skill): your account can’t see its tools`),
-  more_assistants: () => 'More helpers than Connect can check',
-  more_skills: () => 'More skills than Connect can check',
-  tool: l => `${of(l, 'A tool')}${typeof l.kit === 'string' ? `, from ${named(l.kit)}` : ''}`,
-  kit: l => of(l, 'A set of tools'),
-  mcp: l => `${of(l, 'A server')} (MCP server)`,
-  skill: l => `${of(l, 'One')} (skill)`,
-  assistant: l => `${of(l, 'One')} (assistant)`,
-  web: () => 'Web search',
-  code: () => 'Runs code',
-  images: () => 'Makes pictures',
-  sources: l => Number.isInteger(l.count) && count(l.count, 'data source'),
-  files: l => Number.isInteger(l.count) && count(l.count, 'file'),
-  more: l => Number.isInteger(l.count) && `And ${l.count} more`,
-};
-const of = (l, nameless) => (l.name === null || l.name === undefined ? nameless : named(l.name));
-
-/** Every line gets words, also one nobody knows. */
-function lineOf(l) {
-  const words = Object.hasOwn(LINES, l?.kind ?? '') && LINES[l.kind](l);
-  return words || `Something else that brings tools${typeof l?.name === 'string' ? `: ${named(l.name)}` : ''}`;
-}
-/** It scrolls: others decide how long it is, and what stands below it is to be seen. */
-const linesOf = (label, lines, more = 0) => `<ul class="ws-cm-lines" role="list" tabindex="0" aria-label="${label}">${lines.map(l => `<li>${lineOf(l)}</li>`).join('')}${more ? `<li>And ${more} more that Connect doesn’t list here</li>` : ''}</ul>`;
+import { shown, named, brief, count, showText, placeOf, written, line, warning, unreadable, failure, stir, back } from './codemie-text.js';
 
 const theChat = name => (name === null ? 'a chat without a name' : `the chat ${brief(name)}`);
 
-/** Why tools run without asking, and how long a yes to that holds. */
-const EVERYWHERE = f => `Your yes holds in every chat you have with this assistant in ${brief(f.plugin)}, also for a message that brings less, or any number of files of the same types, until this list changes, you sign out or close Connect.`;
-const ONCE = () => 'Your yes holds for this one answer, until the chat is cleared.';
-const WHY = {
-  unheld: [f => `CodeMie can’t make all tools of ${brief(f.assistant)} wait for you.`, EVERYWHERE],
-  server: [() => 'This CodeMie server ran a tool without asking before. Connect can’t hold tools back there.', EVERYWHERE],
-  adds: [() => 'You let all tools run in this chat. This message brings more of them.', () => 'Your yes holds in this chat for the same additions or fewer, and for any number of files of the same types, until you clear the chat, sign out or close Connect.'],
-  before: [() => 'This answer goes on with the setting its message was sent with, not with the one you chose since.', ONCE],
-  elsewhere: [() => 'Connect didn’t send this message: it came from CodeMie’s own window, or from before Connect was started. So later tools of this answer may run without asking. The list shows what the assistant has: Connect can’t list what the message itself brought (skills, files, data sources), or its model.', ONCE],
-};
-const APPLIES = {
-  auto: 'Every tool can run without asking you, also one that changes, sends or deletes something.',
-  smart: 'Tools that CodeMie takes for safe run without asking you. It asks about the others.',
-};
-
 /** The calls that wait for a yes. No box is ticked at first: a yes to a call takes a hand on that
  *  call, whose box stands under its arguments, and not only on the button. */
-function tools({ plugin, chat, assistant, calls, whole, unasked }, peek) {
+function tools({ plugin, chat, assistant, calls, whole }, peek) {
   const one = calls.length === 1;
   /** The places in `calls` of those with a tick. */
   const ticked = new Set();
@@ -84,7 +38,6 @@ function tools({ plugin, chat, assistant, calls, whole, unasked }, peek) {
     body: `<p class="ws-sr" role="status" data-part="status"></p>
       ${line(`${brief(assistant)} wants to use ${one ? 'a tool' : count(calls.length, 'tool')} in ${theChat(chat)}. ${brief(plugin)} asks for your answer.`)}
       ${line(`CodeMie doesn’t say where ${one ? 'this tool comes' : 'these tools come'} from.${one ? '' : ' Calls without a tick are refused when you allow others, and the assistant goes on without them.'}`)}
-      ${unasked === null ? '' : `<div>${warning(unasked.length ? 'Once the answer goes on, these can run without asking you:' : 'Once the answer goes on, tools can run without asking you. Connect can’t say which.')}${unasked.length ? linesOf('These can run without asking you', unasked) : ''}</div>`}
       <ol class="ws-cm-calls">${calls.map(call).join('')}</ol>
       ${whole ? `<div class="ws-cm-all"><p class="ws-cm-small" id="ws-cm-whole-hint">The box below is only for this assistant, and only for messages you send with this plugin. It covers later messages too, whatever the tools are given, until you change it, clear the chat or sign out. Connect still asks before a script that can use other tools.</p>
         ${checkbox({ label: 'Let all tools run in this chat', attrs: { 'data-whole': true, 'aria-describedby': 'ws-cm-whole-hint', disabled: true } })}
@@ -200,16 +153,6 @@ const DIALOGS = {
   }),
 
   tools,
-  tools_unasked: f => ({
-    title: 'Go on without questions?',
-    size: 'md',
-    submit: 'Let tools run',
-    body: `${line(`${brief(f.plugin)} asks for an answer of ${brief(f.assistant)}.`)}
-      <div data-part="why">${warning(WHY[f.why][0](f))}</div>
-      ${line(APPLIES[f.policy])}
-      ${line(WHY[f.why][1](f))}
-      ${f.tools.length || f.more ? `<div>${head('What can bring tools')}${linesOf('What can bring tools', f.tools, f.more)}</div>` : line('Connect can’t list any tool here. There may still be some.')}`,
-  }),
   policy: ({ plugin, chat, assistant, policy, now }) => ({
     title: policy === 'auto' ? 'Let all tools run without asking?' : 'Ask about fewer tools?',
     size: 'md',
@@ -217,7 +160,7 @@ const DIALOGS = {
     body: `${line(`${brief(plugin)} asks for this in ${theChat(chat)}, for the assistant ${brief(assistant)}.`)}
       ${policy === 'auto' ? warning('Every tool of this assistant then runs in this chat without asking you, also one that changes, sends or deletes something.')
     : line('Tools that CodeMie takes for safe then run without asking you. The others still wait for your yes.')}
-      ${line(now === 'ask' ? 'Now every tool waits for your yes.' : 'Now tools that CodeMie doesn’t take for safe wait for your yes.')}
+      ${line(now === 'ask' ? 'Now every tool waits for your yes, as far as CodeMie can make it wait.' : 'Now tools that CodeMie doesn’t take for safe wait for your yes, as far as CodeMie can make them wait.')}
       ${line(`It holds for later messages too, but only for messages you send with ${brief(plugin)}, until you change it, clear the chat or sign out.`)}`,
   }),
   chat_clear: gone('Clear', ''),

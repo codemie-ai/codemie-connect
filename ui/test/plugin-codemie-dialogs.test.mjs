@@ -2,8 +2,7 @@
 // `ctx.codemie` (ui/plugins/codemie-dialogs.js). All people, chats and servers are invented.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { show, settle, failed, document, clock, above, THEIRS } from './codemie-dialog-harness.mjs';
+import { show, settle, failed, document, clock, above } from './codemie-dialog-harness.mjs';
 import { sameElement } from './mini-dom.mjs';
 import { FACTS, ENDLESS } from './codemie-dialog-facts.mjs';
 import { createCodemieBridge } from '../plugins/codemie.js';
@@ -76,8 +75,6 @@ test('a_fact_of_another_type_is_no_dialog_with_a_hole_in_it', async () => {
         // A text may say anything.
         if (wrong === 'neither' && typeof FACTS[kind][key] === 'string' && !OWN[key]) continue;
         if (wrong === 'neither' && ['chat', 'by', 'about', 'name', 'address', 'email'].includes(key)) continue;
-        // A line that can't be read is said in the list itself.
-        if (Array.isArray(wrong) && ['tools', 'unasked'].includes(key)) continue;
         const d = show(kind, facts(kind, { [key]: wrong }));
         d.dialog?.close();
         await assert.rejects(d.choice, { code: 'server', message: /can’t show/ }, `${kind}.${key} = ${JSON.stringify(wrong)}`);
@@ -102,7 +99,7 @@ test('a_fact_of_another_type_is_no_dialog_with_a_hole_in_it', async () => {
 test('a_long_name_pushes_none_of_connects_words_away', () => {
   const kinds = {
     identity: { name: ENDLESS, email: ENDLESS }, sign_out: { name: ENDLESS }, policy: { chat: ENDLESS, assistant: ENDLESS }, chat_clear: { name: ENDLESS }, chat_delete: { name: ENDLESS }, chat_share: { name: ENDLESS },
-    tools: { chat: ENDLESS, assistant: ENDLESS }, tools_unasked: { assistant: ENDLESS },
+    tools: { chat: ENDLESS, assistant: ENDLESS },
   };
   for (const [kind, names] of Object.entries(kinds)) {
     const d = show(kind, facts(kind, names));
@@ -120,12 +117,9 @@ test('a_long_name_pushes_none_of_connects_words_away', () => {
 // ------------------------------------------------------------------ tools
 
 test('what_a_yes_to_calls_rests_on_stands_before_them', () => {
-  const d = show('tools', facts('tools', { unasked: [{ kind: 'mcp', name: 'tides' }] }));
+  const d = show('tools', facts('tools'));
   const top = above(d.dialog, '.ws-cm-calls');
-  for (const words of [
-    /Calls without a tick are refused when you allow others/, /CodeMie doesn’t say where these tools come from/,
-    /Once the answer goes on, these can run without asking you:\s*tides \(MCP server\)/,
-  ]) assert.match(top, words);
+  for (const words of [/Calls without a tick are refused when you allow others/, /CodeMie doesn’t say where these tools come from/]) assert.match(top, words);
   // To let all tools run isn't what is offered first. What that means stands before its box, not after it.
   assert.doesNotMatch(top, /Let all tools run|later messages/);
   const box = above(d.dialog, '[data-whole]');
@@ -136,9 +130,6 @@ test('what_a_yes_to_calls_rests_on_stands_before_them', () => {
   const script = d.all('.ws-cm-call')[2];
   assert.match(above(script, '.ws-cm-given'), /run_script\s*This script can use the assistant’s other tools without asking you/);
   d.close();
-  const unknown = show('tools', facts('tools', { unasked: [] }));
-  assert.match(above(unknown.dialog, '.ws-cm-calls'), /tools can run without asking you\. Connect can’t say which/);
-  unknown.close();
 });
 
 test('no_box_moves_when_the_last_call_is_ticked', async () => {
@@ -149,18 +140,6 @@ test('no_box_moves_when_the_last_call_is_ticked', async () => {
   await d.tick('Allow call 2');
   assert.equal(why.style.visibility, '');
   d.close();
-});
-
-test('a_list_of_tools_scrolls_and_the_keyboard_can_reach_it', () => {
-  const unasked = [{ kind: 'mcp', name: 'tides' }];
-  for (const [d, label] of [[show('tools', facts('tools', { unasked })), 'These can run without asking you'], [show('tools_unasked', facts('tools_unasked')), 'What can bring tools']]) {
-    const list = d.dialog.querySelector('.ws-cm-lines');
-    assert.deepEqual(['tabindex', 'role', 'aria-label'].map(name => list.getAttribute(name)), ['0', 'list', label]);
-    d.close();
-  }
-  const css = readFileSync(new URL('../workspace/workspace.css', import.meta.url), 'utf8');
-  assert.match(css, /\.ws-cm-lines\{[^}]*max-height:143px;overflow:auto/);
-  assert.match(css, /\.ws-cm-lines:focus-visible/);
 });
 
 test('a_call_is_shown_with_its_real_name_its_arguments_and_who_calls_it', () => {
@@ -389,18 +368,6 @@ test('all_tools_of_a_chat_is_off_at_first_needs_every_call_and_says_it_covers_la
   assert.deepEqual(await without.choice, { allow: [0, 1, 2] });
 });
 
-test('what_runs_without_waiting_after_the_answer_is_listed', () => {
-  const quiet = show('tools', facts('tools'));
-  assert.doesNotMatch(quiet.text(), /run without/);
-  quiet.close();
-  const d = show('tools', facts('tools', { unasked: [{ kind: 'mcp', name: 'tides' }, { kind: 'more', name: null, count: 12 }] }));
-  assert.match(d.text(), /Once the answer goes on, these can run without asking you:\ntides \(MCP server\)\nAnd 12 more/);
-  d.close();
-  const unknown = show('tools', facts('tools', { unasked: [] }));
-  assert.match(unknown.text(), /Once the answer goes on, tools can run without asking you\. Connect can’t say which/);
-  unknown.close();
-});
-
 test('clicks_that_go_on_from_before_the_dialog_tick_nothing', async t => {
   const pass = clock(t);
   const press = async (el, detail) => { el.fire('mousedown', { detail }); el.fire('mouseup', { detail }); el.click(detail); await settle(); };
@@ -504,71 +471,6 @@ test('the_next_question_about_tools_is_drawn_from_scratch', async () => {
   next.close();
 });
 
-// ------------------------------------------------------------------ tools that nobody asks about
-
-test('each_reason_has_its_own_words_and_says_how_long_a_yes_holds', () => {
-  const says = {
-    unheld: [/CodeMie can’t make all tools of Harbor guide wait for you/, /in every chat you have with this assistant in .*, also for a message that brings less, or any number of files of the same types, until this list changes, you sign out or close Connect/],
-    server: [/This CodeMie server ran a tool without asking before\. Connect can’t hold tools back there/, /in every chat you have with this assistant in .*, also for a message that brings less, or any number of files of the same types, until this list changes, you sign out or close Connect/],
-    adds: [/You let all tools run in this chat\. This message brings more of them/, /in this chat for the same additions or fewer, and for any number of files of the same types, until you clear the chat, sign out or close Connect/],
-    before: [/goes on with the setting its message was sent with, not with the one you chose since/, /for this one answer, until the chat is cleared/],
-    elsewhere: [/Connect didn’t send this message.*The list shows what the assistant has.*can’t list what the message itself brought \(skills, files, data sources\), or its model/s, /for this one answer, until the chat is cleared/],
-  };
-  const seen = new Set();
-  for (const [why, [reason, until]] of Object.entries(says)) {
-    const d = show('tools_unasked', facts('tools_unasked', { why }));
-    const text = d.text();
-    assert.match(text, reason, why);
-    assert.match(text, until, why);
-    // Both, and what it is for, before a list that others can make long.
-    const top = above(d.dialog, THEIRS);
-    for (const words of [reason, until, /Every tool can run without asking you/]) assert.match(top, words, why);
-    seen.add(d.dialog.querySelector('[data-part=why]').textContent);
-    // MCP servers are contacted before any question.
-    assert.doesNotMatch(text, /nothing (has|was)|not yet|yet /i, why);
-    assert.doesNotMatch(text, /\b(auto|smart|token|unheld)\b/, why);
-    d.close();
-  }
-  assert.equal(seen.size, 5);
-  assert.rejects(show('tools_unasked', facts('tools_unasked', { why: 'new_reason' })).choice, /can’t show/);
-});
-
-test('which_tools_run_is_said_for_each_setting', async () => {
-  const all = show('tools_unasked', facts('tools_unasked', { policy: 'auto' }));
-  assert.match(all.text(), /Every tool can run without asking you/);
-  all.close();
-  const safe = show('tools_unasked', facts('tools_unasked', { policy: 'smart' }));
-  assert.match(safe.text(), /Tools that CodeMie takes for safe run without asking you\. It asks about the others/);
-  await safe.submit();
-  assert.equal(await safe.choice, true);
-});
-
-test('every_line_is_there_in_words_and_what_was_left_out_is_counted', () => {
-  const tools = [
-    { kind: 'model', name: 'Model Small' }, { kind: 'model', name: null }, { kind: 'quick', name: 'tide_lookup' }, { kind: 'outside', name: 'Courier' },
-    { kind: 'hidden_assistant', name: 'Courier' }, { kind: 'hidden_assistant', name: null }, { kind: 'hidden_skill', name: 'Mailer' }, { kind: 'hidden_skill', name: null },
-    { kind: 'more_assistants', name: null }, { kind: 'more_skills', name: null }, { kind: 'tool', name: 'create_issue', kit: 'Jira' }, { kind: 'tool', name: 'ping', kit: null },
-    { kind: 'kit', name: 'Jira' }, { kind: 'mcp', name: 'tides' }, { kind: 'skill', name: 'Mailer' }, { kind: 'assistant', name: 'Courier' },
-    { kind: 'web', name: null }, { kind: 'code', name: null }, { kind: 'images', name: null }, { kind: 'sources', name: null, count: 2 }, { kind: 'files', name: null, count: 1 },
-    { kind: 'telepathy', name: 'mind' }, { kind: 'constructor', name: null }, { kind: 'sources', name: null, count: 'many' }, { name: 'no kind' }, null, 'words',
-  ];
-  const d = show('tools_unasked', facts('tools_unasked', { tools, more: 12 }));
-  assert.deepEqual(d.all('.ws-cm-lines li').map(el => el.textContent), [
-    'The model Model Small: its tools can’t be made to wait', 'A model Connect doesn’t know',
-    'tide_lookup: starts with every message', 'Courier: runs outside CodeMie, its tools aren’t known',
-    'Courier: your account can’t see its tools', 'An assistant your account can’t see', 'Mailer (skill): your account can’t see its tools', 'A skill your account can’t see',
-    'More helpers than Connect can check', 'More skills than Connect can check', 'create_issue, from Jira', 'ping', 'Jira', 'tides (MCP server)', 'Mailer (skill)', 'Courier (assistant)',
-    'Web search', 'Runs code', 'Makes pictures', '2 data sources', '1 file',
-    'Something else that brings tools: mind', 'Something else that brings tools', 'Something else that brings tools', 'Something else that brings tools: no kind',
-    'Something else that brings tools', 'Something else that brings tools',
-    'And 12 more that Connect doesn’t list here',
-  ]);
-  d.close();
-  const none = show('tools_unasked', facts('tools_unasked', { tools: [], more: 0 }));
-  assert.match(none.text(), /Connect can’t list any tool/);
-  none.close();
-});
-
 // ------------------------------------------------------------------ a chat's setting, clearing, deleting, sharing
 
 test('fewer_questions_says_for_whom_where_and_how_long', async () => {
@@ -579,7 +481,8 @@ test('fewer_questions_says_for_whom_where_and_how_long', async () => {
   assert.match(text, /Release notes/);
   assert.match(text, /Every tool of this assistant then runs in this chat without asking you/);
   assert.match(text, /later messages/);
-  assert.match(text, /Now every tool waits for your yes/);
+  // Some can't: no other dialog says so any more.
+  assert.match(text, /Now every tool waits for your yes, as far as CodeMie can make it wait\./);
   assert.match(text, /only for messages you send with Harbor plugin/);
   assert.equal(all.main.textContent, 'Let all tools run');
   await all.submit();
@@ -589,7 +492,7 @@ test('fewer_questions_says_for_whom_where_and_how_long', async () => {
   assert.doesNotMatch(some.text(), /null|Every tool of/);
   some.close();
   const from = show('policy', facts('policy', { policy: 'auto', now: 'smart' }));
-  assert.match(from.text(), /Now tools that CodeMie doesn’t take for safe wait for your yes/);
+  assert.match(from.text(), /Now tools that CodeMie doesn’t take for safe wait for your yes, as far as CodeMie can make them wait\./);
   from.close();
 });
 

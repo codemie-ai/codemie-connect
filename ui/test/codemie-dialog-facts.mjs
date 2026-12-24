@@ -16,10 +16,6 @@ export const FACTS = {
   sign_in_wait: { server: SERVER },
   identity: { name: 'Mira Holt', email: 'mira@example.com', server: SERVER, other: false },
   sign_out: { plugin: 'Harbor plugin', name: 'Mira Holt', server: SERVER },
-  tools_unasked: {
-    plugin: 'Harbor plugin', assistant: 'Harbor guide', policy: 'auto', why: 'unheld',
-    tools: [{ kind: 'model', name: 'Model Small' }, { kind: 'tool', name: 'create_issue', kit: 'Jira' }], more: 0,
-  },
   tools: {
     plugin: 'Harbor plugin', chat: 'Release notes', assistant: 'Harbor guide',
     calls: [
@@ -27,7 +23,7 @@ export const FACTS = {
       { call: 1, tool: 'Create Issue', label: true, helper: 'Courier', input: '{\n  "project": "harbor"\n}', cut: false, tooLong: false, missing: false, script: false },
       { call: 2, tool: 'run_script', label: false, helper: null, input: '{}', cut: false, tooLong: false, missing: false, script: true },
     ],
-    whole: true, unasked: null,
+    whole: true,
   },
   policy: { plugin: 'Harbor plugin', chat: 'Release notes', assistant: 'Harbor guide', policy: 'auto', now: 'ask' },
   chat_clear: { plugin: 'Harbor plugin', name: 'Release notes', turns: 12 },

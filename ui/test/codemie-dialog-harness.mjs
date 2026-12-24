@@ -47,7 +47,7 @@ export function above(dialog, selector) {
   return text;
 }
 /** What somebody else decides the length of: the calls, and lists and texts of any kind. */
-export const THEIRS = '.ws-cm-calls, .ws-cm-lines, .ws-cm-paths, .ws-cm-files, .ws-cm-text';
+export const THEIRS = '.ws-cm-calls, .ws-cm-paths, .ws-cm-files, .ws-cm-text';
 
 /** `peek(ask)` gives the value Rust would, or throws. Its questions are in `asked`. */
 export function show(kind, facts, { peek = async ask => assert.fail(`asked ${JSON.stringify(ask)}`), early = false } = {}) {

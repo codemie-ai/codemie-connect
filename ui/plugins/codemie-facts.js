@@ -4,7 +4,6 @@
 const text = v => typeof v === 'string';
 const flag = v => typeof v === 'boolean';
 const many = v => Number.isInteger(v) && v >= 0;
-const anything = () => true;
 const word = (...words) => v => words.includes(v);
 const maybe = is => v => v === null || is(v);
 const list = is => v => Array.isArray(v) && v.every(is);
@@ -16,8 +15,6 @@ const all = shape => v => !!v && typeof v === 'object' && Object.entries(shape).
 const CALL = { call: many, tool: text, label: flag, helper: maybe(text), input: text, cut: flag, tooLong: flag, missing: flag, script: flag };
 /** A list that has something, and nothing twice: a yes, or a file to open, goes by its `key`. */
 const each = (key, shape) => v => some(all(shape))(v) && new Set(v.map(one => one[key])).size === v.length;
-/** A line of a list of tools: one that can't be read is said in the list itself. */
-const lines = list(anything);
 
 const SKILL = {
   plugin: text, kind: word('skill', 'assistant'), title: text, by: maybe(text), about: maybe(text), server: text, name: text,
@@ -30,8 +27,7 @@ const FACTS = {
   sign_in_wait: { server: text },
   identity: { name: text, email: maybe(text), server: text, other: flag },
   sign_out: { plugin: text, name: text, server: text },
-  tools_unasked: { plugin: text, assistant: text, policy: word('auto', 'smart'), why: word('unheld', 'server', 'adds', 'before', 'elsewhere'), tools: lines, more: many },
-  tools: { plugin: text, chat: maybe(text), assistant: text, calls: each('call', CALL), whole: flag, unasked: maybe(lines) },
+  tools: { plugin: text, chat: maybe(text), assistant: text, calls: each('call', CALL), whole: flag },
   policy: { plugin: text, chat: maybe(text), assistant: text, policy: word('auto', 'smart'), now: word('smart', 'ask') },
   chat_clear: { plugin: text, name: maybe(text), turns: many },
   chat_delete: { plugin: text, name: maybe(text), turns: many },
