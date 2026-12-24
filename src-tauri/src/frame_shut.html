@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Plugin</title>
+<!-- What a plugin's frame gets instead of its page while the network can't be closed to it
+     (frame_network.rs). Nothing of the plugin runs here: it only answers Connect's window, which
+     then shows that the page isn't available and why. -->
+<script>
+addEventListener('message', ({ source, data, ports }) => {
+  if (source !== parent || data?.type !== 'connect' || !ports[0]) return;
+  ports[0].postMessage({
+    v: 1, id: 0, kind: 'event', type: 'error',
+    message: 'Connect couldn’t close the network to plugin pages, so they stay shut. Connect’s log says why.',
+  });
+});
+</script>
+</head>
+<body></body>
+</html>

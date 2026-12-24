@@ -251,7 +251,7 @@ Where it goes:
 
 ## What is left to risk
 
-- A replaced plugin with these grants can read what the account can read in CodeMie and send messages as the user. It has no network of its own, but a message can carry what it knows (a meeting's notes too) to an assistant somebody else made. The permission sheet says so.
+- A replaced plugin with these grants can read what the account can read in CodeMie and send messages as the user. It has no network of its own: its host half has only what `ctx` gives it, the CSP, the sandbox and the navigation guard hold its page to its own files, and `src-tauri/src/frame_network.rs` closes what WebKit does over the network without asking them. But a message can carry what it knows (a meeting's notes too) to an assistant somebody else made. The permission sheet says so.
 - Where CodeMie can't hold an assistant's tools back, they run without a question, also those that change, send or delete something. Nothing asks before such a message, so a replaced plugin with `chat` can have those tools run in the user's name. In every chat that doesn't ask before every tool it can bring this about itself, by naming a model on which nothing waits. The permission sheet says that some tools run without asking.
 - Which tools count as read-only is the server's judgement.
 - Two things only CodeMie can close: a session in a localhost address without a one-time code (“Release condition” under Sign-in), and diagrams drawn by a server that can reach the internet (`files.diagram`, and the closed Mermaid block under The plugin).

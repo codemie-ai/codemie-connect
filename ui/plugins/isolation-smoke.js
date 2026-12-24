@@ -2,6 +2,7 @@
 // sandboxed plugin frame exactly as plugin UIs will be opened, adds what the main window sees,
 // has Rust write $TMPDIR/connect-plugin-isolation.json with the verdict, prints it and quits.
 import { pluginUrl } from './frame-url.js';
+import { tryNetwork } from './frame/probe-network.js';
 
 const PROBE_ID = 'isolation-probe';
 const REPORT_TIMEOUT_MS = 15000;
@@ -26,11 +27,27 @@ export async function runIsolationSmoke(invoke, { runId, doc = document } = {}) 
 
 const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * What the listener says about the network. `before`, `frames` and `main` are its answers before the
+ * frames ran, after them, and after this window tried the same: `heard`, the ways that arrived
+ * (`<place>.<way>`), and `names`, how many names WebKit looked up ahead (null where it doesn't
+ * count them). The window's part is the control: a listener that hears nothing proves nothing.
+ */
+export function networkVerdict({ before, frames, main, tried }) {
+  const arrives = way => main.heard.includes(`main.${way}`);
+  return {
+    networkTried: ['frame', 'nested'].every(place => ['link', 'click', 'name'].every(way => tried?.[place]?.[way] === 'tried')),
+    networkClosed: main.heard.every(x => x.startsWith('main.')) && !frames.heard.length && frames.names === before.names,
+    networkHeard: ['peer', 'link', 'click'].every(arrives) && (main.names === null || main.names > frames.names),
+  };
+}
+
 async function probe(invoke, doc, runId) {
   const startPage = location.href;
+  const before = await invoke('smoke_network', { control: false });
   const frame = doc.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts');
-  frame.src = pluginUrl(PROBE_ID, `__host/frame.html?probe=1&run=${encodeURIComponent(runId || '')}`);
+  frame.src = pluginUrl(PROBE_ID, `__host/frame.html?${new URLSearchParams({ probe: '1', run: runId || '', ports: JSON.stringify(before.ports) })}`);
   const reported = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('the probe frame did not report')), REPORT_TIMEOUT_MS);
     window.addEventListener('message', function onMessage(event) {
@@ -45,8 +62,15 @@ async function probe(invoke, doc, runId) {
   const report = { ...event.data.report };
   // The probe tried to take the main window to the shim page; it must still be on Connect's.
   await settle(NAVIGATION_SETTLE_MS);
+  // Then the control, for which this window may connect ahead again.
+  const frames = await invoke('smoke_network', { control: true });
+  const mainTried = tryNetwork(before.ports.main, doc);
+  await settle(NAVIGATION_SETTLE_MS);
+  const main = await invoke('smoke_network', { control: false });
+  Object.assign(report, networkVerdict({ before, frames, main, tried: report.observed?.network }));
   report.observed = {
     ...report.observed,
+    listener: { before, frames, main, mainTried },
     frameSrc: frame.src,
     frameSandbox: frame.getAttribute('sandbox'),
     messageOrigin: event.origin,
