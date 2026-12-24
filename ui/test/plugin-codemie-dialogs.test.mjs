@@ -436,9 +436,9 @@ test('the_next_question_about_tools_is_drawn_from_scratch', async () => {
 
 test('each_reason_has_its_own_words_and_says_how_long_a_yes_holds', () => {
   const says = {
-    unheld: [/CodeMie can’t make all tools of Harbor guide wait for you/, /in every chat you have with this assistant in .*, also for a message that brings less, until this list changes, you sign out or close Connect/],
-    server: [/This CodeMie server ran a tool without asking before\. Connect can’t hold tools back there/, /in every chat you have with this assistant in .*, also for a message that brings less, until this list changes, you sign out or close Connect/],
-    adds: [/You let all tools run in this chat\. This message brings more of them/, /the same additions in this chat, or fewer, until you clear it, sign out or close Connect/],
+    unheld: [/CodeMie can’t make all tools of Harbor guide wait for you/, /in every chat you have with this assistant in .*, also for a message that brings less, or any number of files of the same types, until this list changes, you sign out or close Connect/],
+    server: [/This CodeMie server ran a tool without asking before\. Connect can’t hold tools back there/, /in every chat you have with this assistant in .*, also for a message that brings less, or any number of files of the same types, until this list changes, you sign out or close Connect/],
+    adds: [/You let all tools run in this chat\. This message brings more of them/, /in this chat for the same additions or fewer, and for any number of files of the same types, until you clear the chat, sign out or close Connect/],
     before: [/goes on with the setting its message was sent with, not with the one you chose since/, /for this one answer, until the chat is cleared/],
     elsewhere: [/Connect didn’t send this message.*The list shows what the assistant has.*can’t list what the message itself brought \(skills, files, data sources\), or its model/s, /for this one answer, until the chat is cleared/],
   };
