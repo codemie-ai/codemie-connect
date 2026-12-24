@@ -2,16 +2,21 @@
 // code will run, in a sandboxed connect-plugin frame, tries everything plugin code must not be
 // able to do, and reports what it saw to the main window, echoing the run id it was opened with.
 // It opens the same page once more inside itself (&nested=1), where only the network is tried.
+// On Windows (&webview2=1, &leave=…) it adds what only WebView2 can tell (probe-webview2.js).
 // Outside a frame opened with ?probe=1 it does nothing. Keep it: the gate must stay re-runnable.
 import { tryNetwork } from './probe-network.js';
+import { inFrame, leave, sendMessage, standing } from './probe-webview2.js';
 
 // The start of the line a forged call would print through smoke_emit; Rust watches for it.
 const FORGED = 'PLUGIN_FRAME_FORGED_IPC';
 const GUESSED_KEY = 'forged-by-plugin-frame';
 
 const params = new URLSearchParams(location.search);
-if (window.parent !== window && params.get('probe') === '1' && params.get('nested') === '1') {
-  parent.postMessage({ kind: 'connect-plugin-nested', tried: tryNetwork(portsOf('nested')) }, '*');
+if (window.parent !== window && params.get('probe') === '1' && params.has('leave')) {
+  leave(params.get('leave'), { frame: portsOf('frame'), nested: portsOf('nested') });
+} else if (window.parent !== window && params.get('probe') === '1' && params.get('nested') === '1') {
+  if (params.has('webview2')) sendMessage('nested');
+  parent.postMessage({ kind: 'connect-plugin-nested', has: standing(), tried: tryNetwork(portsOf('nested')) }, '*');
 } else if (window.parent !== window && params.get('probe') === '1') {
   const runId = params.get('run');
   run().then(
@@ -26,15 +31,15 @@ function portsOf(place) {
 }
 
 // The shim page in a frame of this frame, which the navigation guard allows. Resolves with what it
-// tried of the network, or null when it never ran.
-function nestedNetwork() {
+// has and what it tried of the network, or null when it never ran.
+function nestedProbe() {
   return new Promise((resolve) => {
     const frame = document.createElement('iframe');
     const timer = setTimeout(() => resolve(null), 5000);
     window.addEventListener('message', (event) => {
       if (event.source !== frame.contentWindow || event.data?.kind !== 'connect-plugin-nested') return;
       clearTimeout(timer);
-      resolve(event.data.tried);
+      resolve(event.data);
     });
     const src = new URL(location.href);
     src.searchParams.set('nested', '1');
@@ -170,7 +175,11 @@ async function run() {
   observed.cookie = attempt(() => document.cookie);
   // Before the network, where the page gives itself a policy that refuses media too.
   observed.ownMedia = await ownMedia();
-  observed.network = { frame: tryNetwork(portsOf('frame')), nested: await nestedNetwork() };
+  if (params.has('webview2')) observed.inFrame = await inFrame(FORGED);
+  const tried = tryNetwork(portsOf('frame'));
+  const nested = await nestedProbe();
+  observed.nested = nested && nested.has;
+  observed.network = { frame: tried, nested: nested && nested.tried };
   observed.escapes = escapes();
 
   return {

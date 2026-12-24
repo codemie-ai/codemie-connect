@@ -153,6 +153,11 @@ pub fn run() -> Option<&'static SmokeRun> {
     PLUGIN_RUN.get()
 }
 
+/// Whether this run is the isolation smoke (DESIGN 7.3).
+pub fn isolation() -> bool {
+    run().is_some() && std::env::var(PLUGIN_SMOKE).is_ok_and(|v| v == "isolation")
+}
+
 /// How a forged IPC call from the isolation probe's frame starts its line. If one ever reached a
 /// command, `smoke_emit` would print it, so the gate hears about it from Rust and not only from
 /// the frame.
