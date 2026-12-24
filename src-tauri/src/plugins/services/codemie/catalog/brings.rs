@@ -136,8 +136,18 @@ impl Brings {
     /// The toolkits and MCP servers of an assistant or a skill.
     fn gather_kits(&mut self, owner: &str, a: &Value) {
         for kit in items(&a["toolkits"]) {
-            let tools = sorted(items(&kit["tools"]).map(|t| t["name"].as_str()));
-            self.mark(owner, json!(["kit", kit["toolkit"].as_str(), tools]));
+            // As whom it works: with another integration the same tools reach something else.
+            let by = |v: &Value| {
+                let id = &v["settings"]["id"];
+                (!id.is_null()).then(|| sha_hex(id.to_string().as_bytes()))
+            };
+            let tools = items(&kit["tools"]).map(|t| (t["name"].as_str(), by(t)));
+            let mut tools: Vec<_> = tools.collect();
+            tools.sort_unstable();
+            self.mark(
+                owner,
+                json!(["kit", kit["toolkit"].as_str(), by(kit), tools]),
+            );
             let name = text(&kit["toolkit"]);
             let before = self.tools.len();
             for tool in items(&kit["tools"]) {

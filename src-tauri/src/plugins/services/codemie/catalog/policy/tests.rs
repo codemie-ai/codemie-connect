@@ -382,7 +382,7 @@ async fn a_helper_nobody_can_see_may_do_anything() {
         (401, "Access denied"),
         // Something else than the user's sign-in.
         (401, "The tool server said no"),
-        (403, "Permission denied"),
+        (403, "Not for you"),
         (404, "Not found"),
     ] {
         let all = vec![
@@ -464,7 +464,7 @@ async fn a_session_that_ends_meanwhile_hides_no_helper() {
     let server = Server::start(move |r| {
         has_ended.fetch_or(r.path().ends_with("/a-2"), Ordering::SeqCst);
         match r.path() {
-            _ if has_ended.load(Ordering::SeqCst) => Answer::error(401, "Authentication failed"),
+            _ if has_ended.load(Ordering::SeqCst) => Answer::error(401, "Who is this?"),
             "/v1/config" => config(&on()),
             "/v1/assistants/id/a-1" => Answer::json(a.clone()),
             _ => Answer::error(404, "Not found"),
@@ -664,7 +664,7 @@ async fn what_brings_tools_is_named_and_a_change_is_seen() {
     same["smart_tool_selection_enabled"] = json!(false);
     assert_eq!(read(same, helper()).await.fingerprint, first.fingerprint);
     // Everything that can bring a tool does, and so does where an MCP server is.
-    let changes: [fn(&mut Value); 25] = [
+    let changes: [fn(&mut Value); 27] = [
         |a| a["toolkits"][0]["tools"][0]["name"] = json!("delete_branch"),
         |a| a["toolkits"][0]["toolkit"] = json!("Other"),
         |a| {
@@ -673,6 +673,9 @@ async fn what_brings_tools_is_named_and_a_change_is_seen() {
                 .unwrap()
                 .push(json!({"name": MARK}))
         },
+        // Another integration is another account, with other rights.
+        |a| a["toolkits"][0]["settings"]["id"] = json!("i-2"),
+        |a| a["toolkits"][0]["tools"][0]["settings"]["id"] = json!("i-2"),
         |a| a["mcp_servers"][2]["enabled"] = json!(true),
         |a| a["mcp_servers"][0]["name"] = json!("docs2"),
         |a| a["mcp_servers"][0]["config"]["url"] = json!("https://elsewhere.example.com"),
@@ -705,8 +708,9 @@ async fn what_brings_tools_is_named_and_a_change_is_seen() {
         assert_ne!(changed, first.fingerprint, "{i}");
     }
     // A helper's own answer counts, not what stands beside the assistant.
-    let changes: [fn(&mut Value); 7] = [
+    let changes: [fn(&mut Value); 8] = [
         |a| a["toolkits"][0]["tools"][0]["name"] = json!("drop"),
+        |a| a["toolkits"][0]["settings"]["id"] = json!("i-2"),
         |a| a["mcp_servers"][0]["config"]["url"] = json!("https://elsewhere.example.com"),
         |a| a["type"] = json!("bedrock_agent"),
         |a| a["skills"][0]["id"] = json!("s-3"),
