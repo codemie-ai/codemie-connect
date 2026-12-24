@@ -436,17 +436,31 @@ pub(super) async fn peek(s: &Arc<Services>, then: Then, ask: Value) -> Result<Va
                 let there = there.filter_map(|(folder, files)| Some((folder, files.get(&file)?)));
                 let there: Vec<(&PathBuf, &String)> = there.collect();
                 let edited = there.iter().find(|(_, shown)| Some(*shown) != print);
-                let was = match edited.or(there.first()) {
+                let own = edited.or(there.first()).copied();
+                let was = match own {
                     None => None,
                     Some((folder, shown)) => {
                         let mut there = record.folders(&shelf.home).into_iter();
-                        let held = there.find(|(at, _)| at == *folder);
+                        let held = there.find(|(at, _)| at == folder);
                         let page = held.and_then(|(_, held)| place::page(&held, &file, from));
-                        let page = page.filter(|(print, _)| print == *shown);
+                        let page = page.filter(|(print, _)| print == shown);
                         Some(page.ok_or_else(moved)?.1)
                     }
                 };
-                Ok(json!({"now": now, "was": was}))
+                let mut look = json!({"now": now, "was": was});
+                // Where that one lies, when the other isn't the same.
+                if let Some((folder, shown)) = own {
+                    let spots = record.spots(&shelf.home);
+                    let print = |spot: &Spot| stand.files.get(&spot.folder())?.get(&file);
+                    let at = spots.iter().find(|spot| spot.folder() == *folder);
+                    let other = spots.iter().find(|spot| print(spot) != Some(shown));
+                    if let (Some(at), Some(other)) = (at, other) {
+                        let gone = print(other).is_none();
+                        look["copy"] =
+                            json!({"at": at.shown(), "other": other.shown(), "gone": gone});
+                    }
+                }
+                Ok(look)
             };
             with(s, both).await
         }

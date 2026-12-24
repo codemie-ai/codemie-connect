@@ -119,15 +119,25 @@ function showPage(box, page, load, label) {
   text.querySelector('[data-as-text]').onclick = () => { draw(); lookAt(text); };
 }
 
+/** Where the shown one of two copies lies when they aren't the same, and the other, which may lack
+ *  the file. */
+const isCopy = copy => typeof copy?.at === 'string' && typeof copy.other === 'string' && typeof copy.gone === 'boolean';
+
 /** The new copy of a file and the one on this computer: line by line when both are short texts,
  *  else one after the other, each with its own “Show more”. */
 function showBoth(box, value, load, label) {
-  const { now, was } = value ?? {};
+  const { now, was, copy } = value ?? {};
   for (const page of [now, was]) if (page !== null && !isPage(page, 0)) throw unreadable();
+  if (copy !== undefined && !isCopy(copy)) throw unreadable();
+  const [here, spoken] = copy ? [`in ${pathed(copy.at)}`, `in ${plain(copy.at)}`] : ['on this computer', 'on this computer'];
+  if (copy) {
+    box.innerHTML = `${line(copy.gone ? `Connect doesn’t find this file in ${pathed(copy.other)}.` : `The copy in ${pathed(copy.other)} is different.`)}<div></div>`;
+    box = box.children[1];
+  }
   const oneByOne = () => {
-    const sides = [['The new copy', 'now', now, 'The new copy doesn’t have this file.'], ['As it is on this computer', 'was', was, 'It isn’t on this computer.']];
+    const sides = [['The new copy', 'now', now, 'The new copy doesn’t have this file.'], [`As it is ${here}`, 'was', was, 'It isn’t on this computer.']];
     box.innerHTML = sides.map(([title, , page, none]) => `<div>${page ? head(title) : line(none)}<div></div></div>`).join('');
-    sides.forEach(([, side, page], i) => { if (page) showPage(box.children[i].children[1], page, async from => (await load(from))?.[side], `${label}, ${side === 'now' ? 'the new copy' : 'as it is on this computer'}`); });
+    sides.forEach(([, side, page], i) => { if (page) showPage(box.children[i].children[1], page, async from => (await load(from))?.[side], `${label}, ${side === 'now' ? 'the new copy' : `as it is ${spoken}`}`); });
   };
   if (!now && !was) { box.innerHTML = line('Neither the new copy nor this computer has this file.'); return; }
   const short = page => page && page.next === null && !page.odd && !page.binary && page.text.length <= PART;
@@ -137,11 +147,12 @@ function showBoth(box, value, load, label) {
   const other = otherEnds(runs, was.text, now.text);
   const ends = other ? ` ${count(other, 'line')} ${other === 1 ? 'differs' : 'differ'} only in the line end, which isn’t shown.` : '';
   if (a === b) {
-    box.innerHTML = `${line(ends ? `Both have the same text.${ends}` : 'Both are the same.')}<div></div>`;
+    const both = copy ? `The new copy and the one ${here}` : 'Both';
+    box.innerHTML = `${line(ends ? `${both} have the same text.${ends}` : `${both} are the same.`)}<div></div>`;
     showPage(box.children[1], now, load, label);
     return;
   }
-  box.innerHTML = `${line(`What is on this computer, and what the update makes of it.${ends}`)}
+  box.innerHTML = `${line(`What is ${here}, and what the update makes of it.${ends}`)}
     <div class="ws-cm-text" role="region" tabindex="0" aria-label="Differences">${differences(runs)}</div>
     <p class="ws-cm-more">${button('Show both texts', { size: 'sm', attrs: { 'data-both': true } })}</p>`;
   box.querySelector('[data-both]').onclick = () => { oneByOne(); lookAt(box); };

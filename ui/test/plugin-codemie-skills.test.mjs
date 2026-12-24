@@ -622,6 +622,44 @@ test('a_changed_file_is_compared_with_the_one_on_this_computer', async () => {
   d.close();
 });
 
+test('of_two_copies_on_this_computer_that_differ_the_dialog_says_which_it_shows', async () => {
+  const copy = { at: '~/.copilot/skills/harbor-review', other: HOME, gone: false };
+  const open = async answer => {
+    const d = update({}, () => answer);
+    await d.press('scripts/check.sh');
+    return { d, says: () => read(d.dialog.querySelector('[data-part="file"]')), names: () => d.all('.ws-cm-open button').map(el => el.getAttribute('aria-label')) };
+  };
+  const differs = /The copy in ~\/\.claude\/skills\/harbor-review is different\./;
+  const one = await open({ now: page('one\ntwo new'), was: page('one\ntwo'), copy });
+  assert.match(one.says(), differs);
+  assert.match(one.says(), /What is in ~\/\.copilot\/skills\/harbor-review, and what the update makes of it\./);
+  await one.d.press('Show both texts');
+  assert.match(one.says(), differs);
+  assert.match(one.says(), /The new copy\n[^]*two new[^]*As it is in ~\/\.copilot\/skills\/harbor-review\n[^]*two\n/);
+  assert.doesNotMatch(one.says(), /on this computer/);
+  one.d.close();
+  // Long ones stand one after the other at once.
+  const long = await open({ now: page('a', { next: 1, size: 9 }), was: page('b', { next: 1, size: 9 }), copy: { ...copy, gone: true } });
+  assert.match(long.says(), /Connect doesn’t find this file in ~\/\.claude\/skills\/harbor-review\.[^]*As it is in ~\/\.copilot\/skills\/harbor-review\n/);
+  assert.doesNotMatch(long.says(), /is different/);
+  assert.equal(long.names().at(-1), 'Show more: text of scripts/check.sh, as it is in ~/.copilot/skills/harbor-review');
+  long.d.close();
+  const same = await open({ now: page('x'), was: page('x'), copy });
+  assert.match(same.says(), differs);
+  assert.match(same.says(), /The new copy and the one in ~\/\.copilot\/skills\/harbor-review are the same\./);
+  same.d.close();
+  // Nothing of a path is HTML, and what can't be read is no comparison.
+  const evil = await open({ now: page('x'), was: page('y'), copy: { ...copy, at: 'a/<img src=x>\u202e', other: '<b>b</b>' } });
+  assert.match(evil.says(), /What is in a\/<img src=x>\\u\{202e\}[^]*, and/);
+  assert.match(evil.says(), /The copy in <b>b<\/b> is different/);
+  evil.d.close();
+  for (const wrong of [null, 'a', {}, { ...copy, at: 1 }, { ...copy, other: null }, { ...copy, gone: 'no' }]) {
+    const bad = await open({ now: page('x'), was: page('y'), copy: wrong });
+    assert.match(bad.says(), /can’t read/, JSON.stringify(wrong));
+    bad.d.close();
+  }
+});
+
 test('two_copies_that_are_long_or_no_text_stand_one_after_the_other_and_page_alone', async () => {
   const peek = ask => (ask.from
     ? { now: page('new end', { from: 5, size: 12 }), was: page('', { from: 5, size: 4 }) }
