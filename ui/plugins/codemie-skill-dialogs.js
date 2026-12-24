@@ -328,9 +328,10 @@ function update(f, peek) {
       ${listed('These files aren’t there any more, and the author removed them too:', f.gone.filter(path => removed.includes(path)).map(pathed))}
       ${around(f)}`,
     start(dialog) {
-      // As a disk compares names that takes no note of the case.
-      const aside = new Set(f.aside.map(path => path.toLowerCase()));
-      openFiles(dialog, files, peek, (box, value, load, label, path) => showBoth(box, value, load, label, aside.has(path.toLowerCase())));
+      // How a disk that doesn't tell cases apart may see a name, as Rust folds it: `ſ` is an s there, `ß` two.
+      const folded = path => path.toUpperCase().toLowerCase();
+      const aside = new Set(f.aside.map(folded));
+      openFiles(dialog, files, peek, (box, value, load, label, path) => showBoth(box, value, load, label, aside.has(folded(path))));
       startAbout(dialog, f);
       return async () => true;
     },

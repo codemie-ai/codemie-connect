@@ -67,7 +67,8 @@ export function agreement(lines, ticked) {
   return keys.length === got.size && keys.every(k => got.has(k)) ? keys : null;
 }
 
-/** Where a package comes from. `own`: Rust says it is from CodeMie's marketplace that Connect brings
+/** Where a package comes from. On a page it stands above all that the plugin says or draws itself,
+ *  which could copy it. `own`: Rust says it is from CodeMie's marketplace that Connect brings
  *  with it. A plugin's id, name and marketplace's name say nothing: anybody can choose those. */
 const origin = own => (own === true ? `<p class="ws-inline-note ws-origin">${icon('shield')}<span>${e(OWN)}</span></p>`
   : `<p class="ws-inline-note ws-warning ws-origin">${icon('shield')}<span>${e(UNVERIFIED)}</span></p>`);
@@ -141,9 +142,19 @@ function installedRow(p, status, busy) {
   </div>`;
 }
 
-function offerCard(o, market) {
+/** The installed plugin with an offer's id, when it isn't from this marketplace: the same name and the
+ *  same source, as Rust has it for updates (`from_market`). An offer's own `installed` is a version
+ *  from whichever marketplace. */
+function fromElsewhere(ui, market, id) {
+  const p = ui.installed.find(x => x.id === id);
+  const m = ui.markets.find(x => x.name === market);
+  return p && !(m && p.market === m.name && p.source === `${m.source}${m.ref ? `#${m.ref}` : ''}`) ? p : null;
+}
+const elsewhereBadge = (p, market) => badge(p.market && p.market !== market ? `Installed from ${p.market}` : 'Already installed', 'neutral');
+
+function offerCard(o, market, other) {
   const later = !o.installable && isKnowledgeLater(o);
-  const state = o.installed ? badge(o.update ? `Update ${o.version}` : `Installed ${o.installed}`, o.update ? 'info' : 'success', o.update ? 'update' : 'check')
+  const state = other ? elsewhereBadge(other, market) : o.installed ? badge(o.update ? `Update ${o.version}` : `Installed ${o.installed}`, o.update ? 'info' : 'success', o.update ? 'update' : 'check')
     : later ? badge('Coming later', 'neutral', 'clock')
       : !o.installable ? badge('Not available', 'warning', 'alert') : '';
   return `<article class="ws-offer${o.installable ? '' : ' ws-offer-off'}" data-plugin-id="${e(o.id)}" data-market="${e(market)}">
@@ -155,14 +166,16 @@ function offerCard(o, market) {
   </article>`;
 }
 
-function catalogSection(m, cat, busy) {
+function catalogSection(m, ui) {
+  const { busy } = ui;
+  const cat = ui.catalogs[m.name];
   if (!m.ready) {
     return `<div class="ws-catalog ws-catalog-unfetched" data-market="${e(m.name)}"><span class="ws-row-icon">${icon('download')}</span><div class="ws-row-main"><strong>${e(m.name)}</strong><span>Not fetched yet. Fetch it to see the plugins it offers.</span></div>${button(busy[`market:${m.name}`] ? 'Fetching…' : 'Fetch', { action: 'market-refresh', variant: 'primary', iconName: 'refresh', disabled: !!busy[`market:${m.name}`], attrs: { 'data-market': m.name } })}</div>`;
   }
   const plugins = cat?.plugins || [];
   const body = cat?.error ? `<p class="ws-inline-note ws-error">${icon('alert')}<span>${e(cat.error)}</span></p>`
     : !cat ? `<div class="ws-catalog-loading">${spinner('Reading the catalog')}<span class="ws-muted">Reading the catalog…</span></div>`
-      : plugins.length ? `<div class="ws-offer-grid">${plugins.map(o => offerCard(o, m.name)).join('')}</div>`
+      : plugins.length ? `<div class="ws-offer-grid">${plugins.map(o => offerCard(o, m.name, fromElsewhere(ui, m.name, o.id))).join('')}</div>`
         : `<p class="ws-muted ws-hint">This marketplace offers no plugins.</p>`;
   return `<div class="ws-catalog" data-market="${e(m.name)}"><div class="ws-catalog-head"><strong>${e(m.name)}</strong><span class="ws-muted">${e(plugins.length ? `${plugins.length} plugin${plugins.length === 1 ? '' : 's'}` : '')}</span></div>${body}</div>`;
 }
@@ -202,7 +215,7 @@ export function pluginsPanel(ui, { status = () => null } = {}) {
   });
   const available = ui.markets.length ? card({
     title: 'Available', iconName: 'download',
-    body: ui.markets.map(m => catalogSection(m, ui.catalogs[m.name], ui.busy)).join(''),
+    body: ui.markets.map(m => catalogSection(m, ui)).join(''),
   }) : '';
   const markets = card({
     title: 'Marketplaces', iconName: 'link',
@@ -225,7 +238,8 @@ export function offerDetail(ui) {
   const o = d && !d.error ? d : (ui.catalogs[market]?.plugins || []).find(x => x.id === id) || { id };
   const later = !o.installable && isKnowledgeLater(o);
   const busy = ui.busy[`install:${id}`];
-  const action = o.installed
+  const other = fromElsewhere(ui, market, id);
+  const action = other ? elsewhereBadge(other, market) : o.installed
     ? (o.update ? button('Update', { action: 'plugin-update', variant: 'primary', iconName: 'update', attrs: { 'data-plugin-id': id } }) : badge(`Installed ${o.installed}`, 'success', 'check'))
     : o.installable && d && !d.error ? button(busy ? 'Installing…' : 'Install', { action: 'plugin-install', variant: 'primary', iconName: 'download', disabled: !!busy, attrs: { 'data-plugin-id': id, 'data-market': market } }) : '';
   const sheet = !d ? `<div class="ws-catalog-loading">${spinner('Reading its permission sheet')}<span class="ws-muted">Reading its permission sheet…</span></div>`
@@ -237,9 +251,10 @@ export function offerDetail(ui) {
         <div class="ws-plugin-title"><h3>${e(o.name || id)} <span class="ws-muted">${e(o.version || '')}</span></h3><p class="ws-muted">From ${e(market)}${d?.source ? ` · ${e(d.source)}` : ''}${d?.commit ? ` · ${e(shortCommit(d.commit))}` : ''}</p></div>
         <div class="ws-actions">${action}</div></header>
       <div class="ws-card-body">
-        ${o.summary ? `<p class="ws-plugin-summary">${e(hostWords(o.summary))}</p>` : ''}
-        ${!o.installable && o.reason !== undefined ? `<p class="ws-inline-note ${later ? 'ws-info-note' : 'ws-warning'}">${icon(later ? 'clock' : 'alert')}<span>${e(later ? KNOWLEDGE_LATER : o.reason || 'Connect can’t install it.')}</span></p>` : ''}
         ${origin(o.own)}
+        ${o.summary ? `<p class="ws-plugin-summary">${e(hostWords(o.summary))}</p>` : ''}
+        ${other && o.installable ? `<p class="ws-inline-note">${icon('info')}<span>A plugin with this id is installed, ${other.market ? `from ${e(other.market)} · ${e(other.source)}` : 'and Connect doesn’t know where it came from'}. Remove it first to install this one.</span></p>` : ''}
+        ${!o.installable && o.reason !== undefined ? `<p class="ws-inline-note ${later ? 'ws-info-note' : 'ws-warning'}">${icon(later ? 'clock' : 'alert')}<span>${e(later ? KNOWLEDGE_LATER : o.reason || 'Connect can’t install it.')}</span></p>` : ''}
         <h4 class="ws-sheet-title">What it asks for</h4>
         ${sheet}
       </div>
@@ -300,11 +315,14 @@ function claimedBy(p, status) {
 
 /** Its text and on/off settings on its page in Settings → Plugins, those its card names first, and
  *  a row for each section that shows some of its settings instead: their labels, where they are
- *  set, and Open. */
+ *  set, and Open. While its page is starting nobody knows yet which ones its card takes, and a field
+ *  somebody is in isn't drawn again: so there are none until then. */
 function settingsCard(p, status) {
   const by = claimedBy(p, status);
   const rest = (p.settings || []).filter(s => !by.has(s.key)).map(s => ({ key: s.key, draw: true }));
-  const fields = settingFields(p, [...(cardOf(p, status)?.settings || []), ...rest]);
+  const starting = p.enabled && status?.loaded && !status.ready && !status.error;
+  const fields = starting && rest.length ? '<p class="ws-muted ws-hint" role="status">Its page is starting…</p>'
+    : settingFields(p, [...(cardOf(p, status)?.settings || []), ...rest]);
   const known = [...(p.addresses || []), ...(p.settings || [])];
   const rows = [...new Set(by.values())].filter(Boolean).map(section => {
     const labels = known.filter(x => by.get(x.key) === section).map(x => hostWords(x.label));
@@ -361,10 +379,11 @@ export function installedDetail(ui, id, status) {
   }) : '';
   const access = card({
     title: 'Access', iconName: 'shield',
-    body: `${origin(p.own)}${signins}${addresses}${replyText}${p.agreed?.length ? `<p class="ws-muted ws-hint">You agreed to: ${p.agreed.map(k => `<code>${e(k)}</code>`).join(' ')}</p>` : '<p class="ws-muted ws-hint">It has no permissions agreed yet.</p>'}`,
+    body: `${signins}${addresses}${replyText}${p.agreed?.length ? `<p class="ws-muted ws-hint">You agreed to: ${p.agreed.map(k => `<code>${e(k)}</code>`).join(' ')}</p>` : '<p class="ws-muted ws-hint">It has no permissions agreed yet.</p>'}`,
   });
   return `${backButton()}
     <section class="ws-card ws-plugin-detail" data-plugin-id="${e(p.id)}">${head}<div class="ws-card-body">
+      ${origin(p.own)}
       ${p.summary ? `<p class="ws-plugin-summary">${e(hostWords(p.summary))}</p>` : ''}${notes}
       ${own}
       ${sections || actions ? `<div class="ws-plugin-links">${sections}${actions}</div>` : ''}

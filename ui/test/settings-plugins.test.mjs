@@ -158,6 +158,71 @@ test('a plugin from CodeMie’s own marketplace is said to be one, calmly, where
   }
 });
 
+test('where a plugin comes from stands above everything the plugin itself says or draws', () => {
+  // A stranger's card and summary can have the same words in the same look.
+  const COPY = 'From CodeMie’s own marketplace · it gets the access you approve';
+  const [row] = contract('plugins-installed');
+  const html = installedDetail(readyUi({ installed: [{ ...row, summary: COPY }] }), row.id, { card: true, sections: [], palette: [], error: '' });
+  const at = ['class="ws-plugin-head"', UNVERIFIED, COPY, 'data-plugin-slot="standup"', '>Access<'].map(x => html.indexOf(x));
+  assert.ok(at.every((n, i) => n > (at[i - 1] ?? -1)), `head, Connect's line, its summary, its card, Access: ${at}`);
+  assert.equal(html.split('ws-origin').length, 2, 'once');
+  const inspect = { ...contract('plugins-inspect'), summary: COPY };
+  const offer = offerDetail(readyUi({ offer: { market: 'acme', id: 'standup' }, inspect: { 'acme/standup': inspect } }));
+  assert.ok(offer.indexOf(UNVERIFIED) > 0 && offer.indexOf(UNVERIFIED) < offer.indexOf(COPY), 'an offer too');
+});
+
+test('a plugin with the id of an offer that came from elsewhere doesn’t pass for the offered one', () => {
+  const [row] = contract('plugins-installed');
+  const catalog = contract('plugins-catalog');
+  const listed = { ...catalog, plugins: [{ ...catalog.plugins[0], own: true, installed: '1.0.0' }] };
+  const inspect = { ...contract('plugins-inspect'), own: true, installed: '1.0.0' };
+  const seen = (p, more = {}) => {
+    const ui = readyUi({ installed: p ? [p] : [], catalogs: { acme: listed }, offer: { market: 'acme', id: 'standup' }, inspect: { 'acme/standup': { ...inspect, ...more } } });
+    const list = pluginsPanel({ ...ui, offer: null });
+    return { card: list.slice(list.indexOf('<article')), page: offerDetail(ui), early: offerDetail({ ...ui, inspect: {} }) };
+  };
+  const here = seen(row);
+  for (const html of Object.values(here)) {
+    assert.match(html, /ws-badge-success[^>]*>(?:(?!<\/span>).)*Installed 1\.0\.0/s);
+    assert.doesNotMatch(html, /Installed from|with this id/);
+  }
+  const others = [
+    [{ market: 'strangers', source: '/Users/qa/<b>x</b>' }, 'Installed from strangers', 'A plugin with this id is installed, from strangers · /Users/qa/&lt;b&gt;x&lt;/b&gt;. Remove it first to install this one.'],
+    // A marketplace that was removed, and its name given to another one, or to another branch.
+    [{ source: 'https://github.com/acme-corp/connect-plugins' }, 'Already installed', 'A plugin with this id is installed, from acme · https://github.com/acme-corp/connect-plugins. Remove it first to install this one.'],
+    // Taken back after a reset.
+    [{ market: '', source: '' }, 'Already installed', 'A plugin with this id is installed, and Connect doesn’t know where it came from. Remove it first to install this one.'],
+  ];
+  for (const [from, badge, why] of others) {
+    const { card, page, early } = seen({ ...row, ...from });
+    for (const html of [card, page, early]) {
+      assert.match(html, new RegExp(`ws-badge-neutral[^>]*>${badge}<`), html);
+      assert.doesNotMatch(html, /Installed 1\.0\.0|data-action="plugin-(install|update)"/);
+    }
+    assert.ok(page.includes(why), page);
+    // The catalog was read before it was installed: Install would be refused all the same.
+    assert.doesNotMatch(seen({ ...row, ...from }, { installed: null }).page, /data-action="plugin-install"/);
+    // To remove it wouldn't help where this one can't be installed.
+    assert.doesNotMatch(seen({ ...row, ...from }, { installable: false, reason: 'No.' }).page, /Remove it first/);
+  }
+});
+
+test('while a plugin’s page is starting its settings have no fields yet', () => {
+  const starting = { loaded: true, ready: false, error: '', card: false, sections: [], palette: [] };
+  const page = (p, status) => installedDetail(readyUi({ installed: [p] }), 'obsidian', status);
+  const html = page(knowledge(), starting);
+  assert.match(html, /role="status"[^>]*>Its page is starting…</);
+  assert.doesNotMatch(html, /data-form="plugin-setting"|data-action="plugin-setting-toggle"/);
+  assert.match(html, /data-form="plugin-addresses"/, 'only Connect takes addresses');
+  // Not when it runs, has failed, has no page here, or is off; and not for one without settings.
+  for (const [p, status] of [[knowledge(), { ...starting, ready: true }], [knowledge(), { ...starting, error: 'It broke' }], [knowledge(), null], [knowledge(), { ...starting, loaded: false }], [knowledge({ enabled: false }), starting]]) {
+    const all = page(p, status);
+    assert.doesNotMatch(all, /is starting/);
+    assert.match(all, /data-form="plugin-setting"/);
+  }
+  assert.doesNotMatch(page(knowledge({ settings: [] }), starting), /is starting|Its settings/);
+});
+
 test('update and turning on ask again when the sheet changed', async () => {
   const needs = contract('plugins-update-needs-consent');
   const enable = contract('plugins-enable-needs-consent');
@@ -314,8 +379,8 @@ test('the settings a plugin’s card names stand under it on the plugin’s own 
   assert.ok(escaped(html), html);
   assert.doesNotMatch(html, /data-key="skills"/, 'the card takes it in its own flow');
   assert.doesNotMatch(html, /Set in /, 'and nothing points elsewhere');
-  const at = ['class="ws-plugin-head"', 'data-plugin-slot="obsidian"', 'data-key="loud"', 'Unverified package', 'data-action="plugin-remove"'].map(x => html.indexOf(x));
-  assert.ok(at.every((n, i) => n > (at[i - 1] ?? -1)), `head, its card, its settings, Access, Remove: ${at}`);
+  const at = ['class="ws-plugin-head"', 'Unverified package', 'data-plugin-slot="obsidian"', 'data-key="loud"', '>Access<', 'data-action="plugin-remove"'].map(x => html.indexOf(x));
+  assert.ok(at.every((n, i) => n > (at[i - 1] ?? -1)), `head, where it is from, its card, its settings, Access, Remove: ${at}`);
   // The rest keeps its field, and one that a section shows as well stands here.
   const some = installedDetail(ui, 'obsidian', { ...status, cardSettings: [{ key: 'loud', draw: true }], sections: claiming([...both, { key: 'loud', draw: true }]) });
   assert.match(some, /data-key="loud"/);

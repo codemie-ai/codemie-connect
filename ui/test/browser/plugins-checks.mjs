@@ -743,7 +743,9 @@ const CARD_CLIENT = `export function apply(ctx) {
 async function cardChecks({ open, check, assert, shot, armed, theme, framed, noOverflow }) {
   await check(`${theme}: plugins: a card’s settings stand on the plugin’s own page, a picker at its end is whole`, async () => {
     const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/settings/plugins' });
-    await page.route('**/plugin-frames/hello/client.js*', r => r.fulfill({ contentType: 'text/javascript', headers: { 'access-control-allow-origin': 'null' }, body: CARD_CLIENT }));
+    let go;
+    const held = new Promise(resolve => { go = resolve; });
+    await page.route('**/plugin-frames/hello/client.js*', async r => { await held; await r.fulfill({ contentType: 'text/javascript', headers: { 'access-control-allow-origin': 'null' }, body: CARD_CLIENT }); });
     await page.evaluate(() => {
       window.__helloOwn = true;
       window.__helloSettings = [
@@ -761,6 +763,11 @@ async function cardChecks({ open, check, assert, shot, armed, theme, framed, noO
     };
     await installHello(page, armed, { paged: false, see: isOwn });
     await page.evaluate(() => { location.hash = '#/settings/plugins/hello'; });
+    // Until it has started nobody can get into a field that its card then takes the place of.
+    await page.waitForSelector('.ws-settings-panels [role=status]:text("Its page is starting…")');
+    assert(await page.locator('[data-form="plugin-setting"], [data-action="plugin-setting-toggle"]').count() === 0, 'a field while its page is starting');
+    assert(await page.locator('[data-form="plugin-addresses"]').count() === 1, 'its addresses stay');
+    go();
     const frame = page.frameLocator(FRAME);
     const last = frame.locator('select[data-key=steps]');
     for (const [width, height] of [[1440, 900], [1000, 700]]) {
@@ -772,8 +779,8 @@ async function cardChecks({ open, check, assert, shot, armed, theme, framed, noO
       await shot(page, `plugins-${theme}-${width}-card-settings`);
       await noOverflow(page, `a card with settings, ${width}`);
       await framed(page);
-      const tops = await page.evaluate(() => ['.ws-plugin-head', '[data-plugin-slot="hello"]', '[data-key="notify"]', '[data-form="plugin-addresses"]', '[data-action="plugin-remove"]'].map(sel => document.querySelector(sel)?.getBoundingClientRect().top));
-      assert(tops.every((y, i) => y > (tops[i - 1] ?? -Infinity)), `head, card, settings, Access, Remove: ${tops}`);
+      const tops = await page.evaluate(() => ['.ws-plugin-head', '.ws-origin', '[data-plugin-slot="hello"]', '[data-key="notify"]', '[data-form="plugin-addresses"]', '[data-action="plugin-remove"]'].map(sel => document.querySelector(sel)?.getBoundingClientRect().top));
+      assert(tops.every((y, i) => y > (tops[i - 1] ?? -Infinity)), `head, where it is from, card, settings, Access, Remove: ${tops}`);
       assert(await page.locator('[data-form="plugin-setting"]').count() === 0, 'a setting of the card is a text field below it');
       assert(await page.locator('.ws-settings-subnav').count() === 0, 'a page of its own in the menu');
       // The picker at the card's end: whole in the frame, with the room its focus ring takes, and
@@ -798,8 +805,12 @@ async function cardChecks({ open, check, assert, shot, armed, theme, framed, noO
       }
       assert(await at() === was, 'the card is as high as before');
     }
-    await isOwn('.ws-settings-panels', 'access');
-    await page.locator('[data-action="plugin-setting-toggle"][data-key="notify"]').uncheck({ force: true });
+    await isOwn('.ws-settings-panels', 'page');
+    const notify = page.locator('[data-action="plugin-setting-toggle"][data-key="notify"]');
+    // The frame follows a scroll one animation frame later: until then a click could still hit it.
+    await notify.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    await page.waitForTimeout(100);
+    await notify.uncheck({ force: true });
     await page.waitForFunction(() => window.__helloSettings.find(x => x.key === 'notify').value === false);
     await page.waitForTimeout(200);
     assert((await frame.locator('body').evaluate(() => window.heard)).join() === 'notify', 'the card hears what Connect saved');

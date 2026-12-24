@@ -710,6 +710,13 @@ test('of_a_file_with_the_name_of_one_of_yours_the_dialog_doesnt_say_it_isnt_ther
   await d.press('docs/other.md');
   assert.match(panel(), /It isn’t on this computer\./);
   d.close();
+  // Letters that are another one, or two, without their case.
+  for (const [theirs, yours] of [['straße.md', 'STRASSE.md'], ['STRASSE.md', 'straße.md'], ['ſea.md', 'Sea.md']]) {
+    const one = update({ files: [{ ...files[0], path: theirs }], aside: [yours] }, () => ({ now: page('n'), was: null }));
+    await one.press(theirs);
+    assert.match(read(one.dialog.querySelector('[data-part="file"]')), /A file of yours has this name/, `${theirs}, ${yours}`);
+    one.close();
+  }
 });
 
 // ------------------------------------------------------------------ removing

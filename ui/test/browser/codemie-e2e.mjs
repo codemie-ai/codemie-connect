@@ -733,13 +733,16 @@ try {
     const connects = page.locator('.ws-settings-panels');
     const top = async one => (await one.boundingBox()).y;
     const notices = ['notify', 'budget'].map(key => connects.locator(`[data-action="plugin-setting-toggle"][data-key="${key}"]`));
-    const down = await Promise.all([connects.locator('.ws-plugin-head'), cm('[data-act=sign-out]'), cm('select[data-key=assistant]'), cm('select[data-key=steps]'), ...notices, connects.locator('.ws-origin'), connects.locator('[data-action="plugin-remove"]')].map(top));
-    assert(down.every((y, i) => !i || y > down[i - 1]), `head, account, settings, notices, Access, Remove: ${down}`);
+    const down = await Promise.all([connects.locator('.ws-plugin-head'), connects.locator('.ws-origin'), cm('[data-act=sign-out]'), cm('select[data-key=assistant]'), cm('select[data-key=steps]'), ...notices, connects.locator('[data-action="plugin-remove"]')].map(top));
+    assert(down.every((y, i) => !i || y > down[i - 1]), `head, where it is from, account, settings, notices, Remove: ${down}`);
     same(await connects.locator('[data-form="plugin-setting"]').count(), 0, 'settings of the card that are text fields too');
     same(await page.locator('[data-action="plugin-section"]').count(), 0, 'ways to another page of settings');
     assert(!/Account and chat/.test(`${await page.locator('body').innerText()} ${await cm('.cmx').innerText()}`), 'the old title is there');
     await page.screenshot({ path: join(OUT, 'settings-light.png') });
     await cm('select[data-key=steps]').selectOption('full');
+    // The frame follows a scroll one animation frame later: until then a click could still hit it.
+    await notices[1].evaluate(el => el.scrollIntoView({ block: 'center' }));
+    await page.waitForTimeout(100);
     await notices[1].uncheck({ force: true });
     const kept = async () => (await native.ask('/plugins_request', { op: 'installed', data: {} })).value.find(p => p.id === 'codemie').settings;
     await until(async () => (await kept()).filter(s => (s.key === 'steps' && s.value === 'full') || (s.key === 'budget' && s.value === false)).length === 2, 'both are kept');
