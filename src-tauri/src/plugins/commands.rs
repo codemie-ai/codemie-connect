@@ -58,7 +58,7 @@ use super::host::{ErrorCode, HostError};
 use super::install::{self, Agreement, Offer, Outcome};
 use super::manager::PluginManager;
 use super::market;
-use super::registry::{Market, PluginPaths, Registry, Source};
+use super::registry::{is_own, Market, PluginPaths, Registry, Source};
 use super::services::codemie;
 use crate::storage::commands::{blocking, main_window_only, not_restarting};
 use crate::workspace::models::{Result, WorkspaceError};
@@ -801,6 +801,8 @@ struct OfferView {
     summary: Option<String>,
     categories: Vec<String>,
     featured: bool,
+    /// It is CodeMie's own (`registry::is_own`).
+    own: bool,
     installable: bool,
     /// Why it can't be installed, as the sentence to show.
     reason: Option<String>,
@@ -825,6 +827,7 @@ fn offer_view(reg: &Registry, market: &Market, o: &Offer) -> OfferView {
         summary: o.manifest.as_ref().map(|m| m.summary.clone()),
         categories: o.categories.clone(),
         featured: o.featured,
+        own: is_own(&market.name, &market.source.text()),
         installable: o.refusal.is_none(),
         reason: o.refusal.as_ref().map(|e| e.message.clone()),
         installed: installed.map(|p| p.version.clone()),
@@ -889,6 +892,8 @@ struct InstalledView {
     summary: String,
     market: String,
     source: String,
+    /// It is CodeMie's own, by where it was installed from.
+    own: bool,
     commit: Option<String>,
     hash: String,
     enabled: bool,
@@ -946,6 +951,7 @@ fn view_of(paths: &PluginPaths, reg: &Registry, id: &str) -> Result<InstalledVie
             .unwrap_or_default(),
         market: p.market.clone(),
         source: p.source.clone(),
+        own: is_own(&p.market, &p.source),
         commit: p.commit.clone(),
         hash: p.hash.clone(),
         enabled: p.enabled,
@@ -1323,6 +1329,72 @@ mod tests {
         ] {
             testkit::contract_fixture(name, &pin(value));
         }
+    }
+
+    /// Neither its id, its name nor its marketplace's name says so: only the place it came from.
+    #[test]
+    fn a_package_is_codemies_own_by_where_it_came_from() {
+        let env = testkit::env();
+        let upstream = env.dir.path().join("upstream");
+        let folder = upstream.join("plugins/codemie");
+        testkit::write_plugin(&folder, manifest("codemie", "1.0.0"));
+        testkit::write_catalog(&upstream, "codemie", &[("codemie", "./plugins/codemie")]);
+        let git = FakeGit::new(&upstream, "9f3c2a17e5b04d6c8a1f2e3d4c5b6a7980123456");
+        let run = |op: &str, data: Value| dispatch(&env.paths, &git, op, data).unwrap();
+        // What the catalog, the look at one and the list say of it, once it is installed.
+        let own = |market: &str| {
+            let catalog = run("catalog", json!({ "market": market }));
+            let one = run("inspect", json!({"market": market, "id": "codemie"}));
+            let keys = one["sheet"].as_array().unwrap().iter();
+            let keys: Vec<_> = keys.map(|line| line["key"].clone()).collect();
+            let agreed = json!({"market": market, "id": "codemie", "agreed": keys, "sheetHash": one["sheetHash"]});
+            let installed = run("install", agreed);
+            assert_eq!(installed["status"], "installed");
+            let list = run("installed", Value::Null);
+            [&catalog["plugins"][0], &one, &list[0]].map(|v| v["own"].clone())
+        };
+        let gone = || run("remove", json!({"id": "codemie", "deleteData": true}));
+
+        for source in [
+            // Anybody can put something at a ref of the same repository, with a pull request.
+            "codemie-ai/codemie-connect-plugins@refs/pull/7/head",
+            "acme-corp/codemie-connect-plugins",
+            upstream.to_str().unwrap(),
+        ] {
+            let market = run("market_add", json!({ "source": source }));
+            let name = market["name"].as_str().unwrap();
+            assert_eq!(own(name), [false, false, false], "{source}");
+            gone();
+        }
+        run("market_refresh", json!({"market": "codemie"}));
+        assert_eq!(own("codemie"), [true, true, true]);
+
+        // The marketplace under that name was another one, now or when it was installed.
+        let elsewhere = market::parse_source("acme-corp/codemie-connect-plugins").unwrap();
+        let noted = Registry::load(&env.paths).unwrap();
+        let mut other = noted.clone();
+        other.installed.get_mut("codemie").unwrap().source = elsewhere.text();
+        let save = |reg: &Registry| {
+            std::fs::write(env.paths.registry(), serde_json::to_vec(reg).unwrap()).unwrap();
+        };
+        save(&other);
+        assert_eq!(run("installed", Value::Null)[0]["own"], false);
+        let mut other = noted;
+        let market = other.markets.iter_mut().find(|m| m.name == "codemie");
+        market.unwrap().source = elsewhere;
+        save(&other);
+        run("market_refresh", json!({"market": "codemie"}));
+        gone();
+        assert_eq!(own("codemie"), [false, false, false]);
+
+        // Where one came from that was taken back after a reset, nobody knows.
+        gone();
+        std::fs::remove_file(env.paths.registry()).unwrap();
+        run("market_refresh", json!({"market": "codemie"}));
+        assert_eq!(own("codemie"), [true, true, true]);
+        std::fs::write(env.paths.registry(), "{").unwrap();
+        run("registry_reset", Value::Null);
+        assert_eq!(run("installed", Value::Null)[0]["own"], false);
     }
 
     #[test]

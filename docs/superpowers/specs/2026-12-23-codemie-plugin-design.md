@@ -68,6 +68,8 @@ plugin frame ── ctx.codemie.call(op, args) ──> Connect window (host.js)
 
 The grant in a manifest, each part optional but at least one `true`: `"uses": {"codemie": {"chat": true, "files": true, "skills": true, "analytics": true}}`. The permission sheet has one line for it, a sentence per part.
 
+Settings → Plugins doesn't call CodeMie's own packages unverified. One is CodeMie's own (`own` in `catalog`, `inspect` and `installed`) when it came from Connect's built-in `codemie` marketplace at its built-in source, as recorded at the install. Its id, name and manifest don't count, and neither does another ref of the same repository, since anybody can put something there with a pull request. A plugin taken back after a reset has no recorded source, so it isn't one.
+
 `ctx.codemie.call(op, args)` in the frame. In the host half `ctx.codemie.call(op, args)` too, for the ops marked **H** only. A failure in the frame has `code` and `message`: `signed_out`, `expired`, `offline`, `permission`, `not_found`, `unavailable` (the server has this feature off), `slow`, `limit`, `busy`, `cancelled`, `bad`, `server`. An **S** call made off screen is `permission`. The host half knows only its own six codes. `permission`, `not_found` and `limit` stay; `signed_out`, `expired` and `unavailable` become `permission`; `offline` and `slow` become `timeout`; `busy` becomes `limit`; the rest `plugin_error`. `account.get` tells it whether somebody is signed in.
 
 - Dates are ISO 8601 with `Z`. A missing figure or name is `null`, never 0 or `''`.

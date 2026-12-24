@@ -230,6 +230,13 @@ impl Market {
     }
 }
 
+/// Whether what came from the marketplace of this name and source (`Source::text`) is CodeMie's
+/// own: the built-in one, as it is there. Any other ref of its repository can be a stranger's pull
+/// request.
+pub fn is_own(market: &str, source: &str) -> bool {
+    market == CODEMIE_NAME && source == Source::codemie().text()
+}
+
 /// One installed plugin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Installed {
