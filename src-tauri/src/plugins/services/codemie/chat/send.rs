@@ -189,7 +189,7 @@ pub(super) async fn send(s: &Arc<Services>, who: &Caller, ask: Ask) -> Result<Re
     // The server takes the chat's where the message names none.
     let set = chat.as_ref().and_then(|chat| chat.model.as_deref());
     let model = message.model.as_deref().or(set);
-    let tree = crew.with(c, [model, None]).await?;
+    let tree = crew.with(c, model).await?;
     let policy = match message.ask {
         true => Policy::Ask,
         false => tools::wanted(

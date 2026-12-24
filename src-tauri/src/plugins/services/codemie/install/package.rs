@@ -294,7 +294,7 @@ impl Package {
 
     async fn of_assistant(c: &Codemie, id: &str, under: u64) -> Result<Package, Fail> {
         let crew = catalog::Crew::read(c, id, under).await?;
-        let crew = crew.with(c, [None, None]).await?;
+        let crew = crew.with(c, None).await?;
         let mut package = Package::asking(id, crew.assistant());
         package.asks = crew.unsaid().map(|policy| policy != catalog::Policy::Auto);
         Ok(package)

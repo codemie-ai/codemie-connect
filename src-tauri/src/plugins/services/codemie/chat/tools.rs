@@ -335,7 +335,7 @@ impl Change {
             Crew::read(c, &self.assistant, under)
         );
         let (chat, crew) = (chat?, crew?);
-        let tree = crew.with(c, [chat.model.as_deref(), None]).await?;
+        let tree = crew.with(c, chat.model.as_deref()).await?;
         let own = tree.own();
         let over = (strictly(&chat.policy), own);
         let now = wanted(c, &who.p.id, under, Some(&chat), &self.assistant, own);

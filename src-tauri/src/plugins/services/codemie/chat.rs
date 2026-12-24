@@ -538,13 +538,8 @@ fn ended<'a>(turn: &'a Turn, known: &Known) -> Cow<'a, Turn> {
 }
 
 /// An assistant with its helpers and the models that may run them.
-async fn tree(
-    c: &Codemie,
-    assistant: &str,
-    under: u64,
-    picks: [Option<&str>; 2],
-) -> Result<Tree, Fail> {
-    Crew::read(c, assistant, under).await?.with(c, picks).await
+async fn tree(c: &Codemie, assistant: &str, under: u64, pick: Option<&str>) -> Result<Tree, Fail> {
+    Crew::read(c, assistant, under).await?.with(c, pick).await
 }
 
 /// The assistants of a chat with the policy that applies to each: `null` for one that can't be read
@@ -555,7 +550,7 @@ async fn members(c: &Codemie, who: &Caller, chat: &Chat, under: u64) -> Value {
     let ground = ground.ok().and_then(Result::ok);
     let policy = async |assistant: &str| {
         let crew = Crew::on(c, assistant, under, ground.as_ref()?);
-        let tree = async { crew.await?.with(c, [chat.model.as_deref(), None]).await };
+        let tree = async { crew.await?.with(c, chat.model.as_deref()).await };
         let tree = tokio::time::timeout_at(until, tree).await.ok()?.ok()?;
         let own = tree.own();
         Some(tree.applied(tools::wanted(

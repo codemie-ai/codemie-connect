@@ -126,9 +126,8 @@ impl Crew {
         })
     }
 
-    /// With the models that a message or its chat asks for (`None`: nothing). All of them count.
-    pub async fn with(self, c: &Codemie, picks: [Option<&str>; 2]) -> Result<Tree, Fail> {
-        let picks: Vec<&str> = picks.into_iter().flatten().collect();
+    /// With the model that a message or else its chat asks for (`None`: nothing).
+    pub async fn with(self, c: &Codemie, pick: Option<&str>) -> Result<Tree, Fail> {
         let mut tree = Tree {
             now: self.now,
             helpers: self.helpers,
@@ -136,7 +135,7 @@ impl Crew {
             loose: true,
             unguarded: c.held().chats.tools.is_unguarded(),
         };
-        tree.loose = tree.is_loose(c, &picks).await?;
+        tree.loose = tree.is_loose(c, pick.as_slice()).await?;
         Ok(tree)
     }
 }

@@ -12,7 +12,7 @@ type Known = (Policy, bool, Policy);
 /// Reads all of it, for a message that asks for nothing stricter than usual.
 pub(in super::super) async fn policy_of(c: &Codemie, assistant: &str) -> Result<Known, Fail> {
     let crew = Crew::read(c, assistant, c.generation()).await?;
-    let tree = crew.with(c, [None, None]).await?;
+    let tree = crew.with(c, None).await?;
     let applied = tree.applied(tree.own().max(Policy::Smart));
     Ok((applied.policy, applied.locked, applied.floor))
 }

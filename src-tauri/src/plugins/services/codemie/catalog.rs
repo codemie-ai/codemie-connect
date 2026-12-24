@@ -485,7 +485,7 @@ pub(super) async fn get(c: &Codemie, ById { id }: ById) -> Result<Value, Fail> {
     let under = c.generation();
     let all = async {
         let now = Arc::new(policy::Now::read(c, id, under).await?);
-        let tree = async { Crew::of(c, now.clone()).await?.with(c, [None, None]).await };
+        let tree = async { Crew::of(c, now.clone()).await?.with(c, None).await };
         let tree = tree.await;
         Ok((now, tree))
     };

@@ -223,7 +223,7 @@ impl Terms {
             held.chats.streams.going(&who.p.id, &pause.chat)
         };
         let sent = stream.and_then(|s| s.sent(&pause.answer.key));
-        let tree = tree(c, &pause.assistant, pause.under, models(&sent, chat)).await?;
+        let tree = tree(c, &pause.assistant, pause.under, model(&sent, chat)).await?;
         let own = tree.own();
         let now = wanted(c, &who.p.id, pause.under, Some(chat), &pause.assistant, own);
         let scripts = tree.has_script_tools() && pause.calls.iter().any(Waits::is_script);
@@ -248,10 +248,11 @@ impl Terms {
     }
 }
 
-/// The models an answer goes on with: the message's, else what the chat has now.
-fn models<'a>(sent: &'a Option<Sent>, chat: &'a Chat) -> [Option<&'a str>; 2] {
+/// The model an answer goes on with: the message's, which the server keeps with the pause, else what
+/// the chat has now.
+fn model<'a>(sent: &'a Option<Sent>, chat: &'a Chat) -> Option<&'a str> {
     let sent = sent.as_ref().and_then(|sent| sent.model.as_deref());
-    [sent, chat.model.as_deref()]
+    sent.or(chat.model.as_deref())
 }
 
 /// Whether only Connect's own “ask me for unknown tools” is why the calls of an answer wait, so
@@ -547,7 +548,7 @@ pub(super) async fn allow_alone(c: &Codemie, stream: &Stream, chat: &Chat) -> Op
     let pause = Pause::of(chat, stream.under).ok()?;
     let sent = stream.sent(&pause.answer.key).filter(|_| stream.is_whole());
     let known = sent.as_ref()?;
-    let tree = tree(c, &pause.assistant, stream.under, models(&sent, chat));
+    let tree = tree(c, &pause.assistant, stream.under, model(&sent, chat));
     let tree = tree.await.ok()?;
     let still = pause.is_still(c, chat).await.ok()?;
     // Nothing is waited for from here on: this is what holds when the decision goes.

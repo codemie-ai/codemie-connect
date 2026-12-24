@@ -280,6 +280,21 @@ async fn a_pause_goes_on_with_the_model_of_its_message_or_its_chat() {
     assert_eq!(facts["whole"], false);
     assert_eq!(w.decisions().len(), 0);
 
+    // The server keeps the message's with the pause, and doesn't look at the chat's then.
+    let w = World::of_models().await;
+    w.chat_has("model-small");
+    w.next(pause());
+    let s = w.send(with("model", "model-other")).await;
+    w.follow(&s, &["waiting"]).await;
+    let mut said = Vec::new();
+    for chat in [json!(null), json!("ask_for_approval")] {
+        w.chat_wants(chat);
+        let (token, facts) = asked(w.ask("chat.review", review()).await, "tools");
+        said.push([facts["whole"].clone(), facts["later"].clone()]);
+        let _ = w.choose(&token, Value::Null).await;
+    }
+    assert_eq!(json!(said), json!([[true, null], [false, "before"]]));
+
     // The user let all later calls run; those of another model weren't meant.
     let w = World::of_models().await;
     w.next(pause());
