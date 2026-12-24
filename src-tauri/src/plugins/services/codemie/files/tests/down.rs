@@ -199,8 +199,8 @@ async fn a_diagram_that_is_none_is_not_shown() {
     let mut long = b"\x89PNG\r\n\x1a\n".to_vec();
     long.resize(8 * 1024 * 1024 + 1, 0);
     for (answer, code) in [
-        (Answer::error(400, "Invalid mermaid code"), "bad"),
-        (Answer::error(503, "No renderer"), "server"),
+        (Answer::error(400, "This is no diagram"), "bad"),
+        (Answer::error(503, "Nobody draws here"), "server"),
         // An older server, and one with another idea of a picture.
         (
             Answer::refused(404, json!({"detail": "Not Found"})),
@@ -357,7 +357,7 @@ async fn a_half_download_leaves_nothing() {
         (cut, "offline"),
         (endless.clone(), "limit"),
         (endless.unsized_body(), "limit"),
-        (Answer::error(404, "File not found"), "not_found"),
+        (Answer::error(404, "No such file"), "not_found"),
     ] {
         let (done, now) = save(answer).await;
         assert_eq!(done, Err(code));
@@ -669,7 +669,7 @@ async fn a_chat_is_exported_whole_or_one_answer() {
     let server = Server::codemie_with(move |r| match r.path() {
         "/v1/conversations/c-1" => Answer::json(a_chat(history.clone())),
         path if path.ends_with("/export") => Answer::raw(200, "a document"),
-        _ => Answer::error(404, "Conversation not found"),
+        _ => Answer::error(404, "No such chat"),
     })
     .await;
     let env = signed_in(&server, "mira");
@@ -729,4 +729,38 @@ async fn a_chat_is_exported_whole_or_one_answer() {
     }
     let exports = |r: &Seen| r.path().ends_with("/export");
     assert!(!server.seen()[before..].iter().any(exports));
+}
+
+/// A picture for a message doesn't wait until three long files are saved.
+#[tokio::test]
+async fn a_file_is_sent_while_others_are_saved() {
+    let server = Server::codemie_with(|r| match r.path() {
+        BULK => taking(r, &[]),
+        _ => Answer::raw(200, "it"),
+    })
+    .await;
+    let env = signed_in(&server, "mira");
+    let folder = env.dir.path().join("saved");
+    std::fs::create_dir_all(&folder).unwrap();
+    let go = server.hold("/v1/files/abc");
+    let mut saving = Vec::new();
+    for n in 0..PLACES {
+        env.picker.next_save(&folder.join(format!("{n}.csv")));
+        let services = env.services.clone();
+        saving.push(tokio::spawn(async move {
+            let args = json!({"file": "abc"});
+            super::super::super::request(&services, "codemie", "files.save", args, true).await
+        }));
+        server.hears("/v1/files/abc", n).await;
+    }
+    pick(&env, &[write(&env, "pier.png", png(9, 7))]);
+    let sent = call(&env, "files.pick", json!({}));
+    let sent = tokio::time::timeout(Duration::from_secs(10), sent).await;
+    let sent = sent.expect("it waits for the others").unwrap();
+    assert_eq!(sent["files"][0]["name"], "pier.png");
+    for one in saving {
+        go.notify_one();
+        one.await.unwrap().unwrap();
+    }
+    assert_eq!(names_in(&folder), ["0.csv", "1.csv", "2.csv"]);
 }

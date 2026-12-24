@@ -254,8 +254,9 @@ pub struct Codemie {
     long_reports: Semaphore,
     background: host_half::Places,
     icons: icons::Fetch,
-    /// Files on their way up or down.
-    moving: Semaphore,
+    /// Files on their way up, and those on their way down.
+    sending: Semaphore,
+    saving: Semaphore,
     windows: Arc<SystemWindows>,
     install: install::Turns,
     /// Held while favourites are read, changed and written back.
@@ -295,7 +296,8 @@ impl Codemie {
             reports: Semaphore::new(analytics::PLACES),
             long_reports: Semaphore::new(analytics::LONG_PLACES),
             background: host_half::Places::default(),
-            moving: Semaphore::new(files::PLACES),
+            sending: Semaphore::new(files::PLACES),
+            saving: Semaphore::new(files::PLACES),
             windows,
             install: install::Turns::default(),
             marking: tokio::sync::Mutex::default(),

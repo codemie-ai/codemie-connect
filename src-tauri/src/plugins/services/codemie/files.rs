@@ -33,7 +33,7 @@ const LONGEST_CODE: usize = 20_000;
 const MOST_SAVED: u64 = if cfg!(test) { 1 } else { 1024 } * 1024 * 1024;
 /// How much of a file is held at once.
 const PIECE: usize = 64 * 1024;
-/// Uploads and downloads at once; they don't take the places of other calls.
+/// Uploads at once, and downloads at once: none waits for the other kind, or for any other call.
 pub(super) const PLACES: usize = 3;
 /// The longest name of a file on the server, in bytes: a disk takes 255.
 const LONGEST_NAME: usize = 254;
@@ -451,7 +451,7 @@ async fn upload(files: Vec<PathBuf>, owner: Owner) -> Result<Value, Fail> {
 async fn sent(upload: Upload) -> Result<Value, Fail> {
     let owner = &upload.owner;
     let c = &owner.s.codemie;
-    let _place = c.moving.acquire().await;
+    let _place = c.sending.acquire().await;
     let call = Call {
         under: Some(owner.under),
         upload: Some(&upload),
@@ -679,7 +679,7 @@ async fn save(
     let to = to.ok_or_else(|| Fail::of("cancelled"))?;
     let saved = to.file_name().ok_or_else(unsaved)?;
     let saved = saved.to_string_lossy().into_owned();
-    let _place = c.moving.acquire().await;
+    let _place = c.saving.acquire().await;
     let mut response = c.open(call).await?;
     if response.content_length().is_some_and(|n| n > MOST_SAVED) {
         return Err(Fail::of("limit"));

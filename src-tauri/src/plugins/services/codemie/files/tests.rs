@@ -90,7 +90,7 @@ fn taking(r: &Seen, bad: &[&str]) -> Answer {
 async fn uploads(bad: &'static [&'static str]) -> Server {
     Server::codemie_with(move |r| match (r.method.as_str(), r.path()) {
         ("POST", BULK) => taking(r, bad),
-        _ => Answer::error(404, "File not found"),
+        _ => Answer::error(404, "No such file"),
     })
     .await
 }
@@ -409,7 +409,7 @@ async fn a_file_that_cannot_be_read_is_named() {
     let long = write(&env, "tides\u{202e}.csv", vec![b'x'; 200_000]);
     pick(&env, &[write(&env, "a.md", "1"), long.clone()]);
     let c = &env.services.codemie;
-    let places = c.moving.acquire_many(PLACES as u32).await.unwrap();
+    let places = c.sending.acquire_many(PLACES as u32).await.unwrap();
     let services = env.services.clone();
     let picking = tokio::spawn(async move {
         super::super::request(&services, "codemie", "files.pick", json!({}), true).await
