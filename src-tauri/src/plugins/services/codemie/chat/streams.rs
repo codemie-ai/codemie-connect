@@ -406,7 +406,7 @@ impl Stream {
         policy.filter(|policy| strictly(&chat.policy) < *policy)
     }
 
-    fn since(&self) -> Instant {
+    pub(super) fn since(&self) -> Instant {
         *lock(&self.since)
     }
 

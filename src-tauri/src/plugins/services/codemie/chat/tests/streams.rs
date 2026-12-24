@@ -812,7 +812,9 @@ async fn an_answer_that_is_read_holds_up_nobody_else() {
     let (done, is_done) = channel();
     let services = w.env.services.clone();
     let ending = std::thread::spawn(move || {
-        services.codemie.held().chats.streams.end_plugin("codemie");
+        let mut held = services.codemie.held();
+        stream.since();
+        held.chats.streams.end_plugin("codemie");
         let _ = done.send(());
     });
     let is_free = is_done.recv_timeout(Duration::from_secs(2)).is_ok();
@@ -822,4 +824,43 @@ async fn an_answer_that_is_read_holds_up_nobody_else() {
     }
     waiting.join().unwrap();
     assert!(is_free);
+}
+
+/// Nor does who wants to know why one failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_failed_holds_up_nobody_else() {
+    use std::sync::mpsc::channel;
+    let w = World::new().await;
+    let failed = json!({"execution_error": "budget_exceeded", "last": true, "success": false});
+    let stored = json!({"status": "error", "message": ""});
+    w.next((Answer::pieces([joined(&[failed])]), stored));
+    let s = w.send(text("c-1")).await;
+    soon(w.over(&s)).await;
+    let c = &w.env.services.codemie;
+    let stream = c.held().chats.streams.failed("codemie", "c-1").remove(0);
+    let here = tokio::runtime::Handle::current();
+    std::thread::scope(|all| {
+        let ((reads, is_read), (end, may_end)) = (channel(), channel::<()>());
+        all.spawn(move || {
+            stream.look(|_| {
+                reads.send(()).unwrap();
+                let _ = may_end.recv();
+            })
+        });
+        is_read.recv().unwrap();
+        let asks = all.spawn(|| here.block_on(w.get("c-1")));
+        std::thread::sleep(Duration::from_millis(300));
+        let (done, is_done) = channel();
+        all.spawn(move || {
+            drop(c.held());
+            let _ = done.send(());
+        });
+        let is_free = is_done.recv_timeout(Duration::from_secs(2)).is_ok();
+        let still_asks = !asks.is_finished();
+        drop(end);
+        let turns = asks.join().unwrap()["turns"].clone();
+        let last = items(&turns).last().unwrap();
+        assert_eq!(last["answers"][0]["error"]["code"], "limit");
+        assert!(still_asks && is_free);
+    });
 }
