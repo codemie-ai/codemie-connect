@@ -59,6 +59,10 @@ impl PluginPaths {
             private: private_root.to_path_buf(),
         }
     }
+    /// Connect's own folders: plugins and what they may do, and the user's sign-ins.
+    pub fn own(&self) -> [&Path; 2] {
+        [&self.root, &self.private]
+    }
     pub fn registry(&self) -> PathBuf {
         self.root.join("registry.json")
     }
