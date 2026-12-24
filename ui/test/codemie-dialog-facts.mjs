@@ -1,4 +1,6 @@
 // The facts Rust gives with each dialog of `ctx.codemie`, one invented example of each kind.
+/** A name as long as Rust lets one be, of characters that are each drawn as eight. */
+export const ENDLESS = `Harbor ${'\u200b\u200c'.repeat(147)}`;
 const SERVER = 'https://codemie.example.com';
 const SKILL = {
   plugin: 'Harbor plugin', kind: 'skill', title: 'Harbor review', by: 'Mira Holt', about: 'Reviews a change of project harbor before it is merged.', server: SERVER, name: 'harbor-review',

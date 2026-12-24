@@ -31,6 +31,24 @@ export function read(el) {
   return el.childNodes.map(read).join('') + (BLOCKS.has(el.tagName) ? '\n' : '');
 }
 
+/** What a person reads before the first element of `selector`. */
+export function above(dialog, selector) {
+  const end = dialog.querySelector(selector);
+  assert.ok(end, `no ${selector} in:\n${read(dialog)}`);
+  let there = false;
+  let text = '';
+  (function go(el) {
+    there ||= el === end;
+    if (there || el.hidden) return;
+    if (!el.childNodes) { text += el.textContent; return; }
+    el.childNodes.forEach(go);
+    if (!there && BLOCKS.has(el.tagName)) text += '\n';
+  })(dialog);
+  return text;
+}
+/** What somebody else decides the length of: the calls, and lists and texts of any kind. */
+export const THEIRS = '.ws-cm-calls, .ws-cm-lines, .ws-cm-paths, .ws-cm-files, .ws-cm-text';
+
 /** `peek(ask)` gives the value Rust would, or throws. Its questions are in `asked`. */
 export function show(kind, facts, { peek = async ask => assert.fail(`asked ${JSON.stringify(ask)}`), early = false } = {}) {
   const asked = [];

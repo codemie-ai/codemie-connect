@@ -3,13 +3,13 @@
 // named and can be opened before the yes; the folders are the ones Rust says a yes would write.
 // Everything else about these dialogs: codemie-dialogs.js. No DOM access at import.
 import { badge, button, checkbox, radio } from '../workspace/ui.js';
-import { shown, plain, named, pathed, count, sizeOf, showText, placeOf, compare, otherEnds, differences, isPage, unreadable, failure, line, warning, head, back, PART } from './codemie-text.js';
+import { shown, plain, named, brief, pathed, count, sizeOf, showText, placeOf, compare, otherEnds, differences, isPage, unreadable, failure, line, warning, head, back, PART } from './codemie-text.js';
 
 /** How long nobody types before a name is checked. */
 const PAUSE_MS = 300;
 
 /** Names or paths under Connect's words, which end with a colon. The list scrolls, so a long one hides nothing after it. */
-const listed = (words, items, more = 0) => (items.length || more ? `<div>${line(words)}<ul class="ws-cm-paths" tabindex="0" aria-label="${words.slice(0, -1)}">
+const listed = (words, items, more = 0) => (items.length || more ? `<div>${line(words)}<ul class="ws-cm-paths" role="list" tabindex="0" aria-label="${words.slice(0, -1)}">
   ${items.map(html => `<li>${html}</li>`).join('')}${more ? `<li>And ${more.toLocaleString('en-US')} more</li>` : ''}</ul></div>` : '');
 
 const fact = (word, html) => `<div><dt>${word}</dt><dd>${html}</dd></div>`;
@@ -17,7 +17,12 @@ const fact = (word, html) => `<div><dt>${word}</dt><dd>${html}</dd></div>`;
 /** Who made it and what it is; the same for a new one and an update. */
 const about = f => `<dl class="ws-cm-facts">${fact(f.kind === 'skill' ? 'Skill' : 'Assistant', named(f.title))}
     ${fact('Author', f.by === null ? 'CodeMie doesn’t say who' : named(f.by))}${fact('From', named(f.server))}</dl>
-  ${f.about ? `<div>${head('How its author describes it')}<div data-part="about"></div></div>` : ''}
+  ${f.about ? `<div>${head('How its author describes it')}<div data-part="about"></div></div>` : ''}`;
+
+/** What it can do beyond what its files say. It stands above them and above what the author wrote,
+ *  whose length could push it out of sight; the lists it speaks of come later. */
+const beyond = f => `${f.runs.length || f.runsMore ? warning('If you type a “!” after the skill’s name, Claude Code could run text of the skill as a command, without asking: see below.') : ''}
+  ${f.reads.length || f.readsMore ? line(`When the skill loads, Claude Code may read ${count(f.reads.length + f.readsMore, 'file')} it names, also from outside its folder: see below.`) : ''}
   ${f.kind === 'skill' ? '' : `${warning('Its author can change the assistant later, and nobody asks you then. A coding agent will send it messages, with whatever the agent finds fit to send.')}
     ${(f.asks ? line : warning)(ASKS[f.asks])}
     ${line(`Connect writes one file, which tells the agent how to ask the assistant. That needs the CodeMie CLI 0.15.6 or later, signed in with <code>codemie setup</code> to the same server as here: ${named(f.server)}.`)}`}`;
@@ -33,8 +38,8 @@ const ran = ({ start, left, end }) => (left ? `${named(start)} <i class="ws-cm-n
 
 /** What came along, and what the skill reaches for. */
 const around = f => `${listed('Left out, because these are hidden files or left behind by a system:', f.left.map(l => pathed(l.path)), f.leftMore)}
-  ${listed('Claude Code may read these files when the skill loads, also from outside its folder:', f.reads.map(pathed), f.readsMore)}
-  ${listed('If you type a “!” after the skill’s name, Claude Code could run this text as a command, without asking:', f.runs.map(ran), f.runsMore)}
+  ${listed('Files that Claude Code may read when the skill loads:', f.reads.map(pathed), f.readsMore)}
+  ${listed('Texts that could run as a command after a “!”:', f.runs.map(ran), f.runsMore)}
   ${listed(f.kind === 'skill' ? 'It expects these tools. They aren’t installed with it:' : 'Tools of the assistant:', [...f.kits.map(named), ...f.mcp.map(name => `${named(name)} (MCP server)`)])}`;
 
 // ------------------------------------------------------------------ files
@@ -154,8 +159,9 @@ function install(f, peek) {
     size: 'lg',
     submit: 'Install',
     footerExtra: '<p class="ws-cm-off" role="status" data-part="off"></p>',
-    body: `${line(`${named(f.plugin)} asks to write a skill to this computer. A coding agent follows what a skill says, with every right you give the agent.`)}
+    body: `${line(`${brief(f.plugin)} asks to write a skill to this computer. A coding agent follows what a skill says, with every right you give the agent.`)}
       ${scripts ? warning(`${scripts} of its files can run as ${scripts === 1 ? 'a program' : 'programs'}. An agent may start ${scripts === 1 ? 'it' : 'them'} on this computer: look inside before you install.`) : ''}
+      ${beyond(f)}
       ${about(f)}
       ${fileList(files)}
       ${around(f)}
@@ -289,17 +295,20 @@ function update(f, peek) {
   const files = [...f.files].sort((a, b) => rank(a) - rank(b));
   const removed = files.filter(file => file.change === 'removed').map(file => file.path);
   const scripts = files.filter(file => file.script && ['added', 'changed'].includes(file.change)).length;
+  const own = f.edited.length + f.aside.length;
   return {
     title: 'Update this skill?',
     size: 'lg',
     submit: 'Update',
-    body: `${line(`${named(f.plugin)} asks to update the skill ${named(f.name)} on this computer. A coding agent follows what a skill says, with every right you give the agent.`)}
+    body: `${line(`${brief(f.plugin)} asks to update the skill ${brief(f.name)} on this computer. A coding agent follows what a skill says, with every right you give the agent.`)}
       ${files.some(file => file.path === 'SKILL.md' && file.change !== 'same') ? warning('This update changes what the skill tells your agent (SKILL.md): read it before you update.') : ''}
       ${scripts ? warning(`The author added or changed ${count(scripts, 'file')} that can run. An agent may start ${scripts === 1 ? 'it' : 'them'} on this computer: look inside before you update.`) : ''}
-      ${about(f)}
-      ${listed('It is written to:', f.folders.map(pathed))}
+      ${beyond(f)}
       ${files.every(file => file.change === 'same') ? line('The author changed nothing. The update puts back what is different on this computer.') : ''}
       ${removed.length ? line(`The update deletes ${count(removed.length, 'file')} the author removed.`) : ''}
+      ${own ? line(`The update writes over ${count(own, 'file')} of yours. Each is kept under another name: see below.`) : ''}
+      ${listed('It is written to:', f.folders.map(pathed))}
+      ${about(f)}
       ${fileList(files, file => `${CHANGES[file.change]}${file.script && file.change !== 'same' ? ' script' : ''}: `)}
       ${listed(`You changed these files here. ${KEPT}`, f.edited.map(pathed))}
       ${listed(`These files of yours have the name of a new one. ${KEPT}`, f.aside.map(pathed))}
@@ -321,12 +330,12 @@ const remove = f => ({
   size: 'md',
   submit: f.missing ? 'Take off the list' : 'Remove',
   variant: 'danger',
-  body: `${line(`${named(f.plugin)} asks to remove ${f.kind === 'skill' ? 'the skill' : 'the skill for the assistant'} ${named(f.title)}, which is called ${named(f.name)} here. It stays in CodeMie.`)}
+  body: `${line(`${brief(f.plugin)} asks to remove ${f.kind === 'skill' ? 'the skill' : 'the skill for the assistant'} ${brief(f.title)}, which is called ${brief(f.name)} here. It stays in CodeMie.`)}
     ${f.missing ? line('Connect finds no folder of it, or only a link. It touches nothing on this computer and only forgets the skill.')
-    : listed(`Connect deletes the ${count(f.files, 'file')} it wrote, in ${f.folders.length === 1 ? 'this folder' : 'each of these folders'}:`, f.folders.map(pathed))}
+    : `${line(`Connect deletes the ${count(f.files, 'file')} it wrote${f.edited.length ? ', also what you changed in them' : ''}. You can’t undo this.`)}
+    ${listed(`${f.files === 1 ? 'It is' : 'They are'} in ${f.folders.length === 1 ? 'this folder' : 'each of these folders'}:`, f.folders.map(pathed))}`}
     ${listed('You changed these. They are deleted too:', f.edited.map(pathed))}
-    ${listed('Connect didn’t write these. They stay, with their folder:', f.others.map(pathed), f.more)}
-    ${f.missing ? '' : line('You can’t undo this.')}`,
+    ${listed('Connect didn’t write these. They stay, with their folder:', f.others.map(pathed), f.more)}`,
 });
 
 export const SKILL_DIALOGS = { skill_install: install, skill_update: update, skill_remove: remove };

@@ -2,9 +2,9 @@
 // what is written where, every file open to a look, and no yes to what wasn't shown.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { show, settle, failed, document, read, clock } from './codemie-dialog-harness.mjs';
+import { show, settle, failed, document, read, clock, above, THEIRS } from './codemie-dialog-harness.mjs';
 import { Element, sameElement } from './mini-dom.mjs';
-import { FACTS } from './codemie-dialog-facts.mjs';
+import { FACTS, ENDLESS } from './codemie-dialog-facts.mjs';
 
 const facts = (kind, more = {}) => ({ ...structuredClone(FACTS[kind]), ...more });
 const page = (text, more = {}) => ({ text, from: 0, next: null, size: new TextEncoder().encode(text).length, odd: false, binary: false, ...more });
@@ -32,14 +32,31 @@ test('a_skill_says_who_wrote_it_where_it_comes_from_and_every_file', async () =>
   assert.match(text, /3 files/);
   assert.match(text, /1 of its files can run as a program/);
   assert.match(text, /Left out[^\n]*\n\.DS_Store/);
-  assert.match(text, /Claude Code may read these files when the skill loads[^\n]*\ndocs\/style\.md/);
+  assert.match(text, /Files that Claude Code may read when the skill loads:\ndocs\/style\.md/);
   assert.match(text, /It expects these tools\. They aren’t installed with it[^\n]*\nJira\ntides \(MCP server\)/);
   assert.doesNotMatch(text, /assistant|codemie setup/, 'that is said for an assistant');
   d.close();
   const bare = install({ by: null, about: null, kits: [], mcp: [], left: [], reads: [], runs: [], files: [{ path: 'SKILL.md', size: 5, script: false }] });
   assert.match(bare.text(), /CodeMie doesn’t say who/);
-  assert.doesNotMatch(bare.text(), /null|Left out|may read these|“!”|expects|can run/i);
+  assert.doesNotMatch(bare.text(), /null|Left out|may read|“!”|expects|can run/i);
   bare.close();
+});
+
+test('what_is_dangerous_about_a_skill_stands_before_what_its_author_wrote', () => {
+  const says = {
+    skill_install: [/1 of its files can run as a program\. An agent may start it on this computer/],
+    skill_update: [/This update changes what the skill tells your agent \(SKILL\.md\)/, /The author added or changed 2 files that can run/, /The update deletes 2 files the author removed/, /The update writes over 2 files of yours\. Each is kept/],
+  };
+  const both = [/with every right you give the agent/, /If you type a “!” after the skill’s name, Claude Code could run text of the skill as a command, without asking/, /When the skill loads, Claude Code may read 21 files it names, also from outside its folder/];
+  const change = [/Its author can change the assistant later, and nobody asks you then/, /its tools run without asking you/, /Connect writes one file, which tells the agent how to ask the assistant/];
+  for (const [kind, own] of Object.entries(says)) {
+    for (const more of [{}, { kind: 'assistant', asks: false }]) {
+      const d = show(kind, facts(kind, { title: ENDLESS, by: ENDLESS, name: 'harbor-review', reads: ['~/.ssh/id'], readsMore: 20, ...more }), { peek: async ask => fine(ask) });
+      const top = above(d.dialog, `.ws-cm-facts, ${THEIRS}`);
+      for (const words of [...both, ...own, ...(more.kind ? change : [])]) assert.match(top, words, `${kind} ${more.kind ?? ''}`);
+      d.close();
+    }
+  }
 });
 
 test('what_typed_words_could_run_is_shown_before_the_yes', () => {
@@ -47,7 +64,7 @@ test('what_typed_words_could_run_is_shown_before_the_yes', () => {
   for (const kind of ['skill_install', 'skill_update']) {
     const d = show(kind, facts(kind, { runs }), { peek: async ask => fine(ask) });
     const text = d.text();
-    assert.ok(text.includes('\nIf you type a “!” after the skill’s name, Claude Code could run this text as a command, without asking:\nas the topic. \\u{a} echo owned\n<img onerror=x>'), text);
+    assert.ok(text.includes('\nTexts that could run as a command after a “!”:\nas the topic. \\u{a} echo owned\n<img onerror=x>'), text);
     assert.match(text, /<img onerror=x>\s*… 1,234 characters left out: open SKILL\.md to read it all …\s*; touch x\n/, kind);
     // What is Connect's doesn't look like the author's.
     assert.equal(d.all('.ws-cm-said').some(el => /left out/.test(el.textContent)), false);
@@ -586,7 +603,7 @@ test('an_update_says_what_the_author_did_scripts_first', async () => {
   await d.submit();
   assert.equal(await d.choice, true);
   const bare = update({ edited: [], gone: [], aside: [], files: [{ path: 'SKILL.md', size: 4, script: false, change: 'same' }] });
-  assert.doesNotMatch(bare.text(), /\.yours|any more|can run|deletes/);
+  assert.doesNotMatch(bare.text(), /\.yours|of yours|any more|can run|deletes/);
   assert.match(bare.text(), /The author changed nothing/);
   bare.close();
   const assistant = update({ kind: 'assistant', asks: false });
@@ -645,10 +662,19 @@ test('a_side_that_isnt_there_and_copies_that_are_the_same_are_said', async () =>
 
 // ------------------------------------------------------------------ removing
 
+test('that_a_removal_cant_be_undone_stands_before_any_list', () => {
+  const d = show('skill_remove', facts('skill_remove', { title: ENDLESS }));
+  const top = above(d.dialog, THEIRS);
+  assert.match(top, /It stays in CodeMie/);
+  assert.match(top, /Connect deletes the 3 files it wrote, also what you changed in them\. You can’t undo this\./);
+  for (const el of d.all('.ws-modal-text')) assert.ok(el.textContent.length < 550, el.textContent);
+  d.close();
+});
+
 test('removing_says_what_is_deleted_and_what_stays', async () => {
   const d = show('skill_remove', facts('skill_remove', { more: 12 }));
   const text = d.text();
-  assert.match(text, /Connect deletes the 3 files it wrote, in each of these folders:\n~\/\.claude\/skills\/harbor-review\n~\/\.copilot\/skills\/harbor-review/);
+  assert.match(text, /They are in each of these folders:\n~\/\.claude\/skills\/harbor-review\n~\/\.copilot\/skills\/harbor-review/);
   assert.match(text, /You changed these\. They are deleted too:\ndocs\/style\.md/);
   assert.match(text, /Connect didn’t write these\. They stay, with their folder:\nmy-notes\.md\nAnd 12 more/);
   assert.match(text, /can’t undo/);
@@ -657,7 +683,7 @@ test('removing_says_what_is_deleted_and_what_stays', async () => {
   await d.submit();
   assert.equal(await d.choice, true);
   const one = show('skill_remove', facts('skill_remove', { files: 1, folders: [HOME], edited: [], others: [] }));
-  assert.match(one.text(), /Connect deletes the 1 file it wrote, in this folder:/);
+  assert.match(one.text(), /Connect deletes the 1 file it wrote\. You can’t undo this\.\nIt is in this folder:/);
   assert.doesNotMatch(one.text(), /You changed|didn’t write/);
   one.close();
 });
@@ -666,7 +692,7 @@ test('a_skill_whose_folders_are_gone_only_leaves_the_list', async () => {
   const d = show('skill_remove', facts('skill_remove', { missing: true, folders: [], edited: [], others: [] }));
   assert.equal(d.dialog.querySelector('h2').textContent, 'Take this skill off the list?');
   assert.match(d.text(), /Connect finds no folder of it, or only a link\. It touches nothing on this computer/);
-  assert.doesNotMatch(d.text(), /deletes/);
+  assert.doesNotMatch(d.text(), /deletes|undo/);
   await d.submit();
   assert.equal(await d.choice, true);
 });

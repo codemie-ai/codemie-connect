@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Element, installDocument, sameElement } from './mini-dom.mjs';
-import { plain, shown, named, pathed, written, showText, compare, otherEnds, differences, sizeOf } from '../plugins/codemie-text.js';
+import { plain, shown, named, brief, pathed, written, showText, compare, otherEnds, differences, sizeOf } from '../plugins/codemie-text.js';
 
 const document = installDocument();
 const draw = html => { const box = document.createElement('div'); box.innerHTML = html; return box; };
@@ -19,6 +19,23 @@ test('the_small_document_reads_a_tag_as_a_browser_does', () => {
   }
   for (const html of ['<img src="x>', '<svg', '<!doctype x>', '</p>']) assert.throws(() => draw(html), /mini-dom/, html);
   assert.equal(draw('1 < 2 <3').textContent, '1 < 2 <3');
+});
+
+test('a_name_in_a_sentence_is_never_longer_than_a_line_or_two', () => {
+  const words = fact => draw(brief(fact)).textContent;
+  assert.equal(words('Harbor guide'), 'Harbor guide');
+  assert.equal(words('x'.repeat(100)), 'x'.repeat(100));
+  assert.equal(words('x'.repeat(301)), `${'x'.repeat(100)}… 201 more characters`);
+  // As it is drawn, and never in the middle of a character or of its code.
+  assert.equal(words('\u200b\u200c'.repeat(150)), `${'\\u{200b}\\u{200c}'.repeat(6)}… 288 more characters`);
+  assert.equal(words(`${'x'.repeat(99)}🙂🙂`), `${'x'.repeat(99)}… 2 more characters`);
+  assert.equal(words('x'.repeat(100) + '\u200b'.repeat(300)), `${'x'.repeat(100)}… 300 more characters`);
+  assert.match(words(' '), /no name/);
+  // What is left out is said in Connect's words, outside the author's.
+  const box = draw(brief('<b>'.repeat(100)));
+  assert.equal(box.querySelectorAll('b').length, 0);
+  assert.equal(box.querySelector('.ws-cm-said').textContent, '<b>'.repeat(34).slice(0, 100));
+  assert.equal(box.querySelector('i.ws-cm-note').textContent, '… 200 more characters');
 });
 
 test('hidden_characters_in_a_name_are_shown', () => {

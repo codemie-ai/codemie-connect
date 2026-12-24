@@ -2,9 +2,10 @@
 // `ctx.codemie` (ui/plugins/codemie-dialogs.js). All people, chats and servers are invented.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { show, settle, failed, document, clock } from './codemie-dialog-harness.mjs';
+import { readFileSync } from 'node:fs';
+import { show, settle, failed, document, clock, above, THEIRS } from './codemie-dialog-harness.mjs';
 import { sameElement } from './mini-dom.mjs';
-import { FACTS } from './codemie-dialog-facts.mjs';
+import { FACTS, ENDLESS } from './codemie-dialog-facts.mjs';
 import { createCodemieBridge } from '../plugins/codemie.js';
 import { createCodemieDialogs } from '../plugins/codemie-dialogs.js';
 import { openModal } from '../workspace/ui.js';
@@ -98,7 +99,64 @@ test('a_fact_of_another_type_is_no_dialog_with_a_hole_in_it', async () => {
   }
 });
 
+test('a_long_name_pushes_none_of_connects_words_away', () => {
+  const kinds = {
+    identity: { name: ENDLESS, email: ENDLESS }, sign_out: { name: ENDLESS }, policy: { chat: ENDLESS, assistant: ENDLESS }, chat_clear: { name: ENDLESS }, chat_delete: { name: ENDLESS }, chat_share: { name: ENDLESS },
+    tools: { chat: ENDLESS, assistant: ENDLESS }, tools_unasked: { assistant: ENDLESS },
+  };
+  for (const [kind, names] of Object.entries(kinds)) {
+    const d = show(kind, facts(kind, names));
+    const sentences = d.all('.ws-modal-text, .ws-warning').map(el => el.textContent);
+    assert.ok(sentences.some(words => /Harbor (\\u\{200[bc]\})+… 28\d more characters/.test(words)), `${kind}: ${d.text()}`);
+    for (const words of sentences) assert.ok(words.length < 550, `${kind}: ${words.length} characters: ${words}`);
+    d.close();
+  }
+  // What is wrong with who signed in comes before the name they gave themselves.
+  const d = show('identity', facts('identity', { other: true }));
+  assert.match(d.text(), /\nThis is not the account you used in Connect last time\.[^\n]*\nContinue as Mira Holt \(mira@example\.com\) on https:\/\/codemie\.example\.com\?/);
+  d.close();
+});
+
 // ------------------------------------------------------------------ tools
+
+test('what_a_yes_to_calls_rests_on_stands_before_them', () => {
+  const d = show('tools', facts('tools', { unasked: [{ kind: 'mcp', name: 'tides' }] }));
+  const top = above(d.dialog, '.ws-cm-calls');
+  for (const words of [
+    /Calls without a tick are refused when you allow others/, /CodeMie doesn’t say where these tools come from/,
+    /Once the answer goes on, these can run without asking you:\s*tides \(MCP server\)/,
+    /Let all tools run in this chat/, /It covers later messages too, whatever the tools are given, until you change it, clear the chat or sign out/, /Tick every call first/,
+  ]) assert.match(top, words);
+  // What a script can do stands before what it was given.
+  const script = d.all('.ws-cm-call')[2];
+  assert.match(above(script, '.ws-cm-given'), /run_script\s*This script can use the assistant’s other tools without asking you/);
+  d.close();
+  const unknown = show('tools', facts('tools', { unasked: [] }));
+  assert.match(above(unknown.dialog, '.ws-cm-calls'), /tools can run without asking you\. Connect can’t say which/);
+  unknown.close();
+});
+
+test('nothing_above_the_calls_moves_when_the_last_one_is_ticked', async () => {
+  const d = show('tools', facts('tools'));
+  const why = d.dialog.querySelector('[data-part="whole-why"]');
+  for (const n of [1, 2, 3]) await d.tick(`Allow call ${n}`);
+  assert.deepEqual([why.hidden, why.style.visibility], [false, 'hidden'], 'its line stays, or the calls would go up under the pointer');
+  await d.tick('Allow call 2');
+  assert.equal(why.style.visibility, '');
+  d.close();
+});
+
+test('a_list_of_tools_scrolls_and_the_keyboard_can_reach_it', () => {
+  const unasked = [{ kind: 'mcp', name: 'tides' }];
+  for (const [d, label] of [[show('tools', facts('tools', { unasked })), 'These can run without asking you'], [show('tools_unasked', facts('tools_unasked')), 'What can bring tools']]) {
+    const list = d.dialog.querySelector('.ws-cm-lines');
+    assert.deepEqual(['tabindex', 'role', 'aria-label'].map(name => list.getAttribute(name)), ['0', 'list', label]);
+    d.close();
+  }
+  const css = readFileSync(new URL('../workspace/workspace.css', import.meta.url), 'utf8');
+  assert.match(css, /\.ws-cm-lines\{[^}]*max-height:143px;overflow:auto/);
+  assert.match(css, /\.ws-cm-lines:focus-visible/);
+});
 
 test('a_call_is_shown_with_its_real_name_its_arguments_and_who_calls_it', () => {
   const d = show('tools', facts('tools'));
@@ -426,7 +484,7 @@ test('the_next_question_about_tools_is_drawn_from_scratch', async () => {
   await first.tick('Let all tools run in this chat');
   await first.submit();
   const next = show('tools', facts('tools', { calls: calls({ cut: true }) }));
-  assert.deepEqual(next.all('input').map(b => [b.checked, b.disabled]), [[false, true], [false, false], [false, false], [false, true]]);
+  assert.deepEqual(next.all('input').map(b => [b.checked, b.disabled]), [[false, true], [false, true], [false, false], [false, false]]);
   assert.match(next.text(), /This isn’t all of it/);
   assert.equal(next.main.disabled, true);
   next.close();
@@ -448,6 +506,9 @@ test('each_reason_has_its_own_words_and_says_how_long_a_yes_holds', () => {
     const text = d.text();
     assert.match(text, reason, why);
     assert.match(text, until, why);
+    // Both, and what it is for, before a list that others can make long.
+    const top = above(d.dialog, THEIRS);
+    for (const words of [reason, until, /Every tool can run without asking you/]) assert.match(top, words, why);
     seen.add(d.dialog.querySelector('[data-part=why]').textContent);
     // MCP servers are contacted before any question.
     assert.doesNotMatch(text, /nothing (has|was)|not yet|yet /i, why);

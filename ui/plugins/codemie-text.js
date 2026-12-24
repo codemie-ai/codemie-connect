@@ -9,6 +9,8 @@ import { button } from '../workspace/ui.js';
 
 /** How much of a text is drawn at once, in characters. */
 export const PART = 32_000;
+/** The most of a name in a sentence, as it is drawn. */
+const BRIEF = 100;
 /** The most pairs of lines that are compared one by one. */
 const PAIRS = 4_000_000;
 
@@ -63,6 +65,16 @@ export const unreadable = () => new Error('Connect can’t read what came. Try a
 export const failure = e => shown(e?.message || e);
 
 export const named = fact => (String(fact ?? '').trim() ? said(shown(fact)) : NAMELESS);
+
+/** A name in a sentence of Connect's: of a long one its start and how much more there is, or its
+ *  author could push the rest of the sentence, and what stands below it, out of sight. */
+export function brief(fact) {
+  const chars = [...String(fact ?? '')];
+  if (plain(fact).length <= BRIEF) return named(fact);
+  let n = Math.min(chars.length, BRIEF);
+  while (plain(chars.slice(0, n).join('')).length > BRIEF) n--;
+  return `${named(chars.slice(0, n).join(''))}${note(`… ${number(chars.length - n)} more characters`)}`;
+}
 
 /** A path: each part an isolate too, or two folders could change places. */
 export const pathed = path => (String(path ?? '').trim()

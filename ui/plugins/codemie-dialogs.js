@@ -6,7 +6,7 @@
 import { button, checkbox, COMMIT_GUARD_MS } from '../workspace/ui.js';
 import { isWhole } from './codemie-facts.js';
 import { SKILL_DIALOGS } from './codemie-skill-dialogs.js';
-import { shown, named, count, showText, placeOf, written, line, warning, head, unreadable, failure, stir, back } from './codemie-text.js';
+import { shown, named, brief, count, showText, placeOf, written, line, warning, head, unreadable, failure, stir, back } from './codemie-text.js';
 
 /** What can bring tools, by Rust's word for it. The name is somebody else's. */
 const LINES = {
@@ -36,15 +36,16 @@ function lineOf(l) {
   const words = Object.hasOwn(LINES, l?.kind ?? '') && LINES[l.kind](l);
   return words || `Something else that brings tools${typeof l?.name === 'string' ? `: ${named(l.name)}` : ''}`;
 }
-const linesOf = (lines, more = 0) => `<ul class="ws-cm-lines">${lines.map(l => `<li>${lineOf(l)}</li>`).join('')}${more ? `<li>And ${more} more that Connect doesn’t list here</li>` : ''}</ul>`;
+/** It scrolls: others decide how long it is, and what stands below it is to be seen. */
+const linesOf = (label, lines, more = 0) => `<ul class="ws-cm-lines" role="list" tabindex="0" aria-label="${label}">${lines.map(l => `<li>${lineOf(l)}</li>`).join('')}${more ? `<li>And ${more} more that Connect doesn’t list here</li>` : ''}</ul>`;
 
-const theChat = name => (name === null ? 'a chat without a name' : `the chat ${named(name)}`);
+const theChat = name => (name === null ? 'a chat without a name' : `the chat ${brief(name)}`);
 
 /** Why tools run without asking, and how long a yes to that holds. */
-const EVERYWHERE = f => `Your yes holds in every chat you have with this assistant in ${named(f.plugin)}, also for a message that brings less, or any number of files of the same types, until this list changes, you sign out or close Connect.`;
+const EVERYWHERE = f => `Your yes holds in every chat you have with this assistant in ${brief(f.plugin)}, also for a message that brings less, or any number of files of the same types, until this list changes, you sign out or close Connect.`;
 const ONCE = () => 'Your yes holds for this one answer, until the chat is cleared.';
 const WHY = {
-  unheld: [f => `CodeMie can’t make all tools of ${named(f.assistant)} wait for you.`, EVERYWHERE],
+  unheld: [f => `CodeMie can’t make all tools of ${brief(f.assistant)} wait for you.`, EVERYWHERE],
   server: [() => 'This CodeMie server ran a tool without asking before. Connect can’t hold tools back there.', EVERYWHERE],
   adds: [() => 'You let all tools run in this chat. This message brings more of them.', () => 'Your yes holds in this chat for the same additions or fewer, and for any number of files of the same types, until you clear the chat, sign out or close Connect.'],
   before: [() => 'This answer goes on with the setting its message was sent with, not with the one you chose since.', ONCE],
@@ -67,11 +68,11 @@ function tools({ plugin, chat, assistant, calls, whole, unasked }, peek) {
     <h3>${one ? '' : `Call ${i + 1}: `}${named(c.tool)}</h3>
     ${c.assistant === assistant ? '' : `<p class="ws-cm-small">asked for by the helper ${named(c.assistant)}</p>`}
     ${c.label ? '<p class="ws-cm-small">CodeMie doesn’t say the tool’s exact name. Another tool may be shown with the same one.</p>' : ''}
+    ${c.script ? warning('This script can use the assistant’s other tools without asking you.') : ''}
     <div class="ws-cm-given" data-part="given-${i}">${c.missing ? '' : `<div class="ws-cm-text ws-cm-whole">${written(c.input)}</div>`}
       ${c.cut && !never(c) ? `<p class="ws-cm-more"><span role="status">This isn’t all of it.</span>${button('Show all of it', { size: 'sm', attrs: { 'data-open': i, 'aria-label': `Show all of it: ${given(i)}` } })}</p>` : ''}</div>
     ${c.tooLong ? warning('This is more than Connect can show, so it can’t be allowed.') : ''}
     ${c.missing ? warning('CodeMie doesn’t say what this call was given, so it can’t be allowed.') : ''}
-    ${c.script ? warning('This script can use the assistant’s other tools without asking you.') : ''}
     ${checkbox({ label: one ? 'Allow this call' : `Allow call ${i + 1}`, attrs: { 'data-call': i, disabled: never(c) || c.cut } })}
   </li>`;
   return {
@@ -81,14 +82,13 @@ function tools({ plugin, chat, assistant, calls, whole, unasked }, peek) {
     cancel: 'Not now',
     footerExtra: button('Refuse all', { attrs: { 'data-refuse': true } }),
     body: `<p class="ws-sr" role="status" data-part="status"></p>
-      ${line(`${named(assistant)} wants to use ${one ? 'a tool' : count(calls.length, 'tool')} in ${theChat(chat)}. ${named(plugin)} asks for your answer.`)}
-      <ol class="ws-cm-calls">${calls.map(call).join('')}</ol>
-      ${line(`CodeMie doesn’t say where ${one ? 'this tool comes' : 'these tools come'} from.`)}
-      ${unasked === null ? '' : `<div>${warning(unasked.length ? 'Once the answer goes on, these can run without asking you:' : 'Once the answer goes on, tools can run without asking you. Connect can’t say which.')}${unasked.length ? linesOf(unasked) : ''}</div>`}
+      ${line(`${brief(assistant)} wants to use ${one ? 'a tool' : count(calls.length, 'tool')} in ${theChat(chat)}. ${brief(plugin)} asks for your answer.`)}
+      ${line(`CodeMie doesn’t say where ${one ? 'this tool comes' : 'these tools come'} from.${one ? '' : ' Calls without a tick are refused when you allow others, and the assistant goes on without them.'}`)}
+      ${unasked === null ? '' : `<div>${warning(unasked.length ? 'Once the answer goes on, these can run without asking you:' : 'Once the answer goes on, tools can run without asking you. Connect can’t say which.')}${unasked.length ? linesOf('These can run without asking you', unasked) : ''}</div>`}
       ${whole ? `<div class="ws-cm-all">${checkbox({ label: 'Let all tools run in this chat', hint: 'Only for this assistant, and only for messages you send with this plugin. It covers later messages too, whatever the tools are given, until you change it, clear the chat or sign out. Connect still asks before a script that can use other tools.', attrs: { 'data-whole': true, disabled: true } })}
         <p class="ws-cm-small" data-part="whole-why">${calls.some(never) ? 'Not possible here: one of the calls can’t be allowed.' : 'Tick every call first.'}</p></div>` : ''}
-      <ul class="ws-cm-notes"><li>Calls without a tick are refused when you allow others, and the assistant goes on without them.</li>
-        <li>CodeMie runs calls it takes for safe in any case, also after a no.</li>
+      <ol class="ws-cm-calls">${calls.map(call).join('')}</ol>
+      <ul class="ws-cm-notes"><li>CodeMie runs calls it takes for safe in any case, also after a no.</li>
         <li>If you choose Not now, the calls go on waiting.</li></ul>`,
     start(dialog, answer) {
       const find = selector => dialog.querySelector(selector);
@@ -99,7 +99,8 @@ function tools({ plugin, chat, assistant, calls, whole, unasked }, peek) {
         if (forAll) {
           forAll.disabled = !every;
           if (!every) forAll.checked = false;
-          find('[data-part="whole-why"]').hidden = every;
+          // It keeps its place: the calls stand below it.
+          find('[data-part="whole-why"]').style.visibility = every ? 'hidden' : '';
         }
         main.textContent = `Allow ${ticked.size} of ${calls.length}${forAll?.checked ? ' and all later ones' : ''}`;
         main.disabled = !ticked.size;
@@ -155,20 +156,23 @@ const gone = (what, more) => ({ plugin, name, turns }) => ({
   title: `${what} this chat?`,
   submit: `${what} chat`,
   variant: 'danger',
-  body: `${line(`${named(plugin)} asks to delete all messages of ${theChat(name)}${more}, in CodeMie too.`)}
+  body: `${line(`${brief(plugin)} asks to delete all messages of ${theChat(name)}${more}, in CodeMie too.`)}
     ${line(turns === 1 ? 'There is 1 question with its answer just now. Newer ones go too.' : turns ? `There are ${count(turns, 'question')} with their answers just now. Newer ones go too.` : 'There are no messages just now. Newer ones go too.')}
     ${what === 'Clear' ? line('Clearing also takes back each yes you gave for tools in this chat.') : ''}
     ${line('You can’t undo this.')}`,
 });
 
-/** Each dialog: what it says (`openModal`'s options), what its button gives (`choose`, `true` when
+/** In each dialog what a yes does, for how long, and what is dangerous stands before what others wrote
+ *  at any length: the calls, lists, texts. A yes can be given before anybody scrolls down there.
+ *
+ *  Each dialog: what it says (`openModal`'s options), what its button gives (`choose`, `true` when
  *  left out), `next` for one that goes on by itself, and `start(dialog, answer)` for one that
  *  changes while it is open: it gives `choose`, and `answer(choice)` is for a second button. */
 const DIALOGS = {
   sign_in: ({ plugin, address }, peek) => ({
     title: 'Sign in to CodeMie',
     submit: 'Open browser',
-    body: `${line(`${named(plugin)} asks to use your CodeMie account. You sign in in your browser. Connect keeps the sign-in, and no plugin sees it.`)}
+    body: `${line(`${brief(plugin)} asks to use your CodeMie account. You sign in in your browser. Connect keeps the sign-in, and no plugin sees it.`)}
       <label class="ws-field"><span class="ws-field-label">CodeMie address</span><input class="ws-input" name="address" type="text" inputmode="url" required maxlength="300" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://" value="${shown(address)}"></label>`,
     // Rust says what is wrong with an address while it can still be corrected.
     choose: async form => (await peek({ address: String(form.get('address') || '').trim() })).value,
@@ -183,14 +187,14 @@ const DIALOGS = {
     title: 'Is this you?',
     submit: 'Continue',
     cancel: 'Not me',
-    body: `${line(`Continue as ${named(name)}${email ? ` (${named(email)})` : ''} on ${named(server)}?`)}
-      ${other ? warning('This is not the account you used in Connect last time. Go on only if you just signed in with it yourself.') : ''}`,
+    body: `${other ? warning('This is not the account you used in Connect last time. Go on only if you just signed in with it yourself.') : ''}
+      ${line(`Continue as ${brief(name)}${email ? ` (${brief(email)})` : ''} on ${named(server)}?`)}`,
   }),
   sign_out: ({ name, server }) => ({
     title: 'Sign out of CodeMie?',
     submit: 'Sign out',
     variant: 'danger',
-    body: line(`Connect forgets the sign-in of ${named(name)} on ${named(server)}, for every plugin that uses CodeMie.`),
+    body: line(`Connect forgets the sign-in of ${brief(name)} on ${named(server)}, for every plugin that uses CodeMie.`),
   }),
 
   tools,
@@ -198,28 +202,28 @@ const DIALOGS = {
     title: 'Go on without questions?',
     size: 'md',
     submit: 'Let tools run',
-    body: `${line(`${named(f.plugin)} asks for an answer of ${named(f.assistant)}.`)}
+    body: `${line(`${brief(f.plugin)} asks for an answer of ${brief(f.assistant)}.`)}
       <div data-part="why">${warning(WHY[f.why][0](f))}</div>
       ${line(APPLIES[f.policy])}
-      ${f.tools.length || f.more ? `<div>${head('What can bring tools')}${linesOf(f.tools, f.more)}</div>` : line('Connect can’t list any tool here. There may still be some.')}
-      ${line(WHY[f.why][1](f))}`,
+      ${line(WHY[f.why][1](f))}
+      ${f.tools.length || f.more ? `<div>${head('What can bring tools')}${linesOf('What can bring tools', f.tools, f.more)}</div>` : line('Connect can’t list any tool here. There may still be some.')}`,
   }),
   policy: ({ plugin, chat, assistant, policy, now }) => ({
     title: policy === 'auto' ? 'Let all tools run without asking?' : 'Ask about fewer tools?',
     size: 'md',
     submit: policy === 'auto' ? 'Let all tools run' : 'Ask about fewer',
-    body: `${line(`${named(plugin)} asks for this in ${theChat(chat)}, for the assistant ${named(assistant)}.`)}
+    body: `${line(`${brief(plugin)} asks for this in ${theChat(chat)}, for the assistant ${brief(assistant)}.`)}
       ${policy === 'auto' ? warning('Every tool of this assistant then runs in this chat without asking you, also one that changes, sends or deletes something.')
     : line('Tools that CodeMie takes for safe then run without asking you. The others still wait for your yes.')}
       ${line(now === 'ask' ? 'Now every tool waits for your yes.' : 'Now tools that CodeMie doesn’t take for safe wait for your yes.')}
-      ${line(`It holds for later messages too, but only for messages you send with ${named(plugin)}, until you change it, clear the chat or sign out.`)}`,
+      ${line(`It holds for later messages too, but only for messages you send with ${brief(plugin)}, until you change it, clear the chat or sign out.`)}`,
   }),
   chat_clear: gone('Clear', ''),
   chat_delete: gone('Delete', ', and the chat itself'),
   chat_share: ({ plugin, name, server }) => ({
     title: 'Make a link to this chat?',
     submit: 'Make link',
-    body: `${line(`${named(plugin)} asks for a link. Whoever has the link and an account on ${named(server)} can read ${theChat(name)}, with every message that is added later.`)}
+    body: `${line(`${brief(plugin)} asks for a link. Whoever has the link and an account on ${named(server)} can read ${theChat(name)}, with every message that is added later.`)}
       ${line('Connect can’t take the link back.')}`,
   }),
   ...SKILL_DIALOGS,
