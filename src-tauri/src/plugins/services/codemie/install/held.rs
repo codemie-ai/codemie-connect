@@ -748,7 +748,7 @@ mod tests {
             ("record.rs", include_str!("record.rs")),
             ("takes.rs", include_str!("takes.rs")),
         ] {
-            let own = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+            let own = source.split("\nmod tests").next().unwrap();
             for way in [
                 "fs::rename",
                 "fs::remove_",
