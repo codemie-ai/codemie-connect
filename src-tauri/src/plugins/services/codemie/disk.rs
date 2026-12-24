@@ -168,21 +168,18 @@ static WRITING: Mutex<()> = Mutex::new(());
 /// The same; the copy lies in the folder `copies` meanwhile.
 fn write_over(from: &mut impl Read, to: &Path, copies: &Path) -> Result<(), Unwritten> {
     let _only = lock(&WRITING);
-    let is_new = match to.symlink_metadata() {
-        Ok(there) if there.is_file() => false,
-        Ok(_) => return Err(Unwritten::default()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+    let mut file = match open_there(to) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let mut file = create(to)?;
+            let done = mark(to).and_then(|()| fill(&mut file, from));
+            if done.is_err() {
+                let _ = std::fs::remove_file(to);
+            }
+            return Ok(done?);
+        }
         Err(e) => return Err(e.into()),
     };
-    if is_new {
-        let mut file = create(to)?;
-        let done = mark(to).and_then(|()| fill(&mut file, from));
-        if done.is_err() {
-            let _ = std::fs::remove_file(to);
-        }
-        return Ok(done?);
-    }
-    let mut file = OpenOptions::new().read(true).write(true).open(to)?;
     let before = file.metadata()?.permissions();
     let copy = Copy::of(&mut file, to, copies)?;
     let done = (|| {
@@ -202,6 +199,29 @@ fn write_over(from: &mut impl Read, to: &Path, copies: &Path) -> Result<(), Unwr
     Err(Unwritten {
         kept: back.is_err().then(|| copy.stay()),
     })
+}
+
+/// Opens the file at `to` to write over it. A link isn't followed, and what was opened is looked at,
+/// not the path before: something else can be there by then.
+fn open_there(to: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    // `O_NONBLOCK`: a pipe holds nothing up.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+    );
+    let file = options.open(to)?;
+    match file.metadata()?.is_file() {
+        true => Ok(file),
+        false => Err(io::Error::other("not a regular file")),
+    }
 }
 
 /// Makes what is in `from` all that is in `file`.
@@ -502,6 +522,37 @@ mod tests {
         write_over(&mut &b"tides"[..], &to, &copies).unwrap();
         assert_eq!(read(&to), "tides");
         assert!(kept(&copies).is_empty());
+    }
+
+    /// Another program can put a link there between a look at the file and the open.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_takes_the_place_of_the_file_is_not_written_through() {
+        use std::os::unix::fs::symlink;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (dir, to, copies) = place("the user's");
+        let (other, next) = (dir.path().join("other.csv"), dir.path().join("next"));
+        std::fs::write(&other, "somebody's").unwrap();
+        symlink(&other, &next).unwrap();
+        assert!(write_over(&mut &b"tides"[..], &next, &copies).is_err());
+        std::fs::remove_file(&next).unwrap();
+        let is_done = AtomicBool::new(false);
+        std::thread::scope(|all| {
+            all.spawn(|| {
+                while !is_done.load(Ordering::Relaxed) {
+                    symlink(&other, &next).unwrap();
+                    std::fs::rename(&next, &to).unwrap();
+                    std::fs::write(&next, "the user's").unwrap();
+                    std::fs::rename(&next, &to).unwrap();
+                }
+            });
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while std::time::Instant::now() < until && read(&other) == "somebody's" {
+                let _ = write_over(&mut &b"tides"[..], &to, &copies);
+            }
+            is_done.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(read(&other), "somebody's");
     }
 
     #[cfg(unix)]
