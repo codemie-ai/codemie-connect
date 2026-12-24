@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 const PLACES: [&str; 3] = ["frame", "nested", "main"];
-/// Peer connections come over UDP, the other two over TCP.
+/// Peer connections come over UDP, the rest over TCP.
 const WAYS: [&str; 4] = ["peer", "link", "click", "report"];
 
 struct Listener {

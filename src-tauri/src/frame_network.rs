@@ -30,6 +30,7 @@ pub const SCRIPT: &str = include_str!("frame_network.js");
 type Why = &'static str;
 const NOT_CLOSED: Why = "Connect couldn’t close the network to plugin pages, so they stay shut. Connect’s log says why.";
 /// The first system whose WebKit has the settings `mac::ahead` needs.
+#[cfg(any(target_os = "macos", test))]
 const TOO_OLD: Why = "Plugin pages need macOS 13.3 or newer.";
 
 /// The page a plugin's frame gets while the network isn't closed to it.
