@@ -341,8 +341,9 @@ test('only_the_first_question_of_a_call_needs_its_page_on_screen', async () => {
   assert.equal(await signOut, 'out');
 });
 
-test('right_after_a_cancel_the_next_question_is_a_no', async () => {
+test('right_after_a_cancel_the_next_question_is_a_no_that_says_why', async () => {
   let time = 1_000_000;
+  let shown = true;
   const asks = { frame_codemie: [], frame_codemie_answer: [] };
   const r = rust(asks);
   const m = modals();
@@ -350,7 +351,7 @@ test('right_after_a_cancel_the_next_question_is_a_no', async () => {
   const ask = async (rec = REC) => {
     asks.frame_codemie.push(confirm('sign_out', KINDS.sign_out, `t-${r.sent.length}`));
     asks.frame_codemie_answer.push(failed('cancelled'));
-    const call = bridge.call(rec, 'account.signOut', {}, () => true);
+    const call = bridge.call(rec, 'account.signOut', {}, () => shown);
     call.catch(() => {});
     await settle();
     return call;
@@ -364,9 +365,14 @@ test('right_after_a_cancel_the_next_question_is_a_no', async () => {
   await cancelled();
   assert.equal(m.all.length, 1);
   time += 1999;
-  await assert.rejects(ask(), { code: 'cancelled' });
+  // Not as if the user had said this no, too: somebody who closed the dialog by mistake would press a dead button.
+  await assert.rejects(ask(), { code: 'busy', message: 'Connect asks nothing right after you closed a question. Try again' });
   assert.equal(m.all.length, 1, 'no dialog');
   assert.equal(r.sent.at(-1)[1].choice, null, 'and Rust has its token back');
+  // Who has left the page is told nothing.
+  shown = false;
+  await assert.rejects(ask(), { code: 'cancelled' });
+  shown = true;
   // A call that needs no dialog isn't held up, nor is another frame.
   asks.frame_codemie.push({ value: 7 });
   assert.equal(await bridge.call(REC, 'account.get', {}, () => true), 7);

@@ -10,7 +10,8 @@
 /** The most calls of one frame at once. */
 export const MAX_CALLS = 32;
 /** After the user's no, a frame's next question within this time is a no without a dialog, so a
- *  page can't ask until they give in. */
+ *  page can't ask until they give in. It fails as `busy`, with words the page can show: a page says
+ *  nothing about `cancelled`, and to somebody who closed the dialog by mistake its button looked dead. */
 const AGAIN_MS = 2000;
 
 const failure = (code, message) => Object.assign(new Error(message), { code });
@@ -48,7 +49,8 @@ export function createCodemieBridge({ send, dialogs, now = () => Date.now() }) {
       await start();
       let reply = await send('frame_codemie', { id: rec.id, op, args, onScreen: onScreen() });
       // Rust may have taken seconds: a user who left the page meanwhile is asked nothing over another one.
-      if (reply?.confirm && (!onScreen() || now() - frame.cancelledAt < AGAIN_MS)) return await refuse(rec.id, reply);
+      if (reply?.confirm && !onScreen()) return await refuse(rec.id, reply);
+      if (reply?.confirm && now() - frame.cancelledAt < AGAIN_MS) return await refuse(rec.id, reply, failure('busy', 'Connect asks nothing right after you closed a question. Try again'));
       while (reply?.confirm) reply = await (signal.aborted ? refuse(rec.id, reply) : confirm(rec.id, reply.confirm, frame, signal));
       return reply?.value ?? null;
     } finally {
@@ -80,10 +82,15 @@ export function createCodemieBridge({ send, dialogs, now = () => Date.now() }) {
   const no = (id, token) => send('frame_codemie_answer', { id, token, choice: null })
     .catch(e => { throw e?.code === 'not_found' ? failure('cancelled', 'Cancelled') : e; });
 
-  /** Says no to a dialog nobody will see, and to those that follow it. */
-  async function refuse(id, reply) {
-    while (reply?.confirm) reply = await no(id, reply.confirm.token);
-    throw failure('cancelled', 'Cancelled');
+  /** Says no to a dialog nobody will see, and to those that follow it; the call fails with `why`. */
+  async function refuse(id, reply, why = failure('cancelled', 'Cancelled')) {
+    try {
+      while (reply?.confirm) reply = await no(id, reply.confirm.token);
+    } catch (e) {
+      // Rust's own word for a no.
+      if (e?.code !== 'cancelled') throw e;
+    }
+    throw why;
   }
 
   /** The page in the frame `rec` went (unloaded, or loaded again): its dialog closes, and its
