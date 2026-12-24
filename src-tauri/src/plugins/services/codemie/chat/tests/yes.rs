@@ -34,6 +34,13 @@ impl World {
         facts
     }
 
+    /// What the review says of the later calls: whether all may be allowed at once, and why they may
+    /// run unasked.
+    async fn later(&self) -> (bool, Value) {
+        let facts = self.reviewed().await;
+        (facts["whole"] == true, facts["later"].clone())
+    }
+
     /// Somebody answers the last turn again in CodeMie's own window, and calls wait there.
     fn variant_elsewhere(&self, index: usize, call: &str) {
         self.set(|k| {
@@ -65,12 +72,22 @@ async fn an_answer_under_way_goes_on_with_the_policy_it_was_sent_with() {
     let s = w.send(text("c-1")).await;
     w.follow(&s, &["waiting"]).await;
     assert_eq!(w.sent_last(), "auto_approve");
+    assert_eq!(w.later().await, (false, json!(null)));
+    let (token, _) = asked(w.ask("chat.review", review()).await, "tools");
     // Taken back: that is for the next message, and this one is said to go on as before.
     assert_eq!(
         w.chooses("ask").await,
         json!({"policy": "smart", "running": true})
     );
-    assert_eq!(w.reviewed().await["whole"], false);
+    // A dialog that didn't say so yet asks again.
+    let again = w.choose(&token, json!({"allow": [0]})).await;
+    let (token, facts) = asked(again, "tools");
+    assert_eq!(
+        (&facts["later"], w.decisions().len()),
+        (&json!("before"), 0)
+    );
+    let _ = w.choose(&token, Value::Null).await;
+    assert_eq!(w.later().await, (false, json!("before")));
     // A no asks nothing more.
     w.next(saying("As you wish."));
     let done = value(w.ask("chat.deny", review()).await);
@@ -86,11 +103,12 @@ async fn an_answer_under_way_goes_on_with_the_policy_it_was_sent_with() {
         w.chooses("smart").await,
         json!({"policy": "smart", "running": false})
     );
+    assert_eq!(w.later().await, (true, json!(null)));
     assert_eq!(
         w.chooses("ask").await,
         json!({"policy": "ask", "running": true})
     );
-    assert_eq!(w.reviewed().await["whole"], false);
+    assert_eq!(w.later().await, (false, json!("before")));
 }
 
 #[tokio::test]
@@ -100,7 +118,7 @@ async fn an_answer_from_another_window_is_never_taken_for_connects_own() {
     w.next(pausing(&CALL));
     let s = w.send(text("c-1")).await;
     w.follow(&s, &["waiting"]).await;
-    assert_eq!(w.reviewed().await["whole"], true);
+    assert_eq!(w.later().await, (true, json!(null)));
     let mine = w.asked_last("c-1");
     w.variant_elsewhere(2, "t-9");
     let own = {
@@ -117,7 +135,8 @@ async fn an_answer_from_another_window_is_never_taken_for_connects_own() {
     assert_eq!(now["running"], json!(null));
     assert_eq!(w.over(&s).await["steps"][0]["id"], "t-1");
     assert_eq!(facts["calls"][0]["tool"], "Send Mail");
-    assert_eq!(facts["whole"], false);
+    let of = (&facts["whole"], &facts["later"]);
+    assert_eq!(of, (&json!(false), &json!("elsewhere")));
 
     // The user let all later calls of Connect's answer run, not those of the other one.
     let w = World::new().await;
@@ -153,7 +172,7 @@ async fn an_answer_stored_in_the_place_of_connects_own_isnt_trusted() {
     feed.chunks(&[json!({"thought": step, "last": true})]);
     drop(feed);
     w.follow(&s, &["waiting"]).await;
-    assert_eq!(w.reviewed().await["whole"], false);
+    assert_eq!(w.later().await, (false, json!("elsewhere")));
 }
 
 #[tokio::test]
@@ -194,13 +213,13 @@ async fn after_a_restart_nobody_knows_how_an_answer_was_sent() {
     w.follow(&s, &["waiting"]).await;
     let mira = account(&w.server, "mira");
     w.env.services.codemie.save(mira).unwrap();
-    assert_eq!(w.reviewed().await["whole"], false);
+    assert_eq!(w.later().await, (false, json!("elsewhere")));
     w.next(pausing(&[("t-2", "Send Mail", "{}")]));
     let done = value(w.ask("chat.deny", review()).await);
     let s = done["stream"].as_str().unwrap().to_string();
     w.follow(&s, &["waiting"]).await;
     // Nor at its next pause.
-    assert_eq!(w.reviewed().await["whole"], false);
+    assert_eq!(w.later().await, (false, json!("elsewhere")));
     w.next(saying("Fine."));
     let done = value(w.ask("chat.deny", review()).await);
     assert_eq!(

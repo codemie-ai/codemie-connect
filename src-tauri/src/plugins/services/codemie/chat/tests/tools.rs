@@ -219,7 +219,7 @@ async fn review_shows_the_calls_the_server_sent_not_the_plugins() {
                  "input": "{\"to\":\"all\"}", "cut": false, "tooLong": false, "missing": false,
                  "script": false},
             ],
-            "whole": true,
+            "whole": true, "later": null,
         })
     );
     // The plugin can say which chat, and nothing else.

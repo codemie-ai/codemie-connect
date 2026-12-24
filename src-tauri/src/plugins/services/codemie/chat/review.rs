@@ -209,6 +209,9 @@ struct Terms {
     whole: bool,
     /// A script that is started here can use the assistant's other tools, and nobody is asked.
     scripts: bool,
+    /// Why later calls of this answer may run unasked: `before`, its message was sent when fewer
+    /// were asked about than now; `elsewhere`, Connect doesn't know how it was sent.
+    later: Option<&'static str>,
     /// What the assistant's author wants.
     own: Policy,
 }
@@ -226,15 +229,21 @@ impl Terms {
         let scripts = tree.has_script_tools() && pause.calls.iter().any(Waits::is_script);
         let alone = |sent: &Sent| goes_on_alone(&tree, sent, now);
         let whole = !scripts && sent.as_ref().is_some_and(alone);
+        let applies = |policy| tree.applied(policy).policy;
+        let later = match &sent {
+            None => Some("elsewhere"),
+            Some(sent) => (applies(sent.policy) < applies(now)).then_some("before"),
+        };
         Ok(Terms {
             whole,
             scripts,
+            later,
             own,
         })
     }
 
     fn is_same(&self, other: &Terms) -> bool {
-        let of = |t: &Terms| (t.whole, t.scripts);
+        let of = |t: &Terms| (t.whole, t.scripts, t.later);
         of(self) == of(other)
     }
 }
@@ -317,7 +326,7 @@ impl Review {
         let calls: Vec<Value> = calls.collect();
         let facts = json!({
             "plugin": who.p.name, "chat": pause.name, "assistant": pause.called, "calls": calls,
-            "whole": terms.whole,
+            "whole": terms.whole, "later": terms.later,
         });
         let review = Review {
             pause,
