@@ -857,7 +857,7 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
     const until = 'until this list changes, you sign out or close Connect.';
     for (const [name, kind, facts, words] of [
       ['tools', 'tools', { assistant: ENDLESS, chat: ENDLESS, whole: true, unasked: sixty, calls: [call, { ...call, call: 1 }] },
-        ['asks for your answer.', 'Calls without a tick are refused', 'Once the answer goes on, these can run without asking you:', 'Let all tools run in this chat', 'It covers later messages too, whatever the tools are given, until you change it, clear the chat or sign out.', 'Tick every call first.']],
+        ['asks for your answer.', 'Calls without a tick are refused', 'Once the answer goes on, these can run without asking you:']],
       ['tools-unasked', 'tools_unasked', { ...FACTS.tools_unasked, assistant: ENDLESS, tools: sixty, more: 240 }, ['wait for you.', 'Every tool can run without asking you', until, 'What can bring tools']],
       ['tools-elsewhere', 'tools_unasked', { ...FACTS.tools_unasked, assistant: ENDLESS, why: 'elsewhere', tools: sixty, more: 240 }, ['Connect didn’t send this message', 'Every tool can run', 'Your yes holds for this one answer, until the chat is cleared.']],
       ['policy', 'policy', { ...FACTS.policy, assistant: ENDLESS, chat: ENDLESS }, ['also one that changes, sends or deletes something.', 'It holds for later messages too', 'until you change it, clear the chat or sign out.']],
@@ -885,7 +885,38 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
         await page.keyboard.press('End');
         await page.waitForFunction(() => { const el = document.querySelector('.ws-modal[open] .ws-cm-lines'); return el === document.activeElement && el.scrollTop > 100; }, null, { timeout: 2000 });
       }
-      if (kind === 'tools') { await refuse(); continue; }
+      if (kind === 'tools') {
+        // “Let all tools run” stands below the calls: wherever its box is in sight, what it means is too.
+        for (const [width, height] of [[1000, 700], [480, 600]]) {
+          await page.setViewportSize({ width, height });
+          const [boxes, bare] = await page.evaluate(() => {
+            const body = document.querySelector('.ws-modal[open] .ws-modal-body');
+            const box = body.querySelector('[data-whole]');
+            const hint = document.getElementById(box.getAttribute('aria-describedby'));
+            const view = body.getBoundingClientRect();
+            const found = [0, 0];
+            for (let y = body.scrollHeight - body.clientHeight; y >= 0; y -= 4) {
+              body.scrollTop = y;
+              const [b, h] = [box.closest('label'), hint].map(el => el.getBoundingClientRect());
+              if (b.bottom <= view.top || b.top >= view.bottom) continue;
+              found[0]++;
+              if (h.height < 10 || h.top < view.top || h.bottom > view.bottom) found[1]++;
+            }
+            return found;
+          });
+          assert(boxes > 5 && bare === 0, `${width}x${height}: at ${bare} of ${boxes} places its box is in sight without its meaning`);
+        }
+        // At the end of the dialog the last tick moves neither box.
+        await page.evaluate(() => { const body = document.querySelector('.ws-modal[open] .ws-modal-body'); body.scrollTop = body.scrollHeight; });
+        const at = () => page.locator(`${dialog} [data-whole], ${dialog} [data-call="1"]`).evaluateAll(all => all.map(el => Math.round(el.closest('label').getBoundingClientRect().top)).join());
+        await page.evaluate(() => document.querySelector('.ws-modal[open] [data-call="0"]').click());
+        await armed(page);
+        const before = await at();
+        await page.evaluate(() => document.querySelector('.ws-modal[open] [data-call="1"]').click());
+        assert(!await page.locator(`${dialog} [data-whole]`).isDisabled() && await at() === before, `the boxes went from ${before} to ${await at()}`);
+        await refuse();
+        continue;
+      }
       await page.click(submit);
       await page.waitForSelector(dialog, { state: 'detached' });
     }

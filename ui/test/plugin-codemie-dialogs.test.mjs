@@ -125,8 +125,13 @@ test('what_a_yes_to_calls_rests_on_stands_before_them', () => {
   for (const words of [
     /Calls without a tick are refused when you allow others/, /CodeMie doesn’t say where these tools come from/,
     /Once the answer goes on, these can run without asking you:\s*tides \(MCP server\)/,
-    /Let all tools run in this chat/, /It covers later messages too, whatever the tools are given, until you change it, clear the chat or sign out/, /Tick every call first/,
   ]) assert.match(top, words);
+  // To let all tools run isn't what is offered first. What that means stands before its box, not after it.
+  assert.doesNotMatch(top, /Let all tools run|later messages/);
+  const box = above(d.dialog, '[data-whole]');
+  assert.match(box, /Allow call 3\s+The box below is only for this assistant, and only for messages you send with this plugin\. It covers later messages too, whatever the tools are given, until you change it, clear the chat or sign out\. Connect still asks before a script that can use other tools\.\s*$/);
+  const hint = d.dialog.querySelector(`#${d.box('Let all tools run in this chat').getAttribute('aria-describedby')}`);
+  assert.match(hint.textContent, /It covers later messages too/);
   // What a script can do stands before what it was given.
   const script = d.all('.ws-cm-call')[2];
   assert.match(above(script, '.ws-cm-given'), /run_script\s*This script can use the assistant’s other tools without asking you/);
@@ -136,11 +141,11 @@ test('what_a_yes_to_calls_rests_on_stands_before_them', () => {
   unknown.close();
 });
 
-test('nothing_above_the_calls_moves_when_the_last_one_is_ticked', async () => {
+test('no_box_moves_when_the_last_call_is_ticked', async () => {
   const d = show('tools', facts('tools'));
   const why = d.dialog.querySelector('[data-part="whole-why"]');
   for (const n of [1, 2, 3]) await d.tick(`Allow call ${n}`);
-  assert.deepEqual([why.hidden, why.style.visibility], [false, 'hidden'], 'its line stays, or the calls would go up under the pointer');
+  assert.deepEqual([why.hidden, why.style.visibility], [false, 'hidden'], 'its line stays, or a dialog scrolled to its end would get shorter and move under the pointer');
   await d.tick('Allow call 2');
   assert.equal(why.style.visibility, '');
   d.close();
@@ -359,7 +364,7 @@ test('all_tools_of_a_chat_is_off_at_first_needs_every_call_and_says_it_covers_la
   const d = show('tools', facts('tools'));
   const whole = d.box('Let all tools run in this chat');
   assert.deepEqual([whole.checked, whole.disabled], [false, true]);
-  assert.match(d.text(), /Only for this assistant, and only for messages you send with this plugin/);
+  assert.match(d.text(), /only for this assistant, and only for messages you send with this plugin/);
   assert.match(d.text(), /later messages too/);
   assert.match(d.text(), /Connect still asks before a script that can use other tools/);
   assert.match(d.text(), /Tick every call first/);
@@ -493,7 +498,7 @@ test('the_next_question_about_tools_is_drawn_from_scratch', async () => {
   await first.tick('Let all tools run in this chat');
   await first.submit();
   const next = show('tools', facts('tools', { calls: calls({ cut: true }) }));
-  assert.deepEqual(next.all('input').map(b => [b.checked, b.disabled]), [[false, true], [false, true], [false, false], [false, false]]);
+  assert.deepEqual(next.all('input').map(b => [b.checked, b.disabled]), [[false, true], [false, false], [false, false], [false, true]]);
   assert.match(next.text(), /This isn’t all of it/);
   assert.equal(next.main.disabled, true);
   next.close();

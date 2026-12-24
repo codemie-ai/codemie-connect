@@ -85,9 +85,10 @@ function tools({ plugin, chat, assistant, calls, whole, unasked }, peek) {
       ${line(`${brief(assistant)} wants to use ${one ? 'a tool' : count(calls.length, 'tool')} in ${theChat(chat)}. ${brief(plugin)} asks for your answer.`)}
       ${line(`CodeMie doesn’t say where ${one ? 'this tool comes' : 'these tools come'} from.${one ? '' : ' Calls without a tick are refused when you allow others, and the assistant goes on without them.'}`)}
       ${unasked === null ? '' : `<div>${warning(unasked.length ? 'Once the answer goes on, these can run without asking you:' : 'Once the answer goes on, tools can run without asking you. Connect can’t say which.')}${unasked.length ? linesOf('These can run without asking you', unasked) : ''}</div>`}
-      ${whole ? `<div class="ws-cm-all">${checkbox({ label: 'Let all tools run in this chat', hint: 'Only for this assistant, and only for messages you send with this plugin. It covers later messages too, whatever the tools are given, until you change it, clear the chat or sign out. Connect still asks before a script that can use other tools.', attrs: { 'data-whole': true, disabled: true } })}
-        <p class="ws-cm-small" data-part="whole-why">${calls.some(never) ? 'Not possible here: one of the calls can’t be allowed.' : 'Tick every call first.'}</p></div>` : ''}
       <ol class="ws-cm-calls">${calls.map(call).join('')}</ol>
+      ${whole ? `<div class="ws-cm-all"><p class="ws-cm-small" id="ws-cm-whole-hint">The box below is only for this assistant, and only for messages you send with this plugin. It covers later messages too, whatever the tools are given, until you change it, clear the chat or sign out. Connect still asks before a script that can use other tools.</p>
+        ${checkbox({ label: 'Let all tools run in this chat', attrs: { 'data-whole': true, 'aria-describedby': 'ws-cm-whole-hint', disabled: true } })}
+        <p class="ws-cm-small" data-part="whole-why">${calls.some(never) ? 'Not possible here: one of the calls can’t be allowed.' : 'Tick every call first.'}</p></div>` : ''}
       <ul class="ws-cm-notes"><li>CodeMie runs calls it takes for safe in any case, also after a no.</li>
         <li>If you choose Not now, the calls go on waiting.</li></ul>`,
     start(dialog, answer) {
@@ -99,7 +100,7 @@ function tools({ plugin, chat, assistant, calls, whole, unasked }, peek) {
         if (forAll) {
           forAll.disabled = !every;
           if (!every) forAll.checked = false;
-          // It keeps its place: the calls stand below it.
+          // It keeps its place: a dialog scrolled to its end would get shorter, and move under the pointer.
           find('[data-part="whole-why"]').style.visibility = every ? 'hidden' : '';
         }
         main.textContent = `Allow ${ticked.size} of ${calls.length}${forAll?.checked ? ' and all later ones' : ''}`;
@@ -164,6 +165,7 @@ const gone = (what, more) => ({ plugin, name, turns }) => ({
 
 /** In each dialog what a yes does, for how long, and what is dangerous stands before what others wrote
  *  at any length: the calls, lists, texts. A yes can be given before anybody scrolls down there.
+ *  Only what a box of its own means stands right above that box, so both are in sight together.
  *
  *  Each dialog: what it says (`openModal`'s options), what its button gives (`choose`, `true` when
  *  left out), `next` for one that goes on by itself, and `start(dialog, answer)` for one that
