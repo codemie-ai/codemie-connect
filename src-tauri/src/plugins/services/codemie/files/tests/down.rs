@@ -356,6 +356,11 @@ async fn a_file_is_saved_where_none_can_be_made_beside_it() {
             _ => {}
         }
         may(&folder, 0o555);
+        // Among the files of others it is the user's alone.
+        let (partial, _file) = Partial::of(&to).unwrap();
+        let own = std::fs::metadata(&partial.at).unwrap().permissions();
+        assert_eq!((partial.is_beside, own.mode() & 0o777), (false, 0o600));
+        drop(partial);
         env.picker.next_save(&to);
         let file = json!({"file": token("text/csv", "tides.csv")});
         let done = call(&env, "files.save", file).await;
@@ -380,6 +385,89 @@ async fn a_file_is_saved_where_none_can_be_made_beside_it() {
             assert!(is_marked(&to));
         }
     }
+}
+
+/// Nobody learns what is in a private file because it was saved again, not on its way there either.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_is_open_to_those_who_could_open_the_one_before() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |at: &Path| std::fs::metadata(at).unwrap().permissions().mode() & 0o777;
+    for (before, after) in [
+        (Some(0o600), Some(0o600)),
+        (Some(0o640), Some(0o640)),
+        (Some(0o666), Some(0o666)),
+        (Some(0o400), Some(0o400)),
+        // Nobody may run it, though the one before could be run.
+        (Some(0o755), Some(0o644)),
+        // As any other file.
+        (None, None),
+    ] {
+        let (answer, feed) = Answer::streamed();
+        let server = having(answer).await;
+        let env = signed_in(&server, "mira");
+        let folder = env.dir.path().join("saved");
+        std::fs::create_dir_all(&folder).unwrap();
+        let after = after.unwrap_or_else(|| mode(&write(&env, "own.txt", "")));
+        let to = folder.join("tides.csv");
+        if let Some(before) = before {
+            std::fs::write(&to, "the user's").unwrap();
+            std::fs::set_permissions(&to, std::fs::Permissions::from_mode(before)).unwrap();
+        }
+        env.picker.next_save(&to);
+        let file = json!({"file": token("text/csv", "tides.csv")});
+        let looks = async {
+            feed.say("half of it, ");
+            let part = loop {
+                let mut names = names_in(&folder).into_iter();
+                if let Some(part) = names.find(|name| name.ends_with(".part")) {
+                    break part;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            };
+            let meanwhile = mode(&folder.join(part));
+            feed.say("and the rest");
+            drop(feed);
+            meanwhile
+        };
+        let (saved, meanwhile) = tokio::join!(call(&env, "files.save", file), looks);
+        saved.unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"half of it, and the rest");
+        assert_eq!(mode(&to), after, "{before:?}");
+        // Connect has to write into it, so it can be the user's own all the same.
+        assert_eq!(meanwhile & !after & 0o077, 0, "{before:?}: {meanwhile:o}");
+        if before.is_none() {
+            assert_eq!(meanwhile, after);
+        }
+    }
+}
+
+/// A disk that keeps no rights may refuse them, as macOS does for a locked file. What came is saved
+/// all the same, for the user alone.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_file_is_saved_where_its_rights_are_refused() {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let (to, locked) = (dir.path().join("tides.csv"), dir.path().join("locked"));
+    let open = std::fs::Permissions::from_mode(0o644);
+    std::fs::write(&to, "the user's").unwrap();
+    std::fs::set_permissions(&to, open.clone()).unwrap();
+    std::fs::write(&locked, "").unwrap();
+    let path = std::ffi::CString::new(locked.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the string ends with a zero and lives until the call is over.
+    let flag = |flags| assert_eq!(unsafe { libc::chflags(path.as_ptr(), flags) }, 0);
+    let (partial, _) = Partial::of(&to).unwrap();
+    std::fs::write(&partial.at, "tides").unwrap();
+    flag(libc::UF_IMMUTABLE);
+    let file = std::fs::File::open(&locked).unwrap();
+    let refused = file.set_permissions(open).is_err();
+    let done = partial.place(file, &to).is_ok();
+    flag(0);
+    assert_eq!((refused, done), (true, true));
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), "tides");
+    let mode = std::fs::metadata(&to).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 }
 
 /// The user learns where the only copy of their file is, and the plugin doesn't.

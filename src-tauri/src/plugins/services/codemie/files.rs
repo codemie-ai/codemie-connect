@@ -599,8 +599,14 @@ impl Partial {
     fn of(target: &Path) -> Option<(Partial, tokio::fs::File)> {
         let name = format!(".{}.part", uuid::Uuid::new_v4().simple());
         let beside = target.parent().map(|folder| folder.join(&name));
+        // What takes the place of a file may be for as few as that one was.
+        let is_new = !target.symlink_metadata().is_ok_and(|m| m.is_file());
         let made = |at: PathBuf, is_beside| {
-            let file = tokio::fs::File::from_std(disk::create(&at).ok()?);
+            let file = match is_beside && is_new {
+                true => disk::create(&at),
+                false => disk::create_private(&at),
+            };
+            let file = tokio::fs::File::from_std(file.ok()?);
             Some((Partial { at, is_beside }, file))
         };
         beside
@@ -611,11 +617,13 @@ impl Partial {
     /// Brings it to its place, once all of `file` is on the disk.
     fn place(&self, file: std::fs::File, target: &Path) -> Result<(), disk::Unwritten> {
         flush_file(&file)?;
-        drop(file);
         if !self.is_beside {
+            drop(file);
             return disk::write_into(&self.at, target);
         }
         disk::mark(&self.at)?;
+        disk::take_rights(&file, target);
+        drop(file);
         Ok(std::fs::rename(&self.at, target)?)
     }
 }

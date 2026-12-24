@@ -116,6 +116,35 @@ pub(super) fn create(at: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(at)
 }
 
+/// The same for the user alone: nobody else can open it.
+pub(super) fn create_private(at: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(at)
+}
+
+/// Lets those open `file` who may open the one at `to`, whose place it takes. It stays as it was made
+/// when none is there, and on a disk that takes no rights.
+#[cfg(unix)]
+pub(super) fn take_rights(file: &File, to: &Path) {
+    if let Some(there) = to.symlink_metadata().ok().filter(|m| m.is_file()) {
+        let _ = file.set_permissions(without_run(&there.permissions()));
+    }
+}
+
+/// On Windows a file has its rights from its folder.
+#[cfg(not(unix))]
+pub(super) fn take_rights(_: &File, _: &Path) {}
+
+/// The same rights, but nobody may run it.
+#[cfg(unix)]
+fn without_run(rights: &std::fs::Permissions) -> std::fs::Permissions {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::Permissions::from_mode(rights.mode() & !0o111)
+}
+
 /// Why a file couldn't be written over.
 #[derive(Debug, Default)]
 pub(super) struct Unwritten {
@@ -162,11 +191,10 @@ fn write_over(from: &mut impl Read, to: &Path, copies: &Path) -> Result<(), Unwr
     let copy = Copy::of(&mut file, to, copies)?;
     let done = (|| {
         mark(to)?;
+        // One that somebody else may own, so its rights are left alone where they can stay.
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = before.mode() & !0o111;
-            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        if without_run(&before) != before {
+            file.set_permissions(without_run(&before))?;
         }
         fill(&mut file, from)
     })();
@@ -206,11 +234,7 @@ impl Copy {
         let copy = Copy {
             at: folder.join(name.file_name().unwrap_or_default()),
         };
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut kept = options.open(&copy.at)?;
+        let mut kept = create_private(&copy.at)?;
         io::copy(file, &mut kept)?;
         flush_file(&kept)?;
         Ok(copy)
