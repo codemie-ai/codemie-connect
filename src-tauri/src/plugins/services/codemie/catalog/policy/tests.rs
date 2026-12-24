@@ -67,6 +67,8 @@ fn in_words(line: &Value) -> String {
         }
         "hidden_assistant" => "An assistant your account can’t see".into(),
         "hidden_skill" => "A skill your account can’t see".into(),
+        "sources" => format!("{} data sources", line["count"]),
+        "images" => "Makes pictures".into(),
         "more_assistants" => "More helpers than Connect can check".into(),
         "more_skills" => "More skills than Connect can check".into(),
         kind => format!("{kind} {name:?}"),
@@ -643,6 +645,7 @@ async fn what_brings_tools_is_named_and_a_change_is_seen() {
             "An MCP server without a name",
             "Tracker: create_issue",
             "far (MCP server)",
+            "2 data sources",
             "Changelog (skill)",
             "Ticket Reader (assistant)",
             "Triage (skill)",
@@ -656,9 +659,12 @@ async fn what_brings_tools_is_named_and_a_change_is_seen() {
     same["toolkits"][2]["settings"] = json!({"url": "elsewhere"});
     same["mcp_servers"][0]["description"] = json!("Another text");
     same["mcp_servers"][2]["config"] = json!({"url": "off anyway"});
+    same["context"].as_array_mut().unwrap().reverse();
+    same["enable_image_generation"] = json!(false);
+    same["smart_tool_selection_enabled"] = json!(false);
     assert_eq!(read(same, helper()).await.fingerprint, first.fingerprint);
     // Everything that can bring a tool does, and so does where an MCP server is.
-    let changes: [fn(&mut Value); 19] = [
+    let changes: [fn(&mut Value); 25] = [
         |a| a["toolkits"][0]["tools"][0]["name"] = json!("delete_branch"),
         |a| a["toolkits"][0]["toolkit"] = json!("Other"),
         |a| {
@@ -684,6 +690,13 @@ async fn what_brings_tools_is_named_and_a_change_is_seen() {
         // One this account can't read is named by its id only.
         |a| a["assistant_ids"] = json!(["a-2", "a-8"]),
         |a| a["skill_ids"] = json!(["s-1", "s-8"]),
+        // The server makes tools for its data sources, which go by their names in its project.
+        |a| a["context"][0]["name"] = json!("harbor-code"),
+        |a| a["context"][0]["context_type"] = json!("provider"),
+        |a| a["context"] = json!([]),
+        |a| a["project"] = json!("other"),
+        |a| a["enable_image_generation"] = json!(true),
+        |a| a["smart_tool_selection_enabled"] = json!(true),
     ];
     for (i, change) in changes.into_iter().enumerate() {
         let mut a = detailed();
@@ -692,11 +705,14 @@ async fn what_brings_tools_is_named_and_a_change_is_seen() {
         assert_ne!(changed, first.fingerprint, "{i}");
     }
     // A helper's own answer counts, not what stands beside the assistant.
-    let changes: [fn(&mut Value); 4] = [
+    let changes: [fn(&mut Value); 7] = [
         |a| a["toolkits"][0]["tools"][0]["name"] = json!("drop"),
         |a| a["mcp_servers"][0]["config"]["url"] = json!("https://elsewhere.example.com"),
         |a| a["type"] = json!("bedrock_agent"),
         |a| a["skills"][0]["id"] = json!("s-3"),
+        |a| a["context"] = json!([{"context_type": "code", "name": "harbor-code"}]),
+        |a| a["enable_image_generation"] = json!(true),
+        |a| a["smart_tool_selection_enabled"] = json!(true),
     ];
     for (i, change) in changes.into_iter().enumerate() {
         let mut a = helper();
@@ -704,6 +720,20 @@ async fn what_brings_tools_is_named_and_a_change_is_seen() {
         let changed = read(detailed(), a).await.fingerprint;
         assert_ne!(changed, first.fingerprint, "{i}");
     }
+    // All data sources are in one number, each once, and pictures are said once.
+    let docs = json!({"context_type": "knowledge_base", "name": "harbor-docs"});
+    let mut mine = detailed();
+    mine["enable_image_generation"] = json!(true);
+    let mut its = helper();
+    its["enable_image_generation"] = json!(true);
+    its["project"] = mine["project"].clone();
+    its["context"] = json!([docs, {"context_type": "code", "name": "harbor-code"}]);
+    let lines = read(mine, its).await.tools;
+    let at = lines.iter().position(|l| l == "far (MCP server)").unwrap();
+    assert_eq!(
+        lines[at + 1..][..3],
+        ["3 data sources", "Makes pictures", "Changelog (skill)"]
+    );
     // Of one that can't be read, that is all there is.
     let refused = async |kit: &str| {
         let mut a = detailed();

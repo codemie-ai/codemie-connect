@@ -199,8 +199,8 @@ impl Tree {
 
     /// All that can bring tools, as lines for a dialog, first what Connect can't know; and a
     /// fingerprint, which is another one when something in that list comes, goes or is renamed, or
-    /// an MCP server is pointed elsewhere, and the same when only the order changes. `skills`:
-    /// those a message adds. All of them are read for this.
+    /// an MCP server is pointed elsewhere, or the server may pick tools by itself now; and the same
+    /// when only the order changes. `skills`: those a message adds. All of them are read for this.
     pub async fn brings(
         &self,
         c: &Codemie,

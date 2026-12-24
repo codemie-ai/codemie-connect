@@ -44,7 +44,7 @@ impl Adds {
         let switch = |yes: Option<bool>, now: Option<bool>| {
             yes == Some(true) || now == Some(false) || now == yes
         };
-        // A message without any gets the assistant's own, and no dialog names those.
+        // A message without any gets the assistant's own in their place.
         let sources = match now.sources.is_empty() {
             true => self.sources.is_empty(),
             false => now.sources.iter().all(|id| self.sources.contains(id)),
@@ -56,7 +56,8 @@ impl Adds {
             && now.types().is_subset(&self.types())
     }
 
-    /// The types of its files: which tools a file brings depends on nothing else.
+    /// The types of its files. Connect goes by these only, not by how many there are or by their
+    /// names; one it can't read counts as none.
     fn types(&self) -> HashSet<String> {
         let of = |f: &String| history::file(f)["type"].to_string();
         self.files.iter().map(of).collect()
@@ -69,11 +70,7 @@ impl Adds {
     /// As lines for a dialog, the skills aside.
     fn lines(&self) -> Vec<Value> {
         let on = |on: Option<bool>, kind: &str| (on == Some(true)).then(|| line(kind, None));
-        let many = |n: usize, kind: &str| {
-            let mut one = line(kind, None);
-            one["count"] = json!(n);
-            (n > 0).then_some(one)
-        };
+        let many = |n: usize, kind: &str| (n > 0).then(|| counted(kind, n));
         let all = [
             on(self.web, "web"),
             on(self.code, "code"),
@@ -544,6 +541,8 @@ async fn question(
         }
     }
     let lines = adds.lines();
+    // What both have, such as pictures, is said once. A number is of other things than its own.
+    tools.retain(|l| l["count"].is_number() || !lines.contains(l));
     let left_out = (tools.len() + lines.len()).saturating_sub(LINES);
     tools.truncate(LINES.saturating_sub(lines.len()));
     tools.extend(lines);

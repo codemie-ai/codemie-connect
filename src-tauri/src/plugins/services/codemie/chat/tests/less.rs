@@ -82,7 +82,7 @@ async fn a_yes_covers_a_message_that_brings_less() {
     let cases = [
         (files(&[a.clone(), b.clone()]), json!({}), false),
         (files(&[a.clone(), pdf()]), files(&[pdf()]), false),
-        // The tools for a file depend on its type, not on how many there are.
+        // Of files only the types count, not how many there are.
         (files(&[a.clone()]), files(&[b.clone(), a.clone()]), false),
         (files(&[a.clone()]), files(&[pdf()]), true),
         (files(&[a.clone()]), files(&[a.clone(), pdf()]), true),
@@ -92,7 +92,7 @@ async fn a_yes_covers_a_message_that_brings_less() {
         (sources(&["d-1"]), sources(&["d-1", "d-2"]), true),
         (sources(&["d-1"]), sources(&["d-2"]), true),
         (json!({}), sources(&["d-1"]), true),
-        // Without any the assistant has its own, which the dialog didn't name.
+        // Without any the assistant's own come in their place.
         (sources(&["d-1"]), json!({}), true),
         // What the skills bring is in the list of tools, and that is another one.
         (skills(&["s-1", "s-2"]), skills(&["s-1"]), true),
@@ -177,19 +177,19 @@ async fn a_yes_covers_less_only_where_all_else_is_the_same() {
     let w = begun().await;
     w.env.services.codemie.held().chats.unguarded = true;
     assert!(w.is_asked(less()).await);
-    // More tools, others, and fewer: the list is another one.
-    for tools in [
-        json!([{"name": "send_mail"}, {"name": "read_mail"}, {"name": "burn_mail"}]),
-        json!([{"name": "send_mail"}, {"name": "burn_mail"}]),
-        json!([{"name": "send_mail"}]),
+    // More tools, others, and fewer: the list is another one. So it is with what else brings some.
+    let tools = |all: Value| json!({ "toolkits": mail(all) });
+    for now in [
+        tools(json!([{"name": "send_mail"}, {"name": "read_mail"}, {"name": "burn_mail"}])),
+        tools(json!([{"name": "send_mail"}, {"name": "burn_mail"}])),
+        tools(json!([{"name": "send_mail"}])),
+        json!({"context": [{"context_type": "provider", "name": "tides"}]}),
+        json!({"enable_image_generation": true}),
+        json!({"smart_tool_selection_enabled": true}),
     ] {
         let w = begun().await;
-        w.assistant(
-            "a-1",
-            "Release Writer",
-            own(json!({ "toolkits": mail(tools) })),
-        );
-        assert!(w.is_asked(less()).await);
+        w.assistant("a-1", "Release Writer", own(now.clone()));
+        assert!(w.is_asked(less()).await, "{now}");
     }
     // Another policy: fewer tools wait now.
     let w = World::unheld().await;
@@ -199,6 +199,23 @@ async fn a_yes_covers_less_only_where_all_else_is_the_same() {
     assert!(!w.is_asked(less()).await);
     w.assistant("a-1", "Release Writer", locked("auto_approve"));
     assert!(w.is_asked(less()).await);
+}
+
+/// What the assistant has of its own is in the list too, beside what the message brings.
+#[tokio::test]
+async fn pictures_are_said_once_and_data_sources_by_whose_they_are() {
+    let w = World::unheld().await;
+    let mut own = locked("auto_approve");
+    own["toolkits"] = json!([]);
+    own["context"] = json!([{"context_type": "code", "name": "harbor-code"}]);
+    own["enable_image_generation"] = json!(true);
+    w.assistant("a-1", "Release Writer", own);
+    let more = json!({"images": true, "web": true, "sources": ["d-1"]});
+    let (_, facts) = asked(w.ask("chat.send", with(more)).await, "tools_unasked");
+    let line = |kind: &str| json!({"kind": kind, "name": null});
+    let one = json!({"kind": "sources", "name": null, "count": 1});
+    let all = json!([one, line("web"), line("images"), one]);
+    assert_eq!(facts["tools"], all);
 }
 
 #[tokio::test]

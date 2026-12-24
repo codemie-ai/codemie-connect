@@ -12,6 +12,11 @@ pub fn line(kind: &str, name: Option<String>) -> Value {
     json!({"kind": kind, "name": name})
 }
 
+/// A line that says only how many there are.
+pub fn counted(kind: &str, count: usize) -> Value {
+    json!({"kind": kind, "name": null, "count": count})
+}
+
 /// The lines, and marks that tell one list from another. A mark holds whole names and ids; of a
 /// setting only the hash.
 #[derive(Default)]
@@ -20,6 +25,11 @@ pub(super) struct Brings {
     unknown: Vec<Value>,
     /// Kits and MCP servers.
     tools: Vec<Value>,
+    /// The data sources of the assistant and its helpers, each once. The server makes tools for
+    /// them.
+    sources: HashSet<String>,
+    /// Whether one of them makes pictures.
+    images: bool,
     /// Skills and helpers.
     others: Vec<Value>,
     marks: Vec<String>,
@@ -81,6 +91,8 @@ impl Brings {
         all.marks.sort_unstable();
         let mut lines = all.unknown;
         lines.extend(all.tools);
+        lines.extend((!all.sources.is_empty()).then(|| counted("sources", all.sources.len())));
+        lines.extend(all.images.then(|| line("images", None)));
         lines.extend(all.others);
         let mut said = HashSet::new();
         lines.retain(|l| said.insert(l.to_string()));
@@ -103,6 +115,18 @@ impl Brings {
         self.mark(&owner, kind);
         self.gather_kits(&owner, a);
         self.gather_skills(&owner, a, skills);
+        for source in items(&a["context"]) {
+            // It goes by its name in the assistant's project.
+            let parts = [&a["project"], &source["context_type"], &source["name"]];
+            let source = json!(parts.map(Value::as_str));
+            self.mark(&owner, json!(["source", source]));
+            self.sources.insert(source.to_string());
+        }
+        // With the second one the server looks for tools that fit the message.
+        let is_on = |what: &str| a[what] == json!(true);
+        let on = ["enable_image_generation", "smart_tool_selection_enabled"].map(is_on);
+        self.mark(&owner, json!(["on", on]));
+        self.images |= on[0];
     }
 
     fn mark(&mut self, owner: &str, what: Value) {

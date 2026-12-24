@@ -10,7 +10,7 @@
 //! chat and assistant as they are read just before, never on the plugin's word. The calls that
 //! belong together (reading a policy, sending the message) go to one account: `under` is the
 //! generation they began with, and none of them reaches another one.
-use super::catalog::{line, strictly, Crew, Ground, Policy, Tree, BESIDE};
+use super::catalog::{counted, line, strictly, Crew, Ground, Policy, Tree, BESIDE};
 use super::history::{fit, settle, window, Answer, Chat, Names, State, Turn};
 use super::*;
 use futures_util::future::join_all;
