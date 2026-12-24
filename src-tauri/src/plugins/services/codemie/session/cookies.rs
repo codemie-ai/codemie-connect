@@ -4,17 +4,18 @@
 //! These and `<name>` itself are one family: only together they are the session, and the next one can
 //! be in more of them or in fewer. So an answer that sets any of a family replaces all of it. A
 //! family the account doesn't have is never taken.
-use super::{Secret, HEAD_LIMIT};
+use super::Secret;
 use reqwest::header::{HeaderMap, SET_COOKIE};
 use std::collections::BTreeMap;
 
-/// The most cookies an account has.
+/// The most cookies an account has, and the most bytes in all of them.
 pub(super) const MOST: usize = 64;
+pub(super) const SIZE: usize = 32 * 1024;
 
 /// Whether an account can have these: no more of them, and no longer, than one sign-in brings.
 pub(super) fn fit(cookies: &BTreeMap<String, Secret>) -> bool {
     let long = |(name, value): (&String, &Secret)| name.len() + value.0.len();
-    cookies.len() <= MOST && cookies.iter().map(long).sum::<usize>() <= HEAD_LIMIT
+    cookies.len() <= MOST && cookies.iter().map(long).sum::<usize>() <= SIZE
 }
 
 /// What all cookies of one session are called, without their numbers.

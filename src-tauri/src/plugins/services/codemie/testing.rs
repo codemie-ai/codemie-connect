@@ -380,9 +380,9 @@ pub(crate) fn navigation(port: u16, target: &str, more: &str) -> String {
 
 /// Sends these bytes to a port of this computer and reads the whole answer (empty when the
 /// connection just ends).
-pub(crate) async fn say(port: u16, text: &str) -> String {
+pub(crate) async fn say(port: u16, text: impl AsRef<[u8]>) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let _ = stream.write_all(text.as_bytes()).await;
+    let _ = stream.write_all(text.as_ref()).await;
     let mut out = Vec::new();
     let _ = stream.read_to_end(&mut out).await;
     String::from_utf8_lossy(&out).into_owned()

@@ -12,7 +12,8 @@
 //! open (`HOLD`), and what comes after the sign-in is over is thrown away; only a
 //! browser's own navigation to that address counts, a wrong one leaves the listener waiting, the
 //! server is asked whose session it is, and only the user's yes to that name saves it. The request
-//! line is a credential and is never logged.
+//! line is a credential: it is never logged, and whatever comes of it, the browser is sent on, so
+//! that the session doesn't stay in its address bar.
 use super::analytics::Reports;
 use super::api::{Fail, Sent};
 use super::catalog::{models, Category};
@@ -25,7 +26,7 @@ use crate::plugins::services::cas::sha_hex;
 use crate::plugins::services::lock;
 use crate::plugins::services::settings::write_private;
 use crate::plugins::tree::delete_path;
-use crate::signin_page::{self, Hint, Page, State, UNCHANGED};
+use crate::signin_page::State;
 use base64::Engine;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, COOKIE};
 use reqwest::Client;
@@ -45,6 +46,9 @@ use tokio::time::Instant;
 
 mod cookies;
 mod ended;
+mod page;
+
+use page::{moved, page};
 
 /// How long the listener waits for the browser.
 pub(super) const LIFE: Duration = Duration::from_secs(120);
@@ -52,8 +56,11 @@ pub(super) const LIFE: Duration = Duration::from_secs(120);
 const HOLD: Duration = Duration::from_secs(15 * 60);
 /// Ports that are kept after their sign-in at once.
 const HELD: usize = 4;
-/// A request to the listener: at most this long, and read (or answered) within this time.
-const HEAD_LIMIT: usize = 32 * 1024;
+/// A request to the listener: at most this long, and read (or answered) within this time. The
+/// session is in it, and the cookies any program here has set for `localhost`.
+const HEAD_LIMIT: usize = 256 * 1024;
+/// What is kept of a longer one: enough to tell what it asked for.
+const BEGINNING: usize = 1024;
 const HEAD_TIME: Duration = Duration::from_secs(5);
 /// Requests to the listener at once; more wait for a place.
 const PLACES: usize = 16;
@@ -739,10 +746,10 @@ async fn listen(v4: TcpListener, v6: Option<TcpListener>, door: &Arc<Door>) {
 
 /// One request and its answer.
 async fn talk(mut stream: TcpStream, door: &Door) {
-    let Ok(Some(head)) = tokio::time::timeout(HEAD_TIME, head(&mut stream)).await else {
+    let Ok(Some(head)) = tokio::time::timeout(HEAD_TIME, Head::read(&mut stream)).await else {
         return;
     };
-    let answer = match asked(&head, door.port) {
+    let answer = match head.asks(door.port) {
         // What it brings isn't looked at, and the server never hears of it.
         Asked::SignIn(_) if door.is_over() => moved("/over"),
         Asked::SignIn(query) => {
@@ -750,22 +757,24 @@ async fn talk(mut stream: TcpStream, door: &Door) {
                 Some(login) => door.enter(login).await,
                 None => false,
             };
-            match is_good {
-                true => moved("/done"),
-                false if door.is_over() => moved("/over"),
-                false => page(
-                    "400 Bad Request",
-                    State::Error,
-                    "Sign-in didn't complete",
-                    "Go back to CodeMie Connect and try again.",
-                ),
-            }
+            moved(match is_good {
+                true => "/done",
+                false if door.is_over() => "/over",
+                false => "/failed",
+            })
         }
+        Asked::Astray => moved("/failed"),
         Asked::Done => page(
             "200 OK",
             State::Success,
             "Almost done",
             "Go back to CodeMie Connect and confirm that this is your account. You can close this tab.",
+        ),
+        Asked::Failed => page(
+            "200 OK",
+            State::Error,
+            "Sign-in didn't complete",
+            "Go back to CodeMie Connect and try again.",
         ),
         Asked::Over => page(
             "200 OK",
@@ -787,105 +796,94 @@ async fn talk(mut stream: TcpStream, door: &Door) {
     .await;
 }
 
-/// A request without its body; `None` when it is too long, isn't text or breaks off.
-async fn head(stream: &mut TcpStream) -> Option<String> {
-    let mut head = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        let n = stream.read(&mut chunk).await.ok().filter(|n| *n > 0)?;
-        let from = head.len().saturating_sub(3);
-        head.extend_from_slice(&chunk[..n]);
-        if head.len() > HEAD_LIMIT {
-            return None;
-        }
-        if let Some(end) = head[from..].windows(4).position(|w| w == b"\r\n\r\n") {
-            head.truncate(from + end);
-            return String::from_utf8(head).ok();
-        }
-    }
+/// A request without its body.
+struct Head {
+    text: String,
+    /// It was too long, and only its beginning is here.
+    is_cut: bool,
 }
 
 enum Asked<'a> {
     /// The query, which should hold a session.
     SignIn(&'a str),
+    /// Not as the server sends the browser here, but it may hold a session all the same.
+    Astray,
     Done,
+    Failed,
     Over,
     Nothing,
 }
 
-/// What a request asks for. Only a page the browser itself opens at this very address counts: not
-/// what a script, a picture or a frame of another page sends, nor another name for this computer.
-fn asked(head: &str, port: u16) -> Asked<'_> {
-    let mut lines = head.split("\r\n");
-    let first: Vec<&str> = lines.next().unwrap_or("").split(' ').collect();
-    let ["GET", target, "HTTP/1.1" | "HTTP/1.0"] = first[..] else {
-        return Asked::Nothing;
-    };
-    let mut hosts = 0;
-    for line in lines {
-        let Some((name, value)) = line.split_once(':') else {
-            return Asked::Nothing;
-        };
-        let (name, value) = (name.to_ascii_lowercase(), value.trim().to_ascii_lowercase());
-        let good = match name.as_str() {
-            "host" => {
-                hosts += 1;
-                value == format!("localhost:{port}") || value == format!("127.0.0.1:{port}")
+impl Head {
+    /// `None` when it breaks off.
+    async fn read(stream: &mut TcpStream) -> Option<Head> {
+        let (mut head, mut is_cut) = (Vec::new(), false);
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut chunk).await.ok().filter(|n| *n > 0)?;
+            let from = head.len().saturating_sub(3);
+            head.extend_from_slice(&chunk[..n]);
+            if let Some(end) = head[from..].windows(4).position(|w| w == b"\r\n\r\n") {
+                head.truncate(from + end);
+                // Another program's cookie can hold anything.
+                let text = String::from_utf8_lossy(&head).into_owned();
+                return Some(Head { text, is_cut });
             }
-            "sec-fetch-mode" => value == "navigate",
-            "sec-fetch-dest" => value == "document",
-            _ => true,
-        };
-        if !good {
-            return Asked::Nothing;
+            // Read to its end all the same: a browser that still writes hears no answer.
+            if head.len() > HEAD_LIMIT {
+                is_cut = true;
+                head.drain(BEGINNING..head.len() - 3);
+            }
         }
     }
-    if hosts != 1 {
-        return Asked::Nothing;
+
+    fn asks(&self, port: u16) -> Asked<'_> {
+        let target = self.text.split(' ').nth(1).unwrap_or("");
+        let is_good = !self.is_cut && self.is_navigation(port);
+        match target.split_once('?') {
+            Some(("/auth", query)) if is_good => Asked::SignIn(query),
+            Some(_) => Asked::Astray,
+            None if self.is_cut => Asked::Failed,
+            None if !is_good => Asked::Nothing,
+            None => match target {
+                "/auth" => Asked::SignIn(""),
+                "/done" => Asked::Done,
+                "/failed" => Asked::Failed,
+                "/over" => Asked::Over,
+                _ => Asked::Nothing,
+            },
+        }
     }
-    match target.split_once('?') {
-        Some(("/auth", query)) => Asked::SignIn(query),
-        None if target == "/auth" => Asked::SignIn(""),
-        None if target == "/done" => Asked::Done,
-        None if target == "/over" => Asked::Over,
-        _ => Asked::Nothing,
+
+    /// Whether the browser itself opens a page at this very address: not what a script, a picture or
+    /// a frame of another page sends, nor another name for this computer.
+    fn is_navigation(&self, port: u16) -> bool {
+        let mut lines = self.text.split("\r\n");
+        let first: Vec<&str> = lines.next().unwrap_or("").split(' ').collect();
+        let ["GET", _, "HTTP/1.1" | "HTTP/1.0"] = first[..] else {
+            return false;
+        };
+        let mut hosts = 0;
+        for line in lines {
+            let Some((name, value)) = line.split_once(':') else {
+                return false;
+            };
+            let (name, value) = (name.to_ascii_lowercase(), value.trim().to_ascii_lowercase());
+            let good = match name.as_str() {
+                "host" => {
+                    hosts += 1;
+                    value == format!("localhost:{port}") || value == format!("127.0.0.1:{port}")
+                }
+                "sec-fetch-mode" => value == "navigate",
+                "sec-fetch-dest" => value == "document",
+                _ => true,
+            };
+            if !good {
+                return false;
+            }
+        }
+        hosts == 1
     }
-}
-
-/// Takes the browser off the address that holds the session.
-fn moved(to: &str) -> String {
-    format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-}
-
-/// The user still has to say in Connect that this is their account.
-const ONE_LEFT: Hint = Hint {
-    class: "hint-success",
-    icon: r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>"#,
-    text: "One step left in the app",
-};
-
-/// A static page that loads nothing and has no script. It looks like the one of the Microsoft
-/// sign-in.
-fn page(status: &str, state: State, title: &'static str, message: &'static str) -> String {
-    let hints: &[Hint] = match state {
-        State::Success => &[ONE_LEFT],
-        State::Error => &[UNCHANGED],
-        State::Neutral => &[],
-    };
-    let body = signin_page::html(&Page {
-        state,
-        title,
-        message,
-        hints,
-        // Its second half stays together, so that no single word stands in the last line.
-        footer:
-            "Your sign-in stays on this computer, and\u{a0}plugins\u{a0}never\u{a0}see\u{a0}it.",
-        script: None,
-    });
-    format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
 }
 
 #[cfg(test)]

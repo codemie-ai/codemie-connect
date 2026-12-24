@@ -117,8 +117,10 @@ async fn the_listener_takes_a_good_answer_only() {
     let good = coming_back(port, "mira");
     let path = good.split(' ').nth(1).unwrap().to_string();
     let plain = |lines: &str| format!("GET {path} HTTP/1.1\r\n{lines}\r\n");
+    let whole = format!("http://localhost:{port}{path}");
     let refused = [
         ("a wrong path", good.replace("/auth?", "/login?")),
+        ("a whole address", navigation(port, &whole, "")),
         ("a longer path", good.replace("/auth?", "/auth/x?")),
         (
             "a foreign host",
@@ -141,8 +143,8 @@ async fn the_listener_takes_a_good_answer_only() {
         ("no answer", navigation(port, "/auth", "")),
         ("not base64", navigation(port, "/auth?token=%00", "")),
         (
-            "40 KB of headers",
-            navigation(port, &path, &format!("X-Big: {}\r\n", "a".repeat(40_000))),
+            "300 KB of headers",
+            navigation(port, &path, &format!("X-Big: {}\r\n", "a".repeat(300_000))),
         ),
         ("a session the server refuses", coming_back(port, "nobody")),
         ("not HTTP", "\u{16}\u{3}\u{1}\r\n\r\n".to_string()),
@@ -153,7 +155,12 @@ async fn the_listener_takes_a_good_answer_only() {
         let said = tokio::time::timeout(Duration::from_millis(500), say(port, &text))
             .await
             .unwrap_or_default();
-        assert!(!said.starts_with("HTTP/1.1 302"), "{what}: {said}");
+        // Refused or not, no session stays in the browser's address.
+        match what {
+            "not HTTP" => assert!(said.starts_with("HTTP/1.1 404"), "{what}: {said}"),
+            "cut off" => assert_eq!(said, "", "{what}"),
+            _ => assert_eq!(leads(&said), Some("/failed"), "{what}: {said}"),
+        }
         assert!(!said.contains("mira"), "{what}: {said}");
         assert!(waits(&attempt).await, "{what}");
     }
@@ -163,15 +170,74 @@ async fn the_listener_takes_a_good_answer_only() {
     }
     let said = say(port, &good).await;
     assert!(said.starts_with("HTTP/1.1 302 Found\r\n"), "{said}");
-    assert!(said.contains("\r\nLocation: /done\r\n"), "{said}");
+    assert_eq!(leads(&said), Some("/done"), "{said}");
     let came = attempt.next().await.unwrap();
     assert_eq!(came.user.name.as_deref(), Some("Mira Holt"));
     assert_eq!(came.origin, server.origin);
 
     // Without the Sec-Fetch lines, as an older browser sends it, and over 127.0.0.1.
     let old = plain(&format!("host: 127.0.0.1:{port}\r\n"));
-    assert!(say(port, &old).await.starts_with("HTTP/1.1 302"));
+    assert_eq!(leads(&say(port, &old).await), Some("/done"));
     attempt.next().await.unwrap();
+
+    // With what other programs on this computer have put into the browser for `localhost`.
+    let cookies = b"Cookie: theirs=\xe9".iter().chain(&[b'a'; 100_000]);
+    let mut full: Vec<u8> = good[..good.len() - 2].into();
+    full.extend(cookies.chain(b"\r\n\r\n"));
+    assert_eq!(leads(&say(port, &full).await), Some("/done"));
+    attempt.next().await.unwrap();
+}
+
+/// Where the browser is sent on to.
+fn leads(said: &str) -> Option<&str> {
+    let lines = said.strip_prefix("HTTP/1.1 302 Found\r\n")?;
+    let mut lines = lines.split("\r\n");
+    lines.find_map(|line| line.strip_prefix("Location: "))
+}
+
+/// The session is in the address, so none of them may stay there: the browser would show it and
+/// keep it.
+#[tokio::test]
+async fn a_sign_in_that_fails_leaves_no_session_in_the_address() {
+    // The server has trouble.
+    let server = Server::start(|_| Answer::error(500, "No")).await;
+    let started = attempt(&server).await;
+    let port = started.port();
+    let good = coming_back(port, "mira");
+    assert_eq!(leads(&say(port, &good).await), Some("/failed"));
+    assert_eq!(server.heard("/v1/user"), 1);
+    assert!(waits(&started).await);
+
+    // It never says whose session it is.
+    let server = Server::codemie().await;
+    let _held = server.hold("/v1/user");
+    let started = attempt(&server).await;
+    let port = started.port();
+    let good = coming_back(port, "mira");
+    let (said, ()) = tokio::join!(say(port, &good), async {
+        server.hears("/v1/user", 0).await;
+        // The clock goes on before anybody waits for a socket again.
+        tokio::time::pause();
+        tokio::time::advance(USER_TIME).await;
+        tokio::time::resume();
+    });
+    assert_eq!(leads(&said), Some("/failed"));
+    assert!(waits(&started).await);
+
+    // As many good ones as Connect keeps wait already.
+    let server = Server::codemie().await;
+    let started = attempt(&server).await;
+    let port = started.port();
+    let good = coming_back(port, "mira");
+    for n in 0..=WAITING {
+        let to = if n < WAITING { "/done" } else { "/failed" };
+        assert_eq!(leads(&say(port, &good).await), Some(to), "{n}");
+    }
+
+    // What makes a request too long comes along to the next page too.
+    let more = format!("X-Big: {}\r\n", "a".repeat(300_000));
+    let page = say(port, &navigation(port, "/failed", &more)).await;
+    assert!(page.contains("Sign-in didn&#39;t complete"), "{page}");
 }
 
 /// Every page is static, has no script and loads nothing. None says that the user is signed in:
@@ -182,7 +248,7 @@ async fn the_pages_say_what_to_do_next_and_load_nothing() {
     let attempt = attempt(&server).await;
     let port = attempt.port();
     let mut pages = Vec::new();
-    for target in ["/done", "/auth?token=%00", "/over", "/"] {
+    for target in ["/done", "/failed", "/over", "/"] {
         pages.push(say(port, &navigation(port, target, "")).await);
     }
     let says = [
@@ -194,7 +260,7 @@ async fn the_pages_say_what_to_do_next_and_load_nothing() {
             Some("One step left in the app"),
         ),
         (
-            "400 Bad Request",
+            "200 OK",
             "error",
             "Sign-in didn&#39;t complete",
             "Go back to CodeMie Connect and try again.",
@@ -604,8 +670,8 @@ fn a_session_is_renewed_in_another_number_of_cookies() {
     assert!(after(&one, &parts(cookies::MOST - 1)).is_some());
     assert_eq!(after(&one, &parts(cookies::MOST)), None);
     let long = |n: usize| vec![format!("_oauth2_proxy={}", "c".repeat(n))];
-    assert!(after(&one, &long(HEAD_LIMIT - 100)).is_some());
-    assert_eq!(after(&one, &long(HEAD_LIMIT)), None);
+    assert!(after(&one, &long(cookies::SIZE - 100)).is_some());
+    assert_eq!(after(&one, &long(cookies::SIZE)), None);
     let many: serde_json::Map<_, _> = (0..=cookies::MOST)
         .map(|n| (format!("_oauth2_proxy_{n}"), json!("c")))
         .collect();
