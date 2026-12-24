@@ -123,7 +123,7 @@ test('what_a_yes_to_calls_rests_on_stands_before_them', () => {
   // To let all tools run isn't what is offered first. What that means stands before its box, not after it.
   assert.doesNotMatch(top, /Let all tools run|later messages/);
   const box = above(d.dialog, '[data-whole]');
-  assert.match(box, /Allow call 3\s+The box below is only for this assistant, and only for messages you send with this plugin\. It covers later messages too, whatever the tools are given, until you change it, clear the chat or sign out\. Connect still asks before a script that can use other tools\.\s*$/);
+  assert.match(box, /Allow call 3\s+The box below is only for this assistant, and only for messages you send with this plugin\. It covers later messages too, with all they bring along: skills, data sources, files, web search and code\. It holds, whatever the tools are given, until you change it, clear the chat or sign out\. Connect still asks before a script that can use other tools, but only in this answer\.\s*$/);
   const hint = d.dialog.querySelector(`#${d.box('Let all tools run in this chat').getAttribute('aria-describedby')}`);
   assert.match(hint.textContent, /It covers later messages too/);
   // What a script can do stands before what it was given.
@@ -345,7 +345,8 @@ test('all_tools_of_a_chat_is_off_at_first_needs_every_call_and_says_it_covers_la
   assert.deepEqual([whole.checked, whole.disabled], [false, true]);
   assert.match(d.text(), /only for this assistant, and only for messages you send with this plugin/);
   assert.match(d.text(), /later messages too/);
-  assert.match(d.text(), /Connect still asks before a script that can use other tools/);
+  // Later messages go without any question, so none is promised for them.
+  assert.match(d.text(), /Connect still asks before a script that can use other tools, but only in this answer\./);
   assert.match(d.text(), /Tick every call first/);
   for (const n of [1, 2, 3]) await d.tick(`Allow call ${n}`);
   assert.equal(whole.disabled, false);
@@ -480,6 +481,8 @@ test('fewer_questions_says_for_whom_where_and_how_long', async () => {
   assert.match(text, /Harbor guide/);
   assert.match(text, /Release notes/);
   assert.match(text, /Every tool of this assistant then runs in this chat without asking you/);
+  // Nothing asks about these when a message is sent.
+  assert.match(text, /The same goes for what later messages bring along: skills, data sources, files, web search and code\./);
   assert.match(text, /later messages/);
   // Some can't: no other dialog says so any more.
   assert.match(text, /Now every tool waits for your yes, as far as CodeMie can make it wait\./);
@@ -488,8 +491,8 @@ test('fewer_questions_says_for_whom_where_and_how_long', async () => {
   await all.submit();
   assert.equal(await all.choice, true);
   const some = show('policy', facts('policy', { policy: 'smart', now: 'ask', chat: null }));
-  assert.match(some.text(), /Tools that CodeMie takes for safe then run without asking you\. The others still wait for your yes/);
-  assert.doesNotMatch(some.text(), /null|Every tool of/);
+  assert.match(some.text(), /Tools that CodeMie takes for safe then run without asking you\. The others still wait for your yes, as far as CodeMie can make them wait\./);
+  assert.doesNotMatch(some.text(), /null|Every tool of|bring along/);
   some.close();
   const from = show('policy', facts('policy', { policy: 'auto', now: 'smart' }));
   assert.match(from.text(), /Now tools that CodeMie doesn’t take for safe wait for your yes, as far as CodeMie can make them wait\./);

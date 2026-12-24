@@ -8,6 +8,10 @@ import { isWhole } from './codemie-facts.js';
 import { SKILL_DIALOGS } from './codemie-skill-dialogs.js';
 import { shown, named, brief, count, showText, placeOf, written, line, warning, unreadable, failure, stir, back } from './codemie-text.js';
 
+/** What a yes to all tools covers beside the assistant's own: nothing asks about these when a message
+ *  is sent. */
+const BROUGHT = 'skills, data sources, files, web search and code';
+
 const theChat = name => (name === null ? 'a chat without a name' : `the chat ${brief(name)}`);
 
 /** The calls that wait for a yes. No box is ticked at first: a yes to a call takes a hand on that
@@ -39,7 +43,7 @@ function tools({ plugin, chat, assistant, calls, whole }, peek) {
       ${line(`${brief(assistant)} wants to use ${one ? 'a tool' : count(calls.length, 'tool')} in ${theChat(chat)}. ${brief(plugin)} asks for your answer.`)}
       ${line(`CodeMie doesn’t say where ${one ? 'this tool comes' : 'these tools come'} from.${one ? '' : ' Calls without a tick are refused when you allow others, and the assistant goes on without them.'}`)}
       <ol class="ws-cm-calls">${calls.map(call).join('')}</ol>
-      ${whole ? `<div class="ws-cm-all"><p class="ws-cm-small" id="ws-cm-whole-hint">The box below is only for this assistant, and only for messages you send with this plugin. It covers later messages too, whatever the tools are given, until you change it, clear the chat or sign out. Connect still asks before a script that can use other tools.</p>
+      ${whole ? `<div class="ws-cm-all"><p class="ws-cm-small" id="ws-cm-whole-hint">The box below is only for this assistant, and only for messages you send with this plugin. It covers later messages too, with all they bring along: ${BROUGHT}. It holds, whatever the tools are given, until you change it, clear the chat or sign out. Connect still asks before a script that can use other tools, but only in this answer.</p>
         ${checkbox({ label: 'Let all tools run in this chat', attrs: { 'data-whole': true, 'aria-describedby': 'ws-cm-whole-hint', disabled: true } })}
         <p class="ws-cm-small" data-part="whole-why">${calls.some(never) ? 'Not possible here: one of the calls can’t be allowed.' : 'Tick every call first.'}</p></div>` : ''}
       <ul class="ws-cm-notes"><li>CodeMie runs calls it takes for safe in any case, also after a no.</li>
@@ -158,8 +162,9 @@ const DIALOGS = {
     size: 'md',
     submit: policy === 'auto' ? 'Let all tools run' : 'Ask about fewer',
     body: `${line(`${brief(plugin)} asks for this in ${theChat(chat)}, for the assistant ${brief(assistant)}.`)}
-      ${policy === 'auto' ? warning('Every tool of this assistant then runs in this chat without asking you, also one that changes, sends or deletes something.')
-    : line('Tools that CodeMie takes for safe then run without asking you. The others still wait for your yes.')}
+      ${policy === 'auto' ? `${warning('Every tool of this assistant then runs in this chat without asking you, also one that changes, sends or deletes something.')}
+      ${line(`The same goes for what later messages bring along: ${BROUGHT}.`)}`
+    : line('Tools that CodeMie takes for safe then run without asking you. The others still wait for your yes, as far as CodeMie can make them wait.')}
       ${line(now === 'ask' ? 'Now every tool waits for your yes, as far as CodeMie can make it wait.' : 'Now tools that CodeMie doesn’t take for safe wait for your yes, as far as CodeMie can make them wait.')}
       ${line(`It holds for later messages too, but only for messages you send with ${brief(plugin)}, until you change it, clear the chat or sign out.`)}`,
   }),

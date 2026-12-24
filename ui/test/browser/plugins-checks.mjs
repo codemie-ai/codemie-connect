@@ -950,7 +950,7 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
       const call = { call: 0, tool: 'send_mail', label: false, helper: NAME, input: 'word '.repeat(2000), cut: false, tooLong: false, missing: false, script: false };
       return [
         ['tools', 'tools', { assistant: NAME, chat: NAME, whole: true, calls: [call, { ...call, call: 1 }] }, ['asks for your answer.', 'Calls without a tick are refused']],
-        ['policy', 'policy', { ...FACTS.policy, assistant: NAME, chat: NAME }, ['also one that changes, sends or deletes something.', 'It holds for later messages too', 'until you change it, clear the chat or sign out.']],
+        ['policy', 'policy', { ...FACTS.policy, assistant: NAME, chat: NAME }, ['also one that changes, sends or deletes something.', 'The same goes for what later messages bring along: skills, data sources, files, web search and code.', 'It holds for later messages too', 'until you change it, clear the chat or sign out.']],
         ['clear', 'chat_clear', { ...FACTS.chat_clear, name: NAME }, ['in CodeMie too.', 'Newer ones go too.', 'Clearing also takes back each yes', 'You can’t undo this.']],
         ['delete', 'chat_delete', { ...FACTS.chat_delete, name: NAME }, ['and the chat itself', 'You can’t undo this.']],
         ['share', 'chat_share', { ...FACTS.chat_share, name: NAME }, ['Whoever has the link', 'with every message that is added later.', 'Connect can’t take the link back.']],
