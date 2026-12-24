@@ -11,7 +11,8 @@ const list = is => v => Array.isArray(v) && v.every(is);
 const some = is => v => list(is)(v) && v.length > 0;
 const all = shape => v => !!v && typeof v === 'object' && Object.entries(shape).every(([key, is]) => is(v[key]));
 
-const CALL = { call: many, tool: text, label: flag, assistant: text, input: text, cut: flag, tooLong: flag, missing: flag, script: flag };
+/** `helper`: the name of the one that calls, `null` when it is the assistant itself. */
+const CALL = { call: many, tool: text, label: flag, helper: maybe(text), input: text, cut: flag, tooLong: flag, missing: flag, script: flag };
 /** A list that has something, and nothing twice: a yes, or a file to open, goes by its `key`. */
 const each = (key, shape) => v => some(all(shape))(v) && new Set(v.map(one => one[key])).size === v.length;
 /** A line of a list of tools: one that can't be read is said in the list itself. */

@@ -66,7 +66,7 @@ function tools({ plugin, chat, assistant, calls, whole, unasked }, peek) {
   const given = i => `what ${one ? 'this call' : `call ${i + 1}`} was given`;
   const call = (c, i) => `<li class="ws-cm-call">
     <h3>${one ? '' : `Call ${i + 1}: `}${named(c.tool)}</h3>
-    ${c.assistant === assistant ? '' : `<p class="ws-cm-small">asked for by the helper ${named(c.assistant)}</p>`}
+    ${c.helper === null ? '' : `<p class="ws-cm-small">asked for by the helper ${brief(c.helper)}</p>`}
     ${c.label ? '<p class="ws-cm-small">CodeMie doesn’t say the tool’s exact name. Another tool may be shown with the same one.</p>' : ''}
     ${c.script ? warning('This script can use the assistant’s other tools without asking you.') : ''}
     <div class="ws-cm-given" data-part="given-${i}">${c.missing ? '' : `<div class="ws-cm-text ws-cm-whole">${written(c.input)}</div>`}

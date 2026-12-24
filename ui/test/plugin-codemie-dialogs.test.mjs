@@ -85,7 +85,7 @@ test('a_fact_of_another_type_is_no_dialog_with_a_hole_in_it', async () => {
       }
     }
   }
-  for (const wrong of [{ call: '1' }, { tool: null }, { input: 5 }, { cut: 'no' }, { missing: undefined }, { script: 1 }]) {
+  for (const wrong of [{ call: '1' }, { tool: null }, { input: 5 }, { cut: 'no' }, { helper: undefined }, { helper: 1 }, { missing: undefined }, { script: 1 }]) {
     await assert.rejects(show('tools', facts('tools', { calls: calls({}, wrong) })).choice, /can’t show/, JSON.stringify(wrong));
   }
   // Two calls with one number: a yes to one would be a yes to the other.
@@ -167,6 +167,7 @@ test('a_call_is_shown_with_its_real_name_its_arguments_and_who_calls_it', () => 
   // A helper is another assistant than the one of the chat.
   assert.match(issue, /Create Issue/);
   assert.match(issue, /asked for by the helper Courier/);
+  assert.doesNotMatch(mail + search, /helper/);
   assert.match(issue, /CodeMie doesn’t say the tool’s exact name/);
   assert.doesNotMatch(mail, /exact name/);
   assert.match(search, /run_script/);
@@ -184,6 +185,14 @@ test('a_call_is_shown_with_its_real_name_its_arguments_and_who_calls_it', () => 
   assert.match(one.text(), /CodeMie doesn’t say where this tool comes from/);
   assert.match(one.main.textContent, /Allow 0 of 1/);
   one.close();
+});
+
+test('a_helper_with_the_name_of_the_assistant_is_named_as_a_helper', () => {
+  for (const [helper, says] of [['Harbor guide', /asked for by the helper Harbor guide/], ['', /asked for by the helper no name/]]) {
+    const d = show('tools', facts('tools', { calls: calls({ helper }) }));
+    assert.match(d.all('.ws-cm-call')[0].textContent, says);
+    d.close();
+  }
 });
 
 test('no_call_is_ticked_at_first_and_only_ticked_ones_go_back', async () => {

@@ -21,9 +21,9 @@ export const FACTS = {
   tools: {
     plugin: 'Harbor plugin', chat: 'Release notes', assistant: 'Harbor guide',
     calls: [
-      { call: 0, tool: 'send_mail', label: false, assistant: 'Harbor guide', input: '{\n  "to": "mira@example.com",\n  "text": "The release is out."\n}', cut: false, tooLong: false, missing: false, script: false },
-      { call: 1, tool: 'Create Issue', label: true, assistant: 'Courier', input: '{\n  "project": "harbor"\n}', cut: false, tooLong: false, missing: false, script: false },
-      { call: 2, tool: 'run_script', label: false, assistant: 'Harbor guide', input: '{}', cut: false, tooLong: false, missing: false, script: true },
+      { call: 0, tool: 'send_mail', label: false, helper: null, input: '{\n  "to": "mira@example.com",\n  "text": "The release is out."\n}', cut: false, tooLong: false, missing: false, script: false },
+      { call: 1, tool: 'Create Issue', label: true, helper: 'Courier', input: '{\n  "project": "harbor"\n}', cut: false, tooLong: false, missing: false, script: false },
+      { call: 2, tool: 'run_script', label: false, helper: null, input: '{}', cut: false, tooLong: false, missing: false, script: true },
     ],
     whole: true, unasked: null,
   },

@@ -732,7 +732,7 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
   /** A question about a mail that is cut short, and `more` other calls. */
   const askTools = (whole, cut, more) => ask('tools', {
     ...FACTS.tools,
-    calls: [['send_mail', cut], ...Array.from({ length: more }, () => DELETE)].map(([tool, input], call) => ({ call, tool, label: false, assistant: 'Harbor guide', input, cut: call === 0, tooLong: false, missing: false, script: false })),
+    calls: [['send_mail', cut], ...Array.from({ length: more }, () => DELETE)].map(([tool, input], call) => ({ call, tool, label: false, helper: null, input, cut: call === 0, tooLong: false, missing: false, script: false })),
   }, { input: whole });
   const refuse = async () => {
     await page.click(`${dialog} [data-refuse]`);
@@ -853,7 +853,7 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
       ...FACTS.skill_update, ...names, reads: paths(20, '~'), readsMore: 30, runs: Array.from({ length: 20 }, () => ({ start: 'x'.repeat(200), left: 900, end: 'y'.repeat(200) })), runsMore: 5,
       edited: paths(40, 'docs'), aside: paths(40, 'notes'), folders: paths(2, '~/.claude/skills'),
     };
-    const call = { call: 0, tool: 'send_mail', label: false, assistant: ENDLESS, input: 'word '.repeat(2000), cut: false, tooLong: false, missing: false, script: false };
+    const call = { call: 0, tool: 'send_mail', label: false, helper: ENDLESS, input: 'word '.repeat(2000), cut: false, tooLong: false, missing: false, script: false };
     const until = 'until this list changes, you sign out or close Connect.';
     for (const [name, kind, facts, words] of [
       ['tools', 'tools', { assistant: ENDLESS, chat: ENDLESS, whole: true, unasked: sixty, calls: [call, { ...call, call: 1 }] },

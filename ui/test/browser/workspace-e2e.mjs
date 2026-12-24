@@ -1654,7 +1654,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     frame_codemie: () => ({ confirm: window.__codemieAsk ? { token: 't-1', ...window.__codemieAsk } : { token: 't-1', kind: 'tools', facts: {
       plugin: 'Hello', chat: 'Release notes', assistant: 'Harbor guide', whole: true, unasked: null,
       calls: [['delete_branch', '{\n  "name": "harbor <b>old</b>"\n}', false], ['send_mail', codemieMail.slice(0, 2000), true]]
-        .map(([tool, input, cut], call) => ({ call, tool, label: false, assistant: 'Harbor guide', input, cut, tooLong: false, missing: false, script: false })),
+        .map(([tool, input, cut], call) => ({ call, tool, label: false, helper: null, input, cut, tooLong: false, missing: false, script: false })),
     } } }),
     frame_codemie_peek: async d => { window.__codemieSent.push(['peek', clone(d)]); await sleep(window.__codemieWait || 0); return { value: window.__codemieLook || { input: codemieMail } }; },
     frame_codemie_answer: d => {
