@@ -1,0 +1,95 @@
+name: Plugin frames (Windows)
+
+# Plugin pages don't open on Windows yet. This job gathers what WebView2 does with a plugin's frame,
+# from the real app on a runner (scripts/plugin-frames-windows.ps1), and keeps it as an artifact. It
+# is red only when there is nothing to report. It runs when the files behind plugin frames change,
+# or by hand.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/plugin-frames-windows.yml
+      - scripts/plugin-frames-windows.ps1
+      - src-tauri/src/commands/smoke*.rs
+      - src-tauri/src/frame_network.*
+      - src-tauri/src/navigation.rs
+      - src-tauri/src/plugins/caller.rs
+      - src-tauri/src/plugins/protocol.rs
+      - src-tauri/tauri*.conf.json
+      - ui/plugins/frame/probe*.js
+      - ui/plugins/frame/frame.html
+      - ui/plugins/isolation-smoke.js
+      - ui/plugins/webview2-facts.js
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  facts:
+    name: What WebView2 does with a plugin's frame
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Where Microsoft says to look, and its small installer when there is none:
+      # https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution
+      - name: Make sure WebView2 is there
+        shell: pwsh
+        run: |
+          function Get-WebView2Version {
+            foreach ($Root in 'HKLM:\SOFTWARE\WOW6432Node\Microsoft', 'HKCU:\Software\Microsoft') {
+              $Client = Get-ItemProperty "$Root\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" -ErrorAction SilentlyContinue
+              if ($Client.pv -and $Client.pv -ne '0.0.0.0') { return $Client.pv }
+            }
+          }
+          $Version = Get-WebView2Version
+          if (-not $Version) {
+            $Setup = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $Setup -MaximumRetryCount 3
+            $Signature = Get-AuthenticodeSignature $Setup
+            if ($Signature.Status -ne 'Valid' -or $Signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
+              throw "The WebView2 installer isn't signed by Microsoft: $($Signature.Status), $($Signature.SignerCertificate.Subject)"
+            }
+            Write-Host "Installing WebView2, signed by $($Signature.SignerCertificate.Subject)"
+            Start-Process $Setup '/silent', '/install' -Wait
+            $Version = Get-WebView2Version
+            if (-not $Version) { throw 'WebView2 is still missing after its installer ran.' }
+          }
+          Write-Host "WebView2 $Version"
+
+      # bundle.resources lists bin/runtime-key; cargo can't build without it (ci.yaml).
+      - name: Write runtime key
+        shell: pwsh
+        run: |
+          $Cfg = Get-Content runtime.json -Raw | ConvertFrom-Json
+          $Key = "$($Cfg.cliVersion)-node$($Cfg.nodeVersion)"
+          [System.IO.File]::WriteAllText("$PWD\assets\windows\bin\runtime-key", $Key, (New-Object System.Text.UTF8Encoding($false)))
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Run the isolation smoke and gather the facts
+        shell: pwsh
+        run: .\scripts\plugin-frames-windows.ps1 -Out (Join-Path $env:RUNNER_TEMP 'plugin-frames')
+
+      - name: Keep the facts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin-frames-windows
+          path: |
+            ${{ runner.temp }}/plugin-frames/facts.json
+            ${{ runner.temp }}/plugin-frames/*/report.json
+            ${{ runner.temp }}/plugin-frames/*/std*.txt
+          if-no-files-found: warn
+          retention-days: 14
