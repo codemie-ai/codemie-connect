@@ -245,12 +245,14 @@ Where it goes:
 
 - A replaced plugin with these grants can read what the account can read in CodeMie and send messages as the user. It has no network of its own, but a message can carry what it knows (a meeting's notes too) to an assistant somebody else made, and an assistant's read-only tools run without asking. The permission sheet says so.
 - Which tools count as read-only is the server's judgement.
+- When an author keeps an integration and changes what is inside it (its address, its rights), Connect can't see that and doesn't ask again.
 - Two things only CodeMie can close: a session in a localhost address without a one-time code (“Release condition” under Sign-in), and diagrams drawn by a server that can reach the internet (`files.diagram`, and the closed Mermaid block under The plugin).
 - The browser may keep the address of a finished sign-in in its history, with the session in it, although the address bar has moved on.
 - Signing out is local: Connect forgets the session, and the server lets it live until it ends by itself.
 - After the plugin is removed these stay: the skills it installed, `<private>/codemie/installed.json` that lists them, and `last.json` with the address of the server and a hash of the account.
 - When another plugin with this grant changes the account while the CodeMie plugin's page is closed, Today can show the former account's chats and budget until the plugin reads them the next time.
 - The author of an assistant whose icon lies on a server of theirs learns that somebody at this network address looked at it, and when. The permission sheet says that such addresses are loaded.
+- How many frames a moving icon or picture has is not limited, so one made for it can keep a processor core busy while it is on the screen.
 - With a proxy of the system it is the proxy that looks up the name of such a site. A public name that leads into the user's own network can't be told there; IP addresses and names that only a local network has are still refused.
 - A plugin with the part `chat` can send something out through the icons it asks for, without a dialog, when it has an accomplice who publishes assistants with addresses of their own: which of them are asked, and in which order, is the message. One round of that is about 27 bytes for 50 such assistants, 470 for 500 and 2.4 KB for 2,000. It works only while the plugin's page is on screen. An address that fails is asked twice until the sign-out, so there are two rounds, and one that gives a picture once; both begin anew when Connect starts again, when more than 2,000 other places were asked since, and, for a picture, when 32 MB of others pushed it out. New addresses can be asked as before, so an accomplice who keeps changing them can go on. With more than 32 MB of pictures the rounds don't end either: that is about a byte for each MB loaded.
 - A program already running as the user can read the account file, as with other command-line tools.
