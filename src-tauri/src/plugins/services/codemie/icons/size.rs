@@ -4,7 +4,7 @@
 //! This has to understand a head as browsers do. Where it can't be sure of that, the picture has no
 //! size, and is none.
 
-/// The most on a side.
+/// The most an icon has on a side.
 const MOST: u32 = 4096;
 
 /// The most passes a JPEG is drawn in; programs make about ten. Each goes over the whole picture, also
@@ -13,6 +13,11 @@ const PASSES: usize = 32;
 
 /// Whether a picture of this type (`files::drawn`) is no larger than an icon may be.
 pub(super) fn is_fair(kind: &str, bytes: &[u8]) -> bool {
+    of(kind, bytes).is_some_and(|(wide, high)| wide <= MOST && high <= MOST)
+}
+
+/// How wide and high a picture of this type is, in points.
+pub(in super::super) fn of(kind: &str, bytes: &[u8]) -> Option<(u32, u32)> {
     let size = match kind {
         "image/png" => png(bytes),
         "image/jpeg" => jpeg(bytes),
@@ -20,7 +25,7 @@ pub(super) fn is_fair(kind: &str, bytes: &[u8]) -> bool {
         "image/webp" => webp(bytes),
         _ => None,
     };
-    size.is_some_and(|(wide, high)| (1..=MOST).contains(&wide) && (1..=MOST).contains(&high))
+    size.filter(|(wide, high)| *wide > 0 && *high > 0)
 }
 
 /// The number in these bytes, the highest of them first.

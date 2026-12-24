@@ -6,10 +6,15 @@ async fn having(answer: Answer) -> Server {
     Server::codemie_with(move |_| answer.clone()).await
 }
 
+/// The beginning of a picture of this size.
+fn png(wide: u32, high: u32) -> Vec<u8> {
+    let head = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    [&head[..], &wide.to_be_bytes(), &high.to_be_bytes(), b"rest"].concat()
+}
+
 #[tokio::test]
 async fn a_token_stays_one_part_of_the_address() {
-    let png = b"\x89PNG\r\n\x1a\n rest".to_vec();
-    let server = having(Answer::raw(200, png)).await;
+    let server = having(Answer::raw(200, png(9, 7))).await;
     let env = signed_in(&server, "mira");
     let folder = env.dir.path().join("saved");
     std::fs::create_dir_all(&folder).unwrap();
@@ -57,12 +62,22 @@ async fn a_picture_is_known_by_its_bytes() {
             call(&env, "files.picture", json!({"file": file})).await
         }
     };
+    let png = png(9, 7);
     let good: [(&[u8], &str); 5] = [
-        (b"\x89PNG\r\n\x1a\nrest", "image/png"),
-        (b"\xff\xd8\xff\xe0rest", "image/jpeg"),
-        (b"GIF87arest", "image/gif"),
-        (b"GIF89arest", "image/gif"),
-        (b"RIFF\x04\0\0\0WEBPrest", "image/webp"),
+        (&png, "image/png"),
+        (b"\xff\xd8\xff\xc0\0\x0b\x08\0\x07\0\x09rest", "image/jpeg"),
+        (
+            b"GIF87a\x09\0\x07\0\0\0\0,\0\0\0\0\x09\0\x07\0rest",
+            "image/gif",
+        ),
+        (
+            b"GIF89a\x09\0\x07\0\0\0\0,\0\0\0\0\x09\0\x07\0rest",
+            "image/gif",
+        ),
+        (
+            b"RIFF\x04\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\x08\0\0\x06\0\0",
+            "image/webp",
+        ),
     ];
     for (bytes, kind) in good {
         // What the server says of its type counts for nothing.
@@ -73,11 +88,13 @@ async fn a_picture_is_known_by_its_bytes() {
             json!({ "data": format!("data:{kind};base64,{data}") })
         );
     }
-    let bad: [&[u8]; 6] = [
+    let bad: [&[u8]; 7] = [
         b"<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>",
         b"<!DOCTYPE html><script>alert(1)</script>",
         b"RIFF\x04\0\0\0WAVErest",
         b"\x89PNG",
+        // It doesn't say how large it is.
+        b"\x89PNG\r\n\x1a\nrest",
         b"GIF88a",
         b"",
     ];
@@ -88,18 +105,58 @@ async fn a_picture_is_known_by_its_bytes() {
             "{bytes:?}"
         );
     }
-    let mut long = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut long = png.clone();
     long.resize(8 * 1024 * 1024 + 1, 0);
     assert_eq!(picture(&long, "image/png").await.unwrap_err().code, "limit");
     long.pop();
     assert!(picture(&long, "image/png").await.is_ok());
 }
 
+/// A small file can hold more points than a window can draw.
+#[tokio::test]
+async fn a_picture_with_too_many_points_is_not_shown() {
+    let jpeg = |passes| {
+        let begins = b"\xff\xd8\xff\xc2\0\x0b\x08\0\x07\0\x09";
+        [&begins[..], &b"\xff\xda".repeat(passes)].concat()
+    };
+    for (picture, code) in [
+        (png(8192, 8192), None),
+        (png(16_384, 4096), None),
+        (png(4096, 16_384), None),
+        (png(16_384, 4097), Some("limit")),
+        (png(16_385, 1), Some("limit")),
+        (png(1, 16_385), Some("limit")),
+        (png(u32::MAX, u32::MAX), Some("limit")),
+        (png(0, 9), Some("bad")),
+        (jpeg(32), None),
+        // It is drawn again and again.
+        (jpeg(33), Some("bad")),
+    ] {
+        let is_png = picture[0] == 0x89;
+        let head = picture[..24.min(picture.len())].to_vec();
+        let server = having(Answer::raw(200, picture)).await;
+        let env = signed_in(&server, "mira");
+        let file = json!({"file": token("image/png", "tides.png")});
+        let shown = call(&env, "files.picture", file).await;
+        let failed = shown.as_ref().err();
+        assert_eq!(failed.map(|f| f.code), code, "{head:x?}");
+        if code == Some("limit") {
+            let why = &failed.unwrap().message;
+            assert!(why.contains("Save it instead"), "{why}");
+        }
+        if is_png {
+            let drawn = call(&env, "files.diagram", json!({"code": "graph TD; A-->B"})).await;
+            let want = code.map(|code| if code == "bad" { "server" } else { code });
+            assert_eq!(drawn.err().map(|f| f.code), want, "{head:x?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_diagram_is_drawn_by_the_server() {
-    let png = b"\x89PNG\r\n\x1a\n rest";
+    let png = png(9, 7);
     let code = "graph TD\n  A[\"Звіт\"]-->B";
-    let server = having(Answer::raw(200, png)).await;
+    let server = having(Answer::raw(200, png.clone())).await;
     let env = signed_in(&server, "mira");
     let got = call(&env, "files.diagram", json!({ "code": code })).await;
     let data = base64::engine::general_purpose::STANDARD.encode(png);
@@ -168,7 +225,7 @@ async fn a_diagram_that_is_none_is_not_shown() {
 /// One that waits for its turn isn't sent to the server of whoever signs in meanwhile.
 #[tokio::test]
 async fn a_diagram_goes_to_no_other_account() {
-    let server = having(Answer::raw(200, b"\x89PNG\r\n\x1a\n rest")).await;
+    let server = having(Answer::raw(200, png(9, 7))).await;
     let env = signed_in(&server, "mira");
     let c = &env.services.codemie;
     let all = c

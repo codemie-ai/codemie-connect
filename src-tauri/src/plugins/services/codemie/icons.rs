@@ -23,7 +23,7 @@ use tokio::time::Instant;
 use url::Url;
 
 pub mod outside;
-mod size;
+pub(super) mod size;
 
 /// Stands in front of a file's token in the server's addresses.
 const MARKER: &str = "/v1/files/";

@@ -6,6 +6,7 @@
 //! as downloaded. The name a file is offered with is somebody else's (`disk::clean_name`), and so is
 //! what the server says a picture is: its first bytes decide.
 use super::disk::{self, clean_name};
+use super::icons::size;
 use super::*;
 use crate::storage::flush_file;
 use base64::engine::general_purpose::STANDARD;
@@ -22,6 +23,10 @@ const MOST_FILES: usize = 20;
 const MOST_BYTES: u64 = 100 * 1024 * 1024;
 /// The longest pasted file, and the longest picture that is shown.
 const MOST_SHOWN: usize = 8 * 1024 * 1024;
+/// The most points on a side of a picture that is shown, and in all of it: the window holds and
+/// draws each of them, however small the file is.
+const MOST_SIDE: u32 = 16 * 1024;
+const MOST_POINTS: u64 = 64 * 1024 * 1024;
 /// The longest text of a diagram, as a page counts it.
 const LONGEST_CODE: usize = 20_000;
 /// The longest file that is saved: CodeMie may take more than Connect sends.
@@ -515,9 +520,22 @@ fn taken(parts: &[Part], v: &Value) -> Option<Value> {
 async fn picture(c: &Codemie, file: &str) -> Result<Value, Fail> {
     let token = api::file_token(file)?;
     let bytes = whole(c, Call::new(Method::GET, &["v1", FILES, token])).await?;
-    let kind = drawn(&bytes)
-        .ok_or_else(|| Fail::new("bad", "This isn't a picture that Connect can show"))?;
-    shown(kind, bytes).await
+    let none = || Fail::new("bad", "This isn't a picture that Connect can show");
+    let kind = drawn(&bytes).ok_or_else(none)?;
+    match is_fair(kind, &bytes).ok_or_else(none)? {
+        true => shown(kind, bytes).await,
+        false => Err(Fail::new(
+            "limit",
+            "This picture is too large to show here. Save it instead",
+        )),
+    }
+}
+
+/// Whether a picture of this type has no more points than Connect shows; `None`: it doesn't say.
+fn is_fair(kind: &str, bytes: &[u8]) -> Option<bool> {
+    let (wide, high) = size::of(kind, bytes)?;
+    let all = u64::from(wide) * u64::from(high);
+    Some(wide.max(high) <= MOST_SIDE && all <= MOST_POINTS)
 }
 
 /// `files.diagram`: the server draws it. The code goes nowhere else, and to no other account.
@@ -541,9 +559,11 @@ async fn diagram(c: &Codemie, code: &str) -> Result<Value, Fail> {
         "not_found" | "server" => no_diagram(),
         _ => f,
     })?;
-    match drawn(&bytes) {
-        Some(kind @ "image/png") => shown(kind, bytes).await,
-        _ => Err(no_diagram()),
+    let kind = drawn(&bytes).filter(|kind| *kind == "image/png");
+    let kind = kind.ok_or_else(no_diagram)?;
+    match is_fair(kind, &bytes).ok_or_else(no_diagram)? {
+        true => shown(kind, bytes).await,
+        false => Err(Fail::new("limit", "This diagram is too large to show")),
     }
 }
 
