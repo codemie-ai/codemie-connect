@@ -74,7 +74,8 @@ test('an_assistant_says_that_its_author_can_change_it_and_what_its_tools_do', ()
     assert.match(text, /Its author can change the assistant later/);
     assert.match(text, /coding agent will send it messages/);
     assert.match(text, /CodeMie CLI 0\.15\.6 or later/);
-    assert.match(text, /codemie setup/);
+    // The CLI has a sign-in of its own, which can be to another server.
+    assert.match(text, /signed in with codemie setup to the same server as here: https:\/\/codemie\.example\.com\./);
     assert.equal(Object.values(says).filter(w => w.test(text)).length, 1);
     d.close();
   }

@@ -20,7 +20,7 @@ const about = f => `<dl class="ws-cm-facts">${fact(f.kind === 'skill' ? 'Skill' 
   ${f.about ? `<div>${head('How its author describes it')}<div data-part="about"></div></div>` : ''}
   ${f.kind === 'skill' ? '' : `${warning('Its author can change the assistant later, and nobody asks you then. A coding agent will send it messages, with whatever the agent finds fit to send.')}
     ${(f.asks ? line : warning)(ASKS[f.asks])}
-    ${line('Connect writes one file, which tells the agent how to ask the assistant. That needs the CodeMie CLI 0.15.6 or later, signed in with <code>codemie setup</code>.')}`}`;
+    ${line(`Connect writes one file, which tells the agent how to ask the assistant. That needs the CodeMie CLI 0.15.6 or later, signed in with <code>codemie setup</code> to the same server as here: ${named(f.server)}.`)}`}`;
 const ASKS = {
   false: 'Asked this way, its tools run without asking you.',
   true: 'Asked this way, tools that need your yes aren’t available; the others run without asking you.',
