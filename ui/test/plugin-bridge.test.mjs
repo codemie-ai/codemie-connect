@@ -1424,6 +1424,8 @@ test('a_codemie_dialog_and_its_token_never_reach_the_frame', async () => {
     },
     codemieDialogs: { open: async (kind, facts) => { opened.push([kind, facts]); return choice; } },
   });
+  w.host.show({ id: 'hello', view: 'activity', activity: 'hello' });
+  await settle(20);
   // Everything the window posts to this frame from now on.
   const heard = [];
   const port = w.shim.state.port;
@@ -1436,6 +1438,68 @@ test('a_codemie_dialog_and_its_token_never_reach_the_frame', async () => {
   assert.deepEqual(opened, [['sign_out', { name: 'Mira Holt' }], ['sign_out', { name: 'Mira Holt' }]]);
   assert.equal(heard.length, 2);
   assert.ok(!heard.some(m => m.includes('the-token') || m.includes('Mira Holt')));
+});
+
+/** `codemieLoaded` with the page of `hello` on screen, and a Rust whose answer to each call comes only
+ *  when `ask()`'s `answer()` is run, with the question `kind`; a no ends it. */
+async function codemieAsking() {
+  const late = [];
+  const opened = [];
+  const w = await codemieLoaded({
+    codemie: async (op, data) => {
+      if (op === 'frame_codemie') return new Promise(resolve => late.push(resolve));
+      if (data.choice === null) throw { code: 'cancelled', message: 'Cancelled' };
+      return { value: 'done' };
+    },
+    codemieDialogs: { open: async kind => { opened.push(kind); return true; } },
+  });
+  const page = () => w.host.show({ id: 'hello', view: 'activity', activity: 'hello' });
+  /** Runs `meanwhile` between the call and Rust's question, and gives what the frame heard. */
+  const ask = async (kind, meanwhile = () => {}) => {
+    const heard = w.shim.ctx.codemie.call('account.signOut').then(value => ({ value }), e => ({ code: e.code }));
+    await settle(20);
+    await meanwhile();
+    late.shift()({ confirm: { token: `t-${kind}`, kind, facts: {} } });
+    return heard;
+  };
+  page();
+  return Object.assign(w, { opened, page, ask, answers: () => w.asked.filter(([op]) => op === 'frame_codemie_answer').map(([, d]) => [d.token, d.choice]) });
+}
+
+test('a_codemie_question_that_comes_after_its_page_was_left_is_a_no', async () => {
+  const w = await codemieAsking();
+  assert.deepEqual(await w.ask('stayed'), { value: 'done' });
+  // To a page of Connect's, and to another plugin's.
+  assert.deepEqual(await w.ask('left', () => w.host.show(null)), { code: 'cancelled' });
+  w.host.sync([HELLO_INSTALLED, { ...HELLO_INSTALLED, id: 'other' }]);
+  w.page();
+  assert.deepEqual(await w.ask('other', () => w.host.show({ id: 'other', view: 'activity', activity: 'x' })), { code: 'cancelled' });
+  assert.deepEqual(w.opened, ['stayed'], 'no dialog over another page');
+  assert.deepEqual(w.answers(), [['t-stayed', true], ['t-left', null], ['t-other', null]], 'Rust has each token back');
+  // Nobody said no, so the next question is asked at once; also after another page of its own, or a way back.
+  w.page();
+  assert.deepEqual(await w.ask('within', () => w.host.show({ id: 'hello', view: 'section', section: 'main' })), { value: 'done' });
+  assert.deepEqual(await w.ask('back', () => { w.host.show(null); w.page(); }), { value: 'done' });
+  assert.deepEqual(w.opened, ['stayed', 'within', 'back']);
+});
+
+test('a_codemie_question_of_a_sheet_the_user_asked_for_needs_that_sheet', async () => {
+  const w = await codemieAsking();
+  w.host.show(null);
+  const sheet = async () => { w.host.runPalette('hello', 0); w.shim.ctx.ui.sheet('<p>x</p>', { label: 'X' }); await settle(20); };
+  await sheet();
+  assert.deepEqual(await w.ask('open'), { value: 'done' });
+  assert.deepEqual(await w.ask('closed', async () => { w.shim.ctx.ui.closeSheet(); await settle(20); }), { code: 'cancelled' });
+  assert.deepEqual(w.opened, ['open']);
+});
+
+test('a_codemie_question_for_a_page_that_loaded_again_is_a_no', async () => {
+  const w = await codemieAsking();
+  // The slot still shows the plugin, but it is another page now.
+  w.ask('old', async () => { w.frames[0].load(); await settle(60); });
+  await settle(120);
+  assert.deepEqual([w.opened, w.answers()], [[], [['t-old', null]]]);
+  assert.deepEqual(await w.ask('new'), { value: 'done' });
 });
 
 test('a_codemie_dialog_closes_when_its_frame_goes_or_loads_again', async () => {
@@ -1453,6 +1517,7 @@ test('a_codemie_dialog_closes_when_its_frame_goes_or_loads_again', async () => {
       }),
     },
   });
+  w.host.show({ id: 'hello', view: 'activity', activity: 'hello' });
   const ask = async () => { w.shim.ctx.codemie.call('account.signOut').catch(() => {}); await settle(20); return signals.at(-1); };
   // Another plugin comes: nothing happens to this one's dialog.
   const first = await ask();

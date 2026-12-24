@@ -19,7 +19,8 @@
 // - A meeting's page draws what a plugin's `call.*` slots say as text only (`callSlots`), never its
 //   HTML; a frame whose page isn't on screen comes over the window only while it shows a sheet.
 // - A frame's CodeMie calls go out with its id and with whether it is on screen, where a sheet it
-//   opened on its own doesn't count; the dialogs and tokens behind them stay here (codemie.js).
+//   opened on its own doesn't count. A call's first dialog opens only while that is still so. The
+//   dialogs and tokens stay here (codemie.js).
 import { V, checkFromFrame, checkFromWindow, errorOf } from './frame/messages.js';
 import { createCodemieBridge } from './codemie.js';
 
@@ -335,7 +336,7 @@ export function createPluginHost({
   function ask(rec, m) {
     if (m.method === 'command') return invoke('plugin_call', { id: rec.id, command: m.command, args: m.args ?? null, ...(m.files ? { files: m.files } : {}) });
     if (m.method === 'storage') return invoke('plugins_request', { op: 'client_storage', data: { id: rec.id, items: m.items } }).then(() => null);
-    if (m.method === 'codemie') return codemie.call(rec, m.op, m.args, rec.shown || rec.sheetAsked);
+    if (m.method === 'codemie') return codemie.call(rec, m.op, m.args, () => rec.shown || rec.sheetAsked);
     if (!onScreen(rec)) return Promise.reject(Object.assign(new Error('Only the page on screen can do that.'), { code: 'permission' }));
     if (m.method === 'skill') return skill(rec, m);
     if (m.method === 'session') {

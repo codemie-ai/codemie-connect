@@ -38,7 +38,7 @@ export function createCodemieBridge({ send, dialogs, now = () => Date.now() }) {
     return frames.get(rec);
   };
 
-  /** Runs `op` for the frame `rec`; `onScreen` is what the window itself sees. */
+  /** Runs `op` for the frame `rec`; `onScreen()` is what the window itself sees now. */
   async function call(rec, op, args, onScreen) {
     const frame = stateOf(rec);
     if (frame.calls >= MAX_CALLS) throw failure('limit', 'Too many CodeMie calls at once.');
@@ -46,8 +46,9 @@ export function createCodemieBridge({ send, dialogs, now = () => Date.now() }) {
     const { signal } = frame.page;
     try {
       await start();
-      let reply = await send('frame_codemie', { id: rec.id, op, args, onScreen });
-      if (reply?.confirm && now() - frame.cancelledAt < AGAIN_MS) return await refuse(rec.id, reply);
+      let reply = await send('frame_codemie', { id: rec.id, op, args, onScreen: onScreen() });
+      // Rust may have taken seconds: a user who left the page meanwhile is asked nothing over another one.
+      if (reply?.confirm && (!onScreen() || now() - frame.cancelledAt < AGAIN_MS)) return await refuse(rec.id, reply);
       while (reply?.confirm) reply = await (signal.aborted ? refuse(rec.id, reply) : confirm(rec.id, reply.confirm, frame, signal));
       return reply?.value ?? null;
     } finally {

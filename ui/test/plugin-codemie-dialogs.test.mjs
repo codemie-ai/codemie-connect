@@ -403,7 +403,7 @@ test('the_bridge_sends_exactly_the_call_that_was_opened_and_ticked', async () =>
     frame_codemie_peek: { value: { input: 'all of it' } }, frame_codemie_answer: { value: { stream: 's-1' } },
   };
   const bridge = createCodemieBridge({ send: async (op, data) => { sent.push([op, data]); return answers[op]; }, dialogs: createCodemieDialogs({ openModal }) });
-  const reply = bridge.call({ id: 'hello' }, 'chat.review', { chat: 'c-1' }, true);
+  const reply = bridge.call({ id: 'hello' }, 'chat.review', { chat: 'c-1' }, () => true);
   await settle();
   const dialog = document.querySelector('dialog');
   dialog.armedAt = -Infinity;
