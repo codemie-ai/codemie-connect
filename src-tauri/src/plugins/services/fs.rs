@@ -44,7 +44,7 @@ fn grants_file(s: &Services, id: &str) -> PathBuf {
 /// frames' image route, Reply Twin): without those that `root_of` refuses for `touches_own`.
 pub fn granted_roots(paths: &PluginPaths, id: &str) -> Vec<String> {
     let mut all = noted_roots(paths, id);
-    all.retain(|root| !touches_own(paths, Path::new(root)));
+    all.retain(|root| !touches_own(paths, &real(Path::new(root))));
     all
 }
 
@@ -63,16 +63,22 @@ fn noted_roots(paths: &PluginPaths, id: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `folder` is one of Connect's own, holds one or lies in one. A plugin that writes there
-/// could give itself what the user never agreed to, and one that reads there has the sign-ins.
+/// Whether the folder with this real path is one of Connect's own, holds one or lies in one. A
+/// plugin that writes there could give itself what the user never agreed to, or change a program
+/// that Connect starts, and one that reads there has the sign-ins.
 fn touches_own(paths: &PluginPaths, folder: &Path) -> bool {
-    let folder = plain(&canonical(folder));
+    let folder = plain(folder);
     let own = paths
         .own()
         .into_iter()
         .filter(|p| !p.as_os_str().is_empty());
-    own.map(|own| plain(&canonical(own)))
+    own.map(|own| plain(&real(&own)))
         .any(|own| starts_with_ci(&folder, &own) || starts_with_ci(&own, &folder))
+}
+
+/// The real path, also of one that isn't there yet.
+fn real(path: &Path) -> PathBuf {
+    dunce::canonicalize(path).unwrap_or_else(|_| canonical(path))
 }
 
 /// The usual name of a real path. macOS has a second one for all that isn't the system's own.
@@ -87,7 +93,7 @@ fn plain(real: &Path) -> PathBuf {
 
 fn is_own(root: &str) -> HostError {
     permission(format!(
-        "{root} is, holds or lies in a folder where Connect keeps its own data: pick another folder"
+        "{root} is, holds or lies in a folder where Connect keeps its own files: pick another folder"
     ))
 }
 
@@ -720,6 +726,7 @@ pub fn which(name: &str) -> Result<Value, HostError> {
 mod tests {
     use super::super::testing::Env;
     use super::*;
+    use crate::ai::discover::home_dir;
 
     /// A plugin with a granted folder holding `notes/a.md`, `notes/b.txt` and `.git/config`.
     fn granted(env: &Env, uses: Value) -> String {
@@ -998,7 +1005,7 @@ mod tests {
     }
 
     /// How the refusal of a folder with Connect's own data ends.
-    const OWN: &str = "Connect keeps its own data: pick another folder";
+    const OWN: &str = "Connect keeps its own files: pick another folder";
 
     /// What the user allowed a plugin stands in a file there, and so do sign-ins.
     #[test]
@@ -1052,6 +1059,35 @@ mod tests {
         );
         env.call("vaults", "fs.write", json!([notes, "a.md", "x"]))
             .unwrap();
+    }
+
+    /// Programs that Connect starts or loads: a plugin that could change them would run as Connect.
+    #[test]
+    fn a_folder_with_connects_programs_is_its_own() {
+        let env = Env::new();
+        let paths = &env.services.paths;
+        let own = |folder: &Path| touches_own(paths, &canonical(folder));
+        // Its Node and its CLI, and what lies beside them.
+        let node = crate::commands::runtime::node_bin_dir().unwrap();
+        let cli = crate::commands::runtime::cli_bin_dir_for_home(&home_dir()).unwrap();
+        let both = node.ancestors().find(|p| cli.starts_with(p)).unwrap();
+        for folder in [&node, &cli, both, both.parent().unwrap()] {
+            assert!(own(folder), "{}", folder.display());
+        }
+        #[cfg(target_os = "macos")]
+        for (folder, is_own) in [
+            ("Library/Application Support/CodeMie", true),
+            ("Library/Caches/com.epam.codemie.installer", true),
+            ("Library/Mobile Documents/com~apple~CloudDocs", false),
+            ("CodeMie Connect/Meetings", false),
+            ("Documents", false),
+        ] {
+            assert_eq!(own(&home_dir().join(folder)), is_own, "{folder}");
+        }
+        // What the speech library reads, in the data folder.
+        let data = paths.root.parent().unwrap();
+        assert!(own(&crate::recording::speech::models::models_dir(data)));
+        assert!(!own(&data.join("recordings")));
     }
 
     /// One that was given before Connect looked at that, or before its own data came there.

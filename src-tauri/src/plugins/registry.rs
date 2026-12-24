@@ -13,6 +13,7 @@
 //! - `data/<id>/`: a plugin's own data, kept on remove unless the user asks
 //!
 //! A plugin's secrets live outside it, in `<private root>/credentials/plugins/<id>/`.
+use crate::recording::speech::models::models_dir;
 use crate::workspace::models::{Result, WorkspaceError};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -59,9 +60,13 @@ impl PluginPaths {
             private: private_root.to_path_buf(),
         }
     }
-    /// Connect's own folders: plugins and what they may do, and the user's sign-ins.
-    pub fn own(&self) -> [&Path; 2] {
-        [&self.root, &self.private]
+    /// Connect's own folders: plugins and what they may do, the user's sign-ins, the models its
+    /// speech library reads, and the programs it starts or loads.
+    pub fn own(&self) -> Vec<PathBuf> {
+        let mut own = vec![self.root.clone(), self.private.clone()];
+        own.extend(self.root.parent().map(models_dir));
+        own.extend(crate::commands::runtime::program_dirs());
+        own
     }
     pub fn registry(&self) -> PathBuf {
         self.root.join("registry.json")

@@ -143,6 +143,35 @@ pub(crate) fn cli_bin_dir_for_home(home: &std::path::Path) -> Option<std::path::
 
 static RUNTIME_OPERATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// The folders with what Connect starts or loads as a program itself, apart from the hidden ones in
+/// the home folder: its Node and CLI (on Windows with the `bin` and `npm-prefix` beside them), the
+/// scripts it has Terminal open (`terminal_launch.rs`), and the app with its speech library.
+pub(crate) fn program_dirs() -> Vec<std::path::PathBuf> {
+    #[cfg(not(windows))]
+    let (runtime, scripts) = {
+        let home = crate::ai::discover::home_dir();
+        let home = Some(home.as_path()).filter(|home| !home.as_os_str().is_empty());
+        let scripts =
+            |home: &std::path::Path| home.join("Library/Caches/com.epam.codemie.installer");
+        (home.map(mac::runtime_base), home.map(scripts))
+    };
+    #[cfg(windows)]
+    let (runtime, scripts) = (win::runtime_base().ok(), None);
+    // A development build lies in its repository, which its developer may give to a plugin.
+    let exe = std::env::current_exe().ok();
+    let app = exe.filter(|_| !cfg!(debug_assertions));
+    let runtime = runtime.and_then(|base| Some(base.parent()?.to_path_buf()));
+    let all = [runtime, scripts, app.and_then(|exe| app_dir(&exe))];
+    all.into_iter().flatten().collect()
+}
+
+/// The app that `exe` belongs to: its bundle on macOS, else the folder it was installed to.
+fn app_dir(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let is_bundle = |p: &&std::path::Path| p.extension().is_some_and(|ending| ending == "app");
+    let dir = exe.ancestors().find(is_bundle).or_else(|| exe.parent())?;
+    Some(dir.into())
+}
+
 /// Windows: the renames that switch Connect's CLI copy to a new version run (`swap`), for
 /// milliseconds unless a virus scanner holds the files. Quit and close wait for them, and
 /// data-folder restarts refuse meanwhile (`workspace::switch_holds`). Never set on macOS.
@@ -172,6 +201,19 @@ fn wait_until_clear(flag: &AtomicBool, limit: Duration) -> bool {
 #[cfg(test)]
 mod switching_tests {
     use super::*;
+
+    #[test]
+    fn the_app_is_its_bundle_or_the_folder_of_its_program() {
+        for (exe, dir) in [
+            (
+                "/Applications/Connect.app/Contents/MacOS/connect",
+                "/Applications/Connect.app",
+            ),
+            ("/opt/connect/connect", "/opt/connect"),
+        ] {
+            assert_eq!(app_dir(exe.as_ref()).unwrap(), std::path::Path::new(dir));
+        }
+    }
 
     #[test]
     fn the_wait_ends_when_the_renames_do_or_at_its_limit() {
