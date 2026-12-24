@@ -1,0 +1,30 @@
+{
+  "connectionId": null,
+  "data": {
+    "approvalId": "approval-1",
+    "automationId": "f1",
+    "automationName": "Budget requests",
+    "conversationKey": "k1",
+    "kept": [
+      {
+        "conversation": "channel:t-1:c-1",
+        "conversationKey": "chat:channel:t-1:c-1:root-9",
+        "links": [],
+        "needsAnswer": true,
+        "reason": "Asks for a budget",
+        "sourceKey": "chat-message:channel:t-1:c-1:m1"
+      }
+    ],
+    "outcomeId": "approve",
+    "outcomeReason": "why",
+    "replySentAt": 1795000490,
+    "startedAt": 1795000480,
+    "status": "ok"
+  },
+  "id": "run-1",
+  "kind": "automation_run",
+  "revision": "rev-1",
+  "source": "automation",
+  "updatedAt": 1795000500,
+  "workspaceId": "personal"
+}

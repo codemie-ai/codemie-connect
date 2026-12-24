@@ -9,13 +9,14 @@ import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildSnapshot, aiStatus, aiUsage, contractFixtures, dataLocation, folderCheck, CHECKS, automationContract, withAutomations, pluginContract, withTasks, withMeetings, withCatchUp, meetingFolders, meetingContract, withTwin, twinContract } from '../fixtures/workspace-fixture.mjs';
+import { buildSnapshot, aiStatus, aiUsage, contractFixtures, dataLocation, folderCheck, CHECKS, automationContract, withAutomations, pluginContract, withTasks, withMeetings, withCatchUp, meetingFolders, meetingContract, withTwin, twinContract, withClientFlow, clientPreview } from '../fixtures/workspace-fixture.mjs';
 import { pluginChecks } from './plugins-checks.mjs';
 import { meetingChecks } from './meetings-checks.mjs';
 import { meetingSettingsChecks } from './meetings-settings-checks.mjs';
 import { layoutChecks } from './layout-checks.mjs';
 import { analyticsChecks } from './analytics-checks.mjs';
 import { automationsV2Checks } from './automations-v2-checks.mjs';
+import { workflowEditorChecks } from './workflow-editor-checks.mjs';
 import { updateChecks } from './updates-checks.mjs';
 
 const UI = fileURLToPath(new URL('../../', import.meta.url));
@@ -67,6 +68,8 @@ await mkdir(OUT, { recursive: true });
 // ---------------------------------------------------------------- mocked native bridge
 
 function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFail, draft: mailDraft, draftChat: chatDraft, jobFailed: jobTemplate, summary: summaryTemplate, storage, unavailable, location: locationInit, checks, automation: automationTemplates, plugins: pluginInit, frameBase, codemie = 'ready', folders: folderInit = {}, notesJob = null, glossaryText = '', analytics = null, twin, updates = null, updatesStatus = null, voiceLayers = null }) {
+  // Most cards on Today, as native `MAX_WIDGETS` (`src-tauri/src/workspace/mod.rs`).
+  const MAX_WIDGETS = 16;
   // Connect's window only: a plugin frame gets nothing of the native bridge.
   if (window.top !== window) return;
   // ---- CodeMie CLI, mocked by scenario: 'fresh' (nothing set up), 'ready', 'expired' (signed out).
@@ -478,7 +481,9 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     action_prepare: d => {
       calls.push(['action_prepare', d]);
       const m = find('message', d.sourceId);
-      if (!s.connection.enabled.includes(d.kind === 'chat_reply' ? 'chat_send' : 'mail_send')) fail('permission_required', 'Allow replies in Settings first.');
+      if (d.kind === 'channel_reply') {
+        if (!s.connection.enabled.includes('channel_send')) fail('permission_required', 'Authorize Channel.ReadBasic.All and ChannelMessage.Send in Microsoft settings, then review again.');
+      } else if (!s.connection.enabled.includes(d.kind === 'chat_reply' ? 'chat_send' : 'mail_send')) fail('permission_required', 'Allow replies in Settings first.');
       return { actionId: 'action-1', nonce: 'nonce-1', workspaceId: 'personal', account: s.connection.email, review: { title: `Reply to ${m.data.from}`, recipients: [{ emailAddress: { name: m.data.from, address: m.data.fromAddress || m.data.fromId } }], body: d.body } };
     },
     // Like native: Send claims the action and returns; it goes out in the background, and its
@@ -604,11 +609,23 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
   // a job that runs and stores a run from the contract fixture, or the failure in
   // `window.__automationPlan` ({ outcome: 'fail' }).
   Object.assign(ops, {
+    // A template's named check set (`check_set_save`): with `reuseByName` the set of that name is
+    // answered again, as native makes it on first use and finds it by name after.
+    check_set_save: d => {
+      calls.push(['check_set_save', clone(d)]);
+      const { reuseByName, ...data } = d;
+      const same = reuseByName && s.records.find(r => r.kind === 'check_set' && r.data.name === data.name);
+      if (same) return { record: same };
+      const id = data.id || crypto.randomUUID();
+      const record = { id, kind: 'check_set', source: 'local', connectionId: null, workspaceId: 'personal', revision: crypto.randomUUID(), updatedAt: now(), data: { ...data, id } };
+      s.records = s.records.filter(r => !(r.kind === 'check_set' && r.id === id)).concat(record);
+      return { record };
+    },
     automation_save: d => {
       calls.push(['automation_save', d]);
       const invalid = (field, message) => { throw { code: 'validation', field, message }; };
       if (!String(d.name || '').trim()) invalid('name', 'Give the automation a name (up to 80 characters).');
-      if (!String(d.prompt || '').trim()) invalid('prompt', 'Write the instructions for the automation.');
+      if (!String(d.prompt || '').trim() && !d.track) invalid('prompt', 'Write the instructions for the automation.');
       if (d.trigger?.kind === 'schedule' && !(d.trigger.days || []).length) invalid('days', 'Choose at least one day for the schedule.');
       if (['mail_from', 'chat_from'].includes(d.trigger?.event) && !(d.trigger.senders || []).length) invalid('senders', 'Add at least one sender or domain for this trigger.');
       const id = d.id || crypto.randomUUID();
@@ -618,14 +635,35 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       // As native: turning Today delivery on puts the card on Today in the same save.
       const w = active('personal');
       const wasOn = before?.data.deliver?.today === true && before?.data.enabled !== false;
-      const todayCard = d.enabled !== false && !!d.deliver?.today && !wasOn && !w.layout.includes('automations') && w.layout.length < 16;
+      const todayCard = d.enabled !== false && !!d.deliver?.today && !wasOn && !w.layout.includes('automations') && w.layout.length < MAX_WIDGETS;
       if (todayCard) w.layout = [...w.layout, 'automations'];
       return { record, todayCard };
+    },
+    // As native `tracked_move`: a stage of the owning flow, or done (its first done stage); every row of
+    // the item takes the stage's fields and its last row the lane (needs us -> reply, waiting, done -> low).
+    tracked_move: d => {
+      calls.push(['tracked_move', d]);
+      const rows = s.records.filter(r => r.kind === 'message' && r.data.trackedItemId === d.itemId);
+      if (!rows.length) throw Object.assign(new Error('Not found.'), { code: 'not_found' });
+      const stages = find('automation', rows[0].data.trackedFlow).data.track?.stages || [];
+      const stage = d.done ? stages.find(x => x.kind === 'done') : stages.find(x => x.id === d.stageId);
+      if (!stage) throw Object.assign(new Error('That stage does not exist.'), { code: 'validation', field: 'stageId' });
+      const last = rows.reduce((a, b) => ((b.data.at || 0) > (a.data.at || 0) ? b : a));
+      for (const r of rows) Object.assign(r.data, { trackedStage: stage.id, trackedKind: stage.kind });
+      last.data.lane = { needs_us: 'reply', waiting: 'waiting', done: 'low' }[stage.kind];
+      return { moved: true };
     },
     automation_toggle: d => {
       calls.push(['automation_toggle', d]);
       const r = find('automation', d.id);
+      // As native (`place_today_card`, called by both Save and Toggle): switching a workflow on
+      // puts its card on Today too, unless it is there already or the layout is full.
+      const switched = r.data.enabled !== d.enabled;
       r.data.enabled = d.enabled;
+      if (switched && d.enabled) {
+        const w = active('personal');
+        if (r.data.deliver?.today && !w.layout.includes('automations') && w.layout.length < MAX_WIDGETS) w.layout = [...w.layout, 'automations'];
+      }
       return { record: r };
     },
     automation_delete: d => {
@@ -662,6 +700,52 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       const page = runs.slice(from, from + limit);
       const next = runs.length > from + limit ? `${startedOf(page.at(-1))}:${page.at(-1).id}` : null;
       return { runs: page, next };
+    },
+    // "✦ Build steps" (workflow-editor-ai task 7): the budget-flow answer from the contract
+    // fixture, whatever the description; native's own validation is kept (a blank description).
+    // `__describeDelay` (ms) keeps a Build running, so a check can work in the editor meanwhile.
+    automation_describe: async d => {
+      calls.push(['automation_describe', d]);
+      if (window.__describeDelay) await new Promise(r => setTimeout(r, window.__describeDelay));
+      if (!String(d.description || '').trim()) throw { code: 'validation', field: 'description', message: 'Describe the workflow first.' };
+      return clone(window.__describe || automationTemplates.describe);
+    },
+    // The setup screen's preview, as native judges it: what the draft's team answered and what it set
+    // aside no longer waits; no channel, nothing. `__preview` replaces the answer, `__previewDelay` (ms) holds it.
+    // Testing an unsaved workflow: the messages that would have started it, and one run's result.
+    automation_test: async d => {
+      calls.push(['automation_test', clone(d)]);
+      if (d.stop) return {};
+      const now = Math.floor(Date.now() / 1000);
+      const items = [['m-t1', 'Budget request: Harbor analytics', 'Ana Petrov', 3], ['m-t2', 'Budget for the March pilot', 'Jon Reyes', 26], ['m-t3', 'RE: Budget increase', 'Dilan Aksoy', 75]]
+        .map(([id, title, from, h]) => ({ id, title, from, at: now - h * 3600, text: '' }));
+      if (d.list) return { items: d.automation.trigger.kind === 'event' ? items : [], total: d.automation.trigger.kind === 'event' ? 3 : 0, days: 30, notChecked: [] };
+      await new Promise(r => setTimeout(r, window.__testDelay ?? 300));
+      return { output: { title: 'The project codes do not match', summaryBlocks: [{ type: 'paragraph', inlines: [{ text: 'The mail names HRB-ANL, but the finance code is HRB-2041.' }] }], items: [] },
+        reply: d.automation.trigger.kind === 'event' ? 'Hi Ana,\nthe project is named HRB-ANL, but its finance code is HRB-2041. Could you align the two, then I can approve?' : null, sends: 'draft', durationMs: 21000, checks: [] };
+    },
+    automation_preview: async d => {
+      calls.push(['automation_preview', clone(d)]);
+      const answer = clone(window.__preview || automationTemplates.preview);
+      if (window.__previewDelay) await new Promise(r => setTimeout(r, window.__previewDelay));
+      if (answer.fail) throw answer.fail;
+      const { trigger, track } = d.automation;
+      const watched = (trigger.channels || []).length || (trigger.channelPatterns || []).some(p => p.teams.length && 'support'.endsWith(p.text.toLowerCase()));
+      if (!watched) return { ...answer, channels: [], conversations: [] };
+      const team = new Set((track.ourSide || []).map(p => p.userId));
+      for (const c of answer.conversations) {
+        if (c.state !== 'waiting') continue;
+        if (team.has(c.ask?.userId)) Object.assign(c, { state: 'answered', late: false, answeredBy: c.ask.name, ask: undefined });
+        else if ((track.setAside || []).some(x => x.conversation === c.key && x.at >= c.at)) c.state = 'set_aside';
+        else c.late = !!track.limitMins && c.waitedMins > track.limitMins;
+      }
+      return answer;
+    },
+    // "✦ Help me write": a rewrite of the text sent; `__helpDelay` (ms) keeps it running.
+    automation_help_write: async d => {
+      calls.push(['automation_help_write', clone(d)]);
+      if (window.__helpDelay) await new Promise(r => setTimeout(r, window.__helpDelay));
+      return { text: `${String(d.text || '').trim()} Keep it short.`.trim() };
     },
   });
   // Reply Twin (the Automations hub, the Inbox pill): answers from the Rust contract fixtures
@@ -1812,7 +1896,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         const op = ops[r.op];
         if (!op) throw { code: 'validation', message: `Mock does not implement ${r.op}` };
         const result = await op(r.data || {}, r.workspaceId);
-        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'voice_layers', 'message_text'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
+        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice', 'voice_layers', 'message_text', 'automation_preview', 'automation_test', 'automation_describe', 'automation_help_write'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
         return clone(result);
       },
     },
@@ -1880,7 +1964,7 @@ const quiet = (page, limit = 2000) => page.evaluate(limit => new Promise(resolve
   timer = setTimeout(done, 150);
 }), limit).catch(() => {});
 
-async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, twin = false, updates = null, taskProvider = null } = {}) {
+async function open({ workflows = true, theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, twin = false, updates = null, channelPost = false, taskProvider = null, clientFlow = null } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
@@ -1890,12 +1974,21 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   const now = Date.now();
   const connected = buildSnapshot(now, { theme, zone: 'Europe/Kyiv' });
   connected.connection.enabled.push(...enable);
+  connected.settings.workflows = workflows;
   if (longThread) {
     // Priya's roadmap thread grows from two messages to five.
     const first = connected.records.find(r => r.id === 'm-reply-1');
     ['Thanks. Could you also send Jordan the draft?', 'Also, please book the review room for Thursday.', 'One more thing: the comments are due Friday 20 November.'].forEach((text, i) => connected.records.push({ ...first, id: `m-long-${i}`, revision: `r-long-${i}`, data: { ...first.data, text, at: first.data.at + 120 * (i + 1), lane: 'fyi', isRead: true } }));
   }
+  if (channelPost) {
+    // A post in a Teams channel, waiting for a reply (Jordan's chat message, said in #Release).
+    const first = connected.records.find(r => r.id === 'c-reply-1');
+    const { chatId: _chat, chatType: _type, ...data } = first.data;
+    connected.records.push({ ...first, id: 'ch-post-1', revision: 'r-ch-post-1', source: 'channel:team-eng:chan-release', data: { ...data, title: 'Engineering · #Release', text: 'Can someone confirm the release window?', chatKind: 'team_channel', teamId: 'team-eng', channelId: 'chan-release', conversationId: 'channel:team-eng:chan-release', at: first.data.at + 60 } });
+  }
   if (automations) withAutomations(connected, now);
+  // A workflow over client channels, for its setup screen; an object changes the saved record.
+  if (clientFlow) withClientFlow(connected, clientFlow === true ? {} : clientFlow);
   if (tasks) withTasks(connected, now);
   if (meetings) withMeetings(connected, now);
   // `meetings: 'catch-up'`: and one gap Connect caught up after it was off (withCatchUp).
@@ -1919,11 +2012,15 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   const snapshot = start === 'connected' ? connected : buildSnapshot(now, { connected: false, theme, zone: 'Europe/Kyiv' });
   const { testOk, testFail, draft, draftChat, jobFailed, summary, updatesStatus, voiceLayers } = contractFixtures();
   const checks = Object.fromEntries(CHECKS.map(name => [name, folderCheck(name)]));
-  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation: automationContract(), plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, twin: twinAnswers, updates, updatesStatus, voiceLayers })})`);
+  // "✦ Build steps" (`automation_describe`, workflow-editor-ai task 7): the budget-flow answer
+  // from the Rust contract fixture, kept with the other automation fixtures.
+  const automation = { ...automationContract(), preview: clientPreview(), describe: JSON.parse(await readFile(new URL('../fixtures/contract/automation-describe.json', import.meta.url), 'utf8')) };
+  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation, plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, twin: twinAnswers, updates, updatesStatus, voiceLayers })})`);
+  if (clientFlow) await page.addInitScript(flow => { window.__clientFlow = flow; }, connected.records.find(r => r.id === 'auto-clients').data);
   // Preferences Connect keeps in the window's localStorage (e.g. CodeMie setup already introduced).
   if (localPrefs) await page.addInitScript(prefs => { if (window.top === window) for (const [k, v] of Object.entries(prefs)) localStorage.setItem(k, v); }, localPrefs);
   await page.goto(base + hash);
-  await page.waitForSelector(unavailable ? '.ws-recovery' : '.ws-sidebar');
+  await page.waitForSelector(unavailable ? '.ws-recovery' : '.ws-sidebar').catch(err => { throw errors.length ? new Error(`The window did not open: ${errors.join(' | ')}`) : err; });
   await quiet(page);
   currentPage = page;
   return { page, context, errors };
@@ -1936,9 +2033,10 @@ const text = (page, selector) => page.locator(selector).first().innerText();
 /** What the mock recorded for native operation `op` (e.g. `layout_save`), oldest first. */
 const bridgeCalls = async (page, op) => (await page.evaluate(() => window.__bridgeCalls)).filter(([o]) => o === op).map(([, d]) => d);
 
-// `WORKSPACE_E2E_ONLY=plugins` (or `meetings`, `meetings-settings`, `layout`, `analytics`, `automations-v2`, `updates`) runs those checks alone (they run last otherwise).
-if (['plugins', 'meetings', 'meetings-settings', 'layout', 'analytics', 'automations-v2', 'updates'].includes(process.env.WORKSPACE_E2E_ONLY)) {
+// `WORKSPACE_E2E_ONLY=plugins` (or `meetings`, `meetings-settings`, `layout`, `analytics`, `automations-v2`, `workflow-editor`, `updates`) runs those checks alone (they run last otherwise).
+if (['plugins', 'meetings', 'meetings-settings', 'layout', 'analytics', 'automations-v2', 'workflow-editor', 'updates'].includes(process.env.WORKSPACE_E2E_ONLY)) {
   if (process.env.WORKSPACE_E2E_ONLY === 'analytics') await analyticsChecks({ open, check, assert, shot, settled, OUT });
+  else if (process.env.WORKSPACE_E2E_ONLY === 'workflow-editor') await workflowEditorChecks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
   else if (process.env.WORKSPACE_E2E_ONLY === 'automations-v2') await automationsV2Checks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
   else if (process.env.WORKSPACE_E2E_ONLY === 'updates') await updateChecks({ open, check, assert, shot });
   else if (process.env.WORKSPACE_E2E_ONLY === 'meetings') await meetingChecks({ open, check, assert, shot, settled, OUT });
@@ -2811,6 +2909,26 @@ for (const theme of ['dark', 'light']) {
   });
 }
 
+// Replying from the Inbox to a Teams channel post goes into that post's thread (channel_reply);
+// without channel_send the review names the permission it needs.
+for (const enable of [['chat_send', 'channel_send'], ['chat_send']]) {
+  const allowed = enable.includes('channel_send');
+  const { page, context, errors } = await open({ theme: 'dark', hash: '#/inbox', enable, channelPost: true });
+  await check(`dark: an Inbox reply to a channel post is a channel reply${allowed ? '' : ' that needs channel_send'}`, async () => {
+    await page.click('.ws-inbox-row[data-id="ch-post-1"]');
+    await page.waitForSelector('.ws-read[data-message-id="ch-post-1"] #reply-body');
+    await page.fill('#reply-body', 'The window is Thursday 10:00.');
+    await page.click('.ws-reply button[type=submit]');
+    if (allowed) await page.waitForSelector('.ws-modal[open]:has-text("Review before sending")');
+    else await page.waitForSelector('text=ChannelMessage.Send');
+    const prepared = await lastCall(page, 'action_prepare');
+    assert(prepared?.kind === 'channel_reply' && prepared.sourceId === 'ch-post-1', `prepared ${JSON.stringify(prepared)}`);
+    assert(errors.length === 0, errors.join(' | '));
+  });
+  await context.close().catch(() => {});
+  currentPage = null;
+}
+
 // Thread summaries (DESIGN 6.5): Summarize on long conversations, progress, the card with its asks,
 // stale and failure.
 const summaryPlan = (page, value) => page.evaluate(v => { window.__summaryPlan = v; }, value);
@@ -3418,7 +3536,7 @@ for (const theme of ['dark', 'light']) {
 // Automations (DESIGN 6.6, the 7b hub): create from a Workflows template, run, see it on Today,
 // turn off; the editor, its validation and the Audit Log; both themes at 1440, 1000 and 1680 px.
 const noOverflow = async (page, what) => {
-  const overflow = await page.evaluate(() => Math.max(document.documentElement.scrollWidth - window.innerWidth, ...[...document.querySelectorAll('.ws-main, .ws-modal[open] .ws-modal-body')].map(el => el.scrollWidth - el.clientWidth)));
+  const overflow = await page.evaluate(() => Math.max(document.documentElement.scrollWidth - window.innerWidth, ...[...document.querySelectorAll('.ws-main, .ws-modal[open] .ws-modal-body, .ws-modal[open] .ws-auto-pane, .ws-modal[open] .ws-auto-rail')].map(el => el.scrollWidth - el.clientWidth)));
   assert(overflow <= 0, `${what} overflows by ${overflow}px`);
 };
 const noToasts = page => page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(t => t.remove()));
@@ -3449,6 +3567,11 @@ const editorOpen = async page => {
   await page.waitForSelector('.ws-modal[open] #automation-editor');
   await page.waitForTimeout(250);
 };
+/** Picks step `key` in the editor's rail and waits for its form to show. */
+const editorStep = async (page, key) => {
+  await page.click(`.ws-modal[open] .ws-auto-rail [data-step="${key}"]`);
+  await page.waitForSelector(`.ws-modal[open] #auto-step-${key}:not([hidden])`);
+};
 for (const theme of ['dark', 'light']) {
   for (const [width, height] of [[1440, 900], [1000, 760], [1680, 960]]) {
     const tag = `${theme}-${width}`;
@@ -3465,12 +3588,13 @@ for (const theme of ['dark', 'light']) {
       assert(await page.locator('[data-action="automation-new"]').count() === 1, 'New workflow offered twice on the empty Workflows list');
       await noOverflow(page, 'empty list');
       await shot(page, `${tag}-automations-empty`);
-      assert(await page.locator('.ws-auto2-template').count() === 7, 'seven templates');
+      assert(await page.locator('.ws-auto2-template').count() === 10, 'ten templates');
       await page.locator('[data-action="automation-template"][data-id="daily-9am"]').scrollIntoViewIfNeeded();
       await noOverflow(page, 'templates');
       await shot(page, `${tag}-automations-templates`);
       await page.click('[data-action="automation-template"][data-id="daily-9am"]');
       await editorOpen(page);
+      await page.click('.ws-modal[open] #auto-setup-advanced');
       assert(await page.inputValue('#auto-name') === '09:00 Daily plan & prep', 'name prefilled');
       assert(await page.inputValue('#auto-time') === '09:00', 'time prefilled');
       assert(await page.locator('[data-day]:checked').count() === 5, 'weekdays');
@@ -3478,24 +3602,36 @@ for (const theme of ['dark', 'light']) {
       assert((await text(page, '.ws-modal[open]')).includes('Europe/Kyiv'), 'zone shown');
       await noOverflow(page, 'schedule editor');
       await shot(page, `${tag}-automation-editor-schedule`);
-      await page.evaluate(() => { const body = document.querySelector('.ws-modal[open] .ws-modal-body'); body.scrollTop = body.scrollHeight; });
+      await editorStep(page, 'do');
+      await page.evaluate(() => { const pane = document.querySelector('.ws-modal[open] .ws-auto-pane'); pane.scrollTop = pane.scrollHeight; });
       await shot(page, `${tag}-automation-editor-schedule-bottom`);
       await page.click('.ws-modal[open] button[type=submit]');
       await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
-      // Created: back on the list with the new row picked out.
+      // Created: back on the list with the new row picked out, off (spec "Off on create").
       await page.waitForSelector('[data-tab="auto-list"][aria-selected="true"]');
-      await page.waitForSelector('.ws-auto-row.ws-auto-highlight');
+      await page.waitForSelector('.ws-auto-row.ws-auto-highlight.ws-off');
       await shot(page, `${tag}-automations-created`);
       const row = await text(page, '.ws-auto-row');
-      assert(row.includes('Weekdays at 09:00') && /Next: (Today|Tomorrow|Mon|Tue|Wed|Thu|Fri) 09:00/.test(row), row);
+      // An off workflow has no next run to show.
+      assert(row.includes('Weekdays at 09:00') && !row.includes('Next:'), row);
       await page.waitForSelector('.ws-auto-row:not(.ws-auto-highlight)', { timeout: 10000 });
       const saved = (await page.evaluate(() => window.__bridgeCalls)).filter(([op]) => op === 'automation_save').at(-1)[1];
       assert(saved.trigger.time === '09:00' && saved.deliver.today && saved.read.calendarToday && !saved.deliver.draftReply, JSON.stringify(saved));
-      const layout = await page.evaluate(() => window.__workspace.store.get().snapshot.workspaces[0].layout);
-      assert(layout.includes('automations'), `Today card added: ${layout}`);
-      assert(!(await page.evaluate(() => window.__bridgeCalls)).some(([op]) => op === 'layout_save'), 'the card is added by the save itself');
+      assert(saved.enabled === false, 'a workflow created in the editor saves off');
+      const offLayout = await page.evaluate(() => window.__workspace.store.get().snapshot.workspaces[0].layout);
+      assert(!offLayout.includes('automations'), `no Today card for a workflow that stays off: ${offLayout}`);
 
       const id = saved.id || await page.locator('.ws-auto-row').getAttribute('data-automation');
+      // Turning it on (spec AC6): the Today card is added now, by the toggle itself.
+      await page.locator('.ws-auto-row .ws-switch').first().click();
+      await page.waitForFunction(() => window.__bridgeCalls.some(([op, d]) => op === 'automation_toggle' && d.enabled === true));
+      await page.waitForSelector('.ws-auto-row:not(.ws-off)');
+      const onRow = await text(page, '.ws-auto-row');
+      assert(/Next: (Today|Tomorrow|Mon|Tue|Wed|Thu|Fri) 09:00/.test(onRow), onRow);
+      const onLayout = await page.evaluate(() => window.__workspace.store.get().snapshot.workspaces[0].layout);
+      assert(onLayout.includes('automations'), `Today card added by turning it on: ${onLayout}`);
+      assert(!(await page.evaluate(() => window.__bridgeCalls)).some(([op]) => op === 'layout_save'), 'the card is added by the toggle itself');
+
       await page.click(`.ws-auto-row [data-action="automation-run"]`);
       await page.waitForSelector('.ws-auto-row .ws-badge-info');
       await page.waitForSelector('.ws-auto-row .ws-badge-success', { timeout: 6000 });
@@ -3528,11 +3664,15 @@ for (const theme of ['dark', 'light']) {
     await check(`${tag}: the editor locks the conversation for reply drafts and shows backend sentences inline`, async () => {
       await page.click('[data-action="automation-new"]');
       await editorOpen(page);
+      await page.click('.ws-modal[open] #auto-setup-advanced');
       await page.fill('#auto-name', 'Draft replies to Ann');
+      await editorStep(page, 'do');
       await page.fill('#auto-prompt', 'Draft a reply to the message that started this run.');
+      await editorStep(page, 'when');
       await page.click('.ws-modal[open] [data-action="automation-kind"][data-kind="message"]');
       await page.waitForSelector('.ws-modal[open] select#auto-event-message');
       assert(await page.inputValue('.ws-modal[open] select#auto-event-message') === 'mail_from', 'event');
+      await editorStep(page, 'do');
       await page.selectOption('.ws-modal[open] #auto-reply', 'draft');
       await page.waitForFunction(() => document.querySelector('.ws-modal[open] [data-read="triggerConversation"]')?.disabled === true);
       const conversation = page.locator('.ws-modal[open] [data-read="triggerConversation"]');
@@ -3544,13 +3684,18 @@ for (const theme of ['dark', 'light']) {
       assert((await text(page, '.ws-modal[open] .ws-field-error')).includes('Add at least one sender or domain'), 'inline sentence');
       assert(await page.evaluate(() => document.activeElement?.id) === 'auto-senders', 'focus on the field');
       await shot(page, `${tag}-automation-editor-error`);
+      // The refusal opened the step that holds the field.
+      assert(await page.getAttribute('.ws-modal[open] .ws-auto-rail [data-step="match"]', 'aria-selected') === 'true', 'Match selected');
       // Turning the reply draft off unlocks the conversation; a schedule has no reply draft.
+      await editorStep(page, 'do');
       await page.selectOption('.ws-modal[open] #auto-reply', 'off');
       await page.waitForFunction(() => !document.querySelector('.ws-modal[open] [data-read="triggerConversation"]').disabled);
+      await editorStep(page, 'when');
       await page.click('.ws-modal[open] [data-action="automation-kind"][data-kind="schedule"]');
       await page.waitForSelector('#auto-time:visible');
       assert(await page.locator('.ws-modal[open] #auto-reply option[value="draft"]').count() === 0, 'reply draft on a schedule');
       await page.click('.ws-modal[open] [data-action="automation-kind"][data-kind="message"]');
+      await editorStep(page, 'match');
       await page.fill('#auto-senders', 'ann@example.test');
       await page.click('.ws-modal[open] button[type=submit]');
       await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
@@ -3563,6 +3708,8 @@ for (const theme of ['dark', 'light']) {
     await check(`${tag}: the Teams and critical sender fields say what they match`, async () => {
       await page.click('[data-action="automation-new"]');
       await editorOpen(page);
+      await page.click('.ws-modal[open] #auto-setup-advanced');
+      await editorStep(page, 'when');
       await page.click('.ws-modal[open] [data-action="automation-kind"][data-kind="message"]');
       await page.waitForSelector('.ws-modal[open] select#auto-event-message');
       const hintOf = () => page.evaluate(() => document.querySelector('.ws-modal[open] #auto-senders')?.closest('.ws-field')?.querySelector('.ws-field-hint')?.textContent || '');
@@ -3576,7 +3723,9 @@ for (const theme of ['dark', 'light']) {
         await noOverflow(page, `${event} editor`);
         await shot(page, `${tag}-automation-editor-${name}`);
       }
-      await page.click('.ws-modal[open] .ws-modal-footer [data-modal-close]');
+      // The kind and event changed, so Cancel asks first; discard the draft.
+      await page.click('.ws-modal[open] .ws-auto-footer [data-modal-close]');
+      await page.click('.ws-modal[open]:not(.ws-auto-panel) [type="submit"]');
       await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
     });
 
@@ -3970,6 +4119,9 @@ await analyticsChecks({ open, check, assert, shot, settled, OUT });
 // Automations hub and the Reply Twin (spec 5.3–5.6): the six tabs, Reports, the Thread Inspector,
 // Voice & Knowledge, the Inbox pill and Reply all, Today's card and the sidebar count.
 await automationsV2Checks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
+
+// The workflow editor's panel (workflow-editor-ux): the rail, the selected step and what a redraw keeps.
+await workflowEditorChecks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
 
 // Connect's own update: What's new once after an update, the download's progress, the refusals.
 await updateChecks({ open, check, assert, shot });

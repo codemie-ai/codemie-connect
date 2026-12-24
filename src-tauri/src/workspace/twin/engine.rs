@@ -11,6 +11,7 @@ use crate::workspace::ai::wire_name;
 use crate::workspace::ai_jobs::{
     ai_draft_record, provenance, stored_job, DraftOf, MAIL_READ_DEADLINE,
 };
+use crate::workspace::automations::Mention;
 use crate::workspace::mail_html::MailFormat;
 use crate::workspace::models::{
     id, now, Connection, Job, Purpose, Record, Result, Workspace, WorkspaceError,
@@ -138,6 +139,47 @@ pub(in crate::workspace) enum DispatchSurface {
         conversation_id: String,
         reply_all: bool,
     },
+    /// A workflow outcome's reply: always a reply-all to the trigger mail, addressed to exactly
+    /// `recipients` (the reply-all set without the user's addresses, plus the outcome's person),
+    /// with the outcome's fixed `mention`. Only ever held for the user's Send.
+    MailOutcome {
+        provider_id: String,
+        conversation_id: String,
+        mention: Option<Mention>,
+        recipients: Vec<String>,
+    },
+}
+
+/// A workflow outcome's reply-all POST body for already-rendered `html`.
+fn outcome_message(html: &str, recipients: &[String], auto: bool) -> Value {
+    let mut message = json!({
+        "toRecipients": recipients
+            .iter()
+            .map(|a| json!({ "emailAddress": { "address": a } }))
+            .collect::<Vec<_>>(),
+        // Explicitly empty, so Graph keeps none of the original Cc: the mail goes
+        // to exactly the approved set (requester decision; refines Behaviour 9).
+        "ccRecipients": [],
+    });
+    if auto {
+        message["singleValueExtendedProperties"] = auto_reply_marks();
+    }
+    json!({ "comment": html, "message": message })
+}
+
+/// RFC 3834 `Auto-Submitted` and Exchange `X-Auto-Response-Suppress` under MAPI
+/// `PS_INTERNET_HEADERS`, so two auto-responders cannot loop.
+fn auto_reply_marks() -> Value {
+    json!([
+        {
+            "id": "String {00020386-0000-0000-C000-000000000046} Name Auto-Submitted",
+            "value": "auto-replied"
+        },
+        {
+            "id": "String {00020386-0000-0000-C000-000000000046} Name X-Auto-Response-Suppress",
+            "value": "All"
+        }
+    ])
 }
 
 pub(in crate::workspace) enum LiveCollision {
@@ -161,6 +203,17 @@ pub(in crate::workspace) enum ReplyTarget {
     WorkflowPost,
 }
 
+/// What the gate knows of the workflow a reply comes from: its automation, the outcome Decide
+/// chose (so the rule is rebuilt from that outcome's send mode as it is stored now), and a hold
+/// the run itself decided before the gate (a check that could not run, recipients it cannot
+/// vouch for), which Stage 5 tests first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::workspace) struct WorkflowGate {
+    pub(in crate::workspace) automation_id: String,
+    pub(in crate::workspace) outcome_id: Option<String>,
+    pub(in crate::workspace) hold: Option<String>,
+}
+
 /// One reply, ready for the deterministic Stage 5 gate and the Stage 6 live lock.
 pub(in crate::workspace) struct GatedReply<'a> {
     /// The job that sends: its claim (while running) and its own policy are checked before
@@ -178,6 +231,11 @@ pub(in crate::workspace) struct GatedReply<'a> {
     pub(in crate::workspace) surface: &'a DispatchSurface,
     pub(in crate::workspace) time_zone: &'a str,
     pub(in crate::workspace) target: ReplyTarget,
+    /// Fields a held approval carries besides the reply (a workflow outcome's `outcomeId`,
+    /// `outcomeName`, `outcomeReason`, `recipients`, `anchorId`, `replyHtml`).
+    pub(in crate::workspace) approval_fields: Option<&'a Value>,
+    /// The workflow a reply comes from; `None` for the Twin's own reply.
+    pub(in crate::workspace) workflow: Option<WorkflowGate>,
 }
 
 /// What the shared gate did with a reply, and the approval it held it in, if any.
@@ -330,16 +388,24 @@ pub(in crate::workspace) fn load_autopilot_settings(
 /// or switched while the run was under way counts (the Inbox pill saves a new rule for one
 /// conversation over a fallback or domain rule). `None` when nothing matches or the match is
 /// disabled, `off` or `digest`. A rule other than `rule`, the one the run started under, never
-/// sends on its own: it comes back as Draft. A workflow's rule is made again from its automation
-/// as it is stored now ([`crate::workspace::automations::current_workflow_rule`]).
+/// sends on its own: it comes back as Draft. A workflow's rule (`workflow` given) is made again
+/// from its automation as it is stored now
+/// ([`crate::workspace::automations::current_workflow_rule`]), from the send mode of
+/// `workflow`'s outcome when it names one. A personal rule set to Auto only drafts
+/// in a conversation a workflow of `conn` tracks (whatever its item's stage), so a tracked
+/// conversation never gets an automatic reply the workflow did not decide; when the tracked
+/// item cannot be read it drafts too.
 fn current_send_rule(
     r: &Repository,
+    conn: &str,
     wid: &str,
     rule: &CommRule,
     source: &Record,
+    workflow: Option<&WorkflowGate>,
 ) -> Result<Option<CommRule>> {
-    if rule.id.starts_with("workflow:") {
-        return crate::workspace::automations::current_workflow_rule(r, rule, source);
+    if let Some(wf) = workflow {
+        let outcome_id = wf.outcome_id.as_deref();
+        return crate::workspace::automations::current_workflow_rule(r, rule, source, outcome_id);
     }
     let rules = load_comm_rules(r, wid)?;
     let Some(matched) = match_rule(&rules, source)
@@ -348,7 +414,16 @@ fn current_send_rule(
         return Ok(None);
     };
     let mut matched = matched.clone();
-    if matched.id != rule.id && matched.mode == ActionMode::Auto {
+    if matched.mode == ActionMode::Auto
+        && (matched.id != rule.id
+            || crate::workspace::automations::tracked_owner(
+                r,
+                conn,
+                PERSONAL,
+                &prompts::conversation_key(source),
+            )
+            .map_or(true, |owner| owner.is_some()))
+    {
         matched.mode = ActionMode::Draft;
     }
     Ok(Some(matched))
@@ -726,6 +801,18 @@ fn load_sync_state(r: &Repository) -> TwinSyncState {
         .unwrap_or_default()
 }
 
+/// Lets the next Communication Rule round see `ids` as new: an outcome workflow held them while
+/// it waited for their meaning (`workflow_claims`), then judged them not relevant.
+pub(in crate::workspace) fn offer_again(r: &mut Repository, ids: &[String]) -> Result<()> {
+    let mut state = load_sync_state(r);
+    let before = state.seen_messages.len();
+    state.seen_messages.retain(|m| !ids.contains(m));
+    if state.seen_messages.len() != before {
+        save_sync_state(r, &state)?;
+    }
+    Ok(())
+}
+
 fn save_sync_state(r: &mut Repository, state: &TwinSyncState) -> Result<()> {
     r.put_record_unversioned(&Record {
         id: STATE_ID.into(),
@@ -751,7 +838,7 @@ pub(super) fn find_message(r: &Repository, cid: &str, msg_id: &str) -> Option<Re
         })
 }
 
-fn profile_haiku_model(profile: &AiProfile) -> Option<String> {
+pub(super) fn profile_haiku_model(profile: &AiProfile) -> Option<String> {
     profile
         .models
         .iter()
@@ -1233,13 +1320,14 @@ impl DispatchSurface {
         match self {
             Self::Chat { .. } => "chat_send",
             Self::Channel { .. } => "channel_send",
-            Self::Mail { .. } => "mail_send",
+            Self::Mail { .. } | Self::MailOutcome { .. } => "mail_send",
         }
     }
 
     pub(in crate::workspace) fn reply_all(&self) -> bool {
         match self {
             Self::Mail { reply_all, .. } => *reply_all,
+            Self::MailOutcome { .. } => true,
             _ => false,
         }
     }
@@ -1303,6 +1391,20 @@ impl DispatchSurface {
                     reply_all,
                 })
             }
+            // Always reply-all: the override does not apply.
+            "mail_outcome" => {
+                let provider_id = val["providerId"].as_str()?.trim();
+                let conversation_id = val["conversationId"].as_str()?.trim();
+                if provider_id.is_empty() || conversation_id.is_empty() {
+                    return None;
+                }
+                Some(Self::MailOutcome {
+                    provider_id: provider_id.to_string(),
+                    conversation_id: conversation_id.to_string(),
+                    mention: serde_json::from_value(val["mention"].clone()).ok()?,
+                    recipients: serde_json::from_value(val["recipients"].clone()).ok()?,
+                })
+            }
             _ => None,
         }
     }
@@ -1325,6 +1427,9 @@ impl DispatchSurface {
             )),
             Self::Mail {
                 conversation_id, ..
+            }
+            | Self::MailOutcome {
+                conversation_id, ..
             } => {
                 let escaped_quotes = conversation_id.replace('\'', "''");
                 let encoded_conv: String =
@@ -1342,10 +1447,12 @@ impl DispatchSurface {
     /// now (mail sync stores neither the headers nor every recipient of a list).
     pub(in crate::workspace) fn mail_trigger_url(&self) -> Option<String> {
         match self {
-            Self::Mail { provider_id, .. } => Some(graph::endpoint(&format!(
-                "/me/messages/{}?$select=internetMessageHeaders,toRecipients,ccRecipients",
-                segment(provider_id)
-            ))),
+            Self::Mail { provider_id, .. } | Self::MailOutcome { provider_id, .. } => {
+                Some(graph::endpoint(&format!(
+                    "/me/messages/{}?$select=internetMessageHeaders,toRecipients,ccRecipients",
+                    segment(provider_id)
+                )))
+            }
             Self::Chat { .. } | Self::Channel { .. } => None,
         }
     }
@@ -1365,6 +1472,9 @@ impl DispatchSurface {
                 reply_all,
                 ..
             } => actions::mail_reply_endpoint(provider_id, *reply_all),
+            Self::MailOutcome { provider_id, .. } => {
+                actions::mail_reply_endpoint(provider_id, true)
+            }
         }
     }
 
@@ -1376,7 +1486,32 @@ impl DispatchSurface {
                 json!({ "body": { "contentType": "text", "content": text } })
             }
             Self::Mail { .. } => json!({ "comment": mail.compose(text).html }),
+            // An outcome's reply is already the approved HTML (its mention anchor included):
+            // it goes out as it is, to exactly the approved recipients.
+            Self::MailOutcome { recipients, .. } => outcome_message(text, recipients, false),
         }
+    }
+
+    /// The one body of a workflow outcome's reply, approved or automatic: `text` as the
+    /// outcome's mention HTML under `anchor_id`, to exactly the outcome's recipients with an
+    /// explicitly empty Cc. `auto` adds the automatic-reply marks of the Twin's own auto mail.
+    /// `Null` for any other surface.
+    pub(in crate::workspace) fn post_outcome_body(
+        &self,
+        text: &str,
+        anchor_id: &str,
+        auto: bool,
+    ) -> Value {
+        let Self::MailOutcome {
+            mention,
+            recipients,
+            ..
+        } = self
+        else {
+            return Value::Null;
+        };
+        let html = crate::workspace::automations::reply_html(text, mention.as_ref(), anchor_id);
+        outcome_message(&html, recipients, auto)
     }
 
     /// Outbound payload for an automatic reply (`gate_and_dispatch`). Marks outgoing mail as
@@ -1384,21 +1519,13 @@ impl DispatchSurface {
     /// under MAPI `PS_INTERNET_HEADERS`, preventing two auto-responders from looping.
     pub(in crate::workspace) fn post_auto_body(&self, text: &str, mail: &MailFormat) -> Value {
         match self {
-            Self::Chat { .. } | Self::Channel { .. } => self.post_body(text, mail),
+            // An outcome's reply is never sent on its own.
+            Self::Chat { .. } | Self::Channel { .. } | Self::MailOutcome { .. } => {
+                self.post_body(text, mail)
+            }
             Self::Mail { .. } => json!({
                 "comment": mail.compose(text).html,
-                "message": {
-                    "singleValueExtendedProperties": [
-                        {
-                            "id": "String {00020386-0000-0000-C000-000000000046} Name Auto-Submitted",
-                            "value": "auto-replied"
-                        },
-                        {
-                            "id": "String {00020386-0000-0000-C000-000000000046} Name X-Auto-Response-Suppress",
-                            "value": "All"
-                        }
-                    ]
-                }
+                "message": { "singleValueExtendedProperties": auto_reply_marks() }
             }),
         }
     }
@@ -1425,6 +1552,18 @@ impl DispatchSurface {
                 "providerId": provider_id,
                 "conversationId": conversation_id,
                 "replyAll": reply_all,
+            }),
+            Self::MailOutcome {
+                provider_id,
+                conversation_id,
+                mention,
+                recipients,
+            } => json!({
+                "kind": "mail_outcome",
+                "providerId": provider_id,
+                "conversationId": conversation_id,
+                "mention": mention,
+                "recipients": recipients,
             }),
         }
     }
@@ -1466,7 +1605,7 @@ pub(in crate::workspace) fn evaluate_live_graph_items(
         }
 
         let (item_at, is_from_me) = match surface {
-            DispatchSurface::Mail { .. } => {
+            DispatchSurface::Mail { .. } | DispatchSurface::MailOutcome { .. } => {
                 let ts = graph::timestamp(
                     item["sentDateTime"]
                         .as_str()
@@ -1629,6 +1768,7 @@ pub(in crate::workspace) fn write_approval_and_activity(
     output: &TwinModelOutput,
     hold_reason: &str,
     created_at: i64,
+    extra: Option<&Value>,
 ) -> Result<Record> {
     let approval_id = id();
     let trigger_at = source.data["at"].as_i64().unwrap_or(0);
@@ -1672,6 +1812,11 @@ pub(in crate::workspace) fn write_approval_and_activity(
             "createdAt": created_at,
         }),
     };
+    if let Some(fields) = extra.and_then(Value::as_object) {
+        for (key, value) in fields {
+            approval.data[key] = value.clone();
+        }
+    }
     if let Some(voice) = &output.voice {
         approval.data["provenance"] = json!({ "voice": voice });
     }
@@ -1785,7 +1930,7 @@ pub(in crate::workspace) fn persist_live_inbound_message(
     let mut item = raw_item.clone();
     item["id"] = provider_id.into();
     let complete = match surface {
-        DispatchSurface::Mail { .. } => {
+        DispatchSurface::Mail { .. } | DispatchSurface::MailOutcome { .. } => {
             item["toRecipients"].is_array() && item["ccRecipients"].is_array()
         }
         DispatchSurface::Chat { .. } | DispatchSurface::Channel { .. } => {
@@ -1794,6 +1939,9 @@ pub(in crate::workspace) fn persist_live_inbound_message(
     };
     let mut rec = match surface {
         DispatchSurface::Mail {
+            conversation_id, ..
+        }
+        | DispatchSurface::MailOutcome {
             conversation_id, ..
         } => {
             let mut rec = graph::normalize_mail(&c.id, &source.source, item, &c.email);
@@ -1979,6 +2127,14 @@ impl Core {
     /// Post-sync hook: tracks seen messages on the active connection and enqueues settling jobs
     /// for new inbound messages that match an enabled `CommRule` and pass deterministic triage.
     pub fn twin_after_sync(&self) -> Result<usize> {
+        // Mail an outcome workflow queued a run for this round (`automations_after_sync` ran
+        // first); the Twin reads the claims and never matches workflows itself.
+        let claims = std::mem::take(
+            &mut *self
+                .workflow_claims
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
         if !workspace_id_active(PERSONAL) {
             return Ok(0);
         }
@@ -2137,6 +2293,50 @@ impl Core {
                 if rule.mode == ActionMode::Off
                     || too_old_to_answer(&r, &w.id, &rule.id, &msg, now_ts)?
                 {
+                    continue;
+                }
+                if let Some((_, workflow, pending)) = claims.get(&msg.id) {
+                    let thread = prompts::reply_thread(&r, &w, &c, &msg).unwrap_or_default();
+                    let handled = TwinModelOutput {
+                        decision: "skip".into(),
+                        messages: Vec::new(),
+                        confidence: 1.0,
+                        playbook_used: rule.playbook.clone(),
+                        language: "en".into(),
+                        why: if *pending {
+                            format!(
+                                "Held back for workflow {workflow}; it starts on a later round."
+                            )
+                        } else {
+                            format!("Handled by workflow {workflow}.")
+                        },
+                        risk_flags: Vec::new(),
+                        citations: Vec::new(),
+                        voice: None,
+                    };
+                    let empty: &[String] = &[];
+                    let written = write_activity_record(
+                        &mut r,
+                        &ActivityWrite {
+                            w: &w,
+                            source: &msg,
+                            thread: &thread,
+                            rule,
+                            conv_id: &conv_id,
+                            reply_all: false,
+                            output: &handled,
+                            sent_messages: empty,
+                            aborted_messages: empty,
+                            outcome: "skipped",
+                            halted_mid_burst: false,
+                            hold_reason: None,
+                            approval_id: None,
+                            created_at: now_ts,
+                        },
+                    );
+                    if let Err(e) = written {
+                        log::warn!("twin: a skipped reply was not recorded: {}", e.code);
+                    }
                     continue;
                 }
                 let recent_sends = recent_auto_sends_for_conv(&r, &w.id, &conv_id)?;
@@ -2711,7 +2911,7 @@ impl Core {
         // Arming and the rule may have changed while Claude ran: decide on what holds now.
         let (autopilot, rule, too_old) = {
             let r = self.repo()?;
-            let fresh_rule = current_send_rule(&r, &w.id, &rule, &source)?;
+            let fresh_rule = current_send_rule(&r, &c.id, &w.id, &rule, &source, None)?;
             let too_old = too_old_to_answer(&r, &w.id, &rule.id, &source, now())?;
             (load_autopilot_settings(&r, &w.id)?, fresh_rule, too_old)
         };
@@ -2782,6 +2982,8 @@ impl Core {
             surface: &surface,
             time_zone: &time_zone,
             target: ReplyTarget::TwinReply,
+            approval_fields: None,
+            workflow: None,
         };
 
         // Stage 5: Deterministic Safety & Escalation Gate
@@ -2878,6 +3080,7 @@ impl Core {
                 &model_output,
                 reason,
                 now_ts,
+                None,
             )?;
             return Ok(TwinOutcome::HeldForApproval);
         }
@@ -2991,7 +3194,17 @@ impl Core {
         let mut r = self.repo()?;
         Self::check_send_guards(&r, g)?;
         let approval = write_approval_and_activity(
-            &mut r, g.w, g.source, g.thread, g.rule, g.conv_id, g.surface, output, reason, at,
+            &mut r,
+            g.w,
+            g.source,
+            g.thread,
+            g.rule,
+            g.conv_id,
+            g.surface,
+            output,
+            reason,
+            at,
+            g.approval_fields,
         )?;
         Ok(GateResult {
             outcome: TwinOutcome::HeldForApproval,
@@ -3043,7 +3256,9 @@ impl Core {
         let (hold_reason, send_revision): (Option<String>, u64) = {
             let r = self.repo()?;
             let autopilot = load_autopilot_settings(&r, &g.w.id)?;
-            let Some(rule) = current_send_rule(&r, &g.w.id, g.rule, g.source)? else {
+            let Some(rule) =
+                current_send_rule(&r, &g.c.id, &g.w.id, g.rule, g.source, g.workflow.as_ref())?
+            else {
                 return Ok(GateResult::of(TwinOutcome::Skipped));
             };
             // `g.rule` carries the playbook's threshold folded in (`execute_twin_job`).
@@ -3067,7 +3282,11 @@ impl Core {
                     }
                 }
             };
-            let reason = if let Some(reason) = stage1 {
+            // A hold the workflow's run decided comes first, with its own reason.
+            let run_hold = g.workflow.as_ref().and_then(|wf| wf.hold.clone());
+            let reason = if let Some(reason) = run_hold {
+                Some(reason)
+            } else if let Some(reason) = stage1 {
                 Some(reason)
             } else if let Some(reason) = global_cap {
                 Some(reason)
@@ -3075,7 +3294,7 @@ impl Core {
                 Some("Microsoft has not fully synced this message yet".into())
             } else if rule.id != g.rule.id {
                 Some("Your reply rules changed while this reply was being written".into())
-            } else if rule.id.starts_with("workflow:") && rule.mode != g.rule.mode {
+            } else if g.workflow.is_some() && rule.mode != g.rule.mode {
                 Some("The workflow changed while this reply was being written".into())
             } else if rule.mode != ActionMode::Auto {
                 Some("Set to ask for approval before sending".into())
@@ -3412,7 +3631,16 @@ impl Core {
             }
 
             let op_id = deterministic_request_uuid(&g.job.id, idx);
-            let post_body = g.surface.post_auto_body(line, &mail);
+            let post_body = match g.surface {
+                DispatchSurface::MailOutcome { .. } => {
+                    let anchor = g
+                        .approval_fields
+                        .and_then(|f| f["anchorId"].as_str())
+                        .unwrap_or_default();
+                    g.surface.post_outcome_body(line, anchor, true)
+                }
+                _ => g.surface.post_auto_body(line, &mail),
+            };
             match self
                 .graph_reads
                 .post(
@@ -3524,6 +3752,7 @@ mod tests {
     use crate::ai::fake::FakeRunner;
     use crate::workspace::ai::tests::ready;
     use crate::workspace::ai_jobs::FakeGraph;
+    use crate::workspace::automations::{current_stage, Automation, StageKind, TrackedItem};
     use crate::workspace::models::{id, pin_now, Connection, Record};
     use crate::workspace::test_core_with_graph;
     use crate::workspace::twin::pack::{scaffold_standalone_pack, SkillMode, SkillSourcePref};
@@ -4032,6 +4261,409 @@ mod tests {
         let outcome = core.run_next_twin_job().await.unwrap();
         assert_eq!(core.sent_graph_posts().len(), 0);
         assert_eq!(outcome, TwinOutcome::DraftSaved);
+    }
+
+    /// A tracking workflow (`enabled` as given) with a needs-us and a done stage, stored as the
+    /// automation editor saves it.
+    fn store_tracking_flow(core: &Core, flow_id: &str, enabled: bool) -> Automation {
+        let flow: Automation = serde_json::from_value(json!({
+            "id": flow_id,
+            "name": "Budget requests",
+            "enabled": enabled,
+            "track": {"stages": [
+                {"id": "n", "label": "Needs us", "kind": "needs_us"},
+                {"id": "d", "label": "Done", "kind": "done"},
+            ]},
+        }))
+        .unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: flow_id.into(),
+                kind: "automation".into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: id(),
+                updated_at: 900,
+                data: serde_json::to_value(&flow).unwrap(),
+            })
+            .unwrap();
+        flow
+    }
+
+    /// `flow`'s tracked item for the conversation of the stored message `msg_id`, saved under
+    /// the key the sync computes from that record; the record as stored.
+    fn track_message(core: &Core, flow: &Automation, msg_id: &str, item: TrackedItem) -> Record {
+        let source = core
+            .repo()
+            .unwrap()
+            .record("message", msg_id, Some(ACCT), None)
+            .unwrap();
+        let item = TrackedItem {
+            last_source_id: msg_id.into(),
+            ..item
+        };
+        track_key(core, flow, &prompts::conversation_key(&source), item)
+    }
+
+    /// `flow`'s tracked item for the conversation `key`; the record as stored.
+    fn track_key(core: &Core, flow: &Automation, key: &str, item: TrackedItem) -> Record {
+        let mut r = core.repo().unwrap();
+        let item = TrackedItem {
+            automation_id: flow.id.clone(),
+            conversation_key: key.into(),
+            ..item
+        };
+        r.put_record(&Record {
+            id: key.into(),
+            kind: "tracked_item".into(),
+            connection_id: Some(ACCT.into()),
+            workspace_id: Some("personal".into()),
+            source: "tracked".into(),
+            revision: id(),
+            updated_at: 950,
+            data: serde_json::to_value(&item).unwrap(),
+        })
+        .unwrap();
+        r.record("tracked_item", key, Some(ACCT), Some("personal"))
+            .unwrap()
+    }
+
+    fn open_item(at: i64) -> TrackedItem {
+        TrackedItem {
+            stage_id: "n".into(),
+            stage_since: at,
+            opened_at: at,
+            last_message_at: at,
+            needs_us_since: Some(at),
+            ..TrackedItem::default()
+        }
+    }
+
+    /// The run drafted (no POST, a reply draft for the conversation) and left the tracked item
+    /// as it was: same revision, same data, so its badge, lane and chip are unchanged.
+    fn assert_drafted_and_item_untouched(core: &Core, outcome: TwinOutcome, before: &Record) {
+        assert_eq!(outcome, TwinOutcome::DraftSaved);
+        assert_eq!(core.sent_graph_posts().len(), 0, "nothing is sent");
+        let r = core.repo().unwrap();
+        let source_id = before.data["lastSourceId"].as_str().unwrap();
+        let source = r.record("message", source_id, Some(ACCT), None).unwrap();
+        let draft_id = format!("ai:{}", crate::workspace::ai_jobs::draft_key(&source));
+        assert!(r
+            .record("draft", &draft_id, Some(ACCT), Some("personal"))
+            .is_ok());
+        let after = r
+            .record("tracked_item", &before.id, Some(ACCT), Some("personal"))
+            .unwrap();
+        assert_eq!(
+            (&after.revision, after.updated_at, &after.data),
+            (&before.revision, before.updated_at, &before.data)
+        );
+    }
+
+    fn confident_mail_reply() -> Value {
+        json!({
+            "decision": "send",
+            "messages": ["Hi Dana,\n\nConfirmed: Thursday 18:00 UTC."],
+            "confidence": 0.95,
+            "playbookUsed": "formal-stakeholders",
+            "language": "en",
+            "why": "Confirmed freeze schedule.",
+            "riskFlags": [],
+            "citations": []
+        })
+    }
+
+    fn answer_mail_checks(graph: &FakeGraph, msg_id: &str) {
+        answer_mail_trigger(graph, msg_id, plain_small_group_mail());
+        graph.answer(
+            &format!("https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-{msg_id}'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft"),
+            json!({"value": []}),
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_rule_drafts_in_tracked_mail_conversation() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        seed_inbound_mail(
+            &core,
+            "mail-tr-1",
+            "Can you confirm the freeze window?",
+            1000,
+        );
+        let flow = store_tracking_flow(&core, "wf-track", true);
+        let before = track_message(&core, &flow, "mail-tr-1", open_item(1000));
+        assert_eq!(before.id, "mail:conv-mail-tr-1");
+        runner.push_json(confident_mail_reply());
+        answer_mail_checks(&graph, "mail-tr-1");
+        let outcome = core.run_next_twin_job().await.unwrap();
+        assert_drafted_and_item_untouched(&core, outcome, &before);
+    }
+
+    #[tokio::test]
+    async fn auto_rule_drafts_in_tracked_chat() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        // A synced chat message stores `conversationId` = its source, `chat:<chat id>`; the
+        // tracked key is built from that record, so it carries the prefix twice.
+        seed_inbound_dm(&core, "chat-samir", "msg-1", "чекаем пайп?", 1000);
+        let flow = store_tracking_flow(&core, "wf-track", true);
+        let before = track_message(&core, &flow, "msg-1", open_item(1000));
+        assert_eq!(before.id, "chat:chat:chat-samir");
+        runner.push_json(valid_two_line_burst_json());
+        graph.sequence_chat_checks(
+            "chat-samir",
+            vec![no_newer_messages_json(), no_newer_messages_json()],
+        );
+        let outcome = core.run_next_twin_job().await.unwrap();
+        assert_drafted_and_item_untouched(&core, outcome, &before);
+    }
+
+    #[tokio::test]
+    async fn auto_rule_drafts_in_tracked_channel_post() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        {
+            let mut r = core.repo().unwrap();
+            let chan_rule = CommRule {
+                id: "rule-chan-arch".into(),
+                enabled: true,
+                target_kind: TargetKind::Channel,
+                target_ref: "team-core:chan-arch".into(),
+                label: "Core · #Architecture".into(),
+                relevance: RelevanceMode::SmartTopic,
+                topics: vec!["gateway latency".into()],
+                playbook: "project-channels".into(),
+                mode: ActionMode::Auto,
+                settle_secs: 45,
+                delivery_shape: DeliveryShape::Single,
+                confidence_threshold: 0.85,
+            };
+            r.put_record(&Record {
+                id: chan_rule.id.clone(),
+                kind: KIND_COMM_RULE.into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: id(),
+                updated_at: 900,
+                data: chan_rule.to_value(),
+            })
+            .unwrap();
+            // The shape the channel sync stores (`graph.rs`, `channel_message_data`).
+            r.put_record(&Record {
+                id: "chan-root-1".into(),
+                kind: "message".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: "channel:team-core:chan-arch".into(),
+                revision: "rev-c1".into(),
+                updated_at: 1000,
+                data: json!({
+                    "providerId": "prov-root-1",
+                    "channel": "chat",
+                    "chatKind": "team_channel",
+                    "chatType": "channel",
+                    "teamId": "team-core",
+                    "channelId": "chan-arch",
+                    "replyToId": "prov-root-1",
+                    "conversationId": "channel:team-core:chan-arch:prov-root-1",
+                    "title": "Core · #Architecture",
+                    "from": "Jordan Lee",
+                    "fromId": "peer-jordan",
+                    "isMine": false,
+                    "mentionsMe": false,
+                    "at": 1000,
+                    "text": "Anyone know why gateway latency spiked on staging?",
+                }),
+            })
+            .unwrap();
+        }
+        core.enqueue_or_reset_settling(
+            "channel:team-core:chan-arch:prov-root-1",
+            "chan-root-1",
+            45,
+        )
+        .unwrap();
+        let flow = store_tracking_flow(&core, "wf-track", true);
+        let before = track_message(&core, &flow, "chan-root-1", open_item(1000));
+        assert_eq!(before.id, "chat:channel:team-core:chan-arch:prov-root-1");
+        runner.push_json(json!({"relevant": true, "reason": "Asks about gateway latency."}));
+        runner.push_json(json!({
+            "decision": "send",
+            "messages": ["Gateway p95 spiked during load test; rate-limit pool was resized."],
+            "confidence": 0.93,
+            "playbookUsed": "project-channels",
+            "language": "en",
+            "why": "Matched staging incident note.",
+            "riskFlags": [],
+            "citations": []
+        }));
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/teams/team-core/channels/chan-arch/messages/prov-root-1/replies?$top=5",
+            json!({"value": []}),
+        );
+        let outcome = core.run_next_twin_job().await.unwrap();
+        assert_drafted_and_item_untouched(&core, outcome, &before);
+    }
+
+    /// The conversation stays tracked when its item is done, quiet or its workflow is off: an
+    /// Auto rule still only drafts there.
+    #[tokio::test]
+    async fn auto_rule_drafts_for_done_quiet_or_switched_off_item() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let done = TrackedItem {
+            stage_id: "d".into(),
+            done_at: Some(1000),
+            needs_us_since: None,
+            ..open_item(1000)
+        };
+        // Silent for longer than a tracked item stays open (30 days): quiet.
+        let silent_since = TWIN_TEST_NOW - 30 * 86_400 - 1;
+        let quiet = TrackedItem {
+            last_message_at: silent_since,
+            ..open_item(silent_since)
+        };
+        for (case, item, enabled) in [
+            ("done", done, true),
+            ("quiet", quiet, true),
+            ("switched off", open_item(1000), false),
+        ] {
+            let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+            let msg_id = "mail-tr-2";
+            seed_inbound_mail(&core, msg_id, "Can you confirm the freeze window?", 1000);
+            let flow = store_tracking_flow(&core, "wf-track", enabled);
+            let before = track_message(&core, &flow, msg_id, item);
+            let cur = current_stage(
+                &serde_json::from_value(before.data.clone()).unwrap(),
+                Some(&flow),
+                TWIN_TEST_NOW,
+            );
+            match case {
+                "done" => assert_eq!(cur.kind, StageKind::Done, "{case}"),
+                "quiet" => assert!(cur.quiet, "{case}"),
+                _ => assert!(cur.hidden && !cur.quiet && cur.kind == StageKind::NeedsUs),
+            }
+            runner.push_json(confident_mail_reply());
+            answer_mail_checks(&graph, msg_id);
+            let outcome = core.run_next_twin_job().await.unwrap();
+            assert_drafted_and_item_untouched(&core, outcome, &before);
+        }
+    }
+
+    /// A workflow's own reply in the conversation it tracks is decided by the workflow alone:
+    /// set to send on its own, it still does, where a personal Auto rule only drafts.
+    #[test]
+    fn workflow_claim_still_wins_in_tracked_conversation() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, _runner, _graph) = test_core_with_twin_rule(ActionMode::Auto);
+        seed_inbound_mail(
+            &core,
+            "mail-tr-4",
+            "Can you confirm the freeze window?",
+            1000,
+        );
+        let mut flow = store_tracking_flow(&core, "wf-track", true);
+        flow.deliver.write_reply_mode = Some("auto_confident".into());
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: flow.id.clone(),
+                kind: "automation".into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: id(),
+                updated_at: 901,
+                data: serde_json::to_value(&flow).unwrap(),
+            })
+            .unwrap();
+        let tracked = track_message(&core, &flow, "mail-tr-4", open_item(1000));
+        let r = core.repo().unwrap();
+        let source = r.record("message", "mail-tr-4", Some(ACCT), None).unwrap();
+        let personal = load_comm_rules(&r, "personal")
+            .unwrap()
+            .into_iter()
+            .find(|ru| ru.id == "rule-mail-domain")
+            .unwrap();
+        let workflow_rule = CommRule {
+            id: "workflow:wf-track".into(),
+            target_ref: tracked.id.clone(),
+            ..personal.clone()
+        };
+        let gate = WorkflowGate {
+            automation_id: "wf-track".into(),
+            ..WorkflowGate::default()
+        };
+        let now = current_send_rule(&r, ACCT, "personal", &workflow_rule, &source, Some(&gate))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (now.id.as_str(), now.mode),
+            ("workflow:wf-track", ActionMode::Auto)
+        );
+        let now = current_send_rule(&r, ACCT, "personal", &personal, &source, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (now.id.as_str(), now.mode),
+            ("rule-mail-domain", ActionMode::Draft)
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_rule_drafts_when_tracked_lookup_fails() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        seed_inbound_mail(
+            &core,
+            "mail-tr-4",
+            "Can you confirm the freeze window?",
+            1000,
+        );
+        // The tracked item cannot be read: the lookup fails closed, so the rule drafts.
+        let deep = format!("{}{}", "[".repeat(160), "]".repeat(160));
+        core.repo()
+            .unwrap()
+            .db_for_tests()
+            .execute(
+                "INSERT INTO records(id,kind,connection_id,workspace_id,source,revision,updated_at,body) VALUES('mail:conv-mail-tr-4','tracked_item',?1,'personal','tracked','v1',950,?2)",
+                rusqlite::params![ACCT, deep],
+            )
+            .unwrap();
+        runner.push_json(confident_mail_reply());
+        answer_mail_checks(&graph, "mail-tr-4");
+        let outcome = core.run_next_twin_job().await.unwrap();
+        assert_eq!(outcome, TwinOutcome::DraftSaved);
+        assert_eq!(core.sent_graph_posts().len(), 0, "nothing is sent");
+    }
+
+    #[tokio::test]
+    async fn auto_rule_sends_in_untracked_conversation() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        seed_inbound_mail(
+            &core,
+            "mail-tr-3",
+            "Can you confirm the freeze window?",
+            1000,
+        );
+        // Another conversation is tracked; this one is not.
+        let flow = store_tracking_flow(&core, "wf-track", true);
+        track_key(&core, &flow, "mail:conv-elsewhere", open_item(900));
+        runner.push_json(confident_mail_reply());
+        answer_mail_checks(&graph, "mail-tr-3");
+        let outcome = core.run_next_twin_job().await.unwrap();
+        assert_eq!(
+            outcome,
+            TwinOutcome::AutoSent {
+                sent_lines: 1,
+                halted_mid_burst: false
+            }
+        );
+        assert_eq!(core.sent_graph_posts().len(), 1);
     }
 
     #[tokio::test]
@@ -5204,6 +5836,79 @@ mod tests {
         assert_eq!(
             chat.post_body(text, &format),
             json!({"body": {"contentType": "text", "content": text}})
+        );
+    }
+
+    fn outcome_surface() -> DispatchSurface {
+        DispatchSurface::MailOutcome {
+            provider_id: "p-1".into(),
+            conversation_id: "c-1".into(),
+            mention: Some(Mention {
+                name: "Dana Fox".into(),
+                email: "dana@example.test".into(),
+            }),
+            recipients: vec!["ann@example.test".into(), "dana@example.test".into()],
+        }
+    }
+
+    /// An automatic outcome reply carries the same mention-anchor HTML the approved send does
+    /// (under the anchor id drawn when the reply was prepared), explicit recipients and no Cc,
+    /// and is marked automatic.
+    #[test]
+    fn auto_outcome_body_has_mention_anchor_and_auto_reply_headers() {
+        let surface = outcome_surface();
+        let text = "Hi Ann,\n\n@Dana Fox will book it.";
+        let anchor = "OWAAM0123456789ABCDEF0123456789ABCDEF";
+        let body = surface.post_outcome_body(text, anchor, true);
+        let DispatchSurface::MailOutcome { mention, .. } = &surface else {
+            unreachable!()
+        };
+        let html = crate::workspace::automations::reply_html(text, mention.as_ref(), anchor);
+        assert_eq!(body["comment"], html.as_str());
+        assert!(html.contains(&format!(r#"id="{anchor}""#)));
+        assert_eq!(
+            body["message"]["toRecipients"],
+            json!([
+                {"emailAddress": {"address": "ann@example.test"}},
+                {"emailAddress": {"address": "dana@example.test"}},
+            ])
+        );
+        assert_eq!(body["message"]["ccRecipients"], json!([]));
+        let props = body["message"]["singleValueExtendedProperties"]
+            .as_array()
+            .unwrap();
+        assert_eq!(props.len(), 2);
+        assert!(props.iter().any(|p| p["id"]
+            == "String {00020386-0000-0000-C000-000000000046} Name Auto-Submitted"
+            && p["value"] == "auto-replied"));
+        assert!(props.iter().any(|p| p["id"]
+            == "String {00020386-0000-0000-C000-000000000046} Name X-Auto-Response-Suppress"
+            && p["value"] == "All"));
+    }
+
+    /// The approved send's body is unchanged: the same HTML and recipients, no automatic marks.
+    #[test]
+    fn approved_outcome_send_uses_reply_html() {
+        let surface = outcome_surface();
+        let text = "Hi Ann,\n\n@Dana Fox will book it.";
+        let anchor = "OWAAM0123456789ABCDEF0123456789ABCDEF";
+        let body = surface.post_outcome_body(text, anchor, false);
+        let DispatchSurface::MailOutcome { mention, .. } = &surface else {
+            unreachable!()
+        };
+        let html = crate::workspace::automations::reply_html(text, mention.as_ref(), anchor);
+        assert_eq!(
+            body,
+            json!({
+                "comment": html,
+                "message": {
+                    "toRecipients": [
+                        {"emailAddress": {"address": "ann@example.test"}},
+                        {"emailAddress": {"address": "dana@example.test"}},
+                    ],
+                    "ccRecipients": [],
+                },
+            })
         );
     }
 

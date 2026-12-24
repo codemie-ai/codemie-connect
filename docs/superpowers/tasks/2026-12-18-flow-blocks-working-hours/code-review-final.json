@@ -1,0 +1,549 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "Targeted verifier: 8/8 fix-set ids resolved (CR-006 by user decision), high confidence; tests left to qa-gates."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "Full roster ran. 13 findings, 8 blocking (CR-001..CR-008); CR-006 decision_needed (AC11 settings and fixtures not unchanged). Confidence low. Risk flags: public-api."
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User (low-confidence escalation): CR-006 keep settings unchanged (skip serializing default workingHours, restore fixtures); weekends follow working hours (amend AC9); fix all 8 then check."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "Targeted verifier: 8/8 fix-set ids resolved (CR-006 by user decision), high confidence; tests left to qa-gates."
+    }
+  ],
+  "reviewed_head": "f500a3e5bd52a3c9bb730e45a61a40dc46a82d8e",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the 8 fix-set blocking findings: all resolved (7 code findings confirmed in current source and added tests at the cited lines, CR-006 resolved by the recorded user decision to keep settings unchanged, implemented by skipping default workingHours and restoring the fixtures). No advisory ids in the fix set; the 5 advisory findings (CR-009 to CR-013) were not re-checked; tests were not executed by this verifier (Stage 7 owns execution).",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 7,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 234,
+      "title": "Name aliases skipped for mention-switch flows",
+      "problem": "me_aliases builds the user's name aliases only when some automation has trigger mention_or_name: true (engine.rs:234-246); otherwise it returns an empty list. A flow that uses track.mentionsAtOnce without mentionOrName therefore gets batch.me_aliases = [] in track_round (engine.rs:127) and in trigger_fires, so a message that names the user without an @mention flag never counts as a mention. The alias pass-through on the live tracking path is also untested: every apply_messages test passes &[] and no engine test sets mentionsAtOnce.",
+      "impact": "spec.md:186 decides the mention switch counts name aliases, so a message that only names the user counts; with this change it does so only by accident when another flow uses mentionOrName. Chat and channel messages that name the user do not open or move tracked items to Needs us, so their limit clock never starts.",
+      "recommendation": "Set `wanted` in `me_aliases` also when any automation has `track.mentionsAtOnce` on (e.g. `|| a.track.as_ref().is_some_and(|t| t.mentions_at_once)`), and add an engine test: a mentionsAtOnce flow with no mentionOrName flow, a message naming the user by alias only (mentions_me false), asserting the tracked item moves to needs us with needs_us_since at the message.",
+      "status": "resolved",
+      "check_notes": "engine.rs:242 me_aliases now also wanted when track.mentionsAtOnce; engine test mentions_at_once_matches_name_aliases_without_a_mention_or_name_flow covers alias-only mention",
+      "fix": {
+        "change": "me_aliases also loads name aliases when any flow's Track has mentionsAtOnce on",
+        "test": "engine_tests::mentions_at_once_matches_name_aliases_without_a_mention_or_name_flow"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 1381,
+      "title": "Deadline round wiring has no test",
+      "problem": "Regression gap: tracked_deadlines_round (engine.rs:1381), which loads settings, the active connected connection, tracked items and flows, stamps the PERSONAL policy on each job and enqueues it, is never executed by a test; its only caller is the 60-tick branch at mod.rs:1143. deadline_tests call the pure deadline_jobs and enqueue jobs themselves without a policy.",
+      "impact": "Consumer: background loop tick -> deliver_notification, which runs check_policy on job.policy (mod.rs:2588). Dropping the policy stamp, filtering on the wrong connection or removing the tick call would mean no '30 min left' or 'Overdue' notification is ever delivered, and every current test would still pass.",
+      "recommendation": "Add a Core-level test (test_core, a connected active connection, a limited flow and a needs-us tracked item) calling `core.tracked_deadlines_round(now)` and asserting a `tracked:<conn>:...:over` notification job is stored with the PERSONAL policy set.",
+      "status": "resolved",
+      "check_notes": "engine.rs:3628 tracked_deadlines_round_enqueues_over_with_policy calls core.tracked_deadlines_round and asserts the :over key and PERSONAL policy",
+      "fix": {
+        "change": "Core-level test of tracked_deadlines_round storing the over job with the personal policy",
+        "test": "engine_tests::tracked_deadlines_round_enqueues_over_with_policy"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 109,
+      "title": "Mention follows onTheirReply, not needs us",
+      "problem": "Track::target maps Event::Mention together with Theirs and Ack to `&self.on_their_reply` (tracked.rs:109), and validate accepts any existing stage id for track.onTheirReply (tracked.rs:651-656). When a user sets onTheirReply to a waiting or done stage, a mention lands there instead of in needs us, contradicting the doc comment, the editor hint and spec.md:66 ('moves the item to the first needs-us stage').",
+      "impact": "Spec AC6 (a mention puts the item in Needs us past the filters) fails for any flow whose onTheirReply points at a non-needs-us stage, a configuration the editor allows: the item does not need us and its response-limit clock never starts.",
+      "recommendation": "Give `Event::Mention` its own arm that always targets the first needs-us stage (`(&None, &[NeedsUs])`), so onTheirReply set to a waiting or done stage cannot divert a mention; add a test with onTheirReply pointing at a waiting stage.",
+      "status": "resolved",
+      "check_notes": "tracked.rs:111 Event::Mention has its own arm targeting first needs-us stage; test mention_needs_us_whatever_on_their_reply",
+      "fix": {
+        "change": "Event::Mention has its own arm in Track::target, always the first needs-us stage",
+        "test": "tracked::tests::mention_needs_us_whatever_on_their_reply"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 500,
+      "title": "reconcile_for_flow clock restart untested",
+      "problem": "Regression gap: reconcile_for_flow now calls note_needs_us (tracked.rs:500) when a flow edit moves an item into a needs-us stage, but it has no test caller; its only caller is the flow save path at engine.rs:1062, and no needs_us_since assertion runs through it.",
+      "impact": "Consumer: flow save path (engine.rs:1062). If the note_needs_us call were dropped, an item moved back to Needs us by a stage edit would keep an old needs_us_since and show or notify as overdue at once; no test would fail.",
+      "recommendation": "Add a tracked.rs test storing an item whose stage the flow no longer has (with an older needs_us_since), calling reconcile_for_flow(repo, &flow, now) and asserting the reloaded item's needs_us_since == Some(now).",
+      "status": "resolved",
+      "check_notes": "tracked.rs:1507 reconcile_onto_needs_us_restarts_clock drives reconcile_for_flow and asserts needs_us_since == now",
+      "fix": {
+        "change": "Test that reconcile_for_flow restarts the clock when an item lands on needs-us",
+        "test": "tracked::tests::reconcile_onto_needs_us_restarts_clock"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 573,
+      "title": "Deadline consumers untested with custom hours",
+      "problem": "Regression gap: no test drives a deadline consumer (tracked_deadline, the inbox trackedDueAt/trackedSpans projection at inbox.rs:557-571, or deadline_jobs sendable) with non-default workspace hours or a flow's own track.workingHours override. Override hits are only the validation test (tracked.rs:867) and the hours_in_effect unit test (tracked.rs:900); inbox and engine deadline tests use default Mon-Fri 09:00-18:00 hours.",
+      "impact": "Consumers: Inbox row chip fields (inbox.rs:557) and deadline_jobs notifications (engine.rs:1329). If a consumer used &s.working_hours instead of hours_in_effect, or load_inputs passed WorkingHours::default(), users with custom hours or a flow override (spec AC8) would get wrong due times, chips and notifications with every test still green.",
+      "recommendation": "Add an inbox projection test and a deadline_jobs test where (a) the flow has track.workingHours = Some(non-default) and (b) Settings.working_hours is non-default, asserting trackedDueAt / trackedSpans and the job keys follow the override's or the setting's windows.",
+      "status": "resolved",
+      "check_notes": "inbox.rs:1468/1486 projection tests for flow override and settings hours; engine.rs:3883/3898 deadline_jobs tests for both",
+      "fix": {
+        "change": "Inbox projection and deadline_jobs tests with a flow override and non-default settings hours",
+        "test": "inbox::tests::limited_row_follows_flow_override_hours, limited_row_follows_settings_hours; deadline_tests::flow_override_hours_set_the_due_moment, settings_hours_set_the_due_moment"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/models.rs",
+      "line": 304,
+      "title": "AC11 settings and fixtures not unchanged",
+      "problem": "Spec AC11 requires saved settings to serialize exactly as before and existing parity and contract fixtures to pass unchanged. Settings.working_hours is always serialized (models.rs:304, 'Always sent, the window reads it'), and the existing fixtures ui/test/fixtures/contract/changes-since.json and changes-tracked-move.json were rewritten to add workingHours. spec.md:144 instead lists the settings fixtures and tracked-row delta fixtures as contracts that change, so the spec contradicts itself.",
+      "impact": "A required spec criterion is partial. Shipping either way silently picks one reading of the spec: the settings data contract the window receives changes for every user, including those who never set working hours.",
+      "recommendation": "Product owner / spec author decides which reading holds: AC11 (settings serialize exactly as before, existing fixtures unchanged) — then skip serializing default workingHours and restore changes-since.json / changes-tracked-move.json — or spec.md:144 (settings and tracked-row fixtures change) — then amend AC11.",
+      "status": "decided",
+      "check_notes": "decision recorded in fix_evidence (keep settings unchanged); models.rs:307 skips default workingHours, changes-since/tracked-move fixtures carry no workingHours",
+      "fix": {
+        "change": "Settings.workingHours skipped when default (WorkingHours::is_default); changes-since/tracked-move fixtures back to pre-feature content; tracked-limit fixture uses 10:00-17:00; buildSnapshot drops the default",
+        "test": "working_hours::tests::default_hours_not_serialized_in_settings, settings_without_working_hours_load_the_default; contract_fixture tests"
+      },
+      "decision": {
+        "outcome": "Keep settings unchanged: serialize Settings.workingHours only when it differs from the default; restore changes-since.json and changes-tracked-move.json; keep a non-default fixture case",
+        "rationale": "User chose to keep saved settings byte-for-byte as before (AC11); the window and native fall back to the default Mon-Fri 09:00-18:00 when the field is missing."
+      },
+      "disposition": {
+        "rationale": "User decision: keep settings unchanged. Serialize Settings.workingHours only when it differs from the default (Mon-Fri 09:00-18:00); the window and native code fall back to the default when it is missing. Restore ui/test/fixtures/contract/changes-since.json and changes-tracked-move.json to their pre-change content so old settings stay byte-for-byte the same, and keep new fixture cases for a non-default value.",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/prompts.rs",
+      "line": 900,
+      "title": "draft_context free slots untested with custom hours",
+      "problem": "Regression gap: draft_context now passes repo.settings()?.working_hours to slots::free_slots (prompts.rs:900), its only production caller, but the only draft_context test (prompts.rs ~1815) runs with default settings, which equal the old 09:00-18:00 constants; slots.rs free_slots_follow_working_hours tests the helper, not this caller.",
+      "impact": "Consumer: the Propose-times draft context (input freeSlots). If the caller passed WorkingHours::default() or the old constants came back, drafts would offer slots outside the user's configured hours (spec AC9) with no test failing.",
+      "recommendation": "In a draft_context test, set non-default settings.working_hours (e.g. start 10:00, no Wednesday) and assert ctx.input[\"freeSlots\"] follows them.",
+      "status": "resolved",
+      "check_notes": "prompts.rs:1856 draft_context test with non-default hours (no Wednesday, 10:00-17:00) asserts freeSlots follow them",
+      "fix": {
+        "change": "draft_context test with no-Wednesday 10:00-17:00 settings hours",
+        "test": "prompts::tests::draft_context_free_slots_follow_settings_working_hours"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/workspace/app.js",
+      "line": 3313,
+      "title": "Inbox deadline chip never refreshes",
+      "problem": "Spec AC13 requires the chip to refresh at least once a minute while the window is open. scheduleMinuteRender (app.js:3310-3316) re-renders only the today, calendar, automations, meetings and analytics routes; the diff adds no inbox route or other timer (the only other interval, app.js:2017, updates the recorder clock). The Inbox row and reader chips, computed from Date.now() at render, stay frozen while the user sits on the Inbox.",
+      "impact": "A required spec criterion is partial: on the Inbox the '<time> left', amber and Overdue states do not move until some unrelated render, so an item can pass its limit while its chip still shows time left.",
+      "recommendation": "Add 'inbox' to the routes scheduleMinuteRender re-renders (or a per-minute chip refresh for the Inbox row and reader) so the chip refreshes at least once a minute while the window is open (spec AC13); add a test.",
+      "status": "resolved",
+      "check_notes": "app.js:3313 scheduleMinuteRender now re-renders the inbox route; workspace.test.mjs inbox_deadline_chip_refreshes_each_minute",
+      "fix": {
+        "change": "The minute render tick includes the inbox route so deadline chips refresh",
+        "test": "ui/test/workspace.test.mjs inbox_deadline_chip_refreshes_each_minute"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 1336,
+      "title": "Overdue alert lost when quiet starts mid-queue",
+      "problem": "deadline_jobs checks quiet_or_focus only when queueing (engine.rs:1336). If focus or quiet hours start between queueing and delivery, deliver_notification suppresses the job (mod.rs:2704) and marks it done; its key stays in the jobs table, so INSERT OR IGNORE (repository.rs:1625) blocks a requeue and that 'Overdue' or '30 min left' notice never shows.",
+      "impact": "Narrow trigger: focus or quiet must begin in the seconds between the minute check and delivery (notifications are claimed first, repository.rs:1865). Spec AC4 expects held moments to go at the first check after focus/quiet ends.",
+      "recommendation": "Have deliver_notification defer (requeue with a later due_at) a tracked deadline notification under quiet/focus instead of suppressing it, or let deadline_jobs ignore a suppressed job's key.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 386,
+      "title": "Legacy manual needs-us item clocks from stage_since",
+      "problem": "clock_start falls back to item.stage_since when needs_us_since is absent (tracked.rs:386). stage_since tracks the stored stage_id, not a manual stage, so a pre-existing item that was moved into needs us by hand gets its clock start from its stored stage's time rather than the manual move.",
+      "impact": "Narrow trigger: only items created before this change that sit in a manual needs-us stage when a limit is first set; their deadline and Overdue notification fire early or late once. New items always carry needs_us_since.",
+      "recommendation": "Fall back through the manual move first: `item.needs_us_since.or(item.manual_stage_id.as_ref().and(item.manual_at)).unwrap_or(item.stage_since)`.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 479,
+      "title": "Removing a needs-us stage restarts the clock",
+      "problem": "reconcile_for_flow computes `was = shown_kind(&item, track)` against the new track (tracked.rs:479). When a flow edit removes the needs-us stage an item is in, `was` is None, the item is moved to the onTheirReply target, and note_needs_us (tracked.rs:500) sets needs_us_since = now although the item already needed us.",
+      "impact": "Narrow trigger: the user removes the needs-us stage an item currently sits in; the item's limit clock restarts at the edit, so its deadline moves later and earlier working time is dropped.",
+      "recommendation": "Only restart the clock when the item was not already needs-us before the edit, e.g. keep needs_us_since when it is set and the item's removed stage was a needs-us stage (pass the old track's kind into note_needs_us).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/repository.rs",
+      "line": 80,
+      "title": "Non-UTC users get a reset on upgrade",
+      "problem": "scope_hash_of adds zone and hours to the hash key whenever either is not the default (repository.rs:79-83). Every existing user who already set a non-UTC time zone gets a new scope hash, and so one full-snapshot reset, on upgrade; the comment only promises unchanged hashes for workspaces that never set them.",
+      "impact": "Cheap, one-time cost: one full snapshot reload after upgrade for non-UTC users, with no data change.",
+      "recommendation": "Accept as a one-time cost and correct the comment, or hash the zone only when working hours or a flow limit are in use.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-automations.js",
+      "line": 1570,
+      "title": "Non-numeric limit silently removes the limit",
+      "problem": "trackOut keeps limitMins only when `limit && Number.isFinite(Number(limit))` (view-automations.js:1569-1570), and a type=number input yields '' for bad input; a non-numeric value is dropped instead of reaching native, contradicting the comment that native names the field.",
+      "impact": "Narrow trigger: a typo in the limit field saves the flow with no limit and no error, removing an existing limit; workaround is re-entering the number.",
+      "recommendation": "If the field is non-empty or the input reports badInput, pass the raw value through so native validation names track.limitMins: `if (limit) out.limitMins = Number.isFinite(Number(limit)) ? Math.round(Number(limit)) : limit;`.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC7: limited tracked item shows '<time> left', amber under 30 min, red 'Overdue' counted in working hours from the message that made it need us",
+      "status": "pass",
+      "notes": "deadlineChip (view-today.js) + trackedDeadline (selectors.js); clock from needs_us_since; tracked_deadline_* tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: one notification at 30 min left and one at overdue, none outside working hours",
+      "status": "pass",
+      "notes": "deadline_jobs keyed per conversation and dueAt; near_then_over_once_each, none_outside_hours_then_at_next_start"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: with 'mentions count at once', an @mention makes the item need us regardless of other filters",
+      "status": "pass",
+      "notes": "trigger_fires bypass + classify Event::Mention; see CR-001/CR-003 for name-alias and onTheirReply gaps"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 1: Settings working hours, default Mon-Fri 09:00-18:00, validated natively",
+      "status": "pass",
+      "notes": "working_hours.rs, models.rs, settings_update validation; settings_update_validates_working_hours"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 2: track gains limitMins, workingHours override, mentionsAtOnce",
+      "status": "pass",
+      "notes": "Track fields with skip_serializing_if; editor fields in view-automations.js"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 3: one Rust working-time function, 3-year horizon, no JS copy of the math",
+      "status": "pass",
+      "notes": "working_hours.rs deadline/spans; UI sums projected spans only"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 4: needsUsSince written by tracked.rs mutators; clock_start falls back to stage_since",
+      "status": "pass",
+      "notes": "note_needs_us in apply_messages, set_manual, reconcile_for_flow; absent_field_falls_back_to_stage_since"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 5: limited rows gain trackedDueAt, trackedClockStart, trackedSpans; hours/zone change forces reset",
+      "status": "pass",
+      "notes": "inbox.rs projection; scope_hash_of adds zone/hours; limited_row_has_due_clock_spans, working_hours_or_zone_change_resets"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 6: once-a-minute deadline check; notificationKey shared per flow and moment kind",
+      "status": "pass",
+      "notes": "tracked_deadlines_round every 60 ticks; delivery only refactored into quiet_or_focus"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 7: mention switch reuses the trigger's mention predicate; rejected on mail triggers",
+      "status": "pass",
+      "notes": "rules::mentions_me shared; validate rejects MailFrom; alias list not built for switch-only flows (CR-001)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: chip '<time> left', amber, red Overdue, counted from the first message that made it need us",
+      "status": "pass",
+      "notes": "same evidence as story AC7"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: follow-up keeps deadline; manual move starts now; manual Done then message; undo Inbox Done keeps clock",
+      "status": "pass",
+      "notes": "tracked.rs clock tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: overdue is working time; hover 'Due <time>: <limit> working hours from <time>'",
+      "status": "pass",
+      "notes": "trackedDeadline title; tracked_deadline_title_names_the_due_time_the_limit_and_the_clock_start"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: one notification each at near and overdue, none outside hours; missed moments go at next check; no near once overdue",
+      "status": "pass",
+      "notes": "deadline_jobs; held_during_focus_or_quiet, window_end_grace"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: no notification when item no longer needs us, is hidden, or deadline changed",
+      "status": "pass",
+      "notes": "tracked_deadline None off needs-us/hidden; due moment in key"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: mention puts item in needs us past keyword/sender filters; clock only if not already; ack with mention does not reopen",
+      "status": "pass",
+      "notes": "classify order; our_side_mention_needs_us, ack_with_mention_is_ack; onTheirReply override diverts mentions (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: Today's Tracked section lists overdue first; header counts need-us and overdue",
+      "status": "pass",
+      "notes": "trackedTodaySection ranking; today_tracked_lists_overdue_first_and_counts_need_us_and_overdue"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: a flow's own days/start/end override replaces workspace hours for that flow only",
+      "status": "pass",
+      "notes": "hours_in_effect used by consumers; consumer-level test missing (CR-005)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: free slots, Today free time and 'Workday over' use workspace working hours",
+      "status": "pass",
+      "notes": "slots::free_slots takes WorkingHours; caller test with custom hours missing (CR-007)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: validation names the field for limit range, no days, start not before end, mention switch on mail",
+      "status": "pass",
+      "notes": "tracked.rs validate, working_hours::validate, TRACK_FIELD_IDS"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: old settings/workflows/items serialize exactly as before; existing fixtures pass unchanged",
+      "status": "partial",
+      "notes": "Settings always serializes workingHours (models.rs:304); changes-since.json and changes-tracked-move.json edited; spec.md:144 says fixtures change (CR-006)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: working-time tests cover night+weekend, DST, start positions, 30-min boundary, window end, no working minute",
+      "status": "pass",
+      "notes": "working_hours.rs tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: chip, Today and menu bar update without reload; chip refreshes at least once a minute",
+      "status": "partial",
+      "notes": "scheduleMinuteRender (app.js:3313) excludes the inbox route; Inbox row/reader chip frozen (CR-008)"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: overdue does not change lane, menu-bar count or Critical lane",
+      "status": "pass",
+      "notes": "lanes_and_attention_unchanged_when_overdue"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: working hours suppress only tracked notifications; unansweredMins unchanged",
+      "status": "pass",
+      "notes": "deliver_notification gating only refactored"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "9 subjects in 66b0295..HEAD all match git-workflow.md R1 <type>(<scope>): <subject> with type feat (scopes automations, workspace), lengths 66-93 chars within the 100 limit; R2 Jira key is required only in the PR title, not branch commits"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "no .ai-run/guides/standards/code-quality.md in the repo and no ref passed; absent standard"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in the repo and no ref passed; absent standard. Scan of added lines found no new Tauri command, process spawn, secret/token handling or credential logging; new HTML templates in view-today.js/view-automations.js/view-settings.js escape dynamic values via e() (flow name, deadline chip title and label) or use constant day labels; no concrete security issue found"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran (no coverage gap); 13 findings: 8 blocking (two spec ACs partial: AC13 Inbox chip refresh, AC11 settings/fixture contract needing a product-owner decision; name aliases not built for mention-switch flows; mention follows onTheirReply; four meaningful test gaps) and 5 advisory. Confidence is low because a decision_needed item (CR-006, AC11 vs spec.md:144) remains; 0 deferred, 15 dismissed (see code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": [
+      "public-api"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Workflow engine and tracked state",
+        "level": "critical",
+        "why": "Adds the response limit, the working-hours override and the mention switch to the stored automation record, a stored clock start on tracked items, validation, and a mention rule that changes which external messages open items past the sender filter.",
+        "files": 4
+      },
+      {
+        "name": "Settings model",
+        "level": "critical",
+        "why": "Settings gains working hours in the one stored settings blob every reader decodes; older blobs must load and serialize exactly as before.",
+        "files": 1
+      },
+      {
+        "name": "Notification delivery and settings update",
+        "level": "medium",
+        "why": "Tracked notifications at 30 minutes left and at overdue, held back by quiet hours and focus; settings update validates and stores working hours.",
+        "files": 1
+      },
+      {
+        "name": "Job store",
+        "level": "medium",
+        "why": "Two notification jobs per open item with a limit, keyed by the deadline; possibly a deferral with its own result text.",
+        "files": 1
+      },
+      {
+        "name": "Inbox projection and delta",
+        "level": "medium",
+        "why": "Rows in tracked conversations gain the due moment; a working-hours change must reach the rows without a reload.",
+        "files": 2
+      },
+      {
+        "name": "Free-slot proposals",
+        "level": "medium",
+        "why": "Free-slot proposals read the working-hours setting instead of their constants; unchanged with the default.",
+        "files": 2
+      },
+      {
+        "name": "Window: flow editor, Today, Inbox chip and Settings",
+        "level": "medium",
+        "why": "The Track step gains three fields, Settings a Working hours section, Today lists overdue items first, and the chip ticks each minute.",
+        "files": 6
+      },
+      {
+        "name": "Contract fixtures",
+        "level": "medium",
+        "why": "Settings, automation, describe and tracked-row snapshot or delta fixtures change with the new shapes.",
+        "files": 4
+      }
+    ],
+    "critical_hits": [
+      "Settings model",
+      "Workflow engine and tracked state"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      ".claude/settings.json",
+      "src-tauri/src/workspace/working_hours.rs",
+      "ui/test/automations.test.mjs",
+      "ui/test/workspace.test.mjs"
+    ],
+    "outside_plan": [
+      ".claude/settings.json",
+      "src-tauri/src/workspace/automations/mod.rs",
+      "ui/test/fixtures/contract/changes-since.json",
+      "ui/test/fixtures/contract/changes-tracked-limit.json",
+      "ui/test/fixtures/contract/changes-tracked-move.json",
+      "ui/test/fixtures/workspace-fixture.mjs"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Settings model, Workflow engine and tracked state touched"
+  }
+}

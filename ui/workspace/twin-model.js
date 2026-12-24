@@ -32,6 +32,20 @@ export const interruptedNote = d => str(d?.outcomeNote) || 'Sending stopped part
 export const pendingApprovalsCount = s => pendingApprovals(s).length + interruptedApprovals(s).length;
 
 /**
+ * A workflow's Decide outcome on a held approval (its `dispatchTarget.kind` is `mail_outcome`,
+ * spec AC9): the outcome chosen, why, the exact recipients it goes to (the computed reply-all set
+ * plus the outcome's person) and the sanitized HTML it will send. Null for any other approval.
+ */
+export function approvalOutcome(d) {
+  if (d?.dispatchTarget?.kind !== 'mail_outcome') return null;
+  return {
+    id: str(d.outcomeId), name: str(d.outcomeName), reason: str(d.outcomeReason),
+    recipients: Array.isArray(d.recipients) ? d.recipients.map(String) : [],
+    replyHtml: str(d.replyHtml),
+  };
+}
+
+/**
  * Drafts the Twin left in the Inbox and nobody sent yet, newest first: `{draft, source}`, the AI
  * draft (`options.twin`) and the message it answers. One whose message is gone, or that you
  * answered after it (in Teams or here), no longer waits.
@@ -221,6 +235,9 @@ function surface(message) {
   };
 }
 
+/** True for a message said in a Teams channel (the reply goes out as `channel_reply`). */
+export const isChannelPost = message => surface(message).isChannel;
+
 /** `@domain` or `*@domain` as the domain (`parse_domain_pattern`). */
 function domainOf(ref) {
   let t = lower(ref);
@@ -383,8 +400,12 @@ export function latestPinnedReports(s, n = 2) {
 }
 
 const CATEGORY = { daily: ['Daily plan', 'info'], weekly: ['Weekly wins', 'success'], meeting: ['Pre-meeting', 'purple'] };
-/** The report's kind as a badge: `[label, tone]`. */
-export const reportCategory = run => CATEGORY[run?.data?.category] || ['Report', 'neutral'];
+/** The report's kind as a badge: `[label, tone]`. A briefing's (its workflow in `s` has a
+ *  Briefing step) is "Briefing", whatever its category. */
+export function reportCategory(run, s) {
+  if (s && records(s, 'automation').some(a => a.id === run?.data?.automationId && a.data?.briefing)) return ['Briefing', 'info'];
+  return CATEGORY[run?.data?.category] || ['Report', 'neutral'];
+}
 
 const words = text => str(text).trim().replace(/\s+/g, ' ').toLowerCase();
 /**
@@ -442,6 +463,10 @@ const EVENT_RUN = {
   mail_from: 'Mail', chat_from: 'Teams message', channel_message: 'Channel message', critical: 'Critical item', meeting_ended: 'Meeting ended',
   meeting_soon: 'Meeting soon', meeting_transcript_ready: 'Transcript ready', message_flagged: 'Flagged message', task_overdue: 'Overdue task',
 };
+/** Whether the automation `a` picks an outcome for the email that starts it: by hand it has none, so native refuses the run. */
+export const needsMail = a => !!a?.outcomes?.length;
+export const NEEDS_MAIL = 'It runs when an email arrives. To try it, open it and test it on a recent one.';
+
 /** What started a run, without the record it names: "Run now", "Schedule · 09:00", "Catch-up for 09:00", "Teams message". */
 export function triggerWords(trigger, startedAt, zone) {
   const t = trigger || {};

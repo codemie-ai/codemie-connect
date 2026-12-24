@@ -1,4 +1,70 @@
 {
+  "channel": {
+    "connectionId": null,
+    "data": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": true
+      },
+      "enabled": true,
+      "id": "auto-channel",
+      "name": "Release channel digest",
+      "prompt": "Summarise what the release channels said.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "channels": [
+          "team-eng:chan-general"
+        ],
+        "chatsDays": 1,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "channelPatterns": [
+          {
+            "match": "contains",
+            "teams": [
+              "team-eng"
+            ],
+            "text": "rel"
+          }
+        ],
+        "channels": [
+          "team-eng:chan-release"
+        ],
+        "event": "channel_message",
+        "keywords": [],
+        "kind": "event",
+        "senders": []
+      }
+    },
+    "id": "auto-channel",
+    "kind": "automation",
+    "revision": "rev-1",
+    "source": "local",
+    "updatedAt": 1795000500,
+    "workspaceId": "personal"
+  },
   "event": {
     "connectionId": null,
     "data": {

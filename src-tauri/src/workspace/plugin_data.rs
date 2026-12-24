@@ -12,6 +12,7 @@ use super::reply_context::validate::PlaybookItem;
 use super::{graph, models::*, Core};
 use crate::ai::command::{FolderRun, RunSpec};
 use crate::ai::stream::{AiError, ErrorClass};
+pub use crate::plugins::services::checks::{CheckAnswer, CheckDef, CheckResultKind};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,6 +48,25 @@ pub trait PluginCaller: Send + Sync {
         command: &str,
         args: Value,
     ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, String>>;
+
+    /// Asks plugin `plugin`'s check `id` about `value` (spec Design 5), within 30 s counted from
+    /// now. Every failure is an `Error` answer with its reason; `None` only when `cancel` fired.
+    /// A caller with no plugins answers that the plugin is not available.
+    fn ask_check(
+        &self,
+        _plugin: &str,
+        _id: &str,
+        _value: &str,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> futures_util::future::BoxFuture<'static, Option<CheckAnswer>> {
+        Box::pin(async { Some(CheckAnswer::error("the plugin is not available")) })
+    }
+
+    /// The check `id` of plugin `plugin`, or `None` when the plugin isn't loaded, isn't approved
+    /// for checks, its sheet didn't name `id`, or it didn't provide it.
+    fn check_defs(&self, _plugin: &str, _id: &str) -> Option<CheckDef> {
+        None
+    }
 
     /// Stops all active plugin script subprocesses (for `quiesce` and `stop_background`).
     fn stop_scripts(&self) {}
@@ -498,6 +518,115 @@ pub(crate) mod tests {
                 .filter(|(e, _)| e == event)
                 .map(|(_, p)| p.clone())
                 .collect()
+        }
+    }
+
+    /// Records plugin calls. Checks: `check_defs` answers from `checks`, and each `ask_check`
+    /// is recorded as `(plugin, id, value)` and answered from `check_answers` (else an `Error`);
+    /// while `hold_checks` is set, an `ask_check` waits for its cancel token instead and
+    /// answers `None` (a Stop during the check).
+    pub struct RecordedPluginCalls {
+        pub calls: Mutex<Vec<(String, String, Value)>>,
+        pub next_state: Mutex<&'static str>,
+        pub checks: Mutex<std::collections::HashMap<(String, String), CheckDef>>,
+        pub check_answers: Mutex<std::collections::HashMap<(String, String), CheckAnswer>>,
+        pub check_calls: Mutex<Vec<(String, String, String)>>,
+        pub hold_checks: Mutex<bool>,
+        /// Notified when a held `ask_check` starts waiting.
+        pub check_held: Arc<tokio::sync::Notify>,
+    }
+
+    impl Default for RecordedPluginCalls {
+        fn default() -> Self {
+            Self {
+                calls: Mutex::new(Vec::new()),
+                next_state: Mutex::new("saved"),
+                checks: Mutex::default(),
+                check_answers: Mutex::default(),
+                check_calls: Mutex::default(),
+                hold_checks: Mutex::new(false),
+                check_held: Arc::default(),
+            }
+        }
+    }
+
+    impl RecordedPluginCalls {
+        /// Offers `def` as its plugin's check.
+        pub fn offer(&self, def: CheckDef) {
+            self.checks
+                .lock()
+                .unwrap()
+                .insert((def.plugin.clone(), def.id.clone()), def);
+        }
+
+        /// Plugin `plugin`'s check `id` answers `answer`.
+        pub fn answer(&self, plugin: &str, id: &str, answer: CheckAnswer) {
+            self.check_answers
+                .lock()
+                .unwrap()
+                .insert((plugin.to_string(), id.to_string()), answer);
+        }
+    }
+
+    impl PluginCaller for RecordedPluginCalls {
+        fn ask_check(
+            &self,
+            plugin: &str,
+            id: &str,
+            value: &str,
+            cancel: tokio_util::sync::CancellationToken,
+        ) -> futures_util::future::BoxFuture<'static, Option<CheckAnswer>> {
+            self.check_calls
+                .lock()
+                .unwrap()
+                .push((plugin.into(), id.into(), value.into()));
+            if *self.hold_checks.lock().unwrap() {
+                let held = self.check_held.clone();
+                return Box::pin(async move {
+                    held.notify_one();
+                    cancel.cancelled().await;
+                    None
+                });
+            }
+            let answer = self
+                .check_answers
+                .lock()
+                .unwrap()
+                .get(&(plugin.to_string(), id.to_string()))
+                .cloned()
+                .unwrap_or_else(|| CheckAnswer::error("the plugin is not available"));
+            Box::pin(async move { Some(answer) })
+        }
+
+        fn check_defs(&self, plugin: &str, id: &str) -> Option<CheckDef> {
+            self.checks
+                .lock()
+                .unwrap()
+                .get(&(plugin.to_string(), id.to_string()))
+                .cloned()
+        }
+
+        fn call_plugin(
+            &self,
+            plugin: &str,
+            command: &str,
+            args: Value,
+        ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, String>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((plugin.into(), command.into(), args.clone()));
+            let state = *self.next_state.lock().unwrap();
+            if args["vaults"] == json!([]) {
+                return Box::pin(async { Ok(json!({"saved": []})) });
+            }
+            Box::pin(async move {
+                Ok(json!({
+                    "state": state,
+                    "path": "knowledge/notes/sync.md",
+                    "saved": [{"state": state, "path": "knowledge/notes/sync.md"}],
+                }))
+            })
         }
     }
 

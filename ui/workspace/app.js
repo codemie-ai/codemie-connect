@@ -6,16 +6,17 @@ import { updateItems, decisionCount, laterUntil, newerApp, updatesSignature } fr
 import { icon } from './icons.js';
 import { badge, button, toast, openModal, confirmModal, onModalClose, field, textInput, textArea, select, checkbox, controlSelector, soleMatch } from './ui.js';
 import { calendarWindow, calendarCoverage, calendarIds, calendarCatalog, calendarColors } from './calendar-model.js';
-import { active, decisions, connectionState, records, LANES, messageTitle, collapseChats, messageKey, conversation, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryJob, summaryFor } from './selectors.js';
+import { active, decisions, connectionState, records, LANES, messageTitle, messageKey, conversation, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryJob, summaryFor } from './selectors.js';
+import { isChannelPost } from './twin-model.js';
 import { askCommitment, askCommitmentId } from './summary-state.js';
 import { dayKey, dateFromKey, lastFolder, zonedParts } from './format.js';
 import { today, drawnGrid, tileDefs } from './view-today.js';
 import { createTodayController, attachTodayDrag, newTodayView } from './today-controller.js';
 import { GRID, todayOf } from './today-grid.js';
 import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './dock-model.js';
-import { attachDock } from './dock-controller.js';
+import { attachDock, markTabOverflow } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
-import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread } from './view-inbox.js';
+import { inbox, trackedMove, trackedFlagClear, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm, readerThread, keepSelection, openMessageState } from './view-inbox.js';
 import { markDone } from './inbox-done.js';
 import { createMessageTexts, frameHtml, textKey } from './message-text.js';
 import { fillMailFrames, refitMailFrames } from './mail-frame.js';
@@ -23,7 +24,7 @@ import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
   anyVoiceLayerOn, withSkillOption, claudeText,
 } from './draft-state.js';
-import { settings, settingsTabFor, SETTINGS_GROUPS, SETTINGS_MENU } from './view-settings.js';
+import { settings, settingsTabFor, SETTINGS_GROUPS, SETTINGS_MENU, workingHoursFromForm } from './view-settings.js';
 import { renderMarkdown } from './markdown.js';
 import { trackPress } from './press.js';
 import { createCodemieService, prefCache } from './codemie/service.js';
@@ -31,7 +32,7 @@ import { createCodemieController } from './codemie/controller.js';
 import { createRunLog } from './codemie/run-log.js';
 import { createSetupSession } from './codemie/setup-session.js';
 import { startSetup, cancelSetup } from '../setup-driver.js';
-import { automations, AUTOMATION_TABS, AUTOMATIONS_DOCK, hubTab } from './view-automations.js';
+import { automations, AUTOMATION_TABS, automationsDock, hubTab } from './view-automations.js';
 import { createAutomationsController, notificationTarget, newAutomationsState, HUB_ACTIONS } from './automations-controller.js';
 import { analyticsView, analyticsCharts } from './view-analytics.js';
 import { createAnalyticsController, attachAnalyticsTips } from './analytics-controller.js';
@@ -230,7 +231,9 @@ const replyInFlight = new Set();
 // in the background. Action id → {sourceId, onSent, note}, until its record says how it went.
 const sending = new Map();
 const asksSaving = new Set();
-const KEEP_FOCUS = new Set(['ai-draft-pick', 'ai-draft-context', 'ai-draft-original', 'summary-toggle', 'automation-kind', 'run-toggle', 'automation-rule-filter', 'automation-pick-playbook', 'select-report', 'dock-tab', 'sidebar-toggle', 'sidebar-fold', 'settings-group', 'settings-groups-all', 'settings-menu-toggle', 'layout-handles', 'analytics-step', 'analytics-step-toggle', 'analytics-session-tab']);
+const KEEP_FOCUS = new Set(['ai-draft-pick', 'ai-draft-context', 'ai-draft-original', 'summary-toggle', 'automation-kind', 'run-toggle', 'automation-rule-filter', 'automation-pick-playbook', 'select-report', 'dock-tab', 'sidebar-toggle', 'sidebar-fold', 'settings-group', 'settings-groups-all', 'settings-menu-toggle', 'layout-handles', 'analytics-step', 'analytics-step-toggle', 'analytics-session-tab',
+  // The editor's step moves: the rail option Up/Down just focused stays focused (AC18).
+  'automation-select-step', 'automation-step-prev', 'automation-step-next', 'automation-next-problem']);
 let lastDraftSignature = '';
 // Updates that arrived while held (the draft options popover open, a card or widget dragged, the
 // mouse button down); shown once that ends.
@@ -588,6 +591,7 @@ async function render() {
     }
   }
   placeDraftPopover();
+  markTabOverflow(root);
   syncLaneEdges(true);
   // Plugins' call slots follow the meeting the Meetings page shows (Echo's call page), told when
   // it changes.
@@ -740,12 +744,7 @@ document.addEventListener('keydown', ev => {
 });
 
 function ensureSelection(s) {
-  if (state.lane === 'decisions') return;
-  const items = collapseChats(filteredMessages(s, state).filter(m => m.data.lane === state.lane)).items;
-  // Follow the conversation when a chat's newest message changes under the selection.
-  const pick = items.find(m => m.id === state.selectedMessage) || items.find(m => messageKey(m) === state.selectedKey) || items[0];
-  state.selectedMessage = pick?.id || null;
-  state.selectedKey = pick ? messageKey(pick) : null;
+  keepSelection(s, state);
 }
 
 // ---------------------------------------------------------------- navigation
@@ -1573,12 +1572,14 @@ const automationsUi = store && createAutomationsController({
   focus: selectors => focusFirst(selectors),
   connect: caps => connectMicrosoft(caps),
   pickFolder: () => invoke('pick_project_folder'),
+  request: (op, data) => invoke('plugins_request', data === undefined ? { op } : { op, data }),
 });
 
 /** Automations' tab `tab` (`runs` …), as a hash names it: the tab chosen last, shown in whichever
  *  section holds it. v1's `automations` and `templates` open Workflows. */
 function showAutomationsTab(tab) {
-  const [name, id] = AUTOMATION_TABS.find(([x]) => x === hubTab(tab));
+  const wanted = AUTOMATION_TABS.find(([x]) => x === hubTab(tab));
+  const [name, id] = DOCKS.automations.tabs[wanted[1]] ? wanted : AUTOMATION_TABS[0];
   state.automations.tab = name;
   showDockTab('automations', id);
 }
@@ -1660,15 +1661,25 @@ if (todayUi) {
 // kept here. With nothing stored yet, Calendar takes the old calendar list choice
 // (`codemie.calendar.sidebar`) and Meetings the old hidden list (`codemie.meetings.wide`), which
 // are no longer written.
-const DOCKS = { inbox: INBOX_DOCK, calendar: CALENDAR_DOCK, meetings: MEETINGS_DOCK, automations: AUTOMATIONS_DOCK };
+const DOCKS = {
+  inbox: INBOX_DOCK, calendar: CALENDAR_DOCK, meetings: MEETINGS_DOCK,
+  // A start on a link asks before the first snapshot is read.
+  get automations() { return automationsDock(store.get()?.snapshot); },
+};
 const DOCK_LEGACY = {
   calendar: () => (localPref('codemie.calendar.sidebar', 'true') === 'false' ? { collapse: ['cal-side'] } : null),
   meetings: () => (localPref('codemie.meetings.wide', 'false') === 'true' ? { collapse: ['mtg-list'] } : null),
 };
 const dockStorage = { getItem: key => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value) };
 const dockLayouts = {};
+const dockDefs = {};
 const docks = {
-  get: page => (dockLayouts[page] ||= loadDock(dockStorage, page, DOCKS[page], DOCK_LEGACY[page]?.() || null)),
+  // Read again when the page's sections change (Automations with Workflows switched on or off).
+  get: page => {
+    const def = DOCKS[page];
+    if (dockDefs[page] !== def) Object.assign(dockDefs, { [page]: def }) && delete dockLayouts[page];
+    return (dockLayouts[page] ||= loadDock(dockStorage, page, def, DOCK_LEGACY[page]?.() || null));
+  },
   set: (page, layout) => {
     dockLayouts[page] = layout;
     saveDock(dockStorage, page, layout);
@@ -2571,18 +2582,22 @@ async function handle(action, el, ev) {
     // Instant, not smooth: every click re-renders right after, keeping the strip where it is then.
     case 'lanes-scroll': { const strip = el.parentElement.querySelector('.ws-lanes'); strip.scrollLeft += Number(el.dataset.dir) * strip.clientWidth * 0.7; syncLaneEdges(); return undefined; }
     case 'channel': state.channel = el.dataset.channel; state.selectedMessage = null; return render();
+    case 'tracked-filter': state.tracked = !state.tracked; state.selectedMessage = null; return render();
+    // The tracked badge's menu: another stage, or done. A flow that changed meanwhile answers with a stale_view toast.
+    case 'tracked-move':
+      el.closest('details')?.removeAttribute('open');
+      await trackedMove(mutate, el.dataset);
+      return toast(el.dataset.done ? 'Marked done.' : 'Moved.', 'success');
+    // The flag chip's Clear: stores only when it was cleared; no notification.
+    case 'tracked-flag-clear':
+      await trackedFlagClear(mutate, el.dataset);
+      return toast('Flag cleared.', 'success');
     case 'select-message': return selectMessage(id);
     // A row's Done: that row's thread only, without selecting, opening or acknowledging another.
     case 'message-done': return markDone({ mutate, toast }, [id]);
     case 'open-message': {
       const m = getRecord('message', id);
-      if (m) {
-        state.lane = m.data.lane || 'reply';
-        state.channel = 'all';
-        state.search = '';
-        state.selectedMessage = id;
-        state.selectedKey = messageKey(m);
-      }
+      if (m) Object.assign(state, openMessageState(m));
       return route('inbox');
     }
     case 'inbox-more': state.inboxLimit += 200; return render();
@@ -2867,6 +2882,7 @@ async function submitForm(form) {
     case 'meeting-notes': case 'meeting-task': return meetingsUi.submit(form, f);
     case 'plugin-addresses': case 'plugin-setting': return pluginsUi.submit(form, f);
     case 'time-zone': await mutate('settings_update', { timeZone: String(f.get('timeZone')).trim() }); return toast('Time zone saved.', 'success');
+    case 'working-hours': await mutate('settings_update', { workingHours: workingHoursFromForm(f) }); return toast('Working hours saved.', 'success');
     case 'quiet-hours': await mutate('settings_update', { quietStart: f.get('quietStart'), quietEnd: f.get('quietEnd') }); return toast('Quiet hours saved.', 'success');
     case 'mail-signature': await mutate('settings_update', { mailSignature: String(f.get('mailSignature') || '') }); return toast('Signature saved.', 'success');
     case 'registration':
@@ -2901,7 +2917,7 @@ async function prepareReply(id, body) {
   // A review that was prepared opens even when keeping the draft failed.
   const [saved, prepared] = await Promise.allSettled([
     mutate('draft_save', { text: body, sourceId: id, sourceRevision: m.revision }),
-    mutate('action_prepare', { kind: mail ? 'mail_reply' : 'chat_reply', sourceId: id, body, ...chosen }),
+    mutate('action_prepare', { kind: mail ? 'mail_reply' : isChannelPost(m) ? 'channel_reply' : 'chat_reply', sourceId: id, body, ...chosen }),
   ]);
   if (prepared.status === 'rejected') throw prepared.reason;
   if (saved.status === 'rejected') toast('Your reply was not kept as a draft, but its review is ready.', 'info');
@@ -2942,14 +2958,15 @@ document.addEventListener('click', async ev => {
   if (el.matches('input[type=checkbox],input[type=radio],select')) return;
   ev.preventDefault();
   if (el.disabled) return;
-  const keepFocus = KEEP_FOCUS.has(el.dataset.action);
+  // A commit button (Save and run) is held off by its dialog while the submit is in flight.
+  const keepFocus = KEEP_FOCUS.has(el.dataset.action) || el.matches('[data-commit]');
   if (!keepFocus) el.disabled = true;
   try {
     await handle(el.dataset.action, el, ev);
   } catch (err) {
     fail(err);
   } finally {
-    el.disabled = false;
+    if (!el.matches('[data-commit]')) el.disabled = false;
   }
 });
 
@@ -3016,6 +3033,9 @@ document.addEventListener('submit', async ev => {
 
 document.addEventListener('input', ev => {
   if (codemie.input(ev.target)) return;
+  // Typing in the workflow editor patches its problems, rail and footer; the control typed in is
+  // never redrawn. The handlers below (counters, find boxes) still run.
+  if (ev.target.closest?.('#automation-editor, #automation-editor-name')) automationsUi?.onEditorInput(ev.target.closest('form'), ev.target);
   // A list's find box (the workflow editor's chats): rows that don't match hide; ticked rows stay.
   if (ev.target.matches?.('[data-filter-list]')) {
     const list = document.getElementById(ev.target.getAttribute('aria-controls'));
@@ -3158,6 +3178,7 @@ document.addEventListener('mouseup', released, true);
 window.addEventListener('blur', released);
 document.addEventListener('dragstart', released, true);
 window.addEventListener('resize', placeDraftPopover);
+window.addEventListener('resize', () => markTabOverflow(root));
 window.addEventListener('resize', measureToday);
 window.addEventListener('resize', () => refitMailFrames(root));
 document.addEventListener('scroll', placeDraftPopover, true);
@@ -3340,7 +3361,7 @@ let minuteTimer;
 function scheduleMinuteRender() {
   clearTimeout(minuteTimer);
   minuteTimer = setTimeout(async () => {
-    if (ready && ['today', 'calendar', 'automations', 'meetings', 'analytics'].includes(state.route) && !modalOpen() && !editing()) await render().catch(() => {});
+    if (ready && ['today', 'inbox', 'calendar', 'automations', 'meetings', 'analytics'].includes(state.route) && !modalOpen() && !editing()) await render().catch(() => {});
     scheduleMinuteRender();
   }, 60_000 - (Date.now() % 60_000) + 50);
 }

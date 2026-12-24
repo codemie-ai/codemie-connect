@@ -1,8 +1,8 @@
 // Settings. Microsoft 365 is one sign-in: every source syncs automatically.
 import { escapeHtml as e } from './store.js';
 import { icon, microsoftLogo, teamsGlyph, outlookGlyph } from './icons.js';
-import { avatar, badge, button, card, emptyState, field, select, settingRow, toggle, textArea, textInput, spinner } from './ui.js';
-import { records, syncShown, SYNC_EVERY, sourceCounts, chatCatalog, connectionState, tasksDueJob, retryable } from './selectors.js';
+import { avatar, badge, button, card, checkbox, emptyState, field, select, settingRow, toggle, textArea, textInput, spinner } from './ui.js';
+import { records, workflowsOn, syncShown, SYNC_EVERY, sourceCounts, chatCatalog, connectionState, tasksDueJob, retryable } from './selectors.js';
 import { calendarCatalog } from './calendar-model.js';
 import { formatDateTime, agoLabel } from './format.js';
 import { aiPanel } from './settings-ai.js';
@@ -174,12 +174,44 @@ function generalPanel(s, storage = {}) {
         ${button('Save', { type: 'submit', variant: 'primary' })}
         ${button(`Use ${THIS_COMPUTER}’s zone`, { action: 'zone-detect', variant: 'ghost' })}
       </form>
+      ${workingHoursForm(s.settings.workingHours)}
       ${settingRow({ title: `Keep running in the ${MENU_BAR}`, text: `Closing the window keeps Connect syncing and reminding. Quit from the ${MENU_BAR} stops it.`, control: toggle({ action: 'setting-toggle', checked: s.settings.background, attrs: { 'data-key': 'background', 'aria-label': `Keep running in the ${MENU_BAR}` } }) })}
       ${menuBarRows(s.settings.menuBar || {})}
       ${settingRow({ title: 'Launch at login', text: 'Start Connect when you sign in to your computer.', control: toggle({ action: 'setting-toggle', checked: s.settings.launchAtLogin, attrs: { 'data-key': 'launchAtLogin', 'aria-label': 'Launch at login' } }) })}
       ${settingRow({ title: 'AI reply drafts', text: 'Choose Claude Code or a CodeMie profile for drafts and summaries. Connect never sends without your review.', control: button('Claude settings', { action: 'settings-tab', iconName: 'spark', attrs: { 'data-tab': 'ai' } }) })}`,
-  }) + storageCard(storage.info, storage);
+  }) + workflowsCard(s) + storageCard(storage.info, storage);
 }
+
+/** Workflows are off until switched on here; off keeps the saved ones, paused. */
+function workflowsCard(s) {
+  const on = workflowsOn(s);
+  const saved = records(s, 'automation').length;
+  const kept = !on && saved ? ` ${saved === 1 ? 'Your saved workflow is' : `Your ${saved} saved workflows are`} kept, paused.` : '';
+  return card({
+    title: 'Workflows', iconName: 'automations', actions: badge('Preview', 'info'),
+    body: settingRow({
+      title: 'Turn on Workflows',
+      text: `Work Connect does on a schedule or when something arrives: tracked client channels, reports, briefings and replies prepared for you. They are in Automations.${kept}`,
+      control: toggle({ action: 'setting-toggle', checked: on, attrs: { 'data-key': 'workflows', 'aria-label': 'Turn on Workflows' } }),
+    }),
+  });
+}
+
+const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
+
+/** Working hours (days, start and end in the workspace time zone): response limits on tracked
+ *  flows count in them, and Today's free time and free-slot proposals stay inside them. */
+function workingHoursForm(hours = { days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00' }) {
+  return `<form class="ws-inline-form" data-form="working-hours">
+        ${field('Working days', `<span class="ws-actions">${WEEKDAYS.map(([day, label]) => checkbox({ name: 'days', value: day, checked: hours.days.includes(day), label })).join('')}</span>`, 'Response limits count working time only; Today’s free time follows these hours.')}
+        ${field('Working hours from', textInput({ type: 'time', name: 'start', value: hours.start, required: true }))}
+        ${field('until', textInput({ type: 'time', name: 'end', value: hours.end, required: true }))}
+        ${button('Save', { type: 'submit' })}
+      </form>`;
+}
+
+/** The Working hours form as `settings_update`'s `workingHours`; native validates it. */
+export const workingHoursFromForm = f => ({ days: f.getAll('days').map(Number), start: String(f.get('start') || ''), end: String(f.get('end') || '') });
 
 /** The count beside the menu bar icon: whether it shows, and the sources it adds up. */
 function menuBarRows(menuBar) {
@@ -362,6 +394,18 @@ function queuesPanel(s) {
     actions: button('Add schedule', { action: 'schedule-new', iconName: 'plus' }),
     body: schedules.length ? `<div class="ws-rows">${schedules.map(r => `<div class="ws-row"><span class="ws-row-icon">${icon('bell')}</span><div class="ws-row-main"><strong>${e(r.data.label || r.data.kind)}</strong><span>${e(r.data.time)} · ${r.data.weekdays ? 'Weekdays' : 'Every day'} · next ${e(formatDateTime(r.data.nextAt, zone))}</span></div>${button('', { action: 'schedule-delete', iconName: 'trash', variant: 'ghost', title: 'Remove schedule', attrs: { 'data-id': r.id } })}</div>`).join('')}</div>`
       : emptyState({ iconName: 'clock', title: 'No schedules', text: 'Schedule a daily reminder, for example to plan your day at 09:00.' }),
+  }) + meaningUseCard(s);
+}
+
+/** Workflows' "Match by meaning": this hour's checks of the fixed cap, read-only (native leaves
+ *  `meaningUse` out when none were made this hour). */
+function meaningUseCard(s) {
+  const used = Number(s.meaningUse?.used) || 0;
+  const cap = Number(s.meaningUse?.cap) || 100;
+  return card({
+    title: 'Match by meaning', iconName: 'spark',
+    body: `<p class="ws-muted ws-hint">Workflows that match by meaning check each message once with the cheapest Claude model. When the hour’s checks run out, the rest wait for the next hour.</p>
+      ${settingRow({ title: `${used} of ${cap} meaning checks used this hour`, text: 'The hourly limit is fixed.', control: '' })}`,
   });
 }
 
@@ -381,6 +425,7 @@ function privacyPanel(s) {
 const JOB_LABEL = {
   sync: 'Microsoft sync', reminder: 'Reminder', notification: 'Critical alert', ai_draft: 'AI reply draft', calendar_window: 'Calendar period', automation_run: 'Automation run',
   transcript_check: 'Transcript check', transcript_download: 'Transcript save', meeting_notes: 'Meeting notes',
+  meaning_judge: 'Meaning check',
 };
 /** What a job is called in Activity. */
 export const jobLabel = job => (tasksDueJob(job) ? 'Tasks due today' : JOB_LABEL[job.kind] || job.kind);

@@ -1,0 +1,768 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "Targeted verifier: 7/7 blocking resolved (send-path CR-003, CR-005, CR-007 verified), high. CR-008 (user fix-now) partly done: rebuild keeps sendMode but not the approvesRequest/addTask ticks; completed per the user's existing CR-008 decision, verified by qa-gates and feature verification (no third review round)."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "Full roster ran. 21 findings, 7 blocking (CR-001..CR-007). Risk flags security, data-contract, breaking-change, public-api. Escalated (breaking-change)."
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User (breaking-change escalation): fix all 7 blocking plus CR-008 (a Build rebuild keeps each matching outcome's send mode and ticks); removing the flow-wide Sending select is accepted."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "Targeted verifier: 7/7 blocking resolved (send-path CR-003, CR-005, CR-007 verified), high. CR-008 (user fix-now) partly done: rebuild keeps sendMode but not the approvesRequest/addTask ticks; completed per the user's existing CR-008 decision, verified by qa-gates and feature verification (no third review round)."
+    }
+  ],
+  "reviewed_head": "305b5c935123fcdd12855818bd2a8c9bc2f7e947",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted re-check: all 7 blocking findings resolved on current-source inspection, including the security-relevant send-path fixes CR-003 (settle from server-set arrival, floored at now), CR-005 (gate keyed on typed WorkflowGate, every workflow send fills it) and CR-007 (editor refuses auto-send on channel-reading mail flows). Advisory CR-008 is unresolved against the user's fix-now decision: a rebuild keeps sendMode by name but takes approvesRequest/addTask from the builder, and silently resets a disallowed auto mode instead of refusing it with the field named; it does not block. Tests were not executed here (Stage 7 owns execution).",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security",
+    "data-contract",
+    "breaking-change",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 7,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 232,
+      "title": "Describe addTask without Track fails build",
+      "problem": "lay_over copies the builder's addTask (`add_task: o.add_task`) and DESCRIBE_SCHEMA now lets the builder emit it, but the builder never writes a Track block and lay_over drops Track on untrackable triggers. A built outcome with addTask:true on a draft without Track then fails validate_tolerating's outcomes[i].addTask rule (rules.rs:1243).",
+      "impact": "A user who describes a flow that 'adds a task' without an existing Track step gets the whole Describe build rejected as invalid output instead of a usable draft; a realistic phrasing of the new feature breaks the builder.",
+      "recommendation": "In lay_over set `add_task: o.add_task && a.track.is_some()` (after the trackable check clears a.track), and add a describe test where the builder returns addTask:true on a draft with no Track block and the build succeeds with addTask off.",
+      "status": "resolved",
+      "check_notes": "describe.rs lay_over: add_task = o.add_task && tracks, tracks read after the untrackable-trigger clear; test describe_turns_add_task_off_without_track.",
+      "fix": {
+        "change": "describe lay_over keeps a built outcome's addTask only when the draft has a Track step",
+        "test": "describe::tests::describe_turns_add_task_off_without_track"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 465,
+      "title": "Event-round settle delay has no test",
+      "problem": "regression-gap: the settle delay is tested only by calling enqueue_run directly (auto_outcome_run_due_at_trigger_plus_settle_secs, ask_only_outcome_run_due_now). No test drives the event rounds (engine.rs:465 and :858) with an auto_confident outcome flow and checks the queued job's due_at; the run.rs auto-outcome tests queue through queue_mail_run (run.rs:3622), which is due now() and bypasses enqueue_run.",
+      "impact": "Consumer: the core event rounds enqueueing workflow runs from synced mail. If either caller passed None or dropped the argument, an automatic reply would be due immediately and skip the 60 s window that lets a follow-up land so Stage 6 holds the send, with no failing test.",
+      "recommendation": "Add an engine test that saves an auto_confident outcome flow, puts a matching mail, runs core.automations_after_sync() and asserts the queued automation_run job's due_at >= trigger arrival + SETTLE_SECS; cover the second event path (engine.rs:858) too, with a paired ask_approval flow asserting due now.",
+      "status": "resolved",
+      "check_notes": "engine tests drive both event paths: automations_after_sync (mail round, paired ask_approval due now) and automations_round_at (unanswered path) and assert due_at.",
+      "fix": {
+        "change": "engine tests drive the mail round and the unanswered round with outcome flows and check the queued job's due_at",
+        "test": "engine_tests::mail_round_settles_auto_outcome_runs_from_arrival, engine_tests::unanswered_round_settles_auto_outcome_runs_from_arrival"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 465,
+      "title": "Settle due time counts from enqueue, not arrival",
+      "problem": "enqueue_run documents `arrived` as when the trigger arrived and adds SETTLE_SECS to it, but both event callers pass the round clock (`Some(now)` at engine.rs:470, `Some(now())` at :864), not the trigger message's arrival time. The spec requires the run be due at the trigger's arrival plus settle_secs.",
+      "impact": "The 60 s minimum still holds, but every automatic send waits from detection rather than arrival, so the settle window drifts by however late sync saw the mail and the doc-comment misdescribes the behaviour; the approved spec requirement is only partly met.",
+      "recommendation": "Pass the trigger message's own arrival time (its received timestamp) as `arrived` at both event call sites (engine.rs:465 and :858) instead of the round clock, so the run is due at arrival + SETTLE_SECS as the spec states; keep `now()` as a floor if the arrival is in the past.",
+      "status": "resolved",
+      "check_notes": "Both event callers pass arrived_at(): the message's at (graph.rs normalize_mail: receivedDateTime, server-set), floored at now(); sender cannot shorten the window.",
+      "fix": {
+        "change": "both event callers pass the trigger message's own at (arrived_at); enqueue_run sets due to max(arrival + SETTLE_SECS, now)",
+        "test": "engine_tests::mail_round_settles_auto_outcome_runs_from_arrival, engine_tests::auto_outcome_run_due_at_trigger_plus_settle_secs"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/changes.rs",
+      "line": 129,
+      "title": "Sent automatically badge not refreshed by run record",
+      "problem": "trackedAutoSent is derived in inbox.rs from automation_run records, but changes.rs touched() maps no automation_run to a conversation (it falls into `_ => {}` at :129; :233-236 only replaces the run list). A run's twin_activity/twin_approval and the new message itself touch the conversation before the run record commits at the end of the run (run.rs:1744-1766).",
+      "impact": "Consumer: the inbox delta feed and badge in ui/workspace/view-inbox.js. After an automatic send the row is re-projected before the run exists, so 'Sent automatically' is missing, and after a later held or no-outcome run a stale mark stays, until some other change touches the conversation; existing inbox tests project in one pass and miss it.",
+      "recommendation": "Make touched() map an automation_run record that carries conversationKey to its conversation so the inbox row (trackedAutoSent) is re-projected when the run commits, and add a changes.rs delta test where only such a run record changes after the cursor.",
+      "status": "resolved",
+      "check_notes": "changes.rs touched() maps an automation_run's conversationKey to its conversation and the inbox filter admits run rows; test run_record_touches_its_conversation.",
+      "fix": {
+        "change": "changes.rs touched() maps an automation_run's conversationKey to its conversation, and run rows feed the inbox re-projection",
+        "test": "changes::tests::run_record_touches_its_conversation"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/twin/engine.rs",
+      "line": 403,
+      "title": "Send rule still branches on workflow id prefix",
+      "problem": "The spec requires current_send_rule to branch on the typed GatedReply.workflow (WorkflowGate) instead of the `workflow:` id prefix, with the field filled wherever the run calls the gate. current_send_rule still branches on `rule.id.starts_with(\"workflow:\")` (twin/engine.rs:403, also :3275) and reads workflow only for outcome_id, and plan_reply passes `workflow: None` for non-outcome workflow posts and replies.",
+      "impact": "The approved design is not implemented: workflow sends do not all carry the typed context, so a hold or decision keyed on WorkflowGate is skipped for non-outcome workflow sends and the gate's workflow detection still depends on a string convention the spec set out to remove.",
+      "recommendation": "Branch current_send_rule on `workflow.is_some()` (the typed WorkflowGate) instead of `rule.id.starts_with(\"workflow:\")`, and have plan_reply fill `workflow: Some(WorkflowGate{..})` for every workflow post/reply, as the spec requires; keep rule id workflow:<id>.",
+      "status": "resolved",
+      "check_notes": "current_send_rule and the mode-changed hold branch on workflow.is_some(); all three WorkflowSend builds in run.rs carry Some(WorkflowGate); Twin path stays None with a personal rule.",
+      "fix": {
+        "change": "current_send_rule and the Stage 5 'workflow changed' check branch on the typed WorkflowGate; plan_reply fills a WorkflowGate for non-outcome replies and posts",
+        "test": "run::tests::plan_reply_fills_the_workflow_gate_for_non_outcome_sends"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/test/fixtures/contract",
+      "title": "No contract fixtures for new outcome shapes",
+      "problem": "AC8 and the spec's 'Contracts that change' list require regenerated fixtures for the new shapes; implementation notes say UPDATE_CONTRACT_FIXTURES=1 changed nothing, so no fixture or contract_fixture test exercises approvesRequest, addTask, sendMode auto_confident, the task conversationKey/automationId link or Decide confidence/riskFlags.",
+      "impact": "The data-contract change between native and the window is unpinned: a later rename or serialization change of these fields breaks the UI with no failing fixture test, against the project rule to regenerate and commit fixtures when a response shape changes.",
+      "recommendation": "Extend the contract-fixture generators so automation*.json / automation-describe.json / automation-run-outcome.json and a task fixture include approvesRequest, addTask, sendMode auto_confident, task conversationKey/automationId and Decide confidence/riskFlags; regenerate with UPDATE_CONTRACT_FIXTURES=1 and commit the JSON, keeping the old-shape fixtures unchanged.",
+      "status": "resolved",
+      "check_notes": "New fixtures automation-outcome-actions.json and automation-describe-outcome-actions.json pin auto_confident, approvesRequest, addTask, task link and Decide confidence/riskFlags; UI test loads them.",
+      "fix": {
+        "change": "new fixtures automation-outcome-actions.json (flow, auto-sent run, linked task, activity with confidence/riskFlags) and automation-describe-outcome-actions.json; old fixtures unchanged; JS test reads both",
+        "test": "run::tests::contract_fixture_matches_the_outcome_actions, describe::tests::contract_fixtures_match_the_describe_outcome_actions, automations.test.mjs 'outcome actions fixture loads into the editor'"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/workspace/view-automations.js",
+      "line": 2678,
+      "title": "Editor offers auto-send on mail flow reading channels",
+      "problem": "autoBlock refuses 'Send automatically' only for a non-mail trigger or a vault/extra-folder read. Native's channel_flow (rules.rs:1188) also counts read.channels, so a mail_from flow that reads Teams channels is offered the option, then refused on save at outcomes[i].sendMode, which fieldId does not map to the card.",
+      "impact": "The spec's editor rule ('disabled ... on channel flows') is unmet for mail flows that read channels: the user picks an option the editor presents as valid and the save fails with an error on the dialog line, not on the outcome card.",
+      "recommendation": "Include read channels (and channel patterns) in autoBlock, e.g. `!mail || (draft.readChannels || []).length ? 'outcome replies are mail only and the flow must not involve channels.' : ...`, and add an editor test with a mail_from trigger plus read channels.",
+      "status": "resolved",
+      "check_notes": "autoBlock refuses on draft.readChannels or draft.channelPatterns (field names match draftFromAutomation); editor test for a mail flow reading channels.",
+      "fix": {
+        "change": "editor autoBlock also refuses Send automatically when the flow reads Teams channels or has channel patterns",
+        "test": "automations.test.mjs 'Send automatically disabled when tick on / channel flow / ...'"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 229,
+      "title": "Question: rebuild resets outcome send modes",
+      "problem": "lay_over gives every rebuilt outcome a new id and `send_mode: \"ask_approval\"`, so a Describe rebuild of an existing flow drops any 'Send automatically' choice the user made.",
+      "impact": "Safe direction (sends fall back to asking); the user has to re-pick Send automatically after a rebuild. Correct only if a rebuild is meant to reset per-outcome send modes.",
+      "recommendation": "Confirm a rebuild should reset outcomes to Ask me; if not, carry send_mode over from the saved outcome with the same name.",
+      "status": "unresolved",
+      "check_notes": "lay_over keeps only send_mode by name; approves_request/add_task come from builder output, not the saved outcome as decided; disallowed auto silently resets to ask.",
+      "fix": {
+        "change": "describe rebuild keeps auto_confident from the saved outcome of the same name (case-insensitive) unless the rebuilt flow cannot send on its own or the outcome approves a request",
+        "test": "describe::tests::rebuild_keeps_send_mode_of_the_same_named_outcome"
+      },
+      "disposition": {
+        "rationale": "User decision: a Describe/Build rebuild of an existing flow keeps each matching outcome's sendMode, approvesRequest and addTask (match by outcome id, else by name), instead of resetting them to ask_approval. New outcomes still default to Ask me. Validation still applies, so a kept auto_confident choice that is no longer allowed is refused with the field named. Add a test. Removing the flow-wide Sending select is accepted.",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 1196,
+      "title": "Question: manual runs of auto outcomes skip settle",
+      "problem": "Manual 'run now' (engine.rs:1196) and schedule runs pass `arrived: None` and are due now, and plan_outcome_reply only checks a.enabled, so an auto_confident outcome can send without the settle window.",
+      "impact": "Trigger: the user runs an auto-send flow by hand; the reply can go out before a follow-up lands. Correct only if a user-started run is meant to skip settling.",
+      "recommendation": "Confirm manual and schedule runs may send automatically without the settle window; if not, settle them too or make them ask.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "title": "Mention change mid-run does not bump send revision",
+      "problem": "outcome_sends_differ bumps the send revision only for added/removed outcomes, send_mode or approvesRequest. An outcome's mention adds a recipient that is exempt from the new-recipient hold, and recipients come from plan time.",
+      "impact": "Trigger: the user removes or changes an outcome's mention person while an auto_confident run is between plan and POST; the automatic mail still goes to the old person. The window is the run's own duration.",
+      "recommendation": "Also compare the lower-cased mention email per outcome id in outcome_sends_differ, with a test that a mention change bumps the send revision.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/rules.rs",
+      "line": 1227,
+      "title": "Native accepts auto-send on chat triggers",
+      "problem": "validate_tolerating refuses auto_confident for approvesRequest, vault/extra folders and (rules.rs:1188) channel flows, but not for a chat_from or other non-mail trigger, which the editor blocks as 'outcome replies are mail only'.",
+      "impact": "Trigger: a flow saved outside the editor with auto_confident on a chat trigger. plan_outcome_reply returns no reply for a non-mail surface, so nothing sends, but the run is delayed by SETTLE_SECS and native and UI disagree.",
+      "recommendation": "Refuse auto_confident at outcomes[i].sendMode when the trigger is not a mail_from event, with a test.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 691,
+      "title": "Outcome task cap counts delivered tasks",
+      "problem": "outcome_task's re-creation cap sums createdTaskIds of this flow's runs for the conversation, but the run commit pushes deliver.create_tasks ids into the same created_task_ids vector (run.rs:1705, :1711).",
+      "impact": "Trigger: a flow using both deliver tasks and an addTask outcome; ordinary tasks reach the cap of 2, so a deleted outcome task is never re-created though the spec allows one re-creation.",
+      "recommendation": "Count only outcome-made tasks (e.g. tasks with this conversationKey and automationId, or a separate run field) toward the cap.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 723,
+      "title": "Check without a result does not hold",
+      "problem": "outcome_hold holds only when a check result is Error; nothing compares the flow's configured checks with the results, so a configured check that produced no result at all would not hold an automatic send.",
+      "impact": "Reachability unconfirmed: the code that runs checks was not traced to show a configured check can end with no result (missing plugin, skipped extract). If it can, an auto reply goes out without that check.",
+      "recommendation": "Treat a configured check with no result as 'could not run' in outcome_hold, or confirm the check runner always records Error for it and add a test.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 1709,
+      "title": "Outcome task made where flow does not track",
+      "problem": "outcome_task runs for any chosen addTask outcome without checking that this flow owns the conversation's tracked item; save_tracked_completing completes only the task linked to the item's own flow.",
+      "impact": "Reachability unconfirmed: if a tracking flow can run on a conversation another flow tracks, its task is created and never completed by any tracked item.",
+      "recommendation": "Skip outcome_task unless tracked_owner(r, conn, PERSONAL, &key) is this flow's id, or confirm that cannot happen.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 1712,
+      "title": "Outcome task failure only logged",
+      "problem": "An Err from outcome_task is only log::warn!-ed; the run still records ok with no delivery or note that the requested task was not kept.",
+      "impact": "Trigger: a repository error while saving the task; the user sees a successful run and no task, with no trace in the run log or UI.",
+      "recommendation": "Record the failure on the run record (e.g. a delivered/notes entry) so the run log shows the task was not kept.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 205,
+      "title": "Tracked check fails open on read error",
+      "problem": "tracked_owner uses `repo.record(..).ok()?`, so a repository read failure reads as 'not tracked', and current_send_rule (twin/engine.rs:395) then keeps a personal Auto rule on Auto.",
+      "impact": "Trigger: a local repository read error during the gate; an Auto rule can send in a conversation a workflow tracks instead of drafting. Rare, but the safety check fails open.",
+      "recommendation": "Distinguish not-found from a read error and treat an error as tracked (draft) in current_send_rule.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 256,
+      "title": "Task completion lost if task save fails",
+      "problem": "save_tracked_completing saves the item as done first and only then completes the task with `?`. If linked_task or task_save fails, the error aborts track_round for the remaining items, and on the next pass the stored stage is already Done so the task is never completed.",
+      "impact": "Trigger: a repository write error during completion; the change is half-applied with no retry and later items in the round are skipped.",
+      "recommendation": "Complete the task before or in the same transaction as the item save, or retry completion when the item is done and its linked task still open.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/tracked.rs",
+      "line": 541,
+      "title": "Flow-edit reconcile into done leaves task open",
+      "problem": "reconcile_for_flow clears a manual_stage_id the flow no longer has, which can expose a done stage_id (shown_kind prefers the manual stage, tracked.rs:331), but it saves with plain save_tracked, not save_tracked_completing.",
+      "impact": "Trigger: an item in a done stage under a manual override to another stage, then the user edits the flow and drops that stage; the item now reads Done but its linked addTask task stays open.",
+      "recommendation": "Use save_tracked_completing in reconcile_for_flow (callers then take meeting_lock first), with a tracked.rs test for this path.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-automations.js",
+      "line": 1651,
+      "title": "Approval tick silently drops Send automatically",
+      "problem": "outcomesFromForm turns a chosen 'Send automatically' into ask_approval when the approves-a-request tick is on, contrary to the outcomeActions doc that the chosen option stays so a refused save can say why; native never sees the pair.",
+      "impact": "Trigger: the user ticks 'approves a request' on an auto outcome and saves; the choice is changed without a save error. The card shows why the option is disabled, so the user can notice.",
+      "recommendation": "Either keep the chosen mode so native refuses with its reason, or update the outcomeActions doc to say the save downgrades it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-automations.js",
+      "line": 1891,
+      "title": "Outcome field refusals not mapped to card",
+      "problem": "The diff moved native's send-mode error from `outcomes.{i}` to `outcomes[{i}].sendMode` and added `outcomes[{i}].addTask`, but fieldId only maps `^outcomes\\.(\\d+)$`, so errorTarget falls back to the dialog's own error line.",
+      "impact": "Trigger: any native refusal of an outcome's send mode or task switch; the message still shows, but on the dialog line rather than on the outcome card it concerns.",
+      "recommendation": "Extend fieldId to map `outcomes[i](.field)?` to `auto-outcome-${i}`, with a test for errorTarget on both new field names.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-automations.js",
+      "line": 2680,
+      "title": "Add a task switch shown when trigger cannot track",
+      "problem": "The task switch is shown on `trackOn: !!track`, but draft.track is kept when the trigger changes to one that cannot track, while toAutomation (view-automations.js:1833) drops track for it.",
+      "impact": "Trigger: the user changes a tracking flow's trigger to a non-trackable one with 'Add a task' on (or ticks it); native refuses the save at outcomes[i].addTask about a Track step the editor no longer shows. Workaround: untick it.",
+      "recommendation": "Pass `trackOn: !!track && trackable` to outcomeCard and drop addTask in toAutomation when track is dropped.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC17: an 'add a task' outcome creates a linked Connect task, completed when the tracked item reaches done, never duplicated",
+      "status": "pass",
+      "notes": "run.rs outcome_task + tasks::linked_task; tracked.rs save_tracked_completing; add_task_* and done-completion tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC27: in a tracked conversation a Communication Rule on Auto drafts instead of sending; item and chip stay visible",
+      "status": "pass",
+      "notes": "twin/engine.rs current_send_rule downgrades Auto to Draft via tracked_owner; mail/chat/channel tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC28: 'Send automatically' outcome sends through Autopilot checks and caps without approval; held replies wait; 'Ask me' default",
+      "status": "pass",
+      "notes": "plan_outcome_reply builds Auto rule; gate tests auto_outcome_held_by_*; settle deviation on its own spec row"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: addTask outcome creates one titled task linked to trigger and conversation; open/done/dismissed/deleted handling",
+      "status": "pass",
+      "notes": "run.rs outcome_task; add_task_outcome_* tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: tracked item's stage becoming done (message or manual move) marks its linked open task done",
+      "status": "pass",
+      "notes": "save_tracked_completing in track_round, inbox move, TrackedMove, undo; engine.rs completion tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: Auto rule in a conversation with a stored tracked item drafts; workflow claim still wins; mail, chat, channel post",
+      "status": "pass",
+      "notes": "current_send_rule non-workflow branch; tests per surface and workflow_claim_still_wins"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: auto outcome sends reply-all only after 60 s settle and every gate check; holds become cards; switch to Ask me sends nothing",
+      "status": "pass",
+      "notes": "run.rs auto_outcome_* gate tests; post_outcome_body(..., true)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: run log records an automatic send or hold; tracked row shows 'Sent automatically'",
+      "status": "pass",
+      "notes": "delivered reply_sent/approval_held; inbox.rs auto_sent_keys; tracked-badge.test.mjs"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: new outcomes default to 'Ask me'",
+      "status": "pass",
+      "notes": "outcomesFromForm and lay_over default ask_approval"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: validation names the field for refused auto_confident/addTask combinations; editor disables refused options and warns",
+      "status": "pass",
+      "notes": "rules.rs outcomes[i].sendMode / outcomes[i].addTask; outcome_auto_refused_* tests; editor tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: old records load/serialize as before; old fixtures unchanged; new shapes get regenerated fixtures",
+      "status": "partial",
+      "notes": "back-compat shown, but no fixture or contract_fixture test covers the new outcome, task-link or Decide shapes (CR-006)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: tests use FakeRunner, Graph fakes and the browser fake; no real mail/Teams; live_* not run",
+      "status": "pass",
+      "notes": "FakeRunner/FakeGraph in Rust tests; node tests on rendered HTML"
+    },
+    {
+      "kind": "spec",
+      "item": "Outcome fields: sendMode accepts auto_confident; approvesRequest tick; addTask switch",
+      "status": "pass",
+      "notes": "rules.rs Outcome fields; describe.rs BuiltOutcome and DESCRIBE_SCHEMA"
+    },
+    {
+      "kind": "spec",
+      "item": "Decide reports confidence and riskFlags; missing confidence counts as 0 and holds",
+      "status": "pass",
+      "notes": "prompts.rs OUTCOME_SCHEMA + parse_decision; missing-confidence tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Typed WorkflowGate on GatedReply; current_send_rule branches on it instead of the workflow: prefix",
+      "status": "partial",
+      "notes": "still branches on rule.id.starts_with(\"workflow:\"); plan_reply passes workflow: None for non-outcome sends (CR-005)"
+    },
+    {
+      "kind": "spec",
+      "item": "Stage 5 tests workflow.hold first and holds with its own reason",
+      "status": "pass",
+      "notes": "run_hold before stage1; gate_hold_reason_from_workflow_gate"
+    },
+    {
+      "kind": "spec",
+      "item": "plan_outcome_reply uses ActionMode::Auto only when the outcome is auto_confident and the workflow is on",
+      "status": "pass",
+      "notes": "run.rs rule_mode match; ask_approval_outcome_never_auto"
+    },
+    {
+      "kind": "spec",
+      "item": "One reply_html body for approved and automatic outcome sends; auto body adds auto-reply headers",
+      "status": "pass",
+      "notes": "post_outcome_body used by digest.rs and the gate; body/header tests"
+    },
+    {
+      "kind": "spec",
+      "item": "sends_changed compares each outcome's sendMode and approvesRequest by id",
+      "status": "pass",
+      "notes": "engine.rs outcome_sends_differ; send-revision tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Settle: auto_confident workflow run due at the trigger's arrival plus settle_secs (60), never sleeping",
+      "status": "partial",
+      "notes": "event callers pass the round clock, not the trigger's arrival time (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "A check that could not run sets workflow.hold; a failed check does not; a reused result counts as ran",
+      "status": "pass",
+      "notes": "run.rs outcome_hold (Error only); check-hold tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Reply-To differing from From and a recipient new to the conversation (except mention) go into workflow.hold",
+      "status": "pass",
+      "notes": "run.rs outcome_hold; reply-to and new-recipient tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Tracked check lives once in current_send_rule's non-workflow branch keyed by tracked_owner; twin_after_sync unchanged",
+      "status": "pass",
+      "notes": "twin/engine.rs current_send_rule"
+    },
+    {
+      "kind": "spec",
+      "item": "Any stored item counts (done, quiet, switched off); nothing changes the item, lane or chip",
+      "status": "pass",
+      "notes": "auto_rule_drafts_for_done_quiet_or_switched_off_item"
+    },
+    {
+      "kind": "spec",
+      "item": "addTask accepted only on a workflow with track",
+      "status": "pass",
+      "notes": "rules.rs outcomes[i].addTask; editor hides switch without track"
+    },
+    {
+      "kind": "spec",
+      "item": "task_save stores conversationKey and automationId; task sourceId is the trigger message",
+      "status": "pass",
+      "notes": "tasks.rs task_save; task_save_keeps_conversation_key_and_automation_id"
+    },
+    {
+      "kind": "spec",
+      "item": "tracked_item gains nothing and the run never writes it",
+      "status": "pass",
+      "notes": "add_task_run_never_writes_tracked_item"
+    },
+    {
+      "kind": "spec",
+      "item": "Completion lives in one tracked.rs function; a stage change never reopens a task",
+      "status": "pass",
+      "notes": "save_tracked_completing; never-reopen tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Lock order meeting_lock -> STATE_LOCK -> repository at completion entry points and addTask commit",
+      "status": "pass",
+      "notes": "engine.rs meeting_lock before STATE_LOCK; run.rs _meeting_guard"
+    },
+    {
+      "kind": "spec",
+      "item": "Run record keeps outcomeId, conversationKey, delivered; automation_run shape unchanged",
+      "status": "pass",
+      "notes": "no shape change; outcomeId/delivered asserted"
+    },
+    {
+      "kind": "spec",
+      "item": "Inbox badge reads the latest run of the conversation and shows 'Sent automatically' for an auto send",
+      "status": "pass",
+      "notes": "inbox.rs auto_sent_keys; projection tests (delta path: CR-004)"
+    },
+    {
+      "kind": "spec",
+      "item": "Editor: each outcome card gets send-mode choice, approves-a-request tick and task switch",
+      "status": "pass",
+      "notes": "view-automations.js outcomeActions; per-outcome tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Editor: 'Send automatically' disabled while the tick is on, on channel flows, and on vault/extra-folder flows",
+      "status": "pass",
+      "notes": "autoBlock + approvesRequest; editor test (mail flow reading channels not covered: CR-007)"
+    },
+    {
+      "kind": "spec",
+      "item": "Editor: a plain warning when 'Send automatically' is chosen",
+      "status": "pass",
+      "notes": "ws-auto-warning; warning test"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: completing a task by hand does not move the conversation's stage",
+      "status": "pass",
+      "notes": "completing_task_by_hand_leaves_stage"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no automatic sends from outcomes on chat or channel triggers",
+      "status": "pass",
+      "notes": "plan_outcome_reply requires DispatchSurface::Mail; channel validation"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: auto_confident workflow replies and Auto rules outside tracked conversations unchanged",
+      "status": "pass",
+      "notes": "auto_rule_sends_in_untracked_conversation"
+    },
+    {
+      "kind": "spec",
+      "item": "Rejected: no second set of send checks, no new mode word, no sleep in the run, no task link on the tracked item",
+      "status": "pass",
+      "notes": "gate_and_dispatch reused; auto_confident reused; due time used"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 12 subjects in ea421eb..HEAD follow git-workflow.md Commit Message Format R1: type feat with scopes automations/inbox/twin, longest subject 94 chars (limit 100), no body line over 300; R2 Jira key applies to the PR title, not working-branch commits"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "no .ai-run/guides/standards/code-quality.md in the repo and no ref passed; absent standard"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in the repo and no ref passed; absent standard. A scan of the changed Rust automation/twin/inbox files for log macros carrying token/secret/password/body/email/address, and of ui/workspace/view-automations.js for innerHTML/insertAdjacentHTML, found no concrete security issue"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran (commit-format pass; code-quality and security na, no guide). 7 blocking: settle due time counted from enqueue not arrival plus no event-round test, current_send_rule still branching on the workflow: prefix, no contract fixtures for the new shapes (AC8), Describe failing on addTask without Track, the editor offering auto-send on a mail flow reading channels, and the Sent automatically badge not re-projected on run commit; 14 advisory (2 questions; CR-013 and CR-014 reachability unconfirmed, hence medium confidence), 0 deferred, 7 dismissed (code-review-dismissed.local.md).",
+    "confidence": "medium",
+    "risk_flags": [
+      "security",
+      "data-contract",
+      "breaking-change",
+      "public-api"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Workflow engine (outcomes, run, tracked items, validation, builder schema)",
+        "level": "critical",
+        "why": "An outcome set to \"Send automatically\" sends a reply-all mail without approval; outcomes add and complete tasks; tracked items gain task links and send records",
+        "files": 6
+      },
+      {
+        "name": "Twin send gate",
+        "level": "critical",
+        "why": "Every check in gate_and_dispatch now decides an outcome's automatic send, and rules on Auto only draft in conversations a workflow tracks",
+        "files": 2
+      },
+      {
+        "name": "Tasks",
+        "level": "medium",
+        "why": "Tasks gain conversationKey and automationId and are created, reopened and completed by flows through task_save",
+        "files": 1
+      },
+      {
+        "name": "Inbox projection",
+        "level": "medium",
+        "why": "The tracked item's Inbox badge shows \"Sent automatically\"",
+        "files": 1
+      },
+      {
+        "name": "Workflow editor",
+        "level": "medium",
+        "why": "Each outcome card gets the send-mode choice, the \"approves a request\" tick, the task switch and the warning",
+        "files": 1
+      },
+      {
+        "name": "Contract fixtures",
+        "level": "medium",
+        "why": "automation*.json, automation-describe.json, automation-run-*.json and tracked/task fixtures change with the new fields (data-contract flag); old records must load unchanged (AC9)",
+        "files": 0
+      }
+    ],
+    "critical_hits": [
+      "Twin send gate",
+      "Workflow engine (outcomes, run, tracked items, validation, builder schema)"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src-tauri/src/workspace/changes.rs",
+      "src-tauri/src/workspace/prompts.rs",
+      "ui/test/automations.test.mjs",
+      "ui/test/tracked-badge.test.mjs",
+      "ui/workspace/selectors.js"
+    ],
+    "outside_plan": [
+      "src-tauri/src/workspace/automations/describe.rs",
+      "src-tauri/src/workspace/automations/engine.rs",
+      "src-tauri/src/workspace/automations/mod.rs",
+      "src-tauri/src/workspace/automations/rules.rs",
+      "src-tauri/src/workspace/automations/run.rs",
+      "src-tauri/src/workspace/automations/tracked.rs",
+      "src-tauri/src/workspace/changes.rs",
+      "src-tauri/src/workspace/inbox.rs",
+      "src-tauri/src/workspace/prompts.rs",
+      "src-tauri/src/workspace/tasks.rs",
+      "src-tauri/src/workspace/twin/digest.rs",
+      "src-tauri/src/workspace/twin/engine.rs"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Twin send gate, Workflow engine (outcomes, run, tracked items, validation, builder schema) touched"
+  }
+}

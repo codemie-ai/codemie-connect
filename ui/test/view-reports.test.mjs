@@ -341,3 +341,60 @@ test('a report says what it covered: its whole period on the first run, then onl
   const html = renderReportsTab(snapshot({ runs: [later] }), { selected: later.id });
   assert.match(html, /class="ws-reports-meta"[\s\S]*?New since/);
 });
+
+test('a report names each conversation read only in part, from the run record and not from Claude', () => {
+  const [run] = contract('automation-report-runs');
+  const cut = clone(run);
+  const { readCuts } = contract('automation-run-read-cuts').data;
+  cut.data.readCuts = [
+    ...readCuts,
+    { conversation: 'channel:T:C', label: 'Platform · #general', readBackTo: 1795035640, reason: 'budget' },
+    { conversation: 'channel:T:D', label: '<b>ops</b>', readBackTo: 1795035640, reason: 'calls' },
+    { conversation: '19:late@thread.v2', label: 'Late chat', readBackTo: 1795035640, reason: 'deadline' },
+  ];
+  const html = reader(renderReportsTab(snapshot({ runs: [cut] }), { selected: cut.id }));
+  assert.match(html, /Teams chat: read back to Nov 18, (21:00|09:00 PM) only — message limit reached/);
+  assert.match(html, /Platform · #general: read back to Nov 18, (21:00|09:00 PM) only — too long to show in full/);
+  assert.match(html, /&lt;b&gt;ops&lt;\/b&gt;: read back to Nov 18, (21:00|09:00 PM) only — call limit reached/);
+  assert.match(html, /Late chat: read back to Nov 18, (21:00|09:00 PM) only — time limit reached/);
+  // No cuts: nothing said.
+  assert.doesNotMatch(reader(renderReportsTab(snapshot({ runs: [run] }), { selected: run.id })), /read back to/);
+});
+
+// ---------------------------------------------------------------- the relevance digest
+
+test('A relevance run reads in Reports as Connect\'s digest: links first, then the kept posts, with how many were kept', () => {
+  const run = contract('automation-run-kept');
+  const html = reader(renderReportsTab(snapshot({ runs: [run] }), { selected: run.id }));
+  // The links come first, each title a button naming its index among the summary's links.
+  assert.ok(html.indexOf('>Links<') < html.indexOf('>LLM chat<'));
+  assert.match(tagWith(html, 'data-link="0"'), /title="https:\/\/example\.test\/release"/);
+  assert.match(tagWith(html, 'data-link="1"'), /title="https:\/\/news\.example\/gpt"/);
+  // Teams' card title and text, and the address under them.
+  assert.match(html, /GPT-9 is out<\/strong><\/button> — The release, in short<br>https:\/\/news\.example\/gpt/);
+  assert.match(html, /Asks which model to use · needs an answer/);
+  assert.match(html, /Kept 2 posts</);
+  assert.doesNotMatch(html, /not every post fits/);
+  assert.doesNotMatch(html, NO_ADDRESS);
+  // A cut list says so beside the count.
+  const cut = clone(run);
+  cut.data.keptCut = true;
+  assert.match(reader(renderReportsTab(snapshot({ runs: [cut] }), { selected: cut.id })), /Kept 2 posts · not every post fits/);
+});
+
+test('Reports: a briefing\'s report is badged Briefing, whatever its category; other reports keep theirs', () => {
+  const run = contract('automation-run-briefing');
+  const daily = { ...clone(run), data: { ...clone(run.data), category: 'daily' } };
+  const s = snapshot({ runs: [daily], automations: false, extra: [{ id: 'auto-briefing', kind: 'automation', data: { id: 'auto-briefing', name: 'Morning briefing', category: 'daily', briefing: { sections: [{ id: 'due', title: 'Tasks due', source: { read: 'tasksDue' } }] } } }] });
+  const html = renderReportsTab(s, { selected: run.id });
+  assert.match(html, /ws-reports-entry-top">[^]*?ws-badge-info[^>]*>Briefing</);
+  assert.match(reader(html), /ws-badge-info[^>]*>(?:<[^>]+>)*Briefing/);
+  assert.doesNotMatch(html, /Daily plan/);
+});
+
+test('Reports reader: a briefing task line with no conversation opens the task in the app', () => {
+  const run = contract('automation-run-briefing');
+  const doc = reader(renderReportsTab(snapshot({ runs: [run] }), { selected: run.id }));
+  assert.match(doc, /<button type="button"[^>]*data-action="task-open-today" data-id="t1"[^>]*>Send the roadmap<\/button>/);
+  assert.doesNotMatch(doc, NO_ADDRESS);
+});

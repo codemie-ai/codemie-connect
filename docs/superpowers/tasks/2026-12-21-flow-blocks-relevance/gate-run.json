@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "branch": "feat/flow-blocks",
+  "head": "c65b2d4c9440c18ea7e6de41b4beaccd8e5748d4",
+  "runner": "custom",
+  "started_at": "2026-12-21T17:20:40Z",
+  "completed_at": "2026-12-21T17:22:33Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "format", "source": "guide", "status": "PASS", "duration_ms": 2000, "command": "make fmt-check", "exit_code": 0},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 1000, "command": "make lint", "exit_code": 0, "notes": "clippy -D warnings clean (incremental build, Finished dev profile)"},
+    {"id": "test", "source": "guide", "status": "PASS", "duration_ms": 72000, "command": "make test", "exit_code": 0, "notes": "node:test 1664 tests, 1660 pass, 0 fail, 4 skipped (env-gated, e.g. 'skipped: knowledge.css not found (set CONNECT_ECHO_PLUGINS_DIR)', allowed by the guide's Skip if); cargo test 7 targets test result: ok, 2254 passed, 0 failed, 24 ignored (live_* tests are #[ignore]); no flake reruns needed"},
+    {"id": "build", "source": "guide", "status": "SKIPPED", "command": "make build", "notes": "Skip if holds: diff vs merge base touches only src-tauri/src/workspace Rust logic, ui/workspace JS logic, ui/test tests and contract fixtures (no Cargo.toml, tauri config, scripts or assets), and the test gate passed. CI job 'Lint & Tests (macOS)' still runs tauri build + check-speech-bundle; run make build locally to settle it early"},
+    {"id": "ci-secrets-detection", "source": "ci", "status": "SKIPPED", "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml", "notes": "Reusable remote workflow; no local scanner: 'gitleaks not found', 'trufflehog not found'. Install gitleaks and run 'gitleaks detect --redact' to check locally; until then only CI settles it"},
+    {"id": "ci-windows", "source": "ci", "status": "N/A", "command": "Lint & Tests (Windows): clippy, npm test, cargo test, build-installer.ps1", "notes": "Needs a Windows runner; clippy/npm test/cargo test halves are covered on macOS by lint and test, Windows-specific build only CI settles"},
+    {"id": "ci-pr-title-lint", "source": "ci", "status": "N/A", "command": "shared commit-lint workflow on the PR title", "notes": "No PR title exists yet; run 'echo \"<title>\" | npx commitlint' when the PR is opened"},
+    {"id": "ci-codeql", "source": "ci", "status": "N/A", "command": "CodeQL over GitHub Actions workflows", "notes": "Runs on GitHub only; no .github/workflows files changed in this diff"}
+  ],
+  "failures": {}
+}

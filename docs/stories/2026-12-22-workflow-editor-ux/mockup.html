@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workflow editor: wide panel with a step rail (mockup)</title>
+<style>
+/* Tokens copied from ui/codemie-tokens.css and ui/workspace/workspace.css */
+:root{
+  --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,sans-serif; /* stands in for Geist */
+  --font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;   /* stands in for GeistMono */
+  --font-ui:var(--font-mono);
+  --pg:#1A1A1A;--hdr:#1C1C1C;--sb-bg:#151515;
+  --ws-card:#212224;--ws-card-2:#1C1D1F;--ws-raised:#2E3033;--ws-hover:#2A2B2E;--ws-selected:#2E3240;
+  --ws-border:#333436;--ws-border-strong:#47484A;--ws-input:#1A1A1A;--ws-input-border:#47484A;--ws-input-hover:#6A6B6E;--ws-input-focus:#F2F0EF;
+  --ws-text:#FFFFFF;--ws-text-2:#F2F0EF;--ws-muted:#BBBBBB;--ws-faint:#8A8A8A;--ws-link:#7FB6FF;--ws-focus:#FFFFFF;
+  --ws-primary-fill:#20222E;--ws-primary-fill-h:#262941;--ws-primary-border:linear-gradient(90deg,#993EC7,#5677C8);--ws-primary-text:#F2F0EF;
+  --ws-secondary-bg:#212224;--ws-secondary-border:#333436;--ws-secondary-text:#F2F0EF;--ws-btn-hover:#333436;
+  --ws-magic:linear-gradient(90deg,#672D92,#547CCC);
+  --ws-switch-on:linear-gradient(to right,#672C92,#547CCC);--ws-switch-on-border:#FFFFFF;--ws-switch-off-bg:linear-gradient(to right,#BBB,#666);--ws-switch-thumb-off:#FFFFFF;
+  --ws-scrim:rgba(0,0,0,.5);--ws-shadow:0 20px 48px rgba(0,0,0,.45);
+  --ws-red:#FE3B4C;--ws-red-bg:#2C1F21;
+  --ws-amber:#F5A534;--ws-amber-bg:#3A2A0E;
+  --nav-text:#CCCCCC;
+  color-scheme:dark;
+}
+:root.light{
+  color-scheme:light;
+  --pg:#F9F9F9;--hdr:#FFFFFF;--sb-bg:#FBFBFB;
+  --ws-card:#FFFFFF;--ws-card-2:#FBFBFB;--ws-raised:#F4F6FA;--ws-hover:#F1F8FF;--ws-selected:#D5E7FC;
+  --ws-border:#E5E5E5;--ws-border-strong:#BBBBBB;--ws-input:#FFFFFF;--ws-input-border:#CCCCCC;--ws-input-hover:#999999;--ws-input-focus:#007AFF;
+  /* AC14: the shared hint colour, was #999999 (2.75:1 on the page), now 5.3:1 on white, 4.9:1 on the raised grey */
+  --ws-text:#333333;--ws-text-2:#333333;--ws-muted:#666666;--ws-faint:#6B6B6B;--ws-link:#007AFF;--ws-focus:#007AFF;
+  --ws-primary-fill:#D5E7FC;--ws-primary-fill-h:#B2D7FF;--ws-primary-border:linear-gradient(#007AFF,#007AFF);--ws-primary-text:#007AFF;
+  --ws-secondary-bg:#FFFFFF;--ws-secondary-border:#CCCCCC;--ws-secondary-text:#333333;--ws-btn-hover:#F1F8FF;
+  --ws-magic:linear-gradient(90deg,#3676F7,#CC22F2);
+  --ws-switch-on:linear-gradient(to right,#007AFF,#007AFF);--ws-switch-on-border:#007AFF;--ws-switch-off-bg:#FFFFFF;--ws-switch-thumb-off:#AAAAAA;
+  --ws-scrim:rgba(0,0,0,.28);--ws-shadow:0 20px 48px rgba(20,30,60,.16);
+  --ws-red:#E5293A;--ws-red-bg:#FBE9EA;
+  --ws-amber:#9A5B00;--ws-amber-bg:#FAF2E7;
+  --nav-text:#333333;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--pg);color:var(--ws-text);font:14px/20px var(--font-ui);letter-spacing:-.2px;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit;letter-spacing:inherit}
+.ic{width:16px;height:16px;flex:none}
+.sp{flex:1}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+:focus-visible{outline:2px solid var(--ws-focus);outline-offset:2px}
+
+/* ---------- mockup chrome (not the product) */
+.banner{display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap;padding:12px 24px;border-bottom:1px solid var(--ws-border);background:var(--ws-card);font-family:var(--font-sans);letter-spacing:0}
+.banner h1{margin:0;font-size:16px;line-height:24px}
+.banner p{margin:0;font-size:12px;line-height:18px;color:var(--ws-muted)}
+.banner code{font-family:var(--font-mono);font-size:11.5px}
+.note{display:flex;gap:6px;align-items:baseline;margin:2px 0 0;padding:3px 8px;border:1px dashed var(--ws-border-strong);border-radius:6px;background:transparent;color:var(--ws-muted);font:11.5px/16px var(--font-sans);letter-spacing:0;max-width:100%}
+.note b{flex:none;font-weight:700;color:var(--ws-muted)}
+.note button{padding:0;border:0;background:none;color:var(--ws-muted);text-decoration:underline;font:inherit;cursor:pointer}
+.notes-list{margin:0 24px 32px;padding:12px 16px;border:1px dashed var(--ws-border-strong);border-radius:8px;color:var(--ws-muted);font:12px/18px var(--font-sans);letter-spacing:0}
+.notes-list h2{margin:0 0 6px;font-size:12px;font-weight:700}
+.notes-list ul{margin:0;padding-left:18px;display:grid;gap:3px}
+html.nonotes .note,html.nonotes .notes-list{display:none!important}
+
+/* ---------- the screen */
+.screen{position:relative;height:max(760px,calc(100vh - 96px));overflow:hidden;background:var(--pg)}
+.app{position:absolute;inset:0;display:grid;grid-template-columns:196px minmax(0,1fr);grid-template-rows:56px minmax(0,1fr)}
+.sb{grid-row:1/-1;display:flex;flex-direction:column;gap:2px;padding:18px 12px;background:var(--sb-bg);border-right:1px solid var(--ws-border)}
+.brand{display:flex;align-items:center;gap:8px;margin:0 0 16px 4px;font-weight:700}
+.logo{width:24px;height:24px;border-radius:7px;background:var(--ws-magic)}
+.nv{display:flex;align-items:center;gap:9px;height:30px;padding:0 9px;border-radius:7px;color:var(--nav-text);font-size:13px}
+.nv.on{background:var(--ws-card);color:var(--ws-text)}
+.light .nv.on{background:#D5E7FC;color:#007AFF}
+.nv-h{margin:10px 0 2px 9px;font-size:10.5px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:var(--ws-faint)}
+.tb{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:0 20px;border-bottom:1px solid var(--ws-border);background:var(--hdr);font-size:12px;color:var(--ws-muted)}
+.pgc{padding:28px 32px;overflow:auto}
+.pgc h1{margin:0 0 20px;font-size:24px;line-height:32px}
+.ph{height:64px;margin-bottom:10px;border:1px solid var(--ws-border);border-radius:12px;background:var(--ws-card)}
+.scrim{position:absolute;inset:0;background:var(--ws-scrim)}
+
+/* ---------- controls */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 14px;border-radius:8px;border:1px solid var(--ws-secondary-border);background:var(--ws-secondary-bg);color:var(--ws-secondary-text);font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer}
+.btn:hover{background:var(--ws-btn-hover)}
+.btn.primary{border-color:transparent;background:linear-gradient(var(--ws-primary-fill),var(--ws-primary-fill)) padding-box,var(--ws-primary-border) border-box;color:var(--ws-primary-text)}
+.btn.primary:hover{background:linear-gradient(var(--ws-primary-fill-h),var(--ws-primary-fill-h)) padding-box,var(--ws-primary-border) border-box}
+.light .btn.primary{background:#007AFF;border-color:#007AFF;color:#fff}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--ws-text)}
+.btn.ghost:hover{background:color-mix(in srgb,var(--ws-text) 8%,transparent)}
+.btn.magic{border-color:transparent;background:var(--ws-magic);color:#fff}
+.btn.danger{color:var(--ws-red)}
+.btn.icon{width:32px;padding:0}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.btn.sm.icon{width:28px;padding:0}
+.btn.sm .ic{width:14px;height:14px}
+.btn:disabled{opacity:.4;cursor:default;pointer-events:none}
+.addb{justify-self:start;margin-left:-4px}
+
+.form{display:grid;gap:20px;min-width:0}
+.fld{display:grid;gap:6px;min-width:0;align-content:start}
+.lblrow{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:20px}
+.lbl{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;font-weight:600;color:var(--ws-muted)}
+.req{font-size:11px;font-weight:600;color:var(--ws-red)}
+.hint{margin:0;font-size:12px;line-height:18px;color:var(--ws-faint)}
+/* text boxes as on the app's other screens: inputs and selects inherit the UI font, text areas use the sans */
+.in,.sel,.ta{width:100%;height:32px;padding:0 12px;border:1px solid var(--ws-input-border);border-radius:8px;background-color:var(--ws-input);color:var(--ws-text);font-size:14px;line-height:20px}
+.ta{height:auto;min-height:64px;padding:10px 12px;resize:vertical;font-family:var(--font-sans);letter-spacing:0;line-height:21px}
+.sel{appearance:none;-webkit-appearance:none;padding-right:32px;cursor:pointer;font-size:13px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23999999' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;background-size:14px}
+.in::placeholder,.ta::placeholder{color:var(--ws-faint)}
+.in:hover,.sel:hover,.ta:hover{border-color:var(--ws-input-hover)}
+.in:focus,.sel:focus,.ta:focus{outline:none;border-color:var(--ws-input-focus);box-shadow:0 0 0 1px var(--ws-input-focus)}
+[aria-invalid=true]{border-color:var(--ws-red)!important}
+[data-unresolved=true]{border-color:var(--ws-amber)!important}
+.ferr{display:flex;align-items:center;gap:6px;margin:0;font-size:12px;line-height:16px;color:var(--ws-red)}
+.ferr .ic{width:13px;height:13px}
+.unres{display:flex;align-items:flex-start;gap:6px;margin:0;padding:6px 8px;border-radius:6px;background:var(--ws-amber-bg);color:var(--ws-amber);font-size:12px;line-height:16px}
+.unres .ic{width:13px;height:13px;margin-top:1px}
+.g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 16px}
+.rows{display:grid;gap:8px}
+.row5{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) 28px 28px 28px;gap:8px;align-items:center}
+.row3{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) 28px;gap:8px;align-items:center}
+.row5 .ferr,.row3 .ferr,.row5 .note{grid-column:1/-1}
+.colhead{font-size:11px;color:var(--ws-faint)}
+.setrow{display:flex;gap:8px;align-items:center}
+.setrow .sel{flex:1}
+.sfx{display:flex;align-items:center;gap:10px}
+.sfx .in{width:110px}
+.inote{display:flex;gap:8px;align-items:flex-start;margin:0;padding:10px 12px;border-radius:8px;background:var(--ws-raised);color:var(--ws-muted);font-size:13px;line-height:19px}
+.inote .ic{margin-top:2px;width:15px;height:15px}
+.zone{display:flex;align-items:center;gap:6px}
+.zone .ic{width:14px;height:14px}
+.grp{display:grid;gap:16px;padding-left:42px}
+
+.seg{display:inline-flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--ws-border);background:var(--ws-card-2);justify-self:start}
+.seg button{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--ws-muted);font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer}
+.seg button .ic{width:14px;height:14px}
+.seg button:hover{color:var(--ws-text)}
+.seg button[aria-pressed=true]{color:var(--ws-primary-text);background:linear-gradient(var(--ws-primary-fill),var(--ws-primary-fill)) padding-box,var(--ws-primary-border) border-box}
+.banner .seg button{height:24px;font-size:11.5px}
+
+.days{display:flex;flex-wrap:wrap;gap:6px}
+.day{position:relative;display:inline-flex;cursor:pointer}
+.day input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.day span{display:inline-grid;place-items:center;min-width:46px;height:28px;padding:0 10px;border:1px solid var(--ws-border-strong);border-radius:8px;color:var(--ws-muted);font-size:12px;font-weight:600}
+.day input:checked+span{color:var(--ws-primary-text);border-color:transparent;background:linear-gradient(var(--ws-primary-fill),var(--ws-primary-fill)) padding-box,var(--ws-primary-border) border-box}
+.day input:focus-visible+span{outline:2px solid var(--ws-focus);outline-offset:2px}
+
+.togf{display:grid;gap:2px}
+.togf .hint{padding-left:42px}
+.tog{position:relative;display:inline-flex;align-items:center;gap:10px;justify-self:start;cursor:pointer;font-size:14px;color:var(--ws-text)}
+.tog input{position:absolute;left:0;opacity:0;width:32px;height:16px;margin:0;cursor:pointer}
+.trk{position:relative;flex:none;width:32px;height:16px;border-radius:16px;border:1px solid transparent;background:var(--ws-switch-off-bg)}
+.light .trk{border-color:#BBBBBB}
+.th{position:absolute;left:2px;top:2px;width:10px;height:10px;border-radius:50%;background:var(--ws-switch-thumb-off);transition:transform .15s}
+.tog input:checked+.trk{background:var(--ws-switch-on);border-color:var(--ws-switch-on-border)}
+.tog input:checked+.trk .th{transform:translateX(15px);background:#fff}
+.tog input:focus-visible+.trk{outline:2px solid var(--ws-focus);outline-offset:2px}
+
+.dl{display:grid;gap:8px}
+.ck{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card-2);cursor:pointer}
+.ck input{margin:2px 0 0;width:16px;height:16px;accent-color:var(--ws-input-focus)}
+.ck .ic{margin-top:2px;color:var(--ws-muted)}
+.ck span{display:grid;gap:1px}
+.ck b{font-weight:600;font-size:13px}
+.ck small{font-size:12px;line-height:17px;color:var(--ws-faint)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 4px 0 10px;border-radius:13px;border:1px solid var(--ws-border);background:var(--ws-raised);font-size:12px}
+.chip button{display:grid;place-items:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;background:none;color:var(--ws-muted);cursor:pointer}
+.chip .ic{width:12px;height:12px}
+.pill{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:10px;border:1px solid var(--ws-border);background:var(--ws-raised);color:var(--ws-muted);font-size:11px;font-weight:500;white-space:nowrap}
+.pill.amber{border-color:var(--ws-amber);background:var(--ws-amber-bg);color:var(--ws-amber)}
+
+.ocs{display:grid;gap:8px}
+.oc{border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card-2)}
+.oc.open{border-color:var(--ws-border-strong)}
+.oc.unr{border-color:var(--ws-amber)}
+.oc-head{display:flex;align-items:center;gap:10px;width:100%;min-width:0;padding:10px 12px;border:0;background:none;color:var(--ws-text);text-align:left;font-size:13px;font-weight:600;cursor:pointer}
+.oc-head small{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;font-weight:400;color:var(--ws-faint)}
+.oc-head .chev{color:var(--ws-muted);transition:transform .15s}
+.oc.open .oc-head .chev{transform:rotate(90deg)}
+.oc-body{display:grid;gap:16px;padding:4px 14px 16px 38px}
+.setting{display:grid;gap:6px;padding:14px 16px;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card-2)}
+
+.more{display:grid;gap:12px;padding-top:12px;border-top:1px solid var(--ws-border)}
+.oc-body .more{padding-top:10px}
+.more-btn{display:inline-flex;align-items:center;gap:6px;justify-self:start;margin-left:-6px;padding:4px 6px;border:0;border-radius:6px;background:none;color:var(--ws-text);font-size:13px;font-weight:600;cursor:pointer}
+.more-btn:hover{background:color-mix(in srgb,var(--ws-text) 8%,transparent)}
+.more-btn span{font-weight:400;color:var(--ws-faint)}
+.more-btn .ic{width:14px;height:14px;transition:transform .15s}
+.more-btn[aria-expanded=true] .ic{transform:rotate(90deg)}
+.more-body{display:grid;gap:20px;padding-left:18px;border-left:2px solid var(--ws-border)}
+
+.num{position:relative;z-index:1;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;border:2px solid var(--ws-border-strong);background:var(--ws-raised);font-size:11px;font-weight:700;line-height:1;color:var(--ws-text)}
+.num .ic{width:12px;height:12px}
+.num.bad{border-color:var(--ws-red);color:var(--ws-red)}
+.tag{font-size:11px;line-height:16px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:var(--ws-faint)}
+
+/* ---------- the editor: wide panel with a step rail */
+.pA{position:absolute;inset:20px 24px;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--ws-border);border-radius:12px;background:var(--ws-card);box-shadow:var(--ws-shadow)}
+.pA-head{display:flex;align-items:flex-start;gap:16px;padding:14px 14px 14px 20px;border-bottom:1px solid var(--ws-border)}
+.pA-name{width:440px;display:grid;gap:4px}
+.in-title{height:36px;font-size:16px;font-weight:600}
+.pA-meta{margin:28px 0 0;font-size:12px;color:var(--ws-faint)}
+.pA-body{flex:1;min-height:0;display:grid;grid-template-columns:300px minmax(0,1fr)}
+.rail{position:relative;display:flex;flex-direction:column;gap:6px;overflow:auto;padding:14px 12px;border-right:1px solid var(--ws-border);background:var(--ws-card-2)}
+.rail-sec{padding:8px 10px 2px}
+.rail ol{position:relative;display:grid;gap:2px;margin:0;padding:0;list-style:none}
+.rail ol::before{content:"";position:absolute;left:22px;top:18px;bottom:18px;width:2px;background:var(--ws-border)}
+.ri{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:10px;align-items:start;width:100%;padding:8px 10px;border:1px solid transparent;border-radius:8px;background:none;color:var(--ws-muted);text-align:left;font-size:12.5px;line-height:18px;cursor:pointer}
+.ri:hover{background:var(--ws-hover);color:var(--ws-text)}
+.ri[aria-current=true]{border-color:var(--ws-border-strong);background:var(--ws-selected);color:var(--ws-text)}
+.ri[aria-current=true] .num:not(.bad){border-color:var(--ws-text)}
+.ri b{font-weight:600;color:var(--ws-text)}
+.rt{display:grid;gap:2px;min-width:0;padding-top:3px}
+.rtt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.rt small{display:block;font-size:11px;color:var(--ws-faint)}
+.rt small.rprob{font-size:11.5px;line-height:16px;color:var(--ws-red)}
+.rt i{font-style:italic;color:var(--ws-faint)}
+.marks{display:flex;flex-direction:column;align-items:flex-end;gap:4px;padding-top:3px}
+.ecount{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--ws-red);color:#fff;font-size:11px;font-weight:700;line-height:1}
+.umark{width:8px;height:8px;border-radius:2px;transform:rotate(45deg);border:2px solid var(--ws-amber)}
+.add-slot{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;height:36px;margin-top:6px;border:1px dashed var(--ws-border-strong);border-radius:8px;background:none;color:var(--ws-muted);font-size:13px;font-weight:600;cursor:pointer}
+.add-slot:hover{color:var(--ws-text);border-color:var(--ws-input-hover)}
+.pane{position:relative;overflow:auto;padding:24px 32px 32px}
+.pane-in{display:grid;gap:22px;max-width:760px}
+.shead{display:grid;gap:4px}
+.shead-top{display:flex;align-items:center;gap:4px}
+.shead h2{margin:0;font-size:18px;line-height:26px;font-weight:400;color:var(--ws-text-2)}
+.shead h2 b{font-weight:650;color:var(--ws-text)}
+.shead h2 i{font-style:italic;color:var(--ws-faint)}
+.pager{display:flex;justify-content:space-between;gap:12px;padding-top:16px;border-top:1px solid var(--ws-border)}
+.descfoot{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+
+.foot{display:grid;gap:4px;padding:10px 16px 10px 20px;border-top:1px solid var(--ws-border);background:var(--ws-card)}
+.foot-row{display:flex;align-items:center;gap:10px}
+.foot-notes{display:flex;flex-wrap:wrap;gap:4px 10px}
+.foot-count{display:inline-flex;align-items:center;gap:6px;color:var(--ws-red);font-size:13px;font-weight:600}
+.savenote{display:inline-flex;align-items:center;gap:6px;color:var(--ws-red);font-size:12px;font-weight:600}
+.savenote .ic,.foot-count .ic{width:14px;height:14px}
+
+.menuwrap{position:relative}
+.menu{position:absolute;z-index:5;left:0;bottom:calc(100% + 4px);min-width:276px;padding:4px;border:1px solid var(--ws-border-strong);border-radius:8px;background:var(--ws-card);box-shadow:var(--ws-shadow)}
+.menu button{display:grid;gap:1px;width:100%;padding:7px 10px;border:0;border-radius:6px;background:none;text-align:left;font-size:13px;font-weight:600;color:var(--ws-text);cursor:pointer}
+.menu button:hover{background:var(--ws-hover)}
+.menu small{font-weight:400;font-size:12px;color:var(--ws-faint)}
+.toast{position:absolute;left:50%;bottom:84px;z-index:30;transform:translateX(-50%);padding:8px 14px;border-radius:8px;border:1px solid var(--ws-border-strong);background:var(--ws-card);box-shadow:var(--ws-shadow);font-size:13px}
+
+.mscrim{position:absolute;inset:0;z-index:20;display:grid;place-items:center;background:var(--ws-scrim)}
+.mdlg{width:440px;display:grid;gap:12px;padding:20px;border:1px solid var(--ws-border);border-radius:12px;background:var(--ws-card);box-shadow:var(--ws-shadow)}
+.mdlg h3{margin:0;font-size:15px;line-height:22px}
+.mact{display:flex;justify-content:flex-end;gap:8px}
+.radio{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--ws-border);border-radius:8px;cursor:pointer;font-size:13px}
+.radio small{display:block;color:var(--ws-faint);font-size:12px}
+
+/* ---------- workflow list (after the editor closes) */
+.lst-status{display:flex;align-items:center;gap:8px;margin:0 0 6px;padding:10px 14px;border:1px solid var(--ws-border-strong);border-radius:8px;background:var(--ws-card);font-size:13px}
+.lst{display:grid;gap:10px;margin-top:16px;max-width:860px}
+.lrow{display:flex;align-items:center;gap:10px;padding:14px 16px;border:1px solid var(--ws-border);border-radius:12px;background:var(--ws-card)}
+.lrow b{display:block;font-size:14px}
+.lrow small{font-size:12px;color:var(--ws-faint)}
+</style>
+</head>
+<body>
+
+<header class="banner">
+  <div>
+    <h1>Workflow editor: wide panel with a step rail</h1>
+    <p>Style: <code>ui/codemie-tokens.css</code>, <code>ui/workspace/workspace.css</code> (tokens, form controls, hints, the amber Build mark); wording from <code>ui/workspace/view-automations.js</code></p>
+    <p>Fonts: the system monospace (SF Mono / Menlo) stands in for GeistMono; the system sans stands in for Geist (text areas)</p>
+  </div>
+  <span class="sp"></span>
+  <div class="seg" role="group" aria-label="Example workflow" id="ex"><button type="button" data-flow="budget" aria-pressed="true">Budget requests</button><button type="button" data-flow="briefing" aria-pressed="false">Morning briefing</button></div>
+  <button type="button" class="btn sm" id="theme">Light theme</button>
+  <button type="button" class="btn sm" id="notes" aria-pressed="true">Hide criteria</button>
+</header>
+
+<main class="screen" id="screen"></main>
+
+<section class="notes-list" aria-label="Criteria with no element on screen">
+  <h2>Criteria with no single element on screen</h2>
+  <ul>
+    <li><b>AC9</b> Morning briefing: press Save. The editor's own checks pass, the app refuses the Teams group chats section. The editor jumps to it: the message shows under that field, counts in the footer and as a badge on Briefing. Change the source to clear it.</li>
+    <li><b>AC14</b> The fix is to the shared light-theme hint colour (<code>--ws-faint</code>), so hints on every screen that uses it reach at least 4.5:1, not only the editor's.</li>
+    <li><b>AC16</b> Opening a workflow and saving it unchanged stores what the current editor stores. The Mixed sending state is kept per outcome.</li>
+    <li><b>AC18</b> Keyboard: Tab reaches the rail, Up / Down moves between steps in the rail, Enter opens a step, More options is a button, the footer buttons come last; focus is always outlined.</li>
+    <li><b>AC20</b> Every rule the editor checks is tested against the app's own check on the same workflow, so the editor never refuses a workflow the app would save.</li>
+    <li><b>D6</b> The same editor serves all 14 templates, Custom included.</li>
+  </ul>
+</section>
+
+<script>
+(function(){
+const I={
+ plus:'<path d="M12 5v14M5 12h14"/>',
+ trash:'<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+ up:'<path d="M6 15l6-6 6 6"/>',
+ down:'<path d="M6 9l6 6 6-6"/>',
+ right:'<path d="M9 6l6 6-6 6"/>',
+ left:'<path d="M15 6l-6 6 6 6"/>',
+ x:'<path d="M6 6l12 12M18 6L6 18"/>',
+ info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+ alert:'<circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5h.01"/>',
+ spark:'<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
+ play:'<path d="M7 5l12 7-12 7z"/>',
+ clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+ msg:'<path d="M4 5h16v11H9l-5 4z"/>',
+ cal:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+ flag:'<path d="M5 21V4h11l-2 4 2 4H5"/>',
+ sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4 12H2M22 12h-2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5"/>',
+ bell:'<path d="M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4"/>',
+ file:'<path d="M6 3h8l4 4v14H6zM14 3v4h4M9 13h6M9 17h6"/>',
+ home:'<path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/>',
+ inbox:'<path d="M3 13h5l1 3h6l1-3h5M5 5h14l2 8v6H3v-6z"/>',
+ bolt:'<path d="M13 3L4 14h7l-1 7 9-11h-7z"/>',
+ check:'<path d="M5 12l5 5 9-10"/>'
+};
+const ic=(n,c='')=>`<svg class="ic ${c}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[n]}</svg>`;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const N=(ac,t)=>`<p class="note"><b>${ac}</b><span>${t}</span></p>`;
+const andList=a=>a.length>1?a.slice(0,-1).join(', ')+' and '+a[a.length-1]:(a[0]||'');
+const orList=a=>a.length>1?a.slice(0,-1).join(', ')+' or '+a[a.length-1]:(a[0]||'');
+
+const FLOWS={
+ budget:{label:'Budget requests',steps:['when','relevance','check','decide','track','do'],meta:'Runs on each new mail',runs:true,
+   desc:'e.g. When a budget request arrives by mail, check its fields, then approve it or ask for what is missing.'},
+ briefing:{label:'Morning briefing',steps:['bwhen','briefing','bdo'],meta:'Weekdays at 08:00',runs:true,
+   desc:'e.g. Every weekday at 8, one card with what needs a reply, group chats, FYI and tasks due.'}
+};
+const PROFILES={'Default · Claude Code':'claude-sonnet-4-5','Fast · Claude Code':'claude-haiku-4-5','Team profile':''};
+const DEF_PROFILE='Default · Claude Code';
+
+function newState(flow){
+ const b=flow==='budget';
+ return {flow,name:FLOWS[flow].label,sel:b?'track':'bwhen',attempted:b,dirty:b,
+  from:'',subj:'budget, budget request',pattern:'^Budget (request',pwhere:'Subject',examples:'',meaning:false,
+  stages:[['Needs you','Needs us'],['Waiting for the operator','Waiting'],['Waiting for the requester','Waiting'],['','Done']],
+  sections:[['Needs reply','Inbox: needs a reply'],['Group chats','Teams group chats'],['FYI','Inbox: FYI'],['Tasks due','Tasks due today']],
+  days:[true,true,true,true,true,false,false],more:{},outcome:'approve',ocMore:{},
+  outs:[
+   {id:'approve',name:'Approve',when:'Every field passes and the amount fits the remaining budget.',reply:'Confirm the budget is approved and name the amount and the project.',mention:'Operator (operator@example.com)',approves:true,task:false,move:'Waiting for the operator',send:'ask'},
+   {id:'details',name:'Ask for details',when:'A required field is missing or does not look right.',reply:'Ask the requester for the fields that are missing, by name.',mention:'No one',approves:false,task:false,move:'Waiting for the requester',send:'ask'},
+   {id:'owner',name:'Ask the owner',when:'The project code is not one we know.',reply:'Ask the project owner to confirm the project and the amount.',mention:'',approves:false,task:true,move:'Waiting for the requester',send:'ask'}],
+  saveNote:b,pf:b?'stage-3':null,
+  teams:false,prof:b?DEF_PROFILE:'Team profile',model:'',
+  critical:true,ownHours:false,anyone:false,team:['operator@example.com'],closing:'budget set\nbudget approved',catchup:true,
+  unres:b?{owner:true}:{},core:null,coreDone:false,
+  del:b?{today:true,notify:false,report:false}:{today:true,notify:true,report:false}};
+}
+
+/* ---------- sending: one setting for every outcome that sends */
+const senders=s=>s.outs.filter(o=>!o.approves);
+function sendingValue(s){const v=[...new Set(senders(s).map(o=>o.send))];return v.length>1?'mixed':(v[0]||'ask');}
+function sendDemo(s){return s.teams?'ruled':sendingValue(s)==='mixed'?'mixed':'same';}
+
+/* ---------- validation: every form-only problem at once */
+function patternBad(s){if(!s.pattern)return false;try{new RegExp(s.pattern);return false;}catch(e){return true;}}
+function problems(s){
+ const p=[];
+ /* short: the sentence under the field; rail: the step's subtitle in the rail */
+ if(!s.name.trim())p.push({step:'',field:'name',short:'Give this workflow a name, so you can find it in the list.'});
+ if(s.flow==='budget'){
+  if(!s.from.trim())p.push({step:'relevance',field:'from',short:'Add at least one sender, for example name@example.com.',rail:'Add a sender in From'});
+  if(patternBad(s))p.push({step:'relevance',field:'pm',more:true,short:'This pattern can’t be read. Check that every bracket is closed.',rail:'Fix the pattern in More options'});
+  s.stages.forEach((st,i)=>{if(!st[0].trim())p.push({step:'track',field:'stage-'+i,short:`Give this ${st[1]} stage a name.`,rail:`Name stage ${i+1} (${st[1]})`});});
+ }else{
+  s.sections.forEach((st,i)=>{if(!st[0].trim())p.push({step:'briefing',field:'sec-'+i,short:'Give this section a name.',rail:`Name section ${i+1}`});});
+ }
+ if(s.core)p.push(s.core);
+ return p;
+}
+/* quiet while building: problems show only after a save attempt (or a refusal from the app) */
+function probMap(s){const list=s.attempted?problems(s):(s.core?[s.core]:[]);const f={},by={};list.forEach(x=>{f[x.field]=x.short;if(x.step)(by[x.step]=by[x.step]||[]).push(x);});return {list,f,by};}
+
+/* ---------- small builders */
+const sel=(id,opts,val,attr='')=>`<select class="sel" id="${id}" ${attr}>${opts.map(o=>{const [v,l,dis]=Array.isArray(o)?o:[o,o,false];return `<option value="${esc(v)}"${v===val?' selected':''}${dis?' disabled':''}>${esc(l)}</option>`;}).join('')}</select>`;
+const inp=(id,val,attr='')=>`<input class="in" id="${id}" value="${esc(val)}" ${attr}>`;
+const ta=(id,val,attr='')=>`<textarea class="ta" id="${id}" rows="2" ${attr}>${esc(val)}</textarea>`;
+const tog=(id,label,on,hint,attr='')=>`<div class="togf"><label class="tog"><input type="checkbox" id="${id}" ${on?'checked':''} ${attr}><span class="trk"><span class="th"></span></span><span>${label}</span></label>${hint?`<p class="hint">${hint}</p>`:''}</div>`;
+const ferr=m=>`<p class="ferr">${ic('alert')}${m}</p>`;
+function fld(o){return `<div class="fld">${o.label?`<div class="lblrow"><label class="lbl"${o.id?` for="${o.id}"`:''}>${o.label}${o.req&&o.err?'<span class="req">Required</span>':''}</label>${o.extra||''}</div>`:''}${o.ctl}${o.err?ferr(o.err):''}${o.unres||''}${o.hint?`<p class="hint">${o.hint}</p>`:''}${o.note||''}</div>`;}
+const seg=(items,on)=>`<div class="seg" role="group" aria-label="Starts on">${items.map((t,i)=>{const [n,...w]=t.split(' ');return `<button type="button" aria-pressed="${i===on}" data-act="toast" data-msg="Mockup: changes what starts the workflow.">${ic(n)}${w.join(' ')}</button>`;}).join('')}</div>`;
+const help=`<button type="button" class="btn sm magic" data-act="toast" data-msg="Mockup: Help me write suggests a text under the field.">${ic('spark')} Help me write</button>`;
+const ibtn=(act,i,n,label,dis)=>`<button type="button" class="btn sm icon ghost" data-act="${act}" data-i="${i}" aria-label="${label}" title="${label}"${dis?' disabled':''}>${ic(n)}</button>`;
+const days=(s,p)=>`<div class="days">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((d,i)=>`<label class="day"><input type="checkbox" id="${p}-day${i}" data-day="${i}" ${s.days[i]?'checked':''}><span>${d}</span></label>`).join('')}</div>`;
+
+/* ---------- steps */
+function doTitle(s,card){const p=[];if(s.del.today)p.push('add '+card);if(s.del.notify)p.push('notify me');if(s.del.report)p.push('add it to a report');return p.length?andList(p):'<i>choose where results go</i>';}
+function claudeMore(s,p){
+ const m=PROFILES[s.prof],def=`Same as default (${m||s.prof})`;
+ return `<div class="g2">${fld({id:p+'-prof',label:'Claude profile',ctl:sel(p+'-prof',Object.keys(PROFILES),s.prof,'data-k="prof"'),hint:'Profiles live in Settings → Claude.'})}${fld({id:p+'-model',label:'Model',ctl:sel(p+'-model',[['',def],['claude-opus-4-1','claude-opus-4-1'],['claude-haiku-4-5','claude-haiku-4-5']],s.model,'data-k="model"'),hint:s.model?'This step uses this model, whatever the profile says.':m?'Uses the profile’s model.':'This profile doesn’t say which model it uses, so its name shows.'})}</div>`+
+  N('AC5','“Same as default (&lt;model&gt;)”, or the profile’s name when its model isn’t known. Pick “Team profile” to see it. Never “Model of the default route”.');
+}
+const claudeCount=s=>(s.prof!==DEF_PROFILE?1:0)+(s.model?1:0);
+
+function sendingSetting(s,p){
+ const v=sendingValue(s),ap=s.outs.filter(o=>o.approves).map(o=>o.name);
+ const apTxt=ap.length?` ${andList(ap)} ${ap.length>1?'approve requests, so they always wait':'approves a request, so it always waits'} for you and ${ap.length>1?'don’t':'doesn’t'} count here.`:'';
+ const opts=[['ask','Ask me first'],['auto',s.teams?'Send automatically: off, this workflow reads Teams channels':'Send automatically',s.teams]];
+ if(v==='mixed')opts.push(['mixed','Mixed: set per outcome',true]);
+ const hint=s.teams?'Send automatically is off: this workflow reads Teams channels, and replies there always wait for you.'+apTxt
+  :v==='mixed'?'Your outcomes are set differently. Each one’s choice is under its More options; picking one here sets them all.'+apTxt
+  :v==='auto'?'Replies go out on their own when Claude is sure.'+apTxt
+  :'Every reply waits in Replies until you approve it.'+apTxt;
+ const d=sendDemo(s);
+ return `<div class="setting">${fld({id:p+'-sending',label:'When sending replies',ctl:sel(p+'-sending',opts,v,'data-sending="1"'),hint})}</div>`+
+  N('AC6',`One setting for every outcome that sends; a new outcome takes its value. Show: <button type="button" data-act="senddemo" data-d="same"${d==='same'?' aria-pressed="true"':''}>same for all</button> · <button type="button" data-act="senddemo" data-d="mixed">an older workflow set per outcome (Mixed)</button> · <button type="button" data-act="senddemo" data-d="ruled">a workflow that reads Teams channels</button>. Saving keeps each outcome’s choice as set.`);
+}
+function outcomeCard(s,p,o,stages){
+ const open=s.outcome===o.id,un=!!s.unres[o.id],mo=!!s.ocMore[o.id];
+ const sendTxt=o.approves?'always waits':o.send==='auto'?'sends automatically':'asks you first';
+ const mentionOpts=[['','Choose someone'],['No one','No one'],['Operator (operator@example.com)','Operator (operator@example.com)'],['Project owner (owner@example.com)','Project owner (owner@example.com)']];
+ return `<div class="oc${open?' open':''}${un?' unr':''}"><button type="button" class="oc-head" data-act="oc" data-oc="${o.id}" aria-expanded="${open}">${ic('right','chev')}<span>${esc(o.name)}</span><small>${esc(o.when)}</small>${un?'<span class="pill amber">Needs a choice</span>':''}${o.approves?'<span class="pill">Approves a request</span>':''}${o.task?'<span class="pill">Adds a task</span>':''}</button>${open?`<div class="oc-body">
+  ${fld({id:`${p}-${o.id}-n`,label:'Name',ctl:inp(`${p}-${o.id}-n`,o.name,`data-oc="${o.id}" data-ock="name"`)})}
+  ${fld({id:`${p}-${o.id}-w`,label:'When it applies',ctl:ta(`${p}-${o.id}-w`,o.when,`data-oc="${o.id}" data-ock="when"`)})}
+  ${fld({id:`${p}-${o.id}-r`,label:'Reply instruction',extra:help,ctl:ta(`${p}-${o.id}-r`,o.reply,`data-oc="${o.id}" data-ock="reply"`)})}
+  <div class="g2">${fld({id:`${p}-${o.id}-m`,label:'Mention',ctl:sel(`${p}-${o.id}-m`,mentionOpts,o.mention,`data-oc="${o.id}" data-ock="mention"${un?' data-unresolved="true"':''}`),unres:un?`<p class="unres">${ic('info')}<span>Build steps couldn’t tell who owns unknown projects. Choose someone, or No one.</span></p>`+N('AC19','The amber mark stays on this step in the rail until this field is filled.'):'',hint:un?'':'Optional. The person the reply @mentions.'})}${fld({id:`${p}-${o.id}-mv`,label:'Then move it to',ctl:sel(`${p}-${o.id}-mv`,stages,o.move,`data-oc="${o.id}" data-ock="move"`),hint:'The Track stage after you approve and send.'})}</div>
+  ${tog(`${p}-${o.id}-ap`,'Approves a request',o.approves,o.approves?'This reply approves what was asked, so it always waits for you.':'Turn on when this reply approves what was asked.',`data-oc="${o.id}" data-ock="approves"`)}
+  ${tog(`${p}-${o.id}-tk`,'Add a task',o.task,o.task?'One task follows the conversation until it is done.':'Off: no task is created.',`data-oc="${o.id}" data-ock="task"`)}
+  <div class="more"><button type="button" class="more-btn" data-act="ocmore" data-oc="${o.id}" aria-expanded="${mo}">${ic('right')}More options <span>· sending: ${sendTxt}</span></button>${mo?`<div class="more-body">${o.approves?`<p class="hint">This outcome approves a request, so its replies always wait for you. It doesn’t count towards “When sending replies”.</p>`:fld({id:`${p}-${o.id}-send`,label:'This outcome’s replies',ctl:sel(`${p}-${o.id}-send`,[['ask','Ask me first'],['auto',s.teams?'Send automatically: off, this workflow reads Teams channels':'Send automatically',s.teams]],o.send,`data-oc="${o.id}" data-ock="send"`),hint:'Changing it here can make the setting under the outcomes read Mixed.'})}</div>`:''}</div>
+ </div>`:''}</div>`;
+}
+const STEPS={
+ when:{kind:'When',title:()=>'an Outlook mail arrives from a sender',body:(s,p)=>
+  fld({label:'Starts on',ctl:seg(['clock Schedule','msg Message','cal Calendar & meetings','flag Tasks & flags','play On demand'],1)})+
+  fld({id:p+'-msg',label:'Message',ctl:sel(p+'-msg',['Outlook mail from a sender','Outlook mail sent to me','Teams message in a chat'],'Outlook mail from a sender'),hint:'Runs once for each new mail. The next step decides which mail counts.'})},
+ relevance:{kind:'Relevance',title:s=>s.from.trim()?`mail from ${esc(s.from.trim())} that mentions “${esc((s.subj.split(',')[0]||'').trim()||'anything')}”`:'mail from <i>no sender yet</i>',
+  body:(s,p,P)=>fld({id:p+'-from',label:'From',req:true,ctl:inp(p+'-from',s.from,`data-k="from" placeholder="name@example.com, @example.com"${P.f.from?' aria-invalid="true"':''}`),err:P.f.from,hint:'Addresses or domains, separated by commas.'})+
+   fld({id:p+'-subj',label:'Subject or text mentions',ctl:inp(p+'-subj',s.subj,'data-k="subj"'),hint:s.subj.trim()?'Any of these words lets a mail through.':'Empty: every mail from these senders gets through.'}),
+  moreSum:'examples, pattern filters, match by meaning',count:s=>(s.examples.trim()?1:0)+(s.pattern?1:0)+(s.meaning?1:0),
+  more:(s,p,P)=>fld({id:p+'-ex',label:'Examples',ctl:ta(p+'-ex',s.examples,'data-k="examples" placeholder="Paste a mail that should match."'),hint:s.examples.trim()?'Claude compares new mail with these.':'None yet. Claude compares new mail with the examples you paste.'})+
+   `<div class="g2">${fld({id:p+'-pw',label:'Pattern: where',ctl:sel(p+'-pw',['Subject','Body','Sender name'],s.pwhere,'data-k="pwhere"')})}${fld({id:p+'-pm',label:'Pattern: matches',req:true,ctl:inp(p+'-pm',s.pattern,`data-k="pattern" placeholder="Regular expression, e.g. ^Budget"${P.f.pm?' aria-invalid="true"':''}`),err:P.f.pm})}</div>`+
+   tog(p+'-mean','Match by meaning',s.meaning,s.meaning?'Also lets through mail that means the same without these words.':'Off: only mail with these words gets through.','data-k="meaning"')},
+ check:{kind:'Check',title:()=>'the fields in “Budget request fields”',body:(s,p)=>{
+  const C=[['Project code','Is a known project'],['Amount','Is a number'],['Cost centre','Is present']];
+  return fld({id:p+'-set',label:'Check set',ctl:`<div class="setrow">${sel(p+'-set',['Budget request fields','Client support fields'],'Budget request fields')}<button type="button" class="btn sm" data-act="toast" data-msg="Mockup: opens the set to edit.">Edit set</button><button type="button" class="btn sm" data-act="toast" data-msg="Mockup: copies the set.">Copy and change</button></div>`,hint:'Claude reads the mail and fills these fields, then Connect checks each one.'})+
+  `<div class="fld"><div class="lblrow"><span class="lbl">Checks in this set</span></div><div class="rows">${C.map((c,i)=>`<div class="row3">${inp(p+'-ck'+i,c[0],`aria-label="Field ${i+1}"`)}${sel(p+'-cr'+i,['Is present','Is a number','Is a known project','Matches a pattern'],c[1],`aria-label="Rule ${i+1}"`)}${ibtn('toast',i,'trash','Remove this check')}</div>`).join('')}</div><button type="button" class="btn sm ghost addb" data-act="toast" data-msg="Mockup: adds a check row.">${ic('plus')} Add check</button></div>`+
+  `<p class="inote">${ic('info')}<span>A failed check makes Claude pick “Ask for details”.</span></p>`;}},
+ decide:{kind:'Decide',title:s=>{const v=sendingValue(s);return `${orList(s.outs.map(o=>esc(o.name)))} · ${v==='mixed'?'sending set per outcome':v==='auto'?'replies go out on their own':'replies wait for you'}`;},
+  body:(s,p)=>{
+   const stages=s.stages.map(x=>x[0]).filter(Boolean);
+   return fld({id:p+'-instr',label:'Instructions',extra:help,ctl:ta(p+'-instr','Read the request. If every field passes and the amount fits the project budget, approve it. If a field is missing, ask for details. If the project is unknown, ask its owner.','rows="3"'),note:N('AC13','“Help me write” sits in the label row, clear of the text box.')})+
+    `<div class="fld"><div class="lblrow"><span class="lbl">Outcomes</span><span class="hint">Claude picks one for each mail</span></div><div class="ocs">${s.outs.map(o=>outcomeCard(s,p,o,stages)).join('')}</div><button type="button" class="btn sm ghost addb" data-act="ocadd">${ic('plus')} Add outcome</button></div>`+
+    sendingSetting(s,p);},
+  moreSum:'Claude profile and model',count:claudeCount,more:(s,p)=>claudeMore(s,p)},
+ track:{kind:'Track',title:s=>s.stages.map(x=>x[0].trim()?esc(x[0]):'<i>unnamed stage</i>').join(' → '),
+  body:(s,p,P)=>{
+   const names=s.stages.map(x=>x[0]).filter(Boolean),n=s.stages.length;
+   const rows=s.stages.map((st,i)=>{const bad=P.f['stage-'+i];return `<div class="row5">${inp(p+'-stage-'+i,st[0],`data-stage="${i}" aria-label="Stage ${i+1} name" placeholder="Stage name"${bad?' aria-invalid="true"':''}`)}${sel(p+'-sk-'+i,['Needs us','Waiting','Done'],st[1],`data-stagekind="${i}" aria-label="Stage ${i+1} kind"`)}${ibtn('stup',i,'up','Move stage up',i===0)}${ibtn('stdown',i,'down','Move stage down',i===n-1)}${ibtn('stdel',i,'trash','Delete stage',n<=2)}${bad?`<p class="ferr">${ic('alert')}${bad}<span class="req">Required</span></p>`+N('AC7 · AC10','The problem sits under its own field, outlined and marked Required. Type a name: the message, the rail badge and the footer count update at once.'):''}</div>`;}).join('');
+   const mv=['When I reply','When they reply','When someone on my team replies','When a closing phrase is said'];
+   return `<div class="fld"><div class="lblrow"><span class="lbl">Stages</span></div><p class="hint">One item per conversation moves through these stages as messages arrive. It needs at least one Needs us stage and one Done stage.</p>${N('AC14','Light theme: this hint colour now reads at 5.3:1 (was 2.75:1).')}<div class="row5 colhead"><span>Name</span><span>Kind</span></div><div class="rows">${rows}</div>${N('AC12','Name, kind, move up, move down and delete stay on one line at the narrowest width, in both themes.')}<button type="button" class="btn sm ghost addb" data-act="stadd">${ic('plus')} Add stage</button></div>`+
+    `<div class="fld"><span class="lbl">Moves between stages</span><div class="g2">${mv.map((m,i)=>fld({id:`${p}-mv${i}`,label:m,ctl:sel(`${p}-mv${i}`,['First matching stage',...names],'First matching stage')})).join('')}</div></div>`+
+    fld({id:p+'-limit',label:'Response limit',ctl:`<div class="sfx">${inp(p+'-limit','240')}<span class="hint">working minutes</span></div>`,hint:'After this long without a reply from you, the item shows as overdue.'})+
+    tog(p+'-crit','Show it as critical',s.critical,s.critical?'Marks its rows in the Inbox. It sends no alert and starts no run.':'Off: its rows look like any other in the Inbox.','data-k="critical"')+
+    N('AC13','Each hint says what its control does now: turn the switch off and the hint changes.');},
+  moreSum:'own working hours, my team, closing phrases',count:s=>(s.ownHours?1:0)+(s.team.length?1:0)+(s.closing.trim()?1:0)+(s.anyone?1:0),
+  more:(s,p)=>`<div class="fld" style="gap:12px">${tog(p+'-own','Use its own working hours',s.ownHours,s.ownHours?'Uses the hours below instead of Settings → Working hours.':'Off: your hours from Settings → Working hours apply (Mon–Fri, 09:00–18:00).','data-k="ownHours"')}${s.ownHours?`<div class="grp">${fld({label:'Days',ctl:days(s,p)})}<div class="g2">${fld({id:p+'-hf',label:'From',ctl:inp(p+'-hf','08:00')})}${fld({id:p+'-hu',label:'Until',ctl:inp(p+'-hu','17:00')})}</div></div>`:''}</div>`+
+   fld({id:p+'-team',label:'My team',ctl:`<div class="chips">${s.team.map((t,i)=>`<span class="chip">${esc(t)}<button type="button" aria-label="Remove ${esc(t)}" data-act="teamdel" data-i="${i}">${ic('x')}</button></span>`).join('')}</div>${inp(p+'-team','','placeholder="Add by email: name@example.com"')}`,hint:s.team.length?'Replies from these people count as yours.':'No one yet: only your own replies count.'})+
+   fld({id:p+'-close',label:'Closing phrases',ctl:ta(p+'-close',s.closing,'rows="2" data-k="closing"'),hint:'One per line, up to 10. A message from you or your team with one of these, and no question, moves the item to the Done stage.'})+
+   tog(p+'-any','Anyone may close it',s.anyone,s.anyone?'A closing phrase from the other side counts too.':'Off: only you and your team can close it.','data-k="anyone"')},
+ do:{kind:'Do',title:s=>doTitle(s,'a card on Today'),body:(s,p)=>doBody(s,p)},
+ bwhen:{kind:'When',title:s=>{const d=s.days;const wk=d.slice(0,5).every(Boolean)&&!d[5]&&!d[6];return (wk?'weekdays':['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].filter((x,i)=>d[i]).join(', ')||'<i>no days</i>')+' at 08:00';},
+  body:(s,p)=>fld({label:'Starts on',ctl:seg(['clock Schedule','msg Message','cal Calendar & meetings','flag Tasks & flags','play On demand'],0)})+
+   fld({label:'Days',ctl:days(s,p)})+
+   `<div class="g2">${fld({id:p+'-runs',label:'Runs',ctl:sel(p+'-runs',['At a set time','Every hour','Every 30 minutes'],'At a set time')})}${fld({id:p+'-time',label:'Time',ctl:inp(p+'-time','08:00')})}</div>`+
+   `<p class="hint zone">${ic('clock')}In your workspace time zone, Europe/Kyiv (Settings → General).</p>`,
+  moreSum:'catch up on a missed run',count:s=>s.catchup?1:0,
+  more:(s,p)=>tog(p+'-catch','Catch up on a missed run',s.catchup,s.catchup?'If Connect was closed or asleep at 08:00, it runs once when Connect is back, within 12 hours.':'Off: a run missed while Connect was closed is skipped.','data-k="catchup"')},
+ briefing:{kind:'Briefing',title:s=>s.sections.length?s.sections.map(x=>x[0].trim()?esc(x[0]):'<i>unnamed</i>').join(' · '):'<i>add a section</i>',
+  body:(s,p,P)=>{const n=s.sections.length;
+   const rows=s.sections.map((st,i)=>{const bad=P.f['sec-'+i],cb=P.f['src-'+i];return `<div class="row5">${inp(p+'-sec-'+i,st[0],`data-sec="${i}" aria-label="Section ${i+1} name" placeholder="Section name"${bad?' aria-invalid="true"':''}`)}${sel(p+'-src-'+i,['Inbox: needs a reply','Teams group chats','Inbox: FYI','Tasks due today','Budget requests (workflow)'],st[1],`data-src="${i}" aria-label="Section ${i+1} source"${cb?' aria-invalid="true"':''}`)}${ibtn('secup',i,'up','Move section up',i===0)}${ibtn('secdown',i,'down','Move section down',i===n-1)}${ibtn('secdel',i,'trash','Delete section',n<=1)}${bad?`<p class="ferr">${ic('alert')}${bad}<span class="req">Required</span></p>`:''}${cb?ferr(cb)+N('AC9','The app refused this after the editor’s checks passed. It shows here like any other problem, counts in the footer and marks Briefing in the rail; nothing is lost. Change the source to clear it.'):''}</div>`;}).join('');
+   return `<div class="fld"><div class="lblrow"><span class="lbl">Sections</span></div><p class="hint">The card shows the sections in this order. An empty section is left out.</p>${N('AC14','Light theme: this hint colour now reads at 5.3:1 (was 2.75:1).')}<div class="row5 colhead"><span>Name</span><span>Takes items from</span></div><div class="rows">${rows}</div>${N('AC12','Name, kind, move up, move down and delete stay on one line at the narrowest width, in both themes.')}<button type="button" class="btn sm ghost addb" data-act="secadd">${ic('plus')} Add section</button></div>`;}},
+ bdo:{kind:'Do',title:s=>doTitle(s,'a briefing card on Today'),body:(s,p)=>doBody(s,p),moreSum:'Claude profile and model',count:claudeCount,more:(s,p)=>claudeMore(s,p)}
+};
+function doBody(s,p){
+ const b=s.flow==='budget';
+ const items=[['today','sun',b?'A card on Today':'A briefing card on Today',b?'What it did, with links to the mail and the reply.':'One card with a block per section.'],['notify','bell','A notification',b?'Only when a reply waits for you.':'When the briefing is ready.'],['report','file','A report','Adds a line to the weekly report.']];
+ return fld({label:'Send results to',ctl:`<div class="dl">${items.map(([k,n,t,h])=>`<label class="ck"><input type="checkbox" id="${p}-del-${k}" data-k="del.${k}" ${s.del[k]?'checked':''}>${ic(n)}<span><b>${t}</b><small>${h}</small></span></label>`).join('')}</div>`,hint:b?'This step sends nothing to anyone. Replies are set in Decide.':'This step sends nothing to anyone.'});
+}
+const stepTitle=(id,s)=>`<b>${STEPS[id].kind}:</b> ${STEPS[id].title(s)}`;
+
+/* ---------- shared pieces */
+function sidebar(){
+ const nav=[['home','Today'],['h','Work'],['inbox','Inbox'],['cal','Calendar'],['msg','Meetings'],['check','Tasks'],['h','AI'],['bolt','Automations',1],['file','Analytics']];
+ return `<aside class="sb" aria-hidden="true"><div class="brand"><span class="logo"></span>CodeMie</div>${nav.map(([n,l,on])=>n==='h'?`<div class="nv-h">${l}</div>`:`<div class="nv${on?' on':''}">${ic(n)}${l}</div>`).join('')}</aside><div class="tb" aria-hidden="true">${ic('check')} Synced 1 min ago</div>`;
+}
+function moreBlock(id,s,p,P){
+ const D=STEPS[id];if(!D.more)return '';const open=!!s.more[id],n=D.count(s);
+ return `<div class="more"><button type="button" class="more-btn" data-act="more" data-step="${id}" aria-expanded="${open}">${ic('right')}More options <span>· ${D.moreSum} · ${n?n+' set':'none set'}</span></button>${N('AC4','Closed when the step opens, with how many are set; the essential fields come first.')}${open?`<div class="more-body">${D.more(s,p,P)}</div>`:''}</div>`;
+}
+function describeFld(s,p){return `<div class="fld"><label class="lbl" for="${p}-desc">What should this workflow do?</label><textarea class="ta" id="${p}-desc" rows="4" placeholder="${esc(FLOWS[s.flow].desc)}"></textarea><div class="descfoot"><button type="button" class="btn sm magic" data-act="build">${ic('spark')} Build steps</button><span class="hint">Fills the steps from this text. Nothing is saved until you save.</span></div></div>`;}
+const ADD=[['Read','Give Claude more to read: calendar, tasks, chats'],['Check','Check fields against a set'],['Track','Follow the conversation through stages'],['Wait','Pause until a time or a reply']];
+const addMenu=()=>`<div class="menu" role="menu">${ADD.map(([k,h])=>`<button type="button" role="menuitem" data-act="additem" data-kind="${k}">${k}<small>${h}</small></button>`).join('')}</div>`;
+const stepActs=()=>['up','down','trash'].map((n,i)=>`<button type="button" class="btn sm icon ghost" data-act="toast" data-msg="Mockup: moves or deletes the step." aria-label="${['Move step up','Move step down','Delete step'][i]}" title="${['Move step up','Move step down','Delete step'][i]}">${ic(n)}</button>`).join('');
+
+/* ---------- the editor */
+function editor(){
+ const s=S(),p='ed',P=probMap(s),f=FLOWS[s.flow],steps=f.steps;
+ const rail=steps.map((id,i)=>{const pr=P.by[id]||[],bad=pr.length,un=id==='decide'&&Object.keys(s.unres).length>0;
+  return `<li><button type="button" class="ri" data-act="sel" data-step="${id}" aria-current="${s.sel===id}"><span class="num${bad?' bad':''}">${i+1}</span><span class="rt"><span class="rtt">${stepTitle(id,s)}</span>${bad?`<small class="rprob">${esc(pr[0].rail)}</small>`:''}</span><span class="marks">${bad?`<span class="ecount" aria-hidden="true" title="${bad} problem${bad>1?'s':''} to fix">${bad}</span><span class="vh">, ${bad} problem${bad>1?'s':''} to fix</span>`:''}${un?'<span class="umark" title="Build steps couldn’t fill a field here"></span><span class="vh">, has a field Build steps couldn’t fill</span>':''}</span></button></li>`;}).join('');
+ let cur;
+ if(s.sel==='describe'){
+  cur=`<div class="shead"><span class="tag">Optional</span><h2><b>Describe the flow</b></h2></div><div class="form">${describeFld(s,p)}</div>`;
+ }else{
+  const i=steps.indexOf(s.sel),id=s.sel,D=STEPS[id],prev=steps[i-1],next=steps[i+1];
+  cur=`<div class="shead"><div class="shead-top"><span class="tag">Step ${i+1} of ${steps.length}</span><span class="sp"></span>${stepActs()}</div><h2>${stepTitle(id,s)}</h2>${N('AC3','The title follows what the step does as you type, here and in the rail.')}${N('AC15','Labels, hints and titles in the CodeMie monospace; text areas in the font text areas use on other screens.')}</div><div class="form">${D.body(s,p,P)}</div>${moreBlock(id,s,p,P)}<div><div class="pager">${prev?`<button type="button" class="btn ghost" data-act="sel" data-step="${prev}">${ic('left')}Previous: ${STEPS[prev].kind}</button>`:'<span></span>'}${next?`<button type="button" class="btn" data-act="sel" data-step="${next}">Next: ${STEPS[next].kind}${ic('right')}</button>`:''}</div>${N('AC2','Previous / Next and the rail switch steps; edits in the other steps are kept.')}</div>`;
+ }
+ const n=P.list.length,pl=n>1?'problems':'problem';
+ const left=n?`<span class="foot-count" role="status">${ic('alert')}${n} ${pl} to fix</span><button type="button" class="btn sm" data-act="next">${ic('down')}Go to next problem</button>`:`<span class="hint">Nothing is saved until you save.</span>`;
+ const saveNote=n&&s.saveNote?`<span class="savenote" role="alert">${ic('alert')}Fix ${n} ${pl} to save</span>`:'';
+ return `<div class="app">${sidebar()}<div class="pgc" aria-hidden="true"><h1>Automations</h1><div class="ph"></div><div class="ph"></div><div class="ph"></div></div></div><div class="scrim"></div>
+ <section class="pA" role="dialog" aria-label="Edit workflow">
+  <header class="pA-head"><div class="pA-name">${fld({id:p+'-name',label:'Workflow name',req:true,ctl:`<input class="in in-title" id="${p}-name" value="${esc(s.name)}" data-k="name" placeholder="Name this workflow"${P.f.name?' aria-invalid="true"':''}>`,err:P.f.name})}${N('AC1','The name sits in the header, marked like a field when it’s missing: clear it and press Save.')}</div><p class="pA-meta">${f.meta} · ${steps.length} steps</p><span class="sp"></span><button type="button" class="btn ghost icon" data-act="close" aria-label="Close">${ic('x')}</button></header>
+  <div class="pA-body"><nav class="rail" aria-label="Steps" data-scroll="rail">
+   <button type="button" class="ri" data-act="sel" data-step="describe" aria-current="${s.sel==='describe'}"><span class="num">${ic('spark')}</span><span class="rt"><b>Describe the flow</b><small>Optional · Build steps fills the steps</small></span><span></span></button>
+   <div class="rail-sec tag">Steps</div><ol>${rail}</ol>
+   <div class="menuwrap"><button type="button" class="add-slot" data-act="menu" aria-expanded="${!!inst.menu}">${ic('plus')}Add step</button>${inst.menu?addMenu():''}</div>
+   ${N('AC1','Describe the flow, the numbered steps with sentence titles, then Add step. A workflow opens on step 1; Budget requests is shown just after a failed Save, with Track selected and the cursor in the unnamed stage.')}
+   ${N('AC13','“Add step” carries one plus sign.')}
+   ${N('AC7 · AC19','Red count: problems to fix in this step, the line under its title names the first one. Amber mark: a field Build steps couldn’t fill (Decide › Ask the owner › Mention).')}
+   ${N('AC8','Pick a step with a count: it opens on its first problem, with the cursor in the field.')}
+  </nav>
+  <div class="pane" data-scroll="pane"><div class="pane-in">${cur}</div></div></div>
+  <footer class="foot"><div class="foot-row">${left}<span class="sp"></span>${saveNote}<button type="button" class="btn" data-act="close">Cancel</button>${f.runs?`<button type="button" class="btn" data-act="saverun">${ic('play')} Save and run</button>`:''}<button type="button" class="btn primary" data-act="save">Save workflow</button></div>
+  <div class="foot-notes">${n?N('AC7 · AC8','“&lt;n&gt; problems to fix”; Go to next problem opens the step, opens More options if the field is inside it, puts the cursor there; press again for the next one, round to the first.'):''}<span class="sp"></span>${saveNote?N('AC7','No banner: Save with problems shows this short note and jumps to the first problem. While you build, the editor stays quiet.'):''}</div>
+  <div class="foot-notes"><span class="sp"></span>${N('AC11','“Save and run” saves with the same checks as Save, then runs once. A workflow that only tracks: same footer, without Save and run.')}${N('AC17','Cancel or × with unsaved changes asks before throwing them away, as today.')}</div></footer>
+  ${modal(s)}
+ </section>`;
+}
+function modal(s){
+ if(inst.modal==='discard')return `<div class="mscrim"><div class="mdlg" role="alertdialog" aria-labelledby="md-h"><h3 id="md-h">Discard your changes?</h3><p class="hint">Your changes to “${esc(s.name||'this workflow')}” aren’t saved.</p><div class="mact"><button type="button" class="btn" data-act="keep" id="md-first">Keep editing</button><button type="button" class="btn danger" data-act="discard">Discard changes</button></div></div></div>`;
+ if(inst.modal==='run')return `<div class="mscrim"><div class="mdlg" role="dialog" aria-labelledby="md-h"><h3 id="md-h">Saved. Run “${esc(s.name)}” once with</h3>${Object.keys(PROFILES).map((k,i)=>`<label class="radio"><input type="radio" name="runwith"${i===0?' checked id="md-first"':''}><span>${esc(k)}<small>${PROFILES[k]||'Model not known'}</small></span></label>`).join('')}<div class="mact"><button type="button" class="btn" data-act="runcancel">Cancel</button><button type="button" class="btn primary" data-act="runnow">${ic('play')} Run</button></div>${N('AC11','The same choice Run now on the list asks. Cancel: the workflow stays saved, the editor closes with “Saved. Not run: &lt;reason&gt;”. Mockup: <button type="button" data-act="norun">try “no Claude is chosen”</button>.')}</div></div>`;
+ return '';
+}
+function listView(){
+ const c=inst.closed;
+ const rows=[['budget','Budget requests','Runs on each new mail',true],['briefing','Morning briefing','Weekdays at 08:00',true],['','Supplier threads','Only tracks conversations',false]];
+ return `<div class="app">${sidebar()}<div class="pgc"><h1>Automations</h1>${c.msg?`<div class="lst-status" role="status">${ic(c.icon||'check')}<span>${esc(c.msg)}</span></div>${c.note?N(c.ac||'AC11',c.note):''}`:''}
+  <div class="lst">${rows.map(([id,name,meta,runs])=>`<div class="lrow"><div><b>${name}</b><small>${meta}${c.running===id?' · Running now…':''}</small></div><span class="sp"></span>${runs?`<button type="button" class="btn sm" data-act="toast" data-msg="Mockup: Run now on the list stays as it is.">${ic('play')} Run now</button>`:''}<button type="button" class="btn sm" data-act="edit" data-flow="${id}">Edit</button></div>`).join('')}</div></div></div>`;
+}
+
+/* ---------- runtime */
+const root=document.getElementById('screen');
+const inst={flow:'budget',st:{budget:newState('budget'),briefing:newState('briefing')},menu:false,modal:null,closed:null};
+const S=()=>inst.st[inst.flow];
+function offTop(el,c){let y=0;while(el&&el!==c){y+=el.offsetTop;el=el.offsetParent;}return y;}
+function reveal(c,el){if(!c||!el)return;const y=offTop(el,c);if(y<c.scrollTop+8||y+40>c.scrollTop+c.clientHeight)c.scrollTop=Math.max(0,y-c.clientHeight/4);}
+function render(o={}){
+ const a=document.activeElement;let fid=null,ss=null;
+ if(a&&root.contains(a)&&a.id){fid=a.id;try{ss=[a.selectionStart,a.selectionEnd];}catch(e){}}
+ const sc={};root.querySelectorAll('[data-scroll]').forEach(el=>sc[el.dataset.scroll]=el.scrollTop);
+ root.innerHTML=inst.closed?listView():editor();
+ root.querySelectorAll('[data-scroll]').forEach(el=>{if(o.reset===el.dataset.scroll)el.scrollTop=0;else if(sc[el.dataset.scroll]!=null)el.scrollTop=sc[el.dataset.scroll];});
+ if(fid){const el=root.querySelector('#'+fid);if(el){el.focus({preventScroll:true});if(ss&&ss[0]!=null&&el.setSelectionRange){try{el.setSelectionRange(ss[0],ss[1]);}catch(e){}}}}
+ if(inst.modal){const m=root.querySelector('#md-first');if(m)m.focus();}
+}
+function toast(msg){const t=document.createElement('div');t.className='toast';t.setAttribute('role','status');t.textContent=msg;root.appendChild(t);setTimeout(()=>t.remove(),2800);}
+const pane=()=>root.querySelector('.pane');
+/* go to one problem: select its step, open More options if needed, cursor in the field */
+function goto(x){
+ const s=S();s.pf=x.field;inst.menu=false;if(x.step)s.sel=x.step;if(x.more)s.more[x.step]=true;
+ render({reset:x.step?'pane':null});
+ const el=root.querySelector('#ed-'+x.field);
+ if(el){if(x.field!=='name')reveal(pane(),el);el.focus({preventScroll:true});}
+}
+/* Go to next problem: the one after the last visited, round to the first */
+function nextProblem(){
+ const list=probMap(S()).list;if(!list.length)return;
+ const i=list.findIndex(x=>x.field===S().pf);
+ goto(list[(i+1)%list.length]);
+}
+function closeWith(c){inst.closed=c;inst.modal=null;inst.menu=false;render();}
+function attempt(kind){
+ const s=S();s.attempted=true;
+ if(!problems(s).length&&s.flow==='briefing'&&!s.coreDone){
+  const i=s.sections.findIndex(x=>x[1]==='Teams group chats');
+  if(i>=0){s.coreDone=true;s.core={step:'briefing',field:'src-'+i,core:true,short:'Connect may not read Teams chats yet. Pick another source, or allow chats in Settings → Microsoft.',rail:`Pick another source for ${s.sections[i][0]||'section '+(i+1)}`};}
+ }
+ const list=problems(s);
+ if(list.length){s.saveNote=true;goto(list[0]);return;}
+ s.dirty=false;s.attempted=false;s.saveNote=false;
+ if(kind==='save')closeWith({msg:`Saved “${s.name}”.`});
+ else{inst.modal='run';render();}
+}
+function act(a,d){
+ const s=S();
+ const mv=(arr,i,j)=>{if(j<0||j>=arr.length)return;[arr[i],arr[j]]=[arr[j],arr[i]];};
+ const ch=()=>{s.dirty=true;render();};
+ switch(a){
+  case 'sel':{inst.menu=false;const pr=probMap(s).by[d.step];if(pr&&s.sel!==d.step){goto(pr[0]);break;}s.sel=d.step;render({reset:'pane'});break;}
+  case 'more':s.more[d.step]=!s.more[d.step];render();break;
+  case 'oc':s.outcome=s.outcome===d.oc?null:d.oc;render();break;
+  case 'ocmore':s.ocMore[d.oc]=!s.ocMore[d.oc];render();break;
+  case 'ocadd':{const v=sendingValue(s);const id='o'+s.outs.length;s.outs.push({id,name:'New outcome',when:'',reply:'',mention:'No one',approves:false,task:false,move:'',send:v==='auto'?'auto':'ask'});s.outcome=id;ch();toast(`New outcome added: it ${v==='auto'?'sends automatically':'asks you first'}, as “When sending replies” says.`);break;}
+  case 'senddemo':
+   if(d.d==='same'){s.teams=false;s.outs.forEach(o=>o.send='ask');}
+   else if(d.d==='mixed'){s.teams=false;s.outs.forEach(o=>o.send=o.id==='details'?'auto':'ask');s.ocMore.details=true;s.outcome='details';}
+   else{s.teams=true;s.outs.forEach(o=>o.send='ask');}
+   render();break;
+  case 'stup':mv(s.stages,+d.i,+d.i-1);ch();break;
+  case 'stdown':mv(s.stages,+d.i,+d.i+1);ch();break;
+  case 'stdel':s.stages.splice(+d.i,1);ch();break;
+  case 'stadd':s.stages.splice(s.stages.length-1,0,['','Waiting']);ch();{const el=root.querySelector('#ed-stage-'+(s.stages.length-2));if(el)el.focus();}break;
+  case 'secup':mv(s.sections,+d.i,+d.i-1);ch();break;
+  case 'secdown':mv(s.sections,+d.i,+d.i+1);ch();break;
+  case 'secdel':s.sections.splice(+d.i,1);if(s.core)s.core=null;ch();break;
+  case 'secadd':s.sections.push(['','Inbox: FYI']);ch();{const el=root.querySelector('#ed-sec-'+(s.sections.length-1));if(el)el.focus();}break;
+  case 'teamdel':s.team.splice(+d.i,1);ch();break;
+  case 'menu':inst.menu=!inst.menu;render();break;
+  case 'additem':inst.menu=false;render();toast(`Mockup: adds a ${d.kind} step.`);break;
+  case 'build':if(s.flow==='budget'){const o=s.outs.find(x=>x.id==='owner');if(o){o.mention='';s.unres.owner=true;}}s.dirty=true;render();toast(s.flow==='budget'?'Mockup: Build steps filled the steps. Decide has a field it couldn’t fill: see the amber mark.':'Mockup: Build steps filled the steps.');break;
+  case 'next':nextProblem();break;
+  case 'save':attempt('save');break;
+  case 'saverun':attempt('run');break;
+  case 'runnow':closeWith({msg:`Saved. Running “${s.name}” now.`,running:s.flow,note:'The run shows here as Run now on the list shows it.'});break;
+  case 'runcancel':closeWith({msg:'Saved. Not run: you cancelled the choice of Claude.',icon:'info',note:'The save stands; only the run was skipped.'});break;
+  case 'norun':closeWith({msg:'Saved. Not run: no Claude is chosen. Choose one in Settings → Claude.',icon:'info',note:'The save stands; only the run was skipped.'});break;
+  case 'close':if(s.dirty){inst.modal='discard';render();}else closeWith({msg:'',});break;
+  case 'keep':inst.modal=null;render();break;
+  case 'discard':inst.st[inst.flow]=newState(inst.flow);Object.assign(inst.st[inst.flow],{attempted:false,dirty:false,saveNote:false,pf:null});closeWith({msg:'Closed. Your changes were not saved.',icon:'info',ac:'AC17',note:'Thrown away only after you said so.'});break;
+  case 'edit':if(!d.flow){toast('Mockup: this example opens Budget requests or Morning briefing only.');break;}setFlow(d.flow);break;
+  case 'toast':toast(d.msg||'Mockup');break;
+ }
+}
+function upd(t){
+ const s=S(),d=t.dataset,val=t.type==='checkbox'?t.checked:t.value;
+ if(d.k){if(d.k.startsWith('del.'))s.del[d.k.slice(4)]=val;else s[d.k]=val;}
+ else if(d.stage!=null)s.stages[+d.stage][0]=val;
+ else if(d.stagekind!=null)s.stages[+d.stagekind][1]=val;
+ else if(d.sec!=null)s.sections[+d.sec][0]=val;
+ else if(d.src!=null){s.sections[+d.src][1]=val;if(s.core&&s.core.field==='src-'+d.src)s.core=null;}
+ else if(d.day!=null)s.days[+d.day]=val;
+ else if(d.sending!=null){if(val==='ask'||val==='auto')senders(s).forEach(o=>o.send=val);}
+ else if(d.oc&&d.ock){const o=s.outs.find(x=>x.id===d.oc);if(!o)return;o[d.ock]=val;if(d.ock==='approves'&&val)o.send='ask';if(d.ock==='mention'&&val)delete s.unres[d.oc];}
+ else return;
+ s.dirty=true;render();
+}
+function setFlow(flow){
+ inst.flow=flow;inst.menu=false;inst.modal=null;inst.closed=null;
+ document.querySelectorAll('#ex button').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.flow===flow)));
+ render({reset:'pane'});
+}
+root.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b||!root.contains(b))return;act(b.dataset.act,b.dataset);});
+root.addEventListener('input',e=>{const t=e.target;if(t.type==='checkbox'||t.type==='radio'||t.tagName==='SELECT')return;upd(t);});
+root.addEventListener('change',e=>{const t=e.target;if(t.type==='checkbox'||t.tagName==='SELECT')upd(t);});
+root.addEventListener('keydown',e=>{
+ const r=e.target.closest&&e.target.closest('.ri');
+ if(r&&(e.key==='ArrowDown'||e.key==='ArrowUp')){const all=[...root.querySelectorAll('.rail .ri')];const i=all.indexOf(r);const n=all[i+(e.key==='ArrowDown'?1:-1)];if(n){e.preventDefault();n.focus();}}
+ if(e.key==='Escape'&&inst.modal){inst.modal=null;render();}
+});
+document.getElementById('ex').addEventListener('click',e=>{const b=e.target.closest('button[data-flow]');if(b)setFlow(b.dataset.flow);});
+const th=document.getElementById('theme');
+th.addEventListener('click',()=>{const on=document.documentElement.classList.toggle('light');th.textContent=on?'Dark theme':'Light theme';});
+const nb=document.getElementById('notes');
+nb.addEventListener('click',()=>{const off=document.documentElement.classList.toggle('nonotes');nb.textContent=off?'Show criteria':'Hide criteria';nb.setAttribute('aria-pressed',String(!off));});
+/* opening state: Budget requests just after a failed Save, cursor in the unnamed stage */
+goto({step:'track',field:'stage-3'});
+})();
+</script>
+</body>
+</html>

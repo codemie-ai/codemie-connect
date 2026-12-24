@@ -506,6 +506,13 @@ const MAIL_READS_AT_ONCE: usize = 4;
 /// given to Claude as the stored preview.
 pub(super) const MAIL_READ_DEADLINE: Duration = Duration::from_secs(12);
 
+/// What [`Core::read_mail_texts`] read: the full texts by record id, and the Outlook messages
+/// that were not read in full and fall back to their preview.
+pub(super) struct MailReads {
+    pub texts: prompts::FullTexts,
+    pub previews: std::collections::HashSet<String>,
+}
+
 /// `GET /me/messages/{id}?$select=uniqueBody`: the message's own text, without the quoted
 /// thread (which the run reads as separate messages).
 pub(super) fn mail_body_url(provider_id: &str) -> String {
@@ -801,6 +808,17 @@ impl Core {
         profile: &AiProfile,
         model: &Option<String>,
     ) -> Result<StartedRun<'_>> {
+        self.start_run_as(job, Some(&profile.id), model)
+    }
+
+    /// [`Self::start_run`] for a run that may call no Claude (a briefing with none chosen):
+    /// the job notes no profile then.
+    pub(super) fn start_run_as(
+        &self,
+        job: &Job,
+        profile: Option<&str>,
+        model: &Option<String>,
+    ) -> Result<StartedRun<'_>> {
         let cancel = self.ai_cancel.child_token();
         let stop = StopHandle::register(self, &job.id, cancel.clone());
         {
@@ -808,7 +826,7 @@ impl Core {
             r.check_claim(&job.id, job.attempts)?;
             let mut current = stored_job(&r, job)?;
             current.payload["startedAt"] = now().into();
-            current.payload["profile"] = profile.id.clone().into();
+            current.payload["profile"] = profile.into();
             current.payload["model"] = model.clone().into();
             r.save_job(&current)?;
         }
@@ -818,6 +836,16 @@ impl Core {
             cancel,
             _stop: stop,
         })
+    }
+
+    /// A Claude run with no stored job (a workflow's test): Stop finds it by `run_id`.
+    pub(super) fn start_unstored_run(&self, run_id: &str) -> StartedRun<'_> {
+        let cancel = self.ai_cancel.child_token();
+        StartedRun {
+            job_id: run_id.to_string(),
+            _stop: StopHandle::register(self, run_id, cancel.clone()),
+            cancel,
+        }
     }
 
     /// Notes on a running job the model Claude says it runs (`runModel`), so "Drafting with…"
@@ -853,6 +881,22 @@ impl Core {
         cancel: &CancellationToken,
         deadline: Duration,
     ) -> Result<prompts::FullTexts> {
+        Ok(self
+            .read_mail_texts(c, window, cancel, deadline)
+            .await?
+            .texts)
+    }
+
+    /// [`Self::full_mail_texts`] that also says which Outlook messages of `window` were not
+    /// read in full (failed, throttled, empty, late or beyond the budget) and so would be
+    /// given to Claude as their preview.
+    pub(super) async fn read_mail_texts(
+        &self,
+        c: &Connection,
+        window: &[Record],
+        cancel: &CancellationToken,
+        deadline: Duration,
+    ) -> Result<MailReads> {
         use futures_util::StreamExt;
         let mails: Vec<&Record> = window
             .iter()
@@ -918,11 +962,17 @@ impl Core {
         if cancel.is_cancelled() {
             return Err(AiError::new(ErrorClass::Cancelled).into());
         }
-        Ok(mails
+        let texts: prompts::FullTexts = mails
             .into_iter()
             .zip(settled)
             .filter_map(|(m, text)| Some((m.id.clone(), message_text::for_ai(&text??))))
-            .collect())
+            .collect();
+        let previews = window
+            .iter()
+            .filter(|m| m.data["channel"] == "mail" && !texts.contains_key(&m.id))
+            .map(|m| m.id.clone())
+            .collect();
+        Ok(MailReads { texts, previews })
     }
 
     /// One Claude run for a started job, recorded in the ledger under `ref_id` however it
@@ -3633,6 +3683,57 @@ mod tests {
             .full_mail_texts(&connection_of(&core), &window, &cancel, MAIL_READ_DEADLINE)
             .await;
         assert_eq!(stopped.unwrap_err().code, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn mail_reads_say_which_messages_fell_back_to_the_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(
+            dir.path(),
+            Arc::new(FakeRunner::new(vec![])),
+            ready(),
+            graph.clone(),
+        );
+        seed(&core);
+        let window: Vec<Record> = (1..=4)
+            .map(|n| mail(&format!("m{n}"), BASE + n * 60, "Ann Lee", false, "preview"))
+            .collect();
+        // m4 is throttled, m3 is empty, m2 misses the deadline, m1 is read.
+        graph.fail(
+            &body_url("m4"),
+            WorkspaceError::new("throttled", "Microsoft asked Connect to slow down."),
+        );
+        graph.answer(
+            &body_url("m3"),
+            json!({"uniqueBody": {"contentType": "text", "content": "  "}}),
+        );
+        graph.answer(
+            &body_url("m2"),
+            json!({"uniqueBody": {"contentType": "text", "content": "late"}}),
+        );
+        graph.slow(&body_url("m2"), Duration::from_secs(60));
+        graph.answer(
+            &body_url("m1"),
+            json!({"uniqueBody": {"contentType": "text", "content": "The full text."}}),
+        );
+        let reads = core
+            .read_mail_texts(
+                &connection_of(&core),
+                &window,
+                &CancellationToken::new(),
+                Duration::from_millis(200),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            reads.texts.get("m1").map(String::as_str),
+            Some("The full text.")
+        );
+        assert_eq!(reads.texts.len(), 1);
+        let mut previews: Vec<&str> = reads.previews.iter().map(String::as_str).collect();
+        previews.sort();
+        assert_eq!(previews, ["m2", "m3", "m4"]);
     }
 
     #[tokio::test]

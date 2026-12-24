@@ -1,0 +1,60 @@
+{
+  "checkSet": {
+    "data": {
+      "checks": [
+        {
+          "field": "subject",
+          "id": "inv",
+          "kind": "pattern",
+          "name": "Invoice number",
+          "pattern": "INV-\\d+"
+        },
+        {
+          "absent": true,
+          "field": "body",
+          "id": "no-urgent",
+          "kind": "pattern",
+          "name": "Not urgent",
+          "pattern": "urgent"
+        },
+        {
+          "id": "cc",
+          "kind": "field",
+          "label": "Cost center",
+          "name": "Cost center"
+        },
+        {
+          "id": "pii",
+          "kind": "pii",
+          "name": "No personal data",
+          "pii": [
+            "email",
+            "phone",
+            "card",
+            "iban"
+          ]
+        },
+        {
+          "id": "polite",
+          "instruction": "Is the request polite?",
+          "kind": "custom",
+          "name": "Polite"
+        }
+      ],
+      "name": "Finance basics"
+    },
+    "id": "set-finance",
+    "kind": "check_set"
+  },
+  "libraryChecks": [
+    {
+      "set": "set-finance"
+    },
+    {
+      "id": "own",
+      "instruction": "Does it say please?",
+      "kind": "custom",
+      "name": "Says please"
+    }
+  ]
+}

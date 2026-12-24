@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "Add per-conversation tracked items to Connect workflows: a lifecycle (needs us -> waiting -> done) with per-flow stage labels, transitions driven by who replies (our-side list, closing phrases), Inbox badge/lane precedence/Tracked filter, menu-bar count, Today Tracked section, manual stage moves, and no Claude run for track-only flows.",
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New per-conversation tracked-state record and transition logic in the sync-round engine, workflow model/validation (track stages, our-side list, closing phrases), run execution skip for track-only flows, Inbox projection (badge, lane precedence, Tracked filter), menu-bar attention count, Today Tracked section, manual stage-move operation, builder schema and step editor: several subsystems plus a new abstraction." },
+    { "dimension": "technical_risk", "reason": "No precedent for per-thread business state: the only 'answered' notion is isMine per conversation key and earlierOutcome is the only thread memory. Changing Inbox lane precedence ripples into attention_count, the menu bar and the JS attention-parity fixture; the new record must coexist with user-set Inbox decisions. Rust/JS test templates exist, so no further bump." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 12-15 modified files (rules.rs, engine.rs, run.rs, inbox.rs, menu_bar.rs, changes.rs, describe.rs, view-automations.js, automations-controller.js, view-inbox.js, selectors.js, Today view, store ops) plus new tracked-state module, regenerated contract fixtures (automation*.json, automation-describe.json, attention-parity.json) and tests, across native and UI trees." },
+    { "dimension": "affected_layers", "reason": "UI (Inbox, Today, editor, menu bar), workspace request API (manual stage move via mutate), service (engine transitions, run skip) and persistence (a new per-conversation record kind plus workflow record shape change with fixtures)." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

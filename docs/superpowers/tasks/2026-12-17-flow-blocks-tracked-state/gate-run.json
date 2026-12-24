@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "branch": "feat/flow-blocks",
+  "head": "799e9699468a7721d1d6f8b4f0556b66f9488cbe",
+  "runner": "custom",
+  "started_at": "2026-12-18T07:18:42Z",
+  "completed_at": "2026-12-18T07:20:30Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "format", "source": "guide", "status": "PASS", "duration_ms": 1989, "command": "make fmt-check", "exit_code": 0, "notes": "Also covers CI step 'Check Rust formatting'"},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 663, "command": "make lint", "exit_code": 0, "notes": "Also covers CI step 'Lint Rust (clippy)'"},
+    {"id": "test", "source": "guide", "status": "PASS", "duration_ms": 68815, "command": "make test", "exit_code": 0, "notes": "node:test 1622 pass / 0 fail / 4 skipped; cargo test all targets ok (lib 1976 passed, 23 ignored). One env-dependent JS test self-skipped per guide: 'skipped: knowledge.css not found (set CONNECT_ECHO_PLUGINS_DIR)'. Also covers CI steps npm test and cargo test"},
+    {"id": "build", "source": "guide", "status": "SKIPPED", "command": "make build", "notes": "Guide Skip if: logic-only change already verified by tests (diff touches only src-tauri/src, ui and docs; test gate passed). CI job 'Lint & Tests (macOS)' still runs stage-speech + tauri build + check-speech-bundle; run make build locally to settle it"},
+    {"id": "ui", "source": "guide", "status": "SKIPPED", "notes": "UI surface changed but no configured UI test script; end-to-end proof belongs to feature-verification."},
+    {"id": "ci-windows", "source": "ci", "status": "N/A", "command": ".\\build-installer.ps1 (job test-windows)", "notes": "Windows runner required (clippy, npm test, cargo test, NSIS installer build); owed to CI"},
+    {"id": "ci-secrets-detection", "source": "ci", "status": "SKIPPED", "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml", "notes": "Remote reusable workflow; gitleaks/trufflehog not installed locally. Install gitleaks and run 'gitleaks git --redact' to check locally; owed to CI"},
+    {"id": "ci-pr-title-lint", "source": "ci", "status": "N/A", "command": "shared commit-lint workflow (.github/workflows/pr-title-lint.yml)", "notes": "Needs an open PR title; owed to CI"},
+    {"id": "ci-codeql", "source": "ci", "status": "N/A", "command": "CodeQL over GitHub Actions workflows (.github/workflows/codeql.yml)", "notes": "GitHub-hosted CodeQL; no workflow files changed in this diff; owed to CI"}
+  ],
+  "failures": {}
+}

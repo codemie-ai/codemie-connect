@@ -79,6 +79,9 @@ pub const CATALOG: &[(&str, Support)] = &[
     ),
     ("skills", Support::Supported),
     ("m365", Support::Supported),
+    // Connect-only: not a key Echo defines. A plugin's own facts for outcome workflows
+    // (`ctx.checks.provide`), named on the sheet in Connect's words.
+    ("checks", Support::Supported),
     ("replyContext", Support::Supported),
 ];
 
@@ -456,6 +459,16 @@ fn describe(key: &str, v: &Value) -> Result<String, String> {
             Ok(format!(
                 "Add a way to send you things: {}",
                 join_words(&words)
+            ))
+        }
+        "checks" => {
+            let ids = words(v, "ids", 20, is_name)?;
+            if ids.is_empty() {
+                return Err("it names no check (ids)".into());
+            }
+            Ok(format!(
+                "Check facts for your workflows: {}",
+                ids.join(", ")
             ))
         }
         "network" => {
@@ -874,6 +887,7 @@ mod tests {
             "signin": {"hosts": ["github.com"], "keep": true},
             "scripts": [{"skill": "reader", "script": "scripts/read.mjs"}], "ai": {"wrapper": {"name": "A", "command": "acme"}},
             "skills": true, "m365": {"read": ["mail"]}, "replyContext": {},
+            "checks": {"ids": ["project_exists"]},
         });
         assert_eq!(samples.as_object().unwrap().len(), CATALOG.len());
         let lines = sheet(&manifest_with(samples)).unwrap();
@@ -1214,6 +1228,37 @@ mod tests {
                 "expected BadValue(scripts) for {bad}, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn checks_key_is_accepted_and_sheet_says_check_facts() {
+        let lines = sheet(&manifest_with(
+            json!({"checks": {"ids": ["project_exists"]}}),
+        ))
+        .unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].key, "checks");
+        assert_eq!(lines[0].support, Support::Supported);
+        assert_eq!(
+            lines[0].text,
+            "Check facts for your workflows: project_exists"
+        );
+
+        let many = sheet(&manifest_with(
+            json!({"checks": {"ids": ["project_exists", "budget_ok"]}}),
+        ))
+        .unwrap();
+        assert_eq!(
+            many[0].text,
+            "Check facts for your workflows: project_exists, budget_ok"
+        );
+
+        let e = sheet(&manifest_with(json!({"checks": {"ids": ["bad id!"]}}))).unwrap_err();
+        assert!(matches!(e, ManifestError::BadValue { ref key, .. } if key == "checks"));
+        assert!(matches!(
+            sheet(&manifest_with(json!({"checks": {"ids": []}}))),
+            Err(ManifestError::BadValue { .. })
+        ));
     }
 
     #[test]

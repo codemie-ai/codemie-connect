@@ -1,5 +1,5 @@
 {
-  "_comment": "Records that the Inbox needs-you count must agree on: attentionMessages (ui/workspace/selectors.js) and inbox::attention_count (src-tauri). Counted: critical-open, reply-mail, reply-snooze-ended, chat-a, chat-b (its critical), chat:empty-e, chat:empty-f. Not counted: your own messages (isMine) and threads you answered last (threadAnswered). split gives the same count as {critical, reply}; a conversation in both counts once, under critical. cases are further record sets with their own split.",
+  "_comment": "Records that the Inbox needs-you count must agree on: attentionMessages (ui/workspace/selectors.js) and inbox::attention_count (src-tauri). Counted: critical-open, reply-mail, reply-snooze-ended, chat-a, chat-b (its critical), chat:empty-e, chat:empty-f. Not counted: your own messages (isMine) and threads you answered last (threadAnswered). Tracked rows (trackedItemId set) count by trackedKind, once per trackedItemId, ignoring isMine, threadAnswered and acknowledgedAt; A trackedHidden row (its flow switched off, done over a week, or quiet) counts as an untracked row by its lane. Counted: mail:conv-t1 (a manual needs-us stage after your own reply, once), mail:conv-t3 (an acknowledged tracked-critical row while its stage needs you). Not counted: chat:chat-t2 (Inbox Done on a needs-us item: its stage is done). Counted: tracked-off-inbound (a new reply in a switched-off flow's conversation, as untracked). Not counted: tracked-off-mine (your own message), tracked-off-fyi (FYI lane). split gives the same count as {critical, reply}; a conversation in both counts once, under critical; a tracked item counts under the lane of its newest listed row. cases are further record sets with their own split.",
   "records": [
     {
       "id": "critical-open",
@@ -329,12 +329,182 @@
         "lane": "reply",
         "title": "Not a message"
       }
+    },
+    {
+      "id": "tracked-manual-asked",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:tracked-manual-asked",
+      "revision": "rev-tracked-manual-asked",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "fyi",
+        "at": 120,
+        "text": "Can you set the budget?",
+        "conversationId": "conv-t1",
+        "threadAnswered": true,
+        "trackedItemId": "mail:conv-t1",
+        "trackedFlow": "flow-t",
+        "trackedStage": "needs",
+        "trackedKind": "needs_us"
+      }
+    },
+    {
+      "id": "tracked-manual-mine",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:tracked-manual-mine",
+      "revision": "rev-tracked-manual-mine",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "reply",
+        "at": 121,
+        "text": "Looking",
+        "conversationId": "conv-t1",
+        "isMine": true,
+        "threadAnswered": true,
+        "trackedItemId": "mail:conv-t1",
+        "trackedFlow": "flow-t",
+        "trackedStage": "needs",
+        "trackedKind": "needs_us"
+      }
+    },
+    {
+      "id": "tracked-done-older",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "chat:chat-t2",
+      "revision": "rev-tracked-done-older",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "chat",
+        "lane": "reply",
+        "at": 122,
+        "conversationId": "chat-t2",
+        "text": "Hi?",
+        "trackedItemId": "chat:chat-t2",
+        "trackedFlow": "flow-t",
+        "trackedStage": "done",
+        "trackedKind": "done"
+      }
+    },
+    {
+      "id": "tracked-done-last",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "chat:chat-t2",
+      "revision": "rev-tracked-done-last",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "chat",
+        "lane": "reply",
+        "at": 123,
+        "conversationId": "chat-t2",
+        "text": "Any news?",
+        "lifecycle": "archived",
+        "trackedItemId": "chat:chat-t2",
+        "trackedFlow": "flow-t",
+        "trackedStage": "done",
+        "trackedKind": "done"
+      }
+    },
+    {
+      "id": "tracked-critical-acknowledged",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:tracked-critical-acknowledged",
+      "revision": "rev-tracked-critical-acknowledged",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "lane": "critical",
+        "at": 124,
+        "text": "Budget now",
+        "conversationId": "conv-t3",
+        "acknowledgedAt": 1700000100,
+        "criticalRule": "tracked:flow-c",
+        "trackedItemId": "mail:conv-t3",
+        "trackedFlow": "flow-c",
+        "trackedStage": "needs",
+        "trackedKind": "needs_us"
+      }
+    },
+    {
+      "id": "tracked-off-inbound",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:tracked-off-inbound",
+      "revision": "rev-tracked-off-inbound",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "at": 126,
+        "text": "Budget update",
+        "conversationId": "conv-t4",
+        "trackedItemId": "mail:conv-t4",
+        "trackedFlow": "flow-off",
+        "trackedStage": "wait",
+        "trackedKind": "waiting",
+        "trackedHidden": true,
+        "lane": "reply"
+      }
+    },
+    {
+      "id": "tracked-off-mine",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:tracked-off-mine",
+      "revision": "rev-tracked-off-mine",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "at": 125,
+        "text": "Budget update",
+        "conversationId": "conv-t4",
+        "trackedItemId": "mail:conv-t4",
+        "trackedFlow": "flow-off",
+        "trackedStage": "wait",
+        "trackedKind": "waiting",
+        "trackedHidden": true,
+        "lane": "fyi",
+        "isMine": true
+      }
+    },
+    {
+      "id": "tracked-off-fyi",
+      "kind": "message",
+      "connectionId": "conn-1",
+      "workspaceId": "personal",
+      "source": "mail:tracked-off-fyi",
+      "revision": "rev-tracked-off-fyi",
+      "updatedAt": 1700000000,
+      "data": {
+        "channel": "mail",
+        "at": 124,
+        "text": "Budget update",
+        "conversationId": "conv-t5",
+        "trackedItemId": "mail:conv-t5",
+        "trackedFlow": "flow-off",
+        "trackedStage": "wait",
+        "trackedKind": "waiting",
+        "trackedHidden": true,
+        "lane": "fyi"
+      }
     }
   ],
-  "expected": 7,
+  "expected": 10,
   "split": {
-    "critical": 2,
-    "reply": 5
+    "critical": 3,
+    "reply": 7
   },
   "cases": [
     {

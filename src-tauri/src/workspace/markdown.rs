@@ -39,6 +39,10 @@ pub struct Inline {
     /// Only ever an `http`/`https` address that passed [`web_link`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub href: Option<String>,
+    /// A Connect task this text opens in the app (a briefing's task line with no conversation
+    /// link). Never an address, so it does not count among the `href` links.
+    #[serde(rename = "taskId", skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -191,6 +195,7 @@ fn shorten(block: &Block, chars: usize) -> Block {
             bold: false,
             italic: false,
             href: None,
+            task_id: None,
         }),
     }
     Block {
@@ -203,7 +208,7 @@ fn shorten(block: &Block, chars: usize) -> Block {
 /// name or password, and its text holds no control character, space, quote, angle bracket,
 /// backslash or backtick (entities are already decoded by the parser, so `&#x22;` counts as a
 /// quote). It is written percent-encoded, with nothing that could end a Markdown link.
-fn web_link(destination: &str) -> Option<String> {
+pub(in crate::workspace) fn web_link(destination: &str) -> Option<String> {
     if destination.chars().count() > MAX_LINK_CHARS
         || destination.chars().any(|c| {
             c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '\\' | '`')
@@ -354,6 +359,7 @@ impl Walk {
             bold: self.strong > 0,
             italic: self.emphasis > 0,
             href: self.links.last().cloned().flatten(),
+            task_id: None,
         };
         let Some(block) = self.current.as_mut() else {
             return;
@@ -373,7 +379,7 @@ impl Walk {
 
 /// Canonical Markdown of `blocks`: `### ` headings, `- ` items, paragraphs, every text run
 /// escaped.
-fn render(blocks: &[Block]) -> String {
+pub(in crate::workspace) fn render(blocks: &[Block]) -> String {
     let mut out = String::new();
     for (n, block) in blocks.iter().enumerate() {
         render_block(block, n.checked_sub(1).map(|p| &blocks[p]), &mut out);
@@ -516,6 +522,7 @@ mod tests {
             bold: false,
             italic: false,
             href: None,
+            task_id: None,
         }
     }
 

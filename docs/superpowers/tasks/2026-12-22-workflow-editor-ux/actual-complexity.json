@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-12-22T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 19,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 16,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Several UI components changed together: the automations view (wide panel, step rail, More options, footer Save and run), the automations controller, a new editor pre-check module (automation-problems.js) mirroring the core's validate rules, the shared ui.js dialog helper, app.js wiring and workspace.css. Production code stays in the UI, but the new pre-check module is a new abstraction and ui.js is a shared utility." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat shows 16 files, which the actual-mode mapping scores as XXL (16+). The figure is inflated: about 7,150 of the 11,526 insertions are the generated editor-precheck-cases.json contract fixture, rules.rs gets a fixture-generating test only, and 8 of the 16 files are tests or fixtures. Without those, the work is roughly 6 UI source files in one directory, which is closer to M or L." },
+    { "dimension": "technical_risk", "reason": "UI-only and easy to roll back. The editor pre-check must match the core's rules.rs and tracked.rs validation exactly at the edges. That risk is covered by a Rust-generated contract fixture of edge cases (contract_fixtures_hold_the_editor_precheck_cases) together with editor-problems.test.mjs, which follows the existing contract-fixture pattern. So there is no uncovered defensive-test gap and no bump. No security-sensitive surface." },
+    { "dimension": "requirements_clarity", "reason": "A story names the chosen design (Option A) and its parts. Follow-up commits on the branch (review fixes, layout polish, Track stage move up and move down) show minor gaps were settled during the build." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

@@ -10,7 +10,24 @@ import { avatar, badge, button, emptyState } from './ui.js';
 import { records } from './selectors.js';
 import { formatDate, formatDateTime } from './format.js';
 import { renderMarkdown } from './markdown.js';
-import { coverageLabel, reportCategory, reportLinkedEvents, reportRuns, reportTasks, selectedReport, sourceTarget } from './twin-model.js';
+import { coverageLabel, needsMail, NEEDS_MAIL, reportCategory, reportLinkedEvents, reportRuns, reportTasks, selectedReport, sourceTarget } from './twin-model.js';
+
+/** Why a run read a chosen conversation only in part (`automation_run.readCuts[].reason`). */
+const CUT_REASONS = { cap: 'message limit reached', calls: 'call limit reached', deadline: 'time limit reached', budget: 'too long to show in full' };
+
+/** The run record's cut lines, written by Connect and never by Claude (spec AC6):
+ *  "<label>: read back to <local time> only — <reason>", one per conversation; [] when none. */
+export function readCutLines(run, zone) {
+  const cuts = Array.isArray(run?.data?.readCuts) ? run.data.readCuts : [];
+  return cuts.map(c => `${c?.label || c?.conversation || 'Conversation'}: read back to ${formatDateTime(c?.readBackTo, zone)} only — ${CUT_REASONS[c?.reason] || 'not read in full'}`);
+}
+
+/** The cut lines as a note, or '' when the run read every conversation in full. */
+export function readCutsBlock(run, zone) {
+  const lines = readCutLines(run, zone);
+  if (!lines.length) return '';
+  return `<div class="ws-inline-note ws-run-cuts">${icon('info')}<ul>${lines.map(l => `<li>${e(l)}</li>`).join('')}</ul></div>`;
+}
 
 const TONES = new Set(['neutral', 'success', 'error', 'warning', 'info', 'purple']);
 const tag = ([label, tone] = [], iconName) => badge(label, TONES.has(tone) ? tone : 'neutral', iconName);
@@ -34,16 +51,16 @@ export function renderReportsTab(s, uiState = {}) {
   }
   const zone = s.settings?.timeZone;
   const adding = !!uiState.sending?.[`report-tasks:${run.id}`];
-  return `<div class="ws-reports"><div class="ws-reports-shell">${historyList(runs, run, zone)}${reportDoc(s, run, zone, adding)}</div></div>`;
+  return `<div class="ws-reports"><div class="ws-reports-shell">${historyList(s, runs, run, zone)}${reportDoc(s, run, zone, adding)}</div></div>`;
 }
 
-function historyList(runs, current, zone) {
+function historyList(s, runs, current, zone) {
   return `<nav class="ws-reports-nav" aria-label="Report history">
     <header class="ws-reports-nav-head"><h2>Reports &amp; briefings</h2>${button('New report', { action: 'automations-tab', variant: 'ghost', size: 'sm', iconName: 'plus', attrs: { 'data-tab': 'workflows' } })}</header>
     <div class="ws-reports-list">${runs.map(run => {
       const o = run.data.output;
       return `<button type="button" class="ws-reports-entry" data-action="select-report" data-id="${e(run.id)}" aria-current="${run.id === current.id}">
-        <span class="ws-reports-entry-top">${tag(reportCategory(run))}<time>${e(formatDateTime(run.data.startedAt, zone))}</time></span>
+        <span class="ws-reports-entry-top">${tag(reportCategory(run, s))}<time>${e(formatDateTime(run.data.startedAt, zone))}</time></span>
         <strong class="ws-reports-entry-title">${e(o.title || run.data.automationName || 'Report')}</strong>
         ${o.subtitle ? `<span class="ws-reports-entry-sub">${e(o.subtitle)}</span>` : ''}
       </button>`;
@@ -58,16 +75,17 @@ function reportDoc(s, run, zone, adding = false) {
   const o = d.output;
   const title = o.title || d.automationName || 'Report';
   const job = activeRun(s, d.automationId);
-  const workflow = records(s, 'automation').some(a => a.id === d.automationId);
+  const workflow = records(s, 'automation').find(a => a.id === d.automationId);
   const meta = [
-    tag(reportCategory(run), 'sparkles'),
+    tag(reportCategory(run, s), 'sparkles'),
     `<time>${e(formatDateTime(d.startedAt, zone))}</time>`,
     d.automationName ? `<span>${e(d.automationName)}</span>` : '',
     coverageLabel(run, zone) ? `<span class="ws-muted" title="A run reads only what happened since the workflow last ran">${e(coverageLabel(run, zone))}</span>` : '',
     (d.delivered || []).includes('today') ? badge('On Today', 'neutral', 'pin') : '',
+    keptLabel(d) ? badge(keptLabel(d), 'info', 'sliders') : '',
   ].join('');
   const fresh = workflow
-    ? button(job ? 'Running…' : 'Run Fresh Now', { action: 'automation-run', variant: 'primary', size: 'sm', iconName: 'refresh', disabled: !!job, title: job ? 'This workflow is running' : 'Run this workflow again now', attrs: { 'data-id': d.automationId } })
+    ? button(job ? 'Running…' : 'Run Fresh Now', { action: 'automation-run', variant: 'primary', size: 'sm', iconName: 'refresh', disabled: !!job || needsMail(workflow.data), title: job ? 'This workflow is running' : needsMail(workflow.data) ? NEEDS_MAIL : 'Run this workflow again now', attrs: { 'data-id': d.automationId } })
     : '';
   return `<article class="ws-reports-doc" aria-label="${e(title)}">
     <header class="ws-reports-head">
@@ -78,8 +96,16 @@ function reportDoc(s, run, zone, adding = false) {
       </div>
       <div class="ws-actions">${button('Copy Markdown', { action: 'run-copy', size: 'sm', iconName: 'copy', attrs: { 'data-id': run.id } })}${fresh}</div>
     </header>
-    <div class="ws-reports-body">${kpisHtml(o)}${sectionsHtml(s, run)}${eventsHtml(s, run)}${tasksHtml(s, run, adding)}</div>
+    <div class="ws-reports-body">${readCutsBlock(run, zone)}${kpisHtml(o)}${sectionsHtml(s, run)}${eventsHtml(s, run)}${tasksHtml(s, run, adding)}</div>
   </article>`;
+}
+
+/** "Kept 3 posts" on a relevance run (`automation_run.kept`, written by Connect), with
+ *  "· not every post fits" when the caps cut the list (`keptCut`); '' on any other run. */
+function keptLabel(d) {
+  if (!Array.isArray(d.kept) && !d.keptCut) return '';
+  const n = Array.isArray(d.kept) ? d.kept.length : 0;
+  return `Kept ${n} post${n === 1 ? '' : 's'}${d.keptCut ? ' · not every post fits' : ''}`;
 }
 
 function kpisHtml(o) {
@@ -109,6 +135,8 @@ function inlinesHtml(inlines, runId, linkIndex) {
     let html = e(inline?.text).replace(/\n/g, '<br>');
     if (inline?.italic) html = `<em>${html}</em>`;
     if (inline?.bold) html = `<strong>${html}</strong>`;
+    // A briefing's task with no conversation opens the task (never an address, not a counted link).
+    if (inline?.href == null && inline?.taskId != null) return `<button type="button" class="ws-run-link" data-action="task-open-today" data-id="${e(inline.taskId)}">${html}</button>`;
     if (inline?.href == null || !WEB.test(String(inline.href))) return html;
     const n = linkIndex(String(inline.href));
     // A button, never an <a href>: nothing can navigate the app window to an address Claude wrote.

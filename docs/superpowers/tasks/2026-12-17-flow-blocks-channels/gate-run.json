@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "branch": "feat/flow-blocks",
+  "head": "4a9312fe7a436a6ad2e7f9e20e22bf2f1d9ee179",
+  "runner": "custom",
+  "started_at": "2026-12-17T16:10:26Z",
+  "completed_at": "2026-12-17T16:16:13Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1575,
+      "command": "make fmt-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1275,
+      "command": "make lint",
+      "exit_code": 0
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 94862,
+      "command": "make test",
+      "exit_code": 0,
+      "notes": "node:test 1608 pass, 0 fail, 4 skipped (guide-documented skip: 'knowledge.css not found (set CONNECT_ECHO_PLUGINS_DIR)'); cargo test all targets ok (1917 passed in lib)"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 211720,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "'Done. All assertions passed.'; ran because the diff includes UI/CSS changes, not logic-only"
+    },
+    {
+      "id": "ui",
+      "source": "guide",
+      "status": "SKIPPED",
+      "notes": "UI surface changed but no configured UI test script; end-to-end proof belongs to feature-verification."
+    },
+    {
+      "id": "ci-secrets-detection",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "codemie-ai/ci-workflows/.github/workflows/reusable-secrets-detection.yml@main",
+      "notes": "Remote reusable workflow; gitleaks/trufflehog not installed locally. Install gitleaks and run 'gitleaks detect --redact' to check locally. Owed to CI."
+    },
+    {
+      "id": "ci-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CI job test-windows: cargo clippy, npm test, cargo test, .\\build-installer.ps1",
+      "notes": "Needs a Windows runner; not reachable from this macOS host. Owed to CI."
+    },
+    {
+      "id": "ci-pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codemie-ai/ci-workflows/.github/workflows/reusable-commit-lint.yml@main",
+      "notes": "Lints the PR title; no PR exists yet. Owed to CI when the PR opens."
+    },
+    {
+      "id": "ci-codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".github/workflows/codeql.yml jobs.codeql",
+      "notes": "CodeQL over GitHub Actions workflows; needs GitHub CodeQL infrastructure; diff does not touch .github/workflows."
+    }
+  ],
+  "failures": {}
+}

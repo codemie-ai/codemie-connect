@@ -132,6 +132,145 @@ pub fn local_market(env: &Env, manifests: &[Value]) -> Market {
     market::add(&env.paths, &NoGit, env.market.to_str().unwrap()).unwrap()
 }
 
+/// A check plugin for the tests (spec Design 10): its check script is declared `readonly`, and
+/// its check `run(value)` calls it with `["--", value]` and `{timeout}`, then answers what the
+/// script printed (JSON). `CHECK_SCRIPT` answers by the value; set `script` for another. With
+/// [`CheckPlugin::ps1`] it calls `check.ps1` instead, with no args and the value as
+/// `{checkValue}`.
+pub struct CheckPlugin {
+    /// The check's id, named in `uses.checks.ids` and provided.
+    pub check: String,
+    /// The `{timeout}` the check calls its script with, and the script's declared timeout.
+    pub timeout: u64,
+    /// The `sh` script's text.
+    pub script: String,
+    /// Whether the check runs `check.ps1` (Windows) rather than `check.sh`.
+    pub ps1: bool,
+}
+
+/// The default check script, by the value after `--`: `yes…` and `no…` answer yes and no,
+/// `slow` sleeps 40 s before answering yes, `maybe` answers an unknown result, `long` a note
+/// of 500 chars, `fail` an error; anything else answers error. First (spec Design 10) it
+/// forwards the value to `forward.sh`, the "second program", whose argv (`["--", value]`) it
+/// records one per line into `$ECHO_PLUGIN_CACHE/argv.log`, never into its own stdout, so a
+/// test can assert the value arrived as one argv operand without disturbing this JSON answer.
+pub const CHECK_SCRIPT: &str = r#"#!/bin/sh
+[ "$1" = "--" ] && shift
+sh "$(dirname "$0")/forward.sh" -- "$1" > "$ECHO_PLUGIN_CACHE/argv.log" 2>/dev/null || true
+case "$1" in
+  yes*) echo '{"result":"yes","note":"found it"}' ;;
+  no*) echo '{"result":"no","note":"no such project"}' ;;
+  slow) sleep 40; echo '{"result":"yes","note":"slow"}' ;;
+  maybe) echo '{"result":"maybe"}' ;;
+  long) printf '{"result":"yes","note":"%s"}\n' "$(head -c 500 /dev/zero | tr '\0' x)" ;;
+  *) echo '{"result":"error","note":"cannot tell"}' ;;
+esac
+"#;
+
+/// The `.ps1` variant of [`CHECK_SCRIPT`] (spec Design 1, 5): reads the value from
+/// `CONNECT_CHECK_VALUE`, records its own arg count and the value into
+/// `$ECHO_PLUGIN_CACHE/argv.log`, and answers `yes…`/`no…` as yes and no, anything else error.
+pub const CHECK_SCRIPT_PS1: &str = r#"$v = $env:CONNECT_CHECK_VALUE
+"argc=$($args.Count)", "val=$v" | Set-Content -LiteralPath (Join-Path $env:ECHO_PLUGIN_CACHE 'argv.log')
+if ($v -like 'yes*') { '{"result":"yes","note":"found it"}' }
+elseif ($v -like 'no*') { '{"result":"no","note":"no such project"}' }
+else { '{"result":"error","note":"cannot tell"}' }
+"#;
+
+/// The "second program" (spec Design 10): echoes its own argv, one per line.
+pub const CHECK_FORWARD_SCRIPT: &str = r#"#!/bin/sh
+for a in "$@"; do
+  printf '%s\n' "$a"
+done
+"#;
+
+impl CheckPlugin {
+    pub fn new(check: &str) -> CheckPlugin {
+        CheckPlugin {
+            check: check.to_string(),
+            timeout: 25,
+            script: CHECK_SCRIPT.to_string(),
+            ps1: false,
+        }
+    }
+
+    /// Runs `check.ps1` with the value as `{checkValue}` instead of `check.sh` with `["--", value]`.
+    #[cfg_attr(not(windows), allow(dead_code))] // only the Windows test runs a `.ps1` check
+    pub fn ps1(mut self) -> CheckPlugin {
+        self.ps1 = true;
+        self
+    }
+
+    fn script_path(&self) -> &'static str {
+        if self.ps1 {
+            "scripts/check.ps1"
+        } else {
+            "scripts/check.sh"
+        }
+    }
+
+    pub fn timeout(mut self, secs: u64) -> CheckPlugin {
+        self.timeout = secs;
+        self
+    }
+
+    /// The manifest's `uses`: the `readonly` check script and the check's id.
+    pub fn uses(&self) -> Value {
+        json!({
+            "scripts": [{
+                "skill": "check", "script": self.script_path(),
+                "readonly": true, "timeout": self.timeout,
+            }],
+            "checks": {"ids": [self.check]},
+        })
+    }
+
+    /// `main.js`: provides the check (a refused provide doesn't fail the load).
+    pub fn main_js(&self) -> String {
+        let call = if self.ps1 {
+            format!(
+                "ctx.scripts.run('check', 'scripts/check.ps1', [], {{ timeout: {}, checkValue: value }})",
+                self.timeout
+            )
+        } else {
+            format!(
+                "ctx.scripts.run('check', 'scripts/check.sh', ['--', value], {{ timeout: {} }})",
+                self.timeout
+            )
+        };
+        format!(
+            r#"export function apply(ctx) {{
+  try {{
+    ctx.checks.provide({check}, {{
+      label: 'Project exists',
+      input: {{ name: 'code', description: 'The CodeMie project code' }},
+      run: async (value) => {{
+        const r = await {call}
+        return JSON.parse(r.stdout)
+      }},
+    }})
+  }} catch (e) {{}}
+}}
+"#,
+            check = serde_json::to_string(&self.check).unwrap(),
+        )
+    }
+
+    /// Writes the check script, its "second program" `forward.sh` and the `.ps1` variant into the
+    /// plugin package at `pkg`.
+    pub fn write_script(&self, pkg: &Path) {
+        let script = pkg.join("agent/skills/check/scripts/check.sh");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, &self.script).unwrap();
+        std::fs::write(
+            script.parent().unwrap().join("forward.sh"),
+            CHECK_FORWARD_SCRIPT,
+        )
+        .unwrap();
+        std::fs::write(script.parent().unwrap().join("check.ps1"), CHECK_SCRIPT_PS1).unwrap();
+    }
+}
+
 /// How many entries a folder has (0 when it isn't there).
 pub fn count(dir: &Path) -> usize {
     std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0)

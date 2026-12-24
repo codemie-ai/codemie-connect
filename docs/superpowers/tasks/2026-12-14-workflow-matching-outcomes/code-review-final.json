@@ -1,0 +1,786 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "check round: all 8 fix-set findings resolved (6 code, 2 requester decisions), confidence high"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "8 blocking findings of 28; 2 need the requester"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "check round: all 8 fix-set findings resolved (6 code, 2 requester decisions), confidence high"
+    }
+  ],
+  "reviewed_head": "cc3751a6d22707c350215998fa0e5d6a01804307",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of all 8 fix-set findings: 6 code findings resolved by source at HEAD (tests added, mention word boundary, run-log prepared reply) and 2 decision findings (CR-004, CR-008) resolved on recorded requester decisions that the fix-up also implements. Tests were not executed here (Stage 7); business_review and standards_review carried forward; advisory findings outside the fix set not re-checked.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security",
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 6,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/actions.rs",
+      "line": 771,
+      "title": "Send-time recipient check untested with aliases",
+      "problem": "Regression gap: check_outcome_recipients excludes graph::my_addresses(c) (primary plus aliases) from the fresh reply-all set, but the digest outcome tests (sending_an_outcome_reply_rereads_the_trigger_and_posts_one_reply_all, an_outcome_reply_whose_recipients_changed_is_not_sent_and_names_the_difference) use a connection with no aliases and a fresh trigger listing only the primary address; alias exclusion is tested only at plan time (run.rs seed_with_alias).",
+      "impact": "If the recheck regressed to excluding only c.email, plan and send check would disagree on any thread where the user's alias is in To/Cc and every such outcome Send would fail with 'Added: <alias>', with no failing test. Consumer: twin_approval_resolve approve_send dispatch for MailOutcome.",
+      "recommendation": "In the digest.rs outcome tests, give the test connection an smtp: alias (as run.rs seed_with_alias does) and answer OUTCOME_FRESH_URL with the alias in toRecipients/ccRecipients; assert the reply is POSTed and no conflict lastError is set.",
+      "status": "resolved",
+      "check_notes": "digest.rs adds an_outcome_reply_sends_when_the_thread_holds_the_users_alias: smtp alias on the connection, alias in fresh To and Cc, asserts one replyAll POST.",
+      "fix": {
+        "change": "Added a digest outcome Send test with an smtp: alias on the connection and the alias in the fresh To and Cc",
+        "test": "twin::digest::tests::an_outcome_reply_sends_when_the_thread_holds_the_users_alias"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 374,
+      "title": "Engine me_addresses wiring for recipientFilter untested",
+      "problem": "Regression gap: EventBatch.me_addresses is filled from graph::my_addresses at engine.rs:374-385 and 440-446 for the recipientFilter check, but recipientFilter To/ToOrCc is tested only by calling match_event_batch with me_addresses passed in by hand; no engine test runs a real sync or background round with a recipientFilter workflow.",
+      "impact": "If either call site stops setting me_addresses (falls back to the empty default) or passes the wrong connection, every To/ToOrCc mail workflow silently never fires in production while the rules.rs tests still pass. Consumer: Core::automations_after_sync and the background round's held-back matching.",
+      "recommendation": "Add an engine_tests case: save a mail_from workflow with recipientFilter 'to', put a fresh mail whose 'to' holds the connection's address (Graph recipient shape), run automations_after_sync, and assert one automation_run job is queued, and none when the address is only in cc.",
+      "status": "resolved",
+      "check_notes": "engine.rs adds a_to_recipient_filter_fires_on_mail_to_the_account_and_not_on_cc via automations_after_sync; only the to-me mail queues a run.",
+      "fix": {
+        "change": "Added an engine test that runs automations_after_sync with a recipientFilter 'to' workflow: mail to the account queues a run, cc-only mail does not",
+        "test": "automations::engine::engine_tests::a_to_recipient_filter_fires_on_mail_to_the_account_and_not_on_cc"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/mention.rs",
+      "line": 55,
+      "title": "Mention needle matches a longer name prefix",
+      "problem": "render_paragraph finds the mention with para.find(\"@<name>\") and no word boundary, so a reply containing \"@Dana Foxworth\" for mention \"Dana Fox\" (or \"@Jane Doerr\" for \"Jane Doe\") gets the anchor around \"@Dana Fox\" with \"worth\" left as trailing plain text. Spec Behaviour 7 requires that only the exact '@<display name>' text becomes the anchor; the acceptance lens marks it partial.",
+      "impact": "Reachable whenever the generated or edited reply contains a longer name that starts with the outcome person's display name: a mail sent to the whole thread visibly @mentions the wrong person and notifies the outcome's person in a sentence addressed to someone else. Required spec requirement partially met.",
+      "recommendation": "Accept a needle match only when the character after pos + needle.len() is not alphanumeric (a word boundary), otherwise keep searching later in the paragraph and in later paragraphs; add a test where the reply contains \"@Jane Doerr\" for mention \"Jane Doe\".",
+      "status": "resolved",
+      "check_notes": "render_paragraph accepts a match only when the next char is not alphanumeric, trying later matches; test covers @Jane Doerr.",
+      "fix": {
+        "change": "render_paragraph accepts a mention match only at a word boundary (next char not alphanumeric) and keeps searching otherwise",
+        "test": "automations::mention::tests::a_longer_name_starting_with_the_mention_is_not_the_mention"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/automations/rules.rs",
+      "line": 1531,
+      "title": "Held-back mail gets a rule draft and an outcome reply",
+      "problem": "Spec Behaviour 12 lets the Communication Rule draft a held-back outcome match (engine.rs test a_held_back_outcome_match_lets_the_rule_draft_as_today), and Behaviour 3 re-offers the same held-back mail on later rounds. The held-back loop in match_event_batch (rules.rs:1531-1545) checks only the workflow's own has_fired_source and conversation_refusal, never whether the Twin already handled the message, so a later round starts the workflow on that mail and holds an outcome reply-all approval.",
+      "impact": "One message ends up with two prepared replies (the rule's draft, or its send in an auto mode, plus the outcome approval), contradicting story AC3 'a handled message never prepares a second reply'. Reachable on any round where the workflow's conversation cooldown, a run in progress or the hourly cap holds a matched mail back while a Communication Rule also matches it.",
+      "recommendation": "Decide with the story owner which rule wins: (a) once the Communication Rule has handled a held-back mail, drop its held_back entry so the workflow never starts on it, or (b) claim held-back mail for the workflow so the rule leaves it. Record the decision in the spec (Behaviour 3/12), then implement it and extend a_held_back_outcome_match_lets_the_rule_draft_as_today to run the later round and assert only one reply is prepared.",
+      "status": "decided",
+      "check_notes": "Decision (b) recorded in fix_evidence; engine.rs claims held-back outcome matches, rule logs 'Held back for workflow'; test covers later round.",
+      "fix": {
+        "change": "automations_after_sync claims held-back outcome matches too (claim carries a held-back flag); twin_after_sync skips them with 'Held back for workflow <name>; it starts on a later round.' (requester decision (b))",
+        "test": "automations::engine::engine_tests::a_held_back_outcome_match_is_claimed_so_only_the_workflow_replies"
+      },
+      "decision": {
+        "outcome": "(b) The outcome workflow claims a matching mail even while holding it back, so the Communication Rule leaves it alone; the rule's skip entry names the workflow and says it was held back. This refines spec Behaviour 3/12.",
+        "rationale": "requester (user-delegated orchestrator): one message must never get two prepared replies (story AC3); the workflow that matched it owns the reply."
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 283,
+      "title": "Prepared reply missing from the run log",
+      "problem": "Story AC5 and spec Behaviour 5 require the run log to show outcome, reason and prepared reply. outcome_fields stores reply on the run record, but output_json's Outcome arm writes only title (outcome name), summary (the reason) and items: [], and runDetail in ui/workspace/view-automations.js:450-486 renders output title/summary/items only, never data.reply.",
+      "impact": "Every outcome run's log omits the prepared reply, so a required story acceptance criterion is only partially met; the user cannot see in the run log what the workflow drafted.",
+      "recommendation": "Render the prepared reply in the run log: either include the reply in the Outcome arm of output_json (e.g. in summaryMarkdown or a dedicated field) or have runDetail in ui/workspace/view-automations.js render data.reply (escaped) for outcome runs; add a UI test that an outcome run shows outcome, reason and reply.",
+      "status": "resolved",
+      "check_notes": "runDetail renders an escaped 'Prepared reply' block when outcomeId and reply are set; UI test asserts outcome, reason, escaped reply.",
+      "fix": {
+        "change": "runDetail renders an outcome run's prepared reply (escaped, newlines as <br>) under 'Prepared reply'",
+        "test": "ui/test/automations.test.mjs: an outcome run shows its outcome, reason and the prepared reply in the Run log (AC5)"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/graph.rs",
+      "line": 26,
+      "title": "PROFILE_PATH proxyAddresses select untested",
+      "problem": "Regression gap: PROFILE_PATH now selects proxyAddresses, the only source of Connection.proxy_addresses read by apply_profile and my_addresses, but no test checks that the profile request asks Graph for proxyAddresses (which /me does not return by default); the alias tests feed apply_profile hand-built JSON or set proxy_addresses directly.",
+      "impact": "If proxyAddresses is dropped from the $select, my_addresses collapses to the primary address: the user's aliases land in outcome reply-all recipients and To/ToOrCc triggers miss mail sent to an alias, with no failing test. Consumers: graph::refresh_profile, the sign-in path, and every my_addresses caller.",
+      "recommendation": "Add a test of refresh_profile (or of sign-in) whose FakeGraph answers only the exact PROFILE_PATH URL including proxyAddresses, then assert my_addresses(&connection) contains the smtp: alias.",
+      "status": "resolved",
+      "check_notes": "graph.rs adds the_profile_request_asks_graph_for_proxy_addresses: proxyAddresses in PROFILE_PATH $select and alias in my_addresses.",
+      "fix": {
+        "change": "Added a test pinning proxyAddresses (with id, mail, userPrincipalName) in PROFILE_PATH's $select and that its answer feeds my_addresses",
+        "test": "workspace::graph::tests::the_profile_request_asks_graph_for_proxy_addresses"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/twin/digest.rs",
+      "line": 2374,
+      "title": "Follow-up refusal for outcome approvals untested",
+      "problem": "Regression gap: twin_followup_send refuses a MailOutcome dispatch target ('Sending an outcome reply is not yet supported.') but no test calls twin_followup_send for an outcome approval. The guard applies only when the eventId is the approval: the held activity carries no dispatchTarget, so a follow-up by activity id resolves a plain Mail surface.",
+      "impact": "If the guard were removed, a follow-up from the Thread Context Inspector on a pending outcome approval would POST through MailOutcome.post_body to the stored recipients without check_outcome_recipients, and no test would fail. Consumer: twin_followup_send reached from the approval card's inspect action.",
+      "recommendation": "With test_core_with_outcome_approval(), request TwinFollowupSend with eventId 'ap-outcome' and a body; assert err.code == 'validation', sent_graph_posts() is empty and graph.calls() is empty.",
+      "status": "resolved",
+      "check_notes": "digest.rs adds a test: TwinFollowupSend on ap-outcome returns validation with no Graph calls or posts; guard at digest.rs:2374.",
+      "fix": {
+        "change": "Added a test that TwinFollowupSend on the outcome approval is refused with validation, no Graph reads and no POSTs",
+        "test": "twin::digest::tests::a_follow_up_on_an_outcome_approval_is_refused_without_reading_or_sending"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/twin/engine.rs",
+      "line": 1146,
+      "title": "Outcome reply-all may keep the original Cc",
+      "problem": "post_body's MailOutcome arm sends {comment, message: {toRecipients}} with no ccRecipients, while the plain mail reply-all override (actions.rs:369) sets ccRecipients explicitly. If Graph /replyAll keeps the original Cc when only toRecipients is overridden, the Cc people (already moved into To) stay on Cc and the user's own alias, if it was in Cc, stays on the mail. Spec Behaviour 9 prescribes exactly this body and the spec lists Graph replyAll behaviour as unverified.",
+      "impact": "Reachability unconfirmed (Graph semantics cannot be verified offline). If it holds, the sent set differs from the recipients the approval showed and check_outcome_recipients verified, breaking the approval's 'goes only to these people' guarantee.",
+      "recommendation": "Decide whether the outcome body adds \"ccRecipients\": [] next to toRecipients (as the plain reply-all override at actions.rs:369 sets ccRecipients explicitly), which departs from the literal spec Behaviour 9 body, or whether Graph's replyAll behaviour is confirmed on first real use before outcomes ship; record the decision in the spec and pin the body in the existing post test.",
+      "status": "decided",
+      "check_notes": "Decision recorded in fix_evidence; MailOutcome post_body adds ccRecipients: [] (twin/engine.rs:1153), pinned in the digest post test.",
+      "fix": {
+        "change": "MailOutcome post_body adds \"ccRecipients\": [] next to the approved toRecipients (requester decision; refines spec Behaviour 9)",
+        "test": "twin::digest::tests::sending_an_outcome_reply_rereads_the_trigger_and_posts_one_reply_all"
+      },
+      "decision": {
+        "outcome": "The outcome replyAll body sends {comment, message: {toRecipients: <exactly the approved set>, ccRecipients: []}}; this refines spec Behaviour 9.",
+        "rationale": "requester (user-delegated orchestrator): the sent recipients must equal what the user approved whatever Graph's replyAll default; nobody is dropped because the shown reply-all set already includes the original To and Cc."
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/actions.rs",
+      "line": 771,
+      "title": "Conflicting recipients never refresh on the approval",
+      "problem": "When check_outcome_recipients finds the thread's reply-all set changed, it returns conflict naming Added/Removed, but nothing recomputes the approval's stored recipients/dispatchTarget.recipients.",
+      "impact": "Narrow trigger: the thread's recipients change between prepare and Send. Every later Send of that approval conflicts again; workaround is to dismiss it and reply by hand.",
+      "recommendation": "On conflict, offer to recompute and store the recipients (both copies) so the user can review the new list and Send again.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/ai_jobs.rs",
+      "title": "Mail without providerId reported as unreadable",
+      "problem": "read_mail_texts counts every channel == \"mail\" record of the window not in texts as a preview, including mail with no providerId that was never attempted, so an outcome trigger mail without a providerId is treated as unreadable.",
+      "impact": "Reachability unconfirmed: synced mail normally carries a providerId. If one lacks it, the run is skipped, retried once and then fails with 'could not be read' instead of the real cause.",
+      "recommendation": "Exclude mail without a providerId from previews, or report it with its own reason.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/context.rs",
+      "line": 442,
+      "title": "earlier_outcome scans every run record",
+      "problem": "earlier_outcome loads all local automation_run records and filters them in memory on every context build for an outcome run.",
+      "impact": "No behaviour consequence today; cost grows with run history (avoidable repeated full scan per outcome run).",
+      "recommendation": "Bound the scan (e.g. recent runs only, or index by automationId/conversationKey) when run history grows.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/engine.rs",
+      "line": 551,
+      "title": "workflow_claims shared across overlapping sync rounds",
+      "problem": "workflow_claims is a Core-wide map cleared by automations_after_sync and taken by twin_after_sync. mod.rs:930-933 calls the two in order, so an error or early return in one hook is handled, but two overlapping sync rounds could interleave clear/insert/take.",
+      "impact": "Reachability unconfirmed: needs two concurrent sync rounds. Then a claim could be lost (rule drafts mail the workflow took) or taken by the wrong round.",
+      "recommendation": "Confirm sync rounds are serialized; if not, key claims by round or pass them from automations_after_sync to twin_after_sync directly.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/mention.rs",
+      "line": 96,
+      "title": "CRLF reply text keeps stray carriage returns",
+      "problem": "split_paragraphs splits only on \"\\n\\n\" and escape_with_breaks replaces only \\n, so text with CRLF line endings becomes one paragraph with \\r left in the HTML.",
+      "impact": "Narrow trigger: reply text carrying CRLF (browser textareas normally normalise to LF). Paragraph breaks would collapse in the sent mail.",
+      "recommendation": "Normalise \\r\\n and \\r to \\n at the top of reply_html.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/automations/mention.rs",
+      "line": 96,
+      "title": "Question: single newline renders as <br>",
+      "problem": "Spec Behaviour 7 says 'newlines become paragraphs', but split_paragraphs starts a new <p> only at a blank line; a single newline becomes <br>. The recorded fixture testdata/outcome-reply.html (AC14) uses <br> within a paragraph.",
+      "impact": "Correct if the spec meant blank-line paragraphs as the AC14 fixture shows; otherwise single-line breaks render differently from the spec wording.",
+      "recommendation": "Confirm the AC14 fixture form (<br> for a single newline) is intended and align the spec wording; no code change if so.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/rules.rs",
+      "line": 858,
+      "title": "keywordScope error lands on recipientFilter field",
+      "problem": "validate reports a non-default keywordScope on a non-mail trigger with field \"recipientFilter\".",
+      "impact": "Narrow trigger: keywordScope set on a non-mail trigger; the UI error highlights the wrong control.",
+      "recommendation": "Return field \"keywordScope\" when only the keyword scope is non-default.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/rules.rs",
+      "line": 865,
+      "title": "Outcomes accepted on non-mail triggers",
+      "problem": "validate does not check the trigger type when outcomes are set, so a schedule, chat, meeting or manual automation can save outcomes and run the Decide step with no trigger mail.",
+      "impact": "Narrow trigger: outcomes are read-only in the editor, so only a hand-written record reaches it. plan_outcome_reply then prepares nothing, but the run logs a decision made without a mail.",
+      "recommendation": "Reject outcomes unless the trigger is Trigger::Event { event: EventKind::MailFrom, .. }, with field \"outcomes\".",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/rules.rs",
+      "line": 877,
+      "title": "Empty outcome fields and mention name accepted",
+      "problem": "validate accepts outcomes whose id, name, when or replyInstruction is empty after trimming, and a mention with an empty name. With an empty mention name reply_html's needle is just \"@\", so the first @ anywhere (e.g. inside an email address) becomes the anchor.",
+      "impact": "Narrow trigger: a hand-written outcome record with empty fields; the sent mail would put the mention anchor in the wrong place.",
+      "recommendation": "Reject empty id/name/when/replyInstruction and an empty mention name in validate with field \"outcomes\".",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/rules.rs",
+      "line": 877,
+      "title": "Outcome ids not constrained by validate",
+      "problem": "outcome_block shows ids to Claude through sanitize_line(&o.id, 80), but parse_decision compares the answer with the raw id; validate does not limit id length or characters, and allows the id \"none\", which earlier_outcome uses as its no-outcome sentinel.",
+      "impact": "Narrow trigger: an id longer than 80 chars or with characters the sanitizer rewrites can never match, so that outcome always resolves to none; an id \"none\" is confused with no outcome.",
+      "recommendation": "In validate, restrict outcome ids to a short safe charset (e.g. [a-z0-9_-], at most 80 chars) and reject \"none\".",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 467,
+      "title": "Chosen outcome with no held reply gives no notice",
+      "problem": "plan_outcome_reply returns ReplyPlan::None silently when an outcome was chosen but the reply was dropped (over MAX_DRAFT_CHARS in parse_decision) or no recipients remain after excluding the user.",
+      "impact": "Narrow trigger: an over-long reply or a thread with only the user on it. The run logs the outcome as chosen yet nothing is held and nothing says why.",
+      "recommendation": "Record a note on the run (e.g. 'reply dropped: too long' / 'no recipients'), or fail the run with that reason.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 537,
+      "title": "Outcome person not checked against user's addresses",
+      "problem": "outcome_recipients and check_outcome_recipients add the outcome's mention person without comparing it with my_addresses.",
+      "impact": "Narrow trigger: an outcome whose mention is one of the user's own addresses; the reply-all then includes the user.",
+      "recommendation": "Skip the person when it matches one of the user's addresses (both at plan and at the Send check), or reject such a mention in validate.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 1166,
+      "title": "parse_decision error dropped with .ok()",
+      "problem": "run.rs calls prompts::parse_decision(...).ok(), discarding the specific parse error (e.g. 'The decision gave no reason.').",
+      "impact": "Narrow trigger: a malformed Claude decision; the run failure loses the specific cause, making it harder to diagnose.",
+      "recommendation": "Propagate or log the parse error into the run's failure reason.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/graph.rs",
+      "line": 2339,
+      "title": "Aliases unknown until the profile is refetched",
+      "problem": "my_addresses depends on proxy_addresses, filled only when the profile is refetched with the new $select; existing connections keep proxyAddresses [] until the daily refresh.",
+      "impact": "Narrow trigger: up to about 24h after upgrade. The user's alias can stay in outcome recipients (shown on the approval) and a To filter misses alias mail; a refresh between prepare and Send makes the Send conflict.",
+      "recommendation": "Refresh the profile when proxy_addresses is empty on a connection whose profile predates the new $select.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/digest.rs",
+      "line": 1036,
+      "title": "Blank edited reply stored instead of refused",
+      "problem": "review_edited_outcome_reply returns Ok only for messages.is_empty(); a single blank message ([\"\"] or [\"  \"]) differs from the held text, so it is stored as the new reply with an empty or anchor-only replyHtml and returned as conflict, rather than refused as the doc comment says.",
+      "impact": "Narrow trigger: the user clears the reply text and presses Send; the approval then holds an empty reply.",
+      "recommendation": "Treat messages whose joined text is blank after trimming like an empty edit (refuse with 'Reply text cannot be empty.').",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/digest.rs",
+      "line": 1036,
+      "title": "Edited-reply review not atomic with resolve",
+      "problem": "review_edited_outcome_reply checks the pending status after the text comparison and holds no lock across the record read and put_record.",
+      "impact": "Reachability unconfirmed: needs two concurrent resolves of the same approval; the write could put back a pending-era record over one already moved to dispatching.",
+      "recommendation": "Re-read and check status under the same lock the dispatch claim uses, or compare the revision on write.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/digest.rs",
+      "line": 1138,
+      "title": "Malformed mail_outcome target skips outcome guards",
+      "problem": "The outcome-only guards in twin_approval_resolve run only if from_target_json parses the mail_outcome target; a target with bad recipients or empty ids returns None and falls through to the ordinary mail paths, and an unparseable mention silently becomes None.",
+      "impact": "Reachability unconfirmed: the only writer (plan_outcome_reply) serialises a valid target, so this needs a corrupted record; it would then allow draft_only/replyAll override without the outcome recipient check.",
+      "recommendation": "If dispatchTarget.kind == \"mail_outcome\" and parsing fails, return conflict instead of falling through.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/twin/engine.rs",
+      "line": 2058,
+      "title": "Handled-by-workflow activity write result discarded",
+      "problem": "twin_after_sync writes the 'Handled by workflow' skip activity with let _ = write_activity_record(...), discarding any error.",
+      "impact": "Narrow trigger: a failed activity write; the mail is still skipped by the rule but the skip entry is silently missing.",
+      "recommendation": "Log the error (or propagate it) instead of discarding it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 66,
+      "title": "mail_outcome consent mapping untested",
+      "problem": "Regression gap: SEND_CAP (automations-controller.js:66) and APPROVAL_SEND_CAP (view-automations.js:731) gain mail_outcome -> mail_send, but no UI test shows a permission_required error on a mail_outcome approval.",
+      "impact": "Narrow trigger: a regression dropping either entry, on an outcome approval lacking Mail.Send; the UI would then offer chat_send consent and Send keeps failing.",
+      "recommendation": "Add a test using the twin-approval-outcome contract with lastError {code:'permission_required'} (or approve_send throwing it) and assert the consent offered is 'mail_send'.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-028",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-automations.js",
+      "line": 689,
+      "title": "replyHtml injected into the approval card raw",
+      "problem": "previewBlock interpolates outcome.replyHtml into the DOM with no client-side escaping or sanitising; the doc comment calls it sanitized HTML, which relies on every producer using mention::reply_html.",
+      "impact": "Reachability unconfirmed: the only producers seen (run.rs plan_outcome_reply, digest.rs review_edited_outcome_reply) escape their input, so no concrete injection today; any future writer that skips reply_html becomes markup/script injection in the webview.",
+      "recommendation": "Sanitise replyHtml on the client to <p>/<br>/<a href=\"mailto:\"> only, or render the preview from the approval text with the client escaper.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: 'To' skips mail where the user is only in Cc; 'To or Cc' runs; 'Anywhere' as today",
+      "status": "pass",
+      "notes": "recipient_matches in rules.rs; test mail_trigger_recipient_filter_narrows_by_to_or_cc_case_insensitively"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: keywords 'Subject only' match the subject only",
+      "status": "pass",
+      "notes": "message_matches haystack switches on KeywordScope::Subject"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: a handled message never prepares a second reply after re-sync or restart",
+      "status": "pass",
+      "notes": "lens pass; see CR-004 for the held-back rule-draft plus outcome-run case"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: new message in an answered thread runs again and Decide is told the earlier outcome",
+      "status": "pass",
+      "notes": "per-conversation cooldown; context.rs earlier_outcome"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: one outcome (or none) chosen; outcome, reason and prepared reply show in the run log",
+      "status": "partial",
+      "notes": "reply stored on the run but output_json and runDetail never render it (CR-005)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: no outcome -> no reply prepared and run log says why",
+      "status": "pass",
+      "notes": "plan_outcome_reply returns ReplyPlan::None; title 'No outcome', summary = reason"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: reply-all whatever its size, person added to To, real Outlook @mention",
+      "status": "pass",
+      "notes": "outcome_recipients + MailOutcome post_body"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: unreadable full text -> no reply from preview, run log says so",
+      "status": "pass",
+      "notes": "read_mail_texts previews + unreadable_trigger"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: approval shows outcome name, reason and exact recipients; nothing sent until Send",
+      "status": "pass",
+      "notes": "approval_fields + approvalCard outcomeBlock/previewBlock"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: workflow without outcomes behaves exactly as before",
+      "status": "pass",
+      "notes": "all new paths gated on has_outcomes(); round-trip test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11: only 'Ask me' can be chosen; 'Send automatically' not yet available",
+      "status": "pass",
+      "notes": "OUTCOME_SEND_MODES; validate rejects sendMode != ask_approval"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12: rule and outcome workflow match the same mail -> only the workflow reply, rule logs a skip",
+      "status": "pass",
+      "notes": "workflow_claims set on enqueue, consumed in twin_after_sync"
+    },
+    {
+      "kind": "spec",
+      "item": "Record shape: trigger.recipientFilter and keywordScope, defaults omitted, mail triggers only",
+      "status": "pass",
+      "notes": "enums with skip_serializing_if default; validate rejects non-MailFrom"
+    },
+    {
+      "kind": "spec",
+      "item": "Record shape: outcomes[] {id,name,when,replyInstruction,sendMode,mention?}; mention.email passes Send check",
+      "status": "pass",
+      "notes": "Outcome/Mention structs; validate checks send_mode, duplicate ids, mention email"
+    },
+    {
+      "kind": "spec",
+      "item": "Record without outcomes = implicit default outcome; outcomes forbid reply mode/post target/draft/report",
+      "status": "pass",
+      "notes": "validate 'outcomes' guard; send_mode_for shared accessor"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 1: user's addresses = primary + proxy aliases; same set for exclusion and Send check",
+      "status": "pass",
+      "notes": "PROFILE_PATH extended; graph::my_addresses used at all three sites"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 3: held-back new mail re-offered within 14-day retention",
+      "status": "pass",
+      "notes": "State.held_back pruned at TRACKING_RETENTION_SECS"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 4: cooldown per workflow and conversation; earlier outcome from newest run",
+      "status": "pass",
+      "notes": "fired_conversation keyed id:conversation; earlier_outcome max_by startedAt"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 5: one Claude decision per mail; id not in the record counts as none",
+      "status": "pass",
+      "notes": "OUTCOME_SYSTEM/OUTCOME_SCHEMA; parse_decision filters ids"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 7: reply HTML-escaped, newlines become paragraphs, only exact '@<display name>' becomes the anchor",
+      "status": "partial",
+      "notes": "prefix match converts '@Dana Fox' inside '@Dana Foxworth' (CR-003); single newline becomes <br> (CR-014)"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 8: unreadable read offered once more; second failure gives up and notifies",
+      "status": "pass",
+      "notes": "offer_unread_again + ':retry' run key; failure note asserted"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 9: Send is one POST replyAll {comment, message: {toRecipients}} in finish_approval_send",
+      "status": "pass",
+      "notes": "DispatchSurface::MailOutcome post_url/post_body; see CR-008 on Cc"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 9: re-read trigger before Send and compare recipient sets; stop and show the difference",
+      "status": "pass",
+      "notes": "check_outcome_recipients called before POST"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 9: reply-all override refused, mention step on sent text, Draft only unavailable",
+      "status": "pass",
+      "notes": "twin_approval_resolve guards; review_edited_outcome_reply"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 11: outcomes show read-only in the editor",
+      "status": "pass",
+      "notes": "outcomesSection/outcomeRow"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 12: rule yields only when an outcome workflow queued its run; held-back match lets the rule draft",
+      "status": "pass",
+      "notes": "claims only after enqueue_run; see CR-004 for the later-round double reply"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: contract fixtures regenerated for every changed response shape; v1 compat test passes",
+      "status": "pending-stage-7",
+      "notes": "fixtures added; test results are Stage 7 evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: mention converter reproduces the recorded sent-body fixture exactly",
+      "status": "pass",
+      "notes": "testdata/outcome-reply.html byte-for-byte test"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no plugin checks, no outcome editing, no automatic sending, no Teams @mentions",
+      "status": "pass",
+      "notes": "plan_outcome_reply holds only ask_approval"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to mail_reply for non-outcome replies (2-8 rule stays)",
+      "status": "pass",
+      "notes": "reply_all_recipients delegates to reply_all_recipients_for"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no Mail.ReadWrite, Outlook drafts, Graph PATCH or DELETE",
+      "status": "pass",
+      "notes": "only GET re-read and POST replyAll added"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: group/distribution-list membership does not count as 'in To'",
+      "status": "pass",
+      "notes": "my_addresses uses primary + smtp proxyAddresses only"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no shell commands, global skills or MCP in Claude runs",
+      "status": "pass",
+      "notes": "existing run spec path; no tool/permission change"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 11 subjects in 6b4f232..HEAD use feat(automations): <subject>, a type from the git-workflow.md R1 type-enum, longest header 95 chars (limit 100); branch feat/workflow-outcomes matches the no-ticket <type>/<kebab-slug> form"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "no .ai-run/guides/standards/code-quality.md in the repo and no ref passed; absent standard"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in the repo and no ref passed; absent standard. Checked for concrete issues: automations/mention.rs HTML-escapes reply text, mention name, email and anchor id, with a fixed mailto: scheme; graph.rs my_addresses keeps only smtp: proxy addresses. ui/workspace/view-automations.js:690 puts outcome.replyHtml into the approval card unescaped. The only producers seen are mention::reply_html (automations/run.rs:509, twin/digest.rs:1057), which escape their input, so no concrete injection was found. This raw sink depends on that backend invariant (defense-in-depth note, not a finding)"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran (code-quality and security guides absent, no coverage gap); 8 blocking findings remain, including unmet story AC5 (reply not in the run log), a spec Behaviour 7 partial (mention prefix match), and two decision_needed items (held-back mail can get both a rule draft and an outcome reply against AC3; outcome reply-all may keep the original Cc), so confidence is low. 28 findings total including 20 advisory; 0 deferred; 9 candidates dismissed as noise (see code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "data-contract"
+    ]
+  }
+}

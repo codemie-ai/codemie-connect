@@ -128,9 +128,23 @@ pub enum Operation {
     AiSummarize,
     AutomationSave,
     AutomationDelete,
+    /// Saves a check set of the library (`{id?, name, checks, reuseByName?}`).
+    CheckSetSave,
+    CheckSetDelete,
     AutomationToggle,
+    /// Inbox and Today: moves a tracked item by hand (a stage of its flow, or done).
+    TrackedMove,
+    /// Inbox and Today: clears a tracked item's "Set without your approval" flag (`{itemId}`).
+    TrackedFlagClear,
     AutomationRunNow,
     AutomationRuns,
+    /// Read-style: "Describe the flow" builds an unsaved draft with a tool-free Claude run.
+    AutomationDescribe,
+    /// Read-only: the conversations a channel workflow would show now, saved or not (preview.rs).
+    AutomationPreview,
+    AutomationTest,
+    /// Read-style: "Help me write" rewrites one editor text field with a tool-free Claude run.
+    AutomationHelpWrite,
     MeetingCheck,
     MeetingDownload,
     MeetingImport,
@@ -243,11 +257,21 @@ pub struct Connection {
     pub department: Option<String>,
     #[serde(default)]
     pub office_location: Option<String>,
+    /// Raw `proxyAddresses` entries from the profile (`smtp:`/`SMTP:`-prefixed aliases, `X500:`
+    /// entries among them); `my_addresses` turns these into the lower-cased address list. `None`:
+    /// the stored profile was read before Connect asked for them.
+    #[serde(default)]
+    pub proxy_addresses: Option<Vec<String>>,
     /// `data:image/jpeg;base64,...` (or png) of the 120x120 profile photo; None when absent or over 256 KB.
     #[serde(default)]
     pub photo: Option<String>,
     #[serde(default)]
     pub profile_at: Option<i64>,
+    /// Capabilities Microsoft refused for this account, as `["channels"]` once the tenant said no
+    /// to Teams channel access. Set by the channel listing or a sign-in without channel consent,
+    /// cleared by the next successful listing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<String>,
     #[serde(skip)]
     pub job_fence: Option<(String, i64)>,
 }
@@ -288,6 +312,14 @@ pub struct Settings {
     /// Settings › Microsoft 365 › Outlook signature: sanitized HTML added to replies sent from
     /// Connect (`mail_html`), as Graph adds none; empty adds nothing.
     pub mail_signature: String,
+    /// Settings › General › Working hours: when response limits count. Left out while it is the
+    /// default (Mon–Fri 09:00–18:00), so older settings serialize as before; the window falls
+    /// back to the default when it is missing.
+    #[serde(skip_serializing_if = "super::working_hours::WorkingHours::is_default")]
+    pub working_hours: super::working_hours::WorkingHours,
+    /// Settings › General › Workflows: off until the user turns it on. Off, saved workflows are
+    /// kept but none starts, tracks or sends (`Repository::workflows_on`).
+    pub workflows: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -315,6 +347,8 @@ impl Default for Settings {
             meetings: Default::default(),
             menu_bar: Default::default(),
             mail_signature: String::new(),
+            working_hours: Default::default(),
+            workflows: false,
         }
     }
 }
@@ -409,9 +443,21 @@ pub struct Snapshot {
     /// What the meeting recorder does (`crate::recording`); `{"state": "idle"}` while recording is
     /// off. Filled by `Core` for the window's snapshot.
     pub recorder: crate::recording::RecorderState,
+    /// This hour's meaning judgments (Settings › Automations), left out when there are none.
+    /// Filled by `Core` for the window's snapshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meaning_use: Option<MeaningUse>,
     /// The task provider's open tasks (`Core::provider_view`), or null. Filled by `Core` for the
     /// window's snapshot; never part of `records`.
     pub task_provider: Value,
+}
+
+/// How many (flow, message) meaning judgments this clock hour made, of the fixed cap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeaningUse {
+    pub used: usize,
+    pub cap: usize,
 }
 
 pub fn required<'a>(data: &'a Value, key: &str, max: usize) -> Result<&'a str> {

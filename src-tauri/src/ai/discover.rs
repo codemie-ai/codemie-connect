@@ -118,6 +118,14 @@ fn version_key(v: &str) -> Option<(u64, u64, u64)> {
     Some((next()?, next()?, next()?))
 }
 
+/// The machine-wide install folders searched after the home ones. Unit tests leave them out,
+/// so a program the host has installed there (a Homebrew `codemie`) cannot outrank a fixture.
+const SYSTEM_BINS: &[&str] = if cfg!(test) {
+    &[]
+} else {
+    &["/opt/homebrew/bin", "/usr/local/bin"]
+};
+
 /// Every executable `name` in the order `find_program_in` searches.
 fn program_candidates(
     name: &str,
@@ -145,8 +153,7 @@ fn program_candidates(
     );
     // On Windows these would be folders any account can make at the drive's root.
     if !cfg!(windows) {
-        dirs.push(PathBuf::from("/opt/homebrew/bin"));
-        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.extend(SYSTEM_BINS.iter().map(PathBuf::from));
     }
     dirs.extend(nvm_bins(home));
     dirs.extend(extra.iter().cloned());

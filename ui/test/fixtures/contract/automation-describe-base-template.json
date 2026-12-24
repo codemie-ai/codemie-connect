@@ -1,0 +1,137 @@
+{
+  "automation": {
+    "ai": {
+      "model": null,
+      "profile": null
+    },
+    "capUsd": null,
+    "catchUp": false,
+    "category": "custom",
+    "checks": [
+      {
+        "id": "exists",
+        "plugin": "projects"
+      }
+    ],
+    "deliver": {
+      "createTasks": false,
+      "draftReply": false,
+      "notify": true,
+      "report": false,
+      "stageVaultNote": false,
+      "today": true
+    },
+    "enabled": false,
+    "id": "",
+    "meaning": {
+      "description": "A request to approve or set a CodeMie budget: it asks for an amount of budget for a project, a period and an owner.",
+      "examples": []
+    },
+    "name": "Budget requests",
+    "outcomes": [
+      {
+        "approvesRequest": true,
+        "id": "outcome-1",
+        "moveTo": "waiting-operator",
+        "name": "Approve and mention the operator",
+        "replyInstruction": "Say Approve and mention the operator.",
+        "sendMode": "ask_approval",
+        "when": "when Approve and mention the operator"
+      },
+      {
+        "id": "outcome-2",
+        "moveTo": "waiting-requester",
+        "name": "Ask for details",
+        "replyInstruction": "Say Ask for details.",
+        "sendMode": "ask_approval",
+        "when": "when Ask for details"
+      },
+      {
+        "id": "outcome-3",
+        "moveTo": "waiting-requester",
+        "name": "Ask the owner",
+        "replyInstruction": "Say Ask the owner.",
+        "sendMode": "ask_approval",
+        "when": "when Ask the owner"
+      }
+    ],
+    "prompt": "Decide on each budget request.",
+    "read": {
+      "calendarPrep": false,
+      "calendarToday": false,
+      "calendarWeek": false,
+      "commitmentsNotes": false,
+      "knowledgeVault": false,
+      "mailFromSenderDays": 7,
+      "needsReply": false,
+      "overnightMessages": false,
+      "tasksCompletedDays": 0,
+      "tasksDue": false,
+      "triggerConversation": true,
+      "twinActivity": false,
+      "waiting": false
+    },
+    "templateId": "budget-requests",
+    "track": {
+      "closingPhrases": [
+        "budget set"
+      ],
+      "critical": true,
+      "stages": [
+        {
+          "id": "needs-you",
+          "kind": "needs_us",
+          "label": "Needs you"
+        },
+        {
+          "id": "waiting-operator",
+          "kind": "waiting",
+          "label": "Waiting for the operator"
+        },
+        {
+          "id": "waiting-requester",
+          "kind": "waiting",
+          "label": "Waiting for the requester"
+        },
+        {
+          "id": "set",
+          "kind": "done",
+          "label": "Budget set"
+        }
+      ]
+    },
+    "trigger": {
+      "event": "mail_from",
+      "keywordScope": "subject",
+      "keywords": [
+        "budget"
+      ],
+      "kind": "event",
+      "recipientFilter": "to",
+      "senders": [
+        "@example.test"
+      ]
+    }
+  },
+  "baseTemplate": "budget-requests",
+  "people": [
+    {
+      "address": "maria@example.test",
+      "name": "Maria Finance"
+    },
+    {
+      "address": "olga.ivanova@example.test",
+      "name": "Olga Ivanova"
+    },
+    {
+      "address": "olga.petrova@example.test",
+      "name": "Olga Petrova"
+    },
+    {
+      "address": "pavel@example.test",
+      "name": "Pavel Sidorov"
+    }
+  ],
+  "teamsPeople": [],
+  "unresolved": []
+}

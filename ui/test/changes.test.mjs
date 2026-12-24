@@ -54,6 +54,26 @@ test('a job written in the same second as older ones comes before them, as the n
   assert.deepEqual(next.snapshot.jobs.map(j => j.id), ['new', 'older', 'oldest']);
 });
 
+const moved = JSON.parse(readFileSync(new URL('./fixtures/contract/changes-tracked-move.json', import.meta.url)));
+
+test('applyChanges re-projects a moved tracked item’s rows to the fixture’s after', () => {
+  const next = applyChanges(moved.before, moved.delta);
+  assert.deepEqual(sorted(next), sorted(moved.after));
+  const stage = (answer, id) => answer.snapshot.records.find(r => r.id === id).data.trackedStage;
+  assert.equal(stage(moved.before, 'm3'), 'needs');
+  assert.equal(stage(next, 'm3'), 'wait');
+});
+
+const flagged = JSON.parse(readFileSync(new URL('./fixtures/contract/changes-tracked-flag.json', import.meta.url)));
+
+test('applyChanges drops a cleared flag from the re-sent rows', () => {
+  const next = applyChanges(flagged.before, flagged.delta);
+  assert.deepEqual(sorted(next), sorted(flagged.after));
+  const row = (answer, id) => answer.snapshot.records.find(r => r.id === id).data;
+  assert.equal(row(flagged.before, 'm3').trackedFlag, 'unapproved');
+  assert.ok(!('trackedFlag' in row(next, 'm3')), 'the chip goes with the clear');
+});
+
 test('taskProvider is replaced whole, and null clears it', () => {
   const view = { plugin: 'todo', name: 'todo', state: 'read', inUse: true, tasks: [{ id: 'p1' }] };
   const set = applyChanges(fixture.before, { ...fixture.delta, taskProvider: view });

@@ -5,9 +5,9 @@ import { normalizeDock } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import { icon, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, badge, button, emptyState, segmented, checkbox, select, textArea } from './ui.js';
-import { LANES, laneLabel, attentionSplit, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable } from './selectors.js';
+import { LANES, laneLabel, attentionSplit, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, messageKey, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable, trackedItems, trackedBadgeText, trackedStages, keptByText } from './selectors.js';
 import { formatDateTime, relativeAge } from './format.js';
-import { listTitle } from './view-today.js';
+import { deadlineChip, flagChip, listTitle } from './view-today.js';
 import { decisionCount } from './updates-model.js';
 import {
   INTENTS, TONES, LENGTHS, MAX_INSTRUCTIONS, replyBox, runningLabel, provenanceLabel, draftError, draftChoices, draftGaps, claudeAvailable, providerLabel,
@@ -21,6 +21,22 @@ import { bubbleText, textKey } from './message-text.js';
 import { mailFrame } from './mail-frame.js';
 import { menu, dotsSummary } from './view-meeting-tabs.js';
 
+/** A tracked row's move (the badge menu, `data-item` with `data-stage` or `data-done`) as the
+ *  `tracked_move` operation; `mutate` is the store's (operation id and snapshot revision). */
+export const trackedMove = (mutate, { item, stage, done }) => mutate('tracked_move', done ? { itemId: item, done: true } : { itemId: item, stageId: stage });
+
+/** The flag chip's Clear (`data-item`) as the `tracked_flag_clear` operation through `mutate`. */
+export const trackedFlagClear = (mutate, { item }) => mutate('tracked_flag_clear', { itemId: item });
+
+/** `Flow · Stage` badge of a tracked row, quiet when it has had no message for 30 days. */
+/** Whether a row shows its tracked badge: a hidden item shows none (its flow is off or it was done
+ *  over a week ago), except a quiet one, which the Tracked filter still lists, marked. */
+const badged = d => !!d.trackedItemId && (!d.trackedHidden || !!d.trackedQuiet);
+const trackedBadge = (s, d) => badged(d) ?`<span class="ws-tracked-badge${d.trackedQuiet ? ' ws-tracked-quiet' : ''}" title="${e(d.trackedQuiet ? 'Quiet: no message for 30 days' : 'Tracked by a flow')}">${icon('merge')}${e(trackedBadgeText(s, d))}${d.trackedQuiet ? ' · quiet' : ''}</span>` : '';
+
+/** The flows that kept a row's post; a tracked row shows only its stage badge. */
+export const keptBadge = d => (!badged(d) && keptByText(d) ? `<span class="ws-kept-badge" title="Kept by a flow">${icon('spark')}${e(keptByText(d))}</span>` : '');
+
 const LANE_TONE = { critical: 'error', reply: 'info', waiting: 'warning', fyi: 'neutral', low: 'neutral', decisions: 'purple' };
 
 /** Filtered messages for the list, newest first (Teams chats are collapsed by the caller). */
@@ -30,6 +46,23 @@ export function filteredMessages(s, state) {
   return all.filter(m => (state.channel === 'all' || (m.data.channel === 'chat' ? 'chat' : 'mail') === state.channel)
     && (!q || [m.data.title, messageText(m.data), m.data.from, m.data.fromAddress].some(v => String(v || '').toLowerCase().includes(q))));
 }
+
+/** Keeps the Inbox selection on a row the list shows (the Tracked filter's rows when it is on,
+ *  else the lane's), else its first row; follows a chat's conversation when its newest message
+ *  changes under the selection. */
+export function keepSelection(s, state) {
+  if (state.lane === 'decisions' && !state.tracked) return;
+  const items = state.tracked
+    ? trackedItems(s, state).flatMap(g => g.items.map(i => i.row))
+    : collapseChats(filteredMessages(s, state).filter(m => m.data.lane === state.lane)).items;
+  const pick = items.find(m => m.id === state.selectedMessage) || items.find(m => messageKey(m) === state.selectedKey) || items[0];
+  state.selectedMessage = pick?.id || null;
+  state.selectedKey = pick ? messageKey(pick) : null;
+}
+
+/** The Inbox state that opens message `m` from elsewhere (Today, a flow, a report): its lane,
+ *  every filter off, the message selected. */
+export const openMessageState = m => ({ lane: m.data.lane || 'reply', tracked: false, channel: 'all', search: '', selectedMessage: m.id, selectedKey: messageKey(m) });
 
 /** The tab's messages under the current filters, one entry per message (chats not collapsed). */
 export function laneMessages(s, state, lane) {
@@ -152,13 +185,19 @@ export function inboxSections(s, ctx) {
   // Hiding an empty tab and the bulk bar go by the rows the list holds.
   const counted = state.showArchived ? [] : COUNTED;
   const counts = { ...rows, ...(state.showArchived ? {} : countedBadges(s, state, base)) };
-  const collapsed = collapseChats(state.lane === 'decisions' ? [] : inLane(base, state.lane));
-  const bulk = bulkBar(state.lane, rows[state.lane]);
+  // The Tracked filter: one entry per tracked item, grouped by flow, instead of a lane's rows.
+  const tracked = trackedItems(s, state);
+  const trackedOn = !!state.tracked;
+  const collapsed = trackedOn ? { items: tracked.flatMap(g => g.items.map(i => i.row)), counts: new Map() } : collapseChats(state.lane === 'decisions' ? [] : inLane(base, state.lane));
+  const bulk = trackedOn ? '' : bulkBar(state.lane, rows[state.lane]);
   const items = collapsed.items;
-  const selected = state.lane !== 'decisions' ? items.find(m => m.id === state.selectedMessage) || null : null;
+  const selected = trackedOn || state.lane !== 'decisions' ? items.find(m => m.id === state.selectedMessage) || null : null;
 
   const drafting = new Set(s.jobs.filter(j => j.kind === 'ai_draft' && ['queued', 'running'].includes(j.state)).map(j => j.payload?.draftKey));
-  const list = state.lane === 'decisions'
+  const list = trackedOn
+    ? !tracked.length ? `<div class="ws-inbox-empty">${emptyState({ iconName: 'inbox', title: 'Nothing tracked', text: state.search ? 'Try another search or filter.' : 'Conversations your flows follow show up here.' })}</div>`
+    : `<div class="ws-inbox-items ws-tracked-list" role="listbox" aria-label="Tracked">${tracked.map(g => `<section class="ws-tracked-group"><h3 class="ws-tracked-flow">${e(g.name)}<span class="ws-count">${g.items.length}</span></h3>${g.items.map(i => listRow(s, i.row, zone, i.row.id === selected?.id, 0, drafting.has(draftKeyOf(i.row)))).join('')}</section>`).join('')}</div>`
+    : state.lane === 'decisions'
     ? decisionList(pending, zone, updates, ctx.updates?.installing)
     : items.length
       ? `<div class="ws-inbox-items" role="listbox" aria-label="${e(laneLabel(state.lane))}">${items.slice(0, state.inboxLimit).map(m => listRow(s, m, zone, m.id === selected?.id, collapsed.counts.get(m.id), drafting.has(draftKeyOf(m)))).join('')}${items.length > state.inboxLimit ? `<div class="ws-list-more">${button(`Show ${Math.min(200, items.length - state.inboxLimit)} more`, { action: 'inbox-more' })}</div>` : ''}</div>`
@@ -174,6 +213,7 @@ export function inboxSections(s, ctx) {
           ${button('', { action: 'sync', iconName: 'refresh', variant: 'ghost', size: 'sm', title: 'Refresh Outlook and Teams' })}</div>
         <div class="ws-inbox-filters">
           ${segmented([['all', 'All'], ['mail', 'Outlook'], ['chat', 'Teams']], state.channel, 'channel', 'channel', 'Source')}
+          ${tracked.length || state.tracked ? `<button type="button" class="ws-chip ws-tracked-chip" data-action="tracked-filter" aria-pressed="${!!state.tracked}" title="Conversations your flows follow, by flow">${icon('merge')}Tracked<span class="ws-count">${tracked.reduce((n, g) => n + g.items.length, 0)}</span></button>` : ''}
           <details class="ws-menu ws-menu-right" data-menu="inbox-view"><summary class="ws-btn ws-btn-ghost ws-btn-sm">${icon('sliders')}<span>View</span></summary><div class="ws-menu-panel">
             ${checkbox({ label: 'Show archived', action: 'show-archived', checked: state.showArchived })}
             ${checkbox({ label: 'Include snoozed', action: 'show-snoozed', checked: state.showSnoozed })}
@@ -183,7 +223,7 @@ export function inboxSections(s, ctx) {
         </div>
         <div class="ws-lanes-strip">
           <button type="button" class="ws-lanes-edge ws-lanes-prev" data-action="lanes-scroll" data-dir="-1" aria-label="Earlier lanes" tabindex="-1">${icon('chevron-left')}</button>
-          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${visibleLanes(state.lanePrefs, rows, state.lane).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}${counted.includes(key) ? ' ws-tab-counted' : ''}"${counted.includes(key) ? ` title="${COUNTED_TITLE}"` : ''}>${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
+          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${visibleLanes(state.lanePrefs, rows, state.lane).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${!trackedOn && state.lane === key}" class="ws-lane ws-lane-${key}${counted.includes(key) ? ' ws-tab-counted' : ''}"${counted.includes(key) ? ` title="${COUNTED_TITLE}"` : ''}>${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
           <button type="button" class="ws-lanes-edge ws-lanes-next" data-action="lanes-scroll" data-dir="1" aria-label="More lanes" tabindex="-1">${icon('chevron-right')}</button>
         </div>
         ${state.showArchived ? `<p class="ws-lanes-legend">${ARCHIVED_LEGEND}</p>` : ''}
@@ -225,6 +265,10 @@ function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
     seen ? `<span class="ws-flag-seen" title="Seen: not counted in the Inbox badge">${icon('eye')}Seen</span>` : '',
     d.hasAttachments ? `<span title="Attachment">${icon('attachment')}Attachment</span>` : '',
     d.flagged ? `<span>${icon('flag')}Flagged</span>` : '',
+    trackedBadge(s, d),
+    badged(d) ? flagChip(d) : '',
+    keptBadge(d),
+    badged(d) ? deadlineChip(d, Date.now(), zone) : '',
   ].join('');
   return `<div class="ws-inbox-row-wrap" role="presentation"><button type="button" role="option" aria-selected="${isSelected}" class="ws-inbox-row${isSelected ? ' ws-selected' : ''}${unread ? ' ws-unread' : ''}${seen ? ' ws-seen' : ''}" data-action="select-message" data-id="${e(m.id)}">
     <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 36, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph">${d.channel === 'chat' ? teamsGlyph : outlookGlyph}</span></span>
@@ -282,13 +326,13 @@ function reader(s, m, zone, state = {}) {
   // Why it's in this lane: quiet text beside the lane badge it explains, not a row of its own.
   const why = d.reason || (d.lane === 'critical' ? 'matched a critical rule' : '');
   // A rule's match opens the rules, so a wrong one is one click from being fixed.
-  const fromRule = d.lane === 'critical' && d.criticalRule && d.criticalRule !== 'manual';
+  const fromRule = d.lane === 'critical' && d.criticalRule && d.criticalRule !== 'manual' && !String(d.criticalRule).startsWith('tracked:');
   const reason = !why ? '' : fromRule
     ? `<button type="button" class="ws-read-reason ws-read-reason-link" data-action="settings-tab" data-tab="queues" title="Why it's here: ${e(why)}. Edit your Critical rules">${e(why)}</button>`
     : `<span class="ws-read-reason" title="Why it's here: ${e(why)}">${e(why)}</span>`;
   return `<article class="ws-read" data-message-id="${e(m.id)}">
     <header class="ws-read-head">
-      <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${reason}${archived ? badge('Done in Connect', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}${twinPill(s, m)}</div>
+      <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${reason}${trackedControl(s, d)}${trackedFlagControl(d)}${badged(d) ? deadlineChip(d, Date.now(), zone) : ''}${archived ? badge('Done in Connect', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}${twinPill(s, m)}</div>
       <h2>${e(isChat && messageTitle(m, s) === d.from ? `Chat with ${d.from}` : messageTitle(m, s))}</h2>
       <div class="ws-read-from">
         <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 32, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph" title="${isChat ? 'Teams' : 'Outlook'}">${isChat ? teamsGlyph : outlookGlyph}</span></span>
@@ -308,6 +352,22 @@ function reader(s, m, zone, state = {}) {
       ${bubbleBody(t, state.messageTexts)}
     </div>`).join('')}</div>
   </article>`;
+}
+
+/** The reader's tracked badge, `Flow · Stage`, as a menu that moves the item to another stage or
+ *  marks it done (`tracked_move`). Empty for an untracked row. */
+function trackedControl(s, d) {
+  if (!badged(d)) return '';
+  const item = { 'data-item': d.trackedItemId };
+  const stages = trackedStages(s, d);
+  const items = [['#', 'Move to stage'], ...stages.map(x => [x.label, 'tracked-move', { ...item, 'data-stage': x.id, 'aria-checked': String(x.id === d.trackedStage) }]), '-', ['Mark done', 'tracked-move', { ...item, 'data-done': '1' }, 'check']];
+  return menu(`tracked-${d.trackedItemId}`, `<summary class="ws-btn ws-btn-ghost ws-btn-sm ws-tracked-badge${d.trackedQuiet ? ' ws-tracked-quiet' : ''}" title="Move this tracked item">${icon('merge')}<span>${e(trackedBadgeText(s, d))}${d.trackedQuiet ? ' · quiet' : ''}</span>${icon('chevron-down')}</summary>`, items, { right: false });
+}
+
+/** The reader's "Set without your approval" chip with its Clear (`tracked_flag_clear`). */
+function trackedFlagControl(d) {
+  const chip = badged(d) ? flagChip(d) : '';
+  return chip ? `${chip}<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-action="tracked-flag-clear" data-item="${e(d.trackedItemId)}" title="Clear the flag: you have checked this item">Clear</button>` : '';
 }
 
 /** Actions the reader's row shows when it is wide enough, in this order, and folds into its •••

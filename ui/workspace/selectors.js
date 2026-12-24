@@ -1,5 +1,6 @@
 // Read-only projections of the native snapshot shared by every view.
 import { activeWorkspace } from './calendar-model.js';
+import { dayKey, durationLabel, formatDateTime, formatTime } from './format.js';
 
 export { activeWorkspace as active };
 
@@ -24,16 +25,116 @@ export const laneLabel = lane => LANES.find(([key]) => key === lane)?.[1] || 'In
  * rows (the conversation view still shows them), and a thread whose newest message is yours
  * (`threadAnswered`, set by native's projection) leaves the open lanes until someone writes again.
  * With `waiting`, a thread you track as Waiting stays: your reply is what it waits on (the Inbox
- * page's Waiting tab passes it; Today, the counts and the menu bar don't).
+ * page's Waiting tab passes it; Today, the counts and the menu bar don't). A `trackedHidden` row
+ * (its flow switched off, done over a week, or quiet) hides only the tracking: it is listed as an
+ * untracked row, in today's lane.
  */
 export function visibleMessages(s, { archived = false, snoozed = false, waiting = false } = {}) {
   const now = Date.now() / 1000;
+  const lastRows = trackedLastRows(s);
   return records(s, 'message')
-    .filter(r => !r.data.deleted && !r.data.isMine
-      && (archived ? r.data.lifecycle === 'archived' : r.data.lifecycle !== 'archived' && (!r.data.threadAnswered || (waiting && r.data.lane === 'waiting')))
-      && (snoozed || !(r.data.snoozedUntil > now)))
+    .filter(r => {
+      const d = r.data;
+      // The last row of a tracked item stays whoever wrote it: its stage, not who spoke last, decides the lane.
+      const last = !!d.trackedItemId && !d.trackedHidden && lastRows.get(d.trackedItemId) === r;
+      // A done item's last row leaves the lanes (Done, when archived, still lists it), unless it is
+      // flagged "Set without your approval": that stays, so its reader's Clear can be reached.
+      if (last && d.trackedKind === 'done' && d.trackedFlag !== 'unapproved' && !archived) return false;
+      return !d.deleted
+        && (last || !d.isMine)
+        && (archived ? d.lifecycle === 'archived' : d.lifecycle !== 'archived' && (!d.threadAnswered || last || (waiting && d.lane === 'waiting')))
+        && (snoozed || !(d.snoozedUntil > now));
+    })
     .sort((a, b) => (b.data.at || 0) - (a.data.at || 0));
 }
+
+/** The newest message row of each tracked item (`trackedItemId`), by item. Row fields only. */
+function trackedLastRows(s) {
+  const last = new Map();
+  for (const r of records(s, 'message')) {
+    const id = r.data.trackedItemId;
+    if (!id || r.data.deleted) continue;
+    const cur = last.get(id);
+    if (!cur || (r.data.at || 0) > (cur.data.at || 0)) last.set(id, r);
+  }
+  return last;
+}
+
+/** Whether Workflows are switched on (Settings › General); off until the user turns them on. */
+export const workflowsOn = s => s?.settings?.workflows === true;
+
+const flowOf = (s, id) => records(s, 'automation').find(r => r.id === id);
+/** A tracking flow's name for display (its id when the record is gone). */
+export const trackedFlowName = (s, id) => flowOf(s, id)?.data.name || id;
+
+/**
+ * Tracked items for the Tracked filter, one entry per item (its newest row), grouped by flow:
+ * `[{ flow, name, items: [{ id, row, quiet }] }]`. An item hidden because its flow is off or it
+ * was done for over a week is left out; a quiet one (no message for 30 days) stays, marked.
+ * Flow names come from the automation records; the rest reads row fields only.
+ */
+export function trackedItems(s, { search = '', channel = 'all' } = {}) {
+  const q = search.trim().toLowerCase();
+  const groups = new Map();
+  for (const row of [...trackedLastRows(s).values()].sort((a, b) => (b.data.at || 0) - (a.data.at || 0))) {
+    const d = row.data;
+    if (d.trackedHidden && !d.trackedQuiet) continue;
+    if (channel !== 'all' && (d.channel === 'chat' ? 'chat' : 'mail') !== channel) continue;
+    if (q && ![d.title, messageText(d), d.from, d.fromAddress].some(v => String(v || '').toLowerCase().includes(q))) continue;
+    const g = groups.get(d.trackedFlow) || { flow: d.trackedFlow, name: trackedFlowName(s, d.trackedFlow), items: [] };
+    g.items.push({ id: d.trackedItemId, row, quiet: !!d.trackedQuiet });
+    groups.set(d.trackedFlow, g);
+  }
+  return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** A tracked row's badge words, "Flow · Stage" (the stage's label from its flow, else its id), then
+ *  "Sent automatically" when native marked the row (`trackedAutoSent`: its latest run sent the reply). */
+export function trackedBadgeText(s, d) {
+  const flow = flowOf(s, d.trackedFlow);
+  const stage = flow?.data.track?.stages?.find(x => x.id === d.trackedStage);
+  return `${flow?.data.name || d.trackedFlow} · ${stage?.label || d.trackedStage}${d.trackedAutoSent ? ' · Sent automatically' : ''}`;
+}
+
+/** "Kept by <flow>, <flow>": the relevance flows that kept a row's post (`keptBy`, native
+ *  `inbox::kept_by_reason` words it the same), or '' when none did. */
+export function keptByText(d) {
+  const names = (Array.isArray(d?.keptBy) ? d.keptBy : []).map(k => k?.name || k?.flowId).filter(Boolean);
+  return names.length ? `Kept by ${names.join(', ')}` : '';
+}
+
+/** Seconds of the working spans (`[[start, end], ...]`, unix seconds) inside `[from, to]`. */
+const workingSecs = (spans, from, to) => spans.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, to) - Math.max(a, from)), 0);
+
+/**
+ * A tracked row's response-limit chip, or null when the row carries no projected deadline (no
+ * limit, or a snapshot from before limits). Native projects the working spans in the flow's hours
+ * and zone; this only sums how they overlap with now, so the window does no working-time math.
+ * `{ leftMins, overdueMins, amber, label, title }`: amber under 30 minutes left, the title
+ * "Due <time>: <limit> working hours from <time>" (a date is added when it is not today in `zone`).
+ */
+export function trackedDeadline(d, nowMs = Date.now(), zone) {
+  const spans = d?.trackedSpans;
+  const due = d?.trackedDueAt;
+  const start = d?.trackedClockStart;
+  if (!Array.isArray(spans) || typeof due !== 'number' || typeof start !== 'number') return null;
+  const now = nowMs / 1000;
+  const over = now >= due;
+  const leftMins = over ? 0 : Math.ceil(workingSecs(spans, now, due) / 60);
+  const overdueMins = over ? Math.floor(workingSecs(spans, due, now) / 60) : 0;
+  const hours = Number((workingSecs(spans, start, due) / 3600).toFixed(2));
+  const when = sec => (dayKey(sec * 1000, zone) === dayKey(nowMs, zone) ? formatTime(sec * 1000, zone) : formatDateTime(sec * 1000, zone));
+  return {
+    leftMins,
+    overdueMins,
+    amber: !over && leftMins < 30,
+    label: over ? `Overdue ${durationLabel(overdueMins)}` : `${durationLabel(leftMins)} left`,
+    title: `Due ${when(due)}: ${hours} working hour${hours === 1 ? '' : 's'} from ${when(start)}`,
+  };
+}
+
+/** The stages a tracked row can be moved to (its flow's, in order); empty when the flow is gone. */
+export const trackedStages = (s, d) => flowOf(s, d.trackedFlow)?.data.track?.stages || [];
 
 /**
  * Teams chats arrive as many short messages; lists show one row per chat (its newest message in
@@ -67,13 +168,37 @@ export function collapseChats(messages) {
 /**
  * Messages that ask something of the user: unacknowledged critical first, then replies, one row
  * per Teams chat. A chat with a critical message is represented by that message, never hidden
- * behind a newer reply in the same chat.
+ * behind a newer reply in the same chat. `messages` narrows them to a filtered list, tracked items
+ * included; without it, every visible message.
  */
-export function attentionMessages(s, all = visibleMessages(s)) {
+export function attentionMessages(s, messages) {
+  const all = (messages || visibleMessages(s)).filter(m => !m.data.trackedItemId || m.data.trackedHidden);
   const critical = collapseChats(all.filter(m => m.data.lane === 'critical' && !m.data.acknowledgedAt)).items;
   const taken = new Set(critical.map(messageKey));
   const replies = collapseChats(all.filter(m => m.data.lane === 'reply' && !taken.has(messageKey(m)))).items;
-  return [...critical, ...replies];
+  // A tracked item that needs us counts once, by its stage kind: whoever wrote last, an
+  // acknowledgement or a thread you answered change nothing (native `attention_count`).
+  const listed = messages && new Set(messages.map(m => m.data.trackedItemId));
+  const tracked = trackedNeedsUs(s).filter(m => !listed || listed.has(m.data.trackedItemId));
+  const byAge = (a, b) => (b.data.at || 0) - (a.data.at || 0);
+  return [
+    ...[...critical, ...tracked.filter(m => m.data.lane === 'critical')].sort(byAge),
+    ...[...replies, ...tracked.filter(m => m.data.lane !== 'critical')].sort(byAge),
+  ];
+}
+
+/** One row per tracked item whose stage needs us: its newest listed row (not deleted, archived,
+ *  snoozed or `trackedHidden`). */
+function trackedNeedsUs(s) {
+  const now = Date.now() / 1000;
+  const items = new Map();
+  for (const r of records(s, 'message')) {
+    const d = r.data;
+    if (!d.trackedItemId || d.deleted || d.lifecycle === 'archived' || d.snoozedUntil > now || d.trackedHidden || d.trackedKind !== 'needs_us') continue;
+    const cur = items.get(d.trackedItemId);
+    if (!cur || (d.at || 0) > (cur.data.at || 0)) items.set(d.trackedItemId, r);
+  }
+  return [...items.values()];
 }
 
 /**
@@ -81,7 +206,7 @@ export function attentionMessages(s, all = visibleMessages(s)) {
  * critical (a conversation with an unacknowledged critical message) or needs reply. `messages`
  * defaults to the unfiltered visible messages; the Inbox tabs pass their filtered list.
  */
-export function attentionSplit(s, messages = visibleMessages(s)) {
+export function attentionSplit(s, messages) {
   const rows = attentionMessages(s, messages);
   const critical = rows.filter(m => m.data.lane === 'critical').length;
   return { critical, reply: rows.length - critical, total: rows.length };

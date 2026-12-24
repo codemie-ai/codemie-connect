@@ -15,8 +15,11 @@ use std::collections::HashSet;
 
 /// Kinds the Inbox projection reads across a conversation: a change to one sends its whole
 /// conversation's messages and summaries again, projected. A draft or a Twin approval or
-/// activity puts a channel thread in its lane (inbox.rs `twin_sources`).
-const INBOX: [&str; 7] = [
+/// activity puts a channel thread in its lane (inbox.rs `twin_sources`). A tracked item (id = its
+/// conversation key) puts its stage on the conversation's rows; one that went still names them.
+/// An `automation_run` with a `conversationKey` is read there too ("Sent automatically"), beside
+/// its own handling as a run.
+const INBOX: [&str; 8] = [
     "message",
     "decision",
     "incident",
@@ -24,6 +27,7 @@ const INBOX: [&str; 7] = [
     "draft",
     "twin_approval",
     "twin_activity",
+    "tracked_item",
 ];
 
 /// The conversations (`conversationId`, "" for none, as `inbox::project` groups them) that
@@ -98,15 +102,40 @@ fn touched(
                 };
                 convs.insert(conversation);
             }
-            "summary" => {
-                let Some(key) = summaries
-                    .iter()
-                    .find(|r| r.id == row.id)
-                    .and_then(|r| r.data["conversationKey"].as_str())
-                else {
-                    continue;
+            "summary" | "tracked_item" | "automation_run" => {
+                let key = if row.kind == "summary" {
+                    let Some(key) = summaries
+                        .iter()
+                        .find(|r| r.id == row.id)
+                        .and_then(|r| r.data["conversationKey"].as_str())
+                    else {
+                        continue;
+                    };
+                    keys.insert(key.to_string());
+                    key.to_string()
+                } else if row.kind == "automation_run" {
+                    // A run's "Sent automatically" mark is on its conversation's tracked rows.
+                    let scope = |s: &str| (!s.is_empty()).then(|| s.to_string());
+                    let Some(key) = (!row.deleted)
+                        .then(|| {
+                            repo.record(
+                                "automation_run",
+                                &row.id,
+                                scope(&row.connection_id).as_deref(),
+                                scope(&row.workspace_id).as_deref(),
+                            )
+                            .ok()
+                        })
+                        .flatten()
+                        .and_then(|r| r.data["conversationKey"].as_str().map(String::from))
+                    else {
+                        continue;
+                    };
+                    key
+                } else {
+                    row.id.clone()
                 };
-                keys.insert(key.to_string());
+                let key = key.as_str();
                 // prompts::conversation_key: "chat:<conversation>", "mail:<conversation>" or,
                 // for a mail without one, the message's id.
                 match key
@@ -205,6 +234,23 @@ impl Core {
             {
                 return Ok(json!({"reset": true}));
             }
+            // A flow's stages, lanes and visibility reach every row of its items, and the log
+            // doesn't say what changed in it: one that tracks, or tracked (an item names it),
+            // re-projects the Inbox whole. A prompt or schedule change of a flow that never
+            // tracked doesn't.
+            if record_rows.iter().any(|c| c.kind == "automation") {
+                let items = repo.records_of_kind("tracked_item")?;
+                let tracks = |id: &str| items.iter().any(|i| i.data["automationId"] == id);
+                for c in record_rows.iter().filter(|c| c.kind == "automation") {
+                    let tracking = !c.deleted
+                        && repo
+                            .record("automation", &c.id, None, Some(&c.workspace_id))
+                            .is_ok_and(|r| r.data.get("track").is_some_and(|t| !t.is_null()));
+                    if tracking || tracks(&c.id) {
+                        return Ok(json!({"reset": true}));
+                    }
+                }
+            }
             let cid = scope
                 .visible
                 .as_ref()
@@ -230,7 +276,7 @@ impl Core {
             let inbox_rows: Vec<&ChangeRow> = record_rows
                 .iter()
                 .copied()
-                .filter(|c| INBOX.contains(&c.kind.as_str()))
+                .filter(|c| INBOX.contains(&c.kind.as_str()) || c.kind == "automation_run")
                 .collect();
             let chats_catalog = record_rows
                 .iter()
@@ -361,6 +407,8 @@ mod tests {
                 "Calendars.Read".into(),
             ],
             enabled: vec!["mail".into(), "chats".into(), "calendar".into()],
+            // The snapshot carries Microsoft's refusal of Teams channels (`connection.refused`).
+            refused: vec!["channels".into()],
             status: "connected".into(),
             ..Default::default()
         };
@@ -1017,6 +1065,195 @@ mod tests {
         assert_eq!(messages(&delta), ["m1", "m2"]);
     }
 
+    fn flow(enabled: bool, tracking: bool, prompt: &str) -> Record {
+        let mut data = json!({"name": "Budget", "enabled": enabled, "prompt": prompt});
+        if tracking {
+            data["track"] = json!({"stages": [
+                {"id": "needs", "label": "Needs you", "kind": "needs_us"},
+                {"id": "wait", "label": "Waiting", "kind": "waiting"},
+                {"id": "set", "label": "Set", "kind": "done"}
+            ]});
+        }
+        Record {
+            id: "flow-1".into(),
+            kind: "automation".into(),
+            connection_id: None,
+            workspace_id: Some("personal".into()),
+            source: "local".into(),
+            revision: id(),
+            updated_at: 1000,
+            data,
+        }
+    }
+
+    fn tracked_item(key: &str, stage: &str) -> Record {
+        Record {
+            id: key.into(),
+            kind: "tracked_item".into(),
+            connection_id: Some(ACCT.into()),
+            workspace_id: Some("personal".into()),
+            source: "tracked".into(),
+            revision: id(),
+            updated_at: 1000,
+            data: json!({"automationId": "flow-1", "conversationKey": key, "stageId": stage,
+                "stageSince": 100, "openedAt": 100, "lastMessageAt": 300, "lastSourceId": "m3",
+                "title": "Q3 budget", "channel": "mail"}),
+        }
+    }
+
+    #[tokio::test]
+    async fn tracked_item_write_touches_conversation() {
+        let (_dir, core) = core();
+        connect(&core);
+        waiting_thread(&core);
+        put(&core, mail("m5", "conv-2", 500, false, "Lunch?"));
+        put(&core, flow(true, true, "Draft."));
+        let before = snapshot(&core).await;
+        put(&core, tracked_item("mail:conv-1", "needs"));
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false, "{delta}");
+        assert_eq!(
+            messages(&delta),
+            ["m1", "m2", "m3"],
+            "that conversation only"
+        );
+        assert_eq!(
+            record(&delta, "message", "m3")["data"]["trackedItemId"],
+            "mail:conv-1"
+        );
+        let applied = apply(&before, &delta).unwrap();
+        assert_eq!(sorted(&applied), sorted(&snapshot(&core).await));
+        // A manual stage change: the same conversation again.
+        let before = snapshot(&core).await;
+        let mut moved = tracked_item("mail:conv-1", "needs");
+        moved.data["manualStageId"] = json!("wait");
+        put(&core, moved);
+        let delta = since(&core, &before).await;
+        assert_eq!(messages(&delta), ["m1", "m2", "m3"]);
+        assert_eq!(
+            record(&delta, "message", "m3")["data"]["trackedStage"],
+            "wait"
+        );
+        let applied = apply(&before, &delta).unwrap();
+        assert_eq!(sorted(&applied), sorted(&snapshot(&core).await));
+    }
+
+    /// "Sent automatically" comes from the conversation's runs: a run record committed after
+    /// the cursor re-projects its conversation, and nothing else.
+    #[tokio::test]
+    async fn run_record_touches_its_conversation() {
+        let (_dir, core) = core();
+        connect(&core);
+        waiting_thread(&core);
+        put(&core, mail("m5", "conv-2", 500, false, "Lunch?"));
+        put(&core, flow(true, true, "Draft."));
+        put(&core, tracked_item("mail:conv-1", "needs"));
+        let before = snapshot(&core).await;
+        put(
+            &core,
+            Record {
+                id: "run-1".into(),
+                kind: "automation_run".into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "automation".into(),
+                revision: id(),
+                updated_at: 1000,
+                data: json!({"automationId": "flow-1", "conversationKey": "mail:conv-1",
+                    "status": "ok", "startedAt": 900, "outcomeId": "approve",
+                    "delivered": ["reply_sent"]}),
+            },
+        );
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false, "{delta}");
+        assert_eq!(
+            messages(&delta),
+            ["m1", "m2", "m3"],
+            "that conversation only"
+        );
+        assert_eq!(
+            record(&delta, "message", "m3")["data"]["trackedAutoSent"],
+            true
+        );
+        let applied = apply(&before, &delta).unwrap();
+        assert_eq!(sorted(&applied), sorted(&snapshot(&core).await));
+    }
+
+    #[tokio::test]
+    async fn deleted_item_still_maps() {
+        let (_dir, core) = core();
+        connect(&core);
+        waiting_thread(&core);
+        put(&core, mail("m5", "conv-2", 500, false, "Lunch?"));
+        put(&core, flow(true, true, "Draft."));
+        put(&core, tracked_item("mail:conv-1", "needs"));
+        let before = snapshot(&core).await;
+        assert!(core
+            .repo()
+            .unwrap()
+            .delete_record("tracked_item", "mail:conv-1", ACCT, "personal")
+            .unwrap());
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false, "{delta}");
+        assert_eq!(messages(&delta), ["m1", "m2", "m3"]);
+        assert!(record(&delta, "message", "m3")["data"]
+            .get("trackedItemId")
+            .is_none());
+        let applied = apply(&before, &delta).unwrap();
+        assert_eq!(sorted(&applied), sorted(&snapshot(&core).await));
+    }
+
+    #[tokio::test]
+    async fn automation_enabled_or_track_change_resets() {
+        let (_dir, core) = core();
+        connect(&core);
+        waiting_thread(&core);
+        put(&core, flow(true, true, "Draft."));
+        put(&core, tracked_item("mail:conv-1", "needs"));
+        let before = snapshot(&core).await;
+        put(&core, flow(false, true, "Draft."));
+        assert_eq!(since(&core, &before).await, json!({"reset": true}), "off");
+        let before = snapshot(&core).await;
+        put(&core, flow(false, false, "Draft."));
+        assert_eq!(
+            since(&core, &before).await,
+            json!({"reset": true}),
+            "tracking off"
+        );
+    }
+
+    #[tokio::test]
+    async fn working_hours_or_zone_change_resets() {
+        let (_dir, core) = core();
+        connect(&core);
+        waiting_thread(&core);
+        let before = snapshot(&core).await;
+        let mut s = core.repo().unwrap().settings().unwrap();
+        s.working_hours.days = vec![1, 2, 3];
+        core.repo().unwrap().settings_update(&s).unwrap();
+        assert_eq!(since(&core, &before).await, json!({"reset": true}), "hours");
+        let before = snapshot(&core).await;
+        s.time_zone = "Europe/Vilnius".into();
+        core.repo().unwrap().settings_update(&s).unwrap();
+        assert_eq!(since(&core, &before).await, json!({"reset": true}), "zone");
+        let before = snapshot(&core).await;
+        core.repo().unwrap().settings_update(&s).unwrap();
+        assert_eq!(since(&core, &before).await["reset"], false, "unchanged");
+    }
+
+    #[tokio::test]
+    async fn automation_prompt_change_no_reset() {
+        let (_dir, core) = core();
+        connect(&core);
+        waiting_thread(&core);
+        put(&core, flow(true, false, "Draft."));
+        let before = snapshot(&core).await;
+        put(&core, flow(true, false, "Draft it kindly."));
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false, "{delta}");
+        assert_eq!(ids(&delta, "records"), ["flow-1"]);
+    }
+
     #[tokio::test]
     async fn jobs_of_the_same_second_come_newest_first() {
         let (_dir, core) = core();
@@ -1483,6 +1720,207 @@ mod tests {
         };
         crate::plugins::testkit::contract_fixture(
             "changes-since.json",
+            &json!({"before": steady(sorted(&before)), "delta": steady(delta), "after": steady(sorted(&after))}),
+        );
+    }
+
+    #[tokio::test]
+    async fn contract_fixture_changes_tracked_move() {
+        let (_dir, core) = core();
+        connect(&core);
+        let at = 1_795_000_000;
+        for mut rec in [
+            mail("m1", "conv-1", 100, false, "Can you review the Q3 budget?"),
+            mail("m3", "conv-1", 300, false, "The one from Monday."),
+        ] {
+            rec.updated_at = at;
+            put(&core, rec);
+        }
+        let mut f = flow(true, true, "Draft.");
+        f.updated_at = at;
+        put(&core, f);
+        let mut item = tracked_item("mail:conv-1", "needs");
+        item.updated_at = at;
+        put(&core, item);
+        let before = snapshot(&core).await;
+        let pinned = models::pin_now(at + 60);
+        write(
+            &core,
+            Operation::TrackedMove,
+            json!({"itemId": "mail:conv-1", "stageId": "wait"}),
+        )
+        .await;
+        drop(pinned);
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false, "{delta}");
+        let after = snapshot(&core).await;
+        assert_eq!(sorted(&apply(&before, &delta).unwrap()), sorted(&after));
+        assert_eq!(
+            record(&delta, "message", "m3")["data"]["trackedStage"],
+            "wait"
+        );
+        // What varies from run to run: revisions, the install's client id and the temp folder.
+        fn steady_part(s: &mut Value) {
+            if let Some(records) = s.get_mut("records").and_then(Value::as_array_mut) {
+                for r in records.iter_mut() {
+                    r["revision"] = json!(format!("rev-{}", r["id"].as_str().unwrap()));
+                }
+            }
+            if s.get("settings").is_some() {
+                s["settings"]["clientId"] = json!("client-id");
+            }
+            if s.get("meetingsRoot").is_some() {
+                s["meetingsRoot"] =
+                    json!({"path": "/Users/taylor/CodeMie Connect/Meetings", "isDefault": true});
+            }
+        }
+        let steady = |mut v: Value| {
+            if v.get("snapshot").is_some() {
+                steady_part(&mut v["snapshot"]);
+            }
+            steady_part(&mut v);
+            v
+        };
+        crate::plugins::testkit::contract_fixture(
+            "changes-tracked-move.json",
+            &json!({"before": steady(sorted(&before)), "delta": steady(delta), "after": steady(sorted(&after))}),
+        );
+    }
+
+    /// A done item set without an approved "approves a request" reply carries
+    /// `trackedFlag: "unapproved"`; `tracked_flag_clear` drops it.
+    #[tokio::test]
+    async fn contract_fixture_changes_tracked_flag() {
+        let (_dir, core) = core();
+        connect(&core);
+        let at = 1_795_000_000;
+        for mut rec in [
+            mail("m1", "conv-1", 100, false, "Can you set the Q3 budget?"),
+            mail("m3", "conv-1", 300, false, "Budget set."),
+        ] {
+            rec.updated_at = at;
+            put(&core, rec);
+        }
+        let mut f = flow(true, true, "Draft.");
+        f.data["outcomes"] = json!([{"id": "approve", "name": "Approve", "when": "a budget request",
+            "replyInstruction": "Say yes.", "sendMode": "ask_approval", "approvesRequest": true}]);
+        f.updated_at = at;
+        put(&core, f);
+        let mut item = tracked_item("mail:conv-1", "set");
+        item.data["doneAt"] = 300.into();
+        item.updated_at = at;
+        put(&core, item);
+        let before = snapshot(&core).await;
+        assert_eq!(
+            record(&before["snapshot"], "message", "m3")["data"]["trackedFlag"],
+            "unapproved"
+        );
+        let pinned = models::pin_now(at + 60);
+        write(
+            &core,
+            Operation::TrackedFlagClear,
+            json!({"itemId": "mail:conv-1"}),
+        )
+        .await;
+        drop(pinned);
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false, "{delta}");
+        let after = snapshot(&core).await;
+        assert_eq!(sorted(&apply(&before, &delta).unwrap()), sorted(&after));
+        assert!(record(&delta, "message", "m3")["data"]
+            .get("trackedFlag")
+            .is_none());
+        // What varies from run to run: revisions, the install's client id and the temp folder.
+        fn steady_part(s: &mut Value) {
+            if let Some(records) = s.get_mut("records").and_then(Value::as_array_mut) {
+                for r in records.iter_mut() {
+                    r["revision"] = json!(format!("rev-{}", r["id"].as_str().unwrap()));
+                }
+            }
+            if s.get("settings").is_some() {
+                s["settings"]["clientId"] = json!("client-id");
+            }
+            if s.get("meetingsRoot").is_some() {
+                s["meetingsRoot"] =
+                    json!({"path": "/Users/taylor/CodeMie Connect/Meetings", "isDefault": true});
+            }
+        }
+        let steady = |mut v: Value| {
+            if v.get("snapshot").is_some() {
+                steady_part(&mut v["snapshot"]);
+            }
+            steady_part(&mut v);
+            v
+        };
+        crate::plugins::testkit::contract_fixture(
+            "changes-tracked-flag.json",
+            &json!({"before": steady(sorted(&before)), "delta": steady(delta), "after": steady(sorted(&after))}),
+        );
+    }
+
+    #[tokio::test]
+    async fn contract_fixture_changes_tracked_limit() {
+        let (_dir, core) = core();
+        connect(&core);
+        // Non-default workspace hours: the snapshot's settings carry `workingHours`.
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.working_hours.start = "10:00".into();
+            s.working_hours.end = "17:00".into();
+            r.settings_update(&s).unwrap();
+        }
+        let at = 1_795_000_000;
+        let _pinned = models::pin_now(at + 60);
+        for mut rec in [
+            mail("m1", "conv-1", 100, false, "Can you review the Q3 budget?"),
+            mail("m3", "conv-1", 300, false, "The one from Monday."),
+        ] {
+            rec.updated_at = at;
+            put(&core, rec);
+        }
+        let mut f = flow(true, true, "Draft.");
+        f.data["track"]["limitMins"] = json!(120);
+        f.updated_at = at;
+        put(&core, f);
+        let before = snapshot(&core).await;
+        let mut item = tracked_item("mail:conv-1", "needs");
+        item.updated_at = at;
+        item.data["stageSince"] = json!(at);
+        item.data["lastMessageAt"] = json!(at);
+        put(&core, item);
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false, "{delta}");
+        let after = snapshot(&core).await;
+        assert_eq!(sorted(&apply(&before, &delta).unwrap()), sorted(&after));
+        let d = &record(&delta, "message", "m3")["data"];
+        assert_eq!(d["trackedClockStart"], at, "{d}");
+        assert!(d["trackedDueAt"].as_i64().unwrap() > at, "{d}");
+        assert!(!d["trackedSpans"].as_array().unwrap().is_empty(), "{d}");
+        // What varies from run to run: revisions, the install's client id and the temp folder.
+        fn steady_part(s: &mut Value) {
+            if let Some(records) = s.get_mut("records").and_then(Value::as_array_mut) {
+                for r in records.iter_mut() {
+                    r["revision"] = json!(format!("rev-{}", r["id"].as_str().unwrap()));
+                }
+            }
+            if s.get("settings").is_some() {
+                s["settings"]["clientId"] = json!("client-id");
+            }
+            if s.get("meetingsRoot").is_some() {
+                s["meetingsRoot"] =
+                    json!({"path": "/Users/taylor/CodeMie Connect/Meetings", "isDefault": true});
+            }
+        }
+        let steady = |mut v: Value| {
+            if v.get("snapshot").is_some() {
+                steady_part(&mut v["snapshot"]);
+            }
+            steady_part(&mut v);
+            v
+        };
+        crate::plugins::testkit::contract_fixture(
+            "changes-tracked-limit.json",
             &json!({"before": steady(sorted(&before)), "delta": steady(delta), "after": steady(sorted(&after))}),
         );
     }

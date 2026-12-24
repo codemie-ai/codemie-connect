@@ -1,0 +1,101 @@
+{
+  "automation": {
+    "connectionId": null,
+    "data": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": true
+      },
+      "enabled": true,
+      "id": "auto-event",
+      "name": "Draft replies to Ann",
+      "outcomes": [
+        {
+          "approvesRequest": true,
+          "id": "approve",
+          "moveTo": "waiting-operator",
+          "name": "Approve",
+          "replyInstruction": "Say yes.",
+          "sendMode": "ask_approval",
+          "when": "a budget request"
+        }
+      ],
+      "prompt": "Draft a short reply to the message that started this run.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 7,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": true,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "track": {
+        "closingPhrases": [
+          "budget set"
+        ],
+        "ourSide": [
+          {
+            "address": "olga@epam.com",
+            "name": "Olga Operator"
+          }
+        ],
+        "stages": [
+          {
+            "id": "needs",
+            "kind": "needs_us",
+            "label": "Needs you"
+          },
+          {
+            "id": "wait",
+            "kind": "waiting",
+            "label": "Waiting"
+          },
+          {
+            "id": "waiting-operator",
+            "kind": "waiting",
+            "label": "Waiting for the operator"
+          },
+          {
+            "id": "set",
+            "kind": "done",
+            "label": "Set"
+          }
+        ]
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [
+          "budget"
+        ],
+        "kind": "event",
+        "senders": [
+          "@epam.com",
+          "ann@example.org"
+        ]
+      }
+    },
+    "id": "auto-event",
+    "kind": "automation",
+    "revision": "rev-1",
+    "source": "local",
+    "updatedAt": 1795000500,
+    "workspaceId": "personal"
+  }
+}

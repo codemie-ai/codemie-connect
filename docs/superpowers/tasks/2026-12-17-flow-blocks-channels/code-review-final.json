@@ -1,0 +1,897 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User: fix CR-023 legacy-entry compatibility once more, verified by quality gates and the in-app check (no third review round)."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "Full roster ran (blind, edge-case, acceptance, verification-gap, standards). 27 findings, 8 blocking: CR-001..CR-008. Risk flags data-contract, breaking-change, public-api."
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User (breaking-change escalation): keep old saved channel entries working; fix round restores compatibility (CR-023 fix-now) plus the 8 blocking fixes."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "Targeted verifier: 8/8 blocking resolved. CR-023 (user fix-now) unresolved: only the warning log was added; legacy channel entries not kept. Raised to the user."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User: fix CR-023 legacy-entry compatibility once more, verified by quality gates and the in-app check (no third review round)."
+    }
+  ],
+  "reviewed_head": "53376c216d8540d14b17d4002aa3d7e4b84b067a",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check: all 8 blocking fix-set findings resolved on current-source inspection (CR-001 by a message-only amend to 087fca4a). Advisory CR-023, disposed fix-now by the user, is unresolved: only the deserialize warning was added; legacy {teamId, channelId} entries still fail to deserialize and drop, full 'Team · #Channel' labels still do not match in covers(), and no tests were added. CR-006 left automation-describe.json unchanged; tests were not executed here (Stage 7).",
+  "confidence": "medium",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "data-contract",
+    "breaking-change",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 8,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "commit 79695c49",
+      "title": "Commit subject exceeds 100 characters",
+      "problem": "git-workflow.md Commit Message Format R1 caps a commit subject at 100 characters; the subject of 79695c49 ('feat(automations): say channel flows can't run here when Microsoft refused channels, and drop their picks on save') is 113.",
+      "impact": "The documented commit-format rule is broken; if the subject is reused as the PR title or squash subject, pr-title-lint rejects it.",
+      "recommendation": "Reword the subject of 79695c49 to 100 characters or fewer (e.g. 'feat(automations): mark channel flows unrunnable when Microsoft refuses channels, drop their picks'), or keep the commit and make sure the PR title / squash subject stays within 100 characters.",
+      "status": "resolved",
+      "check_notes": "Subject of 087fca4a is 77 chars; git diff 79695c49..087fca4a is empty (message-only amend).",
+      "fix": {
+        "change": "Not changed in review-fix (no git rewrites allowed here): commit 79695c49's 113-char subject still needs rewording, or the PR title/squash subject kept to 100 chars or fewer, at handoff",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/context.rs",
+      "line": 550,
+      "title": "Channel calls cut defeats nothing-new skip",
+      "problem": "With ROOT_BUMPED_BY_REPLY=false, channel_messages_in_period (graph.rs:1300) fetches replies for every root until the 40-call budget is spent, so any channel with about 40 or more roots in its history ends every read with stopped='calls'. chats.rs:218 then sets a cut even when no new line was read, and nothing_new requires c.cut.is_none() for every chosen conversation.",
+      "impact": "A stream-only flow over a quiet but long-lived channel is never skipped as nothing new: Claude runs (and costs) on every tick, and the report shows a 'calls' cut every run. Realistic for any established team channel.",
+      "recommendation": "Treat a channel read that ended with a 'calls' cut and produced no new lines as quiet for nothing_new (or stop paging once a whole page of roots predates since and none had in-period replies), so an unchanged channel does not run Claude every tick; keep the cut recorded for the report.",
+      "status": "resolved",
+      "check_notes": "context.rs nothing_new now treats a cut with reason 'calls' and no lines as quiet; chat reads only cut as cap/deadline (chats.rs:186,200), so this is channel-only.",
+      "fix": {
+        "change": "nothing_new treats a chosen conversation with no new lines and a 'calls' cut as quiet; cap/deadline/budget cuts still ask Claude; the cut stays recorded",
+        "test": "context.rs a_quiet_channel_cut_at_the_call_limit_is_nothing_new_but_a_timed_out_read_is_not"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/context.rs",
+      "line": 550,
+      "title": "No test for nothing_new with cut read",
+      "problem": "nothing_new now also requires c.cut.is_none(), but every nothing_new test (context.rs ~2016-2137) passes chats: &[], and the only deadline test (run.rs:2650) calls read_chosen_conversations directly, never through the job path. Regression-gap from the verification lens.",
+      "impact": "Dropping or inverting the cut check would make a run whose conversation timed out (zero lines, cut set) commit as nothing new via run.rs:1201, hiding the timeout and advancing coverage past unread messages, with no test failing.",
+      "recommendation": "Add a context.rs unit test calling nothing_new with run.chats holding one conversation with no lines and cut Some(\"deadline\") (covered Some, only stream sections) asserting false, or a run.rs job test whose channel read passes READ_DEADLINE_SECS and asserts the run is not committed as nothing new and data.readCuts is present.",
+      "status": "resolved",
+      "check_notes": "context.rs test a_quiet_channel_cut_at_the_call_limit... asserts nothing_new true for none/calls and false for deadline/cap through build().",
+      "fix": {
+        "change": "Added nothing_new coverage for a cut read with no lines: deadline and cap cuts are not nothing new",
+        "test": "context.rs a_quiet_channel_cut_at_the_call_limit_is_nothing_new_but_a_timed_out_read_is_not"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/graph.rs",
+      "line": 1316,
+      "title": "Channel replies past first page lost",
+      "problem": "channel_messages_in_period fetches each root's replies once with /replies?$top=50 and never follows that page's @odata.nextLink, and sets no stop reason for it. Spec AC5 requires every post and reply of the period; spec AC6 and story AC11 require an early stop to be recorded as a cut line.",
+      "impact": "A thread with more than 50 replies loses the rest silently: Claude never sees them, coverage moves past them, and no readCuts line tells the user. Unmet required spec/story criteria (AC5, AC6, AC11 partial).",
+      "recommendation": "Follow the replies page's @odata.nextLink while calls < max_calls (counting each page as a call), and when it cannot be followed set stopped = Some(\"calls\") (or \"cap\") so the run records a readCuts line for the conversation.",
+      "status": "resolved",
+      "check_notes": "graph.rs channel_messages_in_period loops on @odata.nextLink per thread within max_calls and sets stopped='calls' at the limit; new test covers both.",
+      "fix": {
+        "change": "channel_messages_in_period follows each thread's replies @odata.nextLink within the call budget, and sets stopped='calls' when the budget runs out mid-thread",
+        "test": "graph.rs channel_period_follows_a_thread_past_its_first_page_of_replies"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/mod.rs",
+      "line": 1877,
+      "title": "Editor channel refresh sends no notification",
+      "problem": "Spec AC3: when a refresh adds a channel to a rule's matches the user gets one notification naming the channel and the flow. Only channels_to_watch (graph.rs:1414) queues those notifications; the editor's refresh (Operation::SourcesMore, mod.rs:1877) calls discover_teams_channels directly and notifies nothing.",
+      "impact": "After an editor refresh the catalog is fresh, so the next due sync round compares rule matches that already include the new channel and never announces it. Required spec criterion AC3 is only partly met.",
+      "recommendation": "Route the editor's channel refresh (Operation::SourcesMore with kind/source 'channels') through the same before/after rule_matches comparison and queue_new_match_notifications that channels_to_watch uses, so a refresh from the editor also announces each newly matched channel once.",
+      "status": "resolved",
+      "check_notes": "mod.rs SourcesMore channels path now calls refresh_channel_catalog, which runs the same before/after rule_matches + queue_new_match_notifications; test asserts one notice then none.",
+      "fix": {
+        "change": "New Core::refresh_channel_catalog (used by SourcesMore channels in mod.rs) and announce_new_matches shared with channels_to_watch, so an editor refresh announces each newly matched channel once",
+        "test": "graph.rs an_editor_refresh_announces_a_channel_newly_matched_by_a_name_rule"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/test/fixtures/contract/automation.json",
+      "title": "Contract fixtures miss new record fields",
+      "problem": "The spec says the contract fixtures automation*.json, automation-run-*.json and automation-describe.json change with the new shapes. Only automation-run-read-cuts.json was added; no automation or describe fixture carries trigger.channelPatterns or read.channels, and no snapshot fixture carries connection.refused.",
+      "impact": "The UI's contract tests never exercise the new record fields, so a native shape change to them goes unnoticed. Spec requirement partly met; AGENTS.md requires regenerating and committing fixtures with a shape change.",
+      "recommendation": "Regenerate the contract fixtures so an automation*.json / automation-describe.json fixture carries trigger.channelPatterns and read.channels, and a snapshot fixture carries connection.refused, and commit the JSON with the change (testing-patterns.md).",
+      "status": "resolved",
+      "check_notes": "automation.json gains a channel record with trigger.channelPatterns and read.channels; changes-since.json carries connection.refused; UI test reads both. automation-describe.json unchanged.",
+      "fix": {
+        "change": "automation.json gains a 'channel' record with trigger.channels, trigger.channelPatterns and read.channels; changes-since.json connection carries refused ['channels']; fixtures regenerated",
+        "test": "automations-controller.test.mjs 'the contract records carry channel picks, name rules, read channels and the channel refusal'"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/workspace/app.js",
+      "line": 2878,
+      "title": "Inbox channel_reply kind untested",
+      "problem": "prepareReply now sends action_prepare kind 'channel_reply' when isChannelPost(m). Only the isChannelPost helper is unit-tested on hand-made objects (twin-model.test.mjs:525); the e2e bridge learned channel_reply but no browser scenario has a channel post.",
+      "impact": "If the ternary regresses or isChannelPost is wrong for real Inbox records, channel replies go out as chat_reply against a chat endpoint or are refused, and no test fails. Consumer: Inbox reply composer -> mutate('action_prepare') -> actions.rs:375/485.",
+      "recommendation": "Add a browser check (workspace-e2e.mjs or automations-v2-checks.mjs) that opens a channel post (source 'channel:<team>:<channel>', chatKind 'team_channel') with channel_send on, submits a reply and asserts the last action_prepare kind is 'channel_reply'; and a second case without channel_send asserting the channel permission sentence.",
+      "status": "resolved",
+      "check_notes": "workspace-e2e.mjs adds an Inbox channel-post scenario asserting action_prepare kind channel_reply, with and without channel_send (permission sentence).",
+      "fix": {
+        "change": "Browser checks open an Inbox channel post and assert action_prepare kind 'channel_reply', with channel_send (review opens) and without it (ChannelMessage.Send sentence)",
+        "test": "workspace-e2e.mjs 'dark: an Inbox reply to a channel post is a channel reply' (both cases)"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 273,
+      "title": "Refused-channel save widens trigger to all channels",
+      "problem": "When channels are refused, save() empties channels, channelPatterns and readChannels but keeps event channel_message. ChannelSelector::covers (rules.rs:198) returns true for every channel when both lists are empty.",
+      "impact": "A narrow channel trigger silently becomes 'fire on every watched channel' once access returns (a later successful listing clears the refusal), so the flow runs and drafts replies on channels the user never chose.",
+      "recommendation": "When channels are refused and the draft is a channel_message trigger with picks or rules, do not leave an empty selector: refuse the save with a field error, or save the flow disabled, so the trigger never falls back to covering every channel.",
+      "status": "resolved",
+      "check_notes": "automations-controller.js save() sets enabled:false when a refused channel_message trigger had picks or rules; controller test asserts it and the cleared-refusal case.",
+      "fix": {
+        "change": "save() saves a channel_message flow off (enabled false) when the refusal strips all its channel picks and rules, so an empty selector never covers every channel",
+        "test": "automations-controller.test.mjs 'saving a flow re-reads the refusal ...'"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/chats.rs",
+      "line": 122,
+      "title": "Catalog read errors swallowed as Null",
+      "problem": "The catalog closure in read_chosen_conversations maps any self.repo()/record error to Value::Null where the old code propagated it.",
+      "impact": "Only when the local repository fails to read: conversations are then labelled without titles instead of the run reporting the error. Narrow trigger.",
+      "recommendation": "Propagate repository errors other than not-found with ?, and fall back to Null only for a missing catalog record.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/chats.rs",
+      "line": 137,
+      "title": "Unparseable read.channels entries vanish silently",
+      "problem": "read.channels entries that parse_channel_ref rejects are dropped by filter_map with no error row; validation normally rejects them but slot_skipped(skip, 'channels', ...) can let one through.",
+      "impact": "Reachability unconfirmed: needs a stored record that bypassed validation. Such a channel would disappear from the run with no trace.",
+      "recommendation": "Push an error ConversationRead for an entry parse_channel_ref rejects instead of dropping it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/chats.rs",
+      "line": 221,
+      "title": "Cut time can name an earlier context root",
+      "problem": "When a channel read stops early, read_back_to is one.lines.first() which can be a context root written before the period; fit_chats_budget (context.rs) skips context lines with find(|l| !l.context) but this path does not.",
+      "impact": "The readCuts line can claim the read went back further than it did. Trigger: a cut channel read whose oldest line is an earlier post shown for in-period replies.",
+      "recommendation": "Use the oldest non-context line, falling back to the first line, as fit_chats_budget does.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/chats.rs",
+      "line": 226,
+      "title": "Picture fetch runs outside the read deadline",
+      "problem": "give_pictures runs after the per-conversation loop with no timeout, so READ_DEADLINE_SECS covers only the message fetches.",
+      "impact": "At most 8 picture downloads can extend a run's read beyond 120 s on a slow connection; no data is lost.",
+      "recommendation": "Bound give_pictures by the same deadline (timeout_at) and skip pictures not fetched in time.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/automations/context.rs",
+      "line": 643,
+      "title": "Budget cut overwrites read cut reason",
+      "problem": "fit_chats_budget replaces an existing cap/calls/deadline cut with reason 'budget', as its doc comment states; spec AC6 does not say which reason wins.",
+      "impact": "When both happen the user and Claude are told the conversation was too long to show, not that older messages were never read.",
+      "recommendation": "Question: should a budget cut overwrite a read cut's reason? If not, keep the read reason (or record both) and move read_back_to only.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/context.rs",
+      "title": "messages count hides how much was dropped",
+      "problem": "chosen_chats now writes messages=\"N\" from the lines kept after the budget drain, and the old shown=\"newest N\" attribute is gone.",
+      "impact": "Claude cannot tell how many messages the conversation had versus how many it was shown; the cut line still says it was cut. Low impact.",
+      "recommendation": "Keep a total-read count beside the shown count in the item attributes.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/rules.rs",
+      "line": 197,
+      "title": "covers and resolve disagree on plain names",
+      "problem": "covers() matches a plain-name entry against any channel with that name in any team (and a team-only entry against a channel named like the team id), while resolve() watches an ambiguous name nowhere.",
+      "impact": "Narrow trigger: another flow must watch a same-named channel in another team; then this flow fires on posts in a channel it does not sync.",
+      "recommendation": "Make covers() use the same resolved set as resolve() for plain names (resolve against the catalog, then match the pair).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/rules.rs",
+      "line": 1075,
+      "title": "channelPatterns and teams have no upper bound",
+      "problem": "validate_tolerating bounds channels (50 x 200 chars) but not the number of channelPatterns, teams per pattern or team string length; DESCRIBE_SCHEMA has no maxItems.",
+      "impact": "Only a hand-edited or Claude-built record with very many patterns; it is stored and scanned against the catalog on every sync and message match.",
+      "recommendation": "Cap channelPatterns (e.g. 20), teams per pattern (e.g. 50) and team length (200) with invalid_at, and mirror maxItems in DESCRIBE_SCHEMA.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/rules.rs",
+      "line": 1113,
+      "title": "channelPatterns accepted on non-channel triggers",
+      "problem": "channel_patterns are validated on any event trigger and turn on the channel-flow send restriction even for, e.g., a mail_from flow; the UI only emits them for channel_message.",
+      "impact": "Only a record built outside the editor; such a mail flow would be refused auto sends for no reason.",
+      "recommendation": "Reject channelPatterns unless the event is channel_message, naming trigger.channelPatterns.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/rules.rs",
+      "line": 1125,
+      "title": "Channel-flow send errors use unmapped field names",
+      "problem": "The new channel-flow errors use 'outcomes[{i}].sendMode' and 'deliver.writeReplyMode'; every other outcome error uses 'outcomes.{i}' (rules.rs:1146) which fieldId (view-automations.js:1771) maps.",
+      "impact": "The error still shows, but at form level instead of on the outcome card or reply-mode field the user must change.",
+      "recommendation": "Use the 'outcomes.{i}' field convention (and map deliver.writeReplyMode), and add an errorTarget test for both sentences.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "evidence",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/graph.rs",
+      "line": 52,
+      "title": "Tenant check for root bumping has no owner",
+      "problem": "Process step: the spec's open-risk check (a recorded read-only run against a test tenant to learn whether channel-message lists filter by date and whether replies bump a root) is manual; ROOT_BUMPED_BY_REPLY stays false until then.",
+      "impact": "Until it runs, channel reads take the conservative 40-call path (see CR-002).",
+      "recommendation": "Question: who runs the read-only test-tenant check, and when?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/graph.rs",
+      "line": 423,
+      "title": "Missing token scope marks channels refused",
+      "problem": "At sign-in granted scopes come from token.scope.unwrap_or_default(), so a token response without scope makes refused_after_consent mark channels refused.",
+      "impact": "Reachability unconfirmed: Microsoft's v2 token response normally includes scope. If omitted, channels read as refused and the editor strips channel picks on save.",
+      "recommendation": "Only compute a refusal when token.scope is Some; with None, record no refusal.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/graph.rs",
+      "line": 1261,
+      "title": "Calls-cut read_back_to overstates coverage",
+      "problem": "After a 'calls' stop with unbumped roots, unvisited older roots can still hold in-period replies, so 'read back to X' says nothing reliable about what was missed.",
+      "impact": "The cut line can mislead the user about which period was read; only on calls-cut channel reads.",
+      "recommendation": "For a 'calls' cut, word the cut line as 'stopped after N calls' or set read_back_to to the period start, rather than the oldest line shown.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/graph.rs",
+      "line": 1352,
+      "title": "Cap trim can orphan replies",
+      "problem": "The in_period > max_messages trim drops the oldest non-context messages, which can remove an in-period root while keeping its replies; fit_chats_budget likewise drains oldest lines including context roots.",
+      "impact": "Claude sees replies without the post they answer; only on channels past 300 in-period messages or a budget cut.",
+      "recommendation": "When trimming, keep (or mark as context) the root of any kept reply.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/graph.rs",
+      "line": 2413,
+      "title": "Watched set drops records that fail to parse",
+      "problem": "watched_channels_for_connection now deserializes each automation with from_value::<Automation>().ok() and silently skips failures; the old raw-JSON read also accepted {teamId, channelId} objects. Deletion row.",
+      "impact": "Reachability unconfirmed: needs a legacy or malformed automation record; it would stop watching its channels with no log.",
+      "recommendation": "Log a warning naming the automation id when a record fails to deserialize.",
+      "status": "unresolved",
+      "check_notes": "Only a log::warn on failed deserialize (graph.rs ~2442). trigger.channels is still Vec<String> (rules.rs:86): legacy object entries drop the whole record; covers() (rules.rs:197) does not match 'Team · #Channel' labels; no tests.",
+      "fix": {
+        "change": "Trigger channels accept legacy {teamId, channelId} objects (read as team:channel) and 'Team · #Channel' titles (covers() matches the message title; resolve() maps the title via the catalog's teamName); records that still fail to load are logged with their id",
+        "test": "rules.rs legacy_channel_entries_load_and_match_as_before; graph.rs legacy_channel_entries_stay_in_the_watched_set"
+      },
+      "disposition": {
+        "rationale": "User chose to keep old saved entries working (breaking-change escalation). Restore compatibility: legacy {teamId, channelId} object entries in trigger.channels keep syncing and matching as before the change; saved full \"Team · #Channel\" label entries keep matching (covers() and the watched set accept them as before); a record that fails to deserialize as Automation logs a warning naming the automation id instead of being dropped silently, and its channels are still read the old way. Add tests for each case.",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/graph.rs",
+      "line": 2457,
+      "title": "New-match notice for over-cap channels",
+      "problem": "rule_matches resolves rule channels without applying MAX_RULE_CHANNELS, so queue_new_match_notifications announces matches that watched_channels_for_connection puts in over_cap.",
+      "impact": "Only when an account's rules match more than 20 channels: the user is told 'New channel matched' for a channel that is never synced; the editor does mark it over the cap.",
+      "recommendation": "Skip pairs in watched_channels_for_connection(...).over_cap before enqueueing, or word the notice as matched but over the 20-channel limit.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-automations.js",
+      "line": 263,
+      "title": "Summary ignores name rules",
+      "problem": "The channel_message summary lists only t.channels; a trigger with only channelPatterns reads 'arrives in a team channel'.",
+      "impact": "The flow list tells the user the flow watches any team channel though it fires only on name-rule matches.",
+      "recommendation": "Fall back to 'channels matching name rules' when channelPatterns is non-empty.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "ui/workspace/view-automations.js",
+      "line": 1702,
+      "title": "Chats digest cannot read only channels",
+      "problem": "toAutomation still throws 'Choose at least one Teams chat to summarize.' for templateId chats-digest when no chat is chosen, even with readChannels set, though native now reads channels with chats.",
+      "impact": "A digest of only channels cannot be saved from that template; a workaround is adding one chat or using another template.",
+      "recommendation": "Question: should the chats digest accept channels only? If so, check chats.length + readChannels.length.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-automations.js",
+      "line": 1769,
+      "title": "Name-rule error mapping untested",
+      "problem": "fieldId gained mappings for trigger.channelPatterns[i]... -> auto-channel-rule-i and read.channels... -> auto-read, but no ui/test passes those native errors through errorTarget.",
+      "impact": "A regression would show a bad name rule's error on the search box or at form level, with no test failing; low impact.",
+      "recommendation": "In automations.test.mjs assert errorTarget maps 'trigger.channelPatterns[0].text' to auto-channel-rule-0 and 'read.channels[2]' to auto-read.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: Inbox reply to a Teams channel post is prepared as channel_reply and goes into that post's thread; without channel_send the error names that permission",
+      "status": "pass",
+      "notes": "ui/workspace/app.js:2878 picks channel_reply via isChannelPost (twin-model.js:237, shared surface().isChannel); native channel_reply/permission check pre-exist in actions.rs; isChannelPost unit test; "
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 1: Inbox uses the existing channel-post test (twin-model isChannel or one shared helper), not a third inline check",
+      "status": "pass",
+      "notes": "isChannelPost exported from twin-model.js wraps surface(message).isChannel; app.js imports it"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 2: one ChannelSelector in automations/rules.rs from the typed trigger answers covers / resolve / needs_catalog; watched_channels_for_connection reads a",
+      "status": "pass",
+      "notes": "rules.rs ChannelSelector (covers/resolve/needs_catalog); channel_matches removed; graph.rs watched_channels_for_connection deserializes Automation and uses ChannelSelector; UI channel-picker.js mirror"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: name rule (chosen teams + starts_with/ends_with/contains/is, case ignored) watches every matching catalogued channel of those teams with exact picks, no du",
+      "status": "pass",
+      "notes": "ChannelPattern::names/in_team; resolve() dedups via push(); test watched_set_resolves_rules_through_the_catalog_and_caps_additions_at_20"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: flow fires only on channels its selector covers; name-rules-only trigger never fires on other watched channels",
+      "status": "pass",
+      "notes": "message_matches calls selector.covers; tests only_name_rules_never_cover_other_channels, channel_message_trigger_fires_only_on_name_rule_channels"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: saved plain name resolved only when unique in catalog or unique within the teams of exact picks; otherwise not watched and the editor shows it as an 'is' r",
+      "status": "pass",
+      "notes": "resolve() named/in_picked logic; test plain_name_resolves_only_when_unique_or_in_picked_teams; view-automations.js unresolvedNames/shownRules + legacy hidden field; UI test 'a saved ambiguous plain na"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: name rules, plain names and team-only entries add at most 20 channels per account; channels past the cap are not watched",
+      "status": "pass",
+      "notes": "graph.rs MAX_RULE_CHANNELS=20, Watched.over_cap; exact picks never counted"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3 / Approach 3: while an enabled selector needs the catalog, refresh it when missing or older than CHANNEL_CATALOG_MAX_AGE (1800 s, beside CHANNEL_DISCOVERY_R",
+      "status": "pass",
+      "notes": "graph.rs CHANNEL_CATALOG_MAX_AGE=1800 at :47; channels_to_watch called before the watched.is_empty() check in sync; tests catalog_refreshes_past_its_max_age_and_only_when_a_trigger_needs_it, rule_with"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 3: a refresh merges per team; a team whose channel list failed keeps its earlier entries",
+      "status": "pass",
+      "notes": "discover_teams_channels re-adds prior values/teams for a failed team; test a_team_that_fails_on_refresh_keeps_its_catalog_entries_and_watched_channel"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: the flow editor's refresh button picks up new channels at once",
+      "status": "pass",
+      "notes": "automation-channels-refresh -> refreshChannels -> sources_more, editor redrawn; controller test covers it"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: when a refresh adds a channel to a rule's matches, the user gets one notification naming the channel and the flow",
+      "status": "partial",
+      "notes": "only the sync-round refresh in channels_to_watch notifies (graph.rs queue_new_match_notifications); the editor's refresh (sources_more, mod.rs:1877 -> discover_teams_channels) adds matches with no not"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: editor shows under each name rule the channels it matches in the current catalog, says so when none, and marks channels left out by the 20-channel cap",
+      "status": "pass",
+      "notes": "view-automations.js channelRulePreview ('No channel matches yet', data-over-cap 'left out: over the 20-channel limit'); live preview on typing via channelRuleTyped; UI tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: a workflow reads up to 20 chosen conversations (chats and channels) over one period of 1-7 days (chatsDays shared)",
+      "status": "pass",
+      "notes": "ReadSet.channels; validate counts chats+channels against MAX_CHATS; normalize sets chatsDays; UI toAutomation same cap; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: at run start reads every post and reply created in the period from Microsoft, including in-period replies to older threads (older first post shown as conte",
+      "status": "partial",
+      "notes": "graph.rs channel_messages_in_period fetches each root's replies once with $top=50 and never follows the replies page's @odata.nextLink: a thread with more than 50 replies loses the rest silently, with"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: per conversation at most 300 messages, newest kept (chats' 6x50); channel at most 40 Microsoft calls (root pages plus reply fetches)",
+      "status": "pass",
+      "notes": "chats.rs MAX_MESSAGES=300, CHANNEL_CALLS=40, CHAT_PAGE=50; tests channel_period_sixty_active_roots_stop_at_exactly_forty_calls, channel_period_keeps_the_newest_three_hundred_of_three_hundred_fifty, a_"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: whole read stops after 120 s",
+      "status": "pass",
+      "notes": "READ_DEADLINE_SECS=120 with tokio::time::timeout_at per conversation; test a_read_past_its_deadline_cuts_the_remaining_conversations"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: Claude sees chosen conversations within one shared 60,000-character budget",
+      "status": "pass",
+      "notes": "context.rs fit_chats_budget over CHOSEN_CHATS_CHARS, applied in run.rs before build; tests in context.rs and run.rs"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: a channel Microsoft refuses is read as its error; signing out, offline or throttling stops the run as for chats",
+      "status": "pass",
+      "notes": "chats.rs maps not_found/permission_required/provider to one.error, other errors return Err; refused/not-enabled channels short-circuit to an error line; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach 4: one 'Teams conversations I choose' reader generalising chats.rs (not a copy) with one period, cap rule, picture budget (8/run), character budget and",
+      "status": "pass",
+      "notes": "read_chosen_conversations replaces read_chosen_chats; ConversationRead/Chosen; ChatLine.thread; channel_messages_since in graph.rs; test pictures_stay_eight_per_run_across_chats_and_channels"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: a conversation cut at message cap, call budget, deadline or character budget stores a cut line naming the conversation, the oldest line shown and the reaso",
+      "status": "partial",
+      "notes": "readCuts written for cap/calls/deadline/budget (run.rs log.read_cuts); but replies dropped past the first replies page (no nextLink paging) produce no cut, so that early stop is not reported"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: report and run log render the cut lines, written by Connect not Claude",
+      "status": "pass",
+      "notes": "view-reports.js readCutLines/readCutsBlock in reportDoc; view-automations.js runDetail; tests in view-reports.test.mjs and automations.test.mjs"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: coverage records only the lines shown; lines dropped before the oldest shown are knowingly skipped by later runs",
+      "status": "pass",
+      "notes": "run.rs given built from chats after fit_chats_budget, context lines excluded; test the_shared_budget_cuts_long_conversations_and_covers_only_shown_lines"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: with channel access refused, the flow editor shows 'Channel flows can't run here' and names each channel pick and name rule saving will remove",
+      "status": "pass",
+      "notes": "view-automations.js refusedNotice in triggerChannels and readChannelPicker; UI test 'with channels refused, the editor says...'"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: saving rechecks the stored refusal, then removes channel picks/rules/read channels and keeps the rest of the flow",
+      "status": "pass",
+      "notes": "automations-controller.js save() reads channelsRefused(snap()) at save time; controller test 'saving a flow re-reads the refusal'"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: Communication Rules dialog shows the same notice for channel targets",
+      "status": "pass",
+      "notes": "ruleForm prepends refusedNotice(channelsRefused(s)) for targetKind channel; UI test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: if channels were never turned on, the flow editor offers to turn them on, as the rule dialog does",
+      "status": "pass",
+      "notes": "channelRefresh offers errorNote with consent 'channels' when ctx.off; UI test"
+    },
+    {
+      "kind": "spec",
+      "item": "Data shape: channel refusal stored once per connection and capability next to granted permissions; set only by a permission error after memberOf fallback or a d",
+      "status": "pass",
+      "notes": "models.rs Connection.refused (skip when empty); graph.rs store_channel_refusal on memberOf permission_required and refused_after_consent at sign-in; cleared after successful listing; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: tests use Graph endpoint fakes, FakeRunner and the browser fake; no real sends; live_* tests not part of this work; browser fake learns channel_reply and c",
+      "status": "pass",
+      "notes": "all new tests use FakeGraph/FakeRunner; workspace-e2e.mjs action_prepare handles channel_reply gated on channel_send"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: a flow that reads channels or watches by name rule accepts only ask_approval or draft_only; validation refuses auto_confident and other automatic send mode",
+      "status": "pass",
+      "notes": "rules.rs validate_tolerating channel_flow check on deliver.writeReplyMode and outcomes[i].sendMode; test channel_flows_refuse_auto_confident_and_sends_beyond_approval"
+    },
+    {
+      "kind": "spec",
+      "item": "Data shapes: trigger.channelPatterns, read.channels, automation_run.readCuts additive and omitted when empty",
+      "status": "pass",
+      "notes": "skip_serializing_if on channel_patterns, read.channels; readCuts only when non-empty; round-trip tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Validation names the field (invalid_at), e.g. trigger.channelPatterns[i].teams/text, read.channels[i]",
+      "status": "pass",
+      "notes": "rules.rs invalid_at with indexed fields; UI fieldId maps them to the rule card / Read item; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Contract fixtures automation*.json, automation-run-*.json, automation-describe.json and the builder schema (describe.rs key-parity test) change with the new sha",
+      "status": "partial",
+      "notes": "DESCRIBE_SCHEMA and describe.rs parity test updated; automation-run-read-cuts.json added; no automation*.json/automation-describe.json fixture exercises trigger.channelPatterns or read.channels, and n"
+    },
+    {
+      "kind": "spec",
+      "item": "Flow editor gains a channel picker (trigger picks, name-rule teams, Read-item picks) and a refresh, reusing channelChoices and sources_more moved into a shared ",
+      "status": "pass",
+      "notes": "ui/workspace/channel-picker.js (channelChoices, refreshChannels); triggerChannels replaces auto-channels free text; readChannelPicker; rule dialog uses refreshChannels"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no 'any team' option, no regex/wildcards, no name rules for Communication Rules targets or the Read item, no raising sync cache limits or storing rea",
+      "status": "pass",
+      "notes": "rules require teams (validated); literal comparison (test); ruleForm and readChannelPicker take exact picks only; CHANNEL_KEEP/CHAT_KEEP constants untouched; reader stores only coverage ids"
+    },
+    {
+      "kind": "spec",
+      "item": "Open risk check: whether Microsoft's channel-message list filters by date and whether replies bump roots, via a call-recording Graph fake plus one read-only run",
+      "status": "na",
+      "notes": "process step: the tenant run is manual; code keeps ROOT_BUMPED_BY_REPLY=false until it is recorded (graph.rs:54)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12: replying from the Inbox to a channel post posts in that channel thread",
+      "status": "pass",
+      "notes": "app.js prepareReply sends channel_reply for channel posts; native channel_reply pre-exists"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: a flow naming channels by pattern in chosen teams watches every joined matching channel, picks up a new matching channel on the next catalog refresh, and ",
+      "status": "pass",
+      "notes": "ChannelSelector + channels_to_watch refresh at 1800 s; channelRulePreview; capped at 20 per the spec's decision"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11: a flow reading chosen channels or chats over a period reads every post and reply of the period from Microsoft 365 within a stated per-run cap, and a chann",
+      "status": "partial",
+      "notes": "reader and readCuts implemented; replies beyond the first 50 per thread are not fetched and not reported as a cut (graph.rs channel_messages_in_period)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC22: when Microsoft 365 refuses channel access, the editor says channel flows can't run here and the flow saves without them; nothing fails silently",
+      "status": "pass",
+      "notes": "refusedNotice + save() stripping; Connection.refused stored and read; run-time read reports refused channels as an error line"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "partial",
+      "notes": "git-workflow.md Commit Message Format R1: all 12 subjects use an allowed type-enum type (feat/fix) with a scope, and no body line exceeds 300 chars, but 1 of 12 subjects is 113 characters, over the 10"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": ".ai-run/guides/standards/code-quality.md is absent from the repo and no code_quality ref was passed; absent standard, not adjudicated"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": ".ai-run/guides/security/security-practices.md is absent from the repo and no security ref was passed; absent standard. Spot checks found no concrete security issue: new Graph channel URLs percent-enco"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; 27 findings (8 blocking, 19 advisory incl. 3 questions), 0 deferred, 8 dismissed (code-review-dismissed.local.md). Blocking: spec AC5/AC6/AC11 partial (channel replies past 50 not read or cut-reported), AC3 partial (editor refresh sends no new-match notice), contract fixtures lack new fields, refused-channel save widens triggers, calls-cut channels defeat nothing-new, two test gaps and a 113-char commit subject; several advisories kept with reachability unconfirmed, so confidence is medium.",
+    "confidence": "medium",
+    "risk_flags": [
+      "data-contract",
+      "breaking-change",
+      "public-api"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Inbox channel reply",
+        "level": "critical",
+        "why": "The Inbox chooses channel_reply for channel posts, so a reply is posted into a Teams channel thread under the \"Reply in Teams channels\" (channel_send) permission.",
+        "files": 1
+      },
+      {
+        "name": "Graph channel sync and catalog",
+        "level": "critical",
+        "why": "Name rules and saved plain names resolve against the joined-channels catalog into the watched set, the catalog is refreshed every 1800 s, and a Microsoft access refusal after the memberOf fallback is recorded for the editor.",
+        "files": 1
+      },
+      {
+        "name": "Workflow engine: record model, matching and reads",
+        "level": "critical",
+        "why": "Stored automation records gain trigger.channelPatterns, read.channels and read.channelsDays; saved plain names change what they sync; a new channel read runs at run start and writes coverage and a fixed cut line.",
+        "files": 8
+      },
+      {
+        "name": "Workflow editor",
+        "level": "medium",
+        "why": "The editor shows the channels each name rule matches, offers the channel Read item, and shows \"Channel flows can't run here\" before removing refused picks on save.",
+        "files": 2
+      },
+      {
+        "name": "Reports view",
+        "level": "medium",
+        "why": "The report carries the fixed line naming a channel or chat cut at its cap and the time the read went back to.",
+        "files": 1
+      },
+      {
+        "name": "Contract fixtures",
+        "level": "medium",
+        "why": "Contract fixtures automation*.json and automation-describe.json change with the new record fields.",
+        "files": 3
+      }
+    ],
+    "critical_hits": [
+      "Graph channel sync and catalog",
+      "Inbox channel reply",
+      "Workflow engine: record model, matching and reads"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src-tauri/src/workspace/changes.rs",
+      "src-tauri/src/workspace/mod.rs",
+      "src-tauri/src/workspace/models.rs",
+      "src-tauri/src/workspace/prompts.rs",
+      "ui/test/automations-controller.test.mjs",
+      "ui/test/automations.test.mjs",
+      "ui/test/browser/workspace-e2e.mjs",
+      "ui/test/twin-model.test.mjs",
+      "ui/test/view-reports.test.mjs",
+      "ui/workspace/channel-picker.js",
+      "ui/workspace/twin-model.js",
+      "ui/workspace/workspace.css"
+    ],
+    "outside_plan": [
+      "src-tauri/src/workspace/automations/chats.rs",
+      "src-tauri/src/workspace/automations/context.rs",
+      "src-tauri/src/workspace/automations/coverage.rs",
+      "src-tauri/src/workspace/automations/describe.rs",
+      "src-tauri/src/workspace/automations/engine.rs",
+      "src-tauri/src/workspace/automations/mod.rs",
+      "src-tauri/src/workspace/automations/rules.rs",
+      "src-tauri/src/workspace/automations/run.rs",
+      "src-tauri/src/workspace/changes.rs",
+      "src-tauri/src/workspace/graph.rs",
+      "src-tauri/src/workspace/mod.rs",
+      "src-tauri/src/workspace/models.rs",
+      "src-tauri/src/workspace/prompts.rs",
+      "ui/test/fixtures/contract/changes-since.json",
+      "ui/workspace/workspace.css"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Graph channel sync and catalog, Inbox channel reply, Workflow engine: record model, matching and reads touched"
+  }
+}

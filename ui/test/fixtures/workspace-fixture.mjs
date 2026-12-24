@@ -137,7 +137,7 @@ export function buildSnapshot(nowMs = Date.now(), { connected = true, zone = 'UT
     // (contract/note-templates.json), there signed in or not.
     noteTemplates: contract('note-templates'),
     settings: {
-      theme, timeZone: zone, background: true, launchAtLogin: false, criticalRepeat: true, syncDays: 30, notifications: true, notificationPreview: false, meetingPopup: false, meetingPopupMin: 0,
+      theme, timeZone: zone, background: true, launchAtLogin: false, criticalRepeat: true, syncDays: 30, notifications: true, notificationPreview: false, meetingPopup: false, meetingPopupMin: 0, workflows: true,
       quietStart: '22:00', quietEnd: '08:00', clientId: '3d7688c6-f449-4d04-8b0d-57d94818e922', tenant: 'common', activeWorkspace: 'personal',
       activeConnection: connected ? CID : null, notificationPermission: 'os_managed', focusUntil: null,
     },
@@ -292,6 +292,58 @@ export function withTwin(snapshot, nowMs) {
   const t = twinRecords(nowMs);
   snapshot.records.push(...t.settings, ...t.rules, ...t.approvals, ...t.activity, ...t.runs, ...t.workflows, t.channels);
   return snapshot;
+}
+
+// ---------------------------------------------------------------- a workflow that follows client channels
+
+const CLIENTS = ['Northwind', 'Harbor Bank', 'Veldt Energy', 'Orchid Health', 'Kestrel Air', 'Quarry Foods', 'Lumen Retail', 'Tidal Insurance'];
+const clientChannel = i => ({ teamId: 'team-delivery', channelId: `chan-${i}`, teamName: 'Client Delivery', channelName: `${CLIENTS[i]} support` });
+
+/** `snapshot` with eight client channels listed and the workflow `auto-clients` over them (on unless `change` says otherwise). Every name is invented. */
+export function withClientFlow(snapshot, change = {}) {
+  snapshot.connection.enabled = [...new Set([...snapshot.connection.enabled, 'channels'])];
+  const old = snapshot.records.find(r => r.kind === 'catalog' && r.id === 'channels');
+  const values = [...(old?.data.values || []), ...CLIENTS.map((_, i) => clientChannel(i)), { teamId: 'team-delivery', channelId: 'chan-notes', teamName: 'Client Delivery', channelName: 'Release notes' }];
+  snapshot.records = snapshot.records.filter(r => r !== old);
+  snapshot.records.push({ id: 'channels', kind: 'catalog', source: 'catalog', connectionId: CID, workspaceId: null, revision: 'r-channels', updatedAt: Math.floor(Date.now() / 1000), data: { values } });
+  const data = {
+    name: 'Client questions', enabled: true, description: 'Watch every channel in Client Delivery that ends with “support”. Clients ask there and my team answers: Mira, Tom and Ines. Show me clients nobody has answered, and call it late after 4 hours.',
+    trigger: { kind: 'event', event: 'channel_message', senders: [], keywords: [], channelPatterns: [{ teams: ['team-delivery'], match: 'ends_with', text: 'support' }] },
+    read: {}, prompt: '', ai: { profile: null, model: null }, capUsd: null, deliver: {}, catchUp: false, category: 'custom',
+    track: {
+      stages: [{ id: 'needs-us', label: 'Needs us', kind: 'needs_us' }, { id: 'waiting', label: 'Waiting for the client', kind: 'waiting' }, { id: 'done', label: 'Answered', kind: 'done' }],
+      ourSide: [{ name: 'Mira Kovac', userId: 'u-mira' }, { name: 'Tom Adeyemi', userId: 'u-tom' }], limitMins: 240,
+    },
+    ...change,
+  };
+  snapshot.records.push({ id: 'auto-clients', kind: 'automation', source: 'local', connectionId: null, workspaceId: 'personal', revision: 'r-clients', updatedAt: Math.floor(Date.now() / 1000), data });
+  return snapshot;
+}
+
+/** An `automation_preview` answer over `withClientFlow`, its rows shaped as the Rust contract fixture's. */
+export function clientPreview() {
+  const base = contract('automation-preview');
+  const [row] = base.conversations;
+  const label = i => `Client Delivery · #${CLIENTS[i]} support`;
+  const wait = (i, by, text, mins, extra = {}) => ({ ...row, key: `chat:channel:team-delivery:chan-${i}:p${mins}`, channel: label(i), by, text, waitedMins: mins, late: mins > 240, ...extra });
+  const person = (userId, name, channels, address = '') => ({ userId, name, channels, address });
+  return {
+    ...base, retryAt: null,
+    channels: CLIENTS.map((_, i) => ({ id: `team-delivery:chan-${i}`, label: label(i), state: 'ok' })),
+    conversations: [
+      wait(0, 'Ana Petrov', 'Two of our images were flagged in the security scan. Can you confirm a date for the fix?', 1860),
+      wait(1, 'Jon Reyes', 'Could you enable an account for our new analyst?', 720),
+      wait(3, 'Dilan Aksoy', 'Token use doubled this week. What options do we have?', 360, { ask: { userId: 'u-lena', name: 'Lena Ortiz' } }),
+      wait(4, 'Priya Nair', 'Is the upgrade still planned for Monday?', 45),
+      { ...row, key: 'chat:channel:team-delivery:chan-2:done', channel: label(2), by: 'Marc Oliver', text: 'The installer stops on Windows.', state: 'answered', late: false, waitedMins: 0, answeredBy: 'Mira Kovac' },
+      { ...row, key: 'chat:channel:team-delivery:chan-6:done', channel: label(6), by: 'Ella Storm', text: 'We get a budget error.', state: 'answered', late: false, waitedMins: 0, answeredBy: 'You' },
+    ],
+    people: [
+      person('u-mira', 'Mira Kovac', 8, 'mira.kovac@example.test'), person('u-tom', 'Tom Adeyemi', 5), person('u-ines', 'Ines Duarte', 4), person('u-lena', 'Lena Ortiz', 2),
+      person('u-sam-1', 'Sam Whitlock', 1, 'sam.whitlock@example.test'), person('u-sam-2', 'Sam Whitlock', 1),
+      person('u-greta', 'Greta Lind', 0), person('u-omar', 'Omar Haddad', 0, 'omar.haddad@example.test'), person('u-yuki', 'Yuki Tanabe', 0),
+    ],
+  };
 }
 
 // ---------------------------------------------------------------- tasks

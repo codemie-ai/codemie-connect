@@ -313,6 +313,16 @@ where
 mod tests {
     use super::*;
 
+    /// `shell_cmd_for` with an empty ZDOTDIR, so the host user's own zsh startup files do not
+    /// eat into the one-second limits these tests set.
+    fn quiet_shell_cmd(cmd: &str) -> Command {
+        let zdotdir = std::env::temp_dir().join("runner-test-empty-zdotdir");
+        std::fs::create_dir_all(&zdotdir).unwrap();
+        let mut c = shell_cmd_for(cmd, "/Users/test", "", false);
+        c.env("ZDOTDIR", zdotdir);
+        c
+    }
+
     #[tokio::test]
     async fn shell_cmd_sets_npm_config_prefix_and_agents_path_by_default() {
         let out = shell_cmd_for(
@@ -379,11 +389,7 @@ mod tests {
         let pid_file = dir.join("pid");
         let cmd = format!("sleep 300 & echo $! > {}; sleep 300", pid_file.display());
         let started = std::time::Instant::now();
-        let r = capture_command_within(
-            shell_cmd_for(&cmd, "/Users/test", "", false),
-            Duration::from_secs(1),
-        )
-        .await;
+        let r = capture_command_within(quiet_shell_cmd(&cmd), Duration::from_secs(1)).await;
         assert_eq!(r.code, 124);
         assert!(started.elapsed() < Duration::from_secs(3), "returned late");
         assert!(
@@ -433,12 +439,7 @@ mod tests {
         let sink = lines.clone();
         let emit: Emit = Arc::new(move |t, tag| sink.lock().unwrap().push((t, tag)));
         let started = std::time::Instant::now();
-        let code = stream_command_within(
-            shell_cmd_for(&cmd, "/Users/test", "", false),
-            Duration::from_secs(1),
-            emit,
-        )
-        .await;
+        let code = stream_command_within(quiet_shell_cmd(&cmd), Duration::from_secs(1), emit).await;
         assert_eq!(code, 124);
         assert!(started.elapsed() < Duration::from_secs(5), "returned late");
         let got = lines.lock().unwrap().clone();
@@ -470,11 +471,7 @@ mod tests {
         let pid_file = dir.join("pid");
         let cmd = HOLDER.replace("PIDFILE", &pid_file.display().to_string());
         let started = std::time::Instant::now();
-        let r = capture_command_within(
-            shell_cmd_for(&cmd, "/Users/test", "", false),
-            Duration::from_secs(60),
-        )
-        .await;
+        let r = capture_command_within(quiet_shell_cmd(&cmd), Duration::from_secs(60)).await;
         assert!(
             started.elapsed() < Duration::from_secs(6),
             "waited for the descendant"
@@ -499,12 +496,8 @@ mod tests {
         let sink = lines.clone();
         let emit: Emit = Arc::new(move |t, _| sink.lock().unwrap().push(t));
         let started = std::time::Instant::now();
-        let code = stream_command_within(
-            shell_cmd_for(&cmd, "/Users/test", "", false),
-            Duration::from_secs(60),
-            emit,
-        )
-        .await;
+        let code =
+            stream_command_within(quiet_shell_cmd(&cmd), Duration::from_secs(60), emit).await;
         assert!(
             started.elapsed() < Duration::from_secs(6),
             "waited for the descendant"

@@ -24,7 +24,7 @@ const TODAY = { active: 'Mine', items: [{ id: 'automations', x: 0, y: 0, w: 6, h
 const overflow = page => page.evaluate(() => {
   const wide = el => el.scrollWidth > el.clientWidth + 1;
   const doc = document.scrollingElement;
-  const out = [...document.querySelectorAll('.ws-main, .ws-pane-body, .ws-modal[open] .ws-modal-body')].filter(wide).map(el => `${el.className.split(' ')[0]} ${el.scrollWidth}>${el.clientWidth}`);
+  const out = [...document.querySelectorAll('.ws-main, .ws-pane-body, .ws-modal[open] .ws-modal-body, .ws-modal[open] .ws-auto-pane, .ws-modal[open] .ws-auto-rail')].filter(wide).map(el => `${el.className.split(' ')[0]} ${el.scrollWidth}>${el.clientWidth}`);
   if (doc.scrollWidth > doc.clientWidth + 1) out.unshift(`page ${doc.scrollWidth}>${doc.clientWidth}`);
   return out.join(', ');
 });

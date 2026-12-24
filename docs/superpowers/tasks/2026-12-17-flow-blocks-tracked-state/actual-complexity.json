@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-12-18T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 22,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 29,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New abstraction (Track block, tracked_item record, event classifier in automations/tracked.rs) wired through the automations engine, rules, describe and known modules, the Inbox lane logic, the changes delta projection, twin triage (ack detection), and on the UI side the store, selectors, automations controller and editor, Inbox and Today views. Several subsystems, so XL." },
+    { "dimension": "technical_risk", "reason": "No exact precedent for a per-conversation stateful lifecycle. It changes Inbox lane precedence (manual override, then tracked stage, then rules) and the menu-bar count, which must stay in parity with the JS attention fixture. The ACs enumerate edge cases: ack does not reopen, closing phrases, our-side replies after theirs, manual stage wins until a new message, and no Claude run for track-only flows. Existing contract and parity fixtures cover the testing pattern, so no further bump. Not security-sensitive." },
+    { "dimension": "file_change_estimate", "reason": "29 files changed (5031 insertions), with 1 new Rust module, 1 new contract fixture and the story doc, across src-tauri/src/workspace, ui/workspace, ui/test and docs. Maps to XXL on the diffstat file count." },
+    { "dimension": "affected_layers", "reason": "UI (Inbox, Today, flow editor), API contract (workspace_request describe and the changes delta, with regenerated contract fixtures), Service (automations engine and inbox lanes) and Persistence (new tracked_item record kind in the generic records table, plus an adjusted retention query in repository.rs). There is no schema migration, so L rather than XL." },
+    { "dimension": "requirements_clarity", "reason": "Approved story with 7 concrete ACs, no open questions, and the deferred parts (overdue, notifications) explicitly decided. Calibration: the bundled L example (epmcdme-10401) also totals 22 but gets there through unclear requirements and a config migration. Here it is breadth (component scope and file count) instead. The total matches the story's planned L (22/36)." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

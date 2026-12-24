@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "branch": "feat/flow-blocks",
+  "head": "b9e099427e2f7502bbd85e1a741a97e73c659f0b",
+  "runner": "custom",
+  "started_at": "2026-12-21T08:36:24Z",
+  "completed_at": "2026-12-21T08:40:52Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "format", "source": "guide", "status": "PASS", "duration_ms": 2000, "command": "make fmt-check", "exit_code": 0},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 1000, "command": "make lint", "exit_code": 0, "notes": "cargo clippy -D warnings finished from the incremental cache with no diagnostics."},
+    {"id": "test", "source": "guide", "status": "PASS", "duration_ms": 87000, "command": "make test", "exit_code": 0, "notes": "JS: 1639 tests, 1635 pass, 0 fail, 4 skipped ('skipped: knowledge.css not found (set CONNECT_ECHO_PLUGINS_DIR)'). cargo: lib 2025 passed, 0 failed, 23 ignored; bundle_resources 5, echo_plugins 16 (1 ignored), codemie_plugins 1, private_marketplace 1, all ok. Plugin-dir tests self-skip without CONNECT_ECHO_PLUGINS_DIR / CONNECT_PRIVATE_MARKETPLACE_DIR / CONNECT_CODEMIE_PLUGINS_DIR; set them to run those checks for real."},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 152000, "command": "make build", "exit_code": 0, "notes": "Skip if (logic-only change) not applied: diff includes UI view JS and CI enforces tauri build, so the gate ran. Ended with 'Done. All assertions passed.'; covers CI tauri build + check-speech-bundle on macOS."},
+    {"id": "ci-windows", "source": "ci", "status": "N/A", "command": ".\\build-installer.ps1 (plus clippy, npm test, cargo test on windows-latest)", "notes": "CI job 'Lint & Tests (Windows)' needs a Windows runner; only CI can settle it."},
+    {"id": "ci-secrets-detection", "source": "ci", "status": "SKIPPED", "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml", "notes": "Reusable remote workflow; gitleaks and trufflehog are not installed locally. Installing gitleaks and running 'gitleaks detect --redact' would approximate it; only CI can settle it."},
+    {"id": "ci-pr-title", "source": "ci", "status": "N/A", "command": "codemie-ai/ci-workflows reusable-commit-lint.yml", "notes": "Lints the PR title; no PR exists yet."},
+    {"id": "ci-codeql", "source": "ci", "status": "N/A", "command": "github/codeql-action over .github/workflows", "notes": "Needs GitHub CodeQL infrastructure; the diff does not touch workflows."}
+  ],
+  "failures": {}
+}

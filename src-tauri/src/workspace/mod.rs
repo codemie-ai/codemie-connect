@@ -36,6 +36,7 @@ pub(crate) mod tasks;
 mod today;
 pub mod twin;
 pub(crate) mod voice;
+mod working_hours;
 
 use crate::ai::{
     profiles::{DetectEnv, ProfileCache},
@@ -147,6 +148,15 @@ pub struct Core {
     calendar_refreshed: Mutex<std::collections::HashMap<String, i64>>,
     /// Connection id -> when finding its Teams channels last failed (unix seconds).
     channel_discovery_failed: Mutex<std::collections::HashMap<String, i64>>,
+    /// The channel pages the workflow setup screen's preview read (`automation_preview`).
+    preview_pages: tokio::sync::Mutex<automations::PreviewPages>,
+    /// This sync round's claims: message id -> (workflow id, name, held back) of an outcome
+    /// workflow whose run was queued for it, or that holds it back for a later round. Written by
+    /// `automations_after_sync`, read once by `twin_after_sync`.
+    workflow_claims: Mutex<std::collections::HashMap<String, (String, String, bool)>>,
+    /// Held over both hooks of a sync round, so two rounds never share `workflow_claims`. Taken
+    /// before any other lock.
+    after_sync_hooks: Mutex<()>,
     /// Connection id -> its organisation (`org`), read off the gather path.
     orgs: Mutex<std::collections::HashMap<String, org::Org>>,
     /// Connection ids whose organisation read is under way.
@@ -561,6 +571,9 @@ impl Core {
             graph_children: Default::default(),
             calendar_refreshed: Default::default(),
             channel_discovery_failed: Default::default(),
+            preview_pages: Default::default(),
+            workflow_claims: Default::default(),
+            after_sync_hooks: Mutex::default(),
             orgs: Default::default(),
             orgs_reading: Default::default(),
             mutations: Default::default(),
@@ -1140,6 +1153,11 @@ impl Core {
         if ticks.is_multiple_of(meeting_alert::ROUND_TICKS) {
             self.meeting_alerts_round(now());
         }
+        if ticks.is_multiple_of(60) {
+            if let Err(e) = self.tracked_deadlines_round(now()) {
+                eprintln!("automations: deadline round failed: {}", e.message);
+            }
+        }
         *ticks += 1;
         // Views keep their own clocks; this only nudges an idle window to pick up
         // background changes that did not emit an event of their own.
@@ -1315,6 +1333,12 @@ impl Core {
                 // Plugins hear once per round which sources changed.
                 self.after_sync_round(started);
                 // New messages may start automations or Reply Twin settling; a failure here must not fail the sync.
+                self.read_tracked_mail_texts().await;
+                // One round at a time: the second hook reads the claims the first one wrote.
+                let _round = self
+                    .after_sync_hooks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 if let Err(e) = self.automations_after_sync() {
                     eprintln!("automations: matching new messages failed: {}", e.message);
                 }
@@ -1367,6 +1391,7 @@ impl Core {
             "meeting_notes" => self.run_meeting_notes(job).await,
             twin::JOB_TWIN_REPLY => self.run_twin_reply_job(job).await,
             twin::JOB_TWIN_REDRAFT => self.run_twin_redraft_job(job).await,
+            automations::JOB_MEANING_JUDGE => self.run_meaning_judge(job).await,
             _ => Err(WorkspaceError::new("validation", "Unsupported job type.")),
         }
     }
@@ -1422,6 +1447,7 @@ impl Core {
             snapshot.note_templates = meetings::templates::all(&snapshot.records);
             snapshot.features = self.features().into_iter().collect();
             snapshot.recorder = self.recorder_state();
+            snapshot.meaning_use = automations::meaning_use(&*self.repo()?, now());
             snapshot.task_provider = self.provider_view();
             return Ok(
                 json!({"snapshot":snapshot,"scope":scope,"authPending":self.auth_attempt.lock().await.is_some(),"authError":self.auth_error.lock().await.clone()}),
@@ -1477,6 +1503,37 @@ impl Core {
         // writes only its own `ai_run` record, so there is no operation id or revision fence.
         if req.op == Operation::AiTest {
             return self.ai_test(&req).await;
+        }
+        if matches!(
+            req.op,
+            Operation::AutomationDescribe
+                | Operation::AutomationPreview
+                | Operation::AutomationTest
+                | Operation::AutomationHelpWrite
+                | Operation::AutomationSave
+                | Operation::AutomationToggle
+                | Operation::AutomationRunNow
+        ) && !self.repo()?.workflows_on()
+        {
+            return Err(automations::workflows_off());
+        }
+        // Read-style like Test: "Describe the flow" answers an unsaved draft and writes only its
+        // own `ai_run` record.
+        if req.op == Operation::AutomationDescribe {
+            return self.automation_describe(&req).await;
+        }
+        // Read-only: reads Teams channels from Microsoft and stores none of it.
+        if req.op == Operation::AutomationPreview {
+            return self.automation_preview(&req).await;
+        }
+        // Read-style like Test: runs an unsaved workflow once and writes only its `ai_run` record.
+        if req.op == Operation::AutomationTest {
+            return self.automation_test(&req).await;
+        }
+        // Read-style like Test: "Help me write" rewrites one text field and writes only its
+        // own `ai_run` record.
+        if req.op == Operation::AutomationHelpWrite {
+            return self.automation_help_write(&req).await;
         }
         if req.op == Operation::TwinEventInspect {
             return self.twin_event_inspect(&req);
@@ -1727,7 +1784,11 @@ impl Core {
                 let root = req.data["meetings"]
                     .get("root")
                     .and_then(|_| self.texts_root());
+                let workflows = self.repo()?.workflows_on();
                 self.update_settings(&req.data)?;
+                if self.repo()?.workflows_on() != workflows {
+                    self.workflows_switched()?;
+                }
                 self.provider_settings_saved(&req.data);
                 match self.carry_texts(root) {
                     Some(texts) => json!({"saved": true, "texts": texts}),
@@ -1869,7 +1930,7 @@ impl Core {
                 if req.data["kind"].as_str() == Some("channels")
                     || req.data["source"].as_str() == Some("channels")
                 {
-                    let catalog = self.discover_teams_channels(&c).await?;
+                    let catalog = self.refresh_channel_catalog(&c).await?;
                     json!({"loaded":true,"channels":catalog})
                 } else {
                     self.discover_chats(&c, true).await?;
@@ -2033,7 +2094,11 @@ impl Core {
             Operation::AiSummarize => self.queue_ai_summary(&req)?,
             Operation::AutomationSave
             | Operation::AutomationDelete
+            | Operation::CheckSetSave
+            | Operation::CheckSetDelete
             | Operation::AutomationToggle
+            | Operation::TrackedMove
+            | Operation::TrackedFlagClear
             | Operation::AutomationRunNow => self.automation_op(&req)?,
             Operation::MeetingCheck
             | Operation::MeetingDownload
@@ -2081,6 +2146,16 @@ impl Core {
         }
         if let Some(menu_bar) = data.get("menuBar") {
             s.menu_bar.apply(menu_bar)?;
+        }
+        if let Some(hours) = data.get("workingHours") {
+            let hours: working_hours::WorkingHours = serde_json::from_value(hours.clone())
+                .map_err(|_| {
+                    let mut e = WorkspaceError::new("validation", "Use days, start and end.");
+                    e.field = Some("workingHours".into());
+                    e
+                })?;
+            working_hours::validate(&hours, "workingHours")?;
+            s.working_hours = hours;
         }
         let old_registration = (s.client_id.clone(), s.tenant.clone());
         if let Some(theme) = data["theme"].as_str() {
@@ -2148,6 +2223,9 @@ impl Core {
         }
         if let Some(v) = data["notificationPreview"].as_bool() {
             s.notification_preview = v;
+        }
+        if let Some(v) = data["workflows"].as_bool() {
+            s.workflows = v;
         }
         if let Some(v) = data["meetingPopup"].as_bool() {
             s.meeting_popup = v;
@@ -2240,6 +2318,7 @@ impl Core {
             })?;
         inbox_source_check(&source, &c, &w)?;
         let action = required(&req.data, "action", 30)?;
+        let thread = prompts::conversation_key(&source);
         let existing = self
             .repo()?
             .record("decision", rid, Some(&c.id), Some(&w.id))
@@ -2251,7 +2330,7 @@ impl Core {
                 if !["critical", "reply", "waiting", "fyi", "low", "decisions"].contains(&lane) {
                     return Err(WorkspaceError::new("validation", "Unknown Inbox lane."));
                 }
-                if source.data["lane"] == "critical"
+                if inbox::raises_alerts(&source)
                     && lane != "critical"
                     && req.data["acknowledge"].as_bool() != Some(true)
                 {
@@ -2261,13 +2340,18 @@ impl Core {
                     ));
                 }
                 data["lane"] = lane.into();
+                // When the user last chose where it goes: only that outranks a tracked stage.
+                data["laneAt"] = now().into();
                 data["waitingSince"] = if lane == "waiting" {
                     now().into()
                 } else {
                     Value::Null
                 };
             }
-            "archive" => data["lifecycle"] = "archived".into(),
+            "archive" => {
+                data["lifecycle"] = "archived".into();
+                data["laneAt"] = now().into();
+            }
             "restore" => data["lifecycle"] = "open".into(),
             "snooze" => {
                 let until = req.data["until"].as_i64().unwrap_or(0);
@@ -2278,7 +2362,7 @@ impl Core {
                     ));
                 }
                 data["snoozedUntil"] = until.into();
-                if source.data["lane"] == "critical" {
+                if inbox::raises_alerts(&source) {
                     if req.data["confirmGlobal"].as_bool() != Some(true) {
                         return Err(WorkspaceError::new("review_required","Critical snooze pauses this incident across workspaces. Confirm the global pause."));
                     }
@@ -2333,6 +2417,16 @@ impl Core {
                 repo.put_records(&writes)?;
             }
         }
+        let tracked_kind = match (action, req.data["lane"].as_str()) {
+            ("archive", _) => Some(automations::StageKind::Done),
+            ("lane", Some("waiting")) => Some(automations::StageKind::Waiting),
+            _ => None,
+        };
+        if let Some(kind) = tracked_kind {
+            self.tracked_inbox_move(&c.id, &thread, kind)?;
+        } else if action == "restore" {
+            self.tracked_inbox_undo_done(&c.id, &thread)?;
+        }
         if action == "acknowledge" || req.data["acknowledge"].as_bool() == Some(true) {
             self.acknowledge_incident(&c.id, source.data["incidentId"].as_str().unwrap_or(rid))?;
         }
@@ -2386,6 +2480,8 @@ impl Core {
         let (mut changed, mut skipped, mut writes) = (Vec::new(), Vec::new(), Vec::new());
         // Every id the request has written, so a thread asked for twice is written once.
         let mut done = std::collections::HashSet::new();
+        // The conversations it marks done or brings back, for their tracked items.
+        let mut threads = std::collections::BTreeSet::new();
         for rid in ids_in_order {
             let Some(source) = messages.get(rid) else {
                 skipped.push(json!({"id":rid,"code":"not_found"}));
@@ -2395,6 +2491,7 @@ impl Core {
                 skipped.push(json!({"id":rid,"code":e.code}));
                 continue;
             }
+            threads.insert(prompts::conversation_key(source));
             if !done.contains(rid) {
                 let mut data = decisions.get(rid).map(|r| r.data.clone()).unwrap_or_else(
                     || json!({"lane":null,"lifecycle":"open","snoozedUntil":null,"sourceRevision":source.revision}),
@@ -2403,6 +2500,9 @@ impl Core {
                     skipped.push(json!({"id":rid,"code":"unchanged"}));
                 } else {
                     data["lifecycle"] = lifecycle.into();
+                    if lifecycle == "archived" {
+                        data["laneAt"] = now().into();
+                    }
                     writes.push(Record {
                         id: rid.into(),
                         kind: "decision".into(),
@@ -2428,6 +2528,15 @@ impl Core {
         if !writes.is_empty() {
             let incidents = archive_incidents(&items, &writes);
             repo.put_records_acknowledging(&writes, &c.id, &incidents, now())?;
+        }
+        // The tracked moves take the state lock before the repository.
+        drop(repo);
+        for thread in &threads {
+            if lifecycle == "archived" {
+                self.tracked_inbox_move(&c.id, thread, automations::StageKind::Done)?;
+            } else {
+                self.tracked_inbox_undo_done(&c.id, thread)?;
+            }
         }
         Ok(json!({"changed":changed,"skipped":skipped}))
     }
@@ -2640,10 +2749,7 @@ impl Core {
                 }
             }
         }
-        if !critical
-            && (s.focus_until.is_some_and(|t| t > now())
-                || schedules::quiet(&s.time_zone, &s.quiet_start, &s.quiet_end, now()))
-        {
+        if !critical && quiet_or_focus(&s, now()) {
             note_run_notification(
                 &mut r,
                 job,
@@ -2826,7 +2932,7 @@ impl Core {
                     && repository::source_permitted(m, &c)
                     && m.data["isMine"] != true
                     && repository::source_available(m)
-                    && m.data["lane"] == "critical"
+                    && inbox::raises_alerts(m)
             };
             // Your reply is the thread's newest message: it answers the alert, as Acknowledge
             // does, so its reminders stop and no new episode starts while it stays answered.
@@ -3026,6 +3132,11 @@ fn notification_text(s: &Settings, payload: &Value) -> (String, String) {
     (title.into(), body.into())
 }
 
+/// Whether focus or the quiet hours hold notifications back at `now`.
+fn quiet_or_focus(s: &Settings, now: i64) -> bool {
+    s.focus_until.is_some_and(|t| t > now)
+        || schedules::quiet(&s.time_zone, &s.quiet_start, &s.quiet_end, now)
+}
 fn new_job(
     kind: &str,
     key: String,
@@ -3741,7 +3852,7 @@ fn test_core_with_graph(
     profiles: Vec<crate::ai::profiles::AiProfile>,
     graph: Arc<dyn ai_jobs::GraphReads>,
 ) -> Arc<Core> {
-    Core::open_with(
+    let core = Core::open_with(
         None,
         &test_paths(dir),
         runner,
@@ -3749,7 +3860,16 @@ fn test_core_with_graph(
         graph,
         Arc::new(analytics::cli::FakeAnalyticsCli::default()),
     )
-    .unwrap()
+    .unwrap();
+    // Off for everyone until they turn it on; the tests are about workflows that are on.
+    let mut r = core.repo().unwrap();
+    let mut s = r.settings().unwrap();
+    if !s.workflows {
+        s.workflows = true;
+        r.settings_update(&s).unwrap();
+    }
+    drop(r);
+    core
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -3915,6 +4035,41 @@ mod tests {
         assert_eq!(core.repo().unwrap().settings().unwrap().sync_every_min, 5);
         assert_eq!(core.request(set(3)).await.unwrap_err().code, "validation");
         assert_eq!(core.repo().unwrap().settings().unwrap().sync_every_min, 5);
+    }
+
+    #[tokio::test]
+    async fn settings_update_validates_working_hours() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            ready(),
+        );
+        let set = |v: Value| {
+            mutation(
+                &core,
+                Operation::SettingsUpdate,
+                json!({ "workingHours": v }),
+            )
+        };
+        let e = core
+            .request(set(json!({"days": [], "start": "09:00", "end": "18:00"})))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "validation");
+        assert_eq!(e.field.as_deref(), Some("workingHours.days"));
+        assert_eq!(
+            core.repo().unwrap().settings().unwrap().working_hours,
+            working_hours::WorkingHours::default()
+        );
+        core.request(set(
+            json!({"days": [1, 2], "start": "08:30", "end": "17:00"}),
+        ))
+        .await
+        .unwrap();
+        let saved = core.repo().unwrap().settings().unwrap().working_hours;
+        assert_eq!(saved.days, vec![1, 2]);
+        assert_eq!(saved.start, "08:30");
     }
 
     #[tokio::test]
@@ -5079,6 +5234,193 @@ mod tests {
             lifecycles(&core, &["m-1", "m-3", "t-1"]),
             vec![None, None, Some("open".to_string())]
         );
+    }
+
+    #[tokio::test]
+    async fn inbox_done_on_tracked_sets_first_done_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = thread_core(dir.path());
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            json!({"id":"auto-t","name":"Budget","enabled":true,
+                "trigger":{"kind":"event","event":"mail_from","senders":["@epam.com"]},
+                "prompt":"Draft.","ai":{},"deliver":{"today":true},
+                "track":{"stages":[
+                    {"id":"needs","label":"Needs you","kind":"needs_us"},
+                    {"id":"wait","label":"Waiting","kind":"waiting"},
+                    {"id":"set","label":"Set","kind":"done"}]}}),
+        ))
+        .await
+        .unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "mail:conv-t".into(),
+                kind: "tracked_item".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: Some("personal".into()),
+                source: "tracked".into(),
+                revision: "1".into(),
+                updated_at: 1,
+                data: json!({"automationId":"auto-t","conversationKey":"mail:conv-t",
+                    "stageId":"needs","stageSince":1,"openedAt":1,"lastMessageAt":1,
+                    "lastSourceId":"t-3","title":"Q3 budget","channel":"mail"}),
+            })
+            .unwrap();
+        let item = |core: &Core| {
+            core.repo()
+                .unwrap()
+                .record(
+                    "tracked_item",
+                    "mail:conv-t",
+                    Some("acct"),
+                    Some("personal"),
+                )
+                .unwrap()
+                .data
+        };
+        core.request(mutation(
+            &core,
+            Operation::InboxDecision,
+            json!({"id":"t-3","action":"lane","lane":"waiting"}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(item(&core)["manualStageId"], "wait");
+        decide(&core, "t-3", "archive").await.unwrap();
+        let data = item(&core);
+        assert_eq!(data["manualStageId"], "set");
+        assert!(data["doneAt"].is_i64());
+        assert_eq!(data["stageId"], "needs", "the stored stage is untouched");
+        // Today's decision writes are the same as before.
+        assert_eq!(lifecycle(&core, "t-3").as_deref(), Some("archived"));
+    }
+
+    /// [`thread_core`] with flow `auto-t` tracking `conv-t` (its item in `needs`, last row `t-3`,
+    /// with a recent message so it is shown), the flow showing it as critical when `critical`.
+    /// `t-crit` is an ordinary message here: no decision makes it critical.
+    async fn tracked_thread_core(dir: &Path, critical: bool) -> Arc<Core> {
+        let core = thread_core(dir);
+        core.repo()
+            .unwrap()
+            .delete_record("decision", "t-crit", "acct", "personal")
+            .unwrap();
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            json!({"id":"auto-t","name":"Budget","enabled":true,
+                "trigger":{"kind":"event","event":"mail_from","senders":["@epam.com"]},
+                "prompt":"Draft.","ai":{},"deliver":{"today":true},
+                "track":{"critical": critical, "stages":[
+                    {"id":"needs","label":"Needs you","kind":"needs_us"},
+                    {"id":"wait","label":"Waiting","kind":"waiting"},
+                    {"id":"set","label":"Set","kind":"done"}]}}),
+        ))
+        .await
+        .unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "mail:conv-t".into(),
+                kind: "tracked_item".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: Some("personal".into()),
+                source: "tracked".into(),
+                revision: "1".into(),
+                updated_at: 1,
+                data: json!({"automationId":"auto-t","conversationKey":"mail:conv-t",
+                    "stageId":"needs","stageSince":1,"openedAt":1,"lastMessageAt":now(),
+                    "lastSourceId":"t-3","title":"Q3 budget","channel":"mail"}),
+            })
+            .unwrap();
+        core
+    }
+
+    fn tracked_conv_t(core: &Core) -> Value {
+        core.repo()
+            .unwrap()
+            .record(
+                "tracked_item",
+                "mail:conv-t",
+                Some("acct"),
+                Some("personal"),
+            )
+            .unwrap()
+            .data
+    }
+
+    #[tokio::test]
+    async fn undo_of_inbox_done_reopens_the_tracked_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = tracked_thread_core(dir.path(), false).await;
+        decide(&core, "t-3", "archive").await.unwrap();
+        assert_eq!(tracked_conv_t(&core)["manualStageId"], "set");
+        decide(&core, "t-3", "restore").await.unwrap();
+        let data = tracked_conv_t(&core);
+        assert!(data.get("manualStageId").is_none(), "{data}");
+        assert!(data.get("doneAt").is_none(), "{data}");
+        assert_eq!(data["stageId"], "needs");
+    }
+
+    #[tokio::test]
+    async fn mark_all_done_moves_the_tracked_item_and_undo_reopens_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = tracked_thread_core(dir.path(), false).await;
+        bulk(&core, &["t-3"], "archive").await.unwrap();
+        let data = tracked_conv_t(&core);
+        assert_eq!(data["manualStageId"], "set");
+        assert!(data["doneAt"].is_i64());
+        bulk(&core, &["t-3"], "restore").await.unwrap();
+        let data = tracked_conv_t(&core);
+        assert!(data.get("manualStageId").is_none(), "{data}");
+        assert!(data.get("doneAt").is_none(), "{data}");
+    }
+
+    #[tokio::test]
+    async fn a_tracked_critical_row_snoozes_moves_and_raises_no_incident() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = tracked_thread_core(dir.path(), true).await;
+        // conv-t's incident (`m-crit`, critical in another conversation, has its own).
+        let iid = graph::canonical_id("incident:acct:manual", "incident", "conv-t");
+        let incident = |core: &Core| {
+            core.repo()
+                .unwrap()
+                .record("incident", &iid, Some("acct"), None)
+                .is_ok()
+        };
+        core.refresh_incidents().unwrap();
+        assert!(!incident(&core), "display only");
+        core.request(mutation(
+            &core,
+            Operation::InboxDecision,
+            json!({"id":"t-3","action":"snooze","until": now() + 3600}),
+        ))
+        .await
+        .unwrap();
+        core.request(mutation(
+            &core,
+            Operation::InboxDecision,
+            json!({"id":"t-3","action":"lane","lane":"fyi"}),
+        ))
+        .await
+        .unwrap();
+        // A real critical message in the same conversation still opens one.
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "t-crit".into(),
+                kind: "decision".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: Some("personal".into()),
+                source: "mail:inbox".into(),
+                revision: "2".into(),
+                updated_at: 150,
+                data: json!({"lane":"critical","lifecycle":"open","snoozedUntil":null}),
+            })
+            .unwrap();
+        core.refresh_incidents().unwrap();
+        assert!(incident(&core));
     }
 
     #[tokio::test]

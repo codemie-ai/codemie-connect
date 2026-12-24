@@ -1,0 +1,550 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "check round: CR-001..CR-005 resolved, confidence high"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "5 blocking of 15"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "check round: CR-001..CR-005 resolved, confidence high"
+    }
+  ],
+  "reviewed_head": "273e88c62da51282f095ae727d5075985c89cdae",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the 5-finding fix set: all 5 blocking findings (CR-001..CR-005) are resolved on current-source inspection of the changed tests and rules.rs validate; tests were not executed here (Stage 7 owns that), and the .ps1 variant for CR-002 runs only on Windows CI. The 10 advisory findings were outside the fix set and were not re-checked; business_review and standards_review are carried forward from the final round.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 5,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/plugins/manager.rs",
+      "line": 1982,
+      "title": "List-checks contract fixture unused by UI tests",
+      "problem": "Regression gap: the new plugins-list-checks.json contract fixture is written by Rust (manager.rs:1982) but no UI test reads it; the editor's Checks section and the controller are tested only against hand-written offered-check literals, and the commands.rs {checks: ...} wrapper is reproduced by hand in the fixture test.",
+      "impact": "Consumer: checksSection/checkToggleRow in ui/workspace/view-automations.js fed by offeredChecks in automations-controller.js. If the native OfferedCheck shape drifts (input flattened, a field renamed, the checks wrapper dropped), the fixture regenerates and every UI test still passes while the real editor shows 'No approved plugin offers a check yet.' or blank labels.",
+      "recommendation": "In ui/test/automations.test.mjs (or automations-controller.test.mjs) render automationEditor with `checks: contract('plugins-list-checks').checks` (or have the harness `request` answer the fixture) and assert the label and input description render and that toggling round-trips {plugin, id} through toAutomation.",
+      "status": "resolved",
+      "check_notes": "automations.test.mjs and automations-controller.test.mjs now load contract plugins-list-checks.json ({checks} wrapper), assert label/description render and the toggle round-trips {plugin,id}",
+      "fix": {
+        "change": "UI tests now feed the editor and the controller the native plugins-list-checks.json contract fixture (wrapper included) and round-trip a toggle to {plugin, id}",
+        "test": "ui/test/automations.test.mjs 'the Checks section reads the native list_checks answer'; ui/test/automations-controller.test.mjs 'opening the editor reads list_checks'"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/plugins/testkit.rs",
+      "line": 155,
+      "title": "Test plugin check path never asserted",
+      "problem": "Spec Design 10 and AC5 are partial. The test plugin's script forwards the value to a second program whose output goes to $ECHO_PLUGIN_CACHE/argv.log, but no test reads that file, so nothing asserts one forwarded operand on the test-plugin path. The existing operand test (scripts.rs check_value_reaches_script_as_one_operand) calls scripts.run directly with ad-hoc scripts instead of sending a mail value through extract -> ask_check -> test plugin. There is no .ps1 variant of the test plugin.",
+      "impact": "A required spec item ships unproven: a regression in how ask_check or the plugin's run passes the value (splitting on spaces, losing the `--`, interpreting --flags) on the real role path would pass every test.",
+      "recommendation": "Add a test that sends a value with shell syntax, quotes, spaces and --flags through ask_check to the CheckPlugin test plugin and reads $ECHO_PLUGIN_CACHE/argv.log to assert one forwarded operand after `--`; add a .ps1 variant of the test plugin that reads CONNECT_CHECK_VALUE (runs under the existing test-windows CI job).",
+      "status": "resolved",
+      "check_notes": "manager.rs ask_check_forwards_the_value_as_one_operand reads store/cache/argv.log through ask_check to CheckPlugin; testkit CHECK_SCRIPT_PS1 plus a Windows test (Windows CI only)",
+      "fix": {
+        "change": "Test plugin gains a .ps1 variant (CHECK_SCRIPT_PS1 via checkValue); new ask_check tests read $ECHO_PLUGIN_CACHE/argv.log to assert one operand after -- (unix) and argc=0 plus CONNECT_CHECK_VALUE (windows)",
+        "test": "plugins::manager::tests::ask_check_forwards_the_value_as_one_operand; ask_check_ps1_reads_the_value_from_connect_check_value (windows CI)"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/checks.rs",
+      "line": 202,
+      "title": "Same check id across plugins collapses values",
+      "problem": "validate (rules.rs:926-933) checks uniqueness on (plugin, id), so a workflow can choose ready:a and other:a, but accept_all keys extracted values by def.id alone and finds the first answer with that id, run_checks looks values up with values.get(&def.id), and check_item_block emits only `Id: {id}`, so the extract prompt shows two items with the same Id.",
+      "impact": "When two installed plugins offer checks with the same id (for example project_exists) and both are chosen, both get whichever value Claude listed first. One plugin is asked about the wrong value and its result goes to Decide as a verified fact.",
+      "recommendation": "Either refuse two checks with the same id from different plugins in rules.rs validate, or key the extract items (`Id: {plugin}:{id}`), accept_all's map and the run_checks lookup by (plugin, id); add a run.rs test with two plugins offering the same id and different extracted values.",
+      "status": "resolved",
+      "check_notes": "rules.rs validate refuses a second check with the same id from another plugin (seen_ids); validate_checks asserts it",
+      "fix": {
+        "change": "validate refuses two chosen checks with the same id from different plugins, since extract and Call key values by id",
+        "test": "workspace::automations::rules::tests::validate_checks"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/checks.rs",
+      "line": 204,
+      "title": "Not-found and not-read check branches untested",
+      "problem": "Regression gap: no test drives run_checks, directly or through a workflow run, with an extract run that fails or answers null or a rejected value. Every run.rs check test supplies Some(value), and accept_value is tested only in isolation. No test references NOT_FOUND, NOT_READ or their wording.",
+      "impact": "Consumer: the automation run in run.rs, which records log.checks and feeds them to Decide and the held approval. A regression that asks the plugin with an empty or rejected value (such as a leading '-' value) or with the raw value after an extract failure, or that drops the NOT_FOUND/NOT_READ distinction, ships with no failing test.",
+      "recommendation": "Add run.rs tests like checks_run_sequentially_and_reach_record_and_approval with `extracted(&[(\"exists\", None)])` and with a non-JSON FakeRunner extract answer, asserting the plugin is not asked, the record's check result is \"error\" with the not-found / could-not-be-read note, and Decide's input shows \"Value: not found\".",
+      "status": "resolved",
+      "check_notes": "run.rs value_not_found_or_rejected_is_error_and_not_asked and unreadable_extract_is_error_and_not_asked: no plugin call, NOT_FOUND/NOT_READ notes match checks.rs:27/29",
+      "fix": {
+        "change": "Added run.rs tests for null/rejected extracted values and an unreadable extract: plugin not asked, error with not-found / could-not-be-read note, Decide reads Value: not found",
+        "test": "run::tests::value_not_found_or_rejected_is_error_and_not_asked; run::tests::unreadable_extract_is_error_and_not_asked"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 6007,
+      "title": "AC6 permit test cannot detect a held permit",
+      "problem": "AC6 is partial. check_wait_holds_no_claude_permit uses FakeRunner, but the Claude permit semaphore is acquired only in CliRunner (ai/runner.rs:209), so the test cannot detect a held permit. The 'second automation' is a direct core.runner.run call, not a second automation's run. The production structure looks right (checks run before Decide, outside the runner).",
+      "impact": "The AC's property is not proven: a later change that runs checks inside a permit (for example by moving them after the Decide spec is acquired) would starve other automations while a slow check waits, and this test would still pass.",
+      "recommendation": "Prove AC6 with a runner that enforces the permit semaphore (CliRunner's permits, or a fake that models them with permits = 1) and run a second automation, not a direct runner call, while a check is held open by the test plugin; assert the second automation's Claude run completes.",
+      "status": "resolved",
+      "check_notes": "check_wait_holds_no_claude_permit now uses PermitRunner (Semaphore of 1) and runs auto-other through run_claimed_job while the check is held",
+      "fix": {
+        "change": "AC6 test now uses a PermitRunner (one Claude permit) and runs a second automation's job through run_claimed_job while the check is held",
+        "test": "run::tests::check_wait_holds_no_claude_permit"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/manager.rs",
+      "line": 93,
+      "title": "Timeout wording hardcoded apart from CHECK_BUDGET",
+      "problem": "NO_ANSWER_IN_TIME is the literal \"the plugin didn't answer within 30 s\", separate from CHECK_BUDGET (manager.rs:89), and the PluginCaller::ask_check doc repeats \"30 s\".",
+      "impact": "No behaviour consequence today: the two agree. If CHECK_BUDGET changes, the user-facing reason in the run log and approval card becomes wrong.",
+      "recommendation": "Build the message from CHECK_BUDGET.as_secs() or add a test that ties the two together.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/manager.rs",
+      "line": 530,
+      "title": "Hung check holds plugin guard indefinitely",
+      "problem": "ask_check spawns a task that holds the per-plugin guard until host.ask returns (spec Design 5), and host.ask (host/mod.rs:318) has no deadline of its own. A check run that awaits a promise that never resolves holds the guard until a reload, and check_guards entries are never removed when a plugin is forgotten.",
+      "impact": "Narrow trigger: a misbehaving plugin whose check never settles. Every later check of that plugin then waits 30 s and fails with \"didn't answer within 30 s\" until the plugin reloads. Reachability unconfirmed: the host worker may have a progress watchdog that ends such calls.",
+      "recommendation": "Confirm whether the host worker's watchdog ends a never-settling provider call; if not, bound the spawned host.ask (for example the script timeout plus a margin) and remove the plugin's check_guards entry in forget.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/services/checks.rs",
+      "line": 90,
+      "title": "Plugin pattern can escape full-match anchoring",
+      "problem": "compile wraps the plugin's pattern by string concatenation as ^(?:{pattern})$ without checking that it is a balanced group. A pattern like `a)|(?:.*` becomes ^(?:a)|(?:.*)$, so any value matches. That defeats the full-match rule and the leading-'-' exemption in accept_value, which trusts the pattern match.",
+      "impact": "Narrow trigger: only a malformed or hostile pattern from the plugin's own author is affected, and only that plugin's own check receives the over-accepted value. That value is still passed after `--` or through CONNECT_CHECK_VALUE. The spec's guarantee that extracted values are validated does not hold for such a plugin.",
+      "recommendation": "Compile the raw pattern alone first to reject unbalanced groups, or build the anchored regex from the parsed Hir (regex_syntax) instead of string concatenation.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/services/checks.rs",
+      "line": 106,
+      "title": "checks.provide accepts empty input name and description",
+      "problem": "checks.provide does not require input.name or input.description: missing ones are stored as \"\", and a non-string label silently falls back to the id.",
+      "impact": "Narrow trigger: a plugin that omits them. The extract prompt then asks Claude for a value that nothing describes, so the check is most likely reported not found, and the editor shows no description.",
+      "recommendation": "Refuse provide (bad-argument error) when input.name or input.description is missing or empty after sanitize_line.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/plugins/services/scripts.rs",
+      "line": 382,
+      "title": "checkValue limit counts bytes, extract counts chars",
+      "problem": "accept_value (workspace/automations/checks.rs:356) accepts up to 200 chars, but parse_check_value refuses more than 200 bytes (s.len()) while its error says \"at most 200 characters\".",
+      "impact": "Narrow trigger: a non-ASCII value (Cyrillic, CJK, accented) of roughly 101-200 chars. The extract accepts it, then scripts.run refuses it, and the check returns a confusing error instead of an answer.",
+      "recommendation": "Use one unit in both places: count chars in parse_check_value (s.chars().count()), or cap by bytes in accept_value, and make the message match.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src-tauri/src/workspace/automations/checks.rs",
+      "line": 161,
+      "title": "Reused result from a revoked plugin",
+      "problem": "run_checks reuses an earlier yes/no before consulting check_defs, so a result from a plugin that has since been turned off, uninstalled or had uses.checks approval removed still reaches Decide as current fact. Spec Design 4 mandates reuse; Design 6 says gone/off/unapproved plugins give an error. The spec does not say which wins.",
+      "impact": "Narrow trigger: approval revoked between two mails in one conversation. The revoked plugin's earlier answer keeps influencing the outcome choice.",
+      "recommendation": "Question: should reuse require the plugin and check to still be available (caller.check_defs(...).is_some()), otherwise Step::Missing? If yes, add that guard before Step::Reused.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/checks.rs",
+      "title": "Test covers cfg(test)-only active_check_defs",
+      "problem": "active_check_defs is #[cfg(test)] only, but its doc says it is consumed through PluginCaller::check_defs. The test active_check_defs_skips_a_check_the_plugin_no_longer_provides therefore exercises a function production never runs.",
+      "impact": "No behaviour consequence today. The test gives false assurance about the production Step::Missing path, which is exercised only indirectly by run.rs tests.",
+      "recommendation": "Delete active_check_defs and its test, or replace the test with one that drives run_checks with a check the plugin no longer provides and asserts the NOT_AVAILABLE error.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 1108,
+      "title": "Paid extract run with no trigger message",
+      "problem": "validate requires outcomes for checks but not a message trigger. When `message` is None, MailText gets an empty subject and body, and run_checks still makes a paid extract run whenever any check resolves.",
+      "impact": "Reachability unconfirmed: depends on whether an outcome workflow can run without a mail source (for example a manual run). If it can, the extract run cannot find anything, costs money, and every check becomes 'not found'.",
+      "recommendation": "Skip the extract run (every check is error not-found) when there is no trigger message, or require a mail trigger for checks in validate.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/run.rs",
+      "line": 1152,
+      "title": "Extract cost on failed run untested",
+      "problem": "Regression gap: only the success path of a workflow with checks has its costUsd asserted (decide_cap_is_cap_minus_extract_cost), and line 1245 overwrites log.cost_usd there. The failure path that relies on line 1152 is never tested.",
+      "impact": "Consumer: the RunLog record written on failure (costUsd), shown in the Run log. Deleting or moving line 1152 makes a failed run show costUsd null although the extract run spent money. Narrow trigger: Decide fails after a paid extract run.",
+      "recommendation": "Add a run.rs test with checks where the extract run answers (cost 0.004) and Decide returns Err, asserting the failure status and costUsd == 0.004 (and the sum when Decide reports spend).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 304,
+      "title": "list_checks failure shown as no checks",
+      "problem": "offeredChecks = await request('list_checks')...catch(() => []) hides the failure: every saved check renders as '<id> (unavailable)' and the empty state says 'No approved plugin offers a check yet.' offeredChecks is module-level and persists between editor opens.",
+      "impact": "Narrow trigger: list_checks fails, for example when the plugin manager is not ready. The editor then misreports the user's checks as unavailable. Reachability unconfirmed: depends on when the plugin manager can refuse the request.",
+      "recommendation": "On a list_checks failure, show a distinct 'checks could not be loaded' state instead of the empty/unavailable rendering, and refetch on each editor open.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Design 1: uses.checks key with ids in CATALOG, sheet line \"Check facts for your workflows\"",
+      "status": "pass",
+      "notes": "capabilities.rs CATALOG entry + describe() checks arm; checks_key_is_accepted_and_sheet_says_check_facts"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 1: ctx.checks.provide refuses an id the agreed sheet did not name",
+      "status": "pass",
+      "notes": "services/checks.rs call(): permission error unless id in uses.checks.ids; provide_refuses_undeclared_id_and_bad_pattern"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 1: run answer validated (yes|no|error, note capped 200), anything else is error",
+      "status": "pass",
+      "notes": "CheckAnswer::of_plugin; ask_check_validates_answer_shape"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 1: label capped 40, name/description 200, via sanitize_line",
+      "status": "pass",
+      "notes": "services/checks.rs provide; asserted in provide test"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 1: pattern compiled once at provide with size limit, uncompilable refused",
+      "status": "pass",
+      "notes": "compile() anchors ^(?:..)$ with size_limit; look-around refused in test"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 1: Services::forget clears the plugin's checks",
+      "status": "pass",
+      "notes": "services/mod.rs forget() retains other plugins' checks; asserted in provide test"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 1/5: check script readonly, timeout under 30 s, value after --; .ps1 via checkValue -> CONNECT_CHECK_VALUE",
+      "status": "pass",
+      "notes": "scripts.rs parse_check_value + script_env; CheckPlugin readonly, timeout 25; check_value_option_sets_env_not_argv"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 2: PluginManager lists checks of loaded, granted plugins; UI reads via plugins request",
+      "status": "pass",
+      "notes": "manager.rs list_checks + commands.rs list_checks op; list_checks_skips_off_and_unapproved_plugins"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 3: Automation.checks at most 3, unique, only with outcomes, enforced by validate",
+      "status": "pass",
+      "notes": "rules.rs CheckRef + validate(); validate_checks"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 4: one tool-free extract run after nothing_new, before Decide, trigger message only, strict JSON",
+      "status": "pass",
+      "notes": "run.rs block after commit_nothing_new; run_extract folder None; extract_is_tool_free_and_reads_trigger_only"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 4: value >200, absent, null or not fully matching pattern is not found; leading - rule",
+      "status": "pass",
+      "notes": "checks.rs accept_value; accept_value_rules"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 4: failed/invalid extract gives every check error; cancelled extract ends run stopped",
+      "status": "pass",
+      "notes": "Extracted::Failed -> NOT_READ; Stopped -> Cancelled; extract_invalid_json_is_failed, extract_stop_ends_run_stopped"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 4: extract 60 s timeout and workflow cap; Decide gets cap minus extract cost with floor; cost summed",
+      "status": "pass",
+      "notes": "EXTRACT_TIMEOUT 60s; run.rs cap_usd (cap - extract_cost).max(0.01); decide_cap_is_cap_minus_extract_cost"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 4: latest yes/no in same conversation reused via earlierOutcome.checks; error never reused",
+      "status": "pass",
+      "notes": "context.rs EarlierOutcome.checks; Step::Reused skips Error; earlier_yes_or_no_is_reused_error_is_not"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 5: one owner PluginManager::ask_check via PluginCaller, sequential, outside any Claude permit",
+      "status": "pass",
+      "notes": "plugin_data.rs trait method; run_checks awaits each in a loop before the Decide RunSpec"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 5: checks loaded, granted, agreed, provided, in order, without LOAD_WAIT",
+      "status": "pass",
+      "notes": "manager.rs check_def; ask_check_errors_for_not_loaded_not_granted_not_agreed_not_provided"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 5: per-plugin guard held in spawned task until host answers; 30 s deadline covers wait and answer",
+      "status": "pass",
+      "notes": "check_guards + tokio::spawn; abandoned_script_holds_the_plugin_guard"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 5: value is one JSON string arg to host.ask(plugin, check:<id>, value)",
+      "status": "pass",
+      "notes": "manager.rs Value::String to host.ask; prelude.js providers.set(check:id)"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 5: check call and guard wait honour Stop; Stop ends run stopped, no Decide",
+      "status": "pass",
+      "notes": "select! on cancel in both waits; stop_during_check_leaves_no_record_and_no_decide"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 6: not found, timeout, plugin error, bad answer, plugin gone give error with reason; Decide still runs",
+      "status": "pass",
+      "notes": "NOT_FOUND/NOT_AVAILABLE/NO_ANSWER_IN_TIME/UNEXPECTED_SHAPE; check_error_still_holds_outcome_approval"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 7: each result as quarantined <item kind=check>; OUTCOME_SYSTEM gains checks key and error rule",
+      "status": "pass",
+      "notes": "context.rs check_item_block; prompts.rs OUTCOME_SYSTEM; check_items_are_quarantined"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 8: run record and held approval gain checks list shown in UI; fixtures regenerated",
+      "status": "pass",
+      "notes": "RunLog.checks record_json; approval_json; view-automations.js checksBlock; fixtures updated"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 9: editor Checks section, one toggle per offered check, at most 3, gone plugin shown unavailable",
+      "status": "pass",
+      "notes": "view-automations.js checksSection/checkToggleRow, CHECKS_MAX 3; editor Checks section test"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 10: test-only fixture plugin forwards value to a second program asserted as one operand; .ps1 variant",
+      "status": "partial",
+      "notes": "CheckPlugin exists but argv.log is read by no test; no .ps1 variant of the test plugin (CR-002)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: approved plugin's checks listed and toggleable, at most 3; unapproved/off/uninstalled not offered",
+      "status": "pass",
+      "notes": "list_checks_skips_off_and_unapproved_plugins; editor toggle test; controller test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: one tool-free extract run, value as one argument, result reaches Decide and the run log",
+      "status": "pass",
+      "notes": "checks_run_sequentially_and_reach_record_and_approval; check_items_are_quarantined"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: not found, mismatch, timeout, plugin error, bad answer, missing give error; Decide still runs",
+      "status": "pass",
+      "notes": "check_error_still_holds_outcome_approval; ask_check_* tests; live_check_error_reply_says_could_not_be_verified"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: a check answering no reaches Decide input; Projects misaligned confirmed by live test",
+      "status": "pass",
+      "notes": "check_items_are_quarantined; live_check_no_picks_projects_misaligned"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: mail value with shell syntax reaches the test plugin's script as one operand; .ps1 via CONNECT_CHECK_VALUE",
+      "status": "partial",
+      "notes": "operand test calls scripts.run with ad-hoc scripts, not the test plugin via ask_check (CR-002); .ps1 test runs in ci.yaml test-windows"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: no Claude permit held while a check waits; a second automation's Claude run proceeds",
+      "status": "partial",
+      "notes": "check_wait_holds_no_claude_permit uses FakeRunner (no permit semaphore) and a direct runner call (CR-005)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: held outcome approval carries checks and the card shows them; fixtures regenerated",
+      "status": "pass",
+      "notes": "twin-approval-outcome.json checks; approval card test"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: checks only answer, never change marks/states or send",
+      "status": "pass",
+      "notes": "results only feed Decide input, the record and the approval"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no checks on workflows without outcomes",
+      "status": "pass",
+      "notes": "validate() refuses; editor shows no Checks section"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no parallel checks or more than 3 per workflow",
+      "status": "pass",
+      "notes": "run_checks awaits sequentially; validate caps at 3"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 11 subjects in d4e958f5..HEAD follow git-workflow.md Commit Message Format R1: type feat from type-enum, scopes automations/plugins, each subject under 100 characters; R2 lets working-branch commits omit the Jira key"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "No .ai-run/guides/standards/code-quality.md in the repo and no ref passed; absent standard, not adjudicated"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "No .ai-run/guides/security/security-practices.md in the repo and no ref passed; absent standard. Spot-checked concrete risks with no defect found: scripts.rs parse_check_value caps checkValue at 200 bytes, rejects NUL and passes it only as env CONNECT_CHECK_VALUE (never argv, stdin null); context.rs check_item_block runs label/value/note through prompts::sanitize_line inside <item kind=check> blocks, and OUTCOME_SYSTEM/EXTRACT_SYSTEM treat item blocks as data; the new list_checks op is routed through the existing plugins_request command"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran (code-quality and security guides are absent, so na); 5 blocking findings (two critical spec partials: Design 10/AC5 test-plugin path and AC6 permit proof; one major cross-plugin check-id collision; two major test gaps), 10 advisory, 0 deferred, 8 dismissed as noise (3 intended per spec AR-3/AR-4/Design 8). Confidence is medium because several advisory candidates stayed reachability-unconfirmed; dismissals are listed in code-review-dismissed.local.md.",
+    "confidence": "medium",
+    "risk_flags": [
+      "security",
+      "public-api"
+    ]
+  }
+}

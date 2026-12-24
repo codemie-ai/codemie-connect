@@ -1,7 +1,13 @@
 //! Outward actions require a short-lived, content-bound native review record.
+use super::automations::Mention;
 use super::{graph, mail_html, models::*, repository, schedules, Core};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::sync::Arc;
+
+/// What a reply-all destination check reads of the source mail.
+const REPLY_ALL_SELECT: &str = "id,subject,from,replyTo,toRecipients,ccRecipients,changeKey";
+
 fn segment(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
@@ -22,7 +28,7 @@ fn extract_calendar_id_from_url(url: &str) -> Option<String> {
     }
     None
 }
-fn address(s: &str) -> Result<&str> {
+pub(in crate::workspace) fn address(s: &str) -> Result<&str> {
     if s.len() > 254
         || s.contains(['\r', '\n', '<', '>', ' '])
         || !s
@@ -51,7 +57,7 @@ pub fn channel_reply_endpoint(team_id: &str, channel_id: &str, root_message_id: 
     ))
 }
 
-fn recipient_email(entry: &Value) -> Option<&str> {
+pub(in crate::workspace) fn recipient_email(entry: &Value) -> Option<&str> {
     entry["emailAddress"]["address"]
         .as_str()
         .or_else(|| entry["address"].as_str())
@@ -220,14 +226,20 @@ pub(super) fn reply_recipients(message: &Value) -> Vec<Value> {
 }
 
 fn reply_all_recipients(message: &Value, me_email: &str) -> Vec<Value> {
-    let (to, cc) = reply_all_to_and_cc(message, me_email);
+    reply_all_recipients_for(message, &[me_email.to_string()])
+}
+
+/// Who a reply-all to `message` goes to: [`reply_recipients`], then its To and Cc, each address
+/// once (compared lower-cased) and every one of `me` (the user's addresses) left out of To and Cc.
+pub(in crate::workspace) fn reply_all_recipients_for(message: &Value, me: &[String]) -> Vec<Value> {
+    let (to, cc) = reply_all_to_and_cc(message, me);
     to.into_iter().chain(cc).collect()
 }
 
 /// Reply all's To (the sender or `replyTo`, then the message's To) and Cc, each address once and
-/// the user's own left out, as Outlook addresses it.
-fn reply_all_to_and_cc(message: &Value, me_email: &str) -> (Vec<Value>, Vec<Value>) {
-    let me = me_email.trim();
+/// every one of `me` (the user's addresses) left out, as Outlook addresses it.
+fn reply_all_to_and_cc(message: &Value, me: &[String]) -> (Vec<Value>, Vec<Value>) {
+    let is_me = |addr: &str| me.iter().any(|m| addr.eq_ignore_ascii_case(m.trim()));
     let mut seen = std::collections::HashSet::new();
     let mut to = Vec::new();
     for entry in reply_recipients(message) {
@@ -244,7 +256,7 @@ fn reply_all_to_and_cc(message: &Value, me_email: &str) -> (Vec<Value>, Vec<Valu
         if let Some(list) = message[key].as_array() {
             for entry in list {
                 if let Some(addr) = recipient_email(entry) {
-                    if !addr.eq_ignore_ascii_case(me) && seen.insert(addr.to_ascii_lowercase()) {
+                    if !is_me(addr) && seen.insert(addr.to_ascii_lowercase()) {
                         out.push(entry.clone());
                     }
                 }
@@ -438,7 +450,7 @@ impl Core {
                     graph::validate_graph_url(&msg_url)?;
                     let message = self.graph_reads.get(self, &c, &msg_url).await?;
                     let (to, cc) = if use_reply_all {
-                        reply_all_to_and_cc(&message, &c.email)
+                        reply_all_to_and_cc(&message, std::slice::from_ref(&c.email))
                     } else {
                         (reply_recipients(&message), Vec::new())
                     };
@@ -777,7 +789,7 @@ impl Core {
             let provider = required(&source.data, "providerId", 2000)?;
             let use_reply_all = review["replyAll"] == true;
             let select = if use_reply_all {
-                "id,subject,from,replyTo,toRecipients,ccRecipients,changeKey"
+                REPLY_ALL_SELECT
             } else {
                 "id,subject,from,replyTo,changeKey"
             };
@@ -842,6 +854,65 @@ impl Core {
         }
         Ok(())
     }
+
+    /// Asks Microsoft again who a workflow outcome's reply-all goes to, as [`check_destination`]
+    /// does for a reviewed reply: the trigger mail's reply-all set without the user's addresses,
+    /// plus the outcome's `person`, must be `shown` (compared as sets of lower-cased addresses).
+    /// Otherwise who it goes to now, and the `conflict` naming who was added and who removed.
+    pub(in crate::workspace) async fn check_outcome_recipients(
+        &self,
+        c: &Connection,
+        provider_id: &str,
+        person: Option<&Mention>,
+        shown: &[String],
+    ) -> Result<Option<(Vec<String>, WorkspaceError)>> {
+        let fresh_url = graph::endpoint(&format!(
+            "/me/messages/{}?$select={REPLY_ALL_SELECT}",
+            segment(provider_id)
+        ));
+        graph::validate_graph_url(&fresh_url)?;
+        let fresh = self.graph_reads.get(self, c, &fresh_url).await?;
+        let me = graph::my_addresses(c);
+        let mut now: BTreeSet<String> = reply_all_recipients_for(&fresh, &me)
+            .iter()
+            .filter_map(recipient_email)
+            .map(str::to_ascii_lowercase)
+            .collect();
+        if let Some(p) = person.filter(|p| !is_mine(&p.email, &me)) {
+            now.insert(p.email.trim().to_ascii_lowercase());
+        }
+        let shown: BTreeSet<String> = shown
+            .iter()
+            .map(|a| a.trim().to_ascii_lowercase())
+            .collect();
+        if now == shown {
+            return Ok(None);
+        }
+        let mut message =
+            "The people on this thread changed since the reply was prepared, so nothing was sent."
+                .to_string();
+        let added: Vec<&str> = now.difference(&shown).map(String::as_str).collect();
+        let removed: Vec<&str> = shown.difference(&now).map(String::as_str).collect();
+        if !added.is_empty() {
+            message.push_str(&format!(" Added: {}.", added.join(", ")));
+        }
+        if !removed.is_empty() {
+            message.push_str(&format!(" Removed: {}.", removed.join(", ")));
+        }
+        if !now.is_empty() {
+            message.push_str(" Check the new list and press Send again.");
+        }
+        Ok(Some((
+            now.into_iter().collect(),
+            WorkspaceError::new("conflict", message),
+        )))
+    }
+}
+
+/// Whether `address` is one of the user's own (`me`, lower-cased).
+pub(in crate::workspace) fn is_mine(address: &str, me: &[String]) -> bool {
+    let address = address.trim();
+    me.iter().any(|m| m.eq_ignore_ascii_case(address))
 }
 
 #[cfg(test)]

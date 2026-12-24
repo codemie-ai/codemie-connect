@@ -1,9 +1,17 @@
 //! Deterministic Inbox projection; human decisions are separate from provider revisions.
 use super::{
+    automations::{
+        approval::{unapproved, ApprovalIndex},
+        current_stage_flagged, hours_in_effect, list_tracked, tracked_deadline, Automation,
+        StageKind, TrackedItem,
+    },
     models::*,
+    prompts::conversation_key,
     repository::{record_selected, Repository, CHAT_LANES},
+    working_hours::{spans, WorkingHours},
 };
-use serde_json::Value;
+use chrono_tz::Tz;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 /// Preloaded side-tables for [`project_in_memory`] so callers can project outside the repository lock.
@@ -11,6 +19,19 @@ pub struct InboxInputs {
     pub rules: Vec<Record>,
     pub incidents: Vec<Record>,
     pub acted: Vec<Record>,
+    /// The connection's and workspace's tracked items by conversation key, each with the flow
+    /// that owns it (`None` once the flow is gone).
+    pub tracked: HashMap<String, (TrackedItem, Option<Automation>)>,
+    /// Tracked conversation keys whose flow's latest run sent an outcome's reply automatically.
+    pub auto_sent: HashSet<String>,
+    /// Tracked conversation keys whose item is "Set without your approval"
+    /// (`approval::unapproved`).
+    pub flagged: HashSet<String>,
+    /// The workspace's working hours and time zone (Settings), and the projection's clock in unix
+    /// seconds: tracked deadlines are read against these.
+    pub hours: WorkingHours,
+    pub zone: Tz,
+    pub now: i64,
 }
 
 pub fn has_channel_messages_in(records: &[Record]) -> bool {
@@ -34,11 +55,89 @@ pub fn load_inputs(
             acted.extend(repo.local_records(&w.id, kind)?);
         }
     }
+    let items = list_tracked(repo, &c.id, &w.id);
+    // With Workflows off no item has a flow, so none shows as tracked.
+    let flows: HashMap<String, Automation> = if items.is_empty() || !repo.workflows_on() {
+        HashMap::new()
+    } else {
+        repo.local_records(&w.id, "automation")?
+            .into_iter()
+            .filter_map(|rec| {
+                let mut a: Automation = serde_json::from_value(rec.data).ok()?;
+                a.id = rec.id;
+                Some((a.id.clone(), a))
+            })
+            .collect()
+    };
+    let (auto_sent, flagged) = if items.is_empty() {
+        (HashSet::new(), HashSet::new())
+    } else {
+        let runs = repo.local_records(&w.id, "automation_run")?;
+        let activities = repo.local_records(&w.id, "twin_activity")?;
+        let all: Vec<Automation> = flows.values().cloned().collect();
+        let index = ApprovalIndex::from_records(&runs, &activities, &all);
+        let at = now();
+        let flagged = items
+            .iter()
+            .filter(|i| {
+                flows.get(&i.automation_id).is_some_and(|f| {
+                    let approved =
+                        index.approved_request_sends(&i.automation_id, &i.conversation_key);
+                    unapproved(i, f, approved, at)
+                })
+            })
+            .map(|i| i.conversation_key.clone())
+            .collect();
+        (auto_sent_keys(&runs), flagged)
+    };
+    let tracked = items
+        .into_iter()
+        .map(|i| {
+            let flow = flows.get(&i.automation_id).cloned();
+            (i.conversation_key.clone(), (i, flow))
+        })
+        .collect();
+    let settings = repo.settings()?;
     Ok(InboxInputs {
         rules,
         incidents,
         acted,
+        tracked,
+        auto_sent,
+        flagged,
+        zone: settings.time_zone.parse().unwrap_or(chrono_tz::UTC),
+        hours: settings.working_hours,
+        now: now(),
     })
+}
+
+/// The conversation keys whose newest `ok` run (per flow) carries an outcome and delivered its
+/// reply (`reply_sent`). Only an automatic outcome send writes that; the outcome's current
+/// send mode is not read, so a later switch to "Ask me" keeps the mark.
+fn auto_sent_keys(runs: &[Record]) -> HashSet<String> {
+    let mut latest: HashMap<(&str, &str), &Record> = HashMap::new();
+    for r in runs.iter().filter(|r| r.data["status"] == "ok") {
+        let (Some(flow), Some(key)) = (
+            r.data["automationId"].as_str(),
+            r.data["conversationKey"].as_str(),
+        ) else {
+            continue;
+        };
+        let at = |r: &Record| (r.data["startedAt"].as_i64().unwrap_or(0), r.id.clone());
+        if latest.get(&(flow, key)).is_none_or(|old| at(r) > at(old)) {
+            latest.insert((flow, key), r);
+        }
+    }
+    latest
+        .into_iter()
+        .filter(|(_, r)| {
+            r.data["outcomeId"].is_string()
+                && r.data["delivered"]
+                    .as_array()
+                    .is_some_and(|d| d.iter().any(|x| x == "reply_sent"))
+        })
+        .map(|((flow, key), _)| format!("{flow}\u{0}{key}"))
+        .collect()
 }
 
 pub fn project(
@@ -267,7 +366,16 @@ pub fn project_in_memory(
             )
         });
     }
-    let now_ts = now();
+    let now_ts = inputs.now;
+    let tracked: HashMap<&str, _> = inputs
+        .tracked
+        .iter()
+        .map(|(k, (item, flow))| {
+            let flagged = inputs.flagged.contains(k);
+            let cur = current_stage_flagged(item, flow.as_ref(), now_ts, flagged);
+            (k.as_str(), (item, flow, cur, flagged))
+        })
+        .collect();
     for r in records.iter_mut().filter(|r| r.kind == "message") {
         let is_channel = r.source.starts_with("channel:") || r.data["chatKind"] == "team_channel";
         if !record_selected(r, w) {
@@ -328,6 +436,8 @@ pub fn project_in_memory(
             .iter()
             .any(|phrase| combined.contains(phrase));
         let twin_relevant = r.data["twinRelevant"] == true;
+        // The relevance flows that kept the post, with "Also show in the Inbox" on.
+        let kept_reason = kept_by_reason(&r.data["keptBy"]);
         let participated = r.data["participatedInThread"] == true
             || (!conv_id.is_empty() && latest_mine.contains_key(&thread));
         let twin_acted = r.data["twinHandled"] == true
@@ -412,6 +522,8 @@ pub fn project_in_memory(
                     }
                     .into(),
                 )
+            } else if let Some(reason) = &kept_reason {
+                ("fyi", reason.clone())
             } else {
                 ("low", "Channel talk that doesn't involve you".into())
             }
@@ -420,6 +532,8 @@ pub fn project_in_memory(
                 "reply",
                 "Sent to you with a question or request; you haven't replied".into(),
             )
+        } else if let (false, Some(reason)) = (replied, &kept_reason) {
+            ("fyi", reason.clone())
         } else {
             (
                 "fyi",
@@ -430,6 +544,51 @@ pub fn project_in_memory(
                 }
                 .into(),
             )
+        };
+        // A tracked conversation: only the row of the item's latest message takes the stage's
+        // lane, unless the user chose its lane (a lane move or Done) after the item's opening and
+        // manual move. Acknowledge and snooze choose no lane. A decision saved before `laneAt`
+        // was recorded counts from its last write when it holds a lane or is done.
+        let item = tracked.get(conversation_key(r).as_str());
+        let stage_lane = item.and_then(|(item, flow, cur, _)| {
+            if cur.hidden || r.id != item.last_source_id {
+                return None;
+            }
+            let decided_at = decision.and_then(|d| {
+                d["laneAt"].as_i64().or_else(|| {
+                    (d["lane"].is_string() || d["lifecycle"] == "archived")
+                        .then(|| d["decisionAt"].as_i64())
+                        .flatten()
+                })
+            });
+            if decided_at
+                .is_some_and(|at| at > item.opened_at && at > item.manual_at.unwrap_or(i64::MIN))
+            {
+                return None;
+            }
+            let critical = flow
+                .as_ref()
+                .and_then(|f| f.track.as_ref())
+                .is_some_and(|t| t.critical);
+            match cur.kind {
+                StageKind::NeedsUs if critical => Some("critical"),
+                StageKind::NeedsUs => Some("reply"),
+                StageKind::Waiting => Some("waiting"),
+                StageKind::Done => Some("low"),
+            }
+        });
+        let (lane, reason) = match (stage_lane, item) {
+            (Some(stage), Some((_, flow, cur, _))) => {
+                new_response = false;
+                let flow = flow.as_ref();
+                let label = flow
+                    .and_then(|f| f.track.as_ref())
+                    .and_then(|t| t.stages.iter().find(|s| s.id == cur.stage_id))
+                    .map_or(cur.stage_id.as_str(), |s| s.label.as_str());
+                let name = flow.map_or("a workflow", |f| f.name.as_str());
+                (stage, format!("Tracked by {name}: {label}"))
+            }
+            _ => (lane, reason),
         };
         let rule_id = if decision.and_then(|d| d["lane"].as_str()) == Some("critical") {
             "manual"
@@ -442,7 +601,48 @@ pub fn project_in_memory(
             r.data["conversationId"].as_str().unwrap_or(&r.id),
         );
         r.data["incidentId"] = incident.clone().into();
-        r.data["criticalRule"] = rule_id.into();
+        r.data["criticalRule"] = match item {
+            Some((item, _, _, _)) if stage_lane == Some("critical") => {
+                format!("tracked:{}", item.automation_id).into()
+            }
+            _ => rule_id.into(),
+        };
+        if let Some((item, flow, cur, flagged)) = item {
+            r.data["trackedItemId"] = item.conversation_key.clone().into();
+            r.data["trackedFlow"] = item.automation_id.clone().into();
+            r.data["trackedStage"] = cur.stage_id.clone().into();
+            r.data["trackedKind"] = serde_json::to_value(cur.kind).unwrap_or_default();
+            if cur.hidden {
+                r.data["trackedHidden"] = true.into();
+            }
+            if cur.quiet {
+                r.data["trackedQuiet"] = true.into();
+            }
+            if inputs.auto_sent.contains(&format!(
+                "{}\u{0}{}",
+                item.automation_id, item.conversation_key
+            )) {
+                r.data["trackedAutoSent"] = true.into();
+            }
+            if *flagged {
+                r.data["trackedFlag"] = "unapproved".into();
+            }
+            if let Some((start, d)) =
+                tracked_deadline(item, flow.as_ref(), &inputs.hours, inputs.zone, inputs.now)
+            {
+                // `limit_mins` is set: `tracked_deadline` returned a deadline for this flow.
+                let track = flow.as_ref().and_then(|f| f.track.as_ref());
+                let hours = track.map_or(&inputs.hours, |t| hours_in_effect(t, &inputs.hours));
+                let to = d.due_at.max(inputs.now) + 7 * 86_400;
+                r.data["trackedDueAt"] = d.due_at.into();
+                r.data["trackedClockStart"] = start.into();
+                r.data["trackedSpans"] = spans(hours, inputs.zone, start, to)
+                    .into_iter()
+                    .map(|(s, e)| json!([s, e]))
+                    .collect::<Vec<_>>()
+                    .into();
+            }
+        }
         r.data["lane"] = lane.into();
         r.data["reason"] = reason.into();
         r.data["responseSourceId"] = if new_response {
@@ -455,7 +655,7 @@ pub fn project_in_memory(
         };
         r.data["lifecycle"] = if let Some(d) = decision {
             d["lifecycle"].clone()
-        } else if is_channel && !channel_relevant {
+        } else if is_channel && !channel_relevant && kept_reason.is_none() {
             "filtered".into()
         } else {
             "open".into()
@@ -489,6 +689,15 @@ pub fn thread_key(m: &Record) -> String {
     }
 }
 
+/// Whether a projected critical row raises alerts: incidents, reminders and Critical-trigger runs.
+/// A tracked-critical row (`criticalRule: "tracked:<flowId>"`) is display only.
+pub fn raises_alerts(m: &Record) -> bool {
+    m.data["lane"] == "critical"
+        && !m.data["criticalRule"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("tracked:"))
+}
+
 /// The Inbox "needs you" count, split by lane. A conversation in both counts once, under
 /// `critical`; `reply` holds only Needs reply conversations with no unacknowledged critical message.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -507,7 +716,11 @@ impl Attention {
 /// equal by `ui/test/fixtures/attention-parity.json`. Unacknowledged critical messages plus
 /// replies, one per Teams chat, a chat with a critical message counted once, under critical.
 /// Your own messages and threads you answered last never count. `messages` must be projected
-/// already (`data.lane` and `data.threadAnswered` set).
+/// already (`data.lane` and `data.threadAnswered` set). A tracked row (`trackedItemId`) counts by
+/// its stage kind, once per item, under the lane of the item's newest listed row, whatever
+/// `isMine`, `threadAnswered` and `acknowledgedAt` say. A `trackedHidden` row (its flow switched
+/// off, done over a week, or quiet) hides only the tracking: it counts as an untracked row, by
+/// its lane.
 pub fn attention_count(messages: &[Record], now: i64) -> Attention {
     // JavaScript truthiness, as the window reads these fields.
     fn truthy(v: &Value) -> bool {
@@ -532,15 +745,32 @@ pub fn attention_count(messages: &[Record], now: i64) -> Attention {
             m.id.clone()
         }
     };
-    let visible = messages.iter().filter(|m| {
+    let listed = |m: &&Record| {
         m.kind == "message"
             && !truthy(&m.data["deleted"])
-            && !truthy(&m.data["isMine"])
-            && !truthy(&m.data["threadAnswered"])
             && m.data["lifecycle"] != "archived"
             && !m.data["snoozedUntil"]
                 .as_f64()
                 .is_some_and(|until| until > now as f64)
+    };
+    let is_tracked =
+        |m: &Record| truthy(&m.data["trackedItemId"]) && !truthy(&m.data["trackedHidden"]);
+    let mut tracked: HashMap<&str, &Record> = HashMap::new();
+    for m in messages.iter().filter(listed).filter(|m| is_tracked(m)) {
+        let Some(item) = m.data["trackedItemId"].as_str() else {
+            continue;
+        };
+        if m.data["trackedKind"] != "needs_us" {
+            continue;
+        }
+        let at = |r: &Record| r.data["at"].as_f64().unwrap_or(0.0);
+        let newest = tracked.entry(item).or_insert(m);
+        if at(m) > at(newest) {
+            *newest = m;
+        }
+    }
+    let visible = messages.iter().filter(listed).filter(|m| {
+        !is_tracked(m) && !truthy(&m.data["isMine"]) && !truthy(&m.data["threadAnswered"])
     });
     let mut critical = HashSet::new();
     let mut reply = HashSet::new();
@@ -555,10 +785,26 @@ pub fn attention_count(messages: &[Record], now: i64) -> Attention {
             _ => {}
         }
     }
+    let tracked_critical = tracked
+        .values()
+        .filter(|m| m.data["lane"] == "critical")
+        .count();
     Attention {
-        critical: critical.len() as u32,
-        reply: reply.difference(&critical).count() as u32,
+        critical: (critical.len() + tracked_critical) as u32,
+        reply: (reply.difference(&critical).count() + tracked.len() - tracked_critical) as u32,
     }
+}
+
+/// "Kept by <flow>, <flow>": the Inbox reason of a post relevance flows kept (`keptBy`), in the
+/// order they kept it; `None` when none did.
+fn kept_by_reason(kept_by: &Value) -> Option<String> {
+    let names: Vec<&str> = kept_by
+        .as_array()?
+        .iter()
+        .filter_map(|k| k["name"].as_str().or(k["flowId"].as_str()))
+        .filter(|n| !n.is_empty())
+        .collect();
+    (!names.is_empty()).then(|| format!("Kept by {}", names.join(", ")))
 }
 
 #[cfg(test)]
@@ -929,5 +1175,743 @@ mod tests {
         );
         // Neither an answered thread nor your own message counts as needing you.
         assert_eq!(attention_count(&records, now()).total(), 2, "c3 and solo");
+    }
+
+    // Tracked items (spec 2026-12-17-flow-blocks-tracked-state, Approach 4-5).
+
+    const NOW: i64 = 1_000;
+
+    /// `records` projected for an account that reads channels and chats (all sources).
+    fn project_channel(mut records: Vec<Record>) -> Vec<Record> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = Repository::open(&dir.path().join("db")).unwrap();
+        let c = Connection {
+            id: "conn-1".into(),
+            email: "alex@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec!["ChannelMessage.Read.All".into()],
+            enabled: vec!["channels".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        repo.save_connection(&c).unwrap();
+        let mut s = repo.settings().unwrap();
+        s.active_connection = Some(c.id.clone());
+        repo.settings_update(&s).unwrap();
+        repo.auto_bind(&c.id).unwrap();
+        let w = repo.workspace("personal").unwrap();
+        for r in &records {
+            repo.put_record(r).unwrap();
+        }
+        project(&repo, &w, Some(&c), &mut records).unwrap();
+        records
+    }
+
+    fn kept_by(names: &[(&str, &str)]) -> Value {
+        names
+            .iter()
+            .map(|(id, name)| json!({"flowId": id, "name": name}))
+            .collect()
+    }
+
+    #[test]
+    fn kept_post_lane_fyi_reason_names_every_flow() {
+        let mut chat = channel_msg(
+            "m-chat",
+            "chat:19:llm@thread.v2",
+            130,
+            json!({"chatKind": "group", "keptBy": kept_by(&[("f1", "LLM digest")])}),
+        );
+        chat.source = "chat:19:llm@thread.v2".into();
+        let rows = project_channel(vec![
+            channel_msg(
+                "m-kept",
+                "channel:team-1:chan-1:r1",
+                120,
+                json!({"text": "GPT-9 is out", "keptBy": kept_by(&[("f1", "LLM digest"), ("f2", "Releases")])}),
+            ),
+            chat,
+        ]);
+        let d = &rows.iter().find(|r| r.id == "m-kept").unwrap().data;
+        assert_eq!(d["lane"], "fyi");
+        assert_eq!(d["reason"], "Kept by LLM digest, Releases");
+        assert_eq!(d["lifecycle"], "open");
+        let d = &rows.iter().find(|r| r.id == "m-chat").unwrap().data;
+        assert_eq!(d["lane"], "fyi");
+        assert_eq!(d["reason"], "Kept by LLM digest");
+    }
+
+    #[test]
+    fn kept_by_after_channel_rules_before_channel_talk() {
+        let kept = kept_by(&[("f1", "LLM digest")]);
+        let rows = project_channel(vec![
+            channel_msg(
+                "m-mention",
+                "channel:team-1:chan-1:r1",
+                100,
+                json!({"mentionsMe": true, "keptBy": kept}),
+            ),
+            channel_msg(
+                "m-twin",
+                "channel:team-1:chan-1:r2",
+                110,
+                json!({"twinRelevant": true, "keptBy": kept}),
+            ),
+            channel_msg(
+                "m-talk",
+                "channel:team-1:chan-1:r3",
+                120,
+                json!({"keptBy": kept}),
+            ),
+        ]);
+        let d = |id: &str| rows.iter().find(|r| r.id == id).unwrap().data.clone();
+        assert_eq!(d("m-mention")["lane"], "reply");
+        assert_eq!(d("m-mention")["reason"], "Mentions you in a channel thread");
+        assert_eq!(d("m-twin")["lane"], "reply");
+        assert_eq!(d("m-talk")["lane"], "fyi");
+        assert_eq!(d("m-talk")["reason"], "Kept by LLM digest");
+        assert_eq!(d("m-talk")["lifecycle"], "open");
+    }
+
+    #[test]
+    fn unkept_chatter_keeps_today_lane() {
+        let rows = project_channel(vec![
+            channel_msg("m-noise", "channel:team-1:chan-1:r5", 150, json!({})),
+            channel_msg(
+                "m-empty",
+                "channel:team-1:chan-1:r6",
+                160,
+                json!({"keptBy": []}),
+            ),
+        ]);
+        for r in &rows {
+            assert_eq!(r.data["lane"], "low");
+            assert_eq!(r.data["reason"], "Channel talk that doesn't involve you");
+            assert_eq!(r.data["lifecycle"], "filtered");
+        }
+    }
+
+    fn flow_record(enabled: bool, critical: bool) -> Record {
+        Record {
+            id: "flow-1".into(),
+            kind: "automation".into(),
+            connection_id: None,
+            workspace_id: Some("personal".into()),
+            source: "local".into(),
+            revision: "1".into(),
+            updated_at: 1,
+            data: json!({
+                "name": "Budget", "enabled": enabled,
+                "track": {
+                    "stages": [
+                        {"id": "needs", "label": "Needs you", "kind": "needs_us"},
+                        {"id": "wait", "label": "Waiting", "kind": "waiting"},
+                        {"id": "set", "label": "Set", "kind": "done"}
+                    ],
+                    "critical": critical
+                }
+            }),
+        }
+    }
+
+    fn item_record(conn: &str, key: &str, stage: &str, last: &str, extra: Value) -> Record {
+        let mut data = json!({
+            "automationId": "flow-1", "conversationKey": key, "stageId": stage,
+            "stageSince": 100, "openedAt": 100, "lastMessageAt": 120,
+            "lastSourceId": last, "title": "Q3 budget", "channel": "mail",
+        });
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            data[k] = v.clone();
+        }
+        Record {
+            id: key.into(),
+            kind: "tracked_item".into(),
+            connection_id: Some(conn.into()),
+            workspace_id: Some("personal".into()),
+            source: "tracked".into(),
+            revision: "1".into(),
+            updated_at: 1,
+            data,
+        }
+    }
+
+    fn decision(id: &str, lane: &str, at: i64) -> Record {
+        Record {
+            id: id.into(),
+            kind: "decision".into(),
+            connection_id: Some("conn-1".into()),
+            workspace_id: Some("personal".into()),
+            source: "decision".into(),
+            revision: "1".into(),
+            updated_at: at,
+            data: json!({"lane": lane, "lifecycle": "open"}),
+        }
+    }
+
+    /// Mail rows `(id, conversation, at, mine, text)` projected over `stored` (flows and tracked
+    /// items) plus `extra` records (decisions), at `NOW`.
+    fn project_tracked(
+        stored: &[Record],
+        rows: &[(&str, &str, i64, bool, &str)],
+        extra: Vec<Record>,
+    ) -> Vec<Record> {
+        project_tracked_at(stored, rows, extra, NOW)
+    }
+
+    /// [`project_tracked`] with the projection's clock injected as `at`.
+    fn project_tracked_at(
+        stored: &[Record],
+        rows: &[(&str, &str, i64, bool, &str)],
+        extra: Vec<Record>,
+        at: i64,
+    ) -> Vec<Record> {
+        project_tracked_hours(stored, rows, extra, at, None)
+    }
+
+    /// [`project_tracked_at`] with Settings › Working hours set to `hours` when given.
+    fn project_tracked_hours(
+        stored: &[Record],
+        rows: &[(&str, &str, i64, bool, &str)],
+        extra: Vec<Record>,
+        at: i64,
+        hours: Option<WorkingHours>,
+    ) -> Vec<Record> {
+        let _clock = crate::workspace::models::pin_now(NOW);
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = Repository::open(&dir.path().join("db")).unwrap();
+        let mut on = repo.settings().unwrap();
+        on.workflows = true;
+        repo.settings_update(&on).unwrap();
+        let c = Connection {
+            id: "conn-1".into(),
+            email: "alex@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec!["Mail.Read".into()],
+            enabled: vec!["mail".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        repo.save_connection(&c).unwrap();
+        let mut s = repo.settings().unwrap();
+        s.active_connection = Some(c.id.clone());
+        if let Some(h) = hours {
+            s.working_hours = h;
+        }
+        repo.settings_update(&s).unwrap();
+        repo.auto_bind(&c.id).unwrap();
+        for r in stored {
+            repo.put_record(r).unwrap();
+        }
+        let w = repo.workspace("personal").unwrap();
+        let mut records: Vec<Record> = rows
+            .iter()
+            .map(|(id, conv, at, mine, text)| Record {
+                id: (*id).into(),
+                kind: "message".into(),
+                connection_id: Some(c.id.clone()),
+                workspace_id: None,
+                source: "mail:inbox".into(),
+                revision: "1".into(),
+                updated_at: *at,
+                data: json!({
+                    "channel": "mail", "title": "Q3 budget", "text": text,
+                    "from": if *mine { "Alex Taylor" } else { "Sam Park" },
+                    "isMine": mine, "mentionsMe": !mine, "at": at,
+                    "conversationId": conv,
+                }),
+            })
+            .collect();
+        records.extend(extra);
+        let mut inputs = load_inputs(&repo, &w, &c, false).unwrap();
+        inputs.now = at;
+        project_in_memory(&w, &c, &mut records, None, &inputs);
+        records.retain(|r| r.kind == "message");
+        records
+    }
+
+    fn row<'a>(rows: &'a [Record], id: &str) -> &'a Value {
+        &rows.iter().find(|r| r.id == id).unwrap().data
+    }
+
+    #[test]
+    fn older_rows_keep_lane_last_row_reply() {
+        let rows = project_tracked(
+            &[
+                flow_record(true, false),
+                item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+            ],
+            &[
+                ("a", "conv-1", 100, false, "Can you set the budget?"),
+                ("b", "conv-1", 110, true, "Looking into it"),
+                ("c", "conv-1", 120, false, "Thanks"),
+            ],
+            vec![],
+        );
+        assert_eq!(
+            row(&rows, "c")["lane"],
+            "reply",
+            "the last row takes the stage"
+        );
+        assert_eq!(
+            row(&rows, "a")["lane"],
+            "fyi",
+            "an older row keeps today's lane"
+        );
+        for id in ["a", "b", "c"] {
+            let d = row(&rows, id);
+            assert_eq!(d["trackedItemId"], "mail:conv-1");
+            assert_eq!(d["trackedFlow"], "flow-1");
+            assert_eq!(d["trackedStage"], "needs");
+            assert_eq!(d["trackedKind"], "needs_us");
+            assert!(d.get("trackedHidden").is_none() && d.get("trackedQuiet").is_none());
+        }
+        assert_eq!(
+            attention_count(&rows, NOW).total(),
+            1,
+            "once per conversation"
+        );
+    }
+
+    #[test]
+    fn done_item_last_row_leaves_the_lanes() {
+        let rows = project_tracked(
+            &[
+                flow_record(true, false),
+                item_record("conn-1", "mail:conv-1", "set", "c", json!({})),
+            ],
+            &[
+                ("a", "conv-1", 100, false, "Can you set the budget?"),
+                ("c", "conv-1", 120, false, "Can you confirm?"),
+            ],
+            vec![],
+        );
+        assert_eq!(row(&rows, "c")["trackedKind"], "done");
+        assert_eq!(
+            row(&rows, "c")["lane"],
+            "low",
+            "done: out of the open lanes"
+        );
+        assert_eq!(
+            row(&rows, "a")["lane"],
+            "reply",
+            "an older row keeps today's lane"
+        );
+        assert_eq!(attention_count(&rows, NOW).total(), 0, "done never counts");
+    }
+
+    #[test]
+    fn old_decision_loses_newer_wins() {
+        let rows = project_tracked(
+            &[
+                flow_record(true, false),
+                item_record("conn-1", "mail:conv-1", "needs", "old", json!({})),
+                item_record(
+                    "conn-1",
+                    "mail:conv-2",
+                    "needs",
+                    "new",
+                    json!({"manualStageId": "needs", "manualAt": 150}),
+                ),
+            ],
+            &[
+                ("old", "conv-1", 120, false, "Thanks"),
+                ("new", "conv-2", 120, false, "Thanks"),
+            ],
+            vec![decision("old", "fyi", 50), decision("new", "fyi", 300)],
+        );
+        assert_eq!(row(&rows, "old")["lane"], "reply", "older than openedAt");
+        assert_eq!(
+            row(&rows, "new")["lane"],
+            "fyi",
+            "newer than openedAt and manualAt"
+        );
+    }
+
+    #[test]
+    fn acknowledge_or_snooze_keeps_the_stage_lane() {
+        let mut acked = decision("c", "", 300);
+        acked.data = json!({"lane": null, "lifecycle": "open", "acknowledgedAt": 300});
+        let mut moved = decision("d", "fyi", 300);
+        moved.data["laneAt"] = 300.into();
+        let rows = project_tracked(
+            &[
+                flow_record(true, false),
+                item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+                item_record("conn-1", "mail:conv-2", "needs", "d", json!({})),
+            ],
+            &[
+                ("c", "conv-1", 120, false, "Thanks"),
+                ("d", "conv-2", 120, false, "Thanks"),
+            ],
+            vec![acked, moved],
+        );
+        assert_eq!(row(&rows, "c")["lane"], "reply", "no lane was chosen");
+        assert_eq!(row(&rows, "d")["lane"], "fyi", "a lane move wins");
+    }
+
+    #[test]
+    fn other_connection_items_ignored() {
+        let rows = project_tracked(
+            &[
+                flow_record(true, false),
+                item_record("conn-2", "mail:conv-1", "wait", "c", json!({})),
+            ],
+            &[("c", "conv-1", 120, false, "Can you set the budget?")],
+            vec![],
+        );
+        let d = row(&rows, "c");
+        assert!(d.get("trackedItemId").is_none(), "{d}");
+        assert_eq!(d["lane"], "reply", "today's chain");
+    }
+
+    #[test]
+    fn tracked_critical_no_incident_no_trigger() {
+        let rows = project_tracked(
+            &[
+                flow_record(true, true),
+                item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+            ],
+            &[("c", "conv-1", 120, false, "Thanks")],
+            vec![],
+        );
+        let m = rows.iter().find(|r| r.id == "c").unwrap();
+        assert_eq!(m.data["lane"], "critical");
+        assert_eq!(m.data["criticalRule"], "tracked:flow-1");
+        assert!(
+            !raises_alerts(m),
+            "no incident, reminder or Critical trigger"
+        );
+        let mut ruled = m.clone();
+        ruled.data["criticalRule"] = "manual".into();
+        assert!(raises_alerts(&ruled));
+    }
+
+    fn run_record(id: &str, key: &str, started: i64, outcome: bool, delivered: Value) -> Record {
+        let mut data = json!({
+            "automationId": "flow-1", "conversationKey": key, "status": "ok",
+            "startedAt": started, "delivered": delivered,
+        });
+        if outcome {
+            data["outcomeId"] = "approve".into();
+            data["outcomeReason"] = "Under the limit.".into();
+        }
+        Record {
+            id: id.into(),
+            kind: "automation_run".into(),
+            connection_id: None,
+            workspace_id: Some("personal".into()),
+            source: "local".into(),
+            revision: "1".into(),
+            updated_at: started,
+            data,
+        }
+    }
+
+    fn auto_sent_of(runs: Vec<Record>) -> bool {
+        let mut stored = vec![
+            flow_record(true, false),
+            item_record("conn-1", "mail:conv-1", "wait", "c", json!({})),
+        ];
+        stored.extend(runs);
+        let rows = project_tracked(&stored, &[("c", "conv-1", 120, false, "Thanks")], vec![]);
+        row(&rows, "c")["trackedAutoSent"] == true
+    }
+
+    #[test]
+    fn tracked_row_marks_auto_sent_from_latest_run() {
+        assert!(auto_sent_of(vec![run_record(
+            "r1",
+            "mail:conv-1",
+            200,
+            true,
+            json!(["reply_sent"])
+        )]));
+    }
+
+    #[test]
+    fn tracked_row_not_marked_when_latest_run_held() {
+        let sent = run_record("r1", "mail:conv-1", 200, true, json!(["reply_sent"]));
+        let held = run_record("r2", "mail:conv-1", 300, true, json!(["approval_held"]));
+        assert!(!auto_sent_of(vec![sent.clone(), held]));
+        // A run with no outcome, or with a send but no outcome, never marks the row.
+        assert!(!auto_sent_of(vec![run_record(
+            "r3",
+            "mail:conv-1",
+            200,
+            false,
+            json!(["reply_sent"])
+        )]));
+        // Another conversation's run does not either.
+        assert!(!auto_sent_of(vec![run_record(
+            "r4",
+            "mail:conv-2",
+            200,
+            true,
+            json!(["reply_sent"])
+        )]));
+        assert!(!auto_sent_of(vec![]));
+    }
+
+    #[test]
+    fn tracked_row_keeps_auto_sent_after_outcome_switched_to_ask_me() {
+        let mut flow = flow_record(true, false);
+        flow.data["outcomes"] =
+            json!([{"id": "approve", "name": "Approve", "sendMode": "ask_approval"}]);
+        let rows = project_tracked(
+            &[
+                flow,
+                item_record("conn-1", "mail:conv-1", "wait", "c", json!({})),
+                run_record("r1", "mail:conv-1", 200, true, json!(["reply_sent"])),
+            ],
+            &[("c", "conv-1", 120, false, "Thanks")],
+            vec![],
+        );
+        assert_eq!(row(&rows, "c")["trackedAutoSent"], true);
+    }
+
+    /// A done row of the Budget flow, whose Approve outcome approves the request, with the
+    /// item's `extra` fields and the `runs` stored beside it, projected at `at`.
+    fn flag_row(extra: Value, runs: Vec<Record>, at: i64) -> Value {
+        let mut flow = flow_record(true, false);
+        flow.data["outcomes"] = json!([{"id": "approve", "name": "Approve", "when": "w",
+            "replyInstruction": "r", "sendMode": "ask_approval", "approvesRequest": true}]);
+        let mut stored = vec![
+            flow,
+            item_record("conn-1", "mail:conv-1", "set", "c", extra),
+        ];
+        stored.extend(runs);
+        let rows = project_tracked_at(&stored, &[("c", "conv-1", 120, false, "Set.")], vec![], at);
+        row(&rows, "c").clone()
+    }
+
+    #[test]
+    fn tracked_row_flag_set_without_approval() {
+        let d = flag_row(json!({"doneAt": 120}), vec![], NOW);
+        assert_eq!(d["trackedFlag"], "unapproved");
+        // The user's own Done never flags.
+        let own = flag_row(json!({"doneAt": 120, "manualStageId": "set"}), vec![], NOW);
+        assert!(own.get("trackedFlag").is_none());
+        // An approved and sent Approve reply before the done: no flag.
+        let mut approved = run_record("r1", "mail:conv-1", 100, true, json!([]));
+        approved.data["replySentAt"] = 110.into();
+        let ok = flag_row(json!({"doneAt": 120}), vec![approved], NOW);
+        assert!(ok.get("trackedFlag").is_none());
+        // Cleared: no flag.
+        let cleared = flag_row(json!({"doneAt": 120, "flagClearedAt": 500}), vec![], NOW);
+        assert!(cleared.get("trackedFlag").is_none());
+    }
+
+    #[test]
+    fn flagged_done_row_not_hidden_after_a_week() {
+        let late = 120 + 8 * 86_400;
+        let d = flag_row(json!({"doneAt": 120}), vec![], late);
+        assert_eq!(d["trackedFlag"], "unapproved");
+        assert!(d.get("trackedHidden").is_none(), "{d}");
+        // Once cleared, the week runs from the clear.
+        let cleared = flag_row(
+            json!({"doneAt": 120, "flagClearedAt": late - 86_400}),
+            vec![],
+            late,
+        );
+        assert!(cleared.get("trackedHidden").is_none());
+        let old = flag_row(json!({"doneAt": 120, "flagClearedAt": 200}), vec![], late);
+        assert_eq!(old["trackedHidden"], true);
+    }
+
+    #[test]
+    fn hidden_item_row_counts_as_untracked() {
+        let rows = project_tracked(
+            &[
+                flow_record(false, false),
+                item_record("conn-1", "mail:conv-1", "wait", "c", json!({})),
+            ],
+            &[("c", "conv-1", 120, false, "Can you set the budget?")],
+            vec![],
+        );
+        let d = row(&rows, "c");
+        assert_eq!(d["trackedHidden"], true);
+        assert!(d.get("trackedQuiet").is_none());
+        assert_eq!(d["lane"], "reply", "no stage lane: today's chain");
+        assert_eq!(
+            attention_count(&rows, NOW).total(),
+            1,
+            "a switched-off flow hides only its tracking: the reply counts as untracked"
+        );
+    }
+
+    #[test]
+    fn tracked_row_shows_stage_badge_only() {
+        let kept = Record {
+            id: "c".into(),
+            kind: "message".into(),
+            connection_id: Some("conn-1".into()),
+            workspace_id: None,
+            source: "mail:inbox".into(),
+            revision: "1".into(),
+            updated_at: 120,
+            data: json!({"channel": "mail", "title": "Q3 budget", "text": "Thanks",
+                "from": "Sam Park", "isMine": false, "mentionsMe": true, "at": 120,
+                "conversationId": "conv-1", "keptBy": [{"flowId": "f9", "name": "LLM digest"}]}),
+        };
+        let rows = project_tracked(
+            &[
+                flow_record(true, false),
+                item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+            ],
+            &[("a", "conv-1", 100, false, "Can you set the budget?")],
+            vec![kept],
+        );
+        let d = row(&rows, "c");
+        assert_eq!(d["lane"], "reply");
+        assert_eq!(d["reason"], "Tracked by Budget: Needs you");
+        assert_eq!(d["trackedStage"], "needs");
+    }
+
+    #[test]
+    fn untracked_rows_unchanged() {
+        let messages = [
+            ("t", "conv-1", 120, false, "Thanks"),
+            ("u1", "conv-2", 100, false, "Can you set the budget?"),
+            ("u2", "conv-2", 110, true, "Looking into it"),
+        ];
+        let plain = project_tracked(&[flow_record(true, true)], &messages, vec![]);
+        let tracked = project_tracked(
+            &[
+                flow_record(true, true),
+                item_record("conn-1", "mail:conv-1", "needs", "t", json!({})),
+            ],
+            &messages,
+            vec![],
+        );
+        for id in ["u1", "u2"] {
+            assert_eq!(
+                serde_json::to_string(row(&plain, id)).unwrap(),
+                serde_json::to_string(row(&tracked, id)).unwrap()
+            );
+        }
+        assert_ne!(row(&plain, "t"), row(&tracked, "t"));
+    }
+
+    /// A tracked flow whose Track step has a response limit of `mins` working minutes.
+    fn limited_flow(mins: i64) -> Record {
+        let mut f = flow_record(true, false);
+        f.data["track"]["limitMins"] = mins.into();
+        f
+    }
+
+    #[test]
+    fn limited_row_has_due_clock_spans() {
+        // 1970-01-01 is a Thursday: the default hours open at 09:00 UTC (32400).
+        let now = 40_000;
+        let rows = project_tracked_at(
+            &[
+                limited_flow(60),
+                item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+            ],
+            &[("c", "conv-1", 120, false, "Thanks")],
+            vec![],
+            now,
+        );
+        let d = row(&rows, "c");
+        assert_eq!(d["trackedClockStart"], 100);
+        assert_eq!(d["trackedDueAt"], 32_400 + 3_600);
+        let spans = d["trackedSpans"].as_array().unwrap();
+        assert_eq!(spans[0], json!([32_400, 32_400 + 9 * 3_600]));
+        assert!(spans.len() >= 5, "a week ahead of now: {spans:?}");
+        assert!(spans.iter().all(|s| s[0].as_i64() < s[1].as_i64()));
+    }
+
+    #[test]
+    fn unlimited_row_has_no_new_fields() {
+        let rows = project_tracked(
+            &[
+                flow_record(true, false),
+                item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+            ],
+            &[("c", "conv-1", 120, false, "Thanks")],
+            vec![],
+        );
+        let d = row(&rows, "c");
+        for k in ["trackedDueAt", "trackedClockStart", "trackedSpans"] {
+            assert!(d.get(k).is_none(), "{k}: {d}");
+        }
+    }
+
+    #[test]
+    fn lanes_and_attention_unchanged_when_overdue() {
+        let mut critical = limited_flow(60);
+        critical.data["track"]["critical"] = true.into();
+        let stored = [
+            critical,
+            item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+        ];
+        let msgs = [("c", "conv-1", 120, false, "Thanks")];
+        let early = project_tracked_at(&stored, &msgs, vec![], 1_000);
+        let late = project_tracked_at(&stored, &msgs, vec![], 400_000);
+        let (e, l) = (row(&early, "c"), row(&late, "c"));
+        assert!(l["trackedDueAt"].as_i64().unwrap() < 400_000, "overdue");
+        assert_eq!(l["lane"], "critical");
+        for k in [
+            "lane",
+            "reason",
+            "criticalRule",
+            "trackedStage",
+            "trackedKind",
+        ] {
+            assert_eq!(e[k], l[k], "{k}");
+        }
+        assert_eq!(
+            attention_count(&early, NOW).total(),
+            attention_count(&late, NOW).total(),
+            "overdue does not change the count"
+        );
+    }
+
+    /// Thursday-only hours from `start` to `end` (1970-01-01 is a Thursday).
+    fn thursday(start: &str, end: &str) -> WorkingHours {
+        WorkingHours {
+            days: vec![4],
+            start: start.into(),
+            end: end.into(),
+        }
+    }
+
+    #[test]
+    fn limited_row_follows_flow_override_hours() {
+        let mut f = limited_flow(60);
+        f.data["track"]["workingHours"] = serde_json::to_value(thursday("12:00", "14:00")).unwrap();
+        let rows = project_tracked_at(
+            &[
+                f,
+                item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+            ],
+            &[("c", "conv-1", 120, false, "Thanks")],
+            vec![],
+            40_000,
+        );
+        let d = row(&rows, "c");
+        assert_eq!(d["trackedDueAt"], 43_200 + 3_600);
+        assert_eq!(d["trackedSpans"][0], json!([43_200, 50_400]));
+    }
+
+    #[test]
+    fn limited_row_follows_settings_hours() {
+        let rows = project_tracked_hours(
+            &[
+                limited_flow(60),
+                item_record("conn-1", "mail:conv-1", "needs", "c", json!({})),
+            ],
+            &[("c", "conv-1", 120, false, "Thanks")],
+            vec![],
+            40_000,
+            Some(thursday("10:00", "12:00")),
+        );
+        let d = row(&rows, "c");
+        assert_eq!(d["trackedDueAt"], 36_000 + 3_600);
+        assert_eq!(d["trackedSpans"][0], json!([36_000, 43_200]));
     }
 }

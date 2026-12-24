@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "task": "Add reusable workflow building blocks to Connect (tracked items with lifecycle, working-hours limits, name-pattern channels and full reads, Inbox channel-reply fix, meaning match and relevance with link-first digests, outcome-driven tasks, Knowledge folders, composed briefing) and ship four templates built from them.",
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 6, "label": "XXL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 29,
+  "size": "XL",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Thirteen capabilities span the workflow engine (rules, engine, run, context/chats/coverage, describe), Graph channel sync, the Inbox projection and attention count (inbox, menu bar, selectors parity), Tasks, Knowledge pack resolution and the step editor. New abstractions with no foundation: per-thread tracked state with an our-side list, working-hours settings, composed briefings, link previews, reusable instruction packs." },
+    { "dimension": "requirements_clarity", "reason": "Story and worked examples are concrete, but design decisions remain open: reuse vs duplicate the Communication Rules SmartTopic classifier, which of three vault selections workflows use, how tracked marks interact with Inbox lane precedence (no tag field exists), and how 'read in full' works given the 25-message channel cache." },
+    { "dimension": "technical_risk", "reason": "Closest patterns (SmartTopic Haiku check, channel_matches, earlierOutcome) cover only fragments. Per-thread state machine and working-hours SLA are novel; batched meaning match adds load to a single serialized background Claude slot; changing lane precedence reaches the menu-bar count and the JS parity fixture; link previews fetch untrusted URLs from messages with no existing fetcher or SSRF/injection guard; no test template exists for working-hours boundary or state-transition edge cases." },
+    { "dimension": "file_change_estimate", "reason": "Well over 16 modified files (rules, engine, run, context, chats, coverage, describe, graph, inbox, menu_bar, changes, tasks, twin/pack, twin/triage, settings, view-automations, automations-controller, app.js, view-inbox, view-reports, selectors) plus new modules for tracked state, working hours and link previews, and regenerated contract fixtures." },
+    { "dimension": "affected_layers", "reason": "UI, Tauri command/API, service (engine, runs), persistence (new tracked-item records, settings, automation record shape and fixtures) and external (Microsoft Graph channel discovery and history, Claude CLI, web link fetches)." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL to XXL: affects multiple workflows and the shared Inbox projection / attention count",
+    "Technical Risk bumped from XL to XXL: link previews fetch untrusted URLs and no existing util covers SSRF/injection for that surface; Claude slot contention is a performance concern for batched meaning match",
+    "Affected Layers held at XL with external integrations (Graph channel history, web link fetches) already counted"
+  ],
+  "split_recommendation": {
+    "strategy": "by-dependency",
+    "secondary_strategy": "by-feature",
+    "ordering_note": "Single repo (codemie-connect). Build the independent channel, tracking and matching blocks first (any order), then compose the briefing and templates that use them.",
+    "slices": [
+      {
+        "title": "Channel blocks: Inbox channel reply, channels by name pattern, full channel and chat reads",
+        "slice_slug": "channels",
+        "component": "codemie-connect",
+        "feature": "reusable-flow-blocks",
+        "scope": "Fix the Inbox to send channel_reply for channel posts, sync channels matched by name pattern with catalog refresh for new ones, and add a read item that reads chosen channels/chats in full over a period.",
+        "depends_on": null
+      },
+      {
+        "title": "Tracked items: lifecycle, per-flow stages, our-side list, working-hours limits, outcome tasks",
+        "slice_slug": "tracked-items",
+        "component": "codemie-connect",
+        "feature": "reusable-flow-blocks",
+        "scope": "Per-thread tracked state with stages and transitions driven by who replies, shown in Inbox and Today; working-hours settings with near/missed notifications; outcomes that create and close Connect tasks.",
+        "depends_on": null
+      },
+      {
+        "title": "Matching and relevance: regex filters, batched meaning match, relevance step, link-first digests, Knowledge folders",
+        "slice_slug": "relevance",
+        "component": "codemie-connect",
+        "feature": "reusable-flow-blocks",
+        "scope": "Add regex filters and an optional cheap batched meaning match, a relevance step against descriptions or Knowledge-plugin folders, and safe link previews in digests.",
+        "depends_on": null
+      },
+      {
+        "title": "Composed briefing and the four templates",
+        "slice_slug": "briefing-templates",
+        "component": "codemie-connect",
+        "feature": "reusable-flow-blocks",
+        "scope": "A briefing that composes other flows' open items into sections, reusable instruction packs for field checks, and the budget requests, client support, relevant-only channels and morning briefing templates.",
+        "depends_on": "Tracked items: lifecycle, per-flow stages, our-side list, working-hours limits, outcome tasks"
+      }
+    ]
+  }
+}

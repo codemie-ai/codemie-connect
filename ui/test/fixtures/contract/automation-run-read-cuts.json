@@ -1,0 +1,112 @@
+{
+  "connectionId": null,
+  "data": {
+    "automationId": "auto-brief",
+    "automationName": "Morning brief",
+    "connectionId": "acct",
+    "costUsd": 0.021,
+    "coverage": {
+      "chats": [
+        "19:busy@thread.v2"
+      ],
+      "from": null,
+      "given": {
+        "chat-message:19:busy@thread.v2:m0": 1795035940,
+        "chat-message:19:busy@thread.v2:m1": 1795035880,
+        "chat-message:19:busy@thread.v2:m2": 1795035820,
+        "chat-message:19:busy@thread.v2:m3": 1795035760,
+        "chat-message:19:busy@thread.v2:m4": 1795035700,
+        "chat-message:19:busy@thread.v2:m5": 1795035640
+      },
+      "sections": [
+        "chosenChats"
+      ],
+      "to": 1795036000
+    },
+    "delivered": [
+      "today",
+      "notification_queued"
+    ],
+    "durationMs": 900,
+    "model": "claude-haiku-4-5",
+    "output": {
+      "items": [
+        {
+          "sourceId": "chat:19:busy@thread.v2",
+          "text": "Answer Ann about the Q3 budget"
+        },
+        {
+          "text": "Invented source"
+        }
+      ],
+      "summaryBlocks": [
+        {
+          "inlines": [
+            {
+              "text": "Replies"
+            }
+          ],
+          "type": "heading"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Ann asked about the "
+            },
+            {
+              "bold": true,
+              "text": "Q3 budget"
+            },
+            {
+              "text": " p"
+            }
+          ],
+          "type": "item"
+        },
+        {
+          "inlines": [
+            {
+              "text": "See "
+            },
+            {
+              "href": "https://example.test/plan",
+              "text": "the plan"
+            }
+          ],
+          "type": "item"
+        }
+      ],
+      "summaryMarkdown": "### Replies\n\n- Ann asked about the **Q3 budget** p\n- See [the plan](https://example.test/plan)",
+      "title": "2 replies owed"
+    },
+    "profile": "claude",
+    "readCuts": [
+      {
+        "conversation": "19:busy@thread.v2",
+        "label": "Teams chat",
+        "readBackTo": 1795035640,
+        "reason": "cap"
+      }
+    ],
+    "sources": [
+      {
+        "at": 1795035940,
+        "channel": "chat",
+        "id": "chat:19:busy@thread.v2",
+        "kind": "chat",
+        "title": "Teams chat"
+      }
+    ],
+    "startedAt": 1795036000,
+    "status": "ok",
+    "trigger": {
+      "kind": "manual"
+    }
+  },
+  "id": "run-1",
+  "kind": "automation_run",
+  "revision": "rev-1",
+  "source": "automation",
+  "updatedAt": 1795000500,
+  "workspaceId": "personal"
+}

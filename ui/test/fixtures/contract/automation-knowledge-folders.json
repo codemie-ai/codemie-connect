@@ -1,0 +1,54 @@
+{
+  "automation": {
+    "data": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": true,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": true
+      },
+      "enabled": true,
+      "id": "auto-knowledge",
+      "name": "Notes digest",
+      "prompt": "Summarise my day.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": true,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeFolders": [
+          "/vaults/notes",
+          "/vaults/team"
+        ],
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "09:00"
+      }
+    }
+  }
+}
