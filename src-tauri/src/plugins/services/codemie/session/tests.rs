@@ -151,8 +151,10 @@ async fn the_listener_takes_a_good_answer_only() {
         ("cut off", good[..good.len() - 2].to_string()),
     ];
     for (what, text) in refused {
-        // The last one never ends its request, so nobody waits for its answer.
-        let said = tokio::time::timeout(Duration::from_millis(500), say(port, &text))
+        // The last one never ends its request, so it gets no answer. The others get one, however busy
+        // this computer is.
+        let long = if what == "cut off" { 500 } else { 10_000 };
+        let said = tokio::time::timeout(Duration::from_millis(long), say(port, &text))
             .await
             .unwrap_or_default();
         // Refused or not, no session stays in the browser's address.

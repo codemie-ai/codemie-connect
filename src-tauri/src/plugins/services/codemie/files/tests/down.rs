@@ -475,14 +475,17 @@ async fn a_file_is_open_to_those_who_could_open_the_one_before() {
         let file = json!({"file": token("text/csv", "tides.csv")});
         let looks = async {
             feed.say("half of it, ");
-            let part = loop {
-                let mut names = names_in(&folder).into_iter();
-                if let Some(part) = names.find(|name| name.ends_with(".part")) {
-                    break part;
+            let part = async {
+                loop {
+                    let mut names = names_in(&folder).into_iter();
+                    if let Some(part) = names.find(|name| name.ends_with(".part")) {
+                        break part;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             };
-            let meanwhile = mode(&folder.join(part));
+            let part = tokio::time::timeout(Duration::from_secs(10), part).await;
+            let meanwhile = mode(&folder.join(part.expect("no part of it came")));
             feed.say("and the rest");
             drop(feed);
             meanwhile
