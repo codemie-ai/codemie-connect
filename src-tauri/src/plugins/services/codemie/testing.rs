@@ -146,11 +146,14 @@ impl Answer {
     }
 }
 
+/// The path whose answers wait, each for a `notify_one` of its own.
+type Holds = Arc<Mutex<Option<(String, Arc<Notify>)>>>;
+
 /// A server on this computer, one request per connection.
 pub(crate) struct Server {
     pub origin: String,
     seen: Arc<Mutex<Vec<Seen>>>,
-    held: Arc<Mutex<Option<(String, Arc<Notify>)>>>,
+    held: Holds,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -166,7 +169,7 @@ impl Server {
         let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let heard = seen.clone();
-        let held: Arc<Mutex<Option<(String, Arc<Notify>)>>> = Arc::default();
+        let held = Holds::default();
         let holds = held.clone();
         let answer = Arc::new(answer);
         let task = tokio::spawn(async move {

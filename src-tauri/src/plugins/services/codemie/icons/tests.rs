@@ -72,9 +72,9 @@ async fn a_file_of_the_server_is_asked_for_by_its_token_alone() {
     let server = server(&icons, |_| Answer::raw(200, PNG)).await;
     let env = signed_in(&server, "mira");
     assert_eq!(listed(&env).await, [true; 4]);
-    for n in 0..icons.len() {
+    for (n, at) in icons.iter().enumerate() {
         let got = icon(&env, &format!("a-{n}")).await;
-        assert_eq!(got, data("image/png", PNG), "{}", icons[n]);
+        assert_eq!(got, data("image/png", PNG), "{at}");
     }
     // It is one file, so it was asked for once.
     let files = server.seen();
@@ -107,9 +107,9 @@ async fn a_token_leads_to_no_other_address() {
     let env = signed_in(&server, "mira");
     assert_eq!(listed(&env).await, [false; 13]);
     let before = server.seen().len();
-    for n in 0..icons.len() {
+    for (n, at) in icons.iter().enumerate() {
         let id = format!("a-{n}");
-        assert_eq!(icon(&env, &id).await, Value::Null, "{}", icons[n]);
+        assert_eq!(icon(&env, &id).await, Value::Null, "{at}");
     }
     assert_eq!(server.seen().len(), before);
 }

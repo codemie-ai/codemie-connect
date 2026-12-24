@@ -705,14 +705,19 @@ async fn an_older_sign_in_does_not_replace_a_newer_one() {
                 .await
         }
     };
-    let late = async |meanwhile: &[&'static str]| {
+    let late = async |meanwhile: &[&'static str], is_gone: bool| {
         s.codemie.save(account(&server, "mira")).unwrap();
         let before = server.heard("/v1/late");
-        let late = tokio::spawn(get("late"));
-        server.hears("/v1/late", before).await;
-        for path in meanwhile {
-            get(path).await.unwrap();
-        }
+        let (late, ()) = tokio::join!(get("late"), async {
+            server.hears("/v1/late", before).await;
+            for path in meanwhile {
+                get(path).await.unwrap();
+            }
+            if is_gone {
+                std::fs::remove_file(&file).unwrap();
+            }
+            go.notify_one();
+        });
         late
     };
     for (meanwhile, now) in [
@@ -721,19 +726,15 @@ async fn an_older_sign_in_does_not_replace_a_newer_one() {
         (vec![], "older"),
         (vec!["same", "other"], "older"),
     ] {
-        let late = late(&meanwhile).await;
-        go.notify_one();
-        assert_eq!(late.await.unwrap().unwrap(), json!("ok"));
+        assert_eq!(late(&meanwhile, false).await.unwrap(), json!("ok"));
         let only = BTreeMap::from([("_oauth2_proxy".to_string(), Secret::new(now))]);
         assert!(stored(&file).unwrap().cookies == only, "{meanwhile:?}");
         let session = s.codemie.session().unwrap();
         assert!(session.account.cookies == only, "{meanwhile:?}");
     }
     // One that comes when the file was taken away signs out, whatever cookies it has.
-    let late = late(&["soon"]).await;
-    std::fs::remove_file(&file).unwrap();
-    go.notify_one();
-    assert_eq!(late.await.unwrap().unwrap_err().code, "signed_out");
+    let late = late(&["soon"], true).await;
+    assert_eq!(late.unwrap_err().code, "signed_out");
     assert!(!file.exists() && s.codemie.session().is_err());
 }
 

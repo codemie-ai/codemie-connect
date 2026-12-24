@@ -521,7 +521,7 @@ mod tests {
         };
         let failed = write_over(&mut Breaks(false, shut), &to, &copies).unwrap_err();
         let copy = failed.kept.unwrap();
-        assert_eq!(kept(&copies), [copy.clone()]);
+        assert_eq!(kept(&copies), std::slice::from_ref(&copy));
         may(&copy, 0o600);
         assert_eq!(read(&copy), "the user's");
     }

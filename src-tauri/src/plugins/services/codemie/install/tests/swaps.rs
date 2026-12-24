@@ -50,6 +50,8 @@ fn temporary() -> (tempfile::TempDir, PathBuf) {
 
 /// Rights and words, by the path.
 type All = BTreeMap<PathBuf, (u32, Vec<u8>)>;
+/// What a yes does.
+type Yes = Box<dyn FnOnce(&mut Set) -> Result<Value, Fail>>;
 
 fn all_in(at: &Path) -> All {
     fn walk(at: &Path, all: &mut All) {
@@ -267,7 +269,7 @@ impl Set {
     }
 
     /// What is done when the user says yes to what stands there now.
-    fn asked(&self, does: Does) -> Box<dyn FnOnce(&mut Set) -> Result<Value, Fail>> {
+    fn asked(&self, does: Does) -> Yes {
         let (home, record) = (&self.shelf.home, self.shelf.items.first().cloned());
         match (does, record) {
             (Does::Update, Some(record)) => {

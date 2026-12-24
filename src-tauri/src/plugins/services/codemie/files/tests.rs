@@ -414,7 +414,7 @@ async fn a_file_that_cannot_be_read_is_named() {
     let picking = tokio::spawn(async move {
         super::super::request(&services, "codemie", "files.pick", json!({}), true).await
     });
-    while lock(&env.picker.1).len() > 0 || c.windows.none_open().is_err() {
+    while !lock(&env.picker.1).is_empty() || c.windows.none_open().is_err() {
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     }
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;

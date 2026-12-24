@@ -388,7 +388,7 @@ async fn a_step_that_fails_leaves_everything_as_it_was() {
         assert_eq!(folders(&now), folders(&before), "step {n}");
         assert_eq!(list_of(&now), list_of(&before), "step {n}");
     }
-    assert!(failed >= 4 && failed < MANY, "{failed}");
+    assert!((4..MANY).contains(&failed), "{failed}");
     // And an install.
     let mut done = Err(Fail::of("server"));
     for n in 0..MANY {

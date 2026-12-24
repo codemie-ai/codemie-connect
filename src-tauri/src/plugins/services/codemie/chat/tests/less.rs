@@ -5,6 +5,7 @@ use super::super::super::testing::token;
 
 use super::super::tools::{unheld, Adds, Sent, Where};
 use super::*;
+use std::slice::from_ref;
 
 /// A message to `a-1` in `c-1`; `more` adds fields, or replaces them.
 fn with(more: Value) -> Value {
@@ -83,10 +84,10 @@ async fn a_yes_covers_a_message_that_brings_less() {
         (files(&[a.clone(), b.clone()]), json!({}), false),
         (files(&[a.clone(), pdf()]), files(&[pdf()]), false),
         // Of files only the types count, not how many there are.
-        (files(&[a.clone()]), files(&[b.clone(), a.clone()]), false),
-        (files(&[a.clone()]), files(&[pdf()]), true),
-        (files(&[a.clone()]), files(&[a.clone(), pdf()]), true),
-        (json!({}), files(&[a.clone()]), true),
+        (files(from_ref(&a)), files(&[b.clone(), a.clone()]), false),
+        (files(from_ref(&a)), files(&[pdf()]), true),
+        (files(from_ref(&a)), files(&[a.clone(), pdf()]), true),
+        (json!({}), files(from_ref(&a)), true),
         (sources(&["d-1", "d-2"]), sources(&["d-2"]), false),
         (sources(&["d-1", "d-2"]), sources(&["d-2", "d-1"]), false),
         (sources(&["d-1"]), sources(&["d-1", "d-2"]), true),

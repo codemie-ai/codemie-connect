@@ -214,7 +214,7 @@ async fn a_pick_brings_the_defaults_of_the_projects() {
         small
     );
     // Nothing takes the place of a pick nobody made, or of one in an assistant for everybody.
-    assert_eq!(found(&[pier.clone()], &[]).await.unwrap(), []);
+    assert_eq!(found(std::slice::from_ref(&pier), &[]).await.unwrap(), []);
     assert_eq!(
         found(&[json!(["pier", true])], &["large"]).await.unwrap(),
         []
