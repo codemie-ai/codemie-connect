@@ -129,9 +129,17 @@ pub(super) fn create_private(at: &Path) -> io::Result<File> {
 /// when none is there, and on a disk that takes no rights.
 #[cfg(unix)]
 pub(super) fn take_rights(file: &File, to: &Path) {
-    if let Some(there) = to.symlink_metadata().ok().filter(|m| m.is_file()) {
-        let _ = file.set_permissions(without_run(&there.permissions()));
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Some(there) = to.symlink_metadata().ok().filter(|m| m.is_file()) else {
+        return;
+    };
+    let mut rights = without_run(&there.permissions());
+    // Its group can be another one, with other people in it: that of the folder on macOS.
+    let is_same = file.metadata().is_ok_and(|own| own.gid() == there.gid());
+    if !is_same {
+        rights.set_mode(rights.mode() & !0o070);
     }
+    let _ = file.set_permissions(rights);
 }
 
 /// On Windows a file has its rights from its folder.
@@ -483,6 +491,36 @@ mod tests {
     fn may(at: &Path, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// A new file has the group of its folder, where others are than in the group of the one before.
+    #[cfg(unix)]
+    #[test]
+    fn the_rights_of_a_group_are_for_that_group() {
+        use std::os::unix::fs::{chown, MetadataExt};
+        let (dir, to, _) = place("the user's");
+        let at = dir.path().join("new.csv");
+        std::fs::write(&at, "tides").unwrap();
+        let new = File::open(&at).unwrap();
+        let own = new.metadata().unwrap().gid();
+        chown(&to, None, Some(own)).unwrap();
+        may(&to, 0o664);
+        take_rights(&new, &to);
+        assert_eq!(mode(&at), 0o664);
+
+        // Another group the user is in, where there is one.
+        let mut all = [0; 64];
+        let count = unsafe { libc::getgroups(64, all.as_mut_ptr()) };
+        let all = &all[..usize::try_from(count).unwrap()];
+        let mut others = all.iter().filter(|group| **group != own);
+        if !others.any(|group| chown(&to, None, Some(*group)).is_ok()) {
+            return;
+        }
+        for (before, after) in [(0o664, 0o604), (0o640, 0o600), (0o600, 0o600)] {
+            may(&to, before);
+            take_rights(&new, &to);
+            assert_eq!(mode(&at), after, "{before:o}");
+        }
     }
 
     #[test]
