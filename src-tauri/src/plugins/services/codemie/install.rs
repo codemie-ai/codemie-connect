@@ -431,12 +431,19 @@ pub(super) async fn peek(s: &Arc<Services>, then: Then, ask: Value) -> Result<Va
                 if now.is_none() && print.is_none() {
                     return Err(none());
                 }
-                // What stood there when the dialog opened: of two copies the one the user changed.
+                // What stood there when the dialog opened: of two copies the one the user changed,
+                // and not one that already is the new one, which says nothing beside it.
                 let there = stand.files.iter();
                 let there = there.filter_map(|(folder, files)| Some((folder, files.get(&file)?)));
                 let there: Vec<(&PathBuf, &String)> = there.collect();
-                let edited = there.iter().find(|(_, shown)| Some(*shown) != print);
-                let own = edited.or(there.first()).copied();
+                let new = package.print(&record.name, &file);
+                let others = || {
+                    there
+                        .iter()
+                        .filter(|(_, shown)| Some(*shown) != new.as_ref())
+                };
+                let edited = others().find(|(_, shown)| Some(*shown) != print);
+                let own = edited.or(others().next()).or(there.first()).copied();
                 let was = match own {
                     None => None,
                     Some((folder, shown)) => {

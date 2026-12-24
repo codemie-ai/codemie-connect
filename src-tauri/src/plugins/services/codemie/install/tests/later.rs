@@ -132,18 +132,30 @@ async fn of_two_copies_the_dialog_says_which_it_shows() {
         DeletesAll,
     }
     use Does::*;
+    const OLD: &str = "# Guide\n";
+    const NEW: &str = "# New guide\n";
     // What becomes of the copies, the words of the one that is shown, its place and that of the
     // other, and whether the other is gone.
-    let cases = [
+    let of_the_old = [
         ([Writes("one"), Writes("two")], "one", Some((0, 1, false))),
         ([Nothing, Writes("two")], "two", Some((1, 0, false))),
         ([Writes("one"), Nothing], "one", Some((0, 1, false))),
-        ([Deletes, Nothing], "# Guide\n", Some((1, 0, true))),
+        ([Deletes, Nothing], OLD, Some((1, 0, true))),
         ([Writes("one"), DeletesAll], "one", Some((0, 1, true))),
         ([Writes("one"), Writes("one")], "one", None),
-        ([Nothing, Nothing], "# Guide\n", None),
+        ([Nothing, Nothing], OLD, None),
     ];
-    for (n, (does, shown, which)) in cases.into_iter().enumerate() {
+    // When the new skill has other words there: a copy that already has them says nothing beside it.
+    let of_the_new = [
+        ([Writes(NEW), Writes("two")], "two", Some((1, 0, false))),
+        ([Writes("one"), Writes(NEW)], "one", Some((0, 1, false))),
+        ([Writes(NEW), Nothing], OLD, Some((1, 0, false))),
+        ([Writes(NEW), Deletes], NEW, Some((0, 1, true))),
+        ([Writes(NEW), Writes(NEW)], NEW, None),
+    ];
+    let cases = of_the_old.map(|case| (OLD, case)).into_iter();
+    let cases = cases.chain(of_the_new.map(|case| (NEW, case)));
+    for (n, (new, (does, shown, which))) in cases.enumerate() {
         let w = world().await;
         w.tides();
         w.puts("s-1", "tides", "both", "user").await.unwrap();
@@ -156,10 +168,11 @@ async fn of_two_copies_the_dialog_says_which_it_shows() {
                 DeletesAll => std::fs::remove_dir_all(folder).unwrap(),
             }
         }
-        w.has("s-1", "tides", "New words.\n", &[GUIDE]);
+        let guide = ("docs/guide.md", new.as_bytes());
+        w.has("s-1", "tides", "New words.\n", &[guide]);
         let (token, facts) = updating(&w).await;
         let look = w.peeks(&token, json!({"file": "docs/guide.md"})).await;
-        let mut want = json!({"now": page_of("# Guide\n"), "was": page_of(shown)});
+        let mut want = json!({"now": page_of(new), "was": page_of(shown)});
         if let Some((at, other, gone)) = which {
             let folders = &facts["folders"];
             want["copy"] = json!({"at": folders[at], "other": folders[other], "gone": gone});

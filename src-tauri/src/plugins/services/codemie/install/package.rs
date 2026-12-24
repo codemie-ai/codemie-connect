@@ -392,6 +392,13 @@ impl Package {
         files.collect()
     }
 
+    /// The fingerprint of one.
+    pub(super) fn print(&self, name: &str, path: &str) -> Option<String> {
+        let files = self.files(name);
+        let file = files.iter().find(|(at, _)| *at == path);
+        file.map(|(_, bytes)| sha(bytes))
+    }
+
     /// What a dialog says of each file.
     pub(super) fn listed(&self, name: &str) -> Vec<Value> {
         let files = self.files(name);
